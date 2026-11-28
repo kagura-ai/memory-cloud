@@ -190,7 +190,7 @@ Turn it on only when all of these hold:
    has been restarted with the switch on (settings are read per process; during
    a rolling restart discovery alternates between the pairs and the upgrade
    route between 404 and its answer);
-3. migration `f68_3055_sync_schema_v2` is applied.
+3. migration `f70_3055_sync_schema_v2` is applied.
 
 Switch-on is one-way in practice: once an installation holds version 2, a
 version-1-only consumer of it cannot sync again, and there is no downgrade
@@ -199,7 +199,7 @@ on version 2 keep working in full, new installations get version 1 again and
 the upgrade route answers 404. A code rollback to a release without version 2
 is supported only while no installation has ever held version 2; after that,
 forward fix only (an older binary answers 409 for an upgraded installation and
-the f68 downgrade stops while a page or review feed exists). Version 1 has no
+the f70 downgrade stops while a page or review feed exists). Version 1 has no
 end date; an end would be announced at least one release ahead.
 
 Each installation is upgraded once, by a human with `integrations:manage`,

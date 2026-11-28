@@ -1,6 +1,6 @@
-"""#3055 (f68): the feed kind CHECK admits the kinds of record schema version 2.
+"""#3055 (f70): the feed kind CHECK admits the kinds of record schema version 2.
 
-1. Before f68 the CHECK admits ``product`` and ``faq``; at f68 it also admits
+1. Before f70 the CHECK admits ``product`` and ``faq``; at f70 it also admits
    ``page`` and ``review`` and is validated.
 2. A rerun of the upgrade is a no-op; the downgrade refuses while a page or
    review feed exists and changes nothing; without one it restores the
@@ -28,8 +28,8 @@ from tests.integration.test_alembic_migrations import (
     _upgrade_to,
 )
 
-REVISION = "f68_3055_sync_schema_v2"
-BEFORE = "f67_3035_public_visitors"
+REVISION = "f70_3055_sync_schema_v2"
+BEFORE = "f69_3053_usage_rollup"
 
 
 def _check(conn) -> tuple[str, bool]:
@@ -43,12 +43,12 @@ def _check(conn) -> tuple[str, bool]:
 
 
 def _installation(db: Session) -> dict:
-    uid, sid = "f68-" + uuid4().hex, "f68-service-" + uuid4().hex
+    uid, sid = "f70-" + uuid4().hex, "f70-service-" + uuid4().hex
     wid, rid, cid, iid = uuid4(), uuid4(), uuid4(), uuid4()
     slug = "sync-" + rid.hex
     db.add(User(user_id=uid, email=uid + "@example.test"))
     db.flush()
-    db.add(Workspace(id=wid, name="f68", owner_user_id=uid))
+    db.add(Workspace(id=wid, name="f70", owner_user_id=uid))
     db.add(
         SyncService(
             service_id=sid, browser_client_id=sid + "-browser", service_client_id=sid + "-worker"
@@ -88,7 +88,7 @@ def _installation(db: Session) -> dict:
     return {"uid": uid, "sid": sid, "wid": wid, "rid": rid, "cid": cid, "iid": iid}
 
 
-def test_f68_widens_the_kind_check_and_refuses_a_lossy_downgrade() -> None:
+def test_f70_widens_the_kind_check_and_refuses_a_lossy_downgrade() -> None:
     engine = _sync_engine()
     try:
         _reset_alembic_state()

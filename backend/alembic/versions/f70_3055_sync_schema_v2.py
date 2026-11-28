@@ -24,8 +24,8 @@ Downgrade restores the two-kind CHECK. It refuses, before changing anything,
 while a ``page`` or ``review`` feed exists: such a feed belongs to an
 installation on schema version 2, which the previous release cannot serve.
 
-Revision ID: f68_3055_sync_schema_v2
-Revises: f67_3035_public_visitors
+Revision ID: f70_3055_sync_schema_v2
+Revises: f69_3053_usage_rollup
 """
 
 import sqlalchemy as sa
@@ -33,8 +33,8 @@ import sqlalchemy as sa
 from alembic import op
 from db.migration_helpers import validate_constraint
 
-revision: str = "f68_3055_sync_schema_v2"
-down_revision: str | None = "f67_3035_public_visitors"
+revision: str = "f70_3055_sync_schema_v2"
+down_revision: str | None = "f69_3053_usage_rollup"
 branch_labels: str | None = None
 depends_on: str | None = None
 
