@@ -18,12 +18,16 @@ from models.sync_feed_schemas import (
     ConfirmDiff,
     FeedConfig,
     FeedRecord,
-    SyncSchema,
     stored_schema,
 )
-from models.sync_installation import SyncInstallation, SyncService
+from models.sync_installation import SyncService
 from services.sync_contract import new_installation_schema
-from services.sync_feed_authority import current_schema, human_feed_boundary, locked
+from services.sync_feed_authority import (
+    approved_schema,
+    current_schema,
+    human_feed_boundary,
+    locked,
+)
 from services.sync_feed_runs import run_view
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import (
@@ -32,14 +36,6 @@ from utils.exceptions import (
     SyncProtocolError,
 )
 from utils.query_bounds import MAX_INT32
-
-
-async def approved_schema(db: AsyncSession, installation: SyncInstallation) -> SyncSchema:
-    """The registered schema the installation stores, read once; 409 for none or an unknown pair."""
-    entry = stored_schema(await current_schema(db, installation))
-    if entry is None:
-        raise ConflictError("Approved synchronization schema changed")
-    return entry
 
 
 async def configure_feed(

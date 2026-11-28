@@ -248,7 +248,12 @@ async def approved_schema(
     row: SyncInstallation,
     message: str = "Approved synchronization schema changed",
 ) -> SyncSchema:
-    """The registered schema the installation stores, read once; 409 for none or an unknown pair."""
+    """The registered schema the installation stores, read once; 409 for none or an unknown pair.
+
+    The one helper of the worker, resume and human feed routes. It calls this
+    module's ``current_schema``, which the shared-lock tests patch to hold a
+    read inside the boundary.
+    """
     entry = stored_schema(await current_schema(db, row))
     if entry is None:
         raise ConflictError(message)
