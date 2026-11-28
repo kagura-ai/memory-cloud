@@ -41,7 +41,7 @@ async def configure_sync_feed(
     principal: Manager,
     db: Database,
 ) -> dict:
-    """Approve the fixed public schema and version a feed's opaque configuration."""
+    """Approve the installation's record schema and version a feed's opaque configuration."""
     exact_query(request)
     body, _size = await bounded_body(request, FeedConfig)
     return await configure_feed(db, workspace_id, installation_id, feed_id, principal, body)

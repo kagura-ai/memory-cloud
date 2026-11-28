@@ -407,7 +407,7 @@ refuses that reserved id.
 
 `sync_services`, `sync_authorizations` and `sync_installations` are operational
 control records, excluded from raw-memory exports. No worker secret, token,
-product/FAQ body or derived memory signal is stored in them. Historical target
+feed record body or derived memory signal is stored in them. Historical target
 and consumed-authorization UUIDs intentionally have no target-delete cascade:
 a missing target/history must not free the workspace slot for automatic
 replacement. Every consumer rechecks the complete UUID/workspace/slug binding.

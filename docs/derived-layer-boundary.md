@@ -113,7 +113,7 @@ survive ownership transfer. Expiring or replacing rights never deletes content.
 Synchronization service registration (`sync_services`), bounded owner consent
 (`sync_authorizations`) and retained workspace target bindings
 (`sync_installations`) are operational control-plane data. They contain no
-worker credentials, product/FAQ bodies or learned signal and do not enter raw
+worker credentials, feed record bodies or learned signal and do not enter raw
 exports. Historical approver identity is nullable and cleared on account
 deletion; workspace deletion cascades consent and installation records.
 

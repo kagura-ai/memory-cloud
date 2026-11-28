@@ -325,7 +325,7 @@ The list contains at most 20 `items`, each with `feed_id`, `kind`, `config_hash`
 `installation_id`, current `generation`, `schema_hash`, `schema_version` and
 `as_of`. The individual response flattens the requested feed fields into this
 snapshot. Schema hash/version are both null if absent; an incompatible existing
-schema is observed, never relabeled as the approved fixed schema. There are no
+schema is observed, never relabeled as a registered schema version. There are no
 query selectors. Unknown/duplicate selectors are 400, inaccessible/foreign targets
 or an unknown individual feed are 404, and concurrent state locks are 409. Responses
 are no-store. A 404 alone is not proof of permission to create a feed; use a
