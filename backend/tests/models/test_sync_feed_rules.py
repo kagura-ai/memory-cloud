@@ -40,6 +40,22 @@ PAGE = {"title": "T", "url": "https://a.example/p", "body": "B"}
 REVIEW = {"body": "Good."}
 
 
+def test_the_runtime_has_the_unicode_data_the_rules_are_frozen_against() -> None:
+    """NFC (``attributes`` values, ``external_id``) and general categories depend on it.
+
+    The specification fixes Unicode 14.0.0, the data of CPython 3.11. Another
+    interpreter can accept or refuse the same stored value differently, and
+    stored rows are validated again on every read: moving the runtime needs a
+    decision on the frozen rules first, not an update of this test.
+    """
+    import unicodedata
+
+    from models.sync_feed_rules import UNICODE_DATA_VERSION
+
+    assert UNICODE_DATA_VERSION == "14.0.0"
+    assert unicodedata.unidata_version == UNICODE_DATA_VERSION
+
+
 def outcome(version: int, kind: str, fields: dict[str, str], external_id: str = "e-1"):
     """``None`` when accepted, else ``(reason, field)``."""
     try:

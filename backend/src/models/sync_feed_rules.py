@@ -112,6 +112,11 @@ RESERVED_ATTRIBUTE_KEYS = FIELDS_V2
 # ---------------------------------------------------------------------------
 # Characters
 # ---------------------------------------------------------------------------
+# The Unicode data the rules are frozen against (CPython 3.11's
+# ``unicodedata``): the NFC check of ``attributes`` values and the
+# ``external_id`` rules (NFC, general category C*) read it. Other data can
+# decide a stored value differently, so a test pins the runtime's version.
+UNICODE_DATA_VERSION = "14.0.0"
 # Unicode general category Cc (fixed by Unicode's stability policy) plus the
 # line and paragraph separators.
 CONTROL = frozenset(
