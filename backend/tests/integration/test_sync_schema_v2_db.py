@@ -10,8 +10,10 @@
   upgrade operation, one test per state (switch off, upgraded then repeated,
   stale snapshot, a viewer, active, dead and aborted runs, no or an
   unregistered schema, resume candidates and preview, a records cursor and a
-  manual request binding); turning the switch off keeps a version-2
-  installation working.
+  manual request binding, a busy workspace lock, stopping and manual mode);
+  turning the switch off keeps a version-2 installation working.
+- A resume preview and confirm on a version-2 installation publish
+  version-2 records.
 
 Not executed in the local unit run: needs the DB container.
 """
@@ -556,3 +558,141 @@ async def test_a_new_installation_gets_version_two_and_keeps_it_when_the_switch_
     off = await upgrade(worker)
     assert (off.status_code, off.content) == (404, NOT_FOUND)
     assert await upgraded_events(worker) == 0
+
+
+# ----------------------------------------------------------------------------
+# The upgrade in every management mode, resume on version 2, a busy lock
+# ----------------------------------------------------------------------------
+
+V2 = {"schema_version": 2, "schema_hash": SCHEMA_V2.schema_hash}
+PAGE = {
+    "external_id": "about-1",
+    "fields": {
+        "title": "About",
+        "url": "https://brand.example.test/about",
+        "body": "We make shoes.",
+        "heading": "History",
+    },
+}
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def managed(switched, monkeypatch):
+    """The switched installation, enrolled in managed sync (feed mode)."""
+    from api.routes import sync_management as routes
+    from services import sync_management, sync_resume
+
+    monkeypatch.setattr(sync_management, "_maintenance_scan", sync_management.MaintenanceScan())
+    monkeypatch.setattr(sync_management.get_settings(), "sync_managed_enabled", True)
+    for module in (sync_management, sync_resume):
+        monkeypatch.setattr(module, "utcnow", lambda: switched.store.clock.now)
+    switched.store.app.include_router(routes.router, prefix="/api/v1")
+    async with switched.factory() as db:
+        installation = await db.get(SyncInstallation, switched.iid)
+        await sync_management.enroll(db, installation)
+        await db.commit()
+    assert await mode(switched) == "feed"
+    return switched
+
+
+async def mode(worker) -> str:
+    result = await human(worker, "GET", "management")
+    assert result.status_code == 200, result.text
+    return result.json()["mode"]
+
+
+async def management(worker, action: str) -> None:
+    result = await human(
+        worker, "POST", f"management/{action}", body={"operation_id": str(uuid4())}
+    )
+    assert result.status_code == 200, result.text
+
+
+async def upgrade_now(worker):
+    """The upgrade with the installation's current snapshot."""
+    body = {**UPGRADE, "expected": {**UPGRADE["expected"], "generation": await generation(worker)}}
+    return await upgrade(worker, body)
+
+
+async def test_the_upgrade_runs_in_stopping_mode_and_keeps_the_mode(managed):
+    worker = managed
+    await management(worker, "stop")
+    assert await mode(worker) == "stopping"
+    before = await generation(worker)
+    assert before == 2  # the stop moved it
+    stale = await upgrade(worker)  # expected generation 1
+    assert (stale.status_code, stale.content) == (409, CONFLICT)
+    response = await upgrade_now(worker)
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "schema_hash": SCHEMA_V2.schema_hash,
+        "schema_version": 2,
+        "generation": before,
+        "changed": True,
+    }
+    assert await mode(worker) == "stopping" and await generation(worker) == before
+    assert await schema_rows(worker) == [1, 2] and await upgraded_events(worker) == 1
+
+
+async def test_the_upgrade_in_manual_mode_then_a_version_two_resume(managed):
+    """Spec 0.3 #6 and 2.10.4: the upgrade in manual mode; resume validates by version 2."""
+    from tests.integration import sync_credential_fixtures as credentials
+
+    worker = managed
+    await management(worker, "stop")
+    await management(worker, "finalize")
+    assert await mode(worker) == "manual"
+    response = await upgrade_now(worker)
+    assert response.status_code == 200, response.text
+    assert response.json()["changed"] is True
+    assert await mode(worker) == "manual" and await schema_rows(worker) == [1, 2]
+
+    page_fid = uuid4()
+    configured = await configure(worker, "page", page_fid)
+    assert configured.status_code == 200, configured.text
+    assert (configured.json()["schema_version"], configured.json()["schema_hash"]) == (
+        2,
+        SCHEMA_V2.schema_hash,
+    )
+    worker.token = (await credentials.mint(worker))["access_token"]
+    rich = product("one", color="Blue", attributes='{"fit":["slim"]}')
+    for records, fid in (([rich], worker.fid), ([PAGE], page_fid)):
+        run = await fixtures.staged(worker, records, feed_id=str(fid), **V2)
+        pinned = await service(worker, "POST", "resume-candidates", body={"run_id": run["run_id"]})
+        assert pinned.status_code == 200, pinned.text
+
+    preview = await human(worker, "POST", "management/resume/preview")
+    assert preview.status_code == 200, preview.text
+    p = preview.json()
+    assert p["totals"]["publish"] == 2
+    confirm = await human(
+        worker,
+        "POST",
+        "management/resume/confirm",
+        body={
+            "operation_id": str(uuid4()),
+            "preview_id": p["preview_id"],
+            "diff_hash": p["diff_hash"],
+        },
+    )
+    assert confirm.status_code == 200, confirm.text
+    assert confirm.json()["mode"] == "feed"
+    records = await human(worker, "GET", "records")
+    assert records.status_code == 200, records.text
+    by_kind = {row["kind"]: row["fields"] for row in records.json()["records"]}
+    assert by_kind == {"product": rich["fields"], "page": PAGE["fields"]}
+
+
+async def test_a_busy_workspace_lock_refuses_the_upgrade_and_changes_nothing(switched):
+    from models.auth import Workspace
+
+    worker = switched
+    async with worker.factory() as holder:
+        await holder.execute(
+            select(Workspace.id).where(Workspace.id == worker.store.wid).with_for_update(read=True)
+        )
+        busy = await upgrade(worker)
+        await holder.rollback()
+    assert (busy.status_code, busy.content) == (409, CONFLICT)
+    assert await schema_rows(worker) == [1] and await upgraded_events(worker) == 0
+    assert (await upgrade(worker)).content == UPGRADED + b"true}"
