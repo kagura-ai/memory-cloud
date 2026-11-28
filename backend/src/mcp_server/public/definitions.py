@@ -142,8 +142,9 @@ PUBLIC_TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "explore",
         "Explore Related Public Entries",
         "List entries of this public dataset related to one entry. Returns {status, "
-        "exploration: {seed: {memory_id, doc_id, summary}, related: [{memory_id, doc_id, "
-        "summary, hop, edge_type}], returned, truncated?}}.",
+        "exploration: {seed: {memory_id, doc_id, summary, type?}, related: [{memory_id, "
+        "doc_id, summary, type?, hop, edge_type}], returned, truncated?}}. type is set "
+        "for a review only.",
         {
             "memory_id": _MEMORY_ID,
             "depth": {

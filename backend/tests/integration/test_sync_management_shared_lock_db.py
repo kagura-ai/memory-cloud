@@ -250,12 +250,12 @@ async def test_management_read_past_the_retry_window_on_an_authority_row_is_the_
 @pytest.mark.parametrize("kind", ["access", "receipt"])
 async def test_management_read_waits_out_an_open_human_feed_read(managed, monkeypatch, kind):
     """A feed read holds the Context row FOR UPDATE until it commits."""
-    from services import sync_feed_human
+    from services import sync_feed_authority
     from tests.integration.sync_feed_fixtures import committed, product
 
     await committed(managed, [product("one")])
     inside = asyncio.Event()
-    original = sync_feed_human.current_schema
+    original = sync_feed_authority.current_schema
 
     async def slow(db, installation):
         # Called with the Context row held: keep the feed read open for a moment.
@@ -264,7 +264,7 @@ async def test_management_read_waits_out_an_open_human_feed_read(managed, monkey
             await asyncio.sleep(SHORT_HOLD_SECONDS)
         return await original(db, installation)
 
-    monkeypatch.setattr(sync_feed_human, "current_schema", slow)
+    monkeypatch.setattr(sync_feed_authority, "current_schema", slow)
     feed_read = asyncio.create_task(human(managed, "GET", "records"))
     await asyncio.wait_for(inside.wait(), timeout=10)
     response = await read(managed, kind)

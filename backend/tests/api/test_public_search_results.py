@@ -329,6 +329,61 @@ async def test_rows_the_read_does_not_return_are_dropped(bound: bool) -> None:
     assert _event(logs, "public_search_completed")["result_count"] == 1
 
 
+def _indexed_record(memory_id: str, record: dict[str, str]) -> dict[str, Any]:
+    """A hit on the point the resource indexer writes for one version-2 feed record."""
+    from datetime import UTC, datetime
+    from uuid import UUID
+
+    from models.sync_feed_schemas import SCHEMA_V2
+    from services.resource_indexer import (
+        ResourceIndexer,
+        build_resource_point,
+        resource_document_text,
+    )
+
+    projected = ResourceIndexer._project_payload(
+        None,  # type: ignore[arg-type]  # the projection reads no instance state
+        record,
+        SimpleNamespace(field_definitions=SCHEMA_V2.stored_definitions()),  # type: ignore[arg-type]
+    )
+    point = build_resource_point(
+        context=SimpleNamespace(workspace_id=uuid4(), id=uuid4(), created_by=uuid4()),  # type: ignore[arg-type]
+        resource_id="catalog",
+        doc_id=record["external_id"],
+        version=1,
+        content=resource_document_text(projected, record["external_id"]),
+        projected=projected,
+        embedding=[0.1] * 8,
+        updated_at=datetime(2026, 11, 1, tzinfo=UTC),
+        memory_id=UUID(memory_id),
+    )
+    return {"id": str(point.id), "score": 0.5, "payload": point.payload}
+
+
+@pytest.mark.asyncio
+async def test_a_review_row_carries_its_kind_in_the_result_metadata() -> None:
+    """#3055 (C3): a review is marked as one wherever it is shown; here by its record_type."""
+    rig = _Rig()
+    review, product = str(uuid4()), str(uuid4())
+    rig.hits = [
+        _indexed_record(review, {"record_type": "review", "external_id": "r-1", "body": "Fine."}),
+        _indexed_record(
+            product,
+            {
+                "record_type": "product",
+                "external_id": "sku-1",
+                "title": "Trail shoe",
+                "url": "https://example.com/p/1",
+            },
+        ),
+    ]
+    rig.db.rows = [_row(review), _row(product)]
+    response = await rig.run()
+    assert _ids(response) == [review, product]
+    kinds = [result.metadata["metadata"]["record_type"] for result in response.results]
+    assert kinds == ["review", "product"]
+
+
 @pytest.mark.asyncio
 async def test_the_read_is_one_statement_in_a_savepoint_scoped_to_the_context() -> None:
     rig = _Rig()
