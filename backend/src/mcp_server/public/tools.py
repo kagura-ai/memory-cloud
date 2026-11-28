@@ -27,6 +27,8 @@ from sqlalchemy import event, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mcp_server.public.feed_record import (
+    MARKED_KINDS,
+    FeedRecord,
     feed_content_column,
     feed_record_of,
     parse_feed_record,
@@ -193,25 +195,34 @@ def _max_chars_arg(args: dict[str, Any]) -> int:
 _source_url = public_source_url
 
 
-def _feed_summary(feed_content: str | None, summary: str) -> str:
-    """The record's cut label when ``feed_content`` is a feed record, else ``summary``."""
+def _summary(record: FeedRecord | None, summary: str) -> str:
+    """The record's cut label, else the stored ``summary`` (no record, or a review without one)."""
+    if record is None or record.label is None:
+        return summary
+    return cut_summary(record.label, SUMMARY_MAX_LENGTH)
+
+
+def _explore_view(feed_content: str | None, summary: str) -> dict[str, str]:
+    """An explore entry's ``summary`` and, for a review only, its ``type`` (#3055)."""
     record = parse_feed_record(feed_content)
-    return cut_summary(record.label, SUMMARY_MAX_LENGTH) if record is not None else summary
+    view = {"summary": _summary(record, summary)}
+    if record is not None and record.kind in MARKED_KINDS:
+        view["type"] = record.kind
+    return view
 
 
 def _project(memory: Memory, score: float | None = None) -> dict[str, Any]:
     """The public fields of one memory (recall item with ``score`` / reference head).
 
     For an unedited feed record (``feed_record``) ``summary``, ``type`` and
-    ``source_url`` are the record's title or question, kind and URL (#3032).
+    ``source_url`` are the record's label, kind and URL (#3032); a review
+    without a label keeps the stored summary and is still typed ``review``.
     """
     record = feed_record_of(memory)
     item: dict[str, Any] = {
         "memory_id": str(memory.id),
         "doc_id": memory.resource_doc_id,
-        "summary": memory.summary
-        if record is None
-        else cut_summary(record.label, SUMMARY_MAX_LENGTH),
+        "summary": _summary(record, memory.summary),
     }
     if score is not None:
         item["score"] = round(score, 4)
@@ -373,6 +384,8 @@ class _Neighbour:
     doc_id: str | None
     summary: str
     edge_type: str
+    # ``review`` for a review row, else ``None`` (``_explore_view``).
+    type: str | None = None
 
 
 async def _neighbours(
@@ -424,15 +437,15 @@ async def _neighbours(
         .order_by(ranked.c.weight.desc(), Memory.id)
         .limit(limit + 1)
     )
-    return [
-        _Neighbour(
-            row.id,
-            row.resource_doc_id,
-            _feed_summary(row.feed_content, row.summary),
-            str(row.edge_type),
+    neighbours = []
+    for row in (await db.execute(stmt)).all():
+        view = _explore_view(row.feed_content, row.summary)
+        neighbours.append(
+            _Neighbour(
+                row.id, row.resource_doc_id, view["summary"], str(row.edge_type), view.get("type")
+            )
         )
-        for row in (await db.execute(stmt)).all()
-    ]
+    return neighbours
 
 
 async def public_explore(endpoint: ServingEndpoint, args: dict[str, Any]) -> PublicToolResult:
@@ -471,13 +484,14 @@ async def public_explore(endpoint: ServingEndpoint, args: dict[str, Any]) -> Pub
         "seed": {
             "memory_id": str(seed.id),
             "doc_id": seed.resource_doc_id,
-            "summary": _feed_summary(seed.feed_content, seed.summary),
+            **_explore_view(seed.feed_content, seed.summary),
         },
         "related": [
             {
                 "memory_id": str(n.memory_id),
                 "doc_id": n.doc_id,
                 "summary": n.summary,
+                **({"type": n.type} if n.type is not None else {}),
                 "hop": hop,
                 "edge_type": n.edge_type,
             }

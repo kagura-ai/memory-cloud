@@ -7,6 +7,12 @@ the title of a product, the question of an FAQ, the title and heading of a
 page section, the title or product name of a review), its URL and its kind
 instead.
 
+A review is a customer's text, not the owner's, so every public surface that
+shows a review row names its kind (``MARKED_KINDS``; ``explore`` names no
+other kind). A review needs neither a title nor a product name: without
+either it has no label, keeps its kind and shows the stored label, never its
+body.
+
 One definition, used by every public surface that shows a row: the row is the
 indexer's (``source``), never edited (``version == 1``; the indexer writes a
 new row for every new version of a document) and its content is a record of
@@ -15,8 +21,9 @@ size, a known ``record_type``, only the kind's fields plus ``record_type`` and
 ``external_id``, the required fields present, every value a string. A row
 reads no installation's stored schema: a kind's fields are the union over
 every registered schema version (``registered_kinds``). Any other row, and a
-row whose label is empty, keeps its stored values. Every value shown comes from the row's own
-``content``, which ``reference`` already returns for that row.
+product, FAQ or page row whose label is empty, keeps its stored values. Every
+value shown comes from the row's own ``content``, which ``reference`` already
+returns for that row.
 
 ``feed_content_column`` is the SQL twin of the row gate for statements that do
 not load the row; its value goes through ``parse_feed_record`` as well.
@@ -63,6 +70,12 @@ def _review_label(data: dict[str, str]) -> str | None:
     return f"Review of {product}" if product else None
 
 
+# The kinds whose text is not the owner's: a surface that shows such a row names
+# its kind even where it names no other kind (#3055).
+MARKED_KINDS: frozenset[str] = frozenset({"review"})
+# The kinds that stay records without a label (the stored label is shown).
+_UNLABELLED_KINDS: frozenset[str] = frozenset({"review"})
+
 # kind -> the label of a record of that kind (its fields are strings), or None.
 _LABELS: dict[str, Callable[[dict[str, str]], str | None]] = {
     "product": lambda data: data["title"],
@@ -93,10 +106,13 @@ def public_source_url(uri: str | None) -> str | None:
 
 @dataclass(frozen=True)
 class FeedRecord:
-    """The public face of one feed record: its kind, label and URL (or ``None``)."""
+    """The public face of one feed record: its kind, label and URL (or ``None``).
+
+    ``label`` is ``None`` only for a review without title and product name.
+    """
 
     kind: str
-    label: str
+    label: str | None
     url: str | None
 
 
@@ -141,9 +157,9 @@ def parse_feed_record(content: str | None) -> FeedRecord | None:
     if not all(isinstance(value, str) for value in data.values()):
         return None
     label = flatten_summary(label_of(data) or "")
-    if not label:
+    if not label and kind not in _UNLABELLED_KINDS:
         return None
-    return FeedRecord(kind=kind, label=label, url=_record_url(data.get("url")))
+    return FeedRecord(kind=kind, label=label or None, url=_record_url(data.get("url")))
 
 
 def feed_record_of(memory: Memory) -> FeedRecord | None:

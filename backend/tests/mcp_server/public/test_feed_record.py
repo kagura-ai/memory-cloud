@@ -366,12 +366,35 @@ def test_a_version_two_record_parses(kind, fields, label) -> None:
     assert (parsed.kind, parsed.label, parsed.url) == (kind, label, fields.get("url"))
 
 
-def test_a_review_without_title_or_product_name_keeps_its_stored_values() -> None:
+def test_a_review_without_title_or_product_name_keeps_its_kind_but_no_label() -> None:
+    """C3/C5: still marked a review; the surfaces show the stored label (never the body)."""
     payload = {"record_type": "review", "external_id": "r-1", "body": "Great."}
-    assert parse_feed_record(json.dumps(payload)) is None
-    assert parse_feed_record(json.dumps({**payload, "product_name": " "})) is None
-    row = _row(json.dumps(payload))
-    assert feed_record_of(row) is None
+    unlabelled = FeedRecord(kind="review", label=None, url=None)
+    assert parse_feed_record(json.dumps(payload)) == unlabelled
+    assert parse_feed_record(json.dumps({**payload, "product_name": " "})) == unlabelled
+    assert parse_feed_record(json.dumps({**payload, "title": "\n", "url": "https://e.com/r"})) == (
+        FeedRecord(kind="review", label=None, url="https://e.com/r")
+    )
+    assert feed_record_of(_row(json.dumps(payload))) == unlabelled
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        _product(title=" \n\t "),
+        _faq(question="\u2028"),
+        {
+            "record_type": "page",
+            "external_id": "p-1",
+            "title": " ",
+            "url": "https://e.com/a",
+            "body": "B",
+        },
+    ],
+)
+def test_only_a_review_is_a_record_without_a_label(record) -> None:
+    """A product, FAQ or page whose label is empty keeps its stored values, as before."""
+    assert parse_feed_record(_json(record)) is None
 
 
 def test_a_page_without_body_or_with_a_review_field_is_not_a_record() -> None:
