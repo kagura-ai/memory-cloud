@@ -86,7 +86,7 @@ def test_a_fresh_database_seeds_the_switch_off() -> None:
         engine.dispose()
 
 
-def test_f68_keeps_an_operators_row_and_round_trips() -> None:
+def test_f71_keeps_an_operators_row_and_round_trips() -> None:
     before = _before()
     _reset_alembic_state()
     engine = _sync_engine()
