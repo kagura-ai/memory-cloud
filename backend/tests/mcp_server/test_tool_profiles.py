@@ -52,6 +52,9 @@ from mcp_server.tools._profiles import (
 # #3014's user_facts? in recall's Returns line the core list is 41,868.
 # #3062 (remember: how to store facts about the user, no longer to capture them):
 # 24 chars shorter.
+# #3020 (recall: what superseded_by on a row means; changes_since and two recall
+# parameters reworded to match, paid for by tightening recall's order='date' text):
+# 41,891.
 CORE_CHAR_BUDGET = 42_000  # (#3013, #3015) 21 core tools
 
 REGISTRY = [tool["name"] for tool in get_tool_definitions()]

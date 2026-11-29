@@ -409,8 +409,9 @@ class RecallRequest(BaseModel):
     include_superseded: bool = Field(
         default=False,
         description=(
-            "Include memories shadowed by a supersedes edge (annotated with "
-            "superseded_by) and return folded older versions as their own rows"
+            "Include the earlier states a supersedes link hides (each with "
+            "superseded_by, the later memory that updates it) and return folded "
+            "older versions as their own rows"
         ),
     )
     # #2124: the top ``full`` results carry their content (each cut at 1,500
@@ -595,7 +596,13 @@ class MemoryResponse(TZAwareBaseModel):
     # keeps (``models.memory.supersedes_edge_hides``).
     # contradicts lists memories linked by a contradicts edge (either
     # direction) — contradiction never hides, it annotates both sides.
-    superseded_by: UUID | None = None
+    superseded_by: UUID | None = Field(
+        default=None,
+        description=(
+            "The later memory that updates this one; this row is an earlier state "
+            "and may still matter"
+        ),
+    )
     contradicts: list[UUID] = Field(default_factory=list)
     # #1403: liveness-guarded supersede suggestion (top-1 near-duplicate detected
     # at ingest). None unless this memory has a still-actionable candidate.
