@@ -177,7 +177,7 @@ exceptions, or use another credential namespace to bypass a refusal.
 ### Record schema version 2 (`SYNC_SCHEMA_V2_ENABLED`, #3055)
 
 Shipped off. With it off, discovery, every version-1 `/schema` answer and
-every version-1 decision are byte-for-byte the previous release's; what a
+every version-1 decision are byte-for-byte v0.187.0's; what a
 client can see change is the optional `record` / `field` / `reason` keys of a
 refused chunk and the OpenAPI document. No installation can reach version 2
 and no `sync.schema.upgraded` event can appear.
@@ -186,7 +186,7 @@ Turn it on only when all of these hold:
 
 1. every sync consumer of the deployment accepts both pairs and both `/schema`
    answers, and that consumer release can no longer be rolled back;
-2. every API, maintenance, indexer and worker instance runs this release and
+2. every API, maintenance, indexer and worker instance runs v0.188.0 or later and
    has been restarted with the switch on (settings are read per process; during
    a rolling restart discovery alternates between the pairs and the upgrade
    route between 404 and its answer);
