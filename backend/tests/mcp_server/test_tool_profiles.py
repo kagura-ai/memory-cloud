@@ -50,6 +50,8 @@ from mcp_server.tools._profiles import (
 # #3013 (remember: what a user states about themselves goes in as 'fact') and #3015
 # (recall: what order='date' returns) raised the budget by owner decision; with
 # #3014's user_facts? in recall's Returns line the core list is 41,868.
+# #3062 (remember: how to store facts about the user, no longer to capture them):
+# 24 chars shorter.
 CORE_CHAR_BUDGET = 42_000  # (#3013, #3015) 21 core tools
 
 REGISTRY = [tool["name"] for tool in get_tool_definitions()]
