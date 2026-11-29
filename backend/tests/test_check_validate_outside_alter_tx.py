@@ -148,6 +148,14 @@ def test_validate_runs_after_the_not_valid_add_commits(revision, direction):
         assert not any(opened < b < validate for b in begins), (name, lines)
 
 
+def test_f70_commits_before_it_locks_sync_feeds():
+    """f70 starts with a commit point, so an upgrade from f67 releases f68's
+    ACCESS EXCLUSIVE on ``memories`` before the DROP / ADD on ``sync_feeds``."""
+    lines = _offline_script(importlib.import_module("f70_3055_sync_schema_v2"), "upgrade")
+    first_sync_feeds = next(i for i, s in enumerate(lines) if "sync_feeds" in s)
+    assert lines[:first_sync_feeds] == ["COMMIT;", "BEGIN;"], lines
+
+
 def _all_validate_sites() -> dict[str, list[Site]]:
     """``(lineno, inside an autocommit block)`` for every VALIDATE literal
     that is not a docstring, by revision file."""
