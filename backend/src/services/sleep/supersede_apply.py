@@ -15,11 +15,12 @@ no longer than those heads (the verdict says nothing about text past them),
 between two of the run user's own memories that dedup may
 compare (``dedup_eligible``: live, not pinned, not a tool guardrail, not a
 time memory, not owned by the resource indexer), the older one carrying no
-exempt tag and its text not written after the newer one's (dedup's recency:
-the later of creation and the last logged text edit, #3019; a pair the
-revision log cannot order is left alone), with no ``supersedes`` or
-``contradicts`` edge on the pair (either direction, any author) and no
-declared edge of the run user from the newer to the older. A dismissed,
+exempt tag and its text not written after the newer one's (dedup's recency,
+read by the same ``read_text_edit_times``: the later of creation and the last
+logged text edit, #3019, walked from a context-merge copy's carried edit
+time, #3051; a pair the revision log cannot order is left alone), with no
+``supersedes`` or ``contradicts`` edge on the pair (either direction, any
+author) and no declared edge of the run user from the newer to the older. A dismissed,
 ``parallel``, ``unclear``, unverified or stale suggestion is never applied,
 and neither is one a rollback restored (``SLEEP_APPLY_REVERTED_KEY``).
 
@@ -57,13 +58,7 @@ from models.memory import (
 )
 from repositories.neural_edge import NeuralEdgeRepository, sleep_applied_supersedes
 from services.exempt_tags import carries_exempt_tag, exempt_tags, not_exempt_tagged_predicate
-from services.memory_versions import (
-    TextEditEvent,
-    revision_log_began_query,
-    text_edit_event,
-    text_edit_events_query,
-    text_edit_times,
-)
+from services.memory_versions import read_text_edit_times, revision_log_began_query
 from services.sleep.coverage import (
     FAILURE,
     PASSED,
@@ -74,7 +69,6 @@ from services.sleep.coverage import (
 )
 from services.sleep.dedup_merge import dedup_eligible
 from services.sleep.pair_write import (
-    edited_version,
     locked_refusals,
     recency_key,
     recency_unknowable,
@@ -355,6 +349,8 @@ class SupersedeApplyPhase:
             Memory.context_id,
             Memory.created_at,
             Memory.version,
+            # #3051: a context-merge copy's recency (``read_text_edit_times``).
+            Memory.carried_text_edited_at,
             Memory.summary,
             func.substr(Memory.content, 1, CONTENT_HEAD_CHARS).label("content_head"),
             Memory.supersede_candidate,
@@ -386,6 +382,8 @@ class SupersedeApplyPhase:
                 # could be later than the newer memory (``recency_unknowable``).
                 Memory.updated_at,
                 Memory.version,
+                # #3051: a context-merge copy's recency (``read_text_edit_times``).
+                Memory.carried_text_edited_at,
                 Memory.summary,
                 func.substr(Memory.content, 1, CONTENT_HEAD_CHARS).label("content_head"),
                 func.char_length(Memory.content).label("content_chars"),
@@ -418,39 +416,28 @@ class SupersedeApplyPhase:
         return list(rows.all())
 
     async def _load_text_edit_times(self, rows: Iterable[Any]) -> None:
-        """Read when each edited memory of the page last had its text written.
+        """Read when each memory of the page last had its text written.
 
-        Dedup's read (#3019): a memory at version 1 was never edited through a
-        versioned path, so its creation time is its recency and nothing is
-        read; the others' ``updated`` revisions are read in one statement and
-        walked by ``text_edit_times``. A read that fails is rolled back to its
-        savepoint and leaves those memories at their creation time, marked
-        unread (``recency_unknowable`` then leaves a pair alone when an older
-        one's stamp says an edit could make it the newer one).
+        Dedup's read (``memory_versions.read_text_edit_times``, #3019, #3051):
+        a memory at version 1 was never edited through a versioned path, so
+        nothing is read for it; its recency is its creation time, or for a
+        context-merge copy the time its source's text was last edited
+        (``Memory.carried_text_edited_at``). The others' ``updated`` revisions
+        are read in a savepoint and walked from the carried time. A read that
+        fails is rolled back to its savepoint and leaves those memories at
+        their creation time (the carried time is not used either), marked
+        unread: ``recency_unknowable`` then leaves a pair alone when an older
+        one's stamp says an edit could make it the newer one.
         """
-        ids = [
-            row.id
-            for row in rows
-            if edited_version(row.version) and row.id not in self._text_edited_at
-        ]
-        if not ids:
-            return
-        try:
-            async with self.db.begin_nested():
-                found = (await self.db.execute(text_edit_events_query(ids))).all()
-        except Exception as e:
+        reads = await read_text_edit_times(self.db, rows, skip=self._text_edited_at)
+        if reads.error is not None:
             logger.warning(
                 "sleep_supersede_apply_text_edit_times_unavailable",
-                count=len(ids),
-                error_type=type(e).__name__,
+                count=len(reads.unread),
+                error_type=type(reads.error).__name__,
             )
-            found = []
-            self._text_edit_unread.update(ids)
-        events: dict[UUID, list[TextEditEvent]] = {}
-        for row in found:
-            events.setdefault(row.memory_id, []).append(text_edit_event(row))
-        for memory_id in ids:
-            times = text_edit_times(events.get(memory_id, ()))
+            self._text_edit_unread.update(reads.unread)
+        for memory_id, times in reads.times.items():
             self._text_edited_at[memory_id] = times.last
             if times.unsure_until is not None:
                 self._text_edit_unsure[memory_id] = times.unsure_until

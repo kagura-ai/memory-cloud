@@ -343,6 +343,83 @@ async def test_an_older_memory_whose_recency_cannot_be_known_is_refused(db_sessi
         assert await edge_row(db, s.owner, newer.id, older.id) is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("carried", ["after", "before"])
+async def test_an_older_merge_copy_is_ordered_by_its_carried_edit_time(db_session, carried):
+    """#3051: a context-merge copy keeps its source's creation time, starts at
+    version 1 with a fresh ``updated_at`` and carries the time its source's
+    text was last edited. That time is its recency, as in the dedup merge: a
+    copy holding a correction made after the newer memory was written is not
+    put behind it, and one whose carried edit is earlier is linked even though
+    nothing tells when the revision log began."""
+    db = db_session
+    s = await scope(db)
+    base = _base()
+    shift = timedelta(hours=2) if carried == "after" else -timedelta(hours=2)
+    newer, older = await verified_pair(
+        db,
+        s,
+        created_at=base,
+        older_fields={
+            "carried_text_edited_at": base + shift,
+            "updated_at": base + timedelta(days=1),
+        },
+    )
+    report = await new_report(db, s, utcnow() - timedelta(hours=1))
+
+    with patch("services.sleep.supersede_apply.revision_log_began_query", _log_start(None)):
+        phase, result = await run_phase(db, s, report)
+
+    assert phase._text_edited_at[older.id] == base + shift
+    if carried == "after":
+        assert result.details["no_action_reasons"] == {"newer_target": 1}
+        assert await edge_row(db, s.owner, newer.id, older.id) is None
+    else:
+        assert result.details["applied"] == 1
+        assert await edge_row(db, s.owner, newer.id, older.id) is not None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_revision_read_drops_the_carried_time_as_dedup_does(db_session):
+    """An edited merge copy whose revision read fails on Postgres: the read is
+    rolled back to its savepoint, the run goes on, and the copy is compared by
+    its creation time with its logged edits unknown (``read_text_edit_times``),
+    so its later stamp leaves the pair alone."""
+    db = db_session
+    s = await scope(db)
+    base = _base()
+    newer, older = await verified_pair(
+        db,
+        s,
+        created_at=base,
+        older_fields={
+            "carried_text_edited_at": base + timedelta(hours=2),
+            "updated_at": base + timedelta(days=1),
+            "version": 2,
+        },
+    )
+    report = await new_report(db, s, utcnow() - timedelta(hours=1))
+
+    with (
+        patch(
+            "services.memory_versions.text_edit_events_query",
+            lambda ids: text("SELECT * FROM no_such_revision_table_3051"),
+        ),
+        patch(
+            "services.sleep.supersede_apply.revision_log_began_query",
+            _log_start(base - timedelta(days=30)),
+        ),
+    ):
+        phase, result = await run_phase(db, s, report)
+
+    assert result.details["no_action_reasons"] == {"ambiguous_recency": 1}
+    assert phase._text_edited_at[older.id] is None
+    assert older.id in phase._text_edit_unread
+    # The session is still usable after the savepoint's rollback.
+    assert await apply_actions(db, report.id) == []
+    assert await edge_row(db, s.owner, newer.id, older.id) is None
+
+
 # ------------------------------------------------- edges in another scope
 
 

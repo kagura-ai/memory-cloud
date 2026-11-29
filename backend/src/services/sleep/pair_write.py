@@ -44,15 +44,6 @@ def to_minute(dt: datetime) -> datetime:
     return dt.replace(second=0, microsecond=0)
 
 
-def edited_version(version: object) -> bool:
-    """A ``Memory.version`` above 1: an edit moved it at least once (#3019).
-
-    Anything that is not an int (a test double, a missing attribute) reads as
-    unedited, so no revision read is made for it.
-    """
-    return isinstance(version, int) and not isinstance(version, bool) and version > 1
-
-
 def recency_key(created_at: object, text_edited_at: object) -> datetime | None:
     """When a memory's text was last written: the later of ``created_at`` and
     its last logged text edit, else None (#1198, #3019).
@@ -60,9 +51,10 @@ def recency_key(created_at: object, text_edited_at: object) -> datetime | None:
     ``created_at`` alone misses an in-place edit: an edit keeps it, so the row
     holding the current fact can carry the older one. ``updated_at`` is not
     the recency: writes that change no text stamp it too. The edit time is
-    ``memory_versions.text_edit_times(...).last`` over the memory's
-    ``updated`` revisions; a memory with no logged text edit is compared by
-    its creation time. Dedup compares two keys at the minute
+    ``memory_versions.read_text_edit_times`` (``TextEditTimes.last``): the
+    memory's ``updated`` revisions walked from the time a context merge
+    carried to it (``Memory.carried_text_edited_at``, #3051); a memory with
+    no text edit known is compared by its creation time. Dedup compares two keys at the minute
     (:func:`to_minute`) and lets its tie rules decide an equal minute; the
     supersede-apply phase has no tie rule and refuses a later older memory at
     any precision.
@@ -105,8 +97,8 @@ async def recency_unknowable(
     no block put older text back on is left alone when the latest edit it may
     have restored (``loser_unsure_until``, ``TextEditTimes.unsure_until``) is
     later than the winner's recency. A context-merge copy starts at version 1
-    and its source's edits are logged under the source's id, so an edit made
-    there before the merge is not seen even after the log began.
+    and its source's edits are logged under the source's id; the last of them
+    travels on the copy (#3051) and counts as a logged edit here.
 
     Args:
         winner_recency: The winner's :func:`recency_key`; None tells nothing.

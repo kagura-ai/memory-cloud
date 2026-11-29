@@ -674,6 +674,93 @@ class TestTextRecency:
         assert _reasons(run) == {"newer_target": 1}
 
 
+class TestMergeCopyRecency:
+    """#3051 in the supersede apply phase: a context-merge copy starts at
+    version 1 with its source's creation time and a fresh ``updated_at``; the
+    time its source's text was last edited travels on it
+    (``carried_text_edited_at``) and is its recency, read through the same
+    ``read_text_edit_times`` the dedup merge uses."""
+
+    @pytest.mark.asyncio
+    async def test_both_reads_select_the_carried_time(self) -> None:
+        pairs = [_pair(0)]
+        db = _db_for(pairs)
+        await _run(db, pairs)
+        for stmt in db.statements[:2]:
+            names = {column.name for column in stmt.selected_columns}
+            assert "carried_text_edited_at" in names
+
+    @pytest.mark.asyncio
+    async def test_an_older_copy_carrying_a_later_edit_loses_nothing(self) -> None:
+        """The older memory's copy holds a correction made after the newer
+        memory was written: it is not put behind it, and no log is read."""
+        newer, older = _pair(0)
+        older.carried_text_edited_at = newer.created_at + timedelta(hours=1)
+        older.updated_at = newer.created_at + timedelta(days=2)
+        db = _db_for([(newer, older)], log_began=T0 - timedelta(days=90))
+        run = await _run(db, [(newer, older)])
+        assert _reasons(run) == {"newer_target": 1}
+        run.writer.assert_not_awaited()
+        assert db.revision_reads == []
+        assert run.phase._text_edited_at[older.id] == older.carried_text_edited_at
+
+    @pytest.mark.asyncio
+    async def test_an_older_copy_carrying_an_earlier_edit_is_ordered(self) -> None:
+        """Its fresh stamp is the merge's, not an unknown edit: the carried
+        time counts as a logged edit, so even with no log start the pair is
+        ordered and applied."""
+        newer, older = _pair(0)
+        older.carried_text_edited_at = newer.created_at - timedelta(hours=1)
+        older.updated_at = newer.created_at + timedelta(days=2)
+        db = _db_for([(newer, older)], log_began=None)
+        run = await _run(db, [(newer, older)])
+        assert run.result.details["applied"] == 1
+        assert db.revision_reads == []
+        assert db.log_reads == 0
+
+    @pytest.mark.asyncio
+    async def test_a_newer_copy_carrying_a_later_edit_wins(self) -> None:
+        """Created before the older memory, but its text was written after it."""
+        newer, older = _pair(0, older_after=True)
+        newer.carried_text_edited_at = older.created_at + timedelta(hours=1)
+        run = await _run(_db_for([(newer, older)]), [(newer, older)])
+        assert run.result.details["applied"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_newer_copy_without_a_carried_time_keeps_its_creation(self) -> None:
+        newer, older = _pair(0, older_after=True)
+        run = await _run(_db_for([(newer, older)]), [(newer, older)])
+        assert _reasons(run) == {"newer_target": 1}
+
+    @pytest.mark.asyncio
+    async def test_an_edited_copy_walks_its_edits_from_the_carried_time(self) -> None:
+        newer, older = _pair(0)
+        older.carried_text_edited_at = newer.created_at - timedelta(hours=2)
+        edits = [_text_edit(older, newer.created_at + timedelta(minutes=10))]
+        run = await _run(_db_for([(newer, older)], revisions=edits), [(newer, older)])
+        assert _reasons(run) == {"newer_target": 1}
+
+    @pytest.mark.asyncio
+    async def test_a_failed_read_drops_the_carried_time_as_dedup_does(self) -> None:
+        """An edited copy whose revision read fails: its carried time is not
+        used either (an edit of the copy may be later), it is compared by its
+        creation time and, with a later stamp, left alone as unknowable."""
+        newer, older = _pair(0)
+        older.version = 2
+        older.carried_text_edited_at = newer.created_at + timedelta(hours=1)
+        older.updated_at = newer.created_at + timedelta(days=2)
+        db = _db_for(
+            [(newer, older)],
+            revision_error=RuntimeError("revision read failed"),
+            log_began=T0 - timedelta(days=90),
+        )
+        run = await _run(db, [(newer, older)])
+        assert _reasons(run) == {"ambiguous_recency": 1}
+        assert run.phase._text_edited_at[older.id] is None
+        assert older.id in run.phase._text_edit_unread
+        run.writer.assert_not_awaited()
+
+
 # ---------------------------------------------------------- judged heads
 
 
