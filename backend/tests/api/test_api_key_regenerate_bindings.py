@@ -38,10 +38,17 @@ NEW_PID = "akey_" + "n" * 22
 
 @pytest.fixture(autouse=True)
 def _owner_holds_workspace():
-    """The key's owner holds its workspace (#2928); the db below is mocked.
-    The condition itself is covered on real rows in
+    """The key's owner holds its workspace, or for a public-bound key the
+    workspace of its bound context (#2928); the db below is mocked. The
+    condition itself is covered on real rows in
     ``tests/integration/test_config_api_keys_workspace_membership_db.py``."""
-    with patch("api.routes.api_keys.key_owner_holds_workspace", new=AsyncMock(return_value=True)):
+    with (
+        patch("api.routes.api_keys.key_owner_holds_workspace", new=AsyncMock(return_value=True)),
+        patch(
+            "api.routes.api_keys.bound_key_owner_holds_context_workspace",
+            new=AsyncMock(return_value=True),
+        ),
+    ):
         yield
 
 
@@ -86,6 +93,8 @@ def _db(old_key) -> MagicMock:
     db.execute = AsyncMock(
         return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=old_key))
     )
+    # #3052: the key's workspace, read before the rotation's locks.
+    db.scalar = AsyncMock(return_value=getattr(old_key, "workspace_id", None))
     db.flush = AsyncMock()
     db.commit = AsyncMock()
     return db

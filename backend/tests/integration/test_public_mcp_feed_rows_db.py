@@ -88,7 +88,7 @@ ROWS: dict[str, tuple[str, str, int, FeedRecord | None]] = {
     "edited": (_json(_product("p2")), FEED_RECORD_SOURCE, 2, None),
     "hand": (_json(_product("p3")), "mcp_remember", 1, None),
     "oversize": (_sized("p4", FEED_RECORD_MAX_BYTES + 5_000), FEED_RECORD_SOURCE, 1, None),
-    "extra_key": (_json(_product("p5", color="red")), FEED_RECORD_SOURCE, 1, None),
+    "extra_key": (_json(_product("p5", colour="red")), FEED_RECORD_SOURCE, 1, None),
     "plain": ("A plain resource text.", FEED_RECORD_SOURCE, 1, None),
     "exact": (
         _sized("p6", FEED_RECORD_MAX_BYTES),
@@ -109,7 +109,46 @@ ROWS: dict[str, tuple[str, str, int, FeedRecord | None]] = {
         1,
         FeedRecord("product", "Trail shoe p9", None),
     ),
+    # #3055: the kinds and product fields of record schema version 2.
+    "v2_product": (
+        _json(_product("p10", color="Blue", attributes='{"fit":["slim"]}', size="42")),
+        FEED_RECORD_SOURCE,
+        1,
+        FeedRecord("product", "Trail shoe p10", "https://example.com/p/p10"),
+    ),
+    "page": (
+        _json(
+            {
+                "record_type": "page",
+                "external_id": "about-1",
+                "title": "About",
+                "heading": "History",
+                "body": "Since 1990.",
+                "url": "https://example.com/about",
+            }
+        ),
+        FEED_RECORD_SOURCE,
+        1,
+        FeedRecord("page", "About \u2014 History", "https://example.com/about"),
+    ),
+    "review_titled": (
+        _json({"record_type": "review", "external_id": "r-1", "body": "Great.", "title": "Comfy"}),
+        FEED_RECORD_SOURCE,
+        1,
+        FeedRecord("review", "Comfy", None),
+    ),
+    "review_untitled": (
+        _json({"record_type": "review", "external_id": "r-2", "body": "Great."}),
+        FEED_RECORD_SOURCE,
+        1,
+        # No title and no product name: still a review, shown with the stored label.
+        FeedRecord("review", None, None),
+    ),
 }
+
+
+# The documents the usage keys name (the resolver's inputs).
+DOC_KEYS = ("doc-product", "doc-faq", "doc-twin", "doc-gone", "doc-plain", "doc-review_untitled")
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -175,11 +214,17 @@ async def published(world: World) -> dict[str, Any]:
         s.add_all(rows.values())
         await s.flush()
         ids = {name: m.id for name, m in rows.items()}
-        for dst, weight in (("faq", 0.9), ("plain", 0.5), ("edited", 0.3)):
+        for src, dst, weight in (
+            ("product", "faq", 0.9),
+            ("product", "plain", 0.5),
+            ("product", "edited", 0.3),
+            ("review_titled", "review_untitled", 0.8),
+            ("review_titled", "faq", 0.4),
+        ):
             s.add(
                 NeuralMemoryEdge(
                     user_id=w.owner,
-                    src_id=ids["product"],
+                    src_id=ids[src],
                     dst_id=ids[dst],
                     workspace_id=w.ws,
                     context_id=w.ctx["a1"],
@@ -200,7 +245,7 @@ async def published(world: World) -> dict[str, Any]:
         public_id = endpoint.public_id
         endpoint_id = endpoint.id
         key = get_settings().audit_hmac_key
-        for doc in ("doc-product", "doc-faq", "doc-twin", "doc-gone", "doc-plain"):
+        for doc in DOC_KEYS:
             s.add(
                 PublicMcpDocKey(
                     resource_pk=w.resource_pk["a1"],
@@ -280,6 +325,43 @@ async def test_reference_and_explore_on_real_rows(published, monkeypatch) -> Non
     ]
 
 
+async def test_a_review_is_marked_on_reference_and_explore_with_or_without_a_label(
+    published, monkeypatch
+) -> None:
+    """#3055 (C3): every public surface that shows a review row names its kind."""
+    w: World = published["world"]
+    ids: dict[str, UUID] = published["ids"]
+    async with w.factory() as s:
+        endpoint = await load_serving_endpoint(s, published["public_id"])
+    assert endpoint is not None
+    async with _sessions(w, monkeypatch):
+        ref = await tools.public_reference(endpoint, {"memory_id": str(ids["review_untitled"])})
+        head = json.loads(ref.content[0].text)["memory"]
+        explored = await tools.public_explore(endpoint, {"memory_id": str(ids["review_titled"])})
+        exploration = json.loads(explored.content[0].text)["exploration"]
+    # No title and no product name: the stored label, never the body.
+    assert (head["summary"], head["type"]) == (LABEL, "review")
+    assert "source_url" not in head
+    assert exploration["seed"] == {
+        "memory_id": str(ids["review_titled"]),
+        "doc_id": "doc-review_titled",
+        "summary": "Comfy",
+        "type": "review",
+    }
+    assert [
+        {k: v for k, v in item.items() if k != "memory_id"} for item in exploration["related"]
+    ] == [
+        {
+            "doc_id": "doc-review_untitled",
+            "summary": LABEL,
+            "type": "review",
+            "hop": 1,
+            "edge_type": "related_to",
+        },
+        {"doc_id": "doc-faq", "summary": FAQ["question"], "hop": 1, "edge_type": "related_to"},
+    ]
+
+
 async def _scoped(s: AsyncSession, w: World, endpoint_id: UUID) -> ScopedResource:
     return ScopedResource(
         resource_pk=w.resource_pk["a1"],
@@ -297,10 +379,7 @@ async def test_resolver_follows_recall_and_reads_one_row_per_document(
 ) -> None:
     w: World = published["world"]
     secret = get_settings().audit_hmac_key
-    keys = {
-        doc: doc_key(w.resource_pk["a1"], doc, secret)
-        for doc in ("doc-product", "doc-faq", "doc-twin", "doc-gone", "doc-plain")
-    }
+    keys = {doc: doc_key(w.resource_pk["a1"], doc, secret) for doc in DOC_KEYS}
     unknown = "0" * 32
     counts: list[int] = []
     original = AsyncSession.execute
@@ -331,10 +410,12 @@ async def test_resolver_follows_recall_and_reads_one_row_per_document(
         "source_url": "https://example.com/p/t-new",
     }
     assert docs[keys["doc-plain"]] == {"title": LABEL, "source_url": None}
+    # A review without title or product name: the stored label (C5), never the body.
+    assert docs[keys["doc-review_untitled"]] == {"title": LABEL, "source_url": None}
     assert docs[keys["doc-gone"]] is None
     assert docs[unknown] is None
     # The memory statement returned one row per document (doc-twin has two rows).
-    assert counts == [4]
+    assert counts == [5]
 
 
 async def test_core_resolver_equals_the_wrapper(published) -> None:

@@ -44,7 +44,7 @@ API keys come in three scoping shapes:
 
 Public-bound keys are immutable: to change which context a key attributes to, revoke the key and create a new one. They cannot also be workspace-scoped (DB CHECK constraint).
 
-A workspace-scoped key (agent and connector keys included) authenticates only while its owner holds the workspace: the workspace is not deleted, and the owner is the workspace's owner or has a membership row in it (any role, with or without a plan seat). Otherwise it answers like an unknown key: `401` on REST, and MCP refuses the request at authentication ([#2928](https://github.com/kagura-ai/memory-cloud/issues/2928)). Minting one requires a membership row in the workspace of the path.
+A workspace-scoped key (agent and connector keys included) authenticates only while its owner holds the workspace: the workspace is not deleted, and the owner is the workspace's owner or has a membership row in it (any role, with or without a plan seat). Otherwise it answers like an unknown key: `401` on REST, and MCP refuses the request at authentication ([#2928](https://github.com/kagura-ai/memory-cloud/issues/2928)). Minting one requires a membership row in the workspace of the path. A public-bound key follows the same rule for the workspace of its bound context: it is accepted only while that workspace is not deleted and the key's owner is its owner or has a membership row in it; otherwise the public routes answer like an unknown key (`401`). Removing a member deletes the member's public-bound keys of that workspace's contexts ([#3047](https://github.com/kagura-ai/memory-cloud/pull/3047)).
 
 A connector key (a connector's write key: linked to its connector, or named `connector:…`) is accepted by no REST route: a route that authenticates an API key answers `403` `AUTH-204` "This credential is not accepted on this route", and a refused key is never tried as a browser session the request may also carry; the public context routes (`/api/v1/public/{context_id}/search`, `/info`) accept only public-bound keys and answer their own `403` `AUTH-101`. On MCP it calls the connector worker's tools only ([MCP tools › Connector keys](mcp-tools.md#connector-keys), [#2929](https://github.com/kagura-ai/memory-cloud/issues/2929)).
 
@@ -213,6 +213,36 @@ Store a new memory with 3-layer architecture (summary, context_summary, details)
   "created_at": "2025-11-22T10:30:00Z"
 }
 ```
+
+**Refused at the workspace's memory limit** (`429 QUOTA-001`, [#3022](https://github.com/kagura-ai/memory-cloud/issues/3022)):
+
+```json
+{
+  "error": "QUOTA-001",
+  "message": "Memory quota exceeded. Current: 1000, Limit: 1000 (free plan + addons). 12 of your memories in this context are over 180 days old and were never delivered.",
+  "details": {
+    "gate": "quota",
+    "quota_type": "memories",
+    "current": 1000,
+    "limit": 1000,
+    "current_plan": "free",
+    "required_plan": "basic",
+    "required_plan_display": "M",
+    "feature": null,
+    "resets_at": null,
+    "remedies": ["cleanup", "upgrade"],
+    "never_delivered_count": 12
+  }
+}
+```
+
+`never_delivered_count` is how many of your own memories in the target context are never
+delivered (the `total` of `GET /api/v1/memory/list?context_id=…&never_delivered=true`); it is
+left out when it could not be read, and the message names it only when it is above 0.
+`remedies` is `["cleanup", "upgrade"]`, `["cleanup", "admin"]` (no billing on this deployment)
+or `["cleanup"]` (top tier). The daily creation limit answers `QUOTA-001` with
+`quota_type: "memories_per_day"` and `resets_at` instead. See
+[error responses](api-surface-1.0/error-responses.md#the-total-memory-cap-3022).
 
 **Example (Python):**
 
@@ -1274,7 +1304,8 @@ Workspace owner only (session or owner API key). Publishes a resource's public c
 | `POST /api/v1/workspaces/{workspace_id}/sync-installations/{installation_id}/publication-text` | Experimental ([#2995](https://github.com/kagura-ai/memory-cloud/issues/2995)): a managing application, acting for the canonical owner with the installation's browser client and an `integrations:manage` OIDC token, sets the description and usage guide (not the name) of the installation's endpoint, with the binding last read; advertised as `public.text.operations.v1`. Same limits, blank handling and `integration.updated` record as `PATCH`, plus the acting client. See [Workspace sync installations](ops/workspace-sync-installations.md) |
 | `DELETE /api/v1/resources/{resource_id}/public-mcp` | Unpublish → `204`; `404` when none is live. Publishing again mints a new address |
 | `GET /api/v1/resources/{resource_id}/public-mcp/usage-health` | Usage event health ([#2678](https://github.com/kagura-ai/memory-cloud/issues/2678)): `{resource_id, endpoint_id, window_hours, events, outcomes, gaps: {count, dropped_events, last_gap_at}, writer: {enabled, queue_depth, queue_capacity, dropped_since_start, last_flush_at, last_flush_ok, process_local}, retention_days}`. `endpoint_id` is the live endpoint (`null` when unpublished); `events` / `outcomes` count its calls of the last 24 hours; `gaps` are the deployment's gap rows in that window (events the server could not record); `writer` is the answering API process only. `404` for a slug of another workspace. See [Public MCP usage events](public-mcp-usage-events.md) |
-| `GET /api/v1/resources/{resource_id}/public-mcp/usage-stats?days=7` | Usage statistics of the live endpoint ([#3035](https://github.com/kagura-ai/memory-cloud/issues/3035)), workspace owner: `{resource_id, endpoint_id, window_days, first_day, last_day, retention_days, recording_enabled, totals: {calls, searches, search_outcomes}, days: [{date, calls, searches, search_outcomes}], documents: {status, publication_serving, searches_scanned, scan_limit, items: [{doc_key, searches, best_rank, title, source_url}]}, generated_at}`. Calls to the public MCP endpoint per UTC day (`days` 1–90, at most the retention); searches through the REST public search are not included, and answers a cache in front of the endpoint served are not counted. Calls, not visitors. `title` / `source_url` only while the endpoint serves. `404` (one body) for an unknown slug, a resource without a live endpoint or a context the credential cannot read; `422` for `days` out of range; `429` `RATE-001` (30 reads per minute per workspace) and `503` `usage_stats_unavailable` with `Retry-After: 60`. See [Statistics for the owner](public-mcp-usage-events.md#statistics-for-the-owner) |
+| `GET /api/v1/resources/{resource_id}/public-mcp/usage-stats?days=7` | Usage statistics of the live endpoint ([#3035](https://github.com/kagura-ai/memory-cloud/issues/3035)), workspace owner: `{resource_id, endpoint_id, window_days, first_day, last_day, retention_days, recording_enabled, rest_recording_enabled, visitors: {status, counting_enabled}, totals: {calls, searches, search_outcomes, calls_by_route, searches_by_route, searches_answered_by_route, calls_by_caller}, days: [{date, calls, searches, search_outcomes, calls_by_route, searches_by_route, searches_answered_by_route, calls_by_caller, visitors}], documents: {status, publication_serving, searches_scanned, scan_limit, scanned_since, items: [{doc_key, searches, best_rank, title, source_url}]}, generated_at}`. Per UTC day (`days` 1–90, at most the retention): calls to the public MCP endpoint and, while `PUBLIC_SEARCH_TELEMETRY_ENABLED` is on, REST public searches of the context made with a key bound to it (route `mcp` / `rest`, caller `anonymous` / `bound_key`); anonymous REST public searches are not included, and answers a cache in front of the server served are not counted. `days[].visitors` is the number of distinct visitor values servers reported with a bound key that UTC day (null when they could not be read); there is no window total. `documents.scanned_since` is the time of the oldest search the list is based on. `title` / `source_url` only while the endpoint serves. `404` (one body) for an unknown slug, a resource without a live endpoint or a context the credential cannot read; `422` for `days` out of range; `429` `RATE-001` (30 reads per minute per workspace) and `503` `usage_stats_unavailable` with `Retry-After: 60`. See [Statistics for the owner](public-mcp-usage-events.md#statistics-for-the-owner) |
+| `GET /api/v1/workspaces/{workspace_id}/sync-installations/{installation_id}/publication-usage-stats?days=7` | Experimental ([#3035](https://github.com/kagura-ai/memory-cloud/issues/3035)): the same statistics body for the endpoint a synchronization installation's binding names, for the canonical owner with the installation's browser client and a `workspaces:read` OIDC token; advertised as `public.usage.stats.v1`. Same read, time budget and per-workspace reads per minute as the route above. `403` `owner_required` for a current member who is not the canonical owner and reaches the installation; `404` `not_found` for anyone else and for an installation whose endpoint is not live; `400` `invalid_request` for `days` out of range or another query key. See [Workspace sync installations](ops/workspace-sync-installations.md) |
 
 Response: `{public_id, endpoint_path, resource_id, context_id, public_name, public_description, public_usage_guide, created_at, updated_at, serving, usage_budget}`. `endpoint_path` is a path on this deployment; `serving` is true while `MCP_PUBLIC_ENDPOINTS_ENABLED` is on and the context is still public and bound to the resource.
 
@@ -1373,6 +1404,16 @@ The response, and each row of `GET /api/v1/workspace-connectors`, carries `unrou
 
 ---
 
+### Staged feed synchronization: record schema versions
+
+The worker and human feed routes of a synchronization installation are described in [Staged feed synchronization](ops/staged-feed-sync.md) (OIDC and installation-bound worker tokens, fixed `{"error": "<code>"}` envelopes). Record schema version 2 ([#3055](https://github.com/kagura-ai/memory-cloud/issues/3055)) adds the `page` and `review` kinds and ten product fields; each installation is validated against the schema it stores.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/sync/installations/{installation_id}/schema` | Worker (`schema:read`): the stored schema's definitions, kinds and limits. Version 1's answer is unchanged; version 2's `limits` also carry `record_bytes`, `field_chars` and `attributes`. `409` `RES-002` without a registered stored schema |
+| `PUT /api/v1/sync/installations/{installation_id}/runs/{run_id}/chunks/{chunk_index}` | A refused record answers `400` `{"error":"invalid_record","record":n,"field":"...","reason":"..."}`; `field` is absent for `record_too_large` and for an unknown key that is not a field name of the installation's version; `reason` is one of 37 codes |
+| `POST /api/v1/workspaces/{workspace_id}/sync-installations/{installation_id}/schema/upgrade` | A current Context Editor with an `integrations:manage` OIDC token upgrades the installation to version 2 with `{"target_schema_version":2,"expected":{"schema_version","schema_hash","generation"}}` → `200` `{schema_hash, schema_version, generation, changed}` (`changed: false` when already on version 2). `404` while `sync.schema.v2` is not advertised (`SYNC_SCHEMA_V2_ENABLED` off); `409` `RES-002` for a changed snapshot or no / an unregistered stored schema; `409` `sync_schema_upgrade_runs_active` while a run of the installation is active. One-way; clears the installation's resume candidates and preview; the generation is not changed |
+
 ## Public Read API
 
 `POST /api/v1/public/{context_id}/search` and `GET /api/v1/public/{context_id}/info` expose `is_public=true` contexts to anonymous and attributed callers (Issue #238, extended by Issue #626).
@@ -1387,7 +1428,12 @@ curl -X POST https://memory.example.com/api/v1/public/CTX_UUID/search \
 
 Rate-limited to **50 requests/minute per context**, shared across all anonymous callers. The bucket is `public_search:{ctx}:minute` in Redis. The shared quota means a single noisy client can saturate the bucket — that's the gap public-bound API keys fill.
 
-When the operator enables the public usage budget (`MCP_PUBLIC_USAGE_BUDGET_ENABLED`, [#2805](https://github.com/kagura-ai/memory-cloud/issues/2805)), an anonymous search of a context that has a live public MCP endpoint also spends that workspace's seven-day budget, shared with its public MCP endpoints: over it the search answers `429` `usage_budget_exhausted` with `Retry-After` (60–3600 s), and when the budget cannot be charged — or the per-minute bucket cannot be read — `503` `temporarily_unavailable` with `Retry-After: 60`. A request with a bound key is never charged; the route does not read the session cookie, so a signed-in request is bucketed, paused and charged like an anonymous one, and reranks only with a bound key ([#2823](https://github.com/kagura-ai/memory-cloud/issues/2823)). A context without a live publication is not counted. Contract: [Public usage budget](public-usage-budget.md).
+When the operator enables the public usage budget (`MCP_PUBLIC_USAGE_BUDGET_ENABLED`, [#2805](https://github.com/kagura-ai/memory-cloud/issues/2805)), an anonymous search of a context that has a live public MCP endpoint also spends that workspace's seven-day budget, shared with its public MCP endpoints: over it the search answers `429` `usage_budget_exhausted` with `Retry-After` (60–3600 s), and when the budget cannot be charged — or the per-minute bucket cannot be read — `503` `temporarily_unavailable` with `Retry-After: 60`. A request with a bound key is never charged; the route does not read the session cookie, so a signed-in request is bucketed, paused and charged like an anonymous one ([#2823](https://github.com/kagura-ai/memory-cloud/issues/2823)). A context without a live publication is not counted. Contract: [Public usage budget](public-usage-budget.md).
+
+### Results ([#3035](https://github.com/kagura-ai/memory-cloud/issues/3035))
+
+- **No caller is reranked.** `use_rerank` is accepted and ignored (it is marked deprecated in the schema), with or without a key.
+- **Each row once, only the context's live rows.** The search fetches twice `limit`, answers each row once (at its first position), and returns only rows that live in the context and are not deleted, at most `limit`. A search can therefore return fewer results than `limit`; `count` is the number returned. When that check cannot be read, the results are returned without it (each row still once).
 
 ### Attributed access (with public-bound API key)
 
@@ -1403,21 +1449,41 @@ When the bound key matches the URL context (CWE-639 IDOR guard fires otherwise w
 - **Per-key rate-limit bucket** (`public_bound_key:{key_id}:minute`) sized by the workspace plan's `bound_public_calls_per_minute` (PRO default: 100/min).
 - **Per-key audit attribution** in `usage_stats` (`api_key_id` populated alongside `context_id` and `workspace_id`).
 - **Independent revocation** — the key can be deleted without flipping `is_public=false` on the context.
+- **Last-used time** — the key's last-used time is updated once it passes the context check (`404` / `403` above), before the search runs, also when its own per-minute limit or its plan then refuses the search. A key refused before that keeps its row unchanged.
+- **Owner statistics** ([#3035](https://github.com/kagura-ai/memory-cloud/issues/3035)) — while the operator switch `PUBLIC_SEARCH_TELEMETRY_ENABLED` is on, a search made with the bound key of a context whose public MCP endpoint is serving is recorded for the owner's statistics of that endpoint (route `rest`, caller `bound_key`; see [Statistics for the owner](public-mcp-usage-events.md#statistics-for-the-owner)). Anonymous searches, and searches of a context without a serving endpoint, are not recorded.
 
 The bound key MUST be created with `bound_context_id` set (see API Keys Management); a regular owner-scoped or workspace-scoped key passed here is rejected with `403`.
+
+### Visitors (`Kagura-Visitor`)
+
+A server calling with a bound key may send the header `Kagura-Visitor: <value>`, one per search, so the owner's statistics can count distinct visitors per UTC day ([#3035](https://github.com/kagura-ai/memory-cloud/issues/3035)):
+
+```bash
+curl -X POST https://memory.example.com/api/v1/public/CTX_UUID/search \
+  -H "Authorization: Bearer kagura_xxxxxxxxxxxx" \
+  -H "Kagura-Visitor: 3f9c2a7d-visit" \
+  -H "Content-Type: application/json" \
+  -d '{"query": "What is Hebbian learning", "limit": 3}'
+```
+
+- The value is 1–64 characters of `[A-Za-z0-9_-]`, sent once. A malformed value or a repeated header is ignored (the search is served as usual, never refused); no header means no visitor.
+- The server turns the value at once into a key valid for one UTC day and one endpoint and never stores or logs it as sent. Use a random value per visitor or per visit; never a user id, an e-mail address or anything else that names a person. Your application decides what one visitor is: one value per page view counts page views.
+- It is read only with a bound key, while the operator switch is on, on a plan that gives bound keys an allowance, for a context whose public MCP endpoint is serving. An anonymous caller's header is never read.
+- Only answered searches count a visitor.
 
 ### Error matrix
 
 | Condition | Status |
 |---|---|
-| Context not found | `404` |
+| Context not found, deleted, or of a deleted workspace | `404` |
 | Context is not public | `403` |
-| API key supplied but invalid / expired | `401` |
+| API key supplied but invalid / expired, or public-bound while the workspace of its bound context is deleted or its owner no longer owns or belongs to it (checked before the context) | `401` |
 | API key is not public-bound | `403` |
 | API key is bound to a different context (CWE-639) | `403` |
-| Per-key / shared rate limit exhausted | `429` |
+| Per-key / shared rate limit exhausted | `429` `RATE-001`; `details.reason` (#3035): `anonymous_limit` (the context's shared bucket), `pre_auth_limit` (requests with `Authorization` per context, also on `/info`, counted before the key is verified; a search whose public-bound key verified and whose own per-key limit admitted it gives its count back, so valid keys do not use this limit up with searches, [#3054](https://github.com/kagura-ai/memory-cloud/issues/3054); a `/info` request with `Authorization` still counts, valid key or not, and never gives its count back, because `/info` has no per-key limit), `key_limit` (the bound key's own bucket), `key_not_provisioned` (the plan gives bound keys no allowance) |
 | Public usage budget exhausted (anonymous, published context, #2805) | `429` `usage_budget_exhausted` |
-| Public usage budget could not be charged (#2805) | `503` `temporarily_unavailable` |
+| Public usage budget could not be charged (#2805) | `503` `temporarily_unavailable` (`Retry-After: 60`) |
+| The workspace cannot run searches for now (#3035) | `503` `temporarily_unavailable` (`Retry-After: 300`), no reason given |
 
 ---
 
@@ -1917,7 +1983,7 @@ Permanently delete an API key (Admin only).
 
 `key_id` is the key's public id from the list or create response: `akey_` followed by 22 letters and digits. The integer database id is not accepted (an integer path id returns `422`), and a key that is not yours returns the same `404` as one that does not exist. The same applies to `/revoke`, `/regenerate` and `/stats`, to the share-key, resource-token and invitation routes (`skey_…`, `rtok_…`, `winv_…`), and to `DELETE /api/v1/workspaces/{workspace_id}/members/{user_id}/credentials/api-keys/{key_id}`.
 
-`/regenerate` of a workspace-scoped key also returns that `404` while the key's owner does not hold the workspace (the condition under which the key authenticates, [#2928](https://github.com/kagura-ai/memory-cloud/issues/2928)). Deleting or revoking your own key always works; the workspace's operation history records it only while you hold that workspace.
+`/regenerate` of a workspace-scoped key also returns that `404` while the key's owner does not hold the workspace (the condition under which the key authenticates, [#2928](https://github.com/kagura-ai/memory-cloud/issues/2928)), and so does `/regenerate` of a public-bound key while its owner does not hold the workspace of its bound context or that context is deleted ([#3047](https://github.com/kagura-ai/memory-cloud/pull/3047)). Deleting or revoking your own key always works; the workspace's operation history records it only while you hold that workspace.
 
 **Response:**
 
@@ -2827,7 +2893,7 @@ Discover related memories via graph traversal.
 
 ### 6. list_my_bindings
 
-List your public-bound API keys (read-only introspection, Issue #629). Returns the bindings you own — keys attributed to a single public context for per-key rate-limit, audit, and revoke. Revoked keys are excluded; `key_prefix` is omitted (use `describe_binding`). Takes no arguments.
+List your public-bound API keys (read-only introspection, Issue #629). Returns the bindings you own — keys attributed to a single public context for per-key rate-limit, audit, and revoke. Revoked keys are excluded, and so are keys bound to a deleted context or to a context of a workspace that is deleted or that you no longer own or belong to; `key_prefix` is omitted (use `describe_binding`). Takes no arguments.
 
 ```python
 {
@@ -2841,7 +2907,7 @@ List your public-bound API keys (read-only introspection, Issue #629). Returns t
 
 ### 7. describe_binding
 
-Describe one of your bindings by **exactly one** of `key_id` (the key's public id, `akey_…`, from `list_my_bindings`) or `context_id` (UUID). An integer `key_id` returns `invalid_arguments`. The result is scoped to keys you own; an unknown or not-yours selector returns a uniform `binding_not_found`. Adds `key_prefix` to the `list_my_bindings` shape. No secret is ever returned.
+Describe one of your bindings by **exactly one** of `key_id` (the key's public id, `akey_…`, from `list_my_bindings`) or `context_id` (UUID). An integer `key_id` returns `invalid_arguments`. The result is scoped to keys you own and lists them as `list_my_bindings` does; an unknown or not-yours selector, or a binding that tool leaves out, returns a uniform `binding_not_found`. Adds `key_prefix` to the `list_my_bindings` shape. No secret is ever returned.
 
 ```python
 {

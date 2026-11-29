@@ -40,7 +40,7 @@ RAW_EXPORTABLE_TABLES: frozenset[str] = frozenset(
         "resources",  # connected source-of-truth resources
         "resource_events",  # ingested raw source events
         "resource_schemas",  # user-registered resource schemas
-        "sync_records",  # approved canonical product/FAQ fields
+        "sync_records",  # approved canonical feed record fields
         # Raw staging: the records are cleared on commit, abort and expiry; the
         # receipt rows (digest, sizes) stay with their run and are deleted with
         # a run that never committed, 30 days after its upload window (#2916).
@@ -147,6 +147,17 @@ OPERATIONAL_TABLES: frozenset[str] = frozenset(
         "public_mcp_usage_events",
         "public_mcp_doc_keys",
         "public_mcp_usage_retention",
+        # Per-day distinct visitor keys of a public endpoint (#3035): an HMAC
+        # of a value a server reported with a key bound to the context, the
+        # UTC day and the endpoint. No person, call, time or key column; no
+        # foreign key; aged out with the usage events.
+        "public_mcp_daily_visitors",
+        # Per-day counts of those usage events (#3053): endpoint, workspace,
+        # UTC day, tool, outcome, route, caller and a number; the closed-day
+        # marks say which days are complete. No person, content or key; no
+        # foreign key; aged out with the usage events.
+        "public_mcp_usage_day_counts",
+        "public_mcp_usage_closed_days",
         # Workspace-wide seven-day budget of anonymous public calls (#2805):
         # the workspace id, the running period's start, count and number. No
         # person, no address, no content; cascades with the workspace.

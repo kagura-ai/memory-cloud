@@ -54,7 +54,7 @@ feature-development time, not discovered at export time.
 | `contexts` | User-authored container name/description |
 | `resources` | Connected source-of-truth resources |
 | `resource_events` | Ingested raw source events |
-| `sync_records` | Canonical approved product/FAQ fields and their feed provenance |
+| `sync_records` | Canonical approved feed record fields (products, FAQ, page sections, reviews) and their feed provenance |
 | `sync_chunks` | Temporary raw staging; bodies are cleared on commit, abort and expiry; the receipt rows of a run that never committed are deleted with it 30 days after its upload window |
 | `sync_resume_candidates` | Strict source snapshots for explicit manual-to-feed resume; finite lifetime |
 | `sync_resume_previews` | Finite human diff: authored summaries, exact hashes and approved public fields |
@@ -113,7 +113,7 @@ survive ownership transfer. Expiring or replacing rights never deletes content.
 Synchronization service registration (`sync_services`), bounded owner consent
 (`sync_authorizations`) and retained workspace target bindings
 (`sync_installations`) are operational control-plane data. They contain no
-worker credentials, product/FAQ bodies or learned signal and do not enter raw
+worker credentials, feed record bodies or learned signal and do not enter raw
 exports. Historical approver identity is nullable and cleared on account
 deletion; workspace deletion cascades consent and installation records.
 
@@ -147,6 +147,26 @@ The workspace-wide seven-day budget of anonymous public calls
 workspace with the running period's start, count and number. It contains no
 person, address, client identifier or content, never enters exports and
 cascades with workspace deletion.
+
+The daily visitors of a public endpoint (`public_mcp_daily_visitors`, #3035)
+are operational usage state: one row per endpoint, UTC day and visitor key,
+where the key is an HMAC of a value a server reported with a key bound to the
+context, the day and the endpoint (the value itself is never stored), plus the
+workspace id. No person, call, time-of-day or API-key column and no foreign
+key; never exported. The rows age out with the usage events
+(`MCP_PUBLIC_TELEMETRY_RETENTION_DAYS`); account erasure has nothing to remove
+from them, and on a workspace's hard delete they age out the same way.
+
+The per-day counts of public usage events (`public_mcp_usage_day_counts`,
+#3053) and the closed-day marks (`public_mcp_usage_closed_days`) are
+operational usage state as well: one row per endpoint, UTC day, workspace,
+tool, outcome, route (`mcp` or `rest`) and caller kind (`anonymous` or
+`bound_key`) with the number of calls, and one row per UTC day whose counts
+are complete. No person, content, document, API-key or visitor column and no
+foreign key; never exported. The 04:50 UTC usage purge deletes the counts and
+marks of the days past `MCP_PUBLIC_TELEMETRY_RETENTION_DAYS` with the events;
+account erasure has nothing to remove from them, and on a workspace's hard
+delete they age out the same way.
 
 Derived signal is *supposed* to act on every query — that is its value. The
 ban is on **bulk portability**, not on serving:

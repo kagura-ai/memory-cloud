@@ -165,7 +165,7 @@ def test_non_string_content_is_not_a_record() -> None:
 @pytest.mark.parametrize(
     "record",
     [
-        _product(color="red"),  # one key outside the closed set
+        _product(colour="red"),  # one key outside the closed set (any version)
         _faq(title="A product field on a FAQ"),
         {k: v for k, v in _product().items() if k != "external_id"},
         {k: v for k, v in _product().items() if k != "url"},  # product requires url
@@ -252,13 +252,18 @@ def test_source_is_the_indexer_source() -> None:
     assert FEED_RECORD_SOURCE == INDEXER_SOURCE
 
 
-def test_kinds_are_the_feed_kinds_and_the_contract_sets() -> None:
+def test_kinds_are_the_feed_kinds_and_the_registered_sets() -> None:
+    """Every registered version's kinds; a kind's fields are the union over the versions."""
     kinds = set(typing.get_args(contract.FeedConfig.model_fields["kind"].annotation))
     assert set(feed_record._KINDS) == kinds
-    assert feed_record._KINDS["product"][0] is contract.PRODUCT
-    assert feed_record._KINDS["product"][1] is contract.PRODUCT_REQUIRED
-    assert feed_record._KINDS["faq"][0] is contract.FAQ
-    assert feed_record._KINDS["faq"][1] is contract.FAQ_REQUIRED
+    for kind in kinds:
+        sets = [entry.kinds[kind] for entry in contract.REGISTRY.values() if kind in entry.kinds]
+        assert feed_record._KINDS[kind][:2] == (
+            frozenset().union(*(allowed for allowed, _ in sets)),
+            frozenset.intersection(*(required for _, required in sets)),
+        )
+    assert contract.SCHEMA_V1.kinds["product"] == (contract.PRODUCT, contract.PRODUCT_REQUIRED)
+    assert contract.SCHEMA_V1.kinds["faq"] == (contract.FAQ, contract.FAQ_REQUIRED)
     assert FEED_RECORD_MAX_BYTES == contract.MAX_RECORD_BYTES
 
 
@@ -280,7 +285,9 @@ def test_kinds_are_the_feed_kinds_and_the_contract_sets() -> None:
     ],
 )
 def test_a_contract_record_parses(kind, fields, label) -> None:
-    payload = contract.FeedRecord(external_id="id-1", fields=fields).public_payload(kind)
+    payload = contract.FeedRecord(external_id="id-1", fields=fields).public_payload(
+        kind, contract.SCHEMA_V1
+    )
     parsed = parse_feed_record(json.dumps(payload, ensure_ascii=False))
     assert parsed is not None
     assert (parsed.kind, parsed.label, parsed.url) == (kind, label, fields.get("url"))
@@ -303,3 +310,94 @@ def test_feed_content_column_gates_source_version_and_size() -> None:
     assert "memories.version = 1" in sql
     assert "octet_length(memories.content) <= 32768" in sql
     assert "THEN memories.content" in sql
+
+
+# ----------------------------------------------------------------------------
+# Schema version 2 kinds (#3055)
+# ----------------------------------------------------------------------------
+
+_V2_PRODUCT = {
+    "title": "Trail shoe",
+    "url": "https://example.com/p/1",
+    "price": "20",
+    "currency": "EUR",
+    "availability_note": "Ships in 2 days",
+    "product_highlights": "Light\nWaterproof",
+    "product_types": "Shoes > Trail",
+    "product_details": "Weight: 300 g",
+    "color": "Blue",
+    "size": "42",
+    "material": "Mesh",
+    "sale_price": "15",
+    "sale_price_effective_date": "2026-12-01T00:00:00Z/2026-12-31T23:59:59Z",
+    "attributes": '{"fit":["slim"]}',
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "fields", "label"),
+    [
+        ("product", _V2_PRODUCT, "Trail shoe"),
+        (
+            "page",
+            {
+                "title": "About",
+                "url": "https://example.com/about",
+                "body": "B",
+                "heading": "History",
+            },
+            "About \u2014 History",
+        ),
+        ("page", {"title": "About", "url": "https://example.com/about", "body": "B"}, "About"),
+        ("review", {"body": "Great.", "title": "Comfortable"}, "Comfortable"),
+        ("review", {"body": "Great.", "product_name": "Trail\nshoe"}, "Review of Trail shoe"),
+        ("review", {"body": "Great.", "title": " ", "product_name": "Shoe"}, "Review of Shoe"),
+    ],
+)
+def test_a_version_two_record_parses(kind, fields, label) -> None:
+    if fields.get("title") != " ":
+        payload = contract.FeedRecord(external_id="id-1", fields=fields).public_payload(
+            kind, contract.SCHEMA_V2
+        )
+    else:
+        payload = {"record_type": kind, "external_id": "id-1", **fields}
+    parsed = parse_feed_record(json.dumps(payload, ensure_ascii=False))
+    assert parsed is not None
+    assert (parsed.kind, parsed.label, parsed.url) == (kind, label, fields.get("url"))
+
+
+def test_a_review_without_title_or_product_name_keeps_its_kind_but_no_label() -> None:
+    """C3/C5: still marked a review; the surfaces show the stored label (never the body)."""
+    payload = {"record_type": "review", "external_id": "r-1", "body": "Great."}
+    unlabelled = FeedRecord(kind="review", label=None, url=None)
+    assert parse_feed_record(json.dumps(payload)) == unlabelled
+    assert parse_feed_record(json.dumps({**payload, "product_name": " "})) == unlabelled
+    assert parse_feed_record(json.dumps({**payload, "title": "\n", "url": "https://e.com/r"})) == (
+        FeedRecord(kind="review", label=None, url="https://e.com/r")
+    )
+    assert feed_record_of(_row(json.dumps(payload))) == unlabelled
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        _product(title=" \n\t "),
+        _faq(question="\u2028"),
+        {
+            "record_type": "page",
+            "external_id": "p-1",
+            "title": " ",
+            "url": "https://e.com/a",
+            "body": "B",
+        },
+    ],
+)
+def test_only_a_review_is_a_record_without_a_label(record) -> None:
+    """A product, FAQ or page whose label is empty keeps its stored values, as before."""
+    assert parse_feed_record(_json(record)) is None
+
+
+def test_a_page_without_body_or_with_a_review_field_is_not_a_record() -> None:
+    page = {"record_type": "page", "external_id": "p-1", "title": "T", "url": "https://e.com/a"}
+    assert parse_feed_record(json.dumps(page)) is None
+    assert parse_feed_record(json.dumps({**page, "body": "B", "rating": "5"})) is None

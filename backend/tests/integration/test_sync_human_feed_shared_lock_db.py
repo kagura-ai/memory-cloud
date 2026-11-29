@@ -15,7 +15,7 @@ from sqlalchemy import select, update
 
 from models.auth import Context, Workspace
 from models.resource import Resource
-from services import sync_activity, sync_feed_human
+from services import sync_activity, sync_feed_authority
 from services.workspace_locks import NOWAIT_LOCK_BACKOFF_SECONDS, lock_workspace_for_update
 from tests.integration import test_sync_activity_db as fixtures
 from tests.integration.sync_feed_fixtures import committed, human, product, staged
@@ -32,14 +32,14 @@ SHORT_HOLD_SECONDS = NOWAIT_LOCK_BACKOFF_SECONDS * 4
 def pause_human_read(monkeypatch):
     """Hold each human feed read inside its boundary until ``release`` is set."""
     inside, release = asyncio.Event(), asyncio.Event()
-    original = sync_feed_human.current_schema
+    original = sync_feed_authority.current_schema
 
     async def paused(db, installation):
         inside.set()
         await release.wait()
         return await original(db, installation)
 
-    monkeypatch.setattr(sync_feed_human, "current_schema", paused)
+    monkeypatch.setattr(sync_feed_authority, "current_schema", paused)
     return inside, release
 
 
@@ -47,7 +47,7 @@ async def test_two_concurrent_human_feed_reads_both_succeed(feeds, monkeypatch):
     """The first read is still open when the second arrives; neither is a 409."""
     run = await staged(feeds, [product("one")])
     inside = asyncio.Event()
-    original = sync_feed_human.current_schema
+    original = sync_feed_authority.current_schema
 
     async def slow(db, installation):
         # Called inside the boundary: keep the first read open for a moment.
@@ -56,7 +56,7 @@ async def test_two_concurrent_human_feed_reads_both_succeed(feeds, monkeypatch):
             await asyncio.sleep(SHORT_HOLD_SECONDS)
         return await original(db, installation)
 
-    monkeypatch.setattr(sync_feed_human, "current_schema", slow)
+    monkeypatch.setattr(sync_feed_authority, "current_schema", slow)
     first = asyncio.create_task(human(feeds, "GET", "records"))
     await asyncio.wait_for(inside.wait(), timeout=10)
     second = await human(feeds, "GET", f"runs/{run['run_id']}/diff", role="member")
@@ -90,7 +90,7 @@ async def test_human_feed_read_and_activity_read_are_inside_together(activity, m
         except (TimeoutError, asyncio.BrokenBarrierError):
             pass
 
-    schema, budget = sync_feed_human.current_schema, sync_activity.read_public_usage_budget
+    schema, budget = sync_feed_authority.current_schema, sync_activity.read_public_usage_budget
 
     async def human_side(db, installation):
         await meet("records")
@@ -100,7 +100,7 @@ async def test_human_feed_read_and_activity_read_are_inside_together(activity, m
         await meet("activity")
         return await budget(db, wid)
 
-    monkeypatch.setattr(sync_feed_human, "current_schema", human_side)
+    monkeypatch.setattr(sync_feed_authority, "current_schema", human_side)
     monkeypatch.setattr(sync_activity, "read_public_usage_budget", activity_side)
     records, overview = await asyncio.gather(
         human(activity, "GET", "records"),

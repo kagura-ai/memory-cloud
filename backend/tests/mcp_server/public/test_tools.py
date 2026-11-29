@@ -801,6 +801,119 @@ async def test_explore_seed_and_neighbours_carry_the_label(session, monkeypatch)
     _assert_predicate(session.statements[0])
 
 
+# ----------------------------------------------------------------------------
+# A review is marked on every surface that shows it (#3055, decision C3)
+# ----------------------------------------------------------------------------
+
+REVIEW_RECORD = {
+    "record_type": "review",
+    "external_id": "r-1",
+    "body": "Stopped working after a week.",
+    "title": "Disappointing",
+    "url": "https://example.com/reviews/r-1",
+}
+# Only ``body`` is required: no title and no product name, so no label (C5).
+UNTITLED_REVIEW = {"record_type": "review", "external_id": "r-2", "body": "Fine."}
+
+
+async def test_recall_and_reference_mark_a_review_with_or_without_a_label(session, search) -> None:
+    titled = _feed_row(REVIEW_RECORD, doc_id="r-1")
+    untitled = _feed_row(UNTITLED_REVIEW, doc_id="r-2", source_uri="https://example.com/source")
+    search.return_value = [
+        {"id": str(titled.id), "score": 0.9},
+        {"id": str(untitled.id), "score": 0.8},
+    ]
+    session.queue.append([titled, untitled])
+    first, second = _body(await tools.public_recall(ENDPOINT, {"query": "q"}))["results"]
+    assert (first["summary"], first["type"], first["source_url"]) == (
+        "Disappointing",
+        "review",
+        "https://example.com/reviews/r-1",
+    )
+    # The stored label, never the body; still a review.
+    assert (second["summary"], second["type"], second["source_url"]) == (
+        FEED_LABEL,
+        "review",
+        "https://example.com/source",
+    )
+    assert set(second) == set(first) == RECALL_ITEM_KEYS
+    session.queue.append([untitled])
+    memory = _body(await tools.public_reference(ENDPOINT, {"memory_id": str(untitled.id)}))[
+        "memory"
+    ]
+    assert (memory["summary"], memory["type"]) == (FEED_LABEL, "review")
+    assert memory["content"] == untitled.content
+
+
+async def test_explore_marks_a_review_seed_and_review_neighbours_only(session) -> None:
+    seed_id = uuid4()
+    session.queue.append(
+        [
+            SimpleNamespace(
+                id=seed_id,
+                resource_doc_id="r-1",
+                summary=FEED_LABEL,
+                feed_content=json.dumps(REVIEW_RECORD),
+            )
+        ]
+    )
+    rows = [
+        SimpleNamespace(
+            id=uuid4(),
+            resource_doc_id=doc_id,
+            summary=FEED_LABEL,
+            edge_type="co_activation",
+            feed_content=content,
+        )
+        for doc_id, content in (
+            ("r-2", json.dumps(UNTITLED_REVIEW)),
+            ("sku-9", json.dumps(PRODUCT_RECORD)),
+            ("faq-1", json.dumps(FAQ_RECORD)),
+            ("doc-plain", "not a record"),
+            ("doc-edited", None),
+        )
+    ]
+    session.queue.append(rows)
+    exploration = _body(await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id)}))[
+        "exploration"
+    ]
+    assert exploration["seed"] == {
+        "memory_id": str(seed_id),
+        "doc_id": "r-1",
+        "summary": "Disappointing",
+        "type": "review",
+    }
+    related = exploration["related"]
+    assert related[0] == {
+        "memory_id": str(rows[0].id),
+        "doc_id": "r-2",
+        "summary": FEED_LABEL,
+        "type": "review",
+        "hop": 1,
+        "edge_type": "co_activation",
+    }
+    # Products, FAQs and other rows: exactly the fields they had before.
+    assert [set(r) for r in related[1:]] == [
+        {"memory_id", "doc_id", "summary", "hop", "edge_type"}
+    ] * 4
+    assert [r["summary"] for r in related[1:]] == [
+        "Trail shoe",
+        "How do I return a shoe?",
+        FEED_LABEL,
+        FEED_LABEL,
+    ]
+
+
+def test_explore_names_type_in_its_tool_description() -> None:
+    from mcp_server.public.definitions import PUBLIC_TOOL_DEFINITIONS
+
+    explore = next(d for d in PUBLIC_TOOL_DEFINITIONS if d["name"] == "explore")
+    description = explore["description"]
+    assert "seed: {memory_id, doc_id, summary, type?}" in description
+    assert "related: [{memory_id, doc_id, summary, type?, hop, edge_type}]" in description
+    assert "type is set for a review only." in description
+
+
 async def test_neighbour_query_reads_the_gated_feed_content() -> None:
     captured: list[Any] = []
 
@@ -816,10 +929,11 @@ async def test_neighbour_query_reads_the_gated_feed_content() -> None:
     assert "memories.version = " in sql
     assert "octet_length(memories.content) <= " in sql
     assert "THEN memories.content END AS feed_content" in sql
-    # The neighbour keeps four fields; the summary is resolved where it is read.
+    # The summary and a review's type are resolved where the row is read.
     assert [f.name for f in fields(tools._Neighbour)] == [
         "memory_id",
         "doc_id",
         "summary",
         "edge_type",
+        "type",
     ]

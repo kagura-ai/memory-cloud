@@ -7,8 +7,8 @@ when the resource's publication is **currently serving**
 (``load_serving_endpoint``) and a memory of that document passes
 ``scope.public_rows`` — the same rows anonymous ``recall`` returns. Then the
 answer is the document's title (what ``recall`` shows for it — the summary,
-or for an unedited feed record its title or question — flattened and cut to
-200 characters) and its source URL (the record's URL, or the row's source
+or for an unedited feed record its label — flattened and cut to 200
+characters) and its source URL (the record's URL, or the row's source
 URL when that is an http(s) URL). Anything else — unknown key, another
 resource's key (the mapping is per resource, so a reused slug's new resource
 does not know the old keys), a deleted memory, an unpublished or switched-off
@@ -101,7 +101,8 @@ async def resolve_public_documents(
         if doc_id is None or doc_id in by_doc:
             continue
         record = parse_feed_record(feed_content)
-        title = record.label if record is not None else summary or ""
+        # A review without a label shows the stored summary, as on recall.
+        title = (record.label if record is not None else None) or summary or ""
         by_doc[doc_id] = {
             "title": cut_summary(flatten_summary(title), DOCUMENT_TITLE_MAX_CHARS),
             "source_url": (record.url if record is not None else None)

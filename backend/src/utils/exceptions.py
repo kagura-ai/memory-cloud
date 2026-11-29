@@ -5,6 +5,7 @@ Exception hierarchy with error codes and HTTP status codes for API responses.
 Based on: kagura-ai/src/kagura/exceptions.py
 """
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, ClassVar, Literal
 
@@ -1012,14 +1013,25 @@ class BetaInviteGoneError(MemoryCloudException):
 
 
 class RateLimitError(MemoryCloudException):
-    """Rate limit exceeded (429)."""
+    """Rate limit exceeded (429).
+
+    ``reason`` (optional) names which limit refused, for a client that has
+    more than one (#3035: the REST public search's ``anonymous_limit``,
+    ``pre_auth_limit``, ``key_limit``, ``key_not_provisioned``); it is in
+    ``details`` only when given.
+    """
 
     def __init__(
         self,
         message: str = "Rate limit exceeded",
         retry_after: int | None = None,
+        *,
+        reason: str | None = None,
     ):
-        super().__init__(message, status_code=429, error_code="RATE-001", retry_after=retry_after)
+        extra: dict[str, Any] = {} if reason is None else {"reason": reason}
+        super().__init__(
+            message, status_code=429, error_code="RATE-001", retry_after=retry_after, **extra
+        )
 
     @property
     def retry_after(self) -> int | None:
@@ -2122,6 +2134,23 @@ class PublicMcpUsageStatsUnavailableError(MemoryCloudException):
         self.response_headers = {"Retry-After": "60"}
 
 
+class PublicationUsageStatsOwnerRequiredError(MemoryCloudException):
+    """The installation-bound statistics are the canonical owner's (403, ``owner_required``).
+
+    For a current member of the workspace who reaches the installation; every
+    other caller gets the uniform 404 (#3035).
+    """
+
+    log_level = "warning"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Only the workspace owner can read the usage statistics.",
+            status_code=403,
+            error_code="owner_required",
+        )
+
+
 class UnsupportedSchemaVersionError(BadRequestError):
     """The requested ``schema_version`` is not served (400); ``supported`` lists those that are."""
 
@@ -2172,9 +2201,30 @@ class SyncProtocolError(MemoryCloudException):
             "human_approval_required",
         ],
         status_code: Literal[400, 409, 413] = 400,
+        *,
+        detail: Mapping[str, int | str] | None = None,
     ) -> None:
         super().__init__(
             "Synchronization request refused", status_code=status_code, error_code=error
+        )
+        # Keys the worker route adds after ``error`` (#3055: a refused chunk's
+        # record, field and reason). Never a value from the request.
+        self.wire_detail: dict[str, int | str] = dict(detail or {})
+
+
+class SyncSchemaUpgradeRunsActive(MemoryCloudException):
+    """An installation with an active run keeps its record schema (409, #3055).
+
+    The sender aborts its open runs (or lets them end) and asks again.
+    """
+
+    log_level: ClassVar[Literal["error", "warning"]] = "warning"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Synchronization runs are active",
+            status_code=409,
+            error_code="sync_schema_upgrade_runs_active",
         )
 
 

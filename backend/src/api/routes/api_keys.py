@@ -16,7 +16,12 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth.api_keys import APIKeyManager, key_owner_holds_workspace
+from auth.api_keys import (
+    APIKeyManager,
+    bound_key_owner_holds_context_workspace,
+    key_owner_holds_workspace,
+    lock_key_rotation,
+)
 from auth.connector_keys import CONNECTOR_KEY_REGENERATE_MESSAGE, reject_reserved_key_name
 from auth.dependencies import SessionUser, get_current_user
 from db.base import get_db
@@ -67,16 +72,102 @@ async def get_api_key_manager(db: AsyncSession = Depends(get_db)) -> APIKeyManag
 # ============================================================================
 
 
-async def _key_workspace_held(db: AsyncSession, key: APIKey) -> bool:
+async def _key_workspace_held(db: AsyncSession, key: APIKey, *, live_context: bool = False) -> bool:
     """Whether the key's owner holds the key's workspace (#2928).
 
-    True for a key without a workspace (global or public-bound). A
-    workspace-scoped key needs the condition key verification applies: a live
-    workspace its owner owns or has a membership row in.
+    A workspace-scoped key needs the condition key verification applies: a
+    live workspace its owner owns or has a membership row in. A public-bound
+    key needs the same of the workspace of its bound context, the condition
+    the REST public search applies, and with ``live_context`` a bound context
+    that is not soft-deleted (a rotation re-mints the binding). True for a
+    global key.
     """
-    if key.workspace_id is None:
+    if key.workspace_id is not None:
+        return await key_owner_holds_workspace(
+            db, user_id=key.user_id, workspace_id=key.workspace_id
+        )
+    if key.bound_context_id is not None:
+        return await bound_key_owner_holds_context_workspace(
+            db, user_id=key.user_id, context_id=key.bound_context_id, live_context=live_context
+        )
+    return True
+
+
+async def _bound_context_locked(db: AsyncSession, key: APIKey) -> bool:
+    """Lock a public-bound key's context ``FOR KEY SHARE``; True for any other key.
+
+    Lock order: the bound context before the key, the order user deletion
+    takes (the doomed contexts, then the keys bound to them). ``FOR KEY
+    SHARE`` is the lock the replacement's foreign key takes anyway: it waits
+    on a hard delete of the context, not on an edit of it, and a soft delete
+    is such an edit. False when the context is gone after that wait, or was
+    already soft-deleted when the statement started: ``deleted_at`` is read
+    as committed at statement start, so a soft delete still in flight is not
+    seen.
+    """
+    if key.bound_context_id is None:
         return True
-    return await key_owner_holds_workspace(db, user_id=key.user_id, workspace_id=key.workspace_id)
+    locked = await db.execute(
+        select(Context.id)
+        .where(Context.id == key.bound_context_id, Context.deleted_at.is_(None))
+        .with_for_update(read=True, key_share=True)
+    )
+    return locked.scalar_one_or_none() is not None
+
+
+async def _key_locked_for_rotation(db: AsyncSession, key: APIKey) -> APIKey | None:
+    """Lock the key ``FOR UPDATE`` and return it as committed now (#3058).
+
+    The rotation decides on the key only from this read: a second rotation of
+    the same key waits here for the first one's commit and then sees the key
+    revoked (the route's 400), so exactly one replacement is minted. None when
+    the key was deleted in the meantime (the route's 404).
+
+    Lock order: every row the replacement's foreign keys reference is locked
+    before the key, so no lock is taken on a parent row while the key is held.
+    The owner's ``users`` row, the workspace row and the bound context are
+    locked by the caller (``lock_key_rotation``, ``_bound_context_locked``);
+    here the key's agent and its MCP default context, ``FOR KEY SHARE`` (the
+    lock the insert takes anyway). Deleting an agent or a context locks that
+    row first and reaches the keys in the ``ON DELETE`` actions, the same
+    order. ``agent_id`` never changes; the default context can be edited
+    between the two reads, and a different one in the locked read is then
+    locked after the key.
+    """
+    from models.agent import Agent
+
+    default_context_id = key.default_context_id
+    if key.agent_id is not None:
+        await db.execute(
+            select(Agent.id)
+            .where(Agent.id == key.agent_id)
+            .with_for_update(read=True, key_share=True)
+        )
+    if default_context_id is not None:
+        await _lock_context_key_share(db, default_context_id)
+    locked = (
+        await db.execute(
+            select(APIKey)
+            .where(APIKey.id == key.id, APIKey.user_id == key.user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if (
+        locked is not None
+        and locked.default_context_id is not None
+        and locked.default_context_id != default_context_id
+    ):
+        await _lock_context_key_share(db, locked.default_context_id)
+    return locked
+
+
+async def _lock_context_key_share(db: AsyncSession, context_id: UUID) -> None:
+    await db.execute(
+        select(Context.id)
+        .where(Context.id == context_id)
+        .with_for_update(read=True, key_share=True)
+    )
 
 
 def _record_workspace_key(db: AsyncSession, key: APIKey, actor: str, operation: str) -> None:
@@ -541,14 +632,31 @@ async def regenerate_api_key(
 
     Issue #169: Secret regeneration feature. Issue #1752: the owner is emailed
     a security notice after the commit. #2928: a workspace-scoped key needs its
-    owner to hold the workspace (404 otherwise, as for a key that is not yours).
+    owner to hold the workspace, a public-bound key the workspace of its bound
+    context (404 otherwise, as for a key that is not yours).
 
     WARNING: This immediately invalidates the old key. Update all applications.
     """
     try:
         user_id = get_user_id(user)
 
-        # Get existing key
+        # #2370 / #3052 (``lock_key_rotation``): the caller's users row, then
+        # a workspace-scoped key's workspace row, before the key is read and
+        # locked: the order of the deletions that sweep a user's keys and of
+        # the workspace delete cascade. The key's workspace is read first,
+        # without a lock (it never changes); a workspace gone after the wait
+        # is the 404 below.
+        key_workspace_id = await db.scalar(
+            select(APIKey.workspace_id).where(
+                and_(APIKey.public_id == key_id, APIKey.user_id == user_id)
+            )
+        )
+        workspace_locked = await lock_key_rotation(
+            db, key_owner=user_id, workspace_id=key_workspace_id
+        )
+
+        # Get existing key (its bindings; its state is read again, locked,
+        # below).
         result = await db.execute(
             select(APIKey).where(
                 and_(
@@ -560,9 +668,19 @@ async def regenerate_api_key(
         old_key = result.scalar_one_or_none()
 
         # #2928: a workspace-scoped key is rotated only while its owner holds
-        # the workspace, the condition key verification applies; otherwise the
-        # same 404, before anything is minted or recorded.
-        if not old_key or not await _key_workspace_held(db, old_key):
+        # the workspace, the condition key verification applies, and a bound
+        # key only while its context is live, locked before the key is
+        # revoked; otherwise the same 404, before anything is minted or
+        # recorded. #3058: then the key itself, FOR UPDATE, after every row
+        # the replacement references: a concurrent rotation of the same key
+        # waits here and then sees it revoked (the 400 below).
+        if (
+            not workspace_locked
+            or not old_key
+            or not await _key_workspace_held(db, old_key, live_context=True)
+            or not await _bound_context_locked(db, old_key)
+            or not (old_key := await _key_locked_for_rotation(db, old_key))
+        ):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="API key not found or not owned by you",
