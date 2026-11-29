@@ -27,8 +27,11 @@ code writes ``page`` or ``review`` only for an installation on schema version
 Re-runnable (``DROP CONSTRAINT IF EXISTS``, ``ADD ... NOT VALID``).
 
 Downgrade restores the two-kind CHECK. It refuses, before changing anything,
-while a ``page`` or ``review`` feed exists: such a feed belongs to an
-installation on schema version 2, which the previous release cannot serve.
+while a ``page`` or ``review`` feed exists, or while any installation's stored
+schema is version 2 (the latest ``resource_schemas`` row of its resource by
+``schema_version``, the row ``services.sync_feed_authority.current_schema``
+reads), feeds or not: v0.187.0 compares that row with version 1's pair and
+answers 409 on every feed route of such an installation.
 
 Revision ID: f70_3055_sync_schema_v2
 Revises: f69_3053_usage_rollup
@@ -51,6 +54,16 @@ _ADD_VERSION_2_KINDS = (
     "ALTER TABLE sync_feeds ADD CONSTRAINT ck_sync_feed_kind "
     "CHECK (kind IN ('product', 'faq', 'page', 'review')) NOT VALID"
 )
+# An installation whose latest schema row (by version, as the sync routes read
+# it) is past version 1. Bound, not interpolated: version 1 is the only one
+# v0.187.0 serves.
+_VERSION_1 = 1
+_INSTALLATION_PAST_VERSION_1 = (
+    "SELECT 1 FROM sync_installations i "
+    "JOIN LATERAL (SELECT s.schema_version FROM resource_schemas s "
+    "WHERE s.resource_pk = i.resource_pk ORDER BY s.schema_version DESC LIMIT 1) latest "
+    "ON true WHERE latest.schema_version > :version_1 LIMIT 1"
+)
 _ADD_VERSION_1_KINDS = (
     "ALTER TABLE sync_feeds ADD CONSTRAINT ck_sync_feed_kind "
     "CHECK (kind IN ('product', 'faq')) NOT VALID"
@@ -67,15 +80,22 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    leftover = (
-        op.get_bind()
-        .execute(sa.text("SELECT 1 FROM sync_feeds WHERE kind IN ('page', 'review') LIMIT 1"))
-        .first()
-    )
+    bind = op.get_bind()
+    leftover = bind.execute(
+        sa.text("SELECT 1 FROM sync_feeds WHERE kind IN ('page', 'review') LIMIT 1")
+    ).first()
     if leftover is not None:
         raise RuntimeError(
             "sync_feeds holds page or review feeds (schema version 2); "
             "the previous release cannot serve them, so this downgrade stops"
+        )
+    upgraded = bind.execute(
+        sa.text(_INSTALLATION_PAST_VERSION_1), {"version_1": _VERSION_1}
+    ).first()
+    if upgraded is not None:
+        raise RuntimeError(
+            "a sync installation stores record schema version 2; "
+            "the previous release answers 409 on its feed routes, so this downgrade stops"
         )
     op.execute(_DROP)
     op.execute(_ADD_VERSION_1_KINDS)

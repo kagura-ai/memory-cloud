@@ -199,7 +199,9 @@ on version 2 keep working in full, new installations get version 1 again and
 the upgrade route answers 404. A code rollback to a release without version 2
 is supported only while no installation has ever held version 2; after that,
 forward fix only (an older binary answers 409 for an upgraded installation and
-the f70 downgrade stops while a page or review feed exists). Version 1 has no
+the f70 downgrade stops, before changing anything, while a page or review feed
+exists or while any installation's latest `resource_schemas` row is version 2,
+feeds or not). Version 1 has no
 end date; an end would be announced at least one release ahead.
 
 Each installation is upgraded once, by a human with `integrations:manage`,

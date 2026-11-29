@@ -3,8 +3,10 @@
 1. Before f70 the CHECK admits ``product`` and ``faq``; at f70 it also admits
    ``page`` and ``review`` and is validated.
 2. A rerun of the upgrade is a no-op; the downgrade refuses while a page or
-   review feed exists and changes nothing; without one it restores the
-   two-kind CHECK.
+   review feed exists and changes nothing; it also refuses, without such a
+   feed, while an installation's latest ``resource_schemas`` row is version 2
+   (the row the sync routes read); without either it restores the two-kind
+   CHECK.
 
 Not executed in the local unit run: needs the DB container.
 """
@@ -18,8 +20,9 @@ from sqlalchemy import delete, text
 from sqlalchemy.orm import Session
 
 from models.auth import Context, User, Workspace
-from models.resource import Resource
+from models.resource import Resource, ResourceSchema
 from models.sync_feed import SyncFeed
+from models.sync_feed_schemas import SCHEMA_V1, SCHEMA_V2
 from models.sync_installation import SyncInstallation, SyncService
 from tests.integration.test_alembic_migrations import (
     _downgrade_to,
@@ -132,6 +135,29 @@ def test_f70_widens_the_kind_check_and_refuses_a_lossy_downgrade() -> None:
             db.execute(
                 delete(SyncFeed).where(
                     SyncFeed.installation_id == ids["iid"], SyncFeed.kind == "page"
+                )
+            )
+            for version, entry in ((1, SCHEMA_V1), (2, SCHEMA_V2)):
+                db.add(
+                    ResourceSchema(
+                        resource_pk=ids["rid"],
+                        resource_id="sync-" + ids["rid"].hex,
+                        schema_version=version,
+                        field_definitions=entry.stored_definitions(),
+                    )
+                )
+
+        # Only product feeds, but the installation stores version 2.
+        with pytest.raises(RuntimeError, match="stores record schema version 2"):
+            _downgrade_to(BEFORE)
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT version_num FROM alembic_version")) == REVISION
+            assert "'review'" in _check(conn)[0]
+
+        with Session(engine) as db, db.begin():
+            db.execute(
+                delete(ResourceSchema).where(
+                    ResourceSchema.resource_pk == ids["rid"], ResourceSchema.schema_version == 2
                 )
             )
         _downgrade_to(BEFORE)
