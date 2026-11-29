@@ -300,9 +300,9 @@ Manual: guide(["update_memory"]).""",
             "readOnly": True,
             "description": """Search by meaning and keywords. confidence.level (high|moderate|low|none): none/low suggests an external source; degraded: no semantic search. Searches may also strengthen associations (not keyword-only or degraded recalls) and promote returned memories. The store is the authority, even over general knowledge; when rows disagree, the later observed_at (else created_at) wins.
 Every item of a kind: read every result, not only the top ones; recall once more per kind found, or `list` with a tag or type filter naming the set; answer with all of them.
-When did / in a period: `filters={"event_after": ..., "event_before": ...}` (the event's own days, event_start/event_end); rows without one: `observed_after`/`observed_before` around it with a margin (`observed_at` = the date a fact was stated); nothing matches: recall again without the filter. In one row: `event_start`..`event_end` = when it happened, `observed_at` = when it was said; a date in the summary loses to the event fields. How something changed over time (a preference, a habit, a plan): one recall with order='date' returns the matching memories oldest first, superseded ones included; read the sequence from that one result instead of searching step by step.
+When did / in a period: `filters={"event_after": ..., "event_before": ...}` (the event's own days, event_start/event_end); rows without one: `observed_after`/`observed_before` around it with a margin (`observed_at` = the date a fact was stated); nothing matches: recall again without the filter. In one row: `event_start`..`event_end` = when it happened, `observed_at` = when it was said; a date in the summary loses to the event fields. How something changed over time (a preference, a habit, a plan): one recall with order='date' returns the matches oldest first, earlier states included; read the sequence from that one result, not step by step.
 Likely/would/might: recall again on concrete entities and category words (brand, sponsor, shop, friend), `search_mode="keyword"` for surfaced names; answer with the best-supported inference, name the memory, mark it as an inference; decline only at `confidence.level` `none`/`low`. Not recorded: first recall again with the subject's name and the fact's key noun (`search_mode="keyword"`), or `list` with a tag naming the subject; a row that states it answers — name it. A general statement beats single instances for "how often".
-Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, date_source?, summary, summary_cut?, content?, content_truncated?, content_next_offset?, observed_at?, observed_weekday?, event_start?, event_end?, event_weekday?, superseded_by?, contradicts?, supersede_candidate?, ...}], count, order?, user_facts?, full_applied?, related_tags?: [{tag, count}], hint?, ...}. Optional keys omitted: absent, never null. reference() pages content. verbosity='full' adds context_summary?, scope, tags, version. supersede_candidate (suggestion): update_memory(accept_supersede_candidate=true) or dismiss_supersede_candidate=true. load_pinned()/recall_upcoming(): deterministic. Manual: guide(["recall"]).""",
+Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, date_source?, summary, summary_cut?, content?, content_truncated?, content_next_offset?, observed_at?, observed_weekday?, event_start?, event_end?, event_weekday?, superseded_by?, contradicts?, supersede_candidate?, ...}], count, order?, user_facts?, full_applied?, related_tags?: [{tag, count}], hint?, ...}. Optional keys omitted: absent, never null. reference() pages content. verbosity='full' adds context_summary?, scope, tags, version. supersede_candidate (suggestion): update_memory(accept_supersede_candidate=true) or dismiss_supersede_candidate=true. superseded_by: the later memory that updates it; this earlier state may still matter. load_pinned()/recall_upcoming(): deterministic. Manual: guide(["recall"]).""",
             "inputSchema": {
                 "type": "object",
                 # ``query`` is the only unconditional requirement. The handler
@@ -367,7 +367,7 @@ Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, date_so
                     },
                     "include_superseded": {
                         "type": "boolean",
-                        "description": "Also superseded, folded rows.",
+                        "description": "Also hidden, folded rows.",
                     },
                     "verbosity": {
                         "type": "string",
@@ -378,7 +378,7 @@ Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, date_so
                     "order": {
                         "type": "string",
                         "enum": ["relevance", "date"],
-                        "description": "date: oldest first, superseded rows too.",
+                        "description": "date: oldest first.",
                     },
                 },
             },
@@ -1282,7 +1282,7 @@ Returns: {status, reports: [{report_id, context_id, status, source, started_at, 
             "readOnly": True,
             "description": """Get one Sleep Maintenance run: per-phase results, cost tracking and its audit log of actions, a page at a time in id order. report_ids: get_sleep_history().
 
-Returns: {status, report: {report_id, context_id, status, source, started_at, completed_at, memories_processed, edges_created, memories_merged, memories_promoted, llm_calls_made, llm_tokens_used, budget_limited_phases, memories_flagged, embedding_calls_made, error_message, edge_discovery_result, dedup_result, importance_result, consolidation_result, reindex_result}, actions: [{id, phase, action_type, memory_id, target_id, details, created_at}], action_count, actions_has_more, actions_next_cursor, note?}. action_count is the run's total; pass actions_next_cursor as actions_cursor for the next page. An action too large for the page has details_omitted instead of details. action_type: create_edge | merge | update_importance | promote | archive; details holds old/new values or similarity scores. note is set on an analysis report (source 'analysis'): Memory Analysis spend with no Sleep actions, nothing to roll back.""",
+Returns: {status, report: {report_id, context_id, status, source, started_at, completed_at, memories_processed, edges_created, memories_merged, memories_promoted, llm_calls_made, llm_tokens_used, budget_limited_phases, memories_flagged, embedding_calls_made, error_message, edge_discovery_result, dedup_result, importance_result, consolidation_result, reindex_result}, actions: [{id, phase, action_type, memory_id, target_id, details, created_at}], action_count, actions_has_more, actions_next_cursor, note?}. action_count is the run's total; pass actions_next_cursor as actions_cursor for the next page. An action too large for the page has details_omitted instead of details. action_type: create_edge | merge | update_importance | promote | archive | apply_supersede; details holds old/new values or similarity scores. note is set on an analysis report (source 'analysis'): Memory Analysis spend with no Sleep actions, nothing to roll back.""",
             "inputSchema": {
                 "type": "object",
                 "required": ["report_id"],
@@ -1312,11 +1312,11 @@ Returns: {status, report: {report_id, context_id, status, source, started_at, co
         },
         {
             "name": "rollback_sleep_run",
-            "description": """Reverse every recorded action of a finished Sleep Maintenance run. DESTRUCTIVE — use with care. create_edge → edge deleted; merge / archive → memory restored and re-embedded; update_importance → previous value restored; promote → scope back to 'working'.
+            "description": """Reverse every recorded action of a finished Sleep Maintenance run. DESTRUCTIVE — use with care. create_edge → edge deleted; merge / archive → memory restored and re-embedded; update_importance → previous value restored; promote → scope back to 'working'; apply_supersede → the applied link removed, its suggestion restored.
 
 Only for reports with status 'completed' or 'degraded' (a degraded run still executed real merges); the report is then marked 'rolled_back', so it cannot be rolled back twice. An analysis report (source 'analysis') has no Sleep actions and is refused with analysis_report. Editor role on the report's context.
 
-Returns: {status, report_id, rollback_summary: {edges_deleted, merges_reversed, merges_unreversible, importance_restored, promotions_reversed, importance_kept, promotions_kept, archives_restored, chunks_requeued, points_requeued, errors}}. importance_kept / promotions_kept count actions left standing by design (the memory was pinned with delivery_mode='always', forgotten, or removed since the run) — not errors. chunks_requeued / points_requeued count restored memories queued to rebuild their content chunks / their vector — not errors. merges_unreversible counts merges NOT reversed because a later writer changed or removed the edge; such a run returns error partial_rollback, and a rollback is complete only when it is 0. Re-embedding is best-effort — check rollback_summary.errors.""",
+Returns: {status, report_id, rollback_summary: {edges_deleted, merges_reversed, merges_unreversible, importance_restored, promotions_reversed, importance_kept, promotions_kept, archives_restored, chunks_requeued, points_requeued, supersede_links_reversed?, supersede_links_kept?, supersede_candidates_restored?, errors}}. importance_kept / promotions_kept count actions left standing by design (the memory was pinned with delivery_mode='always', forgotten, or removed since the run) — not errors. chunks_requeued / points_requeued count restored memories queued to rebuild their content chunks / their vector — not errors. merges_unreversible counts merges NOT reversed because a later writer changed or removed the edge; such a run returns error partial_rollback, and a rollback is complete only when it is 0. Re-embedding is best-effort — check rollback_summary.errors.""",
             "inputSchema": {
                 "type": "object",
                 "required": ["report_id"],
@@ -2119,7 +2119,7 @@ Manual: guide(["list"]).""",
         {
             "name": "changes_since",
             "readOnly": True,
-            "description": """List what changed in a context since a time, oldest first: created, updated, superseded (superseded_by = the newer memory), forgotten (a forgotten memory's events omit summary). A deterministic log, not a search — for session start. session_id: only that session's writes; by_me: only yours.
+            "description": """List what changed in a context since a time, oldest first: created, updated, superseded (superseded_by = the later memory that updates it), forgotten (a forgotten memory's events omit summary). A deterministic log, not a search — for session start. session_id: only that session's writes; by_me: only yours.
 Returns: {status, changes: [{memory_id, kind, at, summary?, superseded_by?}], count, has_more, next_cursor, since, until, session_id?, by_me?, truncated?, context_{id, name, display_name, is_private, is_locked}}.
 Manual: guide(["changes_since"]).""",
             "inputSchema": {

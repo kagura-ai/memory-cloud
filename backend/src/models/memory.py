@@ -1241,6 +1241,19 @@ EDGE_ORIGIN_HEBBIAN = "hebbian"
 EDGE_ORIGIN_SEMANTIC = "semantic"
 EDGE_ORIGIN_DECLARED = "declared"
 
+# #3020: ``metadata.source`` of a ``supersedes`` edge Sleep's supersede-apply
+# phase wrote from a judge-verified suggestion. The edge's metadata is exactly
+# ``{"source": EDGE_SOURCE_SLEEP_SUPERSEDE_APPLY, "report_id": <run>}``; a
+# rollback of that run removes only an edge that still carries both.
+EDGE_SOURCE_SLEEP_SUPERSEDE_APPLY = "sleep_supersede_apply"
+
+# #3020: the key a rollback of that phase adds to the suggestion it restores
+# (``memories.supersede_candidate``; value: the rolled back run's report id).
+# The phase skips a suggestion carrying it, so a rollback lasts until the pair
+# gets a new verdict: a detection that reuses the stored verdict keeps it, a
+# fresh detection's dict has none. Every other reader reads named keys.
+SLEEP_APPLY_REVERTED_KEY = "sleep_apply_reverted"
+
 _ALL_EDGE_ORIGINS: tuple[str, ...] = (
     EDGE_ORIGIN_HEBBIAN,
     EDGE_ORIGIN_SEMANTIC,
@@ -1362,3 +1375,23 @@ class NeuralMemoryEdge(Base):
 
     def __repr__(self) -> str:
         return f"<NeuralMemoryEdge(user='{self.user_id}', {self.src_id} -> {self.dst_id}, weight={self.weight:.3f})>"
+
+
+def supersedes_edge_hides(edge: Any = NeuralMemoryEdge) -> ColumnElement[bool]:
+    """Whether a live ``supersedes`` edge hides its older memory (#3020).
+
+    Every such edge hides (recall's shadowing, the user facts lane, the
+    ``load_guardrails`` index, the related index) except one Sleep's
+    supersede-apply phase wrote: origin ``semantic`` with ``metadata.source``
+    naming the phase. Its older memory stays visible, marked with
+    ``superseded_by``. An accepted or declared link, ``remember(supersedes=)``
+    and dedup's shadow edge (NULL metadata) hide; a row a person re-declared
+    (origin ``declared``) or any writer rewrote without the marker hides again.
+    Works on an ``aliased`` edge.
+    """
+    from sqlalchemy import cast as sa_cast
+
+    source = func.coalesce(sa_cast(edge.edge_metadata, JSONB)["source"].astext, "")
+    return not_(
+        and_(edge.origin == EDGE_ORIGIN_SEMANTIC, source == EDGE_SOURCE_SLEEP_SUPERSEDE_APPLY)
+    )

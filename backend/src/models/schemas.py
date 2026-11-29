@@ -409,8 +409,9 @@ class RecallRequest(BaseModel):
     include_superseded: bool = Field(
         default=False,
         description=(
-            "Include memories shadowed by a supersedes edge (annotated with "
-            "superseded_by) and return folded older versions as their own rows"
+            "Include the earlier states a supersedes link hides (each with "
+            "superseded_by, the later memory that updates it) and return folded "
+            "older versions as their own rows"
         ),
     )
     # #2124: the top ``full`` results carry their content (each cut at 1,500
@@ -588,12 +589,20 @@ class MemoryResponse(TZAwareBaseModel):
     # memory would otherwise raise a Pydantic ValidationError. The *request*
     # schema (RememberRequest) intentionally omits it — the forge guard.
     source_type: Literal["file", "url", "vault", "api", "manual", "connector"] | None = None
-    # #1208: fact-succession annotations. superseded_by is set only when the
+    # #1208: fact-succession annotations. superseded_by is set when the
     # memory is shadowed AND include_superseded=true opted it back into the
-    # results (default recall filters shadowed memories out entirely).
+    # results (default recall filters shadowed memories out entirely), and,
+    # #3020, on the older memory of a link Sleep applied, which default recall
+    # keeps (``models.memory.supersedes_edge_hides``).
     # contradicts lists memories linked by a contradicts edge (either
     # direction) — contradiction never hides, it annotates both sides.
-    superseded_by: UUID | None = None
+    superseded_by: UUID | None = Field(
+        default=None,
+        description=(
+            "The later memory that updates this one; this row is an earlier state "
+            "and may still matter"
+        ),
+    )
     contradicts: list[UUID] = Field(default_factory=list)
     # #1403: liveness-guarded supersede suggestion (top-1 near-duplicate detected
     # at ingest). None unless this memory has a still-actionable candidate.

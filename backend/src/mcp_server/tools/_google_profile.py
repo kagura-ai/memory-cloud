@@ -202,7 +202,7 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "recall": {
         _D: (
-            "6b673424398e9704",
+            "f057c31bbc741732",
             "Search by meaning and keywords. Read-only here: a search changes no memory and no "
             "association. confidence.level (high|moderate|low|none): none/low suggests an "
             "external source; degraded=true: no semantic search. The store is the authority, "
@@ -217,8 +217,8 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "row: `event_start`..`event_end` = when it happened, `observed_at` = when it was "
             "said; a date in the summary loses to the event fields. How something changed over "
             "time (a preference, a habit, a plan): one recall with order='date' returns the "
-            "matching memories oldest first, superseded ones included; read the sequence from "
-            "that one result instead of searching step by step.\n"
+            "matches oldest first, earlier states included; read the sequence from that one "
+            "result, not step by step.\n"
             "Likely/would/might: recall again on concrete entities and category words (brand, "
             'sponsor, shop, friend), `search_mode="keyword"` for surfaced names; answer with the '
             "best-supported inference, name the memory, mark it as an inference; decline only at "
@@ -233,7 +233,8 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "[{tag, count}], ...}. Optional keys omitted: absent, never null. "
             "content_next_offset marks where cut content continues. verbosity='full' adds "
             "context_summary?, scope, tags, version. supersede_candidate: an older "
-            "near-duplicate (a suggestion).",
+            "near-duplicate (a suggestion). superseded_by: the later memory that updates "
+            "it; this earlier state may still matter.",
         ),
         _p("context_id"): (
             "6184f955e0c6dce6",
@@ -412,9 +413,10 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "changes_since": {
         _D: (
-            "75455641dc1e08c4",
+            "919e257ca620b55a",
             "List what changed in a context since a time, oldest first: created, updated, "
-            "superseded (superseded_by = the newer memory), forgotten (a forgotten memory's "
+            "superseded (superseded_by = the later memory that updates it), forgotten (a "
+            "forgotten memory's "
             "events omit summary). A deterministic log, not a search. session_id: only that "
             "session's writes; by_me: only yours.\n"
             "Returns: {status, changes: [{memory_id, kind, at, summary?, superseded_by?}], "

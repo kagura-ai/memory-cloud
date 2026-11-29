@@ -96,6 +96,8 @@ FULL_LIST_BUDGET = 111_000  # (#2043, #2044) list_revisions + rollback_session j
 # update_memory.modes): core list 39,840 under an unchanged ceiling.
 # #3013 (remember's user-conversation line), #3015 (what recall's order='date'
 # returns) and #3014 (user_facts? in recall's Returns line): core list 40,268.
+# #3020 (what superseded_by means, paid for by tightening recall's order='date' text;
+# changes_since reworded): core list 40,291 under an unchanged ceiling.
 CORE_LIST_BUDGET = 40_300  # (#3013, #3015) 21 core tools
 # #2755 named the event fields in recall's Returns line (+49) and added the
 # within-row date rule (+141, already tightened); the rest of the text is pinned
@@ -103,6 +105,8 @@ CORE_LIST_BUDGET = 40_300  # (#3013, #3015) 21 core tools
 # unchanged ceiling.
 # #3015 spelled out what order='date' returns (+191) and #3014 named user_facts?
 # in the Returns line: recall is 4,364.
+# #3020 named what superseded_by means (paid for by a tighter order='date' sentence
+# and order parameter): recall is 4,398 under its unchanged ceiling.
 RECALL_BUDGET = 4_400  # (#3015, #3014) was 4,200 (#2755), 4,000 (#1850)
 # #3013 added the user-conversation line (+198): remember is 4,938.
 REMEMBER_BUDGET = 5_000  # (#3013) was 4,800 (#1853)

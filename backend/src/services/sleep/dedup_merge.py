@@ -72,6 +72,13 @@ from services.sleep.coverage import (
     sweep_call_share,
 )
 from services.sleep.judge_lane import judge_platform_only
+from services.sleep.pair_write import (
+    locked_refusals,
+    recency_key,
+    recency_unknowable,
+    to_minute,
+    write_sleep_supersedes_edge,
+)
 from services.sleep.prompts import (
     DEDUP_JUDGE_SYSTEM,
     DEDUP_JUDGE_USER,
@@ -177,27 +184,6 @@ def _fmt_minute(dt: datetime | None) -> str | None:
     the post-hoc verification honest.
     """
     return f"{dt:%Y-%m-%d %H:%M}" if dt else None
-
-
-def _to_minute(dt: datetime) -> datetime:
-    """``dt`` at the minute precision the winner rules compare at."""
-    return dt.replace(second=0, microsecond=0)
-
-
-def _edited_since_fetch(memory: Memory, locked_version: object) -> bool:
-    """The locked row's version is not the one ``memory`` was fetched with (#3019).
-
-    Both must be ints (bool excluded) for the comparison to mean anything; a
-    test double without one reads as unchanged.
-    """
-    fetched = getattr(memory, "version", None)
-    return (
-        isinstance(fetched, int)
-        and not isinstance(fetched, bool)
-        and isinstance(locked_version, int)
-        and not isinstance(locked_version, bool)
-        and fetched != locked_version
-    )
 
 
 # Similarity threshold for auto-merge without LLM (LLM-off mode)
@@ -661,7 +647,9 @@ class DedupMergePhase(EmbeddingSpendTracker):
             if audit is None:
                 continue
             pair_key = _pair_key(winner_id, loser_id)
+            self._ensure_audit_state()
             meta = self._decision_meta.get((winner_id, loser_id), {})
+            links_deleted = self._applied_links_deleted.get((winner_id, loser_id), 0)
             await reporter.add_action(
                 report_id=report_id,
                 phase="dedup_merge",
@@ -686,6 +674,9 @@ class DedupMergePhase(EmbeddingSpendTracker):
                     # undo restores it from here.
                     "mode": "shadow" if shadow_mode else "remove",
                     **({"prior_edge": prior_edge} if shadow_mode else {}),
+                    # #3020: Sleep-applied supersedes links at the loser that
+                    # the merge deleted instead of moving; only when any were.
+                    **({"sleep_applied_links_deleted": links_deleted} if links_deleted else {}),
                 },
             )
 
@@ -1730,10 +1721,8 @@ class DedupMergePhase(EmbeddingSpendTracker):
         text was last edited, which the merge carried (``_load_text_edit_times``);
         a memory with no edit known is compared by its creation time.
         """
-        created = getattr(mem, "created_at", None)
         edited = (getattr(self, "_text_edited_at", None) or {}).get(mem.id)
-        stamps = [v for v in (created, edited) if isinstance(v, datetime)]
-        return max(stamps) if stamps else None
+        return recency_key(getattr(mem, "created_at", None), edited)
 
     async def _load_text_edit_times(self, cluster_memories: list[Memory]) -> None:
         """Read when each cluster member's text was last written (#3019, #3051).
@@ -1790,43 +1779,20 @@ class DedupMergePhase(EmbeddingSpendTracker):
         show make it the newer row? Then the pair is kept (#3019, owner
         decision 2026-11-27).
 
-        ``loser`` is the row the winner rules make lose. The log holds every
-        text edit made since it began (``revision_log_began_query``), so an
-        edit it does not show was made before that. At the minute precision
-        the rules compare at, the pair is kept when:
-
-        - no logged edit wrote the loser's current text (a logged one is its
-          recency already, and an edit the log does not show is older);
-        - its ``updated_at`` is later than the winner's recency (every text
-          write stamps it, so an edit is never later than the stamp; Sleep's
-          bookkeeping stamps it without an edit, so the stamp alone tells
-          nothing);
-        - the log began after the winner's recency, or nothing tells when it
-          began. Otherwise an edit later than the winner's recency would be in
-          the log.
-
-        A loser whose revision read failed skips the last condition (its
-        logged edits are unknown). One a session rollback naming no block put
-        older text back on is kept when the latest edit it may have restored
-        (``TextEditTimes.unsure_until``) is later than the winner's recency.
-        A context-merge copy starts at version 1 and its source's edits are
-        logged under the source's id; the last of them travels on the copy
-        (#3051) and counts as a logged edit here.
+        ``loser`` is the row the winner rules make lose. The rule is
+        :func:`services.sleep.pair_write.recency_unknowable`, shared with the
+        supersede-apply phase (#3020), on this run's revision reads
+        (``_load_text_edit_times``) and log start (``_revision_log_began``).
         """
         self._ensure_audit_state()
-        winner_minute = self._recency_minute(winner)
-        if winner_minute is None or self._text_edited_at.get(loser.id) is not None:
-            return False
-        unsure = self._text_edit_unsure.get(loser.id)
-        if unsure is not None and _to_minute(unsure) > winner_minute:
-            return True
-        stamped = getattr(loser, "updated_at", None)
-        if not isinstance(stamped, datetime) or _to_minute(stamped) <= winner_minute:
-            return False
-        if loser.id in self._text_edit_unread:
-            return True
-        began = await self._revision_log_began()
-        return began is None or _to_minute(began) > winner_minute
+        return await recency_unknowable(
+            self._recency_key(winner),
+            loser_text_edited_at=self._text_edited_at.get(loser.id),
+            loser_unsure_until=self._text_edit_unsure.get(loser.id),
+            loser_updated_at=getattr(loser, "updated_at", None),
+            loser_unread=loser.id in self._text_edit_unread,
+            log_began=self._revision_log_began,
+        )
 
     async def _keep_both_when_unknowable(
         self,
@@ -1937,6 +1903,8 @@ class DedupMergePhase(EmbeddingSpendTracker):
             self._text_edit_unread = set()
         if not hasattr(self, "_text_edit_unsure"):
             self._text_edit_unsure = {}
+        if not hasattr(self, "_applied_links_deleted"):
+            self._applied_links_deleted = {}
 
     def _record_override(
         self,
@@ -1967,7 +1935,7 @@ class DedupMergePhase(EmbeddingSpendTracker):
         trigger the newer-wins flip nor defeat the source tie-break (#1209).
         """
         key = self._recency_key(mem)
-        return _to_minute(key) if key else None
+        return to_minute(key) if key else None
 
     def _rule_winner(self, a: Memory, b: Memory) -> tuple[Memory, str] | None:
         """The row the winner rules make win a merge of ``a`` and ``b`` whichever
@@ -2102,32 +2070,16 @@ class DedupMergePhase(EmbeddingSpendTracker):
             return False, None
         if await self._pinned_or_gone_since_fetch(winner, loser):
             return False, None
-        from models.memory import EDGE_ORIGIN_SEMANTIC, EDGE_TYPE_SUPERSEDES
-
-        prior = await self.edge_repo.get_edge(
-            user_id, winner.id, loser.id, workspace_id, context_id
-        )
-        prior_edge: dict[str, Any] | None = None
-        if prior is not None and prior.edge_type != EDGE_TYPE_SUPERSEDES:
-            prior_edge = {
-                "edge_type": prior.edge_type,
-                "origin": prior.origin,
-                "weight": prior.weight,
-                "confidence": prior.confidence,
-                "edge_metadata": prior.edge_metadata,
-            }
-
-        await self.edge_repo.create_or_update_edge(
+        # #3020: the writer the supersede-apply phase shares. No metadata (a
+        # dedup shadow edge always carries NULL metadata) and no declared-link
+        # protection: the statements of #1208.
+        prior_edge, _edge = await write_sleep_supersedes_edge(
+            self.edge_repo,
             user_id=user_id,
-            src_id=winner.id,
-            dst_id=loser.id,
-            edge_type=EDGE_TYPE_SUPERSEDES,
-            weight=1.0,
-            confidence=1.0,
+            newer_id=winner.id,
+            older_id=loser.id,
             workspace_id=workspace_id,
             context_id=context_id,
-            origin=EDGE_ORIGIN_SEMANTIC,
-            return_fresh_edge=False,
         )
         logger.info(
             "dedup_shadow_merge",
@@ -2243,6 +2195,16 @@ class DedupMergePhase(EmbeddingSpendTracker):
             await queue_point_deletes(self.db, [entry])
             self.pending_point_deletes.append(entry)
 
+        # #3020: a supersedes link Sleep's supersede-apply phase wrote at the
+        # loser was decided for that pair only; it is deleted, not moved onto
+        # the winner (which would link a pair nobody judged). The count goes
+        # into the merge action, so the trail says where the link went when
+        # a later rollback of the apply run finds it gone.
+        deleted = await self.edge_repo.delete_sleep_applied_edges(loser.id, user_id)
+        if isinstance(deleted, int) and not isinstance(deleted, bool) and deleted > 0:
+            self._ensure_audit_state()
+            self._applied_links_deleted[(winner.id, loser.id)] = deleted
+
         # Transfer edges from loser to winner
         await self.edge_repo.transfer_edges(
             from_node_id=loser.id,
@@ -2279,46 +2241,9 @@ class DedupMergePhase(EmbeddingSpendTracker):
         while the judge ran, so the judge compared text that is gone and the
         recency the winner rules read is stale.
         """
-        rows = (
-            await self.db.execute(
-                select(
-                    Memory.id,
-                    pinned_predicate().label("pinned"),
-                    tool_triggered_predicate().label("tool_triggered"),
-                    resource_owned_predicate().label("resource_owned"),
-                    Memory.deleted_at,
-                    Memory.type,
-                    # #3019: the partition the row was fetched in.
-                    Memory.user_id,
-                    Memory.context_id,
-                    # #3019: every versioned edit moves it.
-                    Memory.version,
-                )
-                .where(Memory.id.in_([winner.id, loser.id]))
-                .with_for_update()
-            )
-        ).all()
-        state = {row.id: row for row in rows}
-        reasons: list[str] = []
-        for label, memory in (("winner", winner), ("loser", loser)):
-            row = state.get(memory.id)
-            if row is None:
-                reasons.append(f"{label}_missing")
-            elif row.deleted_at is not None:
-                reasons.append(f"{label}_deleted")
-            elif row.pinned:
-                reasons.append(f"{label}_pinned")
-            elif row.tool_triggered:
-                reasons.append(f"{label}_tool_triggered")
-            elif row.resource_owned:
-                reasons.append(f"{label}_resource_owned")
-            elif row.type == MEMORY_TYPE_TIME:
-                reasons.append(f"{label}_time")
-            elif row.user_id != memory.user_id or row.context_id != memory.context_id:
-                # #3019: moved to another context (or user) since the fetch.
-                reasons.append(f"{label}_moved")
-            elif _edited_since_fetch(memory, row.version):
-                reasons.append(f"{label}_edited")
+        # #3020: the statement and the rules live in ``pair_write``, shared
+        # with the supersede-apply phase.
+        reasons, _locked = await locked_refusals(self.db, (("winner", winner), ("loser", loser)))
         if not reasons:
             return False
         if any(reason.endswith("_resource_owned") for reason in reasons):
