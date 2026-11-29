@@ -408,6 +408,57 @@ class TestDedupMergeDropsAppliedLinks:
             "transfer_edges",
         ]
         assert calls.delete_sleep_applied_edges.await_args.args == (loser.id, "u")
+        assert phase._applied_links_deleted == {(winner.id, loser.id): 1}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("deleted", [0, 2])
+    async def test_the_merge_action_records_the_deleted_links(self, deleted) -> None:
+        """The count rides on the merge action only when links were deleted,
+        so a merge that deleted none keeps the action's shape."""
+        phase = DedupMergePhase.__new__(DedupMergePhase)
+        winner = SimpleNamespace(id=uuid4())
+        loser = SimpleNamespace(id=uuid4())
+
+        async def merged(w, lo, *args):
+            if deleted:
+                phase._ensure_audit_state()
+                phase._applied_links_deleted[(w.id, lo.id)] = deleted
+            return True
+
+        reporter = MagicMock()
+        reporter.add_action = AsyncMock()
+        audit = {
+            "winner_tags": [],
+            "loser_tags": [],
+            "loser_summary": "s",
+            "winner_source": "api",
+            "loser_source": "api",
+            "winner_recency": None,
+            "loser_recency": None,
+        }
+        result = MagicMock()
+        result.changed_memory_ids = set()
+        result.content_changed_memory_ids = None
+        tally = MagicMock(merged=0)
+        phase._resource_owned_refusals = 0
+        with patch.object(phase, "_execute_merge", AsyncMock(side_effect=merged)):
+            await phase._execute_merge_jobs(
+                [(winner.id, loser.id, winner, loser, audit)],
+                shadow_mode=False,
+                user_id="u",
+                workspace_id="w",
+                context_id="c",
+                pair_scores={},
+                result=result,
+                tally=tally,
+                reporter=reporter,
+                report_id=uuid4(),
+            )
+        details = reporter.add_action.await_args.kwargs["details"]
+        if deleted:
+            assert details["sleep_applied_links_deleted"] == 2
+        else:
+            assert "sleep_applied_links_deleted" not in details
 
     def test_the_marker_predicate(self) -> None:
         from repositories.neural_edge import sleep_applied_supersedes

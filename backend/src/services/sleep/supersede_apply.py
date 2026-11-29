@@ -660,8 +660,10 @@ async def undo_apply_supersede(
     ``SLEEP_APPLY_REVERTED_KEY`` set to this report, only into an empty
     column: a suggestion detected or dismissed since, or a memory forgotten
     since, is left as it is. A link changed since is a person's or another
-    writer's decision and stands (``supersede_links_kept``); that is not an
-    error. Counters are added only when used, so a run without such actions
+    writer's decision and stands, and one a later dedup merge deleted with
+    its loser is gone (that merge's action records
+    ``sleep_applied_links_deleted``): both count as ``supersede_links_kept``,
+    restore no suggestion, and are not errors. Counters are added only when used, so a run without such actions
     returns the summary it returned before #3020.
     """
     details = action.details or {}

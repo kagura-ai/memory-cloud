@@ -632,7 +632,7 @@ async def _fresh(db, memory_id):
     ).scalar_one()
 
 
-async def _dedup_merge(db, s, winner_id, loser_id) -> None:
+async def _dedup_merge(db, s, winner_id, loser_id):
     """Dedup's delete-mode merge of ``loser_id`` into ``winner_id``, on Postgres."""
     from services.sleep.dedup_merge import DedupMergePhase
 
@@ -642,6 +642,7 @@ async def _dedup_merge(db, s, winner_id, loser_id) -> None:
     with patch("services.sleep.dedup_merge.unshared_point_id", AsyncMock(return_value=None)):
         assert await phase._execute_merge(winner, loser, s.owner, s.ws_id, s.ctx_id) is True
     await db.flush()
+    return phase
 
 
 async def _edges_of(db, user_id, *ids) -> set[tuple]:
@@ -683,10 +684,12 @@ async def test_a_merge_deletes_an_applied_link_on_its_loser(db_session, loser):
         origin="declared",
     )
 
-    await _dedup_merge(db, s, winner_id, loser_id)
+    phase = await _dedup_merge(db, s, winner_id, loser_id)
 
     edges = await _edges_of(db, s.owner, newer_id, older_id, winner_id, bystander_id)
     assert edges == {(bystander_id, winner_id, "related_to")}
+    # Recorded for the merge action (``sleep_applied_links_deleted``).
+    assert phase._applied_links_deleted == {(winner_id, loser_id): 1}
     assert (other_id, winner_id, "supersedes") not in edges
     assert (winner_id, other_id, "supersedes") not in edges
 

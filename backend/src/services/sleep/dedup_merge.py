@@ -647,7 +647,9 @@ class DedupMergePhase(EmbeddingSpendTracker):
             if audit is None:
                 continue
             pair_key = _pair_key(winner_id, loser_id)
+            self._ensure_audit_state()
             meta = self._decision_meta.get((winner_id, loser_id), {})
+            links_deleted = self._applied_links_deleted.get((winner_id, loser_id), 0)
             await reporter.add_action(
                 report_id=report_id,
                 phase="dedup_merge",
@@ -672,6 +674,9 @@ class DedupMergePhase(EmbeddingSpendTracker):
                     # undo restores it from here.
                     "mode": "shadow" if shadow_mode else "remove",
                     **({"prior_edge": prior_edge} if shadow_mode else {}),
+                    # #3020: Sleep-applied supersedes links at the loser that
+                    # the merge deleted instead of moving; only when any were.
+                    **({"sleep_applied_links_deleted": links_deleted} if links_deleted else {}),
                 },
             )
 
@@ -1898,6 +1903,8 @@ class DedupMergePhase(EmbeddingSpendTracker):
             self._text_edit_unread = set()
         if not hasattr(self, "_text_edit_unsure"):
             self._text_edit_unsure = {}
+        if not hasattr(self, "_applied_links_deleted"):
+            self._applied_links_deleted = {}
 
     def _record_override(
         self,
@@ -2190,8 +2197,13 @@ class DedupMergePhase(EmbeddingSpendTracker):
 
         # #3020: a supersedes link Sleep's supersede-apply phase wrote at the
         # loser was decided for that pair only; it is deleted, not moved onto
-        # the winner (which would link a pair nobody judged).
-        await self.edge_repo.delete_sleep_applied_edges(loser.id, user_id)
+        # the winner (which would link a pair nobody judged). The count goes
+        # into the merge action, so the trail says where the link went when
+        # a later rollback of the apply run finds it gone.
+        deleted = await self.edge_repo.delete_sleep_applied_edges(loser.id, user_id)
+        if isinstance(deleted, int) and not isinstance(deleted, bool) and deleted > 0:
+            self._ensure_audit_state()
+            self._applied_links_deleted[(winner.id, loser.id)] = deleted
 
         # Transfer edges from loser to winner
         await self.edge_repo.transfer_edges(
