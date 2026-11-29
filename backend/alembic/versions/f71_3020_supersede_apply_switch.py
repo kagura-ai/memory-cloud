@@ -6,7 +6,11 @@ neighbours. ``ON CONFLICT DO NOTHING``: a row an operator already created
 keeps its value. No other row is touched.
 
 Locks: a single-row INSERT into ``neural_config`` (ROW EXCLUSIVE on that
-table only). No user table is locked.
+table only, which reads and writes do not wait for). No lock is taken on
+``users``, ``workspaces``, ``contexts``, ``memories`` or any other table. In
+an upgrade that also runs ``f70_3055_sync_schema_v2``, this revision runs
+after f70's VALIDATE commit point, in the transaction that stamps the new
+head, so it shares no transaction with an earlier revision's locks.
 
 Order: either order works. The previous release never reads the key; the new
 code reads it through ``NeuralMemoryConfig.from_db`` and falls back to the
@@ -14,14 +18,14 @@ code default (off) while the row is missing. Re-runnable.
 
 Downgrade deletes the row; the code default (off) applies again.
 
-Revision ID: f68_3020_supersede_apply_switch
-Revises: f66_3019_sleep_coverage
+Revision ID: f71_3020_supersede_apply_switch
+Revises: f70_3055_sync_schema_v2
 """
 
 from alembic import op
 
-revision: str = "f68_3020_supersede_apply_switch"
-down_revision: str | None = "f66_3019_sleep_coverage"
+revision: str = "f71_3020_supersede_apply_switch"
+down_revision: str | None = "f70_3055_sync_schema_v2"
 branch_labels: str | None = None
 depends_on: str | None = None
 

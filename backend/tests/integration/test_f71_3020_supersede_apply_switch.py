@@ -1,13 +1,13 @@
-"""#3020 (f68): the Sleep supersede-apply switch as a ``neural_config`` row.
+"""#3020 (f71): the Sleep supersede-apply switch as a ``neural_config`` row.
 
 1. A fresh database migrated to head stores ``sleep_supersede_apply_enabled``
    as 'false' (category ``sleep``, type ``bool``), and
    ``NeuralMemoryConfig.from_db`` loads it off.
-2. A row an operator created before f68 keeps its value (ON CONFLICT DO
+2. A row an operator created before f71 keeps its value (ON CONFLICT DO
    NOTHING); a rerun of the upgrade is a no-op.
 3. Downgrade removes only this row; the upgrade runs again.
 
-The revision before f68 is read from the script, so a re-pointed
+The revision before f71 is read from the script, so a re-pointed
 ``down_revision`` needs no edit here. The row-less case (a ``create_all``
 database) is in tests/neural/test_config.py.
 
@@ -35,7 +35,7 @@ from tests.integration.test_alembic_migrations import (
     _upgrade_to,
 )
 
-REVISION = "f68_3020_supersede_apply_switch"
+REVISION = "f71_3020_supersede_apply_switch"
 _KEY = "sleep_supersede_apply_enabled"
 
 
@@ -113,13 +113,13 @@ def test_f68_keeps_an_operators_row_and_round_trips() -> None:
         _upgrade_to(REVISION)
         with engine.connect() as conn:
             assert _row(conn).value == "true"
-            rows_at_f68 = _count(conn)
+            rows_at_f71 = _count(conn)
 
         # Downgrade removes only this row.
         _downgrade_to(before)
         with engine.connect() as conn:
             assert _row(conn) is None
-            assert _count(conn) == rows_at_f68 - 1
+            assert _count(conn) == rows_at_f71 - 1
         _upgrade_to(REVISION)
         with engine.connect() as conn:
             assert _row(conn).value == "false"
