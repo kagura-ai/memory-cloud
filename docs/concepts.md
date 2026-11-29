@@ -185,11 +185,14 @@ version (the truth is gone) or keep returning it (the truth is buried). Since
   your own memories at both ends (in a private context, a linked account's
   too; #1803, #2313). One link does not shadow: the one a deployment's Sleep
   applies from a judge-verified suggestion (`sleep_supersede_apply_enabled`,
-  off by default; #3020). Its older memory stays in recall, marked with
-  `superseded_by`. Without an edge, a
-  judge-verified `supersede_candidate` folds the older version under the newer
-  one in recall (`folded`, #2123) — the same effect, reversible, and off
-  under `include_superseded=true`.
+  off by default; #3020). Its older memory stays in recall as a row of its own,
+  full text in place, with `superseded_by` naming the later memory that
+  updates it: an earlier state, which may still matter (a risk or a constraint
+  the later memory does not repeat), and nothing folds for the pair. Without an
+  edge, a judge-verified `supersede_candidate` folds the older version under
+  the newer one in recall (`folded`, #2123) — the same effect as a hiding link,
+  reversible, and off under `include_superseded=true`; a pair Sleep linked has
+  an edge, so it is marked, never folded.
 - **`contradicts`** — two memories disagree and neither is known to be
   current. Contradiction **never hides** either side: both surface in recall
   annotated with the opposing memory ids. Resolving a contradiction is an
