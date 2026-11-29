@@ -280,6 +280,26 @@ Announce the window. Then:
    Then re-apply any database-level settings/GRANTs recorded in §1's `\l+` /
    `pg_db_role_setting` output — dumps do not carry them.
 
+   Then advance the new server's transaction counter above the usage export
+   positions the dump carried (#3059). A restored database keeps the stored
+   `txid` of every public MCP usage event and the retention purge mark, while
+   the new server's counter starts lower; without this step, events recorded
+   after the cutover sort before the ones already exported, a reader that
+   continues from its cursor never receives them, and nothing reports it as
+   a gap. The command changes no row and no cursor, and is safe to run again:
+
+   ```bash
+   dc run --rm --no-deps api-blue python -m src.cli.public_mcp_usage_txid_catch_up --dry-run
+   dc run --rm --no-deps api-blue python -m src.cli.public_mcp_usage_txid_catch_up
+   ```
+
+   It prints one progress line per batch and ends with `done` or `nothing to
+   do`. A `refused` answer means the need is above its `--max-ids` bound:
+   check the largest stored `txid` before raising it
+   ([deployment guide](../deployment.md#after-a-logical-restore-3059)). Run it
+   before step 9 reopens writes; the API also logs
+   `public_mcp_usage_txid_order_behind` at startup while it is still needed.
+
 8. **Validate before reopening writes.** Both API colors are stopped, so run
    alembic in a one-off container (`dc exec` fails against stopped services;
    do NOT `dc up` an api color just to exec into it — that reopens traffic

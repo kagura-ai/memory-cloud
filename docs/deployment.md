@@ -4580,6 +4580,27 @@ The owner's statistics route (`GET /api/v1/resources/{resource_id}/public-mcp/us
 
 Search never waits on the event writer: a slow or unavailable database loses telemetry (recorded as gap rows), not availability. A long-running write transaction anywhere on the database server delays the publication of events through the export cursor until it ends; events are late, never skipped. The owner route `GET /api/v1/resources/{resource_id}/public-mcp/usage-health` shows the last 24 hours, the gap rows and the answering process's queue. The daily purge also deletes the daily visitor rows whose UTC day is before its cutoff day.
 
+### After a logical restore (#3059)
+
+The export order (`txid`, the inserting transaction) and the retention purge mark are positions of the database server's transaction counter. A physical copy (`pg_upgrade`, a base backup, a volume snapshot) keeps the counter. A **logical restore** (`pg_dump` and `pg_restore`, or any recovery from a logical backup) starts a new server whose counter is below the stored values. Until it passes them:
+
+- new events sort before the events already exported, so a reader that continues from its cursor never receives them, and no gap row reports it;
+- the restored events above the counter are not published (they are counted in `coverage.unsealed_events`);
+- a reader that starts again from a low position can be answered `410 cursor_expired` for events that still exist (the purge mark is above it).
+
+The API logs `public_mcp_usage_txid_order_behind` (warning, with the size class of the difference and the repair command) once at startup while this is the case; a failure of that check is logged as `public_mcp_usage_txid_check_failed` and never stops the start.
+
+**Repair:** right after the restore, **before** the API starts, run from `backend/` with the API's environment (e.g. a one-off API container):
+
+```bash
+python -m src.cli.public_mcp_usage_txid_catch_up --dry-run   # how many transaction ids it would consume
+python -m src.cli.public_mcp_usage_txid_catch_up             # consume them; one progress line per batch
+```
+
+It consumes transaction ids (each one a short committed transaction that writes nothing) until the next transaction id is above the largest stored one. It changes no row, no purge mark and no cursor: readers continue where they were, and new events sort after every restored one. A second run finds nothing to do. `--batch-size` (default 10,000) sets the ids per server-side batch; `--max-ids` (default 50,000,000) is a hard bound: a larger need is refused before anything is consumed (check the stored values first; a deliberate larger run raises the bound). Consuming a very large number of ids brings the server's anti-wraparound vacuum forward on every table; plan the I/O. Exit code 0 when done or nothing to do, 1 when refused, stopped at the bound, or failed.
+
+Run after the API has already accepted events, it still repairs the order from then on, but the events written in between keep their low positions: a reader that continues from its cursor does not receive them.
+
 ### REST public searches in the owner statistics (#3035)
 
 1. **Migration.** Run `alembic upgrade head` (revision `f67_3035_public_visitors`) **before** starting the new code: the new code names the two new columns. It adds the nullable columns `caller` and `route` to `public_mcp_usage_events` (each with a CHECK added `NOT VALID` and validated in a transaction of its own; a brief `ACCESS EXCLUSIVE` lock on that table only, under the migration `lock_timeout`), creates the table `public_mcp_daily_visitors`, adds the statistics `pmue_day_counts_stats` (day, tool and outcome of the events, for the owner's day counts), sets `autovacuum_vacuum_insert_scale_factor = 0.01` on `public_mcp_usage_events` (so the pages of recent events are vacuumed soon after they fill), and runs one `ANALYZE` of that table (a bounded sample; these three hold `SHARE UPDATE EXCLUSIVE` briefly, reads and inserts continue). It builds no index. No lock is taken on `users`, `workspaces` or `contexts`. The previous release keeps working on the migrated schema.
