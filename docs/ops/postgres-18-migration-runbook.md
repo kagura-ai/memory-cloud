@@ -229,6 +229,16 @@ Announce the window. Then:
    **With writers fenced, re-run the §1 row-count queries now** — these
    post-fence numbers (not the days-old preflight ones) are the authoritative
    reference for step 8's validation.
+
+   Also record the old server's next transaction id (#3059; step 7 needs it,
+   and no dump carries it — a usage export reader's cursor can be above every
+   stored row):
+
+   ```bash
+   docker run --rm --network "$NET" -e PGPASSWORD="$DB_PASSWORD" "$PG18_IMAGE" \
+     psql -h postgres -U kagura -d kagura -Atc \
+     "SELECT pg_snapshot_xmax(pg_current_snapshot())" | tee "$HOME/pg15-next-txid"
+   ```
 3. **Final backup** per §2 (postgres is still running — the dump needs it).
    Verify checksums; start the off-VM copy in the background.
 4. **Stop PG15 and snapshot its volume:** `dc stop postgres`, then take the
@@ -279,6 +289,30 @@ Announce the window. Then:
 
    Then re-apply any database-level settings/GRANTs recorded in §1's `\l+` /
    `pg_db_role_setting` output — dumps do not carry them.
+
+   Then advance the new server's transaction counter to the old server's
+   counter recorded in step 2 (#3059). A restored database keeps the stored
+   `txid` of every public MCP usage event and the retention purge mark, and
+   readers hold cursors up to the old server's counter, while the new
+   server's counter starts lower; without this step, events recorded after
+   the cutover sort before the ones already exported, a reader that continues
+   from its cursor never receives them, and nothing reports it as a gap. The
+   stored values alone are not enough (a reader's cursor can be above all of
+   them, and the API's startup check cannot see that). The command changes
+   no row and no cursor, and is safe to run again:
+
+   ```bash
+   OLD_NEXT_TXID=$(cat "$HOME/pg15-next-txid")
+   dc run --rm --no-deps api-blue python -m src.cli.public_mcp_usage_txid_catch_up --at-least "$OLD_NEXT_TXID" --dry-run
+   dc run --rm --no-deps api-blue python -m src.cli.public_mcp_usage_txid_catch_up --at-least "$OLD_NEXT_TXID"
+   ```
+
+   It prints one progress line per batch and ends with `done` or `nothing to
+   do`. A `refused` answer means the need is above its `--max-ids` bound:
+   check the largest stored `txid` before raising it
+   ([deployment guide](../deployment.md#after-a-logical-restore-3059)). Run it
+   before step 9 reopens writes; the API also logs
+   `public_mcp_usage_txid_order_behind` at startup while it is still needed.
 
 8. **Validate before reopening writes.** Both API colors are stopped, so run
    alembic in a one-off container (`dc exec` fails against stopped services;

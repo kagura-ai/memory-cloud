@@ -23,7 +23,10 @@ On real PostgreSQL rows, over HTTP with the session dependency:
   workspace-scoped key's rotation locks its workspace the same way (#3052,
   the order the deletion of the workspace's sole owner takes: the workspace,
   then its keys in the cascade); an edit of the context or the workspace does
-  not hold the rotation up;
+  not hold the rotation up; the key's MCP default context is locked the same
+  way, and then the key itself ``FOR UPDATE`` (#3058): of two concurrent
+  rotations of one key the second waits and gets the route's 400 for a
+  revoked key, and exactly one replacement exists;
 * a REST request authenticated by a key holds no lock on the key row past
   authentication (the dependency commits the ``last_used_at`` stamp), so a
   rotation of that key and the request locking the key's workspace ``FOR
@@ -627,3 +630,114 @@ async def test_a_members_bound_key_delete_or_revoke_records_into_the_workspace(
 
     assert response.status_code == 204, response.text
     assert await _history(world) == [("credential.revoked", bound.member_key)]
+
+
+@pytest.mark.timeout(90)
+async def test_two_concurrent_rotations_of_one_key_mint_one_replacement(world, monkeypatch):
+    """#3058: the rotation reads the key ``FOR UPDATE`` after its parent rows.
+    The second of two rotations of the same key waits on the first one's key
+    lock, then reads the key revoked and gets the route's 400; exactly one
+    replacement exists."""
+    first_minted = asyncio.Event()
+    release_first = asyncio.Event()
+    first_pid: list[int] = []
+    real_create = APIKeyManager.create_key
+
+    async def pause_first_after_mint(manager, *args, **kwargs):
+        result = await real_create(manager, *args, **kwargs)
+        if not first_pid:
+            first_pid.append(await manager.db.scalar(text("SELECT pg_backend_pid()")))
+            first_minted.set()
+            await release_first.wait()
+        return result
+
+    monkeypatch.setattr(APIKeyManager, "create_key", pause_first_after_mint)
+    path = f"/{world.member_key}/regenerate"
+    first = asyncio.create_task(_call(world, "POST", path, world.member))
+    second: asyncio.Task | None = None
+    try:
+        await asyncio.wait_for(first_minted.wait(), 15)
+        second = asyncio.create_task(_call(world, "POST", path, world.member))
+        waiter = await _blocked_pid(world, first_pid[0], second)
+        assert waiter is not None, "the second rotation never waited on the first"
+        assert await _tuple_locks(world, waiter) == ["api_keys"]
+        release_first.set()
+        first_response = await asyncio.wait_for(first, 30)
+        second_response = await asyncio.wait_for(second, 30)
+    finally:
+        release_first.set()
+        await asyncio.gather(first, *([second] if second else []), return_exceptions=True)
+
+    assert first_response.status_code == 200, first_response.text
+    assert (second_response.status_code, second_response.json()["message"]) == (
+        400,
+        "Cannot regenerate a revoked key",
+    )
+    keys = await _keys_of(world, world.member)
+    assert sorted(revoked for _, revoked in keys) == [False, True]
+    assert (world.member_key, True) in keys
+    assert (first_response.json()["id"], False) in keys
+    assert await _history(world) == [
+        ("credential.issued", first_response.json()["id"]),
+        ("credential.revoked", world.member_key),
+    ]
+
+
+@pytest.mark.timeout(90)
+async def test_a_rotation_waits_on_the_keys_default_context_before_the_key(world):
+    """#3058: the replacement references the key's MCP default context, so the
+    rotation locks that context (``FOR KEY SHARE``) before the key. A deletion
+    holding the context (``ON DELETE SET NULL`` then reaches the key) takes the
+    key at once; the rotation then mints a replacement without the default."""
+    context_id = uuid4()
+    async with world.factory() as db:
+        db.add(
+            Context(
+                id=context_id,
+                workspace_id=world.x,
+                name=f"ck-default-{uuid4().hex[:8]}",
+                created_by=world.member,
+            )
+        )
+        await db.flush()
+        await db.execute(
+            update(APIKey)
+            .where(APIKey.public_id == world.member_key)
+            .values(default_context_id=context_id)
+        )
+        await db.commit()
+    try:
+        async with world.factory() as holder:
+            await holder.execute(
+                select(Context.id).where(Context.id == context_id).with_for_update()
+            )
+            holder_pid = await holder.scalar(text("SELECT pg_backend_pid()"))
+            task = asyncio.create_task(
+                _call(world, "POST", f"/{world.member_key}/regenerate", world.member)
+            )
+            try:
+                pid = await _blocked_pid(world, holder_pid, task)
+                assert pid is not None, "the rotation never waited on the default context"
+                assert await _tuple_locks(world, pid) == ["contexts"]
+                await holder.execute(
+                    select(APIKey.id)
+                    .where(APIKey.public_id == world.member_key)
+                    .with_for_update(nowait=True)
+                )
+                await holder.execute(delete(Context).where(Context.id == context_id))
+                await holder.commit()
+            finally:
+                await holder.rollback()
+                response = await asyncio.wait_for(task, 30)
+    finally:
+        async with world.factory() as db:
+            await db.execute(delete(Context).where(Context.id == context_id))
+            await db.commit()
+
+    assert response.status_code == 200, response.text
+    async with world.factory() as db:
+        replacement = await db.scalar(
+            select(APIKey).where(APIKey.public_id == response.json()["id"])
+        )
+    assert replacement is not None
+    assert replacement.default_context_id is None

@@ -115,6 +115,61 @@ async def _bound_context_locked(db: AsyncSession, key: APIKey) -> bool:
     return locked.scalar_one_or_none() is not None
 
 
+async def _key_locked_for_rotation(db: AsyncSession, key: APIKey) -> APIKey | None:
+    """Lock the key ``FOR UPDATE`` and return it as committed now (#3058).
+
+    The rotation decides on the key only from this read: a second rotation of
+    the same key waits here for the first one's commit and then sees the key
+    revoked (the route's 400), so exactly one replacement is minted. None when
+    the key was deleted in the meantime (the route's 404).
+
+    Lock order: every row the replacement's foreign keys reference is locked
+    before the key, so no lock is taken on a parent row while the key is held.
+    The owner's ``users`` row, the workspace row and the bound context are
+    locked by the caller (``lock_key_rotation``, ``_bound_context_locked``);
+    here the key's agent and its MCP default context, ``FOR KEY SHARE`` (the
+    lock the insert takes anyway). Deleting an agent or a context locks that
+    row first and reaches the keys in the ``ON DELETE`` actions, the same
+    order. ``agent_id`` never changes; the default context can be edited
+    between the two reads, and a different one in the locked read is then
+    locked after the key.
+    """
+    from models.agent import Agent
+
+    default_context_id = key.default_context_id
+    if key.agent_id is not None:
+        await db.execute(
+            select(Agent.id)
+            .where(Agent.id == key.agent_id)
+            .with_for_update(read=True, key_share=True)
+        )
+    if default_context_id is not None:
+        await _lock_context_key_share(db, default_context_id)
+    locked = (
+        await db.execute(
+            select(APIKey)
+            .where(APIKey.id == key.id, APIKey.user_id == key.user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if (
+        locked is not None
+        and locked.default_context_id is not None
+        and locked.default_context_id != default_context_id
+    ):
+        await _lock_context_key_share(db, locked.default_context_id)
+    return locked
+
+
+async def _lock_context_key_share(db: AsyncSession, context_id: UUID) -> None:
+    await db.execute(
+        select(Context.id)
+        .where(Context.id == context_id)
+        .with_for_update(read=True, key_share=True)
+    )
+
+
 def _record_workspace_key(db: AsyncSession, key: APIKey, actor: str, operation: str) -> None:
     from services.operation_history_writer import record_operation
 
@@ -600,7 +655,8 @@ async def regenerate_api_key(
             db, key_owner=user_id, workspace_id=key_workspace_id
         )
 
-        # Get existing key
+        # Get existing key (its bindings; its state is read again, locked,
+        # below).
         result = await db.execute(
             select(APIKey).where(
                 and_(
@@ -615,12 +671,15 @@ async def regenerate_api_key(
         # the workspace, the condition key verification applies, and a bound
         # key only while its context is live, locked before the key is
         # revoked; otherwise the same 404, before anything is minted or
-        # recorded.
+        # recorded. #3058: then the key itself, FOR UPDATE, after every row
+        # the replacement references: a concurrent rotation of the same key
+        # waits here and then sees it revoked (the 400 below).
         if (
             not workspace_locked
             or not old_key
             or not await _key_workspace_held(db, old_key, live_context=True)
             or not await _bound_context_locked(db, old_key)
+            or not (old_key := await _key_locked_for_rotation(db, old_key))
         ):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
