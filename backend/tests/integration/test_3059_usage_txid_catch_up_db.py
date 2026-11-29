@@ -7,6 +7,12 @@ the purge mark) is written with a ``txid`` above the current counter. The
 detection then reports it, the catch-up consumes transaction ids until the
 counter is above, and an event inserted afterwards sorts after the stored
 rows and is returned by the export page to a cursor held at the restored row.
+
+An idle reader's cursor is not a stored value: it sits at the old server's
+horizon, above every stored row. That case is simulated by taking a real
+cursor from an empty page after other transactions moved the counter, then
+shifting the stored rows and the cursor up by the same offset (the same
+picture as a restore that lowered the counter by that offset).
 """
 
 from __future__ import annotations
@@ -26,12 +32,14 @@ from services.public_mcp_usage_events import (
     UsageCursor,
     UsageEventInput,
     build_usage_event_row,
+    decode_cursor,
     encode_cursor,
     read_usage_events_page,
 )
 from services.public_mcp_usage_txid import (
     CatchUpRefusedError,
     catch_up_usage_txid_order,
+    consume_transaction_ids,
     read_txid_order,
 )
 
@@ -191,3 +199,76 @@ async def test_a_need_above_the_bound_is_refused_before_anything_is_consumed(mak
     assert after.behind
     # Nothing consumed by the refused run (other sessions may have moved it a little).
     assert after.next_txid - before.next_txid < 50
+
+
+async def _event_id(maker, row_id: int) -> UUID:
+    async with maker() as s:
+        return (
+            await s.execute(
+                text("SELECT event_id FROM public_mcp_usage_events WHERE id = :i"), {"i": row_id}
+            )
+        ).scalar_one()
+
+
+async def test_an_idle_readers_cursor_needs_the_old_servers_counter(maker, async_engine):
+    # Old server: one usage event, then other traffic moves the counter.
+    old_txid, _ = await _insert(maker)
+    other_traffic = 2_000
+    async with async_engine.connect() as conn:
+        conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+        await consume_transaction_ids(conn, other_traffic)
+    async with maker() as s:
+        old_next = (await read_txid_order(s)).next_txid
+    await _wait_sealed(maker, old_next - 1)
+
+    # The reader polls and gets the sealed cursor (horizon - 1, MAX), well
+    # above the only stored row.
+    async with maker() as s:
+        page = await read_usage_events_page(s, workspace_id=WORKSPACE)
+    assert len(page.events) == 1 and not page.has_more
+    cursor = decode_cursor(page.next_cursor)
+    assert cursor.id == 2**63 - 1
+    assert cursor.txid > old_txid + other_traffic // 2
+
+    # The restore: every stored position and the reader's cursor are now
+    # OFFSET above the counter's equivalent; the recorded old counter too.
+    offset = 5_000
+    async with maker() as s:
+        await s.execute(
+            update(PublicMcpUsageEvent)
+            .where(PublicMcpUsageEvent.workspace_id == WORKSPACE)
+            .values(txid=PublicMcpUsageEvent.txid + offset)
+        )
+        await s.commit()
+    held = encode_cursor(UsageCursor(cursor.txid + offset, cursor.id))
+    recorded_old_next = old_next + offset
+
+    async with async_engine.connect() as conn:
+        conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+        # The stored values alone: "done", yet the counter stays below the cursor.
+        stored_only = await catch_up_usage_txid_order(conn, batch_size=1_000)
+    assert stored_only.done and stored_only.consumed > 0
+    assert stored_only.after.next_txid < cursor.txid + offset
+    missed_txid, _ = await _insert(maker)
+    await _wait_sealed(maker, missed_txid)
+    async with maker() as s:
+        page = await read_usage_events_page(s, workspace_id=WORKSPACE, cursor=held)
+    assert page.events == []
+
+    # With the old server's counter as the target, new events sort after
+    # the reader's cursor and are returned to it.
+    async with async_engine.connect() as conn:
+        conn = await conn.execution_options(isolation_level="AUTOCOMMIT")
+        dry = await catch_up_usage_txid_order(conn, at_least=recorded_old_next, dry_run=True)
+        result = await catch_up_usage_txid_order(conn, batch_size=1_000, at_least=recorded_old_next)
+        again = await catch_up_usage_txid_order(conn, at_least=recorded_old_next)
+    assert dry.before.behind and dry.consumed == 0
+    assert result.done and result.consumed > 0
+    assert result.after.next_txid >= recorded_old_next
+    assert again.consumed == 0
+    new_txid, new_id = await _insert(maker)
+    assert new_txid > cursor.txid + offset
+    await _wait_sealed(maker, new_txid)
+    async with maker() as s:
+        page = await read_usage_events_page(s, workspace_id=WORKSPACE, cursor=held)
+    assert [e.event_id for e in page.events] == [await _event_id(maker, new_id)]

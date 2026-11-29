@@ -199,3 +199,62 @@ def test_order_reads_both_stored_positions():
 
     order = asyncio.run(txid.read_txid_order(db))
     assert order == TxidOrder(stored_max=7, next_txid=3)
+
+
+@pytest.mark.parametrize(
+    ("stored", "next_txid", "at_least", "need"),
+    [
+        # The old server's counter is above every stored row (an idle reader's
+        # cursor sits there): the target is the given value.
+        (5_000, 1_000, 9_000, 8_000),
+        (5_000, 9_000, 9_000, 0),
+        # A value below the stored rows never lowers the target.
+        (5_000, 1_000, 10, 4_001),
+        (5_000, 1_000, 0, 4_001),
+    ],
+)
+def test_at_least_raises_the_target_above_the_stored_rows(stored, next_txid, at_least, need):
+    order = TxidOrder(stored_max=stored, next_txid=next_txid, at_least=at_least)
+    assert order.ids_to_consume == need
+    assert order.target == max(stored + 1, at_least)
+
+
+@pytest.mark.parametrize("at_least", [-1, txid.TXID_MAX + 1])
+def test_at_least_is_validated(at_least):
+    with pytest.raises(ValueError):
+        txid.validate_catch_up_bounds(batch_size=10, max_ids=10, at_least=at_least)
+
+
+@pytest.mark.asyncio
+async def test_catch_up_reads_every_need_with_the_target():
+    conn = _conn()
+    consume = AsyncMock()
+    reads = _reads(TxidOrder(10, 100, at_least=300), TxidOrder(10, 300, at_least=300))
+    with (
+        patch.object(txid, "read_txid_order", reads),
+        patch.object(txid, "consume_transaction_ids", consume),
+    ):
+        result = await catch_up_usage_txid_order(conn, batch_size=500, at_least=300)
+    assert [c.kwargs for c in reads.await_args_list] == [{"at_least": 300}] * 2
+    assert [c.args[1] for c in consume.await_args_list] == [200]
+    assert result.done
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_reports_the_need_to_the_target():
+    conn = _conn()
+    with patch.object(txid, "read_txid_order", _reads(TxidOrder(10, 100, at_least=1_000))):
+        result = await catch_up_usage_txid_order(conn, dry_run=True, at_least=1_000)
+    assert result.before.ids_to_consume == 900
+    conn.execute.assert_not_awaited()
+
+
+def test_order_carries_the_target():
+    row = SimpleNamespace(events_max=4, mark=None, next_txid=3)
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=MagicMock(one=MagicMock(return_value=row)))
+    import asyncio
+
+    order = asyncio.run(txid.read_txid_order(db, at_least=50))
+    assert order == TxidOrder(stored_max=4, next_txid=3, at_least=50)
+    assert order.ids_to_consume == 47

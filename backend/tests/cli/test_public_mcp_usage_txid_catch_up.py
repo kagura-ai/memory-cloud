@@ -92,3 +92,40 @@ async def test_done_exits_0(capsys):
     assert catch_up.await_args.kwargs["batch_size"] == 7
     assert catch_up.await_args.kwargs["max_ids"] == 900
     assert "done: consumed 491" in capsys.readouterr().out
+
+
+def test_at_least_defaults_to_the_stored_values_only():
+    assert cli.parse([]).at_least == 0
+    assert cli.parse(["--at-least", "9000000"]).at_least == 9_000_000
+
+
+@pytest.mark.asyncio
+async def test_a_negative_target_is_a_usage_error(capsys):
+    assert await cli.run(cli.parse(["--at-least", "-1"])) == 2
+    assert "error:" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_at_least_is_passed_and_silences_the_note(capsys):
+    before = TxidOrder(500, 10, at_least=9_000)
+    code, catch_up = await _run(
+        ["--at-least", "9000", "--max-ids", "10000"],
+        CatchUpResult(before, TxidOrder(500, 9_000, at_least=9_000), 8_990, False),
+    )
+    assert code == 0
+    assert catch_up.await_args.kwargs["at_least"] == 9_000
+    out = capsys.readouterr().out
+    assert "done: consumed 8990" in out
+    assert cli.LOWER_BOUND_NOTE not in out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_without_at_least_the_result_says_it_is_a_lower_bound(dry_run, capsys):
+    argv = ["--dry-run"] if dry_run else []
+    after = TxidOrder(500, 10) if dry_run else TxidOrder(500, 501)
+    code, _ = await _run(
+        argv, CatchUpResult(TxidOrder(500, 10), after, 0 if dry_run else 491, dry_run)
+    )
+    assert code == 0
+    assert cli.LOWER_BOUND_NOTE in capsys.readouterr().out

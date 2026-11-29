@@ -4588,16 +4588,24 @@ The export order (`txid`, the inserting transaction) and the retention purge mar
 - the restored events above the counter are not published (they are counted in `coverage.unsealed_events`);
 - a reader that starts again from a low position can be answered `410 cursor_expired` for events that still exist (the purge mark is above it).
 
-The API logs `public_mcp_usage_txid_order_behind` (warning, with the size class of the difference and the repair command) once at startup while this is the case; a failure of that check is logged as `public_mcp_usage_txid_check_failed` and never stops the start.
+The API logs `public_mcp_usage_txid_order_behind` (warning, with the size class of the difference and the repair command) once at startup while the stored values are above the counter; a failure of that check is logged as `public_mcp_usage_txid_check_failed` and never stops the start.
 
-**Repair:** right after the restore, **before** the API starts, run from `backend/` with the API's environment (e.g. a one-off API container):
+**Readers' cursors are above the stored values.** A reader whose last page was empty holds a cursor at the old server's horizon: above the largest stored `txid` by every transaction the rest of the application ran since the last usage event. No stored row holds that value, so the startup check cannot see this case, and a counter advanced only past the stored values is a lower bound: a reader whose cursor is above it misses every new event until the counter passes its cursor, with no gap row and no `410`. The target is therefore the **old server's next transaction id**, recorded after the writers are fenced and before the dump:
 
-```bash
-python -m src.cli.public_mcp_usage_txid_catch_up --dry-run   # how many transaction ids it would consume
-python -m src.cli.public_mcp_usage_txid_catch_up             # consume them; one progress line per batch
+```sql
+SELECT pg_snapshot_xmax(pg_current_snapshot());
 ```
 
-It consumes transaction ids (each one a short committed transaction that writes nothing) until the next transaction id is above the largest stored one. It changes no row, no purge mark and no cursor: readers continue where they were, and new events sort after every restored one. A second run finds nothing to do. `--batch-size` (default 10,000) sets the ids per server-side batch; `--max-ids` (default 50,000,000) is a hard bound: a larger need is refused before anything is consumed (check the stored values first; a deliberate larger run raises the bound). Consuming a very large number of ids brings the server's anti-wraparound vacuum forward on every table; plan the I/O. Exit code 0 when done or nothing to do, 1 when refused, stopped at the bound, or failed.
+**Repair:** right after the restore, **before** the API starts, run from `backend/` with the API's environment (e.g. a one-off API container), passing the recorded value:
+
+```bash
+python -m src.cli.public_mcp_usage_txid_catch_up --at-least <recorded value> --dry-run   # how many transaction ids it would consume
+python -m src.cli.public_mcp_usage_txid_catch_up --at-least <recorded value>             # consume them; one progress line per batch
+```
+
+It consumes transaction ids (each one a short committed transaction that writes nothing) until the next transaction id is at least the given value and above the largest stored one. It changes no row, no purge mark and no cursor: with the old server's counter as the target, readers continue where they were, and new events sort after every restored event and every cursor the old server issued. A second run finds nothing to do. Without `--at-least` only the stored values are covered (the command says so in its output).
+
+**When the old server is gone** (a recovery from a logical backup, no recorded value): the stored values are only a lower bound. Either pass a value known to be at or above the old server's last counter (an estimate from its monitoring, or the stored maximum plus a generous margin for the other traffic), or have every reader start again from the start cursor (no cursor; events it already has arrive again with the same `event_id`, so a reader that keeps them by `event_id` stays correct). `--batch-size` (default 10,000) sets the ids per server-side batch; `--max-ids` (default 50,000,000) is a hard bound: a larger need is refused before anything is consumed (check the stored values first; a deliberate larger run raises the bound). Consuming a very large number of ids brings the server's anti-wraparound vacuum forward on every table; plan the I/O. Exit code 0 when done or nothing to do, 1 when refused, stopped at the bound, or failed.
 
 Run after the API has already accepted events, it still repairs the order from then on, but the events written in between keep their low positions: a reader that continues from its cursor does not receive them.
 

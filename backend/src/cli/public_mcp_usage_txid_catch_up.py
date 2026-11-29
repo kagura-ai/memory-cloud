@@ -10,13 +10,21 @@ largest stored one. It changes no row and no cursor; it is idempotent (nothing
 to do once the counter is above). The API logs
 ``public_mcp_usage_txid_order_behind`` at startup while it is needed.
 
+A reader whose last page was empty holds a cursor at the OLD server's
+horizon, above the largest stored ``txid``: no stored value shows it. Record
+the old server's next transaction id after fencing the writers, before the
+dump (``SELECT pg_snapshot_xmax(pg_current_snapshot())``), and pass it as
+``--at-least``: the counter is then advanced to at least that value, so new
+events also sort after every cursor the old server issued. Without it the
+stored values are only a lower bound.
+
 Run it right after the restore, before the API starts (events recorded while
 the counter is still below are never delivered to an existing cursor). Runs
 where the API runs (same env: DATABASE_URL), e.g. inside the API container,
 from ``backend/``::
 
-    python -m src.cli.public_mcp_usage_txid_catch_up --dry-run   # how many ids
-    python -m src.cli.public_mcp_usage_txid_catch_up             # consume them
+    python -m src.cli.public_mcp_usage_txid_catch_up --at-least N --dry-run   # how many ids
+    python -m src.cli.public_mcp_usage_txid_catch_up --at-least N             # consume them
 
 ``--max-ids`` (default 50,000,000) is the run's hard bound: a larger need is
 refused before anything is consumed, so a corrupt stored value cannot make the
@@ -53,17 +61,35 @@ def _print_progress(step: CatchUpProgress) -> None:
     print(f"consumed {step.consumed} transaction ids, {step.remaining} to go", flush=True)
 
 
+# Printed when the run had no --at-least: the stored values do not bound the
+# readers' cursors, so "done" does not cover them.
+LOWER_BOUND_NOTE = (
+    "note: without --at-least only the stored values were covered; a reader whose cursor "
+    "is above them misses new events until the counter passes it (see --help)"
+)
+
+
 def _print_result(result: CatchUpResult) -> None:
     before = result.before
+    note = before.at_least == 0
     if not before.behind:
-        print("nothing to do: the next transaction id is above every stored usage position")
+        target = " and --at-least" if before.at_least else ""
+        print(
+            "nothing to do: the next transaction id is above every stored usage position" + target
+        )
+        if note:
+            print(LOWER_BOUND_NOTE)
         return
     if result.dry_run:
         print(f"would consume {before.ids_to_consume} transaction ids")
         print("dry run — run without --dry-run to consume them")
+        if note:
+            print(LOWER_BOUND_NOTE)
         return
     if result.done:
         print(f"done: consumed {result.consumed} transaction ids")
+        if note:
+            print(LOWER_BOUND_NOTE)
     else:
         print(
             f"stopped at the bound: consumed {result.consumed} transaction ids, "
@@ -77,7 +103,9 @@ async def run(args: argparse.Namespace) -> int:
 
     configure_logging(args.log_level)
     try:
-        validate_catch_up_bounds(batch_size=args.batch_size, max_ids=args.max_ids)
+        validate_catch_up_bounds(
+            batch_size=args.batch_size, max_ids=args.max_ids, at_least=args.at_least
+        )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -93,6 +121,7 @@ async def run(args: argparse.Namespace) -> int:
                 conn,
                 batch_size=args.batch_size,
                 max_ids=args.max_ids,
+                at_least=args.at_least,
                 dry_run=args.dry_run,
                 progress=_print_progress,
             )
@@ -128,6 +157,15 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=CATCH_UP_DEFAULT_MAX_IDS,
         help=f"hard bound of the run (default {CATCH_UP_DEFAULT_MAX_IDS})",
+    )
+    parser.add_argument(
+        "--at-least",
+        type=int,
+        default=0,
+        metavar="TXID",
+        help="the old server's next transaction id (pg_snapshot_xmax(pg_current_snapshot()) "
+        "recorded after fencing the writers): the counter is advanced to at least this value "
+        "(default 0: the stored values only)",
     )
     add_log_level_argument(parser)
     return parser.parse_args(argv)
