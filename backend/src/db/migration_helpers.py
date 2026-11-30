@@ -50,6 +50,10 @@ that (the older ones keep their copies, allow-listed by revision id).
   exit, the e99 / f14 / f15 form. A session-level setting needs a
   session-pinned connection (a direct connection or the Cloud SQL proxy, not
   a transaction-pooling pgbouncer).
+- ``commit_point()``: commit the migration transaction and begin the next
+  one, so a revision releases the locks the revisions before it took in the
+  same upgrade (an ``ACCESS EXCLUSIVE`` on a hot table) before it waits for
+  a lock of its own. Call it outside any autocommit block.
 - ``index_is_invalid(name)``: whether an interrupted ``CREATE INDEX
   CONCURRENTLY`` left ``name`` behind INVALID. A rerun's ``IF NOT EXISTS``
   would keep such an index, so the revision drops it (``DROP INDEX
@@ -219,15 +223,24 @@ def session_lock_timeout(value: str | None) -> Iterator[None]:
         op.execute(sa.text("RESET lock_timeout"))
 
 
-def _commit_point() -> None:
+def commit_point() -> None:
     """Commit the migration transaction here and begin the next one.
 
     An empty ``autocommit_block()``: alembic commits on entry and begins again
     on exit, and ``install_migration_lock_timeout`` starts that transaction
     with ``SET LOCAL lock_timeout``. Offline it emits ``COMMIT;`` /
-    ``BEGIN;``.
+    ``BEGIN;``. Everything before it stays applied (with the version stamp of
+    each revision that finished), so a revision that calls it must be
+    re-runnable, as must every revision of the same upgrade before it. Call it
+    outside any ``autocommit_block()``: inside one there is no transaction to
+    commit, and a live run raises ``RuntimeError``.
     """
-    with op.get_context().autocommit_block():
+    ctx = op.get_context()
+    if not ctx.as_sql and ctx.connection is not None and _is_autocommit(ctx.connection):
+        raise RuntimeError(
+            "commit_point() commits the migration transaction; call it outside autocommit_block()"
+        )
+    with ctx.autocommit_block():
         pass
 
 
@@ -256,9 +269,9 @@ def validate_constraint(table: str, name: str) -> None:
             "validate_constraint() commits around the VALIDATE itself; "
             "call it outside autocommit_block()"
         )
-    _commit_point()
+    commit_point()
     op.execute(sa.text(statement))
-    _commit_point()
+    commit_point()
 
 
 def index_is_invalid(name: str) -> bool:

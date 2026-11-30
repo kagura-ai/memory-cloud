@@ -13,8 +13,9 @@ Walks every revision's AST (``tests/migration_ast.py``, the walker of
   for a session-level ``SET lock_timeout`` in an autocommit block. The
   revisions that already carry a copy are allow-listed by revision id; the
   lists only shrink.
-- ``validate_constraint`` commits before and after its VALIDATE, so it is
-  called outside an autocommit block; ``session_lock_timeout`` is entered
+- ``validate_constraint`` commits before and after its VALIDATE, and
+  ``commit_point`` commits where it is called, so both are called outside an
+  autocommit block; ``session_lock_timeout`` is entered
   inside one.
 """
 
@@ -184,6 +185,14 @@ def test_validate_constraint_is_called_outside_an_autocommit_block() -> None:
         name: call_sites(tree, {"validate_constraint"}) for name, tree in migration_trees().items()
     }
     assert _offenders(sites, want_in_block=False) == {}
+
+
+def test_commit_point_is_called_outside_an_autocommit_block() -> None:
+    """Like ``validate_constraint``: inside a block there is no transaction to
+    commit (a live run raises ``RuntimeError``)."""
+    sites = {name: call_sites(tree, {"commit_point"}) for name, tree in migration_trees().items()}
+    assert _offenders(sites, want_in_block=False) == {}
+    assert sites["f70_3055_sync_schema_v2.py"], "the walker lost the f70 commit point"
 
 
 def test_session_lock_timeout_is_entered_inside_an_autocommit_block() -> None:

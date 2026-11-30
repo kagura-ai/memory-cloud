@@ -173,8 +173,8 @@ When a fact changes, the worst thing a memory system can do is delete the old
 version (the truth is gone) or keep returning it (the truth is buried). Since
 #1208 Kagura models succession **non-destructively** with two typed relations:
 
-- **`supersedes`** — `src` is the newer memory, `dst` the outdated one it
-  replaces. A memory that is the dst of a live supersedes edge is
+- **`supersedes`** — `src` is the later memory, `dst` the earlier one it
+  updates. A memory that is the dst of a live hiding supersedes edge is
   **shadowed**: default `recall()` demotes it out of results, but it is never
   deleted — `recall(include_superseded=true)` returns it annotated with
   `superseded_by`, `explore()` still reaches it, and deleting the edge (or
