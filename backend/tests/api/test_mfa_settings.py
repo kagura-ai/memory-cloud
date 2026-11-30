@@ -1,5 +1,6 @@
 """Self-service MFA updates hold the account lock and require fresh credentials."""
 
+import time
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -131,6 +132,11 @@ async def test_regenerate_requires_fresh_factor_even_if_account_has_no_codes(env
     # Exercise real PyOTP and replay checks across every awaited password check
     # without a wall-clock boundary moving the earlier code outside the window.
     monkeypatch.setattr(pyotp.totp, "datetime", SimpleNamespace(datetime=FixedDatetime))
+    # PyOTP 2.12 reads the clock through time.time(); older releases use
+    # datetime.now() and time.mktime(), so pin both clocks.
+    monkeypatch.setattr(
+        pyotp.totp, "time", SimpleNamespace(time=lambda: fixed_time, mktime=time.mktime)
+    )
     user, db, req, _, notice = env
     enrollment = await setup(env)
     totp = pyotp.TOTP(enrollment.secret)
