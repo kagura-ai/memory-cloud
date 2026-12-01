@@ -147,10 +147,10 @@ async def test_paid_revocation_waits_for_admitted_write_and_blocks_the_next_one(
     task, finish = await paused_write(worker, result["access_token"])
     original, pids = integration_entitlements._workspace, asyncio.Queue()
 
-    async def observed(db, wid, *, lock):
+    async def observed(db, wid, *, lock, **kwargs):
         if lock:
             await pids.put(await db.scalar(text("SELECT pg_backend_pid()")))
-        return await original(db, wid, lock=lock)
+        return await original(db, wid, lock=lock, **kwargs)
 
     monkeypatch.setattr(integration_entitlements, "_workspace", observed)
     revoker = asyncio.create_task(paid(worker.store, 2, services=False))

@@ -408,7 +408,7 @@ async def lock_management_workspace(db: AsyncSession, wid: UUID, *, shared: bool
     if not shared:
         return await lock_workspace_for_update(db, wid, nowait=True)
     if not db.info.get("paid_integration_write"):
-        return await lock_workspace_nowait(db, wid, shared=True)
+        return await lock_workspace_nowait(db, wid, mode="share")
     try:
         workspace = await db.scalar(
             select(Workspace)
@@ -458,7 +458,9 @@ async def management_boundary(
       through ``sync_authority``, a billing stop and the maintenance pass):
       ``FOR UPDATE`` on the workspace row, then ``UPDATE`` of the installation
       row; resume confirm, reconnect and provisioning first take it ``FOR
-      UPDATE`` in the paid write guard, which waits for an open read.
+      UPDATE`` in the paid write guard, which waits for an open read;
+    - a synchronization worker request: ``FOR NO KEY UPDATE`` on the workspace
+      row in its paid write guard (#3075), which also waits for an open read.
 
     Every writer of the installation row holds the workspace row exclusively, so
     a read holding the workspace share lock never meets one there; it still

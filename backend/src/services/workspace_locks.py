@@ -17,13 +17,22 @@ see ``workspace_ownership_service`` for that representation contract.)
 global lock order (``tests/integration/test_erasure_lock_order_db.py``), any
 transaction holding a ``users`` row. It takes the row ``NOWAIT`` and tries
 again for a moment before it gives up with a 409 (#2443).
+
+The modes the workspace row is taken in: writers that need the row to
+themselves (ownership, role, member, deletion and synchronization writers)
+take ``FOR UPDATE``; human feed record reads and synchronization management
+reads take ``FOR SHARE``; synchronization activity reads take ``FOR KEY
+SHARE`` (#3075); a synchronization worker request (token issuance and every
+feed operation) takes ``FOR NO KEY UPDATE`` in its paid write guard. Activity
+reads and worker requests therefore never wait for each other, while every
+``FOR UPDATE`` writer excludes both.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from typing import TypeVar
+from typing import Literal, TypeVar
 from uuid import UUID
 
 from sqlalchemy import select
@@ -144,23 +153,34 @@ async def lock_workspace_for_update(
     return workspace
 
 
+WorkspaceLockMode = Literal["update", "share", "key_share"]
+
+
 async def lock_workspace_nowait(
-    db: AsyncSession, workspace_id: UUID, *, shared: bool = False
+    db: AsyncSession, workspace_id: UUID, *, mode: WorkspaceLockMode = "update"
 ) -> Workspace:
     """Lock the live workspace row ``NOWAIT`` through :func:`retry_nowait`.
 
     For a path that holds a ``users`` row and so must not wait on the workspace
-    row (#2443). ``shared=False`` takes ``FOR UPDATE``. ``shared=True`` takes
-    ``FOR SHARE`` (#2914): it still conflicts with the ``FOR UPDATE`` that
-    ownership transfers, role changes, erasure and workspace deletion take and
-    with every ``UPDATE`` of the row (``FOR NO KEY UPDATE``, e.g. an
-    ``ownership_epoch`` bump), but not with other ``FOR SHARE`` readers or with
-    the ``FOR KEY SHARE`` a foreign-key insert takes.
+    row (#2443). ``mode`` selects the row lock:
+
+    - ``"update"`` takes ``FOR UPDATE``.
+    - ``"share"`` takes ``FOR SHARE`` (#2914): it still conflicts with the
+      ``FOR UPDATE`` that ownership transfers, role changes, erasure and
+      workspace deletion take and with every ``UPDATE`` of the row (``FOR NO
+      KEY UPDATE``, e.g. an ``ownership_epoch`` bump, or a synchronization
+      worker request), but not with other ``FOR SHARE`` readers or with the
+      ``FOR KEY SHARE`` a foreign-key insert takes.
+    - ``"key_share"`` takes ``FOR KEY SHARE`` (#3075). It conflicts only with
+      ``FOR UPDATE`` and ``DELETE``: a plain ``UPDATE`` of the row, which takes
+      ``FOR NO KEY UPDATE``, passes it. A path that must exclude a key-share
+      reader therefore locks the row with :func:`lock_workspace_for_update`
+      first.
 
     Args:
         db: The request-scoped async session.
         workspace_id: The workspace to lock.
-        shared: Take ``FOR SHARE`` instead of ``FOR UPDATE``.
+        mode: The row lock to take.
 
     Returns:
         The locked :class:`Workspace` row, refreshed from the database.
@@ -174,7 +194,7 @@ async def lock_workspace_nowait(
         return await db.scalar(
             select(Workspace)
             .where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None))
-            .with_for_update(read=shared, nowait=True)
+            .with_for_update(read=mode != "update", key_share=mode == "key_share", nowait=True)
             # Overwrite a cached instance with the row read under the lock
             # (see lock_workspace_for_update).
             .execution_options(populate_existing=True)

@@ -190,10 +190,11 @@ async def human_feed_boundary(
                 workspace = await lock_workspace_for_update(db, wid, nowait=True)
             else:
                 # Reads share the row with each other, with activity reads and
-                # with foreign-key checks; ownership, epoch, role, deletion and
-                # feed configuration writers still exclude them. Holding the
-                # users row, a read retries instead of waiting (#2914).
-                workspace = await lock_workspace_nowait(db, wid, shared=True)
+                # with foreign-key checks; ownership, epoch, role, deletion,
+                # feed configuration writers and worker requests (FOR NO KEY
+                # UPDATE) still exclude them. Holding the users row, a read
+                # retries instead of waiting (#2914).
+                workspace = await lock_workspace_nowait(db, wid, mode="share")
             live = await load_sync_identity(
                 db,
                 principal.token_hash,

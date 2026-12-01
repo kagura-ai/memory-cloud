@@ -54,10 +54,16 @@ async def activity_boundary(
     async with feed_fence(db) as fence:
         try:
             await locked(db, User, User.user_id == principal.user_id)
-            # Reads share the row with each other and with foreign-key checks;
-            # ownership, epoch, role and deletion writers still exclude them.
-            # Holding the users row, the boundary retries instead of waiting.
-            workspace = await lock_workspace_nowait(db, wid, shared=not write)
+            # Reads take the row FOR KEY SHARE: they share it with each other,
+            # with synchronization worker requests (FOR NO KEY UPDATE) and with
+            # foreign-key checks, so a read neither waits for nor delays a
+            # worker request (#3075). Ownership, epoch, role, member, deletion
+            # and synchronization writers take FOR UPDATE and still exclude
+            # them; a manual request (write) takes FOR UPDATE itself. Holding
+            # the users row, the boundary retries instead of waiting.
+            workspace = await lock_workspace_nowait(
+                db, wid, mode="update" if write else "key_share"
+            )
             live = await load_sync_identity(
                 db,
                 principal.token_hash,
