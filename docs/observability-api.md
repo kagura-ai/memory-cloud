@@ -158,7 +158,14 @@ it has finished, so a late commit, a page replay or a dashboard restart from a
 stored cursor never skips a row; rows waiting for that are counted in
 `coverage.unsealed_events`. A cursor older than the retention purge is `410
 cursor_expired` with `details.oldest_cursor`: continue from there, knowing
-there is a hole, or start again without a cursor.
+there is a hole, or start again without a cursor. A cursor ahead of the server
+(the database was restored to an earlier state after it was issued) is the
+same `410 cursor_expired`, with its own message: continue from
+`oldest_cursor` or start again without a cursor; events arrive again with the
+same `event_id`, none is skipped. While the server has not yet confirmed its
+event order after a start, the answer is `503 temporarily_unavailable` with
+`Retry-After: 5`: retry shortly. The cursor is opaque; after a restore it can
+be a longer string, and every cursor issued before stays valid.
 
 ### GET /api/v1/observability/ingestion-events
 

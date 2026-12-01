@@ -3,9 +3,10 @@
 Events older than ``mcp_public_telemetry_retention_days`` are deleted in
 batches in the export order ``(epoch, txid, id)`` (#3060). After each batch
 the purge mark in ``public_mcp_usage_retention`` advances to the largest
-``(epoch, txid, id)`` deleted, in the same transaction as the deletes: every purged row is at or below the
-mark, so an export cursor below it may have missed rows and is answered with
-``cursor_expired`` instead of skipping them silently. The mark never moves
+``(epoch, txid, id)`` deleted, in the same transaction as the deletes:
+every purged row is at or below the mark, so an export cursor below it may
+have missed rows and is answered with ``cursor_expired`` instead of skipping
+them silently. The mark never moves
 back, and each batch is idempotent, so a rerun (or a second process) is
 harmless.
 
