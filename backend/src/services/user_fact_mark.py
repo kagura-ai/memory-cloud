@@ -52,7 +52,8 @@ A re-assert writes ``true`` only while the locked row still holds a valid mark.
 A crash before the commit leaves at worst a payload ``true`` over a row that is
 not validly TRUE, which the lane drops when it reads the row (Postgres is the
 authority), or a payload ``false`` over the row's previous mark until its next
-embed. The lock is never held across the model call.
+embed or a backfill run (``python -m src.cli.user_fact_backfill``, #3068). The
+lock is never held across the model call.
 
 Every billed call writes one ``llm_call_log`` row (``caller='user_fact_mark'``)
 with the outcome, never the text.
@@ -100,7 +101,7 @@ MAX_CONCURRENT_JUDGEMENTS = 2
 JUDGE_TIMEOUT_SECONDS = 15.0
 # The waits before the further attempts of a call that got no answer (a
 # timeout, a transport or connection error): at most two more attempts. Past
-# the last one the row stays unjudged until its next embed.
+# the last one the row stays unjudged until its next embed or a backfill run.
 RETRY_DELAYS_SECONDS: tuple[float, ...] = (2.0, 8.0)
 
 # Prompt revision: bump on every wording change; it is recorded in the ledger.
@@ -110,8 +111,9 @@ PROMPT_REVISION = 1
 LEDGER_CALLER = "user_fact_mark"
 
 # Which daily cap a judge call counts on: "live" for the judgement after an
-# embed (USER_FACT_MARK_MAX_CALLS_PER_DAY), "bulk" for a pass over many rows
-# (USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY).
+# embed (USER_FACT_MARK_MAX_CALLS_PER_DAY), "bulk" for the backfill command's
+# pass over many rows (``tasks.user_fact_backfill``,
+# USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY).
 MarkLane = Literal["live", "bulk"]
 LANE_LIVE: MarkLane = "live"
 LANE_BULK: MarkLane = "bulk"
@@ -381,7 +383,7 @@ def spawn_user_fact_mark(memory_id: UUID) -> asyncio.Task[Any] | None:
     Synchronous and cheap: one settings read and ``asyncio.create_task``. The
     task waits for a judgement slot of its own, never an embedding slot; a loop
     that closes first (a CLI run) drops it, and the row stays unjudged until
-    its next embed. A cancelled task (shutdown) ends at once, also during the
+    its next embed or a backfill run. A cancelled task (shutdown) ends at once, also during the
     wait before a retry, and leaves the row unjudged.
     """
     if not mark_enabled():
