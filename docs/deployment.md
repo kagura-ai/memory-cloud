@@ -2330,7 +2330,8 @@ rows only and nothing is judged.
 | `USER_FACT_MARK_MAX_CALLS_PER_DAY` | `200` | Judge calls per workspace per UTC day after embeds (Redis counter, fail-closed). Past it rows stay unjudged until their next embed. |
 | `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` | `500` | A separate daily cap for bulk passes over many rows. |
 
-Cost: one completion per eligible write, about 450 input tokens and at most 512 output tokens; each
+Cost: one completion per eligible write (one provider attempt, no retry), about 450 input tokens and
+at most 512 output tokens; each
 billed call is a `caller='user_fact_mark'` row in `llm_call_log` (outcome, verdict and `lane` in
 `call_metadata`, never text), shown as the `user_fact_mark` source of the cost page.
 
@@ -5935,12 +5936,13 @@ reconciling them on every report. The per-run totals in `sleep_reports` are the
 record of Sleep cost.
 
 The admin and workspace cost dashboards combine Sleep, Memory Analysis, the
-supersede check and the recall LLM selector, and each one appears as its own
-row in the *By Source* table (sources `sleep`, `analysis`, `supersede_verify`,
-`llm_selector`). They price the two kinds differently: Sleep and Memory
-Analysis usage is priced from `llm_pricing` each time the dashboard is read, so
-a price change also changes past Sleep figures, while a supersede-check or
-selector row keeps the cost it was given when written. Both skip
+supersede check, the recall LLM selector and the user-fact check, and each one
+appears as its own row in the *By Source* table (sources `sleep`, `analysis`,
+`supersede_verify`, `llm_selector`, `user_fact_mark`). They price the two kinds
+differently: Sleep and Memory Analysis usage is priced from `llm_pricing` each
+time the dashboard is read, so a price change also changes past Sleep figures,
+while a supersede-check, selector or user-fact-check row keeps the cost it was
+given when written. Both skip
 `pricing_model = 'subscription'` rows, so a model billed by subscription shows
 as cost unknown (`—`) in either (selector rows written before #2154 kept
 subscription pricing and keep the cost they were given). A timed-out selector
