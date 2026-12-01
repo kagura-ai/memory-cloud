@@ -2113,15 +2113,16 @@ class Settings(BaseSettings):
         ge=1,
         description=(
             "User-fact mark judge calls per workspace per UTC day on write (#3068); "
-            "past it rows stay unjudged until their next embed"
+            "past it rows stay unjudged until their next embed or a backfill run"
         ),
     )
     user_fact_mark_max_bulk_calls_per_day: int = Field(
         default=500,
         ge=1,
         description=(
-            "User-fact mark judge calls per workspace per UTC day for bulk passes "
-            "(#3068), counted apart from the write-time cap"
+            "User-fact mark judge calls per workspace per UTC day for the backfill "
+            "command (python -m src.cli.user_fact_backfill, #3068), counted apart "
+            "from the write-time cap"
         ),
     )
 
