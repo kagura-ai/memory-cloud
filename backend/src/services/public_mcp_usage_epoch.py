@@ -37,7 +37,9 @@ puts every new event after every position of the earlier epochs.
   raise. A raise therefore runs as a task of its own that only its
   server-side bounds end (lock, statement and idle-in-transaction timeouts);
   a caller that times out stops waiting, not the raise, and one raise is in
-  flight per process at a time.
+  flight per process at a time. A raise that fails logs its own error
+  (``public_mcp_usage_epoch_raise_failed``, at most once a minute), since
+  its callers may only have seen their own timeout.
 
 * **What it cannot see.** A restore where every stored value is below the new
   counter (few or no events, or an older volume snapshot consistent with its
@@ -115,6 +117,9 @@ _SET_EPOCH = text(
 # startup check, the writer and the reader).
 _last_success: float | None = None
 _last_failure_log: float | None = None
+# The raise's own failure line has a limit of its own: its callers usually
+# logged their timeout moments before it ends.
+_last_raise_failure_log: float | None = None
 # The process's automatic raise in flight (``_raise_to_its_end``).
 _raise_in_flight: asyncio.Task[RaiseResult] | None = None
 
@@ -235,17 +240,43 @@ def _record_success() -> None:
 
 def reset_epoch_check_state() -> None:
     """Forget the last successful check and the raise in flight (tests)."""
-    global _last_success, _last_failure_log, _raise_in_flight
+    global _last_success, _last_failure_log, _last_raise_failure_log, _raise_in_flight
     _last_success = None
     _last_failure_log = None
+    _last_raise_failure_log = None
     _raise_in_flight = None
 
 
+def _sqlstate(exc: BaseException) -> str | None:
+    orig = getattr(exc, "orig", None)
+    return getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+
+
 def _retrieve_outcome(task: asyncio.Task[RaiseResult]) -> None:
-    # A raise whose callers all gave up: its failure was reported to them as
-    # their timeout; retrieve it so asyncio does not report it again.
-    if not task.cancelled():
-        task.exception()
+    """Log a failed raise with its own error, at most once a minute.
+
+    Its callers may all have given up (their time bound) and logged only
+    their timeout; this line says what ended the raise (a lock or statement
+    timeout, a lost connection). Retrieving the exception also keeps asyncio
+    from reporting it again.
+    """
+    global _last_raise_failure_log
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is None:
+        return
+    now = time.monotonic()
+    if (
+        _last_raise_failure_log is None
+        or now - _last_raise_failure_log >= _FAILURE_LOG_EVERY_SECONDS
+    ):
+        _last_raise_failure_log = now
+        logger.warning(
+            "public_mcp_usage_epoch_raise_failed",
+            error_type=type(exc).__name__,
+            sqlstate=_sqlstate(exc),
+        )
 
 
 async def _raise_to_its_end(factory: Callable[[], Any]) -> RaiseResult:

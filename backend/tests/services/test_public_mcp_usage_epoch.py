@@ -7,6 +7,8 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import structlog
+from sqlalchemy.exc import DBAPIError
 
 from models.public_mcp_usage import PMU_EPOCH_FUNCTION_DDL, PMU_EPOCH_LOCK_KEY_SQL
 from services import public_mcp_usage_epoch as epoch
@@ -187,3 +189,77 @@ async def test_a_caller_that_gives_up_does_not_end_the_raise():
     assert do_raise.await_count == 1  # one raise in flight per process
     assert finished == [raised]
     assert epoch._last_success is not None
+
+
+class _LockNotAvailable(Exception):
+    sqlstate = "55P03"
+
+
+async def test_a_raise_that_fails_after_its_callers_gave_up_logs_its_own_error():
+    """Every caller times out first and logs its TimeoutError; the raise then
+    ends with a server error, which is logged on its own, once a minute."""
+    state = EpochState(0, None, 10, 5, UsageCursor(0, 0, 0))
+    release = asyncio.Event()
+
+    async def refused_raise(factory, *, reason):
+        await release.wait()
+        raise DBAPIError("SELECT pg_advisory_xact_lock(...)", None, _LockNotAvailable())
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def rollback(self):
+            return None
+
+    with (
+        patch.object(epoch, "read_epoch_state", AsyncMock(return_value=state)),
+        patch.object(epoch, "raise_usage_epoch", AsyncMock(side_effect=refused_raise)),
+        structlog.testing.capture_logs() as logs,
+    ):
+        for _ in range(2):
+            release.clear()
+            with pytest.raises(TimeoutError):
+                await epoch.ensure_usage_epoch_recent(_Session, timeout=0.05)
+            in_flight = epoch._raise_in_flight
+            assert in_flight is not None and not in_flight.done()
+            release.set()
+            await asyncio.wait({in_flight})
+            await asyncio.sleep(0)  # the done callbacks
+    warned = [
+        (e["event"], e["error_type"], e.get("sqlstate"))
+        for e in logs
+        if e["log_level"] == "warning"
+    ]
+    assert warned == [
+        ("public_mcp_usage_epoch_check_failed", "TimeoutError", None),
+        ("public_mcp_usage_epoch_raise_failed", "DBAPIError", "55P03"),
+    ]
+    assert epoch._last_success is None
+
+
+async def test_a_raise_that_succeeds_logs_no_failure():
+    state = EpochState(0, None, 10, 5, UsageCursor(0, 0, 0))
+    raised = RaiseResult(True, 0, 7, "counter_behind")
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def rollback(self):
+            return None
+
+    with (
+        patch.object(epoch, "read_epoch_state", AsyncMock(return_value=state)),
+        patch.object(epoch, "raise_usage_epoch", AsyncMock(return_value=raised)),
+        structlog.testing.capture_logs() as logs,
+    ):
+        assert await epoch.ensure_usage_epoch(_Session) == raised
+        await asyncio.sleep(0)
+    assert [e for e in logs if e["event"] == "public_mcp_usage_epoch_raise_failed"] == []
