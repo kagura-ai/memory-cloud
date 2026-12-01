@@ -157,6 +157,12 @@ async def world(db_session: AsyncSession, async_engine):
             text(f"DELETE FROM {table} WHERE {column} = :w"),  # noqa: S608 - fixed names
             {"w": str(ws_id)},
         )
+    # Deleting the file rows queues one storage deletion per object: remove
+    # this workspace's, so a later file reading the queue finds only its own.
+    await db_session.execute(
+        text("DELETE FROM storage_object_deletions WHERE storage_key LIKE :p"),
+        {"p": f"{ws_id}/%"},
+    )
     await db_session.commit()
 
 
