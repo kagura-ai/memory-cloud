@@ -98,8 +98,9 @@ def test_an_ordinary_row_is_eligible():
         {"details": {"tool_trigger": {"tools": ["Bash"]}}},
         {"source_type": "connector"},
         {"deleted_at": object()},
+        {"embedding_suppressed_at": object()},
     ],
-    ids=["fact", "fact-case", "time", "guardrail", "connector", "deleted"],
+    ids=["fact", "fact-case", "time", "guardrail", "connector", "deleted", "erased-author"],
 )
 def test_rows_never_judged(kw):
     assert mark_eligible(_memory(**kw)) is False
@@ -487,8 +488,9 @@ async def test_a_lane_off_context_is_not_judged():
         {"type": "time"},
         {"details": {"tool_trigger": {"tools": ["Bash"]}}},
         {"source_type": "connector"},
+        {"embedding_suppressed_at": object()},
     ],
-    ids=["fact", "time", "guardrail", "connector"],
+    ids=["fact", "time", "guardrail", "connector", "erased-author"],
 )
 async def test_rows_that_are_never_judged_make_no_call(kw):
     run = _Run(_memory(**kw))
@@ -517,6 +519,25 @@ async def test_a_reassert_writes_nothing_when_the_mark_no_longer_holds_under_the
         row.summary = "Shopping list"
 
     run = _Run(_memory(user_fact=True, user_fact_digest=_digest()), on_lock=edit)
+    assert await run.run() == "judged_before"
+    assert run.calls == [("lock",), ("rollback",)]
+    assert run.payload is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reassert_write_is_reported_and_nothing_is_committed():
+    run = _Run(_memory(user_fact=True, user_fact_digest=_digest()), payload_ok=False)
+    assert await run.run() == "payload_failed"
+    assert run.calls == [("lock",), ("payload", True), ("rollback",)]
+    assert run.row.user_fact is True and run.row.user_fact_digest == _digest()
+
+
+@pytest.mark.asyncio
+async def test_a_reassert_writes_nothing_for_a_row_that_got_the_erased_author_marker():
+    def erase(row):
+        row.embedding_suppressed_at = object()
+
+    run = _Run(_memory(user_fact=True, user_fact_digest=_digest()), on_lock=erase)
     assert await run.run() == "judged_before"
     assert run.calls == [("lock",), ("rollback",)]
     assert run.payload is None
@@ -586,6 +607,31 @@ async def test_true_after_an_edit_during_the_call_writes_nothing_at_all():
     # payload is set and none has to be set back.
     assert run.writes() == [("lock",), ("rollback",)]
     assert run.payload is None
+    assert run.row.user_fact is None
+
+
+@pytest.mark.asyncio
+async def test_true_on_a_row_that_got_the_erased_author_marker_during_the_call_writes_nothing():
+    def erase(row):
+        row.embedding_suppressed_at = object()
+
+    run = _Run(_memory(), on_lock=erase)
+    assert await run.run() == "ineligible"
+    # Eligibility is read again under the lock: no payload, no verdict.
+    assert run.writes() == [("lock",), ("rollback",)]
+    assert run.payload is None
+    assert run.row.user_fact is None and run.row.user_fact_digest is None
+
+
+@pytest.mark.asyncio
+async def test_false_on_a_row_that_became_ineligible_during_the_call_writes_nothing():
+    def retype(row):
+        row.type = "time"
+
+    run = _Run(_memory(), judge="false", on_lock=retype)
+    assert await run.run() == "ineligible"
+    assert run.writes() == [("lock",), ("rollback",)]
+    assert "row" not in run.kinds()
     assert run.row.user_fact is None
 
 
