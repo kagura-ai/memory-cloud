@@ -502,3 +502,62 @@ async def test_subscription_row_is_a_miss_only_when_excluded(db_session):
     }
     assert await service.lookup(**kwargs) is not None
     assert await service.lookup(**kwargs, exclude_subscription=True) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller", ["supersede_verify", "user_fact_mark"])
+async def test_judge_completion_with_only_a_subscription_row_is_a_pricing_miss(db_session, caller):
+    """#2019, #3068: the judge completions (the supersede check and the
+    user-fact mark) skip ``pricing_model='subscription'`` rows, so with only
+    such a row for their model the ledger row is a pricing miss (cost unknown);
+    recall's embedding on the same subscription row keeps its price. Nothing
+    is committed: the session rolls back."""
+    from decimal import Decimal
+
+    from services.llm_call_log_writer import LLMCallLogWriter
+
+    model = f"sub-judge-{uuid4().hex[:8]}"
+    for unit_type in ("input_tokens", "output_tokens", "embedding_tokens"):
+        db_session.add(
+            LLMPricing(
+                provider="ollama_cloud",
+                model=model,
+                unit_type=unit_type,
+                effective_from=datetime(2020, 1, 1),
+                pricing_model="subscription",
+                price_per_unit=Decimal("20"),
+                unit_denominator=1_000_000,
+            )
+        )
+    await db_session.flush()
+    writer = LLMCallLogWriter(db=db_session, pricing=LLMPricingService(db_session))
+    identity = {
+        "user_id": f"pricing-test-{uuid4().hex[:8]}",
+        "workspace_id": uuid4(),
+        "context_id": uuid4(),
+    }
+
+    judged = await writer.record(
+        caller=caller,
+        call_type="completion",
+        provider="ollama_cloud",
+        model=model,
+        input_tokens=1_000,
+        output_tokens=10,
+        **identity,
+    )
+    assert judged is not None
+    assert judged.cost_usd == Decimal("0")
+    assert (judged.call_metadata or {}).get("pricing_miss") is True
+
+    embedded = await writer.record(
+        caller="recall",
+        call_type="embedding",
+        provider="ollama_cloud",
+        model=model,
+        embedding_tokens=1_000,
+        **identity,
+    )
+    assert embedded is not None
+    assert not (embedded.call_metadata or {}).get("pricing_miss")
+    assert embedded.cost_usd == Decimal("0.02")
