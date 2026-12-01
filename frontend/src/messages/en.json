@@ -2659,7 +2659,7 @@
     "unsavedFieldUserFacts": "user facts lane",
     "userFactsLane": {
       "label": "User facts lane",
-      "description": "Each recall also returns up to two facts about the user (memories of type fact) that the search left out."
+      "description": "Each recall also returns up to two facts about the user that the search left out: memories of type fact and, where the deployment enables the user-fact mark, your own memories of any type that its judge model found to be about you. With the mark enabled, the text of this context's memories is sent to that model."
     },
     "fusion": {
       "label": "Fusion",
@@ -3392,7 +3392,8 @@
         "sleep": "Sleep Maintenance",
         "analysis": "Memory Analysis",
         "supersede_verify": "Supersede check (on write)",
-        "llm_selector": "LLM result selection (recall)"
+        "llm_selector": "LLM result selection (recall)",
+        "user_fact_mark": "User-fact check (on write)"
       },
       "table": {
         "title": "Per-Period Breakdown",

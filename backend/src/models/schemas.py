@@ -986,9 +986,12 @@ class RecallResponse(BaseModel):
     user_facts: list[MemoryResponse] | None = Field(
         default=None,
         description=(
-            "Up to two 'fact' memories about the user that are not in results, "
-            "with dates (and content when full is 1 or more), from the context's user facts lane. Present "
-            "(possibly empty) when the lane ran; absent when it is off or skipped."
+            "Up to two memories about the user that are not in results, with dates "
+            "(and content when full is 1 or more), from the context's user facts lane: "
+            "'fact' memories and, where the deployment enables the user-fact mark, the "
+            "caller's own memories the server judged to be about the user, whatever their "
+            "type. Present (possibly empty) when the lane ran; absent when it is off or "
+            "skipped."
         ),
     )
 
@@ -1998,7 +2001,10 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
         default=False,
         description=(
             "When true, a recall of this context also returns up to two of its "
-            "'fact' memories about the user under user_facts"
+            "memories about the user under user_facts: 'fact' memories and, where the "
+            "deployment enables the user-fact mark, the caller's own memories the server "
+            "judged to be about the user (their text is sent to the deployment's judge "
+            "model)"
         ),
     )
     # Issue #2015: content chunk vectors opt-in.
@@ -2199,8 +2205,12 @@ class ContextSearchConfigUpdate(BaseModel):
         description="User facts lane: when true, a recall of this context (MCP recall, "
         "POST /api/v1/memory/recall) also runs one fixed search over the context's "
         "'fact' memories about the user and returns up to two that are not already "
-        "in results under user_facts. Skipped when the recall filters by type, uses "
-        "order='date', spans several contexts or degraded. Off by default",
+        "in results under user_facts. Where the deployment enables the user-fact mark, "
+        "the lane also reads the caller's own memories the server judged to be about "
+        "the user, whatever their type; to judge them, the text of this context's "
+        "memories is sent to the deployment's judge model. Skipped when the recall "
+        "filters by type, uses order='date', spans several contexts or degraded. Off "
+        "by default",
     )
     # Issue #2015: optional (default-preserving via exclude_unset in the repo).
     content_chunks_enabled: bool = Field(

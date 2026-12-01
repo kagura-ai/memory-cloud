@@ -202,7 +202,7 @@ describe("userLabel", () => {
 });
 
 describe("buildSourceTotals", () => {
-  it("mirrors the backend COST_SOURCES (#2154)", () => {
+  it("mirrors the backend COST_SOURCES (#2154, #3068)", () => {
     // backend/src/services/cost_aggregation_service.py, pinned by
     // backend/tests/services/test_cost_aggregation_filters.py.
     expect(COST_SOURCES).toEqual([
@@ -210,6 +210,7 @@ describe("buildSourceTotals", () => {
       "analysis",
       "supersede_verify",
       "llm_selector",
+      "user_fact_mark",
     ]);
   });
 

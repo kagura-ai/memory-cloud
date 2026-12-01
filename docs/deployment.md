@@ -2307,6 +2307,45 @@ verdict or outcome and the `lane` (#2510) in `call_metadata`, so the tally survi
 for the query. A `supersede_verify_ledger_failed` line marks a call that is
 missing from that table.
 
+**The user-fact mark** (`USER_FACT_MARK_MODE=llm`, `services/user_fact_mark.py`, [#3068](https://github.com/kagura-ai/memory-cloud/issues/3068))
+
+The user facts lane of recall (`user_facts_lane`, see [mcp-tools](mcp-tools.md#recall)) reads the
+memories typed `fact`. With the mark on, the server also asks the Sleep judge model
+(`SLEEP_LLM_PROVIDER` / `SLEEP_LLM_MODEL`) whether a memory states something about the user
+themself, and a memory it judged so joins the lane of its author and the author's linked accounts,
+whatever its `type`. A memory is judged once per text, after its embedding run succeeded, when its
+context has `user_facts_lane` on and it is not typed `fact` or `time`, not a tool guardrail, not
+written by a connector and not a resource-indexer row. The summary (500 characters) and the head of
+the content (600) are sent, between the untrusted-content markers; the writer's `type` is not sent
+and never changed. The verdict is stored on the row (`memories.user_fact`, `memories.user_fact_digest`)
+and holds only while the text is the one judged: an edit takes the row out of the lane until its next
+embed judges it again. Judgements run in tasks of their own (two at once per process, 15 seconds per
+call), never in an embedding slot. Rows written before the switch, and rows skipped by the cap or a
+failed call, are judged at their next embed. Not on the LanceDB store: there the lane reads `fact`
+rows only and nothing is judged.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `USER_FACT_MARK_MODE` | `off` | `off` or `llm` (anything else refuses to boot). Turning it on applies to every context whose `user_facts_lane` is already on: their memory text is sent to the judge model from then on. |
+| `USER_FACT_MARK_MAX_CALLS_PER_DAY` | `200` | Judge calls per workspace per UTC day after embeds (Redis counter, fail-closed). Past it rows stay unjudged until their next embed. |
+| `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` | `500` | A separate daily cap for bulk passes over many rows. |
+
+Cost: one completion per eligible write, about 450 input tokens and at most 512 output tokens; each
+billed call is a `caller='user_fact_mark'` row in `llm_call_log` (outcome, verdict and `lane` in
+`call_metadata`, never text), shown as the `user_fact_mark` source of the cost page.
+
+| event | level | meaning |
+|---|---|---|
+| `user_fact_mark_judged` | INFO | one judge answer, with `about_user` and `lane` |
+| `user_fact_mark_unusable` | WARNING | the answer was not a JSON boolean, or the provider answered and the call still failed. Stored as "not about the user", so the text is not tried again |
+| `user_fact_mark_failed` | WARNING | no answer (transport error, timeout, credential). The row stays unjudged |
+| `user_fact_mark_cap_reached` | WARNING | a workspace hit the daily cap of a `lane`. Logged once per workspace and lane per UTC day |
+| `user_fact_mark_counter_failed` | WARNING | the daily counter could not be read; no call is made (fail-closed) |
+| `user_fact_mark_no_provider` | WARNING | `SLEEP_LLM_PROVIDER` is unset. Logged once per process |
+| `user_fact_mark_payload_failed` | WARNING | the vector point could not be updated. A row judged about the user is then not written; the next embed judges it again |
+| `user_fact_mark_spawn_failed` | WARNING | the judgement could not be started; the embed itself succeeded |
+| `user_fact_mark_ledger_failed` | WARNING | the `llm_call_log` row of a call could not be written. The verdict is still used |
+
 **k-NN seed edges** (`services/memory_service.py`, `neural/calibration.py`)
 
 | event | level | meaning |
@@ -4619,6 +4658,18 @@ Run after the API has already accepted events, it still repairs the order from t
 6. **Visitor rows** are written per API process in transactions of their own: a group of one endpoint and UTC day once at least ten distinct values are pending, ten minutes after that UTC day ends, and at shutdown; a crash loses that process's pending values. A search answered more than ten minutes after its UTC day ended counts no visitor (the log line `public_mcp_visitors_dropped` with `reason=late`). They are purged by the 04:50 UTC job with the events. Rotating `AUDIT_HMAC_KEY` during a day can count a value twice that day.
 7. **Export.** The usage export stream (schema v1) does not carry REST rows; a gap row may count dropped REST events.
 8. **Rollback.** A code rollback without downgrading `f67` leaves REST rows that the previous code reads as stateless public MCP recalls (counted and exported by it), visitor rows that are not purged until the new code runs again, and the statistics and the storage parameter (harmless). Downgrading `f67` deletes the REST rows in batches of 5,000 (each committed on its own; inserts continue) and drops the visitor table, the statistics, the storage parameter, both CHECKs and both columns.
+
+### The user-fact mark (#3068)
+
+1. **Migration.** Run `alembic upgrade head` **before** starting the new code: the new code reads the two new columns wherever it loads a memory row. Two revisions:
+   - `f73_3068_llm_log_user_fact` widens the CHECK `valid_llm_call_log_caller` with `'user_fact_mark'` (appended). The drop and the `ADD CONSTRAINT ... NOT VALID` take a brief `ACCESS EXCLUSIVE` lock on `llm_call_log` (no scan); the VALIDATE then runs in a transaction of its own under `SHARE UPDATE EXCLUSIVE` (reads and writes continue). Its downgrade restores the previous CHECK, keeps the ledger rows and validates only when none of them is a `user_fact_mark` row.
+   - `f74_3068_user_fact_mark` adds the nullable columns `memories.user_fact` (boolean) and `memories.user_fact_digest` (32 characters): no default, no backfill, no index; a catalog change, no rewrite or scan, under a brief `ACCESS EXCLUSIVE` lock on `memories` within the migration `lock_timeout` (behind a long transaction on `memories` the upgrade fails fast: run it again). It starts after `f73` committed, so the lock on `memories` is never held while waiting for `llm_call_log`. Its downgrade drops both columns.
+
+   Neither locks `users`, `workspaces` or `contexts`, so the last `alembic upgrade head` of a multi-step upgrade stays as safe as before. The previous release never names the new columns or the new caller and keeps working on the migrated schema.
+2. **The switch.** `USER_FACT_MARK_MODE` defaults to `off`: deploying changes nothing in recall or in what is sent to a model. Setting it to `llm` sends the text of the eligible memories of **every context whose `user_facts_lane` is already on** to the Sleep judge model (the paragraph **The user-fact mark** next to the supersede judge's settings says what is sent, the caps and the cost).
+3. **Clients.** With the switch on, a `user_facts` row may carry any `type`, not only `fact`: a client that assumed `type == "fact"` there must not. A row in the lane only by the mark is returned to its author and the author's linked accounts only; `fact` rows are returned to every reader of the context as before.
+4. **Existing rows.** Rows written before the switch are judged at their next embed (an edit, or a re-queue); until then the lane reads them only if they are typed `fact`.
+5. **Rollback.** A code rollback without a downgrade leaves the columns and the vector payload key `user_fact` unread. After a downgrade and a re-upgrade, points may still carry `user_fact: true` over rows that are no longer marked; the lane drops such hits when it reads the row and they are corrected at the row's next judgement.
 
 ### v0.188.0 migrations and per-day counts for the owner statistics (#3051, #3053, #3055, #3020)
 

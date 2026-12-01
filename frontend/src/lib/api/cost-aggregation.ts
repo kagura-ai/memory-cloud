@@ -27,13 +27,15 @@ export type CostAggregationPeriod = (typeof COST_AGGREGATION_PERIODS)[number];
  * the ``sleep_reports.source`` enum (#523: scheduler-driven sleep runs vs
  * on-demand Memory Analysis) followed by the ``llm_call_log`` sources the
  * aggregation reads (#2019: ``supersede_verify``, the ingest-time supersede
- * judge; #2154: ``llm_selector``, the recall LLM selector stage).
+ * judge; #2154: ``llm_selector``, the recall LLM selector stage; #3068:
+ * ``user_fact_mark``, the server-side user-fact judge).
  */
 export const COST_SOURCES = [
   "sleep",
   "analysis",
   "supersede_verify",
   "llm_selector",
+  "user_fact_mark",
 ] as const;
 export type CostSource = (typeof COST_SOURCES)[number];
 
