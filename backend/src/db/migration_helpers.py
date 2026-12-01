@@ -71,9 +71,13 @@ the same ``alembic downgrade`` refuses.
   prefix, ``base``, a relative ``-N``) and the heads it started from
   (``alembic/env.py`` keeps them in ``config.attributes``), as alembic
   resolves its own steps.
-- ``refuse_downgrade_below_usage_epoch()``: the downgrades of the revisions
-  after ``f72_3060_usage_epoch`` call it first, so a command that would reach
-  f72's refusal (a usage epoch above 0) refuses before changing anything.
+- ``check_downgrade_floors()``: some downgrades refuse on what the database
+  holds (``f72_3060_usage_epoch``: a usage epoch above 0;
+  ``f70_3055_sync_schema_v2``: a ``page`` / ``review`` feed or an
+  installation on record schema version 2). The downgrade of every revision
+  after f70 that commits or changes anything calls it first, so a command
+  that would reach one of those refusals refuses with that revision's
+  message before any revision above it changes anything.
 """
 
 from __future__ import annotations
@@ -346,21 +350,60 @@ USAGE_EPOCH_DOWNGRADE_REFUSAL = (
     f"(a downgrade to {USAGE_EPOCH_REVISION} or above is allowed)"
 )
 
+# #3055: the probes and messages of ``f70_3055_sync_schema_v2``'s downgrade,
+# byte-identical to that revision's (tests/db/test_migration_helpers.py pins
+# them), so a command stopped early reads as one stopped at f70.
+SYNC_SCHEMA_V2_REVISION = "f70_3055_sync_schema_v2"
+_SYNC_V2_FEED = "SELECT 1 FROM sync_feeds WHERE kind IN ('page', 'review') LIMIT 1"
+_SYNC_V2_FEED_REFUSAL = (
+    "sync_feeds holds page or review feeds (schema version 2); "
+    "the previous release cannot serve them, so this downgrade stops"
+)
+_SYNC_V2_INSTALLATION = (
+    "SELECT 1 FROM sync_installations i "
+    "JOIN LATERAL (SELECT s.schema_version FROM resource_schemas s "
+    "WHERE s.resource_pk = i.resource_pk ORDER BY s.schema_version DESC LIMIT 1) latest "
+    "ON true WHERE latest.schema_version > :version_1 LIMIT 1"
+)
+_SYNC_V2_INSTALLATION_REFUSAL = (
+    "a sync installation stores record schema version 2; "
+    "the previous release answers 409 on its feed routes, so this downgrade stops"
+)
+
 
 def usage_epoch_above_zero() -> bool:
     """Whether the stored usage epoch or any usage event's epoch is above 0."""
     return op.get_bind().execute(sa.text(_USAGE_EPOCH_ABOVE_0)).first() is not None
 
 
-def refuse_downgrade_below_usage_epoch() -> None:
-    """Refuse a downgrade that would reach f72's refusal, before any change.
+def _sync_schema_v2_refusal() -> str | None:
+    """f70's refusal message for this database, or ``None``."""
+    bind = op.get_bind()
+    if bind.execute(sa.text(_SYNC_V2_FEED)).first() is not None:
+        return _SYNC_V2_FEED_REFUSAL
+    if bind.execute(sa.text(_SYNC_V2_INSTALLATION), {"version_1": 1}).first() is not None:
+        return _SYNC_V2_INSTALLATION_REFUSAL
+    return None
 
-    Called first by the downgrade of every revision after
-    ``f72_3060_usage_epoch`` that changes anything: when the running command
-    goes below f72 and a usage epoch above 0 is stored, it raises the
-    ``RuntimeError`` f72 would raise, while the revisions run so far are
-    still uncommitted. A target of f72 or above is not refused. It reads the
-    database only when the command goes below f72.
+
+def check_downgrade_floors() -> None:
+    """Refuse a downgrade that would stop at a lower revision, before any change.
+
+    The downgrades of ``f72_3060_usage_epoch`` (a usage epoch above 0) and
+    ``f70_3055_sync_schema_v2`` (a ``page`` / ``review`` feed, or an
+    installation on record schema version 2) refuse on what the database
+    holds. A revision above them whose downgrade commits (a commit point, a
+    VALIDATE, an ``autocommit_block()``) would already have committed its
+    work by then, under a version stamp that the refusal rolls back. So the
+    downgrade of every revision after f70 that changes anything calls this
+    first: when the running command goes below one of them and its refusal
+    applies, it raises that refusal while nothing is committed. A target at
+    or above the refusing revision is not refused. It reads the database only
+    for a floor the command goes below.
     """
     if downgrade_runs(USAGE_EPOCH_REVISION) and usage_epoch_above_zero():
         raise RuntimeError(USAGE_EPOCH_DOWNGRADE_REFUSAL)
+    if downgrade_runs(SYNC_SCHEMA_V2_REVISION):
+        refusal = _sync_schema_v2_refusal()
+        if refusal is not None:
+            raise RuntimeError(refusal)

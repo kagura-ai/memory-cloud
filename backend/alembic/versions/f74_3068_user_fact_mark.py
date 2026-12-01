@@ -17,10 +17,12 @@ the columns wherever it loads a memory row. The previous release never names
 them (its statements list their columns), so it keeps working against the
 migrated schema. Re-runnable (``IF NOT EXISTS`` / ``IF EXISTS``).
 
-Downgrade drops both columns and the judgements they hold; when the command
-goes below ``f72_3060_usage_epoch`` while a usage epoch above 0 is stored, it
-refuses first, before changing anything (f72's downgrade would refuse after
-``f73``'s had committed). Vector points
+Downgrade drops both columns and the judgements they hold. When the command
+goes below a revision whose downgrade would refuse (``f72_3060_usage_epoch``
+with a usage epoch above 0, ``f70_3055_sync_schema_v2`` with schema version 2
+data), it refuses first, before changing anything: that refusal would come
+after ``f73``'s downgrade had committed
+(``db.migration_helpers.check_downgrade_floors``). Vector points
 written meanwhile may still carry ``user_fact: true``; after a re-upgrade the
 user facts lane ignores such a point until its row is judged again (the row
 is the authority).
@@ -32,7 +34,7 @@ Revises: f73_3068_llm_log_user_fact
 import sqlalchemy as sa
 
 from alembic import op
-from db.migration_helpers import refuse_downgrade_below_usage_epoch
+from db.migration_helpers import check_downgrade_floors
 
 revision: str = "f74_3068_user_fact_mark"
 down_revision: str | None = "f73_3068_llm_log_user_fact"
@@ -50,6 +52,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    refuse_downgrade_below_usage_epoch()
+    check_downgrade_floors()
     op.drop_column(_TABLE, "user_fact_digest", if_exists=True)
     op.drop_column(_TABLE, "user_fact", if_exists=True)

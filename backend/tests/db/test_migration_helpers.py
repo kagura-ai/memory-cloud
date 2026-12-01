@@ -234,7 +234,7 @@ def test_index_is_invalid_reads_pg_index(row: object, expected: bool) -> None:
     assert params == {"name": "ix_t_a"}
 
 
-# --- downgrade_runs / refuse_downgrade_below_usage_epoch (#3060) ---
+# --- downgrade_runs / check_downgrade_floors (#3060) ---
 
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 F72 = "f72_3060_usage_epoch"
@@ -315,23 +315,56 @@ def test_downgrade_runs_resolves_the_command_target(
 
 
 @pytest.mark.parametrize(
-    ("destination", "row", "refused"),
+    ("destination", "rows", "refusal", "probes"),
     [
-        ("f71_3020_supersede_apply_switch", (1,), True),
-        ("f71_3020_supersede_apply_switch", None, False),
-        (F72, (1,), False),
+        # Below f72 (and f70): the epoch first.
+        ("f69_3053_usage_rollup", [(1,)], "cannot go below f72_3060_usage_epoch", 1),
+        # Epoch 0, then f70's two probes in f70's order.
+        ("f69_3053_usage_rollup", [None, (1,)], "page or review feeds", 2),
+        ("f69_3053_usage_rollup", [None, None, (1,)], "stores record schema version 2", 3),
+        ("f69_3053_usage_rollup", [None, None, None], None, 3),
+        # Below f72, above f70: the epoch only.
+        ("f71_3020_supersede_apply_switch", [None], None, 1),
+        # At f72 or above: nothing is read.
+        (F72, [], None, 0),
     ],
 )
-def test_refuse_downgrade_below_usage_epoch(monkeypatch, destination, row, refused) -> None:
-    bind = _ProbeBind(row)
+def test_check_downgrade_floors(monkeypatch, destination, rows, refusal, probes) -> None:
+    class _Bind(_ProbeBind):
+        def execute(self, statement, params=None, **_kwargs) -> _Rows:
+            self.calls.append((str(statement), dict(params or {})))
+            return _Rows(rows[len(self.calls) - 1])
+
+    bind = _Bind(None)
     _fake_op(monkeypatch, _Ctx(_Env(destination, (F74,)), (F74,)), bind)
-    if refused:
-        with pytest.raises(RuntimeError, match="cannot go below f72_3060_usage_epoch"):
-            migration_helpers.refuse_downgrade_below_usage_epoch()
+    if refusal is not None:
+        with pytest.raises(RuntimeError, match=refusal):
+            migration_helpers.check_downgrade_floors()
     else:
-        migration_helpers.refuse_downgrade_below_usage_epoch()
-    # The epoch is read only when the command goes below f72.
-    assert len(bind.calls) == (0 if destination == F72 else 1)
+        migration_helpers.check_downgrade_floors()
+    assert len(bind.calls) == probes
+
+
+def test_the_f70_floor_matches_f70_itself() -> None:
+    """The early f70 check asks what f70's downgrade asks and says what it says."""
+    source = (
+        Path(__file__).resolve().parents[2] / "alembic" / "versions" / "f70_3055_sync_schema_v2.py"
+    ).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    # Adjacent string literals parse as one constant.
+    literals = {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    for value in (
+        migration_helpers._SYNC_V2_FEED,
+        migration_helpers._SYNC_V2_FEED_REFUSAL,
+        migration_helpers._SYNC_V2_INSTALLATION,
+        migration_helpers._SYNC_V2_INSTALLATION_REFUSAL,
+    ):
+        assert value in literals, value
+    assert "_VERSION_1 = 1" in source
 
 
 def test_env_py_keeps_the_starting_heads() -> None:

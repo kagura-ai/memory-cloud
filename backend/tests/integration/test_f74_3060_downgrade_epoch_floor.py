@@ -18,6 +18,9 @@ is still allowed.
    nothing changed; ``downgrade -1`` and ``downgrade f72_3060_usage_epoch``
    succeed.
 4. ``upgrade head`` ends with the correct schema.
+5. The same for f70's refusal (a ``page`` feed): from head, f73 or f72,
+   ``downgrade f69`` refuses with nothing changed (f72's index drop commits
+   too, so f72 checks it first); a target of f70 is allowed.
 
 Not executed in the local unit run — needs the DB container.
 """
@@ -129,6 +132,51 @@ def test_downgrade_below_f72_with_an_epoch_refuses_before_changing_anything() ->
     finally:
         try:
             # Drops the schema (and the stored epoch) and builds head again.
+            _reset_alembic_state()
+            _upgrade_to("head")
+        finally:
+            engine.dispose()
+
+
+def test_downgrade_below_f70_with_a_page_feed_refuses_before_changing_anything() -> None:
+    """The f70 refusal (a page or review feed, or an installation on record
+    schema version 2) is reached from head only after the downgrades of f74,
+    f73 and f72; they check it first, so the command changes nothing."""
+    from uuid import uuid4
+
+    from sqlalchemy.orm import Session
+
+    from models.sync_feed import SyncFeed
+    from tests.integration.test_f70_3055_sync_schema_v2 import _installation
+
+    _reset_alembic_state()
+    engine = _sync_engine()
+    try:
+        _upgrade_to("head")
+        with Session(engine) as db, db.begin():
+            ids = _installation(db)
+            db.add(
+                SyncFeed(id=uuid4(), installation_id=ids["iid"], kind="page", config_hash="1" * 64)
+            )
+
+        for stamped in (F74, F73, F72):
+            if stamped != F74:
+                _downgrade_to(stamped)
+            with pytest.raises(RuntimeError, match="page or review feeds"):
+                _downgrade_to("f69_3053_usage_rollup")
+            with engine.begin() as conn:
+                assert _current(conn) == [stamped]
+                assert conn.scalar(text("SELECT to_regclass('public.ix_pmue_epoch_txid_id')"))
+                if stamped == F74:
+                    _assert_head(conn)
+
+        # A target at f70 or above is not refused by it.
+        _downgrade_to("f70_3055_sync_schema_v2")
+        _upgrade_to("head")
+        with engine.begin() as conn:
+            _assert_head(conn)
+    finally:
+        try:
             _reset_alembic_state()
             _upgrade_to("head")
         finally:

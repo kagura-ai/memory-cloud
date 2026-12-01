@@ -47,11 +47,12 @@ NOTHING``; an INVALID leftover of the index is dropped and built again).
 Downgrade refuses, before changing anything, while the stored epoch or any
 event's epoch is above 0: the previous release would order those rows by
 ``(txid, id)`` alone. The downgrades of the revisions after this one refuse
-first when the command goes below this revision
-(``db.migration_helpers.refuse_downgrade_below_usage_epoch``), so such a
-command stops before any of them changes anything. Otherwise it drops the
-index, the column default, the column, the function and the three retention
-columns.
+first when the command goes below this revision, and this one refuses first
+when it goes below ``f70_3055_sync_schema_v2`` and f70's downgrade would
+refuse (``db.migration_helpers.check_downgrade_floors``): its index drop
+commits. So such a command stops before any of them changes anything.
+Otherwise it drops the index, the column default, the column, the function
+and the three retention columns.
 
 Revision ID: f72_3060_usage_epoch
 Revises: f71_3020_supersede_apply_switch
@@ -62,6 +63,7 @@ import sqlalchemy as sa
 from alembic import op
 from db.migration_helpers import (
     USAGE_EPOCH_DOWNGRADE_REFUSAL,
+    check_downgrade_floors,
     commit_point,
     index_is_invalid,
     usage_epoch_above_zero,
@@ -144,6 +146,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     if usage_epoch_above_zero():
         raise RuntimeError(USAGE_EPOCH_DOWNGRADE_REFUSAL)
+    # Before the index drop's commit: a refusal further down (f70) stops here.
+    check_downgrade_floors()
     with op.get_context().autocommit_block():
         op.drop_index(_INDEX, table_name=_TABLE, postgresql_concurrently=True, if_exists=True)
     op.execute(sa.text("ALTER TABLE public_mcp_usage_events ALTER COLUMN epoch DROP DEFAULT"))
