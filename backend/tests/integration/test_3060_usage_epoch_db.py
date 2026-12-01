@@ -395,3 +395,54 @@ async def test_a_cursor_below_a_later_epoch_mark_is_expired(maker):
     assert not isinstance(expired.value, CursorAheadError)
     oldest = expired.value.details["oldest_cursor"]
     assert decode_cursor(oldest) == UsageCursor(result.new_epoch, 5, 6)
+
+
+# ---------------------------------------------------------------------------
+# T12 (DB half): the writer confirms the epoch before its batch
+# ---------------------------------------------------------------------------
+
+
+async def test_the_writer_raises_before_writing_after_a_restore(maker):
+    from services.public_mcp_usage_writer import PublicMcpUsageWriter
+
+    restored = await _restored_state(maker)
+    writer = PublicMcpUsageWriter(
+        session_factory=maker,
+        queue_size=10,
+        flush_interval=0.05,
+        write_timeout=5.0,
+        key=KEY,
+        session_details_enabled=False,
+    )
+    writer.offer(
+        UsageEventInput(
+            endpoint_id=uuid4(),
+            workspace_id=WORKSPACE,
+            context_id=uuid4(),
+            resource_pk=uuid4(),
+            resource_id="catalog",
+            tool="recall",
+            outcome="success",
+            era="session",
+            started_at=datetime.now(UTC),
+            duration_ms=5,
+        )
+    )
+    writer.start()
+    await writer.stop(timeout=5)
+    stored = await _stored_epoch(maker)
+    assert stored > 0
+    async with maker() as s:
+        written = (
+            await s.execute(
+                select(PublicMcpUsageEvent.epoch, PublicMcpUsageEvent.txid).where(
+                    PublicMcpUsageEvent.workspace_id == WORKSPACE,
+                    PublicMcpUsageEvent.id > restored[2],
+                )
+            )
+        ).all()
+    assert [w.epoch for w in written] == [stored]
+    _, txid = written[0]
+    await _wait_sealed(maker, txid)
+    page = await _page(maker, cursor=encode_cursor(UsageCursor(0, restored[1], restored[2])))
+    assert len(page.events) == 1

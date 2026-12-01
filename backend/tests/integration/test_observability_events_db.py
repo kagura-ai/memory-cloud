@@ -220,3 +220,35 @@ async def test_resource_filter_and_scope(world: World) -> None:
         }
         r = await c.get(f"{BASE}?resource_id={world.slugs['a1']}", headers=bearer(resource_secret))
         assert r.status_code == 404 and r.json()["error"] == "resource_not_found"
+
+
+async def test_unconfirmed_order_is_503_and_a_cursor_ahead_is_410(
+    world: World, monkeypatch
+) -> None:
+    """#3060: no page while the export order is unconfirmed; a cursor ahead of
+    the server is cursor_expired with where to restart."""
+    import api.routes.observability as route_module
+
+    _, secret = await issue_credential(world)
+
+    async def unconfirmed(*args, **kwargs):
+        raise TimeoutError()
+
+    async with app_client(world) as c:
+        with monkeypatch.context() as m:
+            m.setattr(route_module, "ensure_usage_epoch_recent", unconfirmed)
+            r = await c.get(BASE, headers=bearer(secret))
+        assert r.status_code == 503
+        assert r.headers["Retry-After"] == "5"
+        assert r.json()["error"] == "temporarily_unavailable"
+
+        r = await c.get(BASE, headers=bearer(secret))
+        assert r.status_code == 200
+
+        ahead = encode_cursor(UsageCursor(0, 2**62, 0))
+        r = await c.get(f"{BASE}?cursor={ahead}", headers=bearer(secret))
+        assert r.status_code == 410
+        body = r.json()
+        assert body["error"] == "cursor_expired"
+        assert "ahead" in body["message"]
+        assert body["details"]["oldest_cursor"] == encode_cursor(UsageCursor(0, 0, 0))

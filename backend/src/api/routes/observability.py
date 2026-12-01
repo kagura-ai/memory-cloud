@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.observation_credentials import ObservationScope, get_observation_principal
 from config.settings import get_settings
-from db.base import get_db
+from db.base import get_db, isolated_session
 from models.api_base import TZAwareBaseModel
 from models.auth import Workspace
 from services.capacity_lock import ensure_not_capacity_locked
@@ -43,6 +43,7 @@ from services.observability_scope import (
     scoped_resources,
 )
 from services.plan_suspension import ensure_public_serving_allowed
+from services.public_mcp_usage_epoch import ensure_usage_epoch_recent
 from services.public_mcp_usage_events import (
     PublicMcpUsagePageV1,
     build_usage_page,
@@ -55,6 +56,7 @@ from utils.exceptions import (
     QuotaExceededError,
     TemporarilyUnavailableError,
     UnsupportedSchemaVersionError,
+    UsageOrderUnconfirmedError,
 )
 
 router = APIRouter(prefix="/observability", tags=["observability"])
@@ -447,12 +449,24 @@ async def list_usage_events(
     """The public MCP usage events in scope, in commit-safe order (#2678's cursor).
 
     Gap rows (telemetry loss) are in every scope. ``cursor_invalid`` (400) and
-    ``cursor_expired`` (410, with ``oldest_cursor``) come from the reader.
+    ``cursor_expired`` (410, with ``oldest_cursor``: the cursor is older than
+    the retained events, or ahead of this server after a restore) come from
+    the reader. ``temporarily_unavailable`` (503, ``Retry-After``) while the
+    server has not yet confirmed its event order after a start (#3060).
     """
     _check_schema_version(schema_version)
     resource_pk = scope.resource_pk
     if resource_id is not None:
         resource_pk = (await resolve_scoped_resource(db, scope, resource_id)).resource_pk
+    # #3060: confirm the export order (raise the epoch after a restore)
+    # before a page, so a cursor that is valid once it is confirmed is never
+    # answered as expired. The check uses a session of its own: release this
+    # one's connection first (nothing was written).
+    await db.commit()
+    try:
+        await ensure_usage_epoch_recent(lambda: isolated_session(db))
+    except Exception:  # noqa: BLE001 — any failure: not confirmed, retry shortly
+        raise UsageOrderUnconfirmedError() from None
     page = await read_usage_events_page(
         db,
         workspace_id=scope.workspace_id,

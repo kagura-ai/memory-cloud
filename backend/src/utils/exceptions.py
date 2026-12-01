@@ -2249,6 +2249,25 @@ class SyncSchemaUpgradeRunsActive(MemoryCloudException):
         )
 
 
+class UsageOrderUnconfirmedError(MemoryCloudException):
+    """The usage event order is not confirmed yet (503, ``Retry-After: 5``, #3060).
+
+    The server checks its export order after a start (and once a minute);
+    until that check succeeds a usage page is not served, so a cursor that is
+    valid once the order is confirmed is never answered as expired.
+    """
+
+    log_level = "warning"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The usage events are briefly unavailable. Try again shortly.",
+            status_code=503,
+            error_code="temporarily_unavailable",
+        )
+        self.response_headers = {"Retry-After": "5"}
+
+
 class TemporarilyUnavailableError(MemoryCloudException):
     """The workspace cannot be served right now (503, ``Retry-After: 300``).
 
