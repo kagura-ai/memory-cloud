@@ -47,6 +47,7 @@ async def handle_update_search_config(
                 PermissionService,
                 gate_content_chunks_change,
                 gate_llm_selector_change,
+                gate_user_facts_lane_change,
             )
             from services.reranker_service import default_reranker_model_for
             from services.search_service import resolve_fusion, stored_fusion
@@ -158,6 +159,29 @@ async def handle_update_search_config(
                 # #1323: don't leak the raw pydantic dump into the envelope.
                 return _error_response(
                     "invalid_search_config", _format_validation_error(validation_err)
+                )
+
+            # #3068: while the deployment's user-fact mark is on, changing
+            # user_facts_lane takes the context owner (or a workspace
+            # owner/admin), like the REST twin. First: it takes no lock.
+            try:
+                update_data = await gate_user_facts_lane_change(
+                    perm_service,
+                    user_id,
+                    ctx_uuid,
+                    update_data,
+                    current_enabled=getattr(config, "user_facts_lane", False) is True,
+                )
+            except AuthorizationError as perm_err:
+                await db.rollback()
+                return _error_response(
+                    "permission_denied",
+                    str(perm_err),
+                    required_role="owner",
+                    help=(
+                        "Ask the context owner or a workspace owner/admin to change "
+                        "user_facts_lane. Other search settings need only editor access."
+                    ),
                 )
 
             # #2015: changing content_chunks_enabled takes the context owner (or

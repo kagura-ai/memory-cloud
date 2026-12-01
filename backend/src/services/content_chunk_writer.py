@@ -101,6 +101,7 @@ from utils.content_chunks import (
 )
 from utils.exceptions import MemoryCloudException
 from utils.logger import get_logger
+from utils.user_facts_arm import USER_FACT_PAYLOAD_KEY
 
 if TYPE_CHECKING:
     from services.embedding_claim import EmbeddingClaim
@@ -697,8 +698,16 @@ def _requeue_statement(
 #: when the memory no longer does (a cleared location must not keep matching
 #: ``filters.near`` through a chunk, nor a cleared observed_at
 #: ``filters.observed_after``, #2330, nor cleared event days
-#: ``filters.event_after``).
-_OPTIONAL_PAYLOAD_KEYS = ("context", "location", "observed_at", "event_start", "event_end")
+#: ``filters.event_after``, nor a user-fact mark that is no longer valid the
+#: user facts lane's marked arm, #3068).
+_OPTIONAL_PAYLOAD_KEYS = (
+    "context",
+    "location",
+    "observed_at",
+    "event_start",
+    "event_end",
+    USER_FACT_PAYLOAD_KEY,
+)
 
 
 async def sync_content_chunk_payload(

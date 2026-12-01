@@ -2659,7 +2659,7 @@
     "unsavedFieldUserFacts": "ユーザー事実レーン",
     "userFactsLane": {
       "label": "ユーザー事実レーン",
-      "description": "各 recall で、検索結果に入らなかったユーザーについての事実(type が fact のメモリ)を最大 2 件あわせて返します。"
+      "description": "各 recall で、検索結果に入らなかったユーザーについての事実を最大 2 件あわせて返します。対象は type が fact のメモリと、デプロイでユーザー事実の判定が有効な場合は、判定モデルがあなた自身についての内容と判断したあなたのメモリ(type を問わない)です。判定が有効なときは、このコンテキストのメモリの本文がそのモデルに送られます。"
     },
     "fusion": {
       "label": "融合方式",
@@ -3392,7 +3392,8 @@
         "sleep": "Sleep Maintenance",
         "analysis": "メモリー分析",
         "supersede_verify": "更新元の判定 (書き込み時)",
-        "llm_selector": "LLM による結果の選別 (リコール時)"
+        "llm_selector": "LLM による結果の選別 (リコール時)",
+        "user_fact_mark": "ユーザー事実の判定 (書き込み時)"
       },
       "table": {
         "title": "期間別ブレイクダウン",

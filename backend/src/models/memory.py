@@ -294,6 +294,17 @@ class Memory(Base):
     # text: chunk backfill, model switch, repair re-queue) from a first embed
     # or an edit; written only by its success write.
     embedded_text_digest: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # #3068: the server's judgement of whether the text states something about
+    # the user themself (``services.user_fact_mark``). NULL = not judged, TRUE
+    # = it does, FALSE = judged and it does not (or the answer was unusable).
+    # ``user_fact_digest`` is the ``embedded_text_digest`` of the text the
+    # verdict belongs to: the mark holds only while it equals the digest of
+    # the current text (``user_fact_mark.mark_is_valid``), so an edit by any
+    # writer takes the row out of the user facts lane until it is judged
+    # again. Written only by the mark task; copies start NULL. Not exported
+    # (``DERIVED_ONLY_FIELD_NAMES``). No index.
+    user_fact: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    user_fact_digest: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # #2984: the token counts of the keyword (BM25) fields as the row's point
     # was last indexed, written by the code that writes the point
     # (``write_memory_point``, the resource indexer, the embedding-model

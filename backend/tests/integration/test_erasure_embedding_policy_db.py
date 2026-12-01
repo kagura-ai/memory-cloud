@@ -157,6 +157,25 @@ async def test_suppression_survives_error_overwrite_and_admin_requires_opt_in(db
     assert state.user_id == world.pseudonym
 
 
+async def test_erasure_clears_the_user_fact_mark_of_surviving_rows(db_session, world):
+    """#3068: the mark is a judgement about the author; the surviving row
+    starts unjudged under the pseudonym."""
+    await db_session.execute(
+        update(Memory)
+        .where(Memory.id == world.memory.id)
+        .values(user_fact=True, user_fact_digest="d" * 32)
+    )
+    await db_session.commit()
+    await erase(db_session, world)
+    db_session.expire_all()
+    row = (
+        await db_session.execute(select(Memory).where(Memory.id == world.memory.id))
+    ).scalar_one()
+    assert row.user_id == world.pseudonym
+    assert row.user_fact is None
+    assert row.user_fact_digest is None
+
+
 async def test_sleep_llm_barrier_cannot_update_or_reindex_erased_author(
     db_session, async_engine, world
 ):

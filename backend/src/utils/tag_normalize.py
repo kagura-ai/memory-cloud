@@ -40,6 +40,8 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 
+from utils.user_facts_arm import USER_FACTS_ARM_FILTER_KEY
+
 # Separator characters an author might use interchangeably inside one tag.
 _SEPARATORS = re.compile(r"[\s_\-./]+")
 
@@ -103,6 +105,11 @@ def normalize_tag(tag: str) -> str:
 # tag_filter_groups_any's (#2096) result to the store builders
 # (``db.qdrant.widened_tag_groups``); recall strips a caller's (#2071).
 TAG_GROUPS_FILTER_KEY = "_tag_groups"
+# Filter keys recall sets for itself and never takes from a caller: the tag
+# groups above and the user facts arm (#3068, ``utils.user_facts_arm``).
+INTERNAL_RECALL_FILTER_KEYS: frozenset[str] = frozenset(
+    {TAG_GROUPS_FILTER_KEY, USER_FACTS_ARM_FILTER_KEY}
+)
 # The stores match at most this many tags (db.qdrant._MAX_FILTER_TAGS), so later
 # requested tags are not grouped: that also bounds the pairwise number check.
 MAX_TAG_GROUPS = 50

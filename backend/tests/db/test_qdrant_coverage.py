@@ -719,6 +719,7 @@ class TestEnsureCollection:
                 "event_start": object(),
                 "event_end": object(),
                 "chunk_of": object(),
+                "user_fact": object(),
                 "scope": object(),
             },
         )
@@ -740,7 +741,7 @@ class TestEnsureCollection:
         # Every late index (LATE_PAYLOAD_INDEXES, #2729) fires: tags (keyword),
         # location (geo, #1332), the datetime range filters created_at /
         # updated_at (#78), observed_at (#2330) and the event days (#2724),
-        # and chunk_of (keyword, #2015).
+        # chunk_of (keyword, #2015) and user_fact (bool, #3068).
         created = {
             c.kwargs["field_name"]: c.kwargs["field_schema"]
             for c in mock_client.create_payload_index.await_args_list
@@ -754,6 +755,7 @@ class TestEnsureCollection:
             "event_start": "datetime",
             "event_end": "datetime",
             "chunk_of": "keyword",
+            "user_fact": "bool",
         }
         mock_client.create_collection.assert_not_awaited()
 
@@ -818,6 +820,22 @@ class TestCopyContextPoints:
         assert new_point.id == "new1"
         assert new_point.payload["context_id"] == "tgt-ctx"
         assert new_point.payload["context"]["context_id"] == "tgt-ctx"
+
+    async def test_a_copy_starts_without_the_user_fact_mark(self, mock_client):
+        """#3068: a copied row starts unmarked, so its point must not carry the
+        source point's mark (the copy's row is never re-embedded to clear it)."""
+        mapping = {"old1": "new1"}
+        mock_client.retrieve.return_value = [
+            SimpleNamespace(
+                id="old1",
+                vector=[0.1, 0.2],
+                payload={"context_id": "src", "user_id": "u1", "user_fact": True},
+            )
+        ]
+        await copy_context_points(WS, "src-ctx", "tgt-ctx", mapping)
+        new_point = mock_client.upsert.await_args.kwargs["points"][0]
+        assert "user_fact" not in new_point.payload
+        assert new_point.payload["user_id"] == "u1"
 
     async def test_empty_retrieve_copies_nothing(self, mock_client):
         """Retrieve returning [] yields zero copied, no upsert."""

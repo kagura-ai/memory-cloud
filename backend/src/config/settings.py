@@ -2081,6 +2081,47 @@ class Settings(BaseSettings):
             "recalls return their unselected page"
         ),
     )
+    # #3068: the server-side user-fact mark. Here, not in NeuralMemoryConfig:
+    # the user facts lane reads the switch on the recall path, where
+    # NeuralMemoryConfig.from_env() must never run (#2016). The judge model is
+    # the Sleep judge pair (NeuralMemoryConfig.sleep_llm_provider / _model).
+    user_fact_mark_mode: str = Field(
+        default="off",
+        description=(
+            "Server-side user-fact mark (#3068): 'off' (default) or 'llm'. With 'llm' "
+            "(and the Qdrant vector store) every embedded memory of a context whose "
+            "user_facts_lane is on, other than 'fact' / 'time' rows, tool guardrails "
+            "and connector rows, is sent once per text to the Sleep judge model, which "
+            "decides whether it states something about the user; such rows join the "
+            "user facts lane of their author"
+        ),
+    )
+    user_fact_mark_max_calls_per_day: int = Field(
+        default=200,
+        ge=1,
+        description=(
+            "User-fact mark judge calls per workspace per UTC day on write (#3068); "
+            "past it rows stay unjudged until their next embed"
+        ),
+    )
+    user_fact_mark_max_bulk_calls_per_day: int = Field(
+        default=500,
+        ge=1,
+        description=(
+            "User-fact mark judge calls per workspace per UTC day for bulk passes "
+            "(#3068), counted apart from the write-time cap"
+        ),
+    )
+
+    @field_validator("user_fact_mark_mode", mode="before")
+    @classmethod
+    def _validate_user_fact_mark_mode(cls, v: object) -> object:
+        """'off' or 'llm', case and surrounding spaces ignored; anything else
+        refuses to boot."""
+        value = (v if isinstance(v, str) else str(v)).strip().lower()
+        if value not in ("off", "llm"):
+            raise ValueError("USER_FACT_MARK_MODE must be 'off' or 'llm'")
+        return value
 
     @field_validator("default_reranker_model", mode="before")
     @classmethod

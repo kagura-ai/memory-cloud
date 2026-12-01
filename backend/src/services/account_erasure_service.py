@@ -3310,6 +3310,10 @@ class AccountErasureService:
         which is scheduling metadata of the memory kept like its text. A NULL
         there failed the whole erasure on the CHECK.
 
+        The user-fact mark (``user_fact`` / ``user_fact_digest``, #3068) is a
+        judgement about the author and is cleared with the author: the rows
+        start unjudged under the pseudonym. Their points are gone already.
+
         Every statement locks its rows in id order (#2263); all of them are
         held since the erasure's first memory step (the authored and the
         ``deleted_by`` memories by ``lock_subject_memories``, the contexts
@@ -3322,7 +3326,12 @@ class AccountErasureService:
             await self.db.execute(
                 update(Memory)
                 .where(Memory.id.in_(locked_ids(Memory, lambda m: (m.user_id == user_id,))))
-                .values(user_id=self._pseudonym(user_id), details=_trigger_only_details())
+                .values(
+                    user_id=self._pseudonym(user_id),
+                    details=_trigger_only_details(),
+                    user_fact=None,
+                    user_fact_digest=None,
+                )
                 .execution_options(synchronize_session=False)
             ),
         )

@@ -84,7 +84,7 @@ Only the summary is embedded by default. A context can opt into **content chunks
 
 **Key attributes:**
 
-- **type** — free-form, up to 50 characters (for example `decision`, `pattern`, `fact`, `troubleshooting`, `note`). Only `time` has a special meaning (Time Memories, below)
+- **type** — free-form, up to 50 characters (for example `decision`, `pattern`, `fact`, `troubleshooting`, `note`). Only `time` has a special meaning (Time Memories, below). The recall user facts lane reads `fact` memories; where the deployment enables the server-side user-fact mark it also reads memories the server judged to be about the user, whatever their type ([#3068](https://github.com/kagura-ai/memory-cloud/issues/3068))
 - **importance** — `0.0-1.0` (critical=0.9+, useful=0.6-0.8, reference=0.3-0.5)
 - **tags** — For categorization and filtering (e.g., `["python", "auth", "jwt"]`)
 - **scope** — `working` (short-term, the default) or `persistent` (long-term). Set by the server, not by `remember` / `update_memory`: Sleep consolidation promotes memories, and pinning (`delivery_mode="always"`) makes one persistent; a memory the resource indexer writes for a document of a resource or sync feed is persistent from creation

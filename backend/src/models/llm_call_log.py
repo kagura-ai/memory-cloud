@@ -114,7 +114,7 @@ from models.json_types import NullableJSONB
 # service for input validation (defense in depth — the DB CHECK is the
 # source of truth). Keep in sync with the ``valid_llm_call_log_caller``
 # CHECK constraint string below AND the latest alembic migration that
-# rewrites it (``f00_2019_llm_log_supersede``; ``tests/test_schema_drift.py``
+# rewrites it (``f73_3068_llm_log_user_fact``; ``tests/test_schema_drift.py``
 # compares the two). New values are appended, never reordered.
 LLM_CALL_LOG_CALLERS: tuple[str, ...] = (
     "sleep",
@@ -123,6 +123,7 @@ LLM_CALL_LOG_CALLERS: tuple[str, ...] = (
     "ask",
     "admin",
     "supersede_verify",  # #2019 — appended, never reordered
+    "user_fact_mark",  # #3068 — appended, never reordered
 )
 
 # Public list of allowed ``call_type`` values. The codebase consistently
@@ -258,7 +259,8 @@ class LLMCallLog(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "caller IN ('sleep', 'recall', 'rerank', 'ask', 'admin', 'supersede_verify')",
+            "caller IN ('sleep', 'recall', 'rerank', 'ask', 'admin', 'supersede_verify', "
+            "'user_fact_mark')",
             name="valid_llm_call_log_caller",
         ),
         CheckConstraint(

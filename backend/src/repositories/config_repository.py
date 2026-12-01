@@ -369,6 +369,7 @@ class ContextSearchConfigRepository:
         *,
         reset_content_chunks: bool = True,
         reset_llm_selector: bool = True,
+        reset_user_facts_lane: bool = True,
     ) -> ContextSearchConfig:
         """Reset configuration to default values.
 
@@ -380,6 +381,10 @@ class ContextSearchConfigRepository:
                 changing it takes the context owner.
             reset_llm_selector: Also turn ``llm_selector_enabled`` off
                 (#2144), on the same rule: the REST route passes ``False``
+                when it is already off.
+            reset_user_facts_lane: Also turn ``user_facts_lane`` off (#3014).
+                While the deployment's user-fact mark is on, changing it takes
+                the context owner (#3068), and the REST route passes ``False``
                 when it is already off.
 
         Returns:
@@ -399,6 +404,9 @@ class ContextSearchConfigRepository:
         selector_reset: dict[str, bool] = (
             {"llm_selector_enabled": False} if reset_llm_selector else {}
         )
+        # #3014: the user facts lane off, passed explicitly like the reinforce
+        # knobs below; #3068: only when asked, on the selector's rule.
+        lane_reset: dict[str, bool] = {"user_facts_lane": False} if reset_user_facts_lane else {}
         defaults = ContextSearchConfigUpdate(
             semantic_weight=DEFAULT_SEMANTIC_WEIGHT,
             bm25_weight=DEFAULT_BM25_WEIGHT,
@@ -415,8 +423,7 @@ class ContextSearchConfigRepository:
             reinforce_require_host_arbitration=False,
             # #2980: explicit for the same reason.
             fusion="auto",
-            # #3014: the user facts lane off, for the same reason.
-            user_facts_lane=False,
+            **lane_reset,
             **chunk_reset,
             **selector_reset,
         )

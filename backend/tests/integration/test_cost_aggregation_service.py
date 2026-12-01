@@ -770,6 +770,45 @@ async def test_supersede_verify_ledger_rows_surface_as_their_own_source(db_sessi
 
 
 @pytest.mark.asyncio
+async def test_user_fact_mark_ledger_rows_surface_as_their_own_source(db_session):
+    """#3068: the user-fact judge's calls show up as ``source='user_fact_mark'``,
+    and the source filter selects them."""
+    workspace_id = uuid4()
+    at = datetime(2026, 4, 5, 3, 0)
+    db_session.add_all(
+        [
+            _make_ledger_row(
+                user_id="user-mark",
+                workspace_id=workspace_id,
+                occurred_at=at,
+                caller="user_fact_mark",
+                call_metadata={"outcome": "judged", "about_user": True},
+            ),
+            _make_ledger_row(user_id="user-mark", workspace_id=workspace_id, occurred_at=at),
+        ]
+    )
+    await db_session.flush()
+    rows = await CostAggregationService(db_session).aggregate(
+        period="day",
+        start=datetime(2026, 4, 1),
+        end=datetime(2026, 4, 8),
+        workspace_id=workspace_id,
+    )
+    by_source = {b.source: b for b in rows[0].cost_breakdown_by_source}
+    assert set(by_source) == {"supersede_verify", "user_fact_mark"}
+    assert by_source["user_fact_mark"].calls == 1
+    assert by_source["user_fact_mark"].cost_usd == pytest.approx(1.5)
+    only = await CostAggregationService(db_session).aggregate(
+        period="day",
+        start=datetime(2026, 4, 1),
+        end=datetime(2026, 4, 8),
+        workspace_id=workspace_id,
+        source="user_fact_mark",
+    )
+    assert only[0].calls == 1
+
+
+@pytest.mark.asyncio
 async def test_ledger_pricing_miss_is_cost_unknown(db_session):
     workspace_id = uuid4()
     db_session.add(

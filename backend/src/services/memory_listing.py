@@ -52,6 +52,7 @@ from utils.datetime import parse_iso8601_to_aware, to_utc_iso
 from utils.event_dates import parse_event_bound
 from utils.observed_at import parse_observed_bound
 from utils.tag_normalize import mechanical_variant_key
+from utils.user_facts_arm import USER_FACTS_TYPE, arm_author_ids
 
 ORDER_COLUMNS = {
     "updated_at": func.coalesce(Memory.updated_at, Memory.created_at),
@@ -388,6 +389,12 @@ def recall_row_predicates(filters: Mapping[str, Any] | None) -> list[ColumnEleme
       ``all`` needs one spelling per group; under ``any`` the union of the
       groups. ``tags_normalize`` is not applied again: the widening already
       happened.
+    - ``_user_facts_arm`` (#3068, the user facts lane's filter in place of
+      ``type``): ``type = 'fact'`` OR a marked row of one of the arm's
+      authors whose mark belongs to the text it was last embedded with
+      (``user_fact_digest = embedded_text_digest``, the column form of
+      ``user_fact_mark.mark_is_valid``). A malformed value keeps the ``fact``
+      arm only.
 
     Not applied: ``trust_tier`` (:func:`recall_trust_predicates` carries it,
     apart, because the resolver's pool exemption must never relax it),
@@ -447,6 +454,21 @@ def recall_row_predicates(filters: Mapping[str, Any] | None) -> list[ColumnEleme
         elif valid:
             projected["tags"] = valid
             projected["tags_match"] = tags_match
+    authors = arm_author_ids(dict(filters))
+    if authors is not None:
+        fact = Memory.type == USER_FACTS_TYPE
+        group_predicates.append(
+            or_(
+                fact,
+                and_(
+                    Memory.user_fact.is_(True),
+                    Memory.user_fact_digest == Memory.embedded_text_digest,
+                    Memory.user_id.in_(authors),
+                ),
+            )
+            if authors
+            else fact
+        )
     return compile_memory_filters(projected) + group_predicates
 
 

@@ -314,6 +314,10 @@ DERIVED_ONLY_FIELD_NAMES: frozenset[str] = frozenset(
         # memories and the coverage positions on sleep_reports.
         "importance_reevaluated_at",
         "coverage_state",
+        # #3068: the server's user-fact judgement on memories (it decides the
+        # user facts lane; the row's ``type`` stays the writer's).
+        "user_fact",
+        "user_fact_digest",
     }
 )
 

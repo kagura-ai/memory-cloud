@@ -75,6 +75,11 @@ async def test_scrub_surviving_memories_pseudonymizes_and_nulls_details() -> Non
     keys = {v for k, v in scrub.params.items() if k.startswith("json_build_object_")}
     assert keys == {"trigger", "year", "month", "day", "hour", "minute", "from", "until"}
     assert scrub.params["user_id"] == pseudonym != "google-oauth2|erased"
+    # #3068: the user-fact mark is a judgement about the author; it goes too
+    assert scrub.params["user_fact"] is None
+    assert scrub.params["user_fact_digest"] is None
+    assert "user_fact=%(user_fact)s, " in scrub_sql
+    assert "user_fact_digest=%(user_fact_digest)s::VARCHAR" in scrub_sql
     assert _memories_locked_in_id_order("memories", str(scrub)) == (
         "memories_1.user_id = %(user_id_1)s::VARCHAR"
     )

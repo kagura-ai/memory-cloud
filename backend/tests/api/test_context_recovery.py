@@ -400,6 +400,32 @@ class TestRecoverIntoTheContextsWorkspace:
         assert all(r.embedded_text_digest is None and r.supersede_candidate is None for r in rows)
 
     @pytest.mark.asyncio
+    async def test_a_rebuilt_row_starts_unmarked_even_from_a_marked_point(self, db_session):
+        """#3068: a point that still says ``user_fact: true`` does not mark the
+        row rebuilt from it; the judgement belongs to a row, not to a payload
+        (the lane reads Postgres and drops such a hit)."""
+        from sqlalchemy import select
+
+        from models.memory import Memory
+
+        ws_id, ctx_id = await self._workspace_and_context(db_session)
+        points = [_point(ws_id), _point(str(uuid4()))]
+        for point in points:
+            point.payload["user_fact"] = True
+
+        await self._recover(db_session, points, context_id=ctx_id, dry_run=False)
+
+        rows = (
+            await db_session.execute(
+                select(Memory.user_fact, Memory.user_fact_digest).where(
+                    Memory.id.in_([p.id for p in points])
+                )
+            )
+        ).all()
+        assert len(rows) == 2
+        assert all(r.user_fact is None and r.user_fact_digest is None for r in rows)
+
+    @pytest.mark.asyncio
     async def test_a_missing_context_is_created_in_the_requested_workspace(self, db_session):
         ws_id, _ctx_id = await self._workspace_and_context(db_session)
         new_ctx = str(uuid4())

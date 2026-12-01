@@ -150,12 +150,14 @@ from utils.observed_at import observed_at_from_details
 from utils.query_log import query_log_fields
 from utils.recall_projection import content_slice, effective_full
 from utils.tag_normalize import (
+    INTERNAL_RECALL_FILTER_KEYS,
     MAX_TAG_GROUPS,
     TAG_GROUPS_FILTER_KEY,
     tag_filter_groups,
     tag_filter_groups_any,
 )
 from utils.tool_trigger import carries_tool_trigger
+from utils.user_facts_arm import USER_FACT_PAYLOAD_KEY
 
 logger = get_logger(__name__)
 
@@ -7497,10 +7499,11 @@ class MemoryService:
         # and the caller has authorized exactly this one.
         effective_filters = request.filters
         tag_filter = self._requested_tag_filter(request.filters)
-        if request.filters and TAG_GROUPS_FILTER_KEY in request.filters:
-            # #2071: internal, set only from the widening below.
+        if request.filters and INTERNAL_RECALL_FILTER_KEYS & request.filters.keys():
+            # #2071: internal, set only from the widening below; #3068: the
+            # user facts arm is set only by the lane's own search.
             effective_filters = {
-                k: v for k, v in request.filters.items() if k != TAG_GROUPS_FILTER_KEY
+                k: v for k, v in request.filters.items() if k not in INTERNAL_RECALL_FILTER_KEYS
             }
         if (
             tag_filter
@@ -11447,6 +11450,14 @@ def build_memory_point(
     if memory.event_start is not None:
         payload["event_start"] = event_payload_value(memory.event_start)
         payload["event_end"] = event_payload_value(memory.event_end or memory.event_start)
+    # #3068: the user facts lane's marked arm reads ``user_fact == true``; only
+    # a mark that belongs to the text written here, on a row the mark judges at
+    # all, is carried (a stale or absent mark, or a row since made a guardrail
+    # or a 'time' row, leaves the key out).
+    from services.user_fact_mark import mark_counts
+
+    if mark_counts(memory):
+        payload[USER_FACT_PAYLOAD_KEY] = True
     return payload, sparse_indices, sparse_values
 
 
@@ -11991,6 +12002,21 @@ async def process_pending_embedding(memory_id: UUID) -> None:
                 db=db,
                 memory=memory,
             )
+
+            # #3068: the user-fact mark, in a task of its own outside the
+            # embedding slot. Nothing after the success write may raise into
+            # the handler below (it would re-queue a ``success`` row), so the
+            # spawn has its own guard.
+            try:
+                from services.user_fact_mark import spawn_user_fact_mark
+
+                spawn_user_fact_mark(memory_id)
+            except Exception as exc:  # noqa: BLE001 — the mark never fails an embed
+                logger.warning(
+                    "user_fact_mark_spawn_failed",
+                    memory_id=str(memory_id),
+                    error_type=type(exc).__name__,
+                )
 
         except Exception as e:
             await db.rollback()

@@ -1200,11 +1200,11 @@ Returns: {status, message, context_id, config: {semantic_weight, bm25_weight, fe
                     },
                     "reranker_model": {
                         "type": "string",
-                        "description": "Provider-specific model name, e.g. 'rerank-2', 'rerank-multilingual-v3.0'.",
+                        "description": "Provider model name, e.g. 'rerank-2'.",
                     },
                     "reinforce_enabled": {
                         "type": "boolean",
-                        "description": "Bounded adoption + feedback re-rank: memories that get referenced and marked helpful gain a small standing boost; recent never-adopted ones keep a cold-start prior. Semantic relevance still dominates. New contexts start enabled.",
+                        "description": "Bounded adoption + feedback re-rank: memories that get referenced and marked helpful gain a small standing boost; recent never-adopted ones keep a cold-start prior. New contexts start enabled.",
                     },
                     "reinforce_max_boost": {
                         "type": "number",
@@ -1221,7 +1221,7 @@ Returns: {status, message, context_id, config: {semantic_weight, bm25_weight, fe
                     },
                     "content_chunks_enabled": {
                         "type": "boolean",
-                        "description": "Also embed long content (1500+ chars) as chunk vectors, so semantic search finds facts in the body, not only in the summary (default false). Turning it on also queues existing long memories for chunking (in the background); turning it off deletes the chunks. When on, memory content (not only summaries) is sent to the embedding and rerank providers. Changing it takes the context owner or a workspace owner/admin; sending the stored value is a no-op. Needs the Qdrant vector store: refused on LanceDB. Where the deployment gates it by plan, turning it on also needs a plan with content chunks (feature_not_available) and a free slot under the plan's context cap (quota_exceeded); content_chunks_effective in the result says whether it is acted on.",
+                        "description": "Also embed long content (1500+ chars) as chunk vectors, so semantic search finds facts in the body, not only in the summary (default false). Turning it on also queues existing long memories for chunking; turning it off deletes the chunks. When on, memory content (not only summaries) is sent to the embedding and rerank providers. Changing it takes the context owner or a workspace owner/admin; sending the stored value is a no-op. Needs the Qdrant vector store: refused on LanceDB. Where the deployment gates it by plan, turning it on also needs a plan with content chunks (feature_not_available) and a free slot under the plan's context cap (quota_exceeded); content_chunks_effective in the result says whether it is acted on.",
                     },
                     "llm_selector_enabled": {
                         "type": "boolean",
@@ -1229,7 +1229,7 @@ Returns: {status, message, context_id, config: {semantic_weight, bm25_weight, fe
                     },
                     "user_facts_lane": {
                         "type": "boolean",
-                        "description": "User facts lane (default false): recall also runs one fixed search over this context's 'fact' memories about the user and returns up to two not already in results under user_facts. Skipped when the recall filters by type or uses order='date'.",
+                        "description": "User facts lane (default false): recall also returns, under user_facts, up to two memories about the user not in results: 'fact' rows and, where the deployment enables the mark, the caller's own rows of any type its judge model found to be about the user (their text is sent to it; then context owner or workspace owner/admin only). Not with a type filter or order='date'.",
                     },
                 },
             },
