@@ -264,6 +264,41 @@ def test_read_module_constant(tmp_path: Path) -> None:
     assert vro.read_module_constant(tmp_path / "missing.py", "TEXT") is None
 
 
+def test_read_module_constant_composes_earlier_string_constants(tmp_path: Path) -> None:
+    module = tmp_path / "m.py"
+    module.write_text(
+        'HEAD = "one"\n'
+        'TAIL = ("two " "three")\n'
+        'JOINED = f"{HEAD} {TAIL}"\n'
+        'PLUS = HEAD + "-" + TAIL\n'
+        "ALIAS = JOINED\n"
+        'SPEC = f"{HEAD:>10}"\n'
+        'CONV = f"{HEAD!r}"\n'
+        'UNKNOWN = f"{MISSING} x"\n'
+        "N = 3\n"
+        'NUM = f"{N}"\n'
+        'LATER = f"{AFTER}"\n'
+        'AFTER = "z"\n',
+        encoding="utf-8",
+    )
+    assert vro.read_module_constant(module, "JOINED") == "one two three"
+    assert vro.read_module_constant(module, "PLUS") == "one-two three"
+    assert vro.read_module_constant(module, "ALIAS") == "one two three"
+    # Anything the reader cannot evaluate without running the module is None.
+    for name in ("SPEC", "CONV", "UNKNOWN", "NUM", "LATER"):
+        assert vro.read_module_constant(module, name) is None, name
+
+
+def test_read_module_constant_reads_the_checkout_instructions() -> None:
+    """The M1 evidence compares the server's instructions with this value."""
+    from mcp_server import transport
+
+    path = Path(transport.__file__)
+    assert vro.read_module_constant(path, "SERVER_INSTRUCTIONS_BASE") == (
+        transport.SERVER_INSTRUCTIONS_BASE
+    )
+
+
 def test_render_markdown_table() -> None:
     report = {
         "run_id": "20260925T000000Z-abcd",
