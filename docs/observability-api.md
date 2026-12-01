@@ -240,10 +240,10 @@ Every error body is `{"error", "message", "details"}`:
 | `401` | `AUTH-001` | No bearer, not an observation credential, unknown, revoked or expired (one message for all). |
 | `404` | `HTTP-404` | API switched off, or the client address is outside `OBSERVABILITY_API_ALLOWED_CIDRS`. |
 | `404` | `resource_not_found` | `resource_id` outside the credential's scope or nonexistent. |
-| `410` | `cursor_expired` | The cursor is older than the retained events; `details.oldest_cursor`. |
+| `410` | `cursor_expired` | The cursor is older than the retained events, or ahead of this server after a restore; `details.oldest_cursor`. |
 | `422` | `VAL-001` | `limit` outside 1–500, too many or malformed doc keys, missing `resource_id` with a workspace credential. |
 | `429` | `RATE-001` | Per-credential minute budget spent; `Retry-After: 60`. |
-| `503` | `temporarily_unavailable` | `documents/resolve` on a paused or capacity-locked workspace; `Retry-After: 300`. |
+| `503` | `temporarily_unavailable` | `documents/resolve` on a paused or capacity-locked workspace; `Retry-After: 300`. `events` while the server has not confirmed its event order after a start; `Retry-After: 5`. |
 
 ## Coverage and what the numbers mean
 
