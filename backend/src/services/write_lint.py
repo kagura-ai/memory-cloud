@@ -222,7 +222,9 @@ def _user_fact_type_hints(
     found = _USER_FACT_OPENING.match(normalize_for_search(summary) or "")
     if found is None:
         return []
-    opening = found.group(0).strip()
+    # Quoted as one line with single spaces: ``\s+`` also matches a newline, a
+    # tab or U+2028, which NFKC keeps.
+    opening = " ".join(found.group(0).split())
     return [
         WriteLintHint(
             code="user_fact_type",

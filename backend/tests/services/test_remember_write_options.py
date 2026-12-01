@@ -7,11 +7,13 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select
+import pytest_asyncio
+from sqlalchemy import delete, func, select
 
 import services.memory_service as memory_service_module
 from models.auth import Context, IdentityLink, User, Workspace, WorkspaceMember, WorkspaceRole
-from models.memory import Memory
+from models.memory import Memory, MemoryRevision
+from models.operation_history import OperationHistory
 from models.schemas import RememberRequest
 from services.memory_service import (
     BatchCommittedError,
@@ -79,6 +81,34 @@ def quiet_write():
         yield quota
 
 
+@pytest_asyncio.fixture(loop_scope="session")
+async def owned_scopes(db_session):
+    """Owners whose ``_scope`` rows a test committed; deleted again afterwards, so
+    the test leaves the database as it found it (the db shard shares one
+    database across files)."""
+    owners: list[str] = []
+    yield owners
+    if not owners:
+        return
+    await db_session.rollback()
+    workspace_ids = select(Workspace.id).where(Workspace.owner_user_id.in_(owners))
+    context_ids = select(Context.id).where(Context.workspace_id.in_(workspace_ids))
+    await db_session.execute(
+        delete(OperationHistory).where(OperationHistory.workspace_id.in_(workspace_ids))
+    )
+    await db_session.execute(
+        delete(MemoryRevision).where(MemoryRevision.context_id.in_(context_ids))
+    )
+    await db_session.execute(delete(Memory).where(Memory.workspace_id.in_(workspace_ids)))
+    await db_session.execute(delete(Context).where(Context.workspace_id.in_(workspace_ids)))
+    await db_session.execute(
+        delete(WorkspaceMember).where(WorkspaceMember.workspace_id.in_(workspace_ids))
+    )
+    await db_session.execute(delete(Workspace).where(Workspace.owner_user_id.in_(owners)))
+    await db_session.execute(delete(User).where(User.user_id.in_(owners)))
+    await db_session.commit()
+
+
 async def _count(db, ctx_id) -> int:
     return (
         await db.execute(
@@ -136,10 +166,13 @@ async def test_remember_many_rolls_everything_back_when_one_item_fails(db_sessio
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("atomic", [True, False])
-async def test_each_batch_item_carries_its_own_user_fact_type_hint(db_session, quiet_write, atomic):
+async def test_each_batch_item_carries_its_own_user_fact_type_hint(
+    db_session, quiet_write, owned_scopes, atomic
+):
     """#3068: the hint rides on the item it is about (a remember_batch item's
     ``lint``), on the atomic and the per-item path alike."""
     owner = f"o-{uuid4().hex[:6]}"
+    owned_scopes.append(owner)
     ws, ctx = await _scope(db_session, owner)
     await db_session.commit()
     requests = [

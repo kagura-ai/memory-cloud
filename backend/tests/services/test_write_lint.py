@@ -1073,6 +1073,12 @@ class TestUserFactType:
                 "Ｔｈｅ ｕｓｅｒ needs a wheelchair-accessible route to the office.",
                 "The user needs",
             ),
+            # The quoted opening is one line with single spaces, whatever the
+            # whitespace between its words was.
+            ("The\nuser has a dog and walks it twice a day.", "The user has"),
+            ("The   user\thas a dog and walks it twice a day.", "The user has"),
+            ("The user has a dog and walks it twice a day.", "The user has"),
+            ("　The user prefers tea over coffee every afternoon.", "The user prefers"),
         ],
     )
     async def test_the_opening_is_matched_and_quoted(self, summary, opening):
