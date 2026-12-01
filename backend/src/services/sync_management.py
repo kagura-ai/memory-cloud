@@ -41,7 +41,7 @@ from services.sync_managed_guard import TargetFence, target_fence
 from services.workspace_locks import lock_workspace_for_update, lock_workspace_nowait
 from utils.datetime import utcnow
 from utils.db_helpers import is_lock_not_available
-from utils.exceptions import ConflictError, NotFoundException
+from utils.exceptions import ConflictError, LockBusyError, NotFoundException
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -384,7 +384,7 @@ async def share_locked(db: AsyncSession, model: type[T], *conditions: Any) -> T 
 
     Raises:
         SyncLockBusyError: the row is busy (single attempt; 409 ``RES-002``).
-        ConflictError: the row is still busy after the tries (409 ``RES-002``).
+        LockBusyError: the row is still busy after the tries (409 ``RES-002``).
     """
     if db.info.get("paid_integration_write"):
         return await locked(db, model, *conditions)
@@ -403,7 +403,7 @@ async def lock_management_workspace(db: AsyncSession, wid: UUID, *, shared: bool
 
     Raises:
         NotFoundException: the workspace is missing or soft-deleted (404).
-        ConflictError: the row is busy (409 ``RES-002``).
+        LockBusyError: the row is busy (409 ``RES-002``, ``Retry-After: 1``).
     """
     if not shared:
         return await lock_workspace_for_update(db, wid, nowait=True)
@@ -418,7 +418,7 @@ async def lock_management_workspace(db: AsyncSession, wid: UUID, *, shared: bool
         )
     except DBAPIError as exc:
         if is_lock_not_available(exc):
-            raise ConflictError("Workspace is being modified; retry the operation") from exc
+            raise LockBusyError("Workspace is being modified; retry the operation") from exc
         raise
     if workspace is None:
         raise NotFoundException("Workspace")

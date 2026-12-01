@@ -382,6 +382,7 @@ async def test_schema_row_contention_is_private_conflict_and_rolls_back(configur
         assert schema is not None
         response = await put(configured, snapshot=expected())
         assert response.status_code == 409, response.text
+        assert response.headers["retry-after"] == "1"
         assert response.headers["cache-control"] == "no-store"
         assert "resource_schemas" not in response.text and "55P03" not in response.text
         await blocker.rollback()

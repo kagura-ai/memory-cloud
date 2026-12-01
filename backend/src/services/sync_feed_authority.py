@@ -43,7 +43,8 @@ async def locked(
     """Nonblocking authority locks, always refreshing the identity map.
 
     A busy row raises :class:`SyncLockBusyError`: an HTTP caller gets the same
-    409 as for any conflict, the resource indexer retries the event later.
+    409 as for any conflict (with ``Retry-After: 1``), the resource indexer
+    retries the event later.
     """
     try:
         return await db.scalar(
@@ -240,7 +241,7 @@ async def current_schema(db: AsyncSession, row: SyncInstallation) -> ResourceSch
         )
     except DBAPIError as exc:
         if is_lock_not_available(exc):
-            raise ConflictError("Synchronization state is changing; retry") from exc
+            raise SyncLockBusyError() from exc
         raise
 
 

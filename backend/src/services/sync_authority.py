@@ -23,7 +23,7 @@ from services.workspace_locks import lock_workspace_for_update, lock_workspace_n
 from services.workspace_slot_gate import SlotPolicy
 from utils.datetime import utcnow
 from utils.db_helpers import is_lock_not_available
-from utils.exceptions import ConflictError, NotFoundException
+from utils.exceptions import ConflictError, LockBusyError, NotFoundException
 
 
 @dataclass
@@ -53,7 +53,7 @@ async def _lock_user(db: AsyncSession, user_id: str) -> User:
         )
     except DBAPIError as exc:
         if is_lock_not_available(exc):
-            raise ConflictError("Account authority is changing; retry") from exc
+            raise LockBusyError("Account authority is changing; retry") from exc
         raise
     if user is None:
         raise NotFoundException("Workspace")
@@ -135,7 +135,7 @@ async def sync_authority(
             )
         except DBAPIError as exc:
             if is_lock_not_available(exc):
-                raise ConflictError("Workspace membership is changing; retry") from exc
+                raise LockBusyError("Workspace membership is changing; retry") from exc
             raise
         if member is None or member.role != WorkspaceRole.OWNER:
             raise NotFoundException("Workspace")
@@ -176,7 +176,7 @@ async def registered_service(
         )
     except DBAPIError as exc:
         if is_lock_not_available(exc):
-            raise ConflictError("Service authority is changing; retry") from exc
+            raise LockBusyError("Service authority is changing; retry") from exc
         raise
     if (
         client is None

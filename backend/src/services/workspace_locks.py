@@ -41,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.auth import Workspace
 from utils.db_helpers import is_lock_not_available
-from utils.exceptions import ConflictError, NotFoundException
+from utils.exceptions import LockBusyError, NotFoundException
 
 _T = TypeVar("_T")
 
@@ -91,8 +91,11 @@ async def retry_nowait(
         What ``lock`` returned.
 
     Raises:
-        ConflictError: The row is still busy after the last try (409). The
-            caller's transaction is still open; the caller rolls it back.
+        LockBusyError: The row is still busy after the last try (409,
+            ``Retry-After: 1``), whatever row ``lock`` takes (a workspace,
+            Resource, Context, endpoint or referral row): the text is always
+            "Workspace is being modified; retry the operation". The caller's
+            transaction is still open; the caller rolls it back.
     """
     for attempt in range(tries):
         try:
@@ -102,7 +105,7 @@ async def retry_nowait(
             if not is_lock_not_available(exc):
                 raise
             if attempt + 1 == tries:
-                raise ConflictError("Workspace is being modified; retry the operation") from exc
+                raise LockBusyError("Workspace is being modified; retry the operation") from exc
         await asyncio.sleep(backoff * 2**attempt)
     raise AssertionError("unreachable")  # pragma: no cover
 
@@ -127,6 +130,8 @@ async def lock_workspace_for_update(
 
     Raises:
         NotFoundException: the workspace is missing or soft-deleted (404).
+        LockBusyError: ``nowait`` and the row is held, or a ``lock_timeout``
+            ran out (409, ``Retry-After: 1``).
     """
     try:
         workspace = (
@@ -146,7 +151,7 @@ async def lock_workspace_for_update(
         ).scalar_one_or_none()
     except DBAPIError as exc:
         if is_lock_not_available(exc):
-            raise ConflictError("Workspace is being modified; retry the operation") from exc
+            raise LockBusyError("Workspace is being modified; retry the operation") from exc
         raise
     if workspace is None:
         raise NotFoundException("Workspace")
@@ -187,7 +192,7 @@ async def lock_workspace_nowait(
 
     Raises:
         NotFoundException: the workspace is missing or soft-deleted (404).
-        ConflictError: the row is still locked after the tries (409).
+        LockBusyError: the row is still locked after the tries (409).
     """
 
     async def lock() -> Workspace | None:

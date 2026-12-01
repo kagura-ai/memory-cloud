@@ -263,6 +263,7 @@ async def test_manual_request_still_waits_for_a_worker_request(activity, monkeyp
         )
         assert denied.status_code == 409, denied.text
         assert denied.json() == {"error": "RES-002"}
+        assert denied.headers["retry-after"] == "1"
     assert outcome["response"].status_code == 200, outcome["response"].text
     created = await human(
         activity, "POST", "activity/requests", role="member", body={"operation_id": str(uuid4())}

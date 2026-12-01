@@ -120,6 +120,8 @@ async def test_activity_read_past_the_retry_window_is_still_the_409(activity):
         response = await human(activity, "GET", "activity")
         assert response.status_code == 409, response.text
         assert response.json() == {"error": "RES-002"}
+        # A lock wait, not a real conflict (#3075).
+        assert response.headers["retry-after"] == "1"
         await holder.rollback()
     assert (await human(activity, "GET", "activity")).status_code == 200
 

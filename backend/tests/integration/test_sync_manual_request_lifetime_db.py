@@ -53,7 +53,7 @@ from tests.integration.sync_installation_fixtures import change
 from tests.integration.test_alembic_migrations import _sync_engine
 from tests.integration.test_sync_manual_requester_seat_db import assert_conflict, conflicts_of
 from utils.datetime import to_utc_iso
-from utils.exceptions import ConflictError
+from utils.exceptions import ConflictError, LockBusyError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 store, worker, feeds, activity = fixtures.store, fixtures.worker, fixtures.feeds, fixtures.activity
@@ -253,6 +253,8 @@ async def test_login_recheck_and_a_revocation_exclude_each_other(store):
                 checker, token_id, "integrations:manage", lock=True
             )
         assert busy.value.message == "Identity authority is changing; retry"
+        # A held row lock, so the 409 carries Retry-After (#3075).
+        assert isinstance(busy.value, LockBusyError)
         await checker.rollback()
         await revoker.commit()
     async with store.factory() as checker:

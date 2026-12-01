@@ -311,11 +311,31 @@ class ConflictError(MemoryCloudException):
         super().__init__(message, status_code=409, error_code="RES-002", **details)
 
 
-class SyncLockBusyError(ConflictError):
+# Seconds a client waits before it sends a refused request again (#3075).
+LOCK_BUSY_RETRY_AFTER_SECONDS = 1
+
+
+class LockBusyError(ConflictError):
+    """A row lock taken without waiting was held by another transaction (409, ``RES-002``).
+
+    Nothing about the data is wrong: the same request succeeds once that
+    transaction ends. The status, code and body are those of the plain
+    ``ConflictError`` it replaces; the answer also carries ``Retry-After``
+    (#3075), which tells this refusal apart from a real conflict where the
+    body is only the code.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.response_headers = {"Retry-After": str(LOCK_BUSY_RETRY_AFTER_SECONDS)}
+
+
+class SyncLockBusyError(LockBusyError):
     """A synchronization lock taken without waiting is held elsewhere (409, ``RES-002``).
 
     The same status, code and body as the plain ``ConflictError`` the
-    synchronization locks raised before, so an HTTP caller sees no difference.
+    synchronization locks raised before, so an HTTP caller sees no difference
+    but the ``Retry-After`` header of every :class:`LockBusyError`.
     It says nothing about the data: the same work succeeds once the other
     transaction ends. The resource indexer therefore stops its batch before
     the event and runs it again later instead of recording it as failed (#2904).
