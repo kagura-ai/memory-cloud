@@ -155,11 +155,15 @@ class PlanTierFeature(BaseModel):
     content_chunks: bool  # Issue #2103
     llm_selector: bool  # Issue #2144
     operation_history: bool = False  # #2739: workspace history read entitlement.
+    # Issue #3076: the user-fact mark. Applied only where the deployment sets
+    # USER_FACT_MARK_REQUIRE_PLAN ("conditional"); nothing is refused.
+    user_fact_mark: bool = False
     # Issue #1648: what each feature name actually DOES at runtime —
     # ``"enforced"`` (a check refuses the request), ``"conditional"`` (a check
-    # refuses only where a deployment setting turns it on), ``"degrades"`` (the
-    # request succeeds with reduced behaviour) or ``"advertised"`` (no runtime
-    # check at all; the row exists so the plan pages can list it).
+    # refuses or withholds only where a deployment setting turns it on),
+    # ``"degrades"`` (the request succeeds with reduced behaviour) or
+    # ``"advertised"`` (no runtime check at all; the row exists so the plan
+    # pages can list it).
     # Tier-INDEPENDENT: the
     # same map rides on every row because a client gating a control needs the
     # mode of a feature this tier does *not* have. Additive — a client that
@@ -269,6 +273,7 @@ async def get_available_plans(
         "shared_contexts": "Shared Contexts",
         "content_chunks": "Content Chunk Vectors",  # Issue #2103
         "llm_selector": "Recall LLM Selector",  # Issue #2144
+        "user_fact_mark": "User-Fact Mark",  # Issue #3076
         "operation_history": "Operation History",  # Issue #2739
     }
 
@@ -333,6 +338,7 @@ def _plan_tier_feature(tier: PlanTier) -> PlanTierFeature:
         content_chunks=has_chunks,
         llm_selector=has_selector,
         operation_history="operation_history" in tier.features,
+        user_fact_mark="user_fact_mark" in tier.features,
         # #1648: the same tier-independent map on every row — see the field's
         # comment. A UI may hard-disable a control only for an ``enforced``
         # feature; ``conditional``, ``degrades`` and ``advertised`` rows have

@@ -156,6 +156,11 @@ async def handle_get_context_info(
                 selector_effective = await llm_selector_effective(
                     db, current_context.id, stored=selector_stored
                 )
+                # #3076: whether the user-fact mark runs for the context's
+                # workspace; the key is left out when the plan read failed.
+                from services.user_fact_mark_policy import reported_mark_state
+
+                mark_state = await reported_mark_state(db, current_context.id)
 
                 context_data = {
                     "id": str(current_context.id),
@@ -193,6 +198,7 @@ async def handle_get_context_info(
                         "llm_selector_effective": selector_effective,
                         # #3014: the user facts lane switch.
                         "user_facts_lane": getattr(search_config, "user_facts_lane", False) is True,
+                        **({"user_fact_mark_state": mark_state} if mark_state is not None else {}),
                     },
                 }
 

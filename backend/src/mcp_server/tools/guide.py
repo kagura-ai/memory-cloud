@@ -785,7 +785,7 @@ GUIDE_TOPICS: dict[str, str] = {
         "embedding_model, embedding_dimensions, search_config: {semantic_weight, "
         "bm25_weight, fetch_factor, use_rerank, reranker_provider, reranker_model, "
         "fusion, fusion_effective, llm_selector_enabled, llm_selector_effective, "
-        "user_facts_lane}}, "
+        "user_facts_lane, user_fact_mark_state?}}, "
         "workspace: {id, name, description, description_truncated?}, stats: "
         "{total_memories, working_memories, persistent_memories, details?: {by_type, "
         "by_type_truncated?, by_type_total_types?, by_importance, recent_7days}}, "

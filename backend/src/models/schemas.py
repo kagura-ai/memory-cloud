@@ -2139,6 +2139,19 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "allowed"
         ),
     )
+    # Issue #3076: computed by the server, independent of user_facts_lane.
+    user_fact_mark_state: Literal["off", "on", "plan"] | None = Field(
+        default=None,
+        description=(
+            "Whether the deployment runs the user-fact mark for this context's "
+            "workspace: off (it does not run the mark), on (memories of this context "
+            "are judged while user_facts_lane is on, subject to the daily cap and a "
+            "configured judge model), plan (the deployment runs the mark as a plan "
+            "feature, USER_FACT_MARK_REQUIRE_PLAN, and the workspace's current plan does "
+            "not include it: the lane returns 'fact' memories only and no memory text is "
+            "sent to the judge model); null when it could not be determined"
+        ),
+    )
     created_at: datetime
     updated_at: datetime
 

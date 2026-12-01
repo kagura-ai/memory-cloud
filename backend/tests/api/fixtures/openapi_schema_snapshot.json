@@ -3122,6 +3122,7 @@
           "semantic_weight": {},
           "updated_at": {},
           "use_rerank": {},
+          "user_fact_mark_state": {},
           "user_facts_lane": {}
         },
         "required": [
@@ -9838,6 +9839,10 @@
             "type": "integer"
           },
           "team_invitations": {
+            "type": "boolean"
+          },
+          "user_fact_mark": {
+            "default": false,
             "type": "boolean"
           }
         },

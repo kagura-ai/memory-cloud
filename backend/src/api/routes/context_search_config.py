@@ -39,6 +39,7 @@ from services.permission_service import (
     user_facts_lane_owner_only,
 )
 from services.search_service import resolve_fusion
+from services.user_fact_mark_policy import reported_mark_state
 from utils.exceptions import AuthorizationError, MemoryCloudException
 from utils.logger import get_logger
 
@@ -63,7 +64,9 @@ async def build_search_config_response(
     #2103 / #2080 add whether the chunks are active, the plan's cap, the
     workspace's count and why the toggle is disabled. They inform the UI —
     the PUT checks all of it again. #2144 adds the same fields for the recall
-    LLM selector (``llm_selector_*``), on the same owner rule.
+    LLM selector (``llm_selector_*``), on the same owner rule. #3076 adds
+    ``user_fact_mark_state`` (whether the deployment runs the user-fact mark
+    for the context's workspace; null when the plan read failed).
     """
     try:
         await check_content_chunks_change(perm_service, user_id, context_id)
@@ -115,6 +118,8 @@ async def build_search_config_response(
             "content_chunks_in_use": chunks.in_use or 0,
             "content_chunks_disabled_reason": reason,
             **selector,
+            # #3076: in a savepoint; a failed plan read answers null.
+            "user_fact_mark_state": await reported_mark_state(repo.db, context_id),
         }
     )
 

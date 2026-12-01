@@ -281,6 +281,7 @@ def test_feature_enforcement_is_additive_for_older_clients(client: TestClient) -
         "max_content_chunk_contexts",
         "llm_selector",
         "max_llm_selector_contexts",
+        "user_fact_mark",
     }
     for tier in (free, basic, pro, promax):
         assert set(tier) - added_since == pre_1648_keys, tier["name"]
@@ -302,6 +303,15 @@ def test_llm_selector_row(client: TestClient) -> None:
     assert [t["llm_selector"] for t in tiers] == [False, True, True, True]
     assert [t["max_llm_selector_contexts"] for t in tiers] == [0, 1, 5, 20]
     assert tiers[0]["feature_enforcement"]["llm_selector"] == "conditional"
+
+
+def test_user_fact_mark_row(client: TestClient) -> None:
+    """#3076: M and above have the feature, and the mode says the gate is
+    deployment-conditional (nothing is refused; with the gate on a plan
+    without it is not judged)."""
+    tiers = client.get(ENDPOINT).json()
+    assert [t["user_fact_mark"] for t in tiers] == [False, True, True, True]
+    assert all(t["feature_enforcement"]["user_fact_mark"] == "conditional" for t in tiers)
 
 
 def test_operation_history_is_pro_and_max_and_enforced(client: TestClient) -> None:
