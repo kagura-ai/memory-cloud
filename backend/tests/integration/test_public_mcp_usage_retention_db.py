@@ -1,4 +1,7 @@
-"""Retention of public MCP usage events and the purge mark, on Postgres (#2678)."""
+"""Retention of public MCP usage events and the purge mark, on Postgres (#2678).
+
+The mark is a position ``(epoch, txid, id)`` of the export order (#3060).
+"""
 
 from __future__ import annotations
 
@@ -17,9 +20,17 @@ from models.public_mcp_usage import (
     PublicMcpUsageEvent,
     PublicMcpUsageRetention,
 )
-from services.public_mcp_usage_events import UsageEventInput, build_usage_event_row
+from services.public_mcp_usage_events import (
+    UsageCursor,
+    UsageEventInput,
+    build_usage_event_row,
+    decode_cursor,
+    encode_cursor,
+    read_usage_events_page,
+)
 from tasks.public_mcp_usage_tasks import purge_public_mcp_usage_events
 from utils.datetime import utcnow
+from utils.exceptions import CursorExpiredError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -74,24 +85,26 @@ def _row(age_days: float) -> dict:
     ).row
 
 
-async def _insert(maker, rows: list[dict]) -> list[tuple[int, int]]:
+async def _insert(maker, rows: list[dict]) -> list[tuple[int, int, int]]:
     keys = []
     for row in rows:  # one transaction each: distinct txids
         async with maker() as s:
             result = await s.execute(
                 insert(PublicMcpUsageEvent)
                 .values(row)
-                .returning(PublicMcpUsageEvent.txid, PublicMcpUsageEvent.id)
+                .returning(
+                    PublicMcpUsageEvent.epoch, PublicMcpUsageEvent.txid, PublicMcpUsageEvent.id
+                )
             )
             keys.append(tuple(result.one()))
             await s.commit()
     return keys
 
 
-async def _mark(maker) -> tuple[int, int, int]:
+async def _mark(maker) -> tuple[int, int, int, int]:
     async with maker() as s:
         r = (await s.execute(select(PublicMcpUsageRetention))).scalar_one()
-        return r.purged_through_txid, r.purged_through_id, r.purged_total
+        return r.purged_through_epoch, r.purged_through_txid, r.purged_through_id, r.purged_total
 
 
 async def test_purge_in_batches_advances_the_mark_to_the_max_deleted(maker):
@@ -105,14 +118,14 @@ async def test_purge_in_batches_advances_the_mark_to_the_max_deleted(maker):
     async with maker() as s:
         left = (await s.execute(select(func.count()).select_from(PublicMcpUsageEvent))).scalar()
     assert left == 2
-    t, i, total = await _mark(maker)
-    assert (t, i) == max(old_keys)
+    ep, t, i, total = await _mark(maker)
+    assert (ep, t, i) == max(old_keys)
     assert total == 7
 
     # Rerun: nothing more to delete, the mark stays.
     async with maker() as s:
         assert await purge_public_mcp_usage_events(s, batch_size=3) == 0
-    assert await _mark(maker) == (t, i, 7)
+    assert await _mark(maker) == (ep, t, i, 7)
 
 
 async def test_mark_never_moves_back(maker):
@@ -127,8 +140,8 @@ async def test_mark_never_moves_back(maker):
         await s.commit()
     async with maker() as s:
         assert await purge_public_mcp_usage_events(s) == 1
-    t, i, total = await _mark(maker)
-    assert (t, i) == (9223372036854775000, 5)
+    ep, t, i, total = await _mark(maker)
+    assert (ep, t, i) == (0, 9223372036854775000, 5)
     assert total == 1
 
 
@@ -140,6 +153,42 @@ async def test_missing_mark_row_is_created(maker):
     async with maker() as s:
         assert await purge_public_mcp_usage_events(s) == 1
     assert await _mark(maker) == (*keys[0], 1)
+
+
+async def test_a_restored_mark_advances_with_a_later_epoch(maker):
+    """#3060: a restored mark ``(0, large txid)`` is below every row of a later
+    epoch, so the mark advances when those rows age out, and never back."""
+    async with maker() as s:
+        await s.execute(
+            text(
+                "UPDATE public_mcp_usage_retention SET purged_through_txid = 9223372036854775000, "
+                "purged_through_id = 5, epoch = 3 WHERE id = 1"
+            )
+        )
+        await s.commit()
+    keys = await _insert(maker, [_row(150), _row(140), _row(1)])
+    assert {k[0] for k in keys} == {3}
+    async with maker() as s:
+        assert await purge_public_mcp_usage_events(s) == 2
+    ep, t, i, total = await _mark(maker)
+    assert (ep, t, i) == max(keys[:2])
+    assert total == 2
+
+    # A rerun after the restored-epoch mark: it stays.
+    async with maker() as s:
+        assert await purge_public_mcp_usage_events(s) == 0
+    assert (await _mark(maker))[:3] == (ep, t, i)
+
+    # A cursor below the mark is expired; oldest_cursor is the v2 triple.
+    async with maker() as s:
+        with pytest.raises(CursorExpiredError) as expired:
+            await read_usage_events_page(
+                s,
+                workspace_id=uuid4(),
+                cursor=encode_cursor(UsageCursor(0, 9223372036854775000, 5)),
+            )
+    oldest = expired.value.details["oldest_cursor"]
+    assert decode_cursor(oldest) == UsageCursor(ep, t, i)
 
 
 async def _published(maker, *, revoked_days_ago: float | None, live: bool) -> object:
