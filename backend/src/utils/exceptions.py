@@ -272,6 +272,27 @@ class CursorExpiredError(MemoryCloudException):
         )
 
 
+class CursorAheadError(CursorExpiredError):
+    """An export cursor ahead of this server (410 Gone, ``cursor_expired``, #3060).
+
+    The database went back to an earlier state (a restore) after the cursor
+    was issued: continuing from it could skip the events written since.
+    ``details.oldest_cursor`` is where a client restarts; the events it then
+    receives again carry the same ``event_id``.
+    """
+
+    log_level = "warning"
+
+    def __init__(self, oldest_cursor: str) -> None:
+        MemoryCloudException.__init__(
+            self,
+            "The cursor is ahead of this server; restart from oldest_cursor.",
+            status_code=410,
+            error_code="cursor_expired",
+            oldest_cursor=oldest_cursor,
+        )
+
+
 # RES-004 is reserved for the deprecated /api/v1/attachments/* surface (Issue #555).
 # Emitted directly as a JSONResponse from api/routes/attachments.py so the response
 # can carry RFC 8594 Sunset/Deprecation/Link headers — which the global

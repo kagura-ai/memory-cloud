@@ -87,7 +87,7 @@ def test_page_fixture_validates():
     page = PublicMcpUsagePageV1.model_validate(data)
     assert page.client_family_verified is False
     assert page.model_dump(mode="json") == data
-    assert decode_cursor(page.next_cursor) == UsageCursor(710444, 42)
+    assert decode_cursor(page.next_cursor) == UsageCursor(0, 710444, 42)
 
 
 def test_models_refuse_unknown_fields():

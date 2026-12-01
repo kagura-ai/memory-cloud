@@ -21,13 +21,18 @@ Three parts:
   ``PublicMcpUsagePageV1``: the wire contract a self-hosted dashboard reads.
 
 * **Cursor.** ``read_usage_events_page`` publishes rows (never a REST row:
-  schema v1 carries public MCP calls only, #3035) in ``(txid, id)``
-  order and only those whose inserting transaction is below the snapshot's
-  ``xmin`` horizon, read in ONE statement so the horizon and the visible
-  rows come from the same snapshot. Every transaction below the horizon has
-  finished, so that set is final and a keyset over it cannot skip a row that
-  commits later (a later commit has ``txid >= horizon``). A cursor below the
-  retention purge mark is refused as expired instead of skipping silently.
+  schema v1 carries public MCP calls only, #3035) in ``(epoch, txid, id)``
+  order (#3060) and only those that are final: a row of an older epoch than
+  the current one, or a row of the current epoch whose inserting transaction
+  is below the snapshot's ``xmin`` horizon. The current epoch, the horizon
+  and the visible rows are read in ONE statement, so they come from the same
+  snapshot. Every transaction below the horizon has finished, and every row
+  of an older epoch committed before the raise that ended it
+  (``services/public_mcp_usage_epoch.py``), so that set is final and a keyset
+  over it cannot skip a row that commits later. A cursor below the retention
+  purge mark is refused as expired instead of skipping silently, and so is a
+  cursor ahead of the server (the database went back to an earlier state):
+  continuing from it could skip the events written since.
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ import base64
 import binascii
 import json
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -59,8 +65,11 @@ from models.public_mcp_usage import (
     PublicMcpUsageRetention,
 )
 from utils.datetime import to_naive_utc, utcnow
-from utils.exceptions import CursorExpiredError, CursorInvalidError
+from utils.exceptions import CursorAheadError, CursorExpiredError, CursorInvalidError
 from utils.hashing import hmac_sha256_hex
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 SCHEMA_VERSION = 1
 
@@ -87,6 +96,16 @@ _MAX_BIGINT = 2**63 - 1
 # The transaction-id horizon of the statement's snapshot: every transaction
 # with a lower id has finished.
 _HORIZON_SQL = "pg_snapshot_xmin(pg_current_snapshot())::text::bigint"
+# The next transaction id of the statement's snapshot: every committed
+# transaction is below it, and no later transaction gets a lower id.
+_NEXT_TXID_SQL = "pg_snapshot_xmax(pg_current_snapshot())::text::bigint"
+# Cursor versions: v1 is a position of epoch 0 (the string every release
+# before #3060 issued), v2 one of a later epoch.
+_CURSOR_V1 = 1
+_CURSOR_V2 = 2
+# One WARNING per this many seconds for cursors ahead of the server.
+_AHEAD_LOG_EVERY_SECONDS = 60.0
+_last_ahead_log: float | None = None
 
 _PUBLIC_TOOL_NAMES = frozenset(t for t in PMU_TOOLS if t != "other")
 
@@ -449,7 +468,7 @@ class PublicMcpUsageCoverageV1(_Strict):
 
 
 class PublicMcpUsagePageV1(_Strict):
-    """One page of the usage stream, in commit-safe ``(txid, id)`` order."""
+    """One page of the usage stream, in commit-safe order."""
 
     schema_version: Literal[1] = 1
     deployment_id: str
@@ -468,18 +487,27 @@ class PublicMcpUsagePageV1(_Strict):
 
 
 class UsageCursor(NamedTuple):
-    """A position in the stream: after the row ``(txid, id)``."""
+    """A position in the stream: after the row ``(epoch, txid, id)``."""
 
+    epoch: int
     txid: int
     id: int
 
 
-START_CURSOR = UsageCursor(0, 0)
+START_CURSOR = UsageCursor(0, 0, 0)
 
 
 def encode_cursor(cursor: UsageCursor) -> str:
-    """The opaque cursor string (base64url JSON, no padding)."""
-    raw = json.dumps({"v": 1, "t": cursor.txid, "i": cursor.id}, separators=(",", ":"))
+    """The opaque cursor string (base64url JSON, no padding).
+
+    A position of epoch 0 is the v1 string (``{"v":1,"t":…,"i":…}``) every
+    release before #3060 issued; a later epoch is v2 (``{"v":2,"e":…,…}``).
+    """
+    if cursor.epoch == 0:
+        data: dict[str, int] = {"v": _CURSOR_V1, "t": cursor.txid, "i": cursor.id}
+    else:
+        data = {"v": _CURSOR_V2, "e": cursor.epoch, "t": cursor.txid, "i": cursor.id}
+    raw = json.dumps(data, separators=(",", ":"))
     return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
 
 
@@ -498,9 +526,16 @@ def decode_cursor(value: str) -> UsageCursor:
         data = json.loads(raw)
     except (binascii.Error, ValueError, UnicodeDecodeError):
         raise CursorInvalidError() from None
-    if not isinstance(data, dict) or set(data) != {"v", "t", "i"} or data["v"] != 1:
+    if not isinstance(data, dict) or type(data.get("v")) is not int:
         raise CursorInvalidError()
-    return UsageCursor(_cursor_int(data["t"]), _cursor_int(data["i"]))
+    if data["v"] == _CURSOR_V1 and set(data) == {"v", "t", "i"}:
+        return UsageCursor(0, _cursor_int(data["t"]), _cursor_int(data["i"]))
+    if data["v"] == _CURSOR_V2 and set(data) == {"v", "e", "t", "i"}:
+        epoch = _cursor_int(data["e"])
+        if epoch < 1:
+            raise CursorInvalidError()
+        return UsageCursor(epoch, _cursor_int(data["t"]), _cursor_int(data["i"]))
+    raise CursorInvalidError()
 
 
 # ============================================================================
@@ -510,7 +545,7 @@ def decode_cursor(value: str) -> UsageCursor:
 
 @dataclass(frozen=True)
 class UsageEventsPage:
-    """One page of sealed rows plus what the coverage block reports."""
+    """One page of final rows plus what the coverage block reports."""
 
     events: list[PublicMcpUsageEventV1 | PublicMcpUsageGapV1]
     next_cursor: str
@@ -518,6 +553,8 @@ class UsageEventsPage:
     horizon: int
     unsealed_events: int
     oldest_retained_at: datetime | None
+    # The current export epoch the page was read in (#3060).
+    epoch: int = 0
 
 
 def _scope(workspace_id: UUID, resource_pk: UUID | None) -> list[Any]:
@@ -542,10 +579,57 @@ _EVENT_FIELDS = frozenset(PublicMcpUsageEventV1.model_fields) - {"schema_version
 
 
 def to_export(row: PublicMcpUsageEvent) -> PublicMcpUsageEventV1 | PublicMcpUsageGapV1:
-    """The wire form of one stored row (never ``id`` or ``txid``)."""
+    """The wire form of one stored row (never ``id``, ``txid`` or ``epoch``)."""
     if row.kind == "gap":
         return PublicMcpUsageGapV1.model_validate({f: getattr(row, f) for f in _GAP_FIELDS})
     return PublicMcpUsageEventV1.model_validate({f: getattr(row, f) for f in _EVENT_FIELDS})
+
+
+def current_epoch_sql() -> Any:
+    """The stored export epoch as a scalar SQL expression; 0 without a retention row.
+
+    Without the ``COALESCE`` a database built by ``create_all()`` (no row)
+    would compare every position with NULL and publish nothing, ever.
+    """
+    r = PublicMcpUsageRetention
+    return func.coalesce(select(r.epoch).where(r.id == 1).scalar_subquery(), 0)
+
+
+def is_ahead_of_server(cursor: UsageCursor, *, epoch: int, next_txid: int) -> bool:
+    """Whether ``cursor`` was not issued by the server's current state (#3060).
+
+    Every position this lineage issues in its current epoch is below the next
+    transaction id (rows are below the horizon; an idle reader's position is
+    the horizon minus one), and the counter never goes back within a
+    lineage. A later epoch, or the current epoch at or above the next
+    transaction id, therefore means the database went back after the cursor
+    was issued. A cursor of an older epoch may hold any ``txid``.
+    """
+    return cursor.epoch > epoch or (cursor.epoch == epoch and cursor.txid >= next_txid)
+
+
+def _log_cursor_ahead(*, same_epoch: bool) -> None:
+    """One WARNING per ``_AHEAD_LOG_EVERY_SECONDS`` (a cursor is client input)."""
+    global _last_ahead_log
+    now = time.monotonic()
+    if _last_ahead_log is not None and now - _last_ahead_log < _AHEAD_LOG_EVERY_SECONDS:
+        return
+    _last_ahead_log = now
+    logger.warning("public_mcp_usage_cursor_ahead", same_epoch=same_epoch)
+
+
+def _mark_columns() -> list[Any]:
+    r = PublicMcpUsageRetention
+    return [
+        select(r.purged_through_epoch).where(r.id == 1).scalar_subquery().label("mark_epoch"),
+        select(r.purged_through_txid).where(r.id == 1).scalar_subquery().label("mark_txid"),
+        select(r.purged_through_id).where(r.id == 1).scalar_subquery().label("mark_id"),
+    ]
+
+
+def _mark(row: Any) -> UsageCursor:
+    """The purge mark of a statement row; a missing retention row is ``(0, 0, 0)``."""
+    return UsageCursor(int(row.mark_epoch or 0), int(row.mark_txid or 0), int(row.mark_id or 0))
 
 
 async def read_usage_events_page(
@@ -556,7 +640,7 @@ async def read_usage_events_page(
     cursor: str | None = None,
     limit: int = 100,
 ) -> UsageEventsPage:
-    """Read the next page of sealed usage rows after ``cursor``.
+    """Read the next page of final usage rows after ``cursor``.
 
     Args:
         db: Session (READ COMMITTED; nothing is written).
@@ -567,11 +651,13 @@ async def read_usage_events_page(
 
     Returns:
         The page. ``next_cursor`` is the last row when more rows follow;
-        otherwise it is the sealed horizon (never below the input cursor).
+        otherwise it is the sealed horizon of the current epoch (never below
+        the input cursor).
 
     Raises:
         CursorInvalidError: ``cursor`` is not one this server issued.
-        CursorExpiredError: rows after ``cursor`` may have been purged.
+        CursorExpiredError: rows after ``cursor`` may have been purged, or
+            (``CursorAheadError``) the cursor is ahead of the server.
         ValueError: ``limit`` out of range.
     """
     if not 1 <= limit <= USAGE_PAGE_MAX:
@@ -580,54 +666,76 @@ async def read_usage_events_page(
     e = PublicMcpUsageEvent
     scope = _scope(workspace_id, resource_pk)
     horizon = literal_column(_HORIZON_SQL)
+    cur = current_epoch_sql()
 
-    # Read before the page, so it is no later than the page's own horizon
-    # (the horizon only moves forward): what an empty page vouches for.
-    floor = int((await db.execute(select(horizon))).scalar_one())
+    # Read before the page, so it is no later than the page's own epoch and
+    # horizon (both only move forward): what an empty page vouches for.
+    floor = (
+        await db.execute(
+            select(
+                cur.label("cur"),
+                horizon.label("horizon"),
+                literal_column(_NEXT_TXID_SQL).label("next_txid"),
+            )
+        )
+    ).one()
+    floor_epoch, floor_horizon = int(floor.cur), int(floor.horizon)
 
-    # ONE statement: the horizon and the visible rows share the snapshot.
+    if cursor is not None and is_ahead_of_server(
+        start, epoch=floor_epoch, next_txid=int(floor.next_txid)
+    ):
+        mark = _mark((await db.execute(select(*_mark_columns()))).one())
+        _log_cursor_ahead(same_epoch=start.epoch == floor_epoch)
+        raise CursorAheadError(oldest_cursor=encode_cursor(mark))
+
+    # ONE statement: the epoch, the horizon and the visible rows share the
+    # snapshot. A row of an older epoch is final whatever its txid.
     page_stmt = (
-        select(e, horizon.label("horizon"))
+        select(e, cur.label("cur"), horizon.label("horizon"))
         .where(
-            e.txid < horizon,
-            tuple_(e.txid, e.id) > tuple_(start.txid, start.id),
+            tuple_(e.epoch, e.txid) < tuple_(cur, horizon),
+            tuple_(e.epoch, e.txid, e.id) > tuple_(start.epoch, start.txid, start.id),
             *scope,
         )
-        .order_by(e.txid, e.id)
+        .order_by(e.epoch, e.txid, e.id)
         .limit(limit + 1)
     )
     rows = (await db.execute(page_stmt)).all()
 
     # Read after the page: a purge commits its deletes and its mark together,
     # so a purge the page could not see the rows of is visible here.
-    r = PublicMcpUsageRetention
     stats_stmt = select(
         select(func.count())
         .select_from(e)
-        .where(e.txid >= horizon, *scope)
+        .where(tuple_(e.epoch, e.txid) >= tuple_(cur, horizon), *scope)
         .scalar_subquery()
         .label("unsealed"),
         select(func.min(e.occurred_at)).where(*scope).scalar_subquery().label("oldest"),
-        select(r.purged_through_txid).where(r.id == 1).scalar_subquery().label("mark_txid"),
-        select(r.purged_through_id).where(r.id == 1).scalar_subquery().label("mark_id"),
+        *_mark_columns(),
     )
     stats = (await db.execute(stats_stmt)).one()
-    mark = UsageCursor(int(stats.mark_txid or 0), int(stats.mark_id or 0))
+    mark = _mark(stats)
     if cursor is not None and start < mark:
         raise CursorExpiredError(oldest_cursor=encode_cursor(mark))
 
     has_more = len(rows) > limit
     rows = rows[:limit]
-    page_horizon = int(rows[0].horizon) if rows else floor
+    if rows:
+        page_epoch, page_horizon = int(rows[0].cur), int(rows[0].horizon)
+    else:
+        page_epoch, page_horizon = floor_epoch, floor_horizon
     if has_more:
         last = rows[-1][0]
-        next_cursor = encode_cursor(UsageCursor(last.txid, last.id))
+        next_cursor = encode_cursor(UsageCursor(last.epoch, last.txid, last.id))
     else:
-        # Every row of the scope below the horizon has been returned, and any
-        # row still to come has a txid at or above it: the cursor moves up to
-        # the horizon, so an idle reader keeps pace with the purge mark
-        # instead of being refused as expired for rows it was never owed.
-        sealed = UsageCursor(page_horizon - 1, _MAX_BIGINT)
+        # Every row of the scope below (epoch, horizon) has been returned, and
+        # any row still to come is at or above it: the cursor moves up to the
+        # horizon of the current epoch, so an idle reader keeps pace with the
+        # purge mark instead of being refused as expired for rows it was never
+        # owed. An empty page whose floor predates a raise gives a position of
+        # the older epoch: the page saw every row of it, and the next page
+        # moves into the new epoch.
+        sealed = UsageCursor(page_epoch, page_horizon - 1, _MAX_BIGINT)
         next_cursor = encode_cursor(max(start, sealed))
     return UsageEventsPage(
         events=[to_export(row[0]) for row in rows],
@@ -636,6 +744,7 @@ async def read_usage_events_page(
         horizon=page_horizon,
         unsealed_events=int(stats.unsealed or 0),
         oldest_retained_at=stats.oldest,
+        epoch=page_epoch,
     )
 
 

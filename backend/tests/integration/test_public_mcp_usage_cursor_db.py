@@ -1,7 +1,8 @@
 """The commit-safe export cursor of the public MCP usage events, on Postgres (#2678).
 
-The cursor publishes rows in ``(txid, id)`` order and only those whose
-inserting transaction is below the snapshot's ``xmin`` horizon. These tests
+The cursor publishes rows in ``(epoch, txid, id)`` order (#3060) and, within
+the current epoch, only those whose inserting transaction is below the
+snapshot's ``xmin`` horizon. These tests
 hold one transaction open while another commits, the case a bigserial-only
 cursor gets wrong.
 
@@ -177,7 +178,7 @@ async def test_a_late_commit_is_never_skipped(sessions):
     assert [e.event_id for e in page.events] == [a_row["event_id"], b_row["event_id"]]
     assert page.unsealed_events == 0
     assert page.has_more is False
-    assert decode_cursor(page.next_cursor) >= UsageCursor(b_txid, b_id)
+    assert decode_cursor(page.next_cursor) >= UsageCursor(0, b_txid, b_id)
     # The cursor the empty page handed out while A was open misses neither.
     from_early = await _page(sessions, cursor=early)
     assert [e.event_id for e in from_early.events] == [a_row["event_id"], b_row["event_id"]]
@@ -277,7 +278,7 @@ async def test_e_cursor_below_the_purge_mark_is_expired(sessions):
     assert exc.value.status_code == 410
     assert exc.value.error_code == "cursor_expired"
     oldest = exc.value.details["oldest_cursor"]
-    assert decode_cursor(oldest) == UsageCursor(*keys[1])
+    assert decode_cursor(oldest) == UsageCursor(0, *keys[1])
 
     # At the mark: fine, and it continues with the third row.
     at_mark = await _page(sessions, cursor=cursor_after_two)
@@ -324,7 +325,7 @@ async def test_a_caught_up_reader_is_not_expired_by_a_purge_elsewhere(sessions):
     assert [e.event_id for e in page.events] == [mine["event_id"]]
 
 
-async def test_page_query_uses_the_txid_index(sessions):
+async def test_page_query_uses_the_epoch_index(sessions):
     await _insert(sessions, *[_row() for _ in range(3)])
     async with sessions() as s:
         await s.execute(text("SET LOCAL enable_seqscan = off"))
@@ -334,10 +335,12 @@ async def test_page_query_uses_the_txid_index(sessions):
                 await s.execute(
                     text(
                         "EXPLAIN SELECT id FROM public_mcp_usage_events "
-                        "WHERE txid < pg_snapshot_xmin(pg_current_snapshot())::text::bigint "
-                        "AND (txid, id) > (0, 0) ORDER BY txid, id LIMIT 101"
+                        "WHERE (epoch, txid) < (COALESCE((SELECT epoch FROM "
+                        "public_mcp_usage_retention WHERE id = 1), 0), "
+                        "pg_snapshot_xmin(pg_current_snapshot())::text::bigint) "
+                        "AND (epoch, txid, id) > (0, 0, 0) ORDER BY epoch, txid, id LIMIT 101"
                     )
                 )
             ).all()
         )
-    assert "ix_pmue_txid_id" in plan
+    assert "ix_pmue_epoch_txid_id" in plan

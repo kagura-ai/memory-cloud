@@ -188,7 +188,7 @@ async def test_late_commit_replay_restart_expiry(world: World) -> None:
         body = r.json()
         assert body["error"] == "cursor_expired"
         oldest = body["details"]["oldest_cursor"]
-        assert oldest == encode_cursor(UsageCursor(mark_txid, mark_id))
+        assert oldest == encode_cursor(UsageCursor(0, mark_txid, mark_id))
         r = await c.get(f"{BASE}?cursor={oldest}", headers=bearer(secret))
         assert r.status_code == 200
         assert [e["kind"] for e in r.json()["events"]] == ["gap"]
