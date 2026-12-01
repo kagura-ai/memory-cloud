@@ -3,9 +3,9 @@
  *
  * Self-contained section for search/reranker settings within the Settings tab.
  * Contains hybrid search weights, reranker config, content chunk vectors
- * (#2104), the recall LLM selector (#2148), embedding info, and an in-flow
- * sticky save bar for the numeric fields. The two switches save on their own
- * (#2159).
+ * (#2104), embedding info, and an in-flow sticky save bar for the numeric
+ * fields. The content chunk switch saves on its own (#2159). The recall LLM
+ * selector card (#2148) left with #3077: the server no longer runs it.
  * Extracted from contexts/[id]/search-settings/page.tsx (#232).
  */
 
@@ -50,7 +50,6 @@ import {
   Database,
   Sparkles,
   Layers,
-  ListFilter,
 } from "lucide-react";
 import {
   getContextSearchConfig,
@@ -59,7 +58,6 @@ import {
   type ContextFusion,
   type ContextSearchConfig,
   type ContextSearchConfigUpdate,
-  type LlmSelectorDisabledReason,
 } from "@/lib/api/contexts";
 import {
   listExternalAPIKeys,
@@ -111,8 +109,8 @@ const SELF_HOSTED_MODELS = [
 ];
 
 /**
- * The fields the save bar stages (#2159). The content chunk and LLM selector
- * switches are not among them: they save as soon as they are confirmed. The
+ * The fields the save bar stages (#2159). The content chunk switch is not
+ * among them: it saves as soon as it is confirmed. The
  * first six are also the fields the PUT body requires; `fusion` (#2980) and
  * `user_facts_lane` (#3014) are optional on the server and sent only when they
  * changed.
@@ -129,7 +127,7 @@ const STAGED_FIELDS = [
 ] as const;
 type StagedField = (typeof STAGED_FIELDS)[number];
 type StagedEdits = Partial<Pick<ContextSearchConfigUpdate, StagedField>>;
-type ToggleField = "content_chunks_enabled" | "llm_selector_enabled";
+type ToggleField = "content_chunks_enabled";
 
 const DEFAULT_RERANKER_MODELS: Record<string, string> = {
   voyage: "rerank-2",
@@ -165,9 +163,6 @@ export function SearchSettingsSection({
   // `open` so the dialog keeps its wording through the close animation.
   const [chunkDialogOpen, setChunkDialogOpen] = useState(false);
   const [chunkTarget, setChunkTarget] = useState(false);
-  // #2148: the LLM selector confirmation (asked on enable only — turning it
-  // off sends nothing anywhere and deletes nothing).
-  const [selectorDialogOpen, setSelectorDialogOpen] = useState(false);
   // #2159: a switch change being saved — the switch shows the target while the
   // PUT is in flight and falls back to the stored value if it fails.
   const [pendingToggle, setPendingToggle] = useState<{
@@ -298,8 +293,9 @@ export function SearchSettingsSection({
       setSaving(true);
       setError(null);
 
-      // The six required fields: the content chunk and LLM selector flags
-      // are optional on the server and saved by their own switches (#2159).
+      // The six required fields: the content chunk flag is optional on the
+      // server and saved by its own switch (#2159); llm_selector_enabled is
+      // never sent (#3077).
       // #2980: the fusion only when it changed (a backend that predates it
       // never reports one, so nothing is sent there).
       const updateData: ContextSearchConfigUpdate = {
@@ -593,77 +589,6 @@ export function SearchSettingsSection({
   const confirmChunksToggle = () => {
     setChunkDialogOpen(false);
     void saveToggle("content_chunks_enabled", chunkTarget);
-  };
-
-  // ── #2148: the recall LLM selector ──
-  // The content chunk card's shape: every answer is the server's (GET
-  // search-config, #2144) — the plan gate applies only where the deployment
-  // sets LLM_SELECTOR_REQUIRE_PLAN, so the tier matrix is not consulted. A
-  // backend predating the fields omits `llm_selector_enabled` and the card is
-  // not rendered.
-  const selectorShown = config.llm_selector_enabled !== undefined;
-  const storedSelector = config.llm_selector_enabled === true;
-  const currentSelector =
-    pendingToggle?.field === "llm_selector_enabled"
-      ? pendingToggle.value
-      : storedSelector;
-  const selectorCanChange = config.llm_selector_can_change === true;
-  const selectorReason = config.llm_selector_disabled_reason ?? null;
-  const selectorInUse = config.llm_selector_in_use ?? 0;
-  // null: the deployment does not gate the selector by plan (no cap to show).
-  const selectorLimit = config.llm_selector_limit ?? null;
-  // Stored on but not acted on (plan or cap). A backend without the field is
-  // taken at the stored value.
-  const selectorInactive =
-    storedSelector && config.llm_selector_effective === false;
-  const selectorInactiveForPlan =
-    selectorInactive && (selectorReason === "plan" || selectorReason === "cap");
-  // The reason under a disabled switch. When the inactive note already says
-  // plan/cap, the switch is blocked only by the role (turning it off is
-  // otherwise always allowed).
-  const selectorBlockedReason: LlmSelectorDisabledReason | null =
-    !selectorCanChange
-      ? selectorInactiveForPlan
-        ? "permission"
-        : (selectorReason ?? "permission")
-      : null;
-  // In-use / limit where the deployment gates by plan and the plan has
-  // slots; the cap reason and the inactive cap note say it themselves.
-  const showSelectorUsage =
-    selectorLimit !== null && selectorLimit > 0 && selectorReason !== "cap";
-
-  // Literal keys on purpose (parity.test.ts orphan scan, see above).
-  const selectorReasonText = (reason: LlmSelectorDisabledReason) => {
-    switch (reason) {
-      case "plan":
-        return t("llmSelector.reasonPlan");
-      case "cap":
-        // No limit when the server could not count (it then reports the
-        // stored flag without counts): say the cap without made-up numbers.
-        return selectorLimit === null
-          ? t("llmSelector.reasonCapNoCount")
-          : t("llmSelector.reasonCap", {
-              inUse: selectorInUse,
-              limit: selectorLimit,
-            });
-      case "permission":
-        return t("llmSelector.reasonPermission");
-    }
-  };
-
-  const handleSelectorToggle = (checked: boolean) => {
-    if (checked === storedSelector) return;
-    if (checked) {
-      setSelectorDialogOpen(true);
-      return;
-    }
-    // Turning it off sends nothing anywhere and deletes nothing: no dialog.
-    void saveToggle("llm_selector_enabled", false);
-  };
-
-  const confirmSelectorEnable = () => {
-    setSelectorDialogOpen(false);
-    void saveToggle("llm_selector_enabled", true);
   };
 
   // ── #2159: what the save bar and the card badges say is unsaved ──
@@ -1256,97 +1181,6 @@ export function SearchSettingsSection({
           </Card>
         )}
 
-        {/* Recall LLM selector (#2148) — only with a backend that reports
-            it (#2144) */}
-        {selectorShown && (
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <ListFilter className="h-5 w-5" />
-                {t("llmSelector.title")}
-                {storedSelector &&
-                  (selectorInactive ? (
-                    <Badge variant="outline" className="text-muted-foreground">
-                      {t("llmSelector.inactiveBadge")}
-                    </Badge>
-                  ) : (
-                    <Badge
-                      variant="outline"
-                      className="border-green-500 text-green-700 dark:text-green-400"
-                    >
-                      {t("llmSelector.activeBadge")}
-                    </Badge>
-                  ))}
-              </CardTitle>
-              <CardDescription>{t("llmSelector.description")}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex items-center justify-between gap-4">
-                <div className="space-y-0.5">
-                  <Label htmlFor="llm_selector_enabled" className="text-base">
-                    {t("llmSelector.toggleLabel")}
-                  </Label>
-                  <p
-                    id="llm-selector-desc"
-                    className="text-sm text-muted-foreground"
-                  >
-                    {t("llmSelector.toggleDesc")}
-                  </p>
-                </div>
-                <Switch
-                  id="llm_selector_enabled"
-                  checked={currentSelector}
-                  onCheckedChange={handleSelectorToggle}
-                  // Not while a save is in flight (#2159, see above).
-                  disabled={!selectorCanChange || saving || toggleSaving}
-                  aria-describedby={
-                    selectorBlockedReason
-                      ? "llm-selector-desc llm-selector-reason"
-                      : "llm-selector-desc"
-                  }
-                />
-              </div>
-
-              {selectorBlockedReason && (
-                <p
-                  id="llm-selector-reason"
-                  className="text-sm text-muted-foreground"
-                >
-                  {selectorReasonText(selectorBlockedReason)}
-                </p>
-              )}
-
-              {selectorInactiveForPlan && (
-                <Alert>
-                  <Info className="h-4 w-4" />
-                  <AlertDescription className="space-y-1">
-                    <p className="text-sm">
-                      {selectorReason !== "cap"
-                        ? t("llmSelector.inactivePlan")
-                        : selectorLimit === null
-                          ? t("llmSelector.inactiveCapNoCount")
-                          : t("llmSelector.inactiveCap", {
-                              inUse: selectorInUse,
-                              limit: selectorLimit,
-                            })}
-                    </p>
-                    <p className="text-sm">{t("llmSelector.inactiveNote")}</p>
-                  </AlertDescription>
-                </Alert>
-              )}
-
-              {showSelectorUsage && (
-                <p className="text-sm text-muted-foreground">
-                  {t("llmSelector.usage", {
-                    inUse: selectorInUse,
-                    limit: selectorLimit,
-                  })}
-                </p>
-              )}
-            </CardContent>
-          </Card>
-        )}
-
         {/* Embedding Configuration (Read-only) */}
         <Card>
           <CardHeader>
@@ -1451,33 +1285,6 @@ export function SearchSettingsSection({
               {chunkTarget
                 ? t("contentChunks.confirmEnable")
                 : t("contentChunks.confirmDisable")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      {/* #2148: confirm turning the LLM selector on; confirming saves it
-          (#2159) */}
-      <AlertDialog
-        open={selectorDialogOpen}
-        onOpenChange={setSelectorDialogOpen}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t("llmSelector.enableConfirmTitle")}
-            </AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="space-y-2">
-                <p>{t("llmSelector.enableConfirmBody")}</p>
-                <p>{t("llmSelector.enableConfirmPassages")}</p>
-              </div>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={confirmSelectorEnable}>
-              {t("llmSelector.confirmEnable")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
