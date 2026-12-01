@@ -2360,6 +2360,10 @@ applies (`user_fact_mark_state`: `off`, `on` or `plan`).
   stay unjudged until their next embed.
 - A `PLAN_<KEY>_FEATURES` override replaces the whole feature set, so a tier keeps the mark only
   if its list names `user_fact_mark`. Without it the tier's workspaces are silently not judged.
+  The name is new in v0.190.0, and an earlier release refuses to start on a feature name it does
+  not know: add it to an override only with the v0.190.0 code or after it (never to the
+  environment of a process that still runs v0.189.0), and remove it before rolling back to
+  v0.189.0 or earlier ([Feature set override](#feature-set-override-plan_key_features)).
 - To verify: `GET /api/v1/workspaces/plans/tiers` shows `user_fact_mark` per tier, and a count of
   `llm_call_log` rows with `caller = 'user_fact_mark'` grouped by `workspaces.plan_name` (joined on
   `workspace_id`) shows none for a tier without the feature.
@@ -4737,9 +4741,13 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 
 1. **No migration**, and no setting has to change: `USER_FACT_MARK_REQUIRE_PLAN` defaults to `false`, which judges every workspace as v0.189.0 did and runs no plan query.
 2. **A deployment that sells plans** sets `USER_FACT_MARK_REQUIRE_PLAN=true` before, or in the same deploy as, `USER_FACT_MARK_MODE=llm`: the mode alone judges every tier. With the gate on, only workspaces whose plan has `user_fact_mark` (M and above in the default tiers) are judged; the others cost no call, no cap count and no ledger row, and their lane returns `fact` memories. See **The user-fact mark** next to the supersede judge's settings.
-3. **`PLAN_<KEY>_FEATURES` overrides** replace the whole set: add `user_fact_mark` to each tier that keeps the mark.
+3. **`PLAN_<KEY>_FEATURES` overrides** replace the whole set: add `user_fact_mark` to each tier that keeps the mark. Add it only together with the v0.190.0 code or after it: v0.189.0 does not know the name and refuses to start with it (`PLAN_<KEY>_FEATURES: unknown feature(s) user_fact_mark`), so a v0.189.0 process that starts after the variable changed (an old instance restarted while the new one rolls out, or a rollback) does not come up. Keep the name out of the environment of every v0.189.0 process.
 4. **Clients.** Additive only: `user_fact_mark_state` on the search config (REST, and the MCP `update_search_config` / `get_context_info` results, where it is left out when undetermined), `user_fact_mark` on each plan tier row, and `features.user_fact_mark_require_plan` in `/system/info`. The `Returns:` text of `update_search_config` and the `get_context_info` guide name the new key.
-5. **Rollback.** A code rollback needs nothing: no schema changed. Marks stored while the gate was on are the same rows and keys as in v0.189.0.
+5. **Rollback.** No schema changed, but two settings matter before a code rollback to v0.189.0:
+   - Remove `user_fact_mark` from every `PLAN_<KEY>_FEATURES` override first: v0.189.0 refuses to start on it (item 3).
+   - v0.189.0 does not read `USER_FACT_MARK_REQUIRE_PLAN` and judges every workspace while `USER_FACT_MARK_MODE=llm`. To keep the tiers without the feature unjudged, set the mode to `off` in the same rollback; the lane then returns `fact` memories only, on every plan.
+
+   Marks stored while the gate was on are the same rows and keys as in v0.189.0, which reads them on every plan while the mode is `llm`.
 
 ## Observability API — Issue #2679
 
@@ -5820,17 +5828,22 @@ contexts; a self-host that wants them on a lower tier re-enables them like so:
 
 ```bash
 # M keeps its defaults (api_keys, oauth, reranking, managed_embeddings,
-# secret_store) and may now also create resources / connectors / public contexts.
-PLAN_BASIC_FEATURES=api_keys,oauth,reranking,managed_embeddings,secret_store,resources,connectors,public_contexts
+# secret_store, content_chunks, llm_selector, user_fact_mark) and may now also
+# create resources / connectors / public contexts.
+PLAN_BASIC_FEATURES=api_keys,oauth,reranking,managed_embeddings,secret_store,content_chunks,llm_selector,user_fact_mark,resources,connectors,public_contexts
 ```
 
 Rules the API enforces when it loads the registry (a violation refuses to
 start, naming the variable):
 
-- Every name must be one of the known features (`api_keys`, `oauth`,
-  `secret_store`, `reranking`, `managed_embeddings`, `managed_llm`,
-  `team_invitations`, `shared_contexts`, `memory_analysis`, `resources`,
-  `connectors`, `public_contexts`).
+- Every name must be one of the known features of the running release
+  (`api_keys`, `oauth`, `secret_store`, `reranking`, `managed_embeddings`,
+  `managed_llm`, `team_invitations`, `shared_contexts`, `memory_analysis`,
+  `content_chunks`, `llm_selector`, `operation_history`, `user_fact_mark`,
+  `resources`, `connectors`, `public_contexts`). A name added by a release
+  is unknown to every earlier one, which then refuses to start: add a new
+  name only together with the code that knows it or after it, and remove it
+  from the override before rolling back to a release that does not know it.
 - **Invariants.** Every tier must keep `secret_store` (the zero-knowledge secret
   store is on every tier), and `resources` requires `public_contexts` —
   `setup_resource` creates a *public* context, so a tier that may create
