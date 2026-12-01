@@ -1,8 +1,11 @@
-"""A cursor ahead of the server logs one rate-limited warning (#3060); no database.
+"""Usage page refusals a client retries log one rate-limited warning (#3060); no database.
 
-The refusal is client input a client may retry: the API's exception handler
-logs it at info, so the only warning is ``public_mcp_usage_cursor_ahead``,
-at most once per ``_AHEAD_LOG_EVERY_SECONDS``.
+A cursor ahead of the server is client input a client may retry: the API's
+exception handler logs it at info, so the only warning is
+``public_mcp_usage_cursor_ahead``, at most once per
+``_AHEAD_LOG_EVERY_SECONDS``. The 503 of an unconfirmed export order is
+retried after ``Retry-After``: the handler logs it at info too, and the only
+warning is the check's own rate-limited ``public_mcp_usage_epoch_check_failed``.
 """
 
 from __future__ import annotations
@@ -15,7 +18,12 @@ from fastapi.testclient import TestClient
 
 import services.public_mcp_usage_events as events_module
 from api.main import memory_cloud_exception_handler
-from utils.exceptions import CursorAheadError, CursorExpiredError, MemoryCloudException
+from utils.exceptions import (
+    CursorAheadError,
+    CursorExpiredError,
+    MemoryCloudException,
+    UsageOrderUnconfirmedError,
+)
 
 
 def _client(exc: Exception) -> TestClient:
@@ -38,6 +46,20 @@ def test_the_handler_logs_a_cursor_ahead_refusal_at_info():
             assert r.json()["error"] == "cursor_expired"
     handled = [e for e in logs if e["event"] == "exception_occurred"]
     assert [e["log_level"] for e in handled] == ["info"] * 3
+
+
+def test_the_handler_logs_an_unconfirmed_order_refusal_at_info():
+    assert UsageOrderUnconfirmedError.log_level == "info"
+    client = _client(UsageOrderUnconfirmedError())
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(3):
+            r = client.get("/probe")
+            assert r.status_code == 503
+            assert r.headers["Retry-After"] == "5"
+            assert r.json()["error"] == "temporarily_unavailable"
+    handled = [e for e in logs if e["event"] == "exception_occurred"]
+    assert [e["log_level"] for e in handled] == ["info"] * 3
+    assert [e for e in logs if e["log_level"] in ("warning", "error", "critical")] == []
 
 
 def test_an_expired_cursor_keeps_its_level():

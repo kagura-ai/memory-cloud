@@ -2261,7 +2261,10 @@ class UsageOrderUnconfirmedError(MemoryCloudException):
     valid once the order is confirmed is never answered as expired.
     """
 
-    log_level = "warning"
+    # Clients retry after ``Retry-After``: the failed check logs one
+    # rate-limited ``public_mcp_usage_epoch_check_failed`` warning, so the
+    # handler adds no warning per request.
+    log_level = "info"
 
     def __init__(self) -> None:
         super().__init__(

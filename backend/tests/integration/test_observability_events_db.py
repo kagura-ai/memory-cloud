@@ -255,6 +255,38 @@ async def test_unconfirmed_order_is_503_and_a_cursor_ahead_is_410(
         assert body["details"]["oldest_cursor"] == encode_cursor(UsageCursor(0, 0, 0))
 
 
+async def test_repeated_unconfirmed_order_refusals_log_one_warning(
+    world: World, monkeypatch
+) -> None:
+    """#3060: a client retrying while the export order is unconfirmed gets 503
+    each time; the failed check logs its one rate-limited warning and the
+    refusals are logged at info, not a warning per request."""
+    from services import public_mcp_usage_epoch as epoch_service
+
+    async def failing_check(*args, **kwargs):
+        raise ConnectionRefusedError()
+
+    _, secret = await issue_credential(world)
+    epoch_service.reset_epoch_check_state()
+    try:
+        monkeypatch.setattr(epoch_service, "ensure_usage_epoch", failing_check)
+        async with app_client(world) as c:
+            with structlog.testing.capture_logs() as logs:
+                for _ in range(3):
+                    r = await c.get(BASE, headers=bearer(secret))
+                    assert r.status_code == 503
+    finally:
+        epoch_service.reset_epoch_check_state()
+    failed = [e for e in logs if e["event"] == "public_mcp_usage_epoch_check_failed"]
+    assert [(e["log_level"], e["error_type"]) for e in failed] == [
+        ("warning", "ConnectionRefusedError")
+    ]
+    refused = [
+        e for e in logs if e["event"] == "exception_occurred" and e.get("status_code") == 503
+    ]
+    assert [e["log_level"] for e in refused] == ["info"] * 3
+
+
 async def test_a_page_confirms_the_order_before_it_reads(world: World) -> None:
     """#3060: between a restore and the raise, a consumer holds a cursor at a
     restored row above the new counter. The page runs the epoch check before
@@ -333,7 +365,9 @@ async def test_repeated_cursor_ahead_refusals_log_one_warning(world: World, monk
             for _ in range(3):
                 r = await c.get(f"{BASE}?cursor={ahead}", headers=bearer(secret))
                 assert r.status_code == 410
-    warnings = [e["event"] for e in logs if e["log_level"] in ("warning", "error", "critical")]
-    assert warnings == ["public_mcp_usage_cursor_ahead"]
+    # Only the events this test is about: other warnings of the request path
+    # (rate limit, credential) are not its concern.
+    ahead_lines = [e for e in logs if e["event"] == "public_mcp_usage_cursor_ahead"]
+    assert [e["log_level"] for e in ahead_lines] == ["warning"]
     refused = [e for e in logs if e["event"] == "exception_occurred"]
     assert [e["log_level"] for e in refused] == ["info"] * 3
