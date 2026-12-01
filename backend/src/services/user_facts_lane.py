@@ -9,6 +9,16 @@ more search over the context's ``fact`` memories with a fixed query and returns
 up to :data:`USER_FACTS_ROWS` of them, those not already in ``results``, under
 ``user_facts``.
 
+#3068: where the deployment enables the server-side mark
+(``services.user_fact_mark``: ``USER_FACT_MARK_MODE=llm`` on the Qdrant
+store), the search also reads the rows the server judged to state something
+about the user, whatever their ``type``, but only those written by the caller
+or an account linked to it (:func:`services.search_service.own_author_ids`).
+The ``fact`` arm stays as released (every reader of the context). Postgres is
+the authority: a hit whose row is not ``fact`` and carries no valid mark of one
+of those authors is dropped (:func:`row_in_lane`). On the embedded LanceDB
+store, and with the switch off, the lane reads ``type='fact'`` only.
+
 The lane writes one thing only: the delivery stamp (#3022) of the rows it
 returns with content, and only for a caller that ships the response as it is
 (``stamp_delivery=True``, the REST route). The MCP tool fits its reply to
@@ -52,6 +62,7 @@ from utils.event_dates import event_row_kwargs
 from utils.logger import get_logger
 from utils.observed_at import observed_at_from_details
 from utils.recall_projection import content_slice, effective_full
+from utils.user_facts_arm import USER_FACTS_ARM_FILTER_KEY, USER_FACTS_TYPE
 
 if TYPE_CHECKING:
     from services.memory_service import MemoryService
@@ -68,8 +79,10 @@ USER_FACTS_ROWS = 2
 # binding denies and rows already on the page take places in the ranked list
 # without becoming rows, so the lane looks further down than it returns.
 USER_FACTS_POOL_MARGIN = 10
-# The memory type the lane searches.
-USER_FACTS_TYPE = "fact"
+# The memory type the lane searches (``utils.user_facts_arm.USER_FACTS_TYPE``,
+# "fact", imported above). While the marked arm is active, the most page rows
+# counted into the pool size (any page row may then be a lane hit).
+USER_FACTS_MAX_PAGE_ROWS_COUNTED = 50
 # The lane's time limit. Past it the recall returns without ``user_facts``.
 USER_FACTS_TIMEOUT_SECONDS = 5.0
 # The caller's filters that restrict who or what may be read; they hold in the
@@ -112,12 +125,52 @@ def lane_applies(
     return not response.degraded
 
 
-def lane_filters(request: RecallRequest) -> dict[str, Any]:
-    """The lane's filters: the caller's access filters and ``type == 'fact'``."""
+def lane_filters(
+    request: RecallRequest, *, mark_authors: list[str] | None = None
+) -> dict[str, Any]:
+    """The lane's filters: the caller's access filters and ``type == 'fact'``.
+
+    With ``mark_authors`` (#3068, the mark is active) the type condition is
+    replaced by the two arms: ``type == 'fact'``, or a marked row of one of
+    those authors (``utils.user_facts_arm.USER_FACTS_ARM_FILTER_KEY``).
+    """
     filters = request.filters or {}
     lane = {key: filters[key] for key in _ACCESS_FILTER_KEYS if key in filters}
-    lane["type"] = USER_FACTS_TYPE
+    if mark_authors:
+        lane[USER_FACTS_ARM_FILTER_KEY] = sorted(set(mark_authors))
+    else:
+        lane["type"] = USER_FACTS_TYPE
     return lane
+
+
+def row_in_lane(memory: Any, *, mark_authors: list[str] | None) -> bool:
+    """Whether a hydrated row belongs in the lane (Postgres decides).
+
+    A ``fact`` row always does. With the marked arm active (``mark_authors``
+    set), so does a row whose mark is valid for its current text
+    (``user_fact_mark.mark_is_valid``) and whose author is one of
+    ``mark_authors``: a payload that says ``true`` for a row that is not
+    marked, marked for older text, or another member's is dropped here.
+    """
+    if memory.type == USER_FACTS_TYPE:
+        return True
+    if not mark_authors:
+        return False
+    from services.user_fact_mark import mark_is_valid
+
+    return memory.user_id in mark_authors and mark_is_valid(memory)
+
+
+def pool_size(*, main_facts: int, page_rows: int, mark_active: bool) -> int:
+    """How many hits the lane fetches.
+
+    Rows of the page may come back here too, so the lane fetches past them
+    and past the hits that never become rows. With the marked arm any page
+    row may be a lane hit (``response.results`` does not carry the mark), so
+    the page rows are counted, up to :data:`USER_FACTS_MAX_PAGE_ROWS_COUNTED`.
+    """
+    counted = min(page_rows, USER_FACTS_MAX_PAGE_ROWS_COUNTED) if mark_active else main_facts
+    return USER_FACTS_ROWS + counted + USER_FACTS_POOL_MARGIN
 
 
 async def attach_user_facts(
@@ -148,6 +201,7 @@ async def attach_user_facts(
                 service,
                 exclude=_page_ids(response),
                 main_facts=sum(1 for item in response.results if item.type == USER_FACTS_TYPE),
+                page_rows=len(response.results),
                 request=request,
                 user_id=user_id,
                 context_id=context_id,
@@ -186,6 +240,7 @@ async def _search(
     exclude: set[UUID],
     main_facts: int,
     request: RecallRequest,
+    page_rows: int = 0,
     user_id: str,
     context_id: UUID,
     workspace_id: UUID,
@@ -194,14 +249,23 @@ async def _search(
     stamp_delivery: bool = True,
 ) -> list[MemoryResponse]:
     """The lane's search, hydration and rows, in a session of its own."""
-    filters = lane_filters(request)
-    # Rows of the page that are facts may come back here too; fetch past them
-    # and past the hits that never become rows.
-    k = USER_FACTS_ROWS + main_facts + USER_FACTS_POOL_MARGIN
-    lane_request = request.model_copy(
-        update={"filters": filters, "k": k, "include_superseded": False}
-    )
+    from services.user_fact_mark import mark_enabled
+
     async with isolated_session(service.db) as lane_db:
+        mark_authors: list[str] | None = None
+        if mark_enabled():
+            from services.search_service import own_author_ids
+
+            mark_authors = await own_author_ids(
+                lane_db, user_id, workspace_id=workspace_id, context_ids=[context_id]
+            )
+        filters = lane_filters(request, mark_authors=mark_authors)
+        k = pool_size(
+            main_facts=main_facts, page_rows=page_rows, mark_active=mark_authors is not None
+        )
+        lane_request = request.model_copy(
+            update={"filters": filters, "k": k, "include_superseded": False}
+        )
         lane = type(service)(lane_db)
         degradation: dict[str, Any] = {}
         hits = await lane.search_service.hybrid_search(
@@ -245,7 +309,7 @@ async def _search(
             memory = memories.get(hit["id"])
             if memory is None or memory.id in exclude or memory.id in seen:
                 continue
-            if memory.type != USER_FACTS_TYPE:
+            if not row_in_lane(memory, mark_authors=mark_authors):
                 continue
             seen.add(memory.id)
             picked.append((hit, memory))

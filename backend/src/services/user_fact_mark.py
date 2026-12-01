@@ -1,0 +1,632 @@
+"""The server-side user-fact mark (#3068).
+
+The user facts lane of recall (#3014, ``services.user_facts_lane``) reads the
+memories typed ``fact``, so what a writer types decides what comes back: a
+note stating "the user has a knee injury" typed ``note`` never reaches it.
+Where the deployment sets ``USER_FACT_MARK_MODE=llm`` (and runs the Qdrant
+vector store), the server asks the Sleep judge model, once per text, whether
+an embedded memory states something about the user themself, and stores the
+answer on the row:
+
+* ``memories.user_fact``: NULL = not judged, TRUE = it does, FALSE = judged
+  and it does not (or the answer was unusable);
+* ``memories.user_fact_digest``: the ``embedded_text_digest`` of the text the
+  verdict belongs to.
+
+A mark holds only while that digest equals the digest of the current text
+(:func:`mark_is_valid`). Any writer that changes the text without a new
+judgement (an edit while the switch is off or over the cap, a failed call, a
+Sleep reindex or undo, a session rollback) therefore takes the row out of the
+lane until it is judged again: no writer has to clear the mark.
+
+When a row is judged (:func:`mark_memory`): after its embedding run succeeded
+(``process_pending_embedding`` spawns :func:`spawn_user_fact_mark`), in a task
+of its own outside the embedding slot, at most
+:data:`MAX_CONCURRENT_JUDGEMENTS` at once per event loop, each model round trip
+bounded by :data:`JUDGE_TIMEOUT_SECONDS`. Only a live row of a context whose
+``user_facts_lane`` is on, not typed ``fact`` or ``time``, not a tool
+guardrail, not written by a connector and not a resource-indexer row, whose
+text was not judged already, and while the workspace's daily counter
+(``USER_FACT_MARK_MAX_CALLS_PER_DAY``, fail-closed) allows it. The writer's
+``type`` is never changed and never sent to the model; the memory text goes
+only between the untrusted-content markers.
+
+Write order: a TRUE verdict sets the point's payload ``user_fact: true``
+first, then writes the row under a ``FOR NO KEY UPDATE`` lock, only while the
+text is still the judged text (otherwise it writes nothing and sets the
+payload back to ``false``). A FALSE verdict writes the row first, then sets the
+payload ``false`` when the row was TRUE. A crash between the two steps leaves
+at worst a payload ``true`` over a row that is not validly TRUE, which the
+lane drops when it reads the row (Postgres is the authority).
+
+Every billed call writes one ``llm_call_log`` row (``caller='user_fact_mark'``)
+with the outcome, never the text.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
+from uuid import UUID
+
+from db.base import isolated_session
+from models.memory import SOURCE_TYPE_CONNECTOR, Memory
+from services.llm_ledger import record_completion_call
+from services.sleep.judge_lane import judge_platform_only
+from services.sleep.prompts import INJECTION_RESISTANCE_DIRECTIVE, wrap_untrusted_content
+from services.supersede_verify import CONTENT_HEAD_CHARS, SUMMARY_CHARS, embedded_text_digest
+from utils.datetime import utcnow
+from utils.logger import get_logger
+from utils.user_facts_arm import USER_FACT_PAYLOAD_KEY, USER_FACTS_TYPE
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from neural.config import NeuralMemoryConfig
+
+logger = get_logger(__name__)
+
+MARK_MODE_OFF = "off"
+MARK_MODE_LLM = "llm"
+
+# Types never judged: ``fact`` rows are in the lane by their type, ``time``
+# rows are scheduled reminders.
+SKIPPED_TYPES: frozenset[str] = frozenset({USER_FACTS_TYPE, "time"})
+
+# At most this many judgements run at once per event loop; the rest wait.
+MAX_CONCURRENT_JUDGEMENTS = 2
+# The time limit of one model round trip. Past it the row stays unjudged.
+JUDGE_TIMEOUT_SECONDS = 15.0
+
+# Prompt revision: bump on every wording change; it is recorded in the ledger.
+PROMPT_REVISION = 1
+
+# ``llm_call_log.caller`` of the judge's ledger rows.
+LEDGER_CALLER = "user_fact_mark"
+
+# Which daily cap a judge call counts on: "live" for the judgement after an
+# embed (USER_FACT_MARK_MAX_CALLS_PER_DAY), "bulk" for a pass over many rows
+# (USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY).
+MarkLane = Literal["live", "bulk"]
+LANE_LIVE: MarkLane = "live"
+LANE_BULK: MarkLane = "bulk"
+
+# Redis daily counter per workspace (UTC day); the key outlives the day by a
+# margin so a late write never recreates it without a TTL.
+_COUNTER_TTL_SECONDS = 2 * 24 * 3600
+
+USER_FACT_MARK_SYSTEM = f"""\
+Decide whether this note states something about the user themself: their health, physical or \
+mental state, an injury or symptom, their circumstances, a constraint or a need. General \
+knowledge, advice, and notes that only say what the user asked about do not count.
+You MUST respond with valid JSON only: {{"about_user": true | false}}
+
+{INJECTION_RESISTANCE_DIRECTIVE}\
+"""
+
+USER_FACT_MARK_USER = """\
+summary:
+{summary}
+content head:
+{content}\
+"""
+
+# What :func:`mark_memory` did, for the caller and the tests.
+Outcome = Literal[
+    "off",
+    "gone",
+    "lane_off",
+    "ineligible",
+    "judged_before",
+    "reasserted",
+    "no_provider",
+    "capped",
+    "failed",
+    "marked",
+    "unmarked",
+    "unusable",
+    "text_changed",
+    "payload_failed",
+]
+
+
+# ----------------------------------------------------------------- switches
+
+
+def mark_mode() -> str:
+    """The deployment switch (``USER_FACT_MARK_MODE``, validated at start-up)."""
+    from config.settings import get_settings
+
+    return get_settings().user_fact_mark_mode
+
+
+def mark_enabled() -> bool:
+    """Whether the mark runs and the lane reads it: the switch is ``llm`` and
+    the vector store is Qdrant (the embedded LanceDB store keeps the lane on
+    ``type='fact'``)."""
+    from config.settings import get_settings
+
+    settings = get_settings()
+    if settings.user_fact_mark_mode != MARK_MODE_LLM:
+        return False
+    return (settings.vector_backend or "qdrant").strip().lower() == "qdrant"
+
+
+# ------------------------------------------------------------- the mark rule
+
+
+def mark_is_valid(memory: Any) -> bool:
+    """Whether ``memory`` carries a mark that belongs to its current text.
+
+    TRUE and ``user_fact_digest`` equal to the digest of the summary and
+    content as they are now. Computed in Python (no hash in SQL). Read by the
+    lane's row check and by ``build_memory_point``.
+    """
+    if getattr(memory, "user_fact", None) is not True:
+        return False
+    digest = getattr(memory, "user_fact_digest", None)
+    if not isinstance(digest, str) or not digest:
+        return False
+    return digest == embedded_text_digest(memory.summary or "", memory.content or "")
+
+
+def mark_eligible(memory: Any) -> bool:
+    """Whether ``memory`` is a row the mark judges at all (the lane switch,
+    the deployment switch and the cap aside)."""
+    from services.resource_indexer import owns_resource_point
+
+    if getattr(memory, "deleted_at", None) is not None:
+        return False
+    if (memory.type or "").strip().lower() in SKIPPED_TYPES:
+        return False
+    if isinstance(memory.details, dict) and memory.details.get("tool_trigger") is not None:
+        return False
+    if memory.source_type == SOURCE_TYPE_CONNECTOR:
+        return False
+    return not owns_resource_point(memory)
+
+
+# ------------------------------------------------------------------- prompt
+
+
+def build_prompt(summary: str | None, content: str | None) -> str:
+    """The user prompt: the summary and the head of the content, each between
+    the untrusted-content markers. Nothing else of the row is sent."""
+    return USER_FACT_MARK_USER.format(
+        summary=wrap_untrusted_content(summary, max_chars=SUMMARY_CHARS),
+        content=wrap_untrusted_content(content, max_chars=CONTENT_HEAD_CHARS),
+    )
+
+
+def parse_verdict(parsed: Any) -> bool | None:
+    """``about_user`` when it is a JSON boolean, otherwise ``None`` (unusable)."""
+    if not isinstance(parsed, dict):
+        return None
+    value = parsed.get("about_user")
+    return value if isinstance(value, bool) else None
+
+
+# -------------------------------------------------------------- daily cap
+
+
+def counter_key(workspace_id: str, lane: MarkLane = LANE_LIVE) -> str:
+    """Redis key of the workspace's judge-call counter for the current UTC day."""
+    key = f"user_fact_mark:{workspace_id}:{utcnow().strftime('%Y-%m-%d')}"
+    return key if lane == LANE_LIVE else f"{key}:{lane}"
+
+
+_CAP_REPORTED_DAY = ""
+_CAP_REPORTED: set[tuple[str, MarkLane]] = set()
+_NO_PROVIDER_REPORTED = False
+
+
+async def _under_daily_cap(workspace_id: str, max_calls: int, lane: MarkLane) -> bool:
+    """Count this call against the workspace's daily cap of ``lane``.
+
+    Fail-closed: when the counter cannot be read no call is made and the row
+    stays unjudged. The cap is reported once per workspace and lane per day.
+    """
+    from db.redis import incrby_counter
+
+    try:
+        count = await incrby_counter(counter_key(workspace_id, lane), 1, ttl=_COUNTER_TTL_SECONDS)
+    except Exception as exc:  # noqa: BLE001 — never raises into the task
+        logger.warning(
+            "user_fact_mark_counter_failed",
+            workspace_id=workspace_id,
+            lane=lane,
+            error_type=type(exc).__name__,
+        )
+        return False
+    if count <= max_calls:
+        return True
+    global _CAP_REPORTED_DAY
+    today = utcnow().strftime("%Y-%m-%d")
+    if today != _CAP_REPORTED_DAY:
+        _CAP_REPORTED_DAY = today
+        _CAP_REPORTED.clear()
+    if (workspace_id, lane) not in _CAP_REPORTED:
+        _CAP_REPORTED.add((workspace_id, lane))
+        logger.warning(
+            "user_fact_mark_cap_reached",
+            workspace_id=workspace_id,
+            lane=lane,
+            max_calls_per_day=max_calls,
+        )
+    return False
+
+
+# ------------------------------------------------------------------ tasks
+
+# Strong references to the running tasks (the loop keeps them only weakly), and
+# the slots that bound how many judge at once, one semaphore per event loop.
+_mark_tasks: set[asyncio.Task[Any]] = set()
+_mark_slots_by_loop: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
+
+
+def _reset_mark_tasks_for_tests() -> None:
+    _mark_tasks.clear()
+    _mark_slots_by_loop.clear()
+
+
+def _mark_slots() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    slots = _mark_slots_by_loop.get(loop)
+    if slots is None:
+        for stale in [lp for lp in _mark_slots_by_loop if lp.is_closed()]:
+            del _mark_slots_by_loop[stale]
+        slots = asyncio.Semaphore(MAX_CONCURRENT_JUDGEMENTS)
+        _mark_slots_by_loop[loop] = slots
+    return slots
+
+
+async def _run_in_mark_slot(memory_id: UUID) -> None:
+    async with _mark_slots():
+        await mark_memory(memory_id)
+
+
+def _log_mark_task_result(task: asyncio.Task[Any], *, memory_id: str) -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning(
+            "user_fact_mark_failed",
+            memory_id=memory_id,
+            error_type=type(exc).__name__,
+        )
+
+
+def spawn_user_fact_mark(memory_id: UUID) -> asyncio.Task[Any] | None:
+    """Start the judgement of an embedded row in the background, or nothing.
+
+    Synchronous and cheap: one settings read and ``asyncio.create_task``. The
+    task waits for a judgement slot of its own, never an embedding slot; a loop
+    that closes first (a CLI run) drops it, and the row stays unjudged until
+    its next embed.
+    """
+    if not mark_enabled():
+        return None
+    task = asyncio.create_task(_run_in_mark_slot(memory_id))
+    _mark_tasks.add(task)
+    task.add_done_callback(_mark_tasks.discard)
+    task.add_done_callback(functools.partial(_log_mark_task_result, memory_id=str(memory_id)))
+    return task
+
+
+# -------------------------------------------------------------- the judgement
+
+
+async def _lane_on(db: AsyncSession, context_id: Any) -> bool:
+    """The context's ``user_facts_lane`` switch (one primary-key read)."""
+    from sqlalchemy import select
+
+    from models.config import ContextSearchConfig
+
+    value = await db.scalar(
+        select(ContextSearchConfig.user_facts_lane).where(
+            ContextSearchConfig.context_id == context_id
+        )
+    )
+    return value is True
+
+
+@dataclass(frozen=True)
+class _PointRef:
+    """The ids a payload write needs, read once (a rollback expires the ORM row)."""
+
+    id: UUID
+    point_id: UUID
+    context_id: UUID
+
+
+async def _set_payload(db: AsyncSession, memory: _PointRef, value: bool) -> bool:
+    """Set ``user_fact`` on the row's own point (and its chunk points).
+
+    Through ``metadata_patch_target`` and ``resolve_collection_name``, the
+    path of a metadata-only edit. ``False`` when there is no point to write
+    (a shared point) or the write failed.
+    """
+    from db.qdrant import update_memory_payload_in_qdrant
+    from services.content_chunk_writer import chunk_cascade_needed
+    from services.context_routing import resolve_collection_name
+    from services.memory_service import metadata_patch_target
+
+    try:
+        target = await metadata_patch_target(
+            db, memory.id, memory.point_id, {USER_FACT_PAYLOAD_KEY: value}, []
+        )
+        if target is None or not target.updates:
+            return False
+        collection = await resolve_collection_name(db, memory.context_id)
+        await update_memory_payload_in_qdrant(
+            memory_id=target.point_id,
+            payload_updates=target.updates,
+            collection_name=collection,
+            cascade_chunks=target.own_point and await chunk_cascade_needed(db, memory.context_id),
+        )
+    except Exception as exc:  # noqa: BLE001 — the lane treats a stale payload as absent
+        logger.warning(
+            "user_fact_mark_payload_failed",
+            memory_id=str(memory.id),
+            error_type=type(exc).__name__,
+        )
+        return False
+    return True
+
+
+async def _write_verdict(
+    db: AsyncSession, memory_id: UUID, *, verdict: bool, digest: str
+) -> tuple[bool, bool]:
+    """Write the verdict while the row still holds the judged text.
+
+    One short transaction: the row is read ``FOR NO KEY UPDATE``, the digest
+    of what was read is compared with ``digest`` in Python, and only then the
+    two columns are written. Returns ``(written, was_true)``: ``was_true`` is
+    whether the row was TRUE when it was locked.
+    """
+    from sqlalchemy import select, update
+
+    try:
+        row = (
+            await db.execute(
+                select(Memory.summary, Memory.content, Memory.deleted_at, Memory.user_fact)
+                .where(Memory.id == memory_id)
+                .with_for_update(key_share=True)
+            )
+        ).one_or_none()
+        if (
+            row is None
+            or row.deleted_at is not None
+            or embedded_text_digest(row.summary or "", row.content or "") != digest
+        ):
+            await db.rollback()
+            return False, False
+        was_true = row.user_fact is True
+        await db.execute(
+            update(Memory)
+            .where(Memory.id == memory_id)
+            .values(user_fact=verdict, user_fact_digest=digest)
+        )
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        raise
+    return True, was_true
+
+
+async def _record(
+    db: AsyncSession,
+    response: Any,
+    *,
+    outcome: str,
+    about_user: bool | None,
+    lane: MarkLane,
+    paid_by: str,
+    user_id: str,
+    workspace_id: str,
+    context_id: str,
+) -> None:
+    """One ledger row for a billed call; never raises, never carries text."""
+    await record_completion_call(
+        db,
+        response,
+        caller=LEDGER_CALLER,
+        call_metadata={
+            "outcome": outcome,
+            "about_user": about_user,
+            "prompt_revision": PROMPT_REVISION,
+            "lane": lane,
+        },
+        paid_by=paid_by,
+        user_id=user_id,
+        workspace_id=workspace_id,
+        context_id=context_id,
+        failure_event="user_fact_mark_ledger_failed",
+        session_factory=isolated_session,
+        log=logger,
+    )
+
+
+async def _judge(
+    db: AsyncSession,
+    *,
+    config: NeuralMemoryConfig,
+    memory: Any,
+    lane: MarkLane,
+) -> tuple[Literal["true", "false", "unusable", "failed"], Any]:
+    """Ask the judge about ``memory``'s text. Never raises.
+
+    Returns the result and the response (or the spent usage) for the ledger.
+    "unusable": an answer that is not a JSON boolean, or an error after an
+    attempt answered (it carries ``usage``). "failed": no answer (transport
+    error, timeout, no credential).
+    """
+    from services.llm_service import LLMService
+
+    user_id = memory.user_id
+    workspace_id = str(memory.workspace_id)
+    context_id = str(memory.context_id)
+    llm = LLMService(db)
+    ledger = {"user_id": user_id, "workspace_id": workspace_id, "context_id": context_id}
+    try:
+        response = await asyncio.wait_for(
+            llm.complete_json(
+                user_id=user_id,
+                prompt=build_prompt(memory.summary, memory.content),
+                system_prompt=USER_FACT_MARK_SYSTEM,
+                context_id=context_id,
+                workspace_id=workspace_id,
+                model=config.sleep_llm_model,
+                provider=config.sleep_llm_provider,
+                max_tokens=512,
+                platform_only=judge_platform_only(config),
+                # Nothing is pending on the session; the verdict is written
+                # under a fresh row lock afterwards.
+                release_db_before_call=True,
+            ),
+            timeout=JUDGE_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:  # noqa: BLE001 — a failed judgement leaves the row unjudged
+        spent = getattr(exc, "usage", None)
+        if spent is not None:
+            await _record(
+                db,
+                spent,
+                outcome="unusable",
+                about_user=None,
+                lane=lane,
+                paid_by=llm.resolve_paid_by(),
+                **ledger,
+            )
+            return "unusable", spent
+        logger.warning(
+            "user_fact_mark_failed",
+            memory_id=str(memory.id),
+            error_type=type(exc).__name__,
+        )
+        return "failed", None
+    verdict = parse_verdict(response.parsed)
+    await _record(
+        db,
+        response,
+        outcome="judged" if verdict is not None else "unusable",
+        about_user=verdict,
+        lane=lane,
+        paid_by=llm.resolve_paid_by(),
+        **ledger,
+    )
+    if verdict is None:
+        return "unusable", response
+    return ("true" if verdict else "false"), response
+
+
+async def mark_memory(
+    memory_id: UUID,
+    *,
+    lane: MarkLane = LANE_LIVE,
+    session_factory: Callable[[], Any] | None = None,
+) -> Outcome:
+    """Judge one row and store the verdict, when it is due. Never raises.
+
+    Opens its own session and reads the row fresh. See the module docstring
+    for the rules; the returned outcome says what happened.
+    """
+    try:
+        return await _mark_memory(memory_id, lane=lane, session_factory=session_factory)
+    except Exception as exc:  # noqa: BLE001 — the task never breaks anything
+        logger.warning(
+            "user_fact_mark_failed",
+            memory_id=str(memory_id),
+            error_type=type(exc).__name__,
+        )
+        return "failed"
+
+
+async def _mark_memory(
+    memory_id: UUID, *, lane: MarkLane, session_factory: Callable[[], Any] | None
+) -> Outcome:
+    global _NO_PROVIDER_REPORTED
+
+    from sqlalchemy import select
+
+    from db.base import get_db
+
+    if not mark_enabled():
+        return "off"
+    sessions = session_factory() if session_factory is not None else get_db()
+    async for db in sessions:
+        memory = (
+            await db.execute(select(Memory).where(Memory.id == memory_id))
+        ).scalar_one_or_none()
+        if memory is None or memory.deleted_at is not None:
+            return "gone"
+        if not await _lane_on(db, memory.context_id):
+            return "lane_off"
+        if not mark_eligible(memory):
+            return "ineligible"
+        digest = embedded_text_digest(memory.summary or "", memory.content or "")
+        point = _PointRef(memory.id, memory.point_id, memory.context_id)
+        if memory.user_fact_digest == digest:
+            # Already judged for this text. A valid TRUE re-asserts the payload
+            # (another writer may have replaced the point with one built
+            # before the mark committed); no call.
+            if memory.user_fact is True:
+                await _set_payload(db, point, True)
+                return "reasserted"
+            return "judged_before"
+
+        from neural.config import NeuralMemoryConfig
+
+        config = await NeuralMemoryConfig.from_db(db)
+        if not config.sleep_llm_provider:
+            if not _NO_PROVIDER_REPORTED:
+                _NO_PROVIDER_REPORTED = True
+                logger.warning("user_fact_mark_no_provider")
+            return "no_provider"
+        from config.settings import get_settings
+
+        settings = get_settings()
+        max_calls = (
+            settings.user_fact_mark_max_bulk_calls_per_day
+            if lane == LANE_BULK
+            else settings.user_fact_mark_max_calls_per_day
+        )
+        if not await _under_daily_cap(str(memory.workspace_id), max_calls, lane):
+            return "capped"
+        await db.commit()
+
+        result, _ = await _judge(db, config=config, memory=memory, lane=lane)
+        if result == "failed":
+            return "failed"
+        verdict = result == "true"
+        if result == "unusable":
+            logger.warning("user_fact_mark_unusable", memory_id=str(memory_id))
+        else:
+            logger.info(
+                "user_fact_mark_judged",
+                memory_id=str(memory_id),
+                context_id=str(memory.context_id),
+                about_user=verdict,
+                lane=lane,
+            )
+
+        if verdict:
+            # Payload first: a crash after it leaves a payload the lane ignores.
+            if not await _set_payload(db, point, True):
+                return "payload_failed"
+            written, _ = await _write_verdict(db, memory_id, verdict=True, digest=digest)
+            if not written:
+                await _set_payload(db, point, False)
+                return "text_changed"
+            return "marked"
+        written, was_true = await _write_verdict(db, memory_id, verdict=False, digest=digest)
+        if not written:
+            return "text_changed"
+        if was_true:
+            await _set_payload(db, point, False)
+        return "unusable" if result == "unusable" else "unmarked"
+    return "gone"

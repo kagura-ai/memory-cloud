@@ -79,7 +79,7 @@ VALID_PERIODS: tuple[str, ...] = ("day", "week", "month")
 # ``source``: source → (``caller``, ``call_metadata.stage`` or ``None`` for any
 # stage). #2019 added the supersede judge, #2154 the recall LLM selector (recall
 # writes its embedding rows under the same caller; only the selector's
-# completion rows carry the stage). Interpolated into the SQL as literals —
+# completion rows carry the stage), #3068 the user-fact mark. Interpolated into the SQL as literals —
 # hardcoded constants, never user input; each caller must be a member of
 # ``LLM_CALL_LOG_CALLERS``. The selector pair mirrors
 # ``services.recall_selector.LEDGER_CALLER`` / ``LEDGER_STAGE`` (pinned by
@@ -88,6 +88,7 @@ VALID_PERIODS: tuple[str, ...] = ("day", "week", "month")
 _LEDGER_SOURCE_MATCH: dict[str, tuple[str, str | None]] = {
     "supersede_verify": ("supersede_verify", None),
     "llm_selector": ("recall", "llm_selector"),
+    "user_fact_mark": ("user_fact_mark", None),
 }
 LEDGER_COST_SOURCES: tuple[str, ...] = tuple(_LEDGER_SOURCE_MATCH)
 assert {caller for caller, _ in _LEDGER_SOURCE_MATCH.values()} <= set(LLM_CALL_LOG_CALLERS)

@@ -437,3 +437,113 @@ def test_a_lane_row_carries_superseded_by_from_the_shadow_map():
         hit, memory, {}, with_content=False, trusted_context_ids=None, shadow_map={}
     )
     assert plain.superseded_by is None
+
+
+# ------------------------------------------- #3068: the server-side mark arm
+
+
+def test_with_the_mark_the_lane_filter_carries_the_arm_instead_of_type():
+    from utils.user_facts_arm import USER_FACTS_ARM_FILTER_KEY
+
+    request = RecallRequest(query="q", filters={"trust_tier": "trusted", "tags": ["a"]})
+    assert lane_filters(request, mark_authors=["u-2", "u-1", "u-2"]) == {
+        "trust_tier": "trusted",
+        USER_FACTS_ARM_FILTER_KEY: ["u-1", "u-2"],
+    }
+    # Switch off (no authors): exactly the released filter.
+    assert lane_filters(request, mark_authors=None) == {"trust_tier": "trusted", "type": "fact"}
+
+
+def _marked(**kw):
+    from services.supersede_verify import embedded_text_digest
+
+    memory = _lane_memory()
+    memory.type = kw.get("type", "note")
+    memory.user_id = kw.get("user_id", "u-1")
+    memory.user_fact = kw.get("user_fact", True)
+    memory.user_fact_digest = kw.get("digest", embedded_text_digest(memory.summary, memory.content))
+    return memory
+
+
+def test_the_row_check_reads_postgres_not_the_payload():
+    from services.user_facts_lane import row_in_lane
+
+    authors = ["u-1", "u-1-linked"]
+    # A fact row is in the lane for every reader, with or without the arm.
+    assert row_in_lane(_marked(type="fact", user_fact=None), mark_authors=None) is True
+    assert row_in_lane(_marked(type="fact", user_fact=None), mark_authors=authors) is True
+    # A validly marked row of the caller or a linked account.
+    assert row_in_lane(_marked(), mark_authors=authors) is True
+    assert row_in_lane(_marked(user_id="u-1-linked"), mark_authors=authors) is True
+    # Switch off: marked rows are not read.
+    assert row_in_lane(_marked(), mark_authors=None) is False
+    # Another member's, not judged, judged false, stale.
+    assert row_in_lane(_marked(user_id="u-2"), mark_authors=authors) is False
+    assert row_in_lane(_marked(user_fact=None, digest=None), mark_authors=authors) is False
+    assert row_in_lane(_marked(user_fact=False), mark_authors=authors) is False
+    assert row_in_lane(_marked(digest="0" * 32), mark_authors=authors) is False
+
+
+def test_the_pool_counts_page_rows_while_the_arm_is_active():
+    from services.user_facts_lane import USER_FACTS_POOL_MARGIN, pool_size
+
+    assert pool_size(main_facts=1, page_rows=7, mark_active=False) == (
+        USER_FACTS_ROWS + 1 + USER_FACTS_POOL_MARGIN
+    )
+    assert pool_size(main_facts=1, page_rows=7, mark_active=True) == (
+        USER_FACTS_ROWS + 7 + USER_FACTS_POOL_MARGIN
+    )
+    assert pool_size(main_facts=0, page_rows=500, mark_active=True) == (
+        USER_FACTS_ROWS + 50 + USER_FACTS_POOL_MARGIN
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_the_search_uses_the_arm_only_while_the_mark_is_enabled(enabled):
+    from utils.user_facts_arm import USER_FACTS_ARM_FILTER_KEY
+
+    search = AsyncMock(return_value=[])
+
+    class _Service:
+        search_service = SimpleNamespace(hybrid_search=search)
+
+        def __init__(self, db=None):
+            self.db = db
+
+    lane_db = MagicMock()
+
+    class _Session:
+        async def __aenter__(self):
+            return lane_db
+
+        async def __aexit__(self, *exc):
+            return False
+
+    authors = AsyncMock(return_value=["u-1", "u-1-linked"])
+    with (
+        patch.object(user_facts_lane, "isolated_session", return_value=_Session()),
+        patch("services.user_fact_mark.mark_enabled", return_value=enabled),
+        patch("services.search_service.own_author_ids", authors),
+    ):
+        await user_facts_lane._search(
+            _Service(MagicMock()),
+            exclude=set(),
+            main_facts=0,
+            page_rows=4,
+            request=RecallRequest(query="q"),
+            user_id="u-1",
+            context_id=uuid4(),
+            workspace_id=uuid4(),
+            is_shared_context_read=False,
+            content_trusted_only=True,
+        )
+    kwargs = search.await_args.kwargs
+    if enabled:
+        assert kwargs["filters"] == {USER_FACTS_ARM_FILTER_KEY: ["u-1", "u-1-linked"]}
+        assert kwargs["k"] == USER_FACTS_ROWS + 4 + 10
+        authors.assert_awaited_once()
+    else:
+        assert kwargs["filters"] == {"type": "fact"}
+        assert kwargs["k"] == USER_FACTS_ROWS + 0 + 10
+        authors.assert_not_awaited()

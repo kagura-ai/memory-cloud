@@ -59,6 +59,30 @@ _RRF_TOP = 2 / (RRF_K + 1)
 KEYWORD_FLOOR_KEY = "_keyword_floor"
 
 
+async def own_author_ids(
+    db: AsyncSession,
+    user_id: str,
+    *,
+    workspace_id: UUID,
+    context_ids: list[UUID],
+) -> list[str]:
+    """The authors whose rows count as the caller's own (#1784), sorted.
+
+    ``user_id`` plus the accounts linked to it, but the linked ones only where
+    the caller, checked as itself, can open every one of ``context_ids``
+    (``opens_contexts_as_self``): a link grants ownership, never membership.
+    Otherwise ``[user_id]``. The private-context vector filter of
+    :meth:`SearchService.hybrid_search` and the user facts lane's marked arm
+    (#3068, in shared and private contexts alike) read the same answer.
+    """
+    linked = await linked_user_ids(db, user_id)
+    if len(linked) > 1 and await opens_contexts_as_self(
+        db, user_id, workspace_id=workspace_id, context_ids=context_ids
+    ):
+        return sorted(linked)
+    return [user_id]
+
+
 def _weight_is(value: object, default: float) -> bool:
     """Whether a stored weight equals ``default`` at two decimal places.
 
@@ -366,8 +390,7 @@ class SearchService:
         # restriction on the caller's own account should a caller skip it.
         owner_ids: list[str] | None = None
         if not is_shared_context:
-            linked = await linked_user_ids(self.db, user_id)
-            if len(linked) > 1 and await opens_contexts_as_self(
+            own = await own_author_ids(
                 self.db,
                 user_id,
                 workspace_id=UUID(workspace_id),
@@ -375,8 +398,9 @@ class SearchService:
                     UUID(cid)
                     for cid in (context_id if isinstance(context_id, list) else [context_id])
                 ],
-            ):
-                owner_ids = sorted(linked)
+            )
+            if len(own) > 1:
+                owner_ids = own
 
         # Redundant workspace-membership probe — only runs for single-context
         # same-workspace reads of a shared context. Under

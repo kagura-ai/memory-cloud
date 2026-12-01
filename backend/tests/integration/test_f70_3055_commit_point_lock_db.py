@@ -23,12 +23,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pytest
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
 from alembic import command
-from alembic.script import ScriptDirectory
 from db.migration_helpers import MIGRATION_LOCK_TIMEOUT_ENV
 from tests.integration.test_alembic_migrations import (
     _alembic_at_test_db,

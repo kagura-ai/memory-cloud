@@ -65,6 +65,7 @@ from utils.sparse_vector import build_query_sparse_vector
 from utils.synonyms import expand_query_tokens
 from utils.tag_normalize import TAG_GROUPS_FILTER_KEY
 from utils.tokenizer import augment_reading_tokens, tokenize_and_reading
+from utils.user_facts_arm import USER_FACT_PAYLOAD_KEY, USER_FACTS_TYPE, arm_author_ids
 
 if TYPE_CHECKING:
     from db.vector_store import VectorStore
@@ -101,6 +102,7 @@ LATE_PAYLOAD_INDEXES: tuple[tuple[str, str], ...] = (
     ("event_start", "datetime"),  # #2724: filters.event_after / event_before
     ("event_end", "datetime"),
     (CHUNK_OF_FIELD, "keyword"),  # #2015: chunk points, excluded from search
+    (USER_FACT_PAYLOAD_KEY, "bool"),  # #3068: the user facts lane's marked arm
 )
 
 # ============================================================================
@@ -651,6 +653,9 @@ def _build_search_filter(
             conditions.append(FieldCondition(key="scope", match=MatchValue(value=filters["scope"])))
         if "type" in filters:
             conditions.append(FieldCondition(key="type", match=MatchValue(value=filters["type"])))
+        arm = _build_user_facts_arm_condition(filters)
+        if arm is not None:
+            conditions.append(arm)
         importance_condition = _build_importance_range_condition(filters)
         if importance_condition:
             conditions.append(importance_condition)
@@ -694,6 +699,28 @@ def _build_search_filter(
             )
 
     return Filter(must=conditions) if conditions else None
+
+
+def _build_user_facts_arm_condition(filters: dict[str, Any]) -> Condition | None:
+    """The user facts lane's two arms (#3068), or ``None`` without the key.
+
+    ``type == 'fact'`` OR (``user_fact == true`` AND ``user_id`` one of the
+    arm's author ids). A malformed arm value keeps the ``fact`` arm only, so it
+    never widens the search (``utils.user_facts_arm.arm_author_ids``).
+    """
+    authors = arm_author_ids(filters)
+    if authors is None:
+        return None
+    fact = FieldCondition(key="type", match=MatchValue(value=USER_FACTS_TYPE))
+    if not authors:
+        return fact
+    marked = Filter(
+        must=[
+            FieldCondition(key=USER_FACT_PAYLOAD_KEY, match=MatchValue(value=True)),
+            FieldCondition(key="user_id", match=MatchAny(any=authors)),
+        ]
+    )
+    return Filter(should=[fact, marked])
 
 
 def _build_importance_range_condition(filters: dict[str, Any]) -> FieldCondition | None:
@@ -1803,7 +1830,8 @@ async def ensure_kagura_memories_collection(
         - type (keyword)
         - importance (float)
         - every ``LATE_PAYLOAD_INDEXES`` entry: tags, location, created_at,
-          updated_at, observed_at, event_start, event_end, chunk_of — an
+          updated_at, observed_at, event_start, event_end, chunk_of,
+          user_fact — an
           existing collection receives the ones it lacks (#2729)
 
     Args:
@@ -1997,6 +2025,13 @@ async def ensure_kagura_memories_collection(
             field_schema="keyword",  # type: ignore[arg-type]
         )
 
+        # #3068: the user-fact mark (the user facts lane's marked arm)
+        await client.create_payload_index(
+            collection_name=collection_name,
+            field_name=USER_FACT_PAYLOAD_KEY,
+            field_schema="bool",  # type: ignore[arg-type]
+        )
+
         logger.info(
             "single_collection_indexes_created",
             collection=collection_name,
@@ -2020,6 +2055,7 @@ async def ensure_kagura_memories_collection(
                 "event_end",
                 "location",
                 CHUNK_OF_FIELD,
+                USER_FACT_PAYLOAD_KEY,
             ],
         )
 
