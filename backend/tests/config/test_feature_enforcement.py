@@ -130,8 +130,9 @@ def test_every_known_feature_declares_a_mode() -> None:
     assert not missing, (
         f"Feature(s) {', '.join(missing)} have no FEATURE_ENFORCEMENT row. Add one in "
         "config/plan_tiers.py saying what the feature does at runtime: 'enforced' (a "
-        "check refuses), 'conditional' (a check refuses only where a deployment setting "
-        "turns it on), 'degrades' (the request still succeeds) or 'advertised' (no "
+        "check refuses), 'conditional' (a check refuses or withholds only where a "
+        "deployment setting turns it on), 'degrades' (the request still succeeds) or "
+        "'advertised' (no "
         "runtime check at all)."
     )
     assert not extra, (
