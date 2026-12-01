@@ -43,6 +43,7 @@ from config.settings import get_settings
 # Import all models so autogenerate can detect them
 from db.base import Base  # noqa: F401
 from db.migration_helpers import (
+    STARTING_HEADS_ATTRIBUTE,
     install_migration_lock_timeout,
     migration_lock_timeout,
     reapply_migration_lock_timeout,
@@ -142,6 +143,9 @@ def do_run_migrations(connection) -> None:
     )
 
     with context.begin_transaction():
+        # The heads this command starts from: a downgrade that must know the
+        # command's target resolves it from them (``downgrade_runs``, #3060).
+        config.attributes[STARTING_HEADS_ATTRIBUTE] = context.get_context().get_current_heads()
         context.run_migrations()
 
 

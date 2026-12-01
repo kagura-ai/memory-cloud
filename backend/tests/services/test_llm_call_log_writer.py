@@ -199,6 +199,52 @@ class TestInputValidation:
         assert mock_pricing.compute_cost_usd.await_args.kwargs["exclude_subscription"] is False
 
     @pytest.mark.asyncio
+    async def test_user_fact_mark_completion_skips_subscription_rows(
+        self, writer, mock_pricing, mock_db
+    ):
+        """#3068: the user-fact mark is a completion on the Sleep judge model and
+        is priced by the judge's rule: with only a subscription row for its model
+        the row is a pricing miss (cost unknown), like supersede_verify."""
+
+        async def subscription_only(**kwargs):
+            # A subscription row is the only price: found only when not excluded.
+            return None if kwargs["exclude_subscription"] else 0.0
+
+        mock_pricing.compute_cost_usd.side_effect = subscription_only
+        await writer.record(
+            caller="user_fact_mark",
+            call_type="completion",
+            provider="ollama_cloud",
+            model="judge-model",
+            input_tokens=10,
+            output_tokens=2,
+            user_id="u",
+            workspace_id="11111111-1111-1111-1111-111111111111",
+            context_id="22222222-2222-2222-2222-222222222222",
+        )
+        row = _added_row(mock_db)
+        assert row.cost_usd == Decimal("0")
+        assert row.call_metadata == {"pricing_miss": True}
+        assert all(
+            call.kwargs["exclude_subscription"] is True
+            for call in mock_pricing.compute_cost_usd.await_args_list
+        )
+
+    @pytest.mark.asyncio
+    async def test_user_fact_mark_caller_requires_full_identity(self, writer):
+        """#3068: the mark always judges one memory of one (user, workspace,
+        context), so a row without them is a caller bug."""
+        with pytest.raises(ValueError, match="missing.*context_id"):
+            await writer.record(
+                caller="user_fact_mark",
+                call_type="completion",
+                provider="openai",
+                model="gpt-5-nano",
+                user_id="u",
+                workspace_id="11111111-1111-1111-1111-111111111111",
+            )
+
+    @pytest.mark.asyncio
     async def test_admin_caller_allows_null_identity(self, writer, mock_pricing):
         """admin caller may legitimately run without user/workspace/context."""
         mock_pricing.compute_cost_usd.return_value = 0.0

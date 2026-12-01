@@ -203,6 +203,16 @@ def test_the_switch_is_validated_at_start_up(monkeypatch):
         Settings()
 
 
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_an_empty_switch_is_the_default_off(monkeypatch, blank):
+    """A line ``USER_FACT_MARK_MODE=`` in an env file (or a compose pass-through
+    of an unset variable) is the default, not a refusal to boot."""
+    from config.settings import Settings
+
+    monkeypatch.setenv("USER_FACT_MARK_MODE", blank)
+    assert Settings().user_fact_mark_mode == "off"
+
+
 def test_spawn_does_nothing_while_the_switch_is_off():
     with (
         patch.object(user_fact_mark, "mark_enabled", return_value=False),

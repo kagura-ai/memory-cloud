@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from alembic import op
+from db import migration_helpers
 from db.migration_helpers import (
     DEFAULT_MIGRATION_LOCK_TIMEOUT,
     MIGRATION_LOCK_TIMEOUT_ENV,
@@ -231,3 +232,141 @@ def test_index_is_invalid_reads_pg_index(row: object, expected: bool) -> None:
     assert "pg_table_is_visible(c.oid)" in statement
     assert "c.relname = :name" in statement
     assert params == {"name": "ix_t_a"}
+
+
+# --- downgrade_runs / check_downgrade_floors (#3060) ---
+
+ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
+F72 = "f72_3060_usage_epoch"
+
+
+class _Env:
+    """An EnvironmentContext as a revision's downgrade sees it."""
+
+    def __init__(self, destination: str | None, starting: tuple[str, ...] | None) -> None:
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        self.config = Config(str(ALEMBIC_INI))
+        if starting is not None:
+            self.config.attributes[migration_helpers.STARTING_HEADS_ATTRIBUTE] = starting
+        self.script = ScriptDirectory.from_config(self.config)
+        self._destination = destination
+
+    def get_revision_argument(self) -> str | None:
+        return self._destination
+
+
+class _Ctx:
+    def __init__(self, env: _Env | None, current: tuple[str, ...]) -> None:
+        self.environment_context = env
+        self._current = current
+
+    def get_current_heads(self) -> tuple[str, ...]:
+        return self._current
+
+
+def _fake_op(monkeypatch, ctx: _Ctx, bind: object | None = None) -> None:
+    class _Op:
+        @staticmethod
+        def get_context() -> _Ctx:
+            return ctx
+
+        @staticmethod
+        def get_bind() -> object | None:
+            return bind
+
+    monkeypatch.setattr(migration_helpers, "op", _Op)
+
+
+F73 = "f73_3068_llm_log_user_fact"
+F74 = "f74_3068_user_fact_mark"
+
+
+@pytest.mark.parametrize(
+    ("destination", "starting", "current", "expected"),
+    [
+        # Below f72: by id, by prefix, base, relative.
+        ("f71_3020_supersede_apply_switch", (F74,), (F74,), True),
+        ("f71_3020", (F74,), (F74,), True),
+        (None, (F74,), (F74,), True),
+        ("-3", (F74,), (F74,), True),
+        # To f72 or above: f72's downgrade does not run.
+        (F72, (F74,), (F74,), False),
+        ("f72", (F74,), (F74,), False),
+        (F73, (F74,), (F74,), False),
+        ("-2", (F74,), (F74,), False),
+        ("-1", (F73,), (F73,), False),
+        # Relative to where the command started, not to the step running now
+        # (the stamp of f74's step already reads f73 when f73's runs).
+        ("-2", (F74,), (F73,), False),
+        ("-3", (F74,), (F73,), True),
+        # Without the starting heads: the current ones.
+        ("-2", None, (F73,), True),
+        # Unresolvable: the safe side.
+        ("no-such-revision", (F74,), (F74,), True),
+    ],
+)
+def test_downgrade_runs_resolves_the_command_target(
+    monkeypatch, destination, starting, current, expected
+) -> None:
+    _fake_op(monkeypatch, _Ctx(_Env(destination, starting), current))
+    assert migration_helpers.downgrade_runs(F72) is expected
+
+
+@pytest.mark.parametrize(
+    ("destination", "rows", "refusal", "probes"),
+    [
+        # Below f72 (and f70): the epoch first.
+        ("f69_3053_usage_rollup", [(1,)], "cannot go below f72_3060_usage_epoch", 1),
+        # Epoch 0, then f70's two probes in f70's order.
+        ("f69_3053_usage_rollup", [None, (1,)], "page or review feeds", 2),
+        ("f69_3053_usage_rollup", [None, None, (1,)], "stores record schema version 2", 3),
+        ("f69_3053_usage_rollup", [None, None, None], None, 3),
+        # Below f72, above f70: the epoch only.
+        ("f71_3020_supersede_apply_switch", [None], None, 1),
+        # At f72 or above: nothing is read.
+        (F72, [], None, 0),
+    ],
+)
+def test_check_downgrade_floors(monkeypatch, destination, rows, refusal, probes) -> None:
+    class _Bind(_ProbeBind):
+        def execute(self, statement, params=None, **_kwargs) -> _Rows:
+            self.calls.append((str(statement), dict(params or {})))
+            return _Rows(rows[len(self.calls) - 1])
+
+    bind = _Bind(None)
+    _fake_op(monkeypatch, _Ctx(_Env(destination, (F74,)), (F74,)), bind)
+    if refusal is not None:
+        with pytest.raises(RuntimeError, match=refusal):
+            migration_helpers.check_downgrade_floors()
+    else:
+        migration_helpers.check_downgrade_floors()
+    assert len(bind.calls) == probes
+
+
+def test_the_f70_floor_matches_f70_itself() -> None:
+    """The early f70 check asks what f70's downgrade asks and says what it says."""
+    source = (
+        Path(__file__).resolve().parents[2] / "alembic" / "versions" / "f70_3055_sync_schema_v2.py"
+    ).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    # Adjacent string literals parse as one constant.
+    literals = {
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    }
+    for value in (
+        migration_helpers._SYNC_V2_FEED,
+        migration_helpers._SYNC_V2_FEED_REFUSAL,
+        migration_helpers._SYNC_V2_INSTALLATION,
+        migration_helpers._SYNC_V2_INSTALLATION_REFUSAL,
+    ):
+        assert value in literals, value
+    assert "_VERSION_1 = 1" in source
+
+
+def test_env_py_keeps_the_starting_heads() -> None:
+    text = ENV_PY.read_text(encoding="utf-8")
+    assert "config.attributes[STARTING_HEADS_ATTRIBUTE] = context.get_context()" in text

@@ -2116,9 +2116,12 @@ class Settings(BaseSettings):
     @field_validator("user_fact_mark_mode", mode="before")
     @classmethod
     def _validate_user_fact_mark_mode(cls, v: object) -> object:
-        """'off' or 'llm', case and surrounding spaces ignored; anything else
-        refuses to boot."""
+        """'off' or 'llm', case and surrounding spaces ignored; an empty value
+        (``USER_FACT_MARK_MODE=`` in an env file) is the default 'off'; anything
+        else refuses to boot."""
         value = (v if isinstance(v, str) else str(v)).strip().lower()
+        if not value:
+            return "off"
         if value not in ("off", "llm"):
             raise ValueError("USER_FACT_MARK_MODE must be 'off' or 'llm'")
         return value

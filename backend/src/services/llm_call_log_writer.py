@@ -74,7 +74,9 @@ _FORBIDDEN_CALLERS: frozenset[str] = frozenset({"sleep"})
 # may run without a user binding. The table CHECK is permissive (all
 # three columns nullable); this Python-side assert enforces the
 # operational contract.
-_FULL_IDENTITY_CALLERS: frozenset[str] = frozenset({"recall", "rerank", "ask", "supersede_verify"})
+_FULL_IDENTITY_CALLERS: frozenset[str] = frozenset(
+    {"recall", "rerank", "ask", "supersede_verify", "user_fact_mark"}
+)
 
 # Callers whose cost snapshot skips ``pricing_model='subscription'`` rows
 # (#2019) — the rule the cost aggregation's Sleep LLM leg applies, so a judge
@@ -84,7 +86,8 @@ _FULL_IDENTITY_CALLERS: frozenset[str] = frozenset({"recall", "rerank", "ask", "
 # spend cap sharing the lookup) keep the pricing they always had. Recall's
 # completion rows (the #2144 LLM selector) are a completion on the Sleep judge
 # lane and follow the judge's rule (#2154), see :func:`_excludes_subscription`.
-_SUBSCRIPTION_EXCLUDED_CALLERS: frozenset[str] = frozenset({"supersede_verify"})
+# The user-fact mark (#3068) is a completion on the Sleep judge model too.
+_SUBSCRIPTION_EXCLUDED_CALLERS: frozenset[str] = frozenset({"supersede_verify", "user_fact_mark"})
 
 
 def _excludes_subscription(caller: str, call_type: str) -> bool:

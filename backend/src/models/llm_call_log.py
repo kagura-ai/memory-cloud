@@ -62,6 +62,7 @@ writer side too:
 | ask       | NOT NULL| NOT NULL     | NOT NULL   |
 | admin     | nullable| nullable     | nullable   |
 | supersede_verify | NOT NULL | NOT NULL | NOT NULL |
+| user_fact_mark | NOT NULL | NOT NULL | NOT NULL |
 | sleep     | (never written, see above)                |
 
 ``supersede_verify`` (#2019) is the ingest-time supersede judge
@@ -69,6 +70,10 @@ writer side too:
 with the verdict in ``call_metadata``. It runs on the Sleep judge's
 provider / model but outside a Sleep run, so it has no ``sleep_reports``
 row to aggregate into — it is event-shaped and belongs here.
+``user_fact_mark`` (#3068, ``services/user_fact_mark.py``) has the same
+shape: one ``completion`` row per billed call of the user-fact mark on the
+Sleep judge model. Both are priced by the judge's rule (a
+``pricing_model='subscription'`` row reads as a pricing miss).
 
 The 'sleep' value in the CHECK constraint exists for forward-compat
 (future migration that might unify sleep ledger here) but the writer
