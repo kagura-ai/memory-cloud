@@ -30,7 +30,7 @@ client bindings still prevent inspection. Every response/error is no-store.
 | `GET /feeds` | None | At most 20 opaque feed observations (ID, kind, config hash/version, canonical revision) with the current generation, schema hash/version and UTC `as_of`; see [conditional updates](staged-feed-sync.md#current-configuration-and-conditional-updates) |
 | `GET /feeds/{feed_id}` | None | The same snapshot for one feed of this installation |
 | `GET /runs` | `limit` 1–100 (default 50), optional UUID `cursor` | Receipt metadata, next cursor and UTC `as_of`; search state is explicitly `not_evaluated` on a list |
-| `GET /runs/{run_id}` | None | One run's admission/state/counts/times, received chunk/record counts, current search evidence and `index_progress` (`{indexed, total}`, as in the worker's run status; see [search reflection pace](staged-feed-sync.md#search-reflection-pace)) |
+| `GET /runs/{run_id}` | None | One run's admission/state/counts/times, received chunk/record counts, current search evidence and `index_progress` (`{indexed, total}`, as in the worker's run status; see [search reflection pace](staged-feed-sync.md#search-reflection-pace)); for what the evidence costs and how long a client can keep it, see [what a run read costs](#what-a-run-read-costs) |
 | `GET /events` | `limit` 1–100 (default 50), optional positive integer `before_id` | Protocol-v1 audit references, next marker, retention window and UTC `as_of` |
 | `POST /requests` | `{ "operation_id": "<UUID>" }` | HTTP 201; idempotent authenticated `request_id`, original deadline and installation generation |
 
@@ -84,6 +84,35 @@ Failure reasons are finite `index_pending` / `index_not_current` codes; raw
 indexer failures can contain source text and are never projected here.
 This is an observed SQL/index state, not a promise that the whole search
 service changed atomically or remains available after the snapshot.
+
+### What a run read costs
+
+Only `GET /runs/{run_id}` evaluates search evidence; the list reads report
+`not_evaluated`. Once the indexer has passed the run, the completion check
+compares every record of the feed with its row, content included, so its cost
+grows with the feed's record count, not with the size of the run.
+
+The server keeps the result of that comparison per record, in the process that
+answered. A later read of the same feed, from this route or from the worker's
+run status, first reads which of the feed's rows were written since (a pass
+over the records that reads no content) and compares only those again; the
+answer is the same as a full comparison. The first read of a feed in a
+process, a read after more than 1,000 of its records changed, and at least
+one read an hour per feed compare every record. Finalizing a stop never uses
+the kept result: it compares every row.
+
+A client can keep a terminal state instead of polling:
+
+- `superseded`, and the `not_committed` of an aborted or expired run, never
+  change.
+- `complete` and `unchanged` are observations of the current rows. They stay
+  true until the feed's next commit, unless a row is changed afterwards (an
+  edit after the target was unlocked for manual editing, a failed re-embed).
+  A client that only needs to know whether a commit reached search can stop
+  at the first one, keep it until the feed's next commit, and read again
+  after that commit.
+- `pending` and `failed` can still change: a retry that applies the events
+  turns `failed` into `complete`.
 
 Allowance is read through the existing authoritative workspace budget reader.
 Inspection never charges a call, creates a period or refills a counter.
