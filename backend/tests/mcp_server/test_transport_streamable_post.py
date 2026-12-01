@@ -644,7 +644,11 @@ async def test_initialize_and_discover_carry_the_same_digest_for_a_selected_cont
     monkeypatch, get_db_spy
 ):
     import services.guardrail_digest as digest_mod
-    from mcp_server.transport import SERVER_INSTRUCTIONS_BASE, TOOLS_LIST_TTL_MS
+    from mcp_server.transport import (
+        SERVER_INSTRUCTIONS_HOWTO,
+        TOOLS_LIST_TTL_MS,
+        USER_FACTS_TYPING,
+    )
     from services.guardrail_digest import DigestEntries, DigestEntry, digest_header
 
     ctx = uuid4()
@@ -678,7 +682,8 @@ async def test_initialize_and_discover_carry_the_same_digest_for_a_selected_cont
     disc = await _post({"jsonrpc": "2.0", "id": 2, "method": "server/discover"}, query_string=qs)
 
     text = init.body["result"]["instructions"]
-    assert text.startswith(SERVER_INSTRUCTIONS_BASE + "\n\n" + digest_header(ctx) + "\n- (")
+    assert text.startswith(SERVER_INSTRUCTIONS_HOWTO + "\n\n" + digest_header(ctx) + "\n- (")
+    assert text.endswith("\n\n" + USER_FACTS_TYPING)  # #3068: after the digest when it fits
     assert "headRefOid" in text
     assert disc.body["result"]["instructions"] == text
     assert disc.body["result"]["cacheScope"] == "private"

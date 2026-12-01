@@ -532,7 +532,11 @@ async def guardrail_digest(
     from config.settings import get_settings
     from mcp_server.tools._google_profile import GOOGLE_INSTRUCTIONS_BASE
     from mcp_server.tools._profiles import is_google_view
-    from mcp_server.transport import SERVER_INSTRUCTIONS_BASE
+    from mcp_server.transport import (
+        SERVER_INSTRUCTIONS_BASE,
+        SERVER_INSTRUCTIONS_HOWTO,
+        USER_FACTS_TYPING,
+    )
     from services.guardrail_digest import (
         EXPORT_CAPS,
         INSTRUCTIONS_CAPS,
@@ -594,8 +598,14 @@ async def guardrail_digest(
             # above still decides the uniform 404 and the version header.
             body = SERVER_INSTRUCTIONS_BASE
         else:
+            # #3068: the digest is built on the how-to and the typing sentence
+            # follows it when it fits, as ``build_instructions`` serves it.
             body = render_instructions(
-                SERVER_INSTRUCTIONS_BASE, entries, tool_names=tool_view_names(query)
+                SERVER_INSTRUCTIONS_BASE,
+                entries,
+                tool_names=tool_view_names(query),
+                head=SERVER_INSTRUCTIONS_HOWTO,
+                tail=USER_FACTS_TYPING,
             )
         media_type = "text/plain"
 

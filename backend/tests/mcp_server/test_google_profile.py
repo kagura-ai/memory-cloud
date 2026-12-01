@@ -29,6 +29,7 @@ from mcp_server.tools._annotations import TOOL_ANNOTATIONS
 from mcp_server.tools._constants import KAGURA_MEMORY_INSTRUCTIONS
 from mcp_server.tools._google_profile import (
     GOOGLE_INSTRUCTIONS_BASE,
+    GOOGLE_INSTRUCTIONS_HOWTO,
     GOOGLE_PROSE,
     UNKNOWN_TOOL_HELP,
     _pointer_pattern,
@@ -47,6 +48,7 @@ from mcp_server.tools._profiles import (
     not_listed_reason,
     select_tool_definitions,
 )
+from mcp_server.transport import USER_FACTS_TYPING
 from tests.mcp_server.test_directory_instruction_boundary import FORBIDDEN
 
 GOOGLE = b"profile=google"
@@ -293,11 +295,16 @@ def test_recall_is_read_only_and_every_other_tool_keeps_its_hints():
 
 
 def test_the_instructions_name_no_tool_and_fit_the_base_budget():
-    for text in (GOOGLE_INSTRUCTIONS_BASE, google_default_context_instructions("n" * 200)):
-        assert len(text) <= 240
+    for head in (GOOGLE_INSTRUCTIONS_HOWTO, google_default_context_instructions("n" * 200)):
+        assert len(head) <= 240
+        assert _other_tools_named("", head) == set(), head
+        # #3068: the head, a space and the typing sentence, at most 340 in all.
+        text = f"{head} {USER_FACTS_TYPING}"
+        assert len(text) <= 340
         assert _other_tools_named("", text) == set(), text
+    assert GOOGLE_INSTRUCTIONS_BASE == f"{GOOGLE_INSTRUCTIONS_HOWTO} {USER_FACTS_TYPING}"
     assert "Default context: proj-alpha" in google_default_context_instructions("proj-alpha")
-    assert google_default_context_instructions("\n\t") == GOOGLE_INSTRUCTIONS_BASE
+    assert google_default_context_instructions("\n\t") == GOOGLE_INSTRUCTIONS_HOWTO
 
 
 @pytest.fixture
@@ -340,18 +347,26 @@ async def test_google_instructions_are_the_static_base_without_a_digest(digest):
 @pytest.mark.asyncio
 async def test_google_instructions_name_the_default_context_without_a_tool(digest):
     text, private = await _instructions(b"profile=google&context=" + str(uuid4()).encode())
-    assert (text, private) == (google_default_context_instructions("proj-alpha"), True)
+    expected = f"{google_default_context_instructions('proj-alpha')} {USER_FACTS_TYPING}"
+    assert (text, private) == (expected, True)
     assert digest.digest_reads == 0
 
 
 @pytest.mark.asyncio
 async def test_core_instructions_still_carry_the_digest(digest):
-    from mcp_server.transport import SERVER_INSTRUCTIONS_BASE
+    from mcp_server.transport import (
+        SERVER_INSTRUCTIONS_BASE,
+        SERVER_INSTRUCTIONS_HOWTO,
+        USER_FACTS_TYPING,
+    )
 
     with patch("services.guardrail_digest.render_instructions", return_value="digest") as render:
         text, _ = await _instructions(b"profile=core&guardrails=" + str(uuid4()).encode())
     assert text == "digest"
     assert render.call_args.args[0] == SERVER_INSTRUCTIONS_BASE
+    # #3068: the digest is built on the how-to; the sentence goes after it.
+    assert render.call_args.kwargs["head"] == SERVER_INSTRUCTIONS_HOWTO
+    assert render.call_args.kwargs["tail"] == USER_FACTS_TYPING
     assert digest.digest_reads == 1
 
 

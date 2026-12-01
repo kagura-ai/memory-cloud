@@ -323,7 +323,12 @@ def _fit_lines(
 
 
 def render_instructions(
-    base: str, entries: DigestEntries | None, *, tool_names: frozenset[str] | None
+    base: str,
+    entries: DigestEntries | None,
+    *,
+    tool_names: frozenset[str] | None,
+    head: str | None = None,
+    tail: str = "",
 ) -> str:
     """The MCP ``instructions`` string: the base text, then the digest if any.
 
@@ -331,9 +336,16 @@ def render_instructions(
     URL's tool view (``tool_view_names``): the suffix names ``load_guardrails``
     only when it is listed, ``get_context_info`` otherwise. #2918: for a
     slot-suspended workspace, the base text and one notice line.
+
+    #3068: ``head`` (default ``base``) is the text a digest or the notice is
+    built on; ``base`` is what a connection without a digest receives. The
+    digest is fitted to ``INSTRUCTIONS_CAPS.total_chars`` exactly as without a
+    ``tail``; ``tail`` then follows after a blank line only when the whole
+    string still fits, so it never costs an entry.
     """
+    lead = base if head is None else head
     if entries is not None and entries.workspace_suspended:
-        return f"{base}\n\n{WORKSPACE_SUSPENDED_NOTICE}"
+        return f"{lead}\n\n{WORKSPACE_SUSPENDED_NOTICE}"
     if entries is None or not entries.entries:
         return base
     caps = INSTRUCTIONS_CAPS
@@ -341,7 +353,7 @@ def render_instructions(
         "load_guardrails" if tool_names and "load_guardrails" in tool_names else "get_context_info"
     )
     header = digest_header(entries.context_id)
-    prefix = f"{base}\n\n{header}\n"
+    prefix = f"{lead}\n\n{header}\n"
     lines = [entry_line(e, caps.summary_chars) for e in entries.entries[: caps.entries]]
     truncated = entries.truncated or len(entries.entries) > caps.entries
     body = _fit_lines(
@@ -354,7 +366,10 @@ def render_instructions(
     )
     if not body:
         return base
-    return prefix + "\n".join(body)
+    text = prefix + "\n".join(body)
+    if tail and len(text) + 2 + len(tail) <= caps.total_chars:
+        return f"{text}\n\n{tail}"
+    return text
 
 
 def render_context_info_block(entries: DigestEntries) -> dict[str, Any]:
