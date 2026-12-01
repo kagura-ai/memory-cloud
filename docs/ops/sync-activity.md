@@ -97,9 +97,13 @@ answered. A later read of the same feed, from this route or from the worker's
 run status, first reads which of the feed's rows were written since (a pass
 over the records that reads no content) and compares only those again; the
 answer is the same as a full comparison. The first read of a feed in a
-process, a read after more than 1,000 of its records changed, and at least
-one read an hour per feed compare every record. Finalizing a stop never uses
-the kept result: it compares every row.
+process, a read after more than 1,000 of its records changed, a read after
+the database restarted or went back to an earlier state, and at least one
+read an hour per feed compare every record. Each API process keeps the
+results of at most 100,000 records over all feeds; a feed with more records
+than that is compared in full on every read, and a feed whose result was
+dropped to stay under that total is compared in full at its next read.
+Finalizing a stop never uses the kept result: it compares every row.
 
 A client can keep a terminal state instead of polling:
 
