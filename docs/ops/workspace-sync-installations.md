@@ -344,7 +344,7 @@ Content-Type: application/json
   and any other key are `400` `invalid_request` (the name stays the owner's);
   a body over 98,304 bytes is `413` `request_too_large`.
 - **Effect**: one transaction; the endpoint row is locked `NOWAIT` (held
-  elsewhere: `409` `RES-002`, send the same request again). A change writes one
+  elsewhere: `409` `RES-002` (`Retry-After: 1`), send the same request again). A change writes one
   `integration.updated` operation record (actor: the owner; `principal_kind`
   `oauth` and the acting OIDC client's `client_id`, stored as `sha256:` plus a
   digest prefix when longer than 48 characters; the changed field names, never
@@ -390,7 +390,7 @@ Authorization: Bearer kmc_oidc_at_...
   slot-suspended workspace is `403` `SLOT-001`; the owner through a client
   without a service registration (as on the domain observation), or while a
   row of the admission, the installation row included, is held by another
-  transaction (send the same request again), `409` `RES-002`. The
+  transaction (send the same request again), `409` `RES-002` (`Retry-After: 1`). The
   installation is answered in every state, as the observation is.
 - **Bounds**: the owner route's: one time budget of about six seconds per read,
   and the workspace's 30 reads per minute counted together with that route

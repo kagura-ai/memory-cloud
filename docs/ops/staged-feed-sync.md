@@ -393,10 +393,11 @@ The two human reads (`/records` and `/runs/{run_id}/diff`) share the workspace
 row with each other and with the activity reads, so parallel reads from one
 browser or several members do not exclude each other there. An ownership
 transfer, role change, ownership-epoch change, workspace deletion, a feed
-configuration write or a diff approval still excludes them. The reads also hold the
-installation's resource and context rows for a moment, so two of them take
-turns there; a busy row is tried again for under a second before the read
-answers 409 (`RES-002`).
+configuration write or a diff approval still excludes them, and so does a worker
+request of the workspace for its duration (it holds the workspace row against
+them). The reads also hold the installation's resource and context rows for a
+moment, so two of them take turns there; a busy row is tried again for under a
+second before the read answers 409 (`RES-002`, with `Retry-After: 1`).
 The worker uses the fixed snapshot/chunk/event bounds and its own service
 credential; it does not inherit a caller-selected Resource Token's hourly
 quota. The existing Indexer workspace capacity and daily Memory-creation
@@ -480,13 +481,15 @@ pages and the run status `GET .../runs/{run}`) holds the target's Resource and C
 without waiting, for the length of its transaction; so do the human
 `/records` and `/runs/{run}/diff` reads, the feed configuration writes and
 the diff approval.
-The member's feed configuration reads (`/activity/feeds`,
-`/activity/feeds/{feed}`) hold the Resource row, and the feed management
-transitions hold the Context row and the target's management lock. The
-member's other activity reads, the run read `GET .../activity/runs/{run}`
-included, take none of them: they lock the caller's user, membership and
-installation rows and share the workspace row, and they read the index state
-without a lock, so polling them never stops a batch.
+The feed management transitions hold the Context row and the target's
+management lock. The member's activity reads, the feed configuration reads
+(`/activity/feeds`, `/activity/feeds/{feed}`) and the run read
+`GET .../activity/runs/{run}` included, take none of the target's rows: they
+lock the caller's user, membership and installation rows and share the
+workspace row with each other and with worker requests, and they read the
+schema and the index state without a lock, so polling them never stops a batch
+or a worker request. A change that needs the workspace row to itself waits
+until no activity read and no worker request holds it.
 
 A process stop during a drain (a deploy, a restart) leaves the target
 `running`. Its last batch commit refreshed `last_run_at`, so once that is older

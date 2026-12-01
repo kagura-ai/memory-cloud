@@ -46,17 +46,41 @@ than implying that no records or changes exist. A run that never committed
 leaves the list 30 days after its upload window closed (see
 [staged feed sync](staged-feed-sync.md), "Retention and rollback").
 
-Reads share the workspace row: parallel `GET`s from one browser or several
-members do not exclude each other, and neither do writes that only reference
-the workspace. An ownership transfer, role change, ownership-epoch change or
-workspace deletion still excludes them, and `POST /requests` keeps the row to
-itself. When the row is busy the request tries again for under a second before
-it answers 409 (`RES-002`), so a short holder such as a memory being saved in
-the same workspace no longer turns a read into a conflict. The two feed
-configuration reads (`/feeds`, `/feeds/{feed_id}`) also hold the
-installation's resource row for a moment, so they take turns with each other
-and with a feed configuration write instead of running side by side; the same
-retry keeps a parallel one from answering 409.
+Reads share the workspace row. The rule: a read holds the workspace row
+against anything that takes that row for itself, and against nothing else.
+Examples of what takes the row for itself, and so excludes an open read (not a
+complete list): an ownership transfer, a role change, an ownership-epoch
+change, a member being added or an invitation accepted, workspace deletion,
+account erasure or user deletion of the owner, a billing or entitlement
+delivery, a memory being saved, the creation of a sleep-enabled context, a
+management-grant request, a publication-domain claim, verification or
+scheduled check, the synchronization maintenance pass, a feed configuration
+write, a schema upgrade, a diff approval, a management control, resume
+confirm and reconnect, the owner's setup or unlink, and `POST /requests`.
+Examples of what does not: the worker's requests (token issuance, run
+creation, chunk upload, prepare, commit, abort, resume candidates, status
+reads), other reads (parallel `GET`s from one browser or several members),
+writes that only reference the workspace, an administrator's plan change and
+edits of the workspace's own settings. A read never delays a worker request,
+and a worker request never turns a read into a conflict. A change that needs
+the workspace row to itself waits until no read and no worker request holds
+it.
+
+When the row is taken for itself the request tries again for under a second
+before it answers 409 (`RES-002`), so a short holder such as a memory being
+saved in the same workspace does not turn a read into a conflict. A 409 for a
+held row carries `Retry-After: 1`: the same request succeeds once the other
+transaction ends. The body is the same `{"error":"RES-002"}` for every 409 on
+these routes, so the header is what tells a wait from a real conflict (such as
+more than 20 feeds). A script in a browser on another origin cannot read the
+header; such a caller repeats on the 409 itself. `POST /requests` keeps the
+row to itself and answers 409 while a worker request of the workspace runs.
+
+The two feed configuration reads (`/feeds`, `/feeds/{feed_id}`) take no
+further lock: they report the schema and the feeds from one snapshot of the
+committed state, so during a worker commit they show the feed revisions from
+before it. The overview's counts and management mode are each current when
+read, one after the other; a worker commit can land between them.
 
 The mode is independent of authentication state and allowance. A null mode
 means no effective ownership fence exists; an unenrolled legacy target that
@@ -84,6 +108,14 @@ Failure reasons are finite `index_pending` / `index_not_current` codes; raw
 indexer failures can contain source text and are never projected here.
 This is an observed SQL/index state, not a promise that the whole search
 service changed atomically or remains available after the snapshot.
+
+A run read answers one state of the run, although a worker request can commit
+while it runs. A commit of the run that lands during the read shows at the
+next read (until then the run reads as loaded, for example `prepared` with
+`not_committed`). A run whose feed gets a newer commit while its evidence is
+read is `superseded`, never `pending` or `failed` on account of that commit.
+`index_progress` is `{"indexed": 0, "total": 0}` for a run that is not
+`committed`.
 
 ### What a run read costs
 
