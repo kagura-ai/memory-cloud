@@ -96,7 +96,8 @@ def memory_not_current(creator: str | ColumnElement[str]) -> ColumnElement[bool]
     """A joined memory row that is not the record's current indexed row (#3069).
 
     ``creator`` is the context creator's id as text, the author every indexed
-    row carries.
+    row carries. A context without a creator (``NULL``) makes every joined row
+    not current: no row can carry an author that does not exist.
     """
     content = case(
         (func.pg_input_is_valid(Memory.content, "jsonb"), cast(Memory.content, JSONB)), else_=None
@@ -106,7 +107,7 @@ def memory_not_current(creator: str | ColumnElement[str]) -> ColumnElement[bool]
         Memory.resource_version.is_distinct_from(SyncRecord.version),
         Memory.embedding_status != "success",
         Memory.source != "resource_ingest",
-        Memory.user_id != creator,
+        Memory.user_id.is_distinct_from(creator),
         content.is_distinct_from(SyncRecord.payload),
     )
 

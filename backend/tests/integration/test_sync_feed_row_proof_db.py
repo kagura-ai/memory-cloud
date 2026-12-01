@@ -329,6 +329,53 @@ async def test_a_changed_context_creator_proves_the_whole_feed(rows, reads):
     assert reads == ["versions", "all"]
 
 
+async def test_a_context_without_creator_reads_failed_and_holds_nothing(rows, reads):
+    """``contexts.created_by`` is nullable: without a creator no indexed row
+    has its author, so the read answers what the proof answers (failed) and
+    keeps nothing, whether the creator is gone before the read or goes while
+    the whole feed is proved."""
+    row = await _indexed(rows, [product("one"), product("two")])
+    assert (await _member(rows, row["run_id"]))["state"] == "complete"
+    context = rows.target["context_id"]
+    async with rows.factory() as db:
+        creator = await db.scalar(
+            text("SELECT created_by FROM contexts WHERE id = :c"), {"c": context}
+        )
+    no_creator = "UPDATE contexts SET created_by = NULL WHERE id = :c"
+    try:
+        await _sql(rows, no_creator, c=context)
+        reads.clear()
+        assert (await _member(rows, row["run_id"]))["state"] == "failed"
+        assert reads == ["versions"]
+        assert await _canonical(rows) is False
+        assert rows.fid not in sync_feed_row_proof._held
+
+        # The statement itself counts every record with a row as failing.
+        async with rows.factory() as db:
+            installation = await db.get(SyncInstallation, rows.iid)
+            read = await sync_feed_row_proof._read(db, installation, rows.fid, None, prove_all=True)
+        assert read.creator is None
+        assert read.failing == set(read.versions)
+
+        # The creator goes between the version read and the whole-feed proof.
+        await _sql(rows, "UPDATE contexts SET created_by = :u WHERE id = :c", u=creator, c=context)
+        sync_feed_row_proof.forget()
+
+        async def drop_creator():
+            await _sql(rows, no_creator, c=context)
+
+        reads.hooks["before"] = drop_creator
+        reads.clear()
+        assert (await _member(rows, row["run_id"]))["state"] == "failed"
+        assert reads == ["versions", "all"]
+        assert rows.fid not in sync_feed_row_proof._held
+    finally:
+        await _sql(rows, "UPDATE contexts SET created_by = :u WHERE id = :c", u=creator, c=context)
+    reads.clear()
+    assert (await _member(rows, row["run_id"]))["state"] == "complete"
+    assert reads == ["versions", "all"]
+
+
 async def test_a_row_that_comes_and_goes_around_a_proof_is_not_carried(rows, reads):
     """The versions and the verdicts come from one statement: a row that
     exists only while the proof runs is part of the state the verdict is held
