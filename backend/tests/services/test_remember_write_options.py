@@ -134,6 +134,37 @@ async def test_remember_many_rolls_everything_back_when_one_item_fails(db_sessio
     quiet_write.release_memories_per_day.assert_awaited_once_with(_RESERVED)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("atomic", [True, False])
+async def test_each_batch_item_carries_its_own_user_fact_type_hint(db_session, quiet_write, atomic):
+    """#3068: the hint rides on the item it is about (a remember_batch item's
+    ``lint``), on the atomic and the per-item path alike."""
+    owner = f"o-{uuid4().hex[:6]}"
+    ws, ctx = await _scope(db_session, owner)
+    await db_session.commit()
+    requests = [
+        _req("The user has a knee injury and avoids long stair climbs at the station."),
+        _req("The user prefers green tea over coffee in the afternoon meetings.", type="learning"),
+        _req("JWT expiry caused intermittent 401s; fixed with refresh token rotation."),
+        _req("ユーザーは毎朝ジムに通っていて、平日の夜は予定を入れない。", type="memo"),
+        _req("The user works night shifts at a hospital on weekdays.", type="fact"),
+    ]
+    service = MemoryService(db_session)
+    write = {
+        "user_id": owner,
+        "client": "pytest",
+        "current_context_id": ctx.id,
+        "current_workspace_id": ws.id,
+    }
+    if atomic:
+        results = await service.remember_many(requests, **write)
+    else:
+        results = [await service.remember(request, **write) for request in requests]
+    subjects = [[h.subject for h in r.lint if h.code == "user_fact_type"] for r in results]
+    assert subjects == [["note"], ["learning"], [], ["memo"], []]
+    assert '"ユーザーは"' in next(h.hint for h in results[3].lint if h.code == "user_fact_type")
+
+
 # -------------------------------------------------------------- tags_normalize
 
 

@@ -38,6 +38,8 @@ from models.schemas import WriteLintHint
 from utils.event_dates import event_dates_from_details
 from utils.logger import get_logger
 from utils.tag_normalize import is_near_duplicate, is_specialisation, normalize_tag
+from utils.text import normalize_for_search
+from utils.tool_trigger import carries_tool_trigger
 
 logger = get_logger(__name__)
 
@@ -62,6 +64,30 @@ _NARRATIVE_OPENERS = re.compile(
     r"話し合った|打ち合わせ|会議(?:メモ|録)|本日は|今日は"
     r")",
     re.IGNORECASE,
+)
+
+
+# #3068: a summary that opens by stating something about the user. Every
+# English branch needs a verb or particle right after "user", so "The user
+# table has ...", "The user interface ..." and "User authentication flow ..."
+# stay silent; the Japanese branch needs a topic or subject particle, so
+# 「ユーザーの認証フロー」 stays silent too. Matched on the NFKC-normalized summary;
+# the longer verb forms come first so the hint quotes "can't", not "can".
+_USER_FACT_OPENING = re.compile(
+    r"^\s*(?:"
+    r"(?:the\s+)?user\s+(?:is|has|had|was|cannot|can't|can|needs?|wants?|prefers?|likes?|"
+    r"dislikes?|lives?|works?|feels?|said|says|mentioned|reports?|takes?|suffers?|doesn't|"
+    r"does|will|plans?)\b"
+    r"|ユーザー(?:は|が|も)"
+    r")",
+    re.IGNORECASE,
+)
+# Types under which such a summary is already where the recall's user facts
+# lane and Time Memory look for it, and the development types whose summaries
+# speak about "the user" of a workflow ("The user wants commits without ..."
+# as feedback). Compared lower-cased.
+_USER_FACT_SILENT_TYPES = frozenset(
+    {"fact", "preference", "event", "time", "feedback", "decision", "needs-decision"}
 )
 
 
@@ -175,6 +201,39 @@ def _event_date_hints(summary: str, content: str | None, details: Any) -> list[W
                 )
             ]
     return []
+
+
+def _user_fact_type_hints(
+    summary: str, memory_type: str | None, details: Any
+) -> list[WriteLintHint]:
+    """``user_fact_type``: the summary states something about the user, the type does not say so.
+
+    Fires only for a write that names its type (``remember`` and each
+    ``remember_batch`` item; ``update_memory`` passes none), when the type is
+    none of ``_USER_FACT_SILENT_TYPES``, the row is not a guardrail
+    (``details.tool_trigger``) and the normalized summary opens with
+    ``_USER_FACT_OPENING``. The hint quotes the matched opening, so the claim
+    is mechanical.
+    """
+    if not memory_type or memory_type.strip().lower() in _USER_FACT_SILENT_TYPES:
+        return []
+    if carries_tool_trigger(details):
+        return []
+    found = _USER_FACT_OPENING.match(normalize_for_search(summary) or "")
+    if found is None:
+        return []
+    opening = found.group(0).strip()
+    return [
+        WriteLintHint(
+            code="user_fact_type",
+            hint=(
+                f"summary opens with \"{opening}\" but type is '{memory_type}'. What the user "
+                "says about themself is typed 'fact' (a condition, constraint or circumstance), "
+                "'preference' or 'event'. update_memory(type=...) changes it."
+            ),
+            subject=memory_type,
+        )
+    ]
 
 
 def _summary_hints(summary: str) -> list[WriteLintHint]:
@@ -291,6 +350,7 @@ async def lint_write(
     checked_tags: list[str] | None = None,
     content: str | None = None,
     details: Any = None,
+    memory_type: str | None = None,
 ) -> list[WriteLintHint]:
     """Advisory recall-ability hints for a just-written memory.
 
@@ -309,7 +369,11 @@ async def lint_write(
             ``no_tags``.
         content: The content as stored, for ``event_date_mismatch`` (#2752).
         details: The details as stored (``event_phrase``, ``observed_at``,
-            ``event_direction``), for ``event_date_mismatch``.
+            ``event_direction``), for ``event_date_mismatch``; and
+            ``tool_trigger``, which silences ``user_fact_type``.
+        memory_type: The type as written, for ``user_fact_type`` (#3068). Only
+            a create passes it; ``update_memory`` lints the row's current state
+            and would repeat the hint on every tag edit.
 
     Returns:
         Up to ``MAX_HINTS`` hints, or an empty list when the write looks fine —
@@ -318,6 +382,8 @@ async def lint_write(
     """
     try:
         hints = _summary_hints(summary)
+        # Ahead of the tag hints, so MAX_HINTS cannot cut it.
+        hints.extend(_user_fact_type_hints(summary, memory_type, details))
         hints.extend(_event_date_hints(summary, content, details))
 
         tag_list = [t for t in (tags or []) if isinstance(t, str) and t]

@@ -10,6 +10,7 @@ Two properties matter more than coverage of the individual rules:
 """
 
 import ast
+import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -979,3 +980,179 @@ class TestEventDateMismatch:
     async def test_a_well_formed_write_stays_silent(self):
         summary = "Shipped the new parser last week (2024-03-04..2024-03-10) after review."
         assert await _event_lint(summary, dict(LAST_WEEK)) == []
+
+
+# ------------------------------------------------------------ #3068 user_fact_type
+
+KNEE = "The user has a knee injury and avoids long stair climbs at the station."
+
+
+async def _typed_lint(summary=KNEE, memory_type="note", details=None, tags=None, vocabulary=None):
+    db = _db_with_vocabulary(vocabulary if vocabulary is not None else {"auth": 12})
+    return await lint_write(
+        db,
+        workspace_id=WS,
+        context_id=CTX,
+        user_id=USER,
+        summary=summary,
+        tags=tags if tags is not None else ["auth"],
+        details=details,
+        memory_type=memory_type,
+    )
+
+
+def _user_fact(hints):
+    return [h for h in hints if h.code == "user_fact_type"]
+
+
+class TestUserFactType:
+    """A summary that states something about the user, typed as something else (#3068)."""
+
+    @pytest.mark.asyncio
+    async def test_a_statement_about_the_user_typed_note_draws_one_hint(self):
+        (hint,) = _user_fact(await _typed_lint())
+        assert hint.subject == "note"
+        assert hint.replacement is None
+        assert hint.hint == (
+            "summary opens with \"The user has\" but type is 'note'. What the user says "
+            "about themself is typed 'fact' (a condition, constraint or circumstance), "
+            "'preference' or 'event'. update_memory(type=...) changes it."
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_type_is_quoted_as_written(self):
+        (hint,) = _user_fact(await _typed_lint(memory_type="Learning"))
+        assert hint.subject == "Learning"
+        assert "type is 'Learning'" in hint.hint
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "memory_type", ["fact", "preference", "event", "time", "FACT", " Fact "]
+    )
+    async def test_the_user_facing_types_are_silent(self, memory_type):
+        assert _user_fact(await _typed_lint(memory_type=memory_type)) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("memory_type", ["feedback", "decision", "needs-decision", "Decision"])
+    async def test_the_development_types_are_exempt(self, memory_type):
+        assert _user_fact(await _typed_lint(memory_type=memory_type)) == []
+
+    @pytest.mark.asyncio
+    async def test_no_type_means_no_rule(self):
+        """``update_memory`` passes no type: it lints the row's current state."""
+        assert _user_fact(await _typed_lint(memory_type=None)) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "summary",
+        [
+            "User authentication flow uses JWT with refresh token rotation in the API.",
+            "The user table has 3 indexes on email, user_id and the workspace column.",
+            "The user interface shows the cost page with one row per ledger source.",
+            "ユーザーの認証フローは JWT とリフレッシュトークンのローテーションで動く。",
+            "Users have to sign in again after the token expiry window passes.",
+            "The username field is unique per workspace and case-insensitive.",
+            GOOD_SUMMARY,
+        ],
+    )
+    async def test_ordinary_writes_that_mention_a_user_stay_silent(self, summary):
+        assert _user_fact(await _typed_lint(summary=summary)) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("summary", "opening"),
+        [
+            ("ユーザーは膝を痛めていて、階段の多い経路を避けている。", "ユーザーは"),
+            ("ユーザーが毎朝ジムに通っていることが分かった。", "ユーザーが"),
+            ("user prefers dark roast coffee and avoids anything sweet.", "user prefers"),
+            ("The user can't eat peanuts and carries an epinephrine pen.", "The user can't"),
+            ("The user cannot drive at night because of poor eyesight.", "The user cannot"),
+            ("  The User works night shifts at a hospital on weekdays.", "The User works"),
+            ("THE USER LIVES IN OSAKA WITH TWO CATS AND A SMALL GARDEN.", "THE USER LIVES"),
+            (
+                "Ｔｈｅ ｕｓｅｒ needs a wheelchair-accessible route to the office.",
+                "The user needs",
+            ),
+        ],
+    )
+    async def test_the_opening_is_matched_and_quoted(self, summary, opening):
+        (hint,) = _user_fact(await _typed_lint(summary=summary))
+        assert hint.hint.startswith(f"summary opens with \"{opening}\" but type is 'note'.")
+
+    @pytest.mark.asyncio
+    async def test_a_guardrail_row_is_silent(self):
+        details = {"tool_trigger": {"tools": ["Bash"], "match": "git push"}}
+        assert _user_fact(await _typed_lint(details=details)) == []
+        # A stored ``tool_trigger: null`` is not a guardrail.
+        assert len(_user_fact(await _typed_lint(details={"tool_trigger": None}))) == 1
+
+    @pytest.mark.asyncio
+    async def test_max_hints_cannot_cut_it(self):
+        """It sits right after the summary rules, ahead of the tag rules."""
+        vocabulary = {f"tag-{i}": i + 1 for i in range(30)}
+        hints = await _typed_lint(
+            summary="The user has a bad knee.",  # summary_short as well
+            tags=[f"tag{i}" for i in range(30)],
+            vocabulary=vocabulary,
+        )
+        assert len(hints) == MAX_HINTS
+        codes = [h.code for h in hints]
+        assert codes[:2] == ["summary_short", "user_fact_type"]
+
+    @pytest.mark.asyncio
+    async def test_the_rule_raising_yields_no_hints(self):
+        with patch("services.write_lint._user_fact_type_hints", side_effect=RuntimeError("boom")):
+            assert await _typed_lint() == []
+
+    @pytest.mark.asyncio
+    async def test_the_service_passes_the_type_through(self):
+        from services.memory_service import MemoryService
+
+        with patch("services.write_lint.lint_write", new=AsyncMock(return_value=[])) as spy:
+            await MemoryService(MagicMock())._lint_write(
+                workspace_id=WS,
+                context_id=CTX,
+                user_id=USER,
+                summary=KNEE,
+                tags=["auth"],
+                memory_type="note",
+            )
+        assert spy.await_args.kwargs["memory_type"] == "note"
+
+    def test_remember_passes_the_type_and_update_memory_does_not(self):
+        """Only the create path lints the type: an update lints the row's current
+        state and would repeat the hint on every tag edit."""
+        import services.memory_service as memory_service
+
+        tree = ast.parse(Path(memory_service.__file__).read_text(encoding="utf-8"))
+        typed: dict[str, list[bool]] = {}
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.AsyncFunctionDef):
+                continue
+            for node in ast.walk(fn):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "_lint_write"
+                ):
+                    passes = any(kw.arg == "memory_type" for kw in node.keywords)
+                    typed.setdefault(fn.name, []).append(passes)
+        assert typed.pop("_finish_remember") == [True]
+        assert "_in_place_updated" in typed  # the update_memory lint site
+        assert all(not passes for calls in typed.values() for passes in calls), typed
+
+    def test_the_hint_survives_the_google_scrub_without_its_tool_pointer(self):
+        from mcp.types import TextContent
+
+        from mcp_server.tools._google_profile import scrub_google_reply
+        from services.write_lint import _user_fact_type_hints
+
+        (hint,) = _user_fact_type_hints(KNEE, "note", None)
+        reply = {"status": "success", "lint": [{"code": hint.code, "hint": hint.hint}]}
+        (out,) = scrub_google_reply("remember", [TextContent(type="text", text=json.dumps(reply))])
+        scrubbed = json.loads(out.text)["lint"][0]["hint"]
+        assert scrubbed == (
+            "summary opens with \"The user has\" but type is 'note'. What the user says "
+            "about themself is typed 'fact' (a condition, constraint or circumstance), "
+            "'preference' or 'event'."
+        )
