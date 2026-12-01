@@ -26,7 +26,7 @@ from tests.integration.test_alembic_migrations import (
     _upgrade_to,
 )
 
-PRIOR = "f71_3020_supersede_apply_switch"
+PRIOR = "f72_3060_usage_epoch"
 F73 = "f73_3068_llm_log_user_fact"
 F74 = "f74_3068_user_fact_mark"
 

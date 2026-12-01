@@ -29,7 +29,7 @@ Downgrade restores the previous CHECK ``NOT VALID`` and keeps the ledger rows
 row exists.
 
 Revision ID: f73_3068_llm_log_user_fact
-Revises: f71_3020_supersede_apply_switch
+Revises: f72_3060_usage_epoch
 """
 
 import sqlalchemy as sa
@@ -38,7 +38,7 @@ from alembic import op
 from db.migration_helpers import commit_point, validate_constraint
 
 revision: str = "f73_3068_llm_log_user_fact"
-down_revision: str | None = "f71_3020_supersede_apply_switch"
+down_revision: str | None = "f72_3060_usage_epoch"
 branch_labels: str | None = None
 depends_on: str | None = None
 

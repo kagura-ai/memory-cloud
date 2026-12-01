@@ -4662,7 +4662,7 @@ A deployment restored before this release and never repaired (v0.188.0 logs `pub
 
 ### The user-fact mark (#3068)
 
-1. **Migration.** Run `alembic upgrade head` **before** starting the new code: the new code reads the two new columns wherever it loads a memory row. Two revisions:
+1. **Migration.** Run `alembic upgrade head` **before** starting the new code: the new code reads the two new columns wherever it loads a memory row. Two revisions, after `f72_3060_usage_epoch` ([usage export epoch](#v01890-usage-export-epoch-3060)):
    - `f73_3068_llm_log_user_fact` widens the CHECK `valid_llm_call_log_caller` with `'user_fact_mark'` (appended). The drop and the `ADD CONSTRAINT ... NOT VALID` take a brief `ACCESS EXCLUSIVE` lock on `llm_call_log` (no scan); the VALIDATE then runs in a transaction of its own under `SHARE UPDATE EXCLUSIVE` (reads and writes continue). Its downgrade restores the previous CHECK, keeps the ledger rows and validates only when none of them is a `user_fact_mark` row.
    - `f74_3068_user_fact_mark` adds the nullable columns `memories.user_fact` (boolean) and `memories.user_fact_digest` (32 characters): no default, no backfill, no index; a catalog change, no rewrite or scan, under a brief `ACCESS EXCLUSIVE` lock on `memories` within the migration `lock_timeout` (behind a long transaction on `memories` the upgrade fails fast: run it again). It starts after `f73` committed, so the lock on `memories` is never held while waiting for `llm_call_log`. Its downgrade drops both columns.
 
