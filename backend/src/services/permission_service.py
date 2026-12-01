@@ -1731,3 +1731,84 @@ async def gate_llm_selector_change(
     if turning_on:
         await ensure_llm_selector_capacity(perm_service.db, context_id)
     return update
+
+
+USER_FACTS_LANE_OWNER_ONLY_MESSAGE = (
+    "Only the context owner or a workspace owner/admin can change user_facts_lane "
+    "while the deployment's user-fact mark is on"
+)
+
+
+def user_facts_lane_owner_only() -> bool:
+    """Whether changing ``user_facts_lane`` takes the context owner (#3068).
+
+    True while the deployment's user-fact mark runs (``USER_FACT_MARK_MODE=llm``
+    on the Qdrant store, ``user_fact_mark.mark_enabled``): the lane switch is
+    then what sends the context's memory text to the judge model. With the mark
+    off the switch keeps the role of the other search settings (#3014).
+    """
+    from services.user_fact_mark import mark_enabled
+
+    return mark_enabled()
+
+
+async def check_user_facts_lane_change(
+    perm_service: PermissionService, user_id: str, context_id: UUID
+) -> None:
+    """Require the context owner to change ``user_facts_lane`` while the mark is on.
+
+    The twin of :func:`check_llm_selector_change` (#2144): with the user-fact
+    mark on, turning the lane on sends the text of the context's memories
+    (every member's) to the deployment's judge model, so a change of the
+    stored value (either way) takes ``check_context_owner``. With the mark off
+    it asks nothing.
+
+    Raises:
+        AuthorizationError: 403 (``AUTH-101``) for anyone below context owner
+            while the mark is on.
+    """
+    if not user_facts_lane_owner_only():
+        return
+    try:
+        # The write check before this one carries the capacity decision.
+        await perm_service.check_context_owner(user_id, context_id, capacity=CapacityPolicy.ALLOWED)
+    except AuthorizationError as exc:
+        raise AuthorizationError(
+            USER_FACTS_LANE_OWNER_ONLY_MESSAGE, reason="user_facts_lane_owner_only"
+        ) from exc
+
+
+async def gate_user_facts_lane_change(
+    perm_service: PermissionService,
+    user_id: str,
+    context_id: UUID,
+    update: ContextSearchConfigUpdate,
+    *,
+    current_enabled: bool,
+) -> ContextSearchConfigUpdate:
+    """Apply the #3068 owner rule for ``user_facts_lane`` to a search-config update.
+
+    With the mark off the update is returned as it is (the #3014 behaviour:
+    any owner or editor may send the switch). With the mark on, a request whose
+    ``user_facts_lane`` differs from the stored value needs the context owner
+    (:func:`check_user_facts_lane_change`); one that omits it, or sends the
+    stored value, is not a change and the field is dropped from the update, so
+    the write never touches the switch (a concurrent owner change is not
+    overwritten by it). No plan gate and no cap.
+
+    Returns:
+        The update to apply (``update`` itself, or a copy without the switch).
+
+    Raises:
+        AuthorizationError: 403 (``AUTH-101``) when the mark is on, the switch
+            changes and the caller is not the context owner or a workspace
+            owner/admin.
+    """
+    if "user_facts_lane" not in update.model_fields_set or not user_facts_lane_owner_only():
+        return update
+    if update.user_facts_lane == current_enabled:
+        return ContextSearchConfigUpdate(
+            **update.model_dump(exclude_unset=True, exclude={"user_facts_lane"})
+        )
+    await check_user_facts_lane_change(perm_service, user_id, context_id)
+    return update

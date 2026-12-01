@@ -32,8 +32,11 @@ from services.permission_service import (
     PermissionService,
     check_content_chunks_change,
     check_llm_selector_change,
+    check_user_facts_lane_change,
     gate_content_chunks_change,
     gate_llm_selector_change,
+    gate_user_facts_lane_change,
+    user_facts_lane_owner_only,
 )
 from services.search_service import resolve_fusion
 from utils.exceptions import AuthorizationError, MemoryCloudException
@@ -237,8 +240,10 @@ async def update_context_search_config(
     ``content_chunks_enabled`` and ``llm_selector_enabled``: changing either
     (on or off) takes the context owner or a workspace owner/admin, since
     turning it on sends memory content to the embedding and rerank providers
-    (#2015) or to the deployment's judge model at recall time (#2144). Sending
-    the stored value is not a change and is allowed.
+    (#2015) or to the deployment's judge model at recall time (#2144). While
+    the deployment's user-fact mark is on, ``user_facts_lane`` follows the same
+    rule (#3068): the lane switch then sends the context's memory text to the
+    judge model. Sending the stored value is not a change and is allowed.
 
     Args:
         context_id: Context UUID
@@ -291,6 +296,16 @@ async def update_context_search_config(
         # #2015: changing content_chunks_enabled takes the context owner (or a
         # workspace owner/admin); the stored value is a no-op and not written.
         current = await repo.get_by_context(context_id)
+        # #3068: while the user-fact mark is on, changing user_facts_lane takes
+        # the context owner too. First: it takes no lock, so an editor's 403
+        # never reaches the cap locks of the two gates below.
+        update_data = await gate_user_facts_lane_change(
+            perm_service,
+            user_id,
+            context_id,
+            update_data,
+            current_enabled=getattr(current, "user_facts_lane", False) is True,
+        )
         # Fail closed: a missing row is the default (off), so the gate always
         # runs before any write path is reached.
         current_enabled = current is not None and current.content_chunks_enabled is True
@@ -366,7 +381,9 @@ async def reset_context_search_config(
       the context owner or a workspace owner/admin (#2015)
     - llm_selector_enabled: false — on the same rule (#2144)
     - fusion: 'auto' (#2980)
-    - user_facts_lane: false (#3014)
+    - user_facts_lane: false (#3014) — while the deployment's user-fact mark
+      is on and the lane is on, that is a change and takes the context owner
+      or a workspace owner/admin (#3068)
 
     Args:
         context_id: Context UUID
@@ -378,8 +395,9 @@ async def reset_context_search_config(
 
     Raises:
         HTTPException: 403 if content_chunks_enabled or llm_selector_enabled
-            is on and the caller is not the context owner, 404 if context not
-            found, 500 on error
+            is on (or user_facts_lane, while the user-fact mark is on) and the
+            caller is not the context owner, 404 if context not found, 500 on
+            error
     """
     user_id = user.get("user_id")
     logger.info("reset_search_config_requested", user_id=user_id, context_id=str(context_id))
@@ -407,10 +425,19 @@ async def reset_context_search_config(
         selector_on = current is not None and current.llm_selector_enabled is True
         if selector_on:
             await check_llm_selector_change(perm_service, user_id, context_id)
+        # #3068: while the user-fact mark is on, the user facts lane on the
+        # same rule; with the mark off the reset turns it off as before.
+        lane_on = getattr(current, "user_facts_lane", False) is True
+        lane_owner_only = user_facts_lane_owner_only()
+        if lane_on and lane_owner_only:
+            await check_user_facts_lane_change(perm_service, user_id, context_id)
         config = await repo.reset_to_default(
             context_id,
             reset_content_chunks=chunks_on,
             reset_llm_selector=selector_on,
+            # Mark on and the lane off: not a change, so not written (a
+            # concurrent owner enable is not undone by an editor's reset).
+            reset_user_facts_lane=lane_on or not lane_owner_only,
         )
 
         logger.info("reset_search_config_success", user_id=user_id, context_id=str(context_id))

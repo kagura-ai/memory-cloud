@@ -157,6 +157,8 @@ async def test_an_editor_reset_with_the_flag_off_leaves_the_flag_alone():
     assert repo.reset_to_default.await_args.kwargs == {
         "reset_content_chunks": False,
         "reset_llm_selector": False,
+        # #3068: mark off (the default), so the lane resets as released.
+        "reset_user_facts_lane": True,
     }
 
 
@@ -167,6 +169,8 @@ async def test_an_owner_reset_turns_the_flag_off():
     assert repo.reset_to_default.await_args.kwargs == {
         "reset_content_chunks": True,
         "reset_llm_selector": False,
+        # #3068: mark off (the default), so the lane resets as released.
+        "reset_user_facts_lane": True,
     }
 
 
