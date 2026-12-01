@@ -1599,6 +1599,7 @@ describe("GATE_SPECS key space (#1645)", () => {
     "content_chunks",
     "llm_selector",
     "operation_history",
+    "user_fact_mark",
   ];
 
   it("every plan GateKey is a server feature key", () => {

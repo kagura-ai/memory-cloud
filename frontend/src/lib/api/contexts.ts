@@ -228,6 +228,11 @@ export interface ContextSearchConfig {
   // #3014: the user facts lane switch. Optional — a backend predating it
   // omits it, and the switch is then hidden (nothing is sent).
   user_facts_lane?: boolean;
+  // #3076: whether the deployment runs the user-fact mark for this context's
+  // workspace — "plan": gated by plan and the plan lacks it (the lane returns
+  // fact memories only, no text goes to the judge model); null when the
+  // server could not tell. Optional — a backend predating it omits it.
+  user_fact_mark_state?: UserFactMarkState | null;
   created_at: string;
   updated_at: string;
 }
@@ -238,6 +243,10 @@ export type ContentChunksDisabledReason =
 
 /** Why the LLM selector toggle cannot be turned on, or the selector is inactive. */
 export type LlmSelectorDisabledReason = "permission" | "plan" | "cap";
+
+/** #3076: whether the deployment runs the user-fact mark for a context's
+ * workspace (off / on / plan). */
+export type UserFactMarkState = "off" | "on" | "plan";
 
 /** #2980: a context's fusion setting. */
 export type ContextFusion = "auto" | "rrf" | "weighted";
