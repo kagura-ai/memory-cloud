@@ -44,6 +44,7 @@ from cli import (  # noqa: E402
     sweep_orphan_objects,
     sweep_orphan_vectors,
     transfer_context_creator,
+    user_fact_backfill,
 )
 from cli._oneshot import INSECURE_QDRANT_WARNING, configure_logging  # noqa: E402
 
@@ -155,6 +156,7 @@ _CLI_ARGV = [
     (rekey_erasure_pseudonyms, []),
     (rekey_encrypted_secrets, []),
     (supersede_catch_up, ["--context", "00000000-0000-0000-0000-000000000003"]),
+    (user_fact_backfill, ["--context", "00000000-0000-0000-0000-000000000007"]),
     (
         beta_invite_batches,
         [
