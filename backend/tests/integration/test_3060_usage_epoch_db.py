@@ -236,6 +236,61 @@ async def test_counter_behind_raises_and_the_cursor_continues(maker):
     assert decode_cursor(everything.next_cursor).epoch == result.new_epoch
 
 
+@pytest.mark.parametrize(
+    "witness",
+    ["mark_without_events", "mark_above_ordinary_events", "event_without_mark"],
+)
+async def test_each_stored_position_alone_raises_once(maker, witness):
+    """The signal has two inputs, the current epoch's events and the purge
+    mark; each one alone shows a restore. A restore after retention purged
+    every event (or with only events below the new counter) leaves the mark
+    as the only witness. A mark of an older epoch never counts: it stays
+    above the counter after the raise and must not raise again."""
+    if witness == "mark_above_ordinary_events":
+        await _insert(maker)
+    _, next_txid = await _snapshot(maker)
+    witness_txid = next_txid + AHEAD
+    if witness == "event_without_mark":
+        await _insert(maker, txid=witness_txid)
+    else:
+        async with maker() as s:
+            await s.execute(
+                update(PublicMcpUsageRetention)
+                .where(PublicMcpUsageRetention.id == 1)
+                .values(purged_through_txid=witness_txid, purged_through_id=0)
+            )
+            await s.commit()
+    async with maker() as s:
+        state = await read_epoch_state(s)
+    assert state.epoch == 0
+    assert state.stored_max_txid == witness_txid
+    assert state.counter_behind
+
+    result = await ensure_usage_epoch(maker)
+    assert result is not None and result.raised and result.old_epoch == 0
+    # The epoch-0 positions are still above the counter; they no longer count.
+    async with maker() as s:
+        after = await read_epoch_state(s)
+    assert after.epoch == result.new_epoch
+    assert not after.counter_behind
+    assert await ensure_usage_epoch(maker) is None
+    assert await _stored_epoch(maker) == result.new_epoch
+
+    # A reader restarting from the purge mark (or holding a cursor at the
+    # restored event) receives a later event.
+    if witness == "event_without_mark":
+        restart = encode_cursor(UsageCursor(0, witness_txid, MAX_BIGINT))
+    else:
+        restart = encode_cursor(after.mark)
+        assert after.mark == UsageCursor(0, witness_txid, 0)
+    new_epoch, new_txid, _ = await _insert(maker)
+    assert new_epoch == result.new_epoch
+    await _wait_sealed(maker, new_txid)
+    page = await _page(maker, cursor=restart)
+    assert len(page.events) == 1
+    assert (await _page(maker, cursor=page.next_cursor)).events == []
+
+
 async def test_a_normal_check_changes_nothing(maker):
     await _insert(maker)
     async with maker() as s:
