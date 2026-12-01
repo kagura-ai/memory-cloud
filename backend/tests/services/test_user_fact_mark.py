@@ -281,64 +281,141 @@ def test_live_and_bulk_count_on_separate_keys():
 # --------------------------------------------------------- one judgement
 
 
-class _Run:
-    """``mark_memory`` against a scripted row, with every side effect recorded."""
+class _Db:
+    """A session over one shared row and its point.
+
+    A locking read takes the row lock (an asyncio lock) and is answered with
+    the row as it is then; an UPDATE is held until ``commit``, which applies
+    it and releases the lock (``rollback`` drops it). Every step is recorded
+    in the order it ran.
+    """
+
+    def __init__(self, shared: _Shared) -> None:
+        self.shared = shared
+        self.locked = False
+        self.pending: dict[str, Any] = {}
+
+    async def execute(self, stmt: Any) -> Any:
+        from sqlalchemy.sql.dml import Update
+
+        shared = self.shared
+        if isinstance(stmt, Update):
+            params = stmt.compile().params
+            self.pending = {k: params[k] for k in ("user_fact", "user_fact_digest")}
+            shared.calls.append(("row", params["user_fact"], params["user_fact_digest"]))
+            return MagicMock()
+        if getattr(stmt, "_for_update_arg", None) is not None and not self.locked:
+            await shared.lock.acquire()
+            self.locked = True
+            shared.calls.append(("lock",))
+            if shared.on_lock is not None:
+                shared.on_lock(shared.row)
+        snapshot = SimpleNamespace(**vars(shared.row))
+        result = MagicMock()
+        result.scalar_one_or_none = MagicMock(return_value=snapshot)
+        result.one_or_none = MagicMock(return_value=snapshot)
+        return result
+
+    def _release(self) -> None:
+        self.pending = {}
+        if self.locked:
+            self.locked = False
+            self.shared.lock.release()
+
+    async def commit(self) -> None:
+        for key, value in self.pending.items():
+            setattr(self.shared.row, key, value)
+        self.shared.calls.append(("commit",))
+        self._release()
+
+    async def rollback(self) -> None:
+        self.shared.calls.append(("rollback",))
+        self._release()
+
+
+class _Shared:
+    """``mark_memory`` runs against one scripted row and its point payload."""
 
     def __init__(self, memory: SimpleNamespace, **kw: Any) -> None:
-        self.memory = memory
+        self.row = memory
         self.lane_on = kw.get("lane_on", True)
         self.provider = kw.get("provider", "openai")
         self.under_cap = kw.get("under_cap", True)
         self.judge_result = kw.get("judge", "true")
         self.payload_ok = kw.get("payload_ok", True)
-        self.write_result = kw.get("write", (True, False))
+        # Called with the row when a locking read takes the lock: another
+        # writer's change committed just before it.
+        self.on_lock = kw.get("on_lock")
+        # Called before a payload write is applied (it may run other tasks).
+        self.before_payload = kw.get("before_payload")
+        self.judge_fn = kw.get("judge_fn")
+        self.payload: bool | None = None
         self.calls: list[tuple] = []
+        self.lock = asyncio.Lock()
 
-    async def run(self, lane: str = "live") -> str:
-        db = MagicMock()
-        result = MagicMock()
-        result.scalar_one_or_none = MagicMock(return_value=self.memory)
-        db.execute = AsyncMock(return_value=result)
-        db.commit = AsyncMock(side_effect=lambda: self.calls.append(("commit",)))
+    async def sessions(self):
+        yield _Db(self)
 
-        async def sessions():
-            yield db
+    def patches(self):
+        from contextlib import ExitStack
 
         async def judge(_db, *, config, memory, lane):
             self.calls.append(("judge", lane))
+            if self.judge_fn is not None:
+                return await self.judge_fn(memory), None
             return self.judge_result, None
 
         async def set_payload(_db, point, value):
+            if self.before_payload is not None:
+                await self.before_payload(value)
             self.calls.append(("payload", value))
+            if self.payload_ok:
+                self.payload = value
             return self.payload_ok
-
-        async def write(_db, memory_id, *, verdict, digest):
-            self.calls.append(("row", verdict, digest))
-            return self.write_result
 
         async def cap(workspace_id, max_calls, lane):
             self.calls.append(("cap", max_calls, lane))
             return self.under_cap
 
         config = SimpleNamespace(sleep_llm_provider=self.provider, sleep_llm_model="m")
-        with (
-            patch.object(user_fact_mark, "mark_enabled", return_value=True),
-            patch.object(user_fact_mark, "_lane_on", AsyncMock(return_value=self.lane_on)),
-            patch.object(user_fact_mark, "_judge", judge),
-            patch.object(user_fact_mark, "_set_payload", set_payload),
-            patch.object(user_fact_mark, "_write_verdict", write),
-            patch.object(user_fact_mark, "_under_daily_cap", cap),
-            patch("neural.config.NeuralMemoryConfig.from_db", AsyncMock(return_value=config)),
-            patch("config.settings.get_settings", return_value=_settings()),
-            patch("services.resource_indexer.owns_resource_point", return_value=False),
-            patch.object(user_fact_mark, "logger") as self.log,
-        ):
-            return await user_fact_mark.mark_memory(
-                self.memory.id, lane=lane, session_factory=sessions
-            )  # type: ignore[arg-type]
+        stack = ExitStack()
+        stack.enter_context(patch.object(user_fact_mark, "mark_enabled", return_value=True))
+        stack.enter_context(
+            patch.object(user_fact_mark, "_lane_on", AsyncMock(return_value=self.lane_on))
+        )
+        stack.enter_context(patch.object(user_fact_mark, "_judge", judge))
+        stack.enter_context(patch.object(user_fact_mark, "_set_payload", set_payload))
+        stack.enter_context(patch.object(user_fact_mark, "_under_daily_cap", cap))
+        stack.enter_context(
+            patch("neural.config.NeuralMemoryConfig.from_db", AsyncMock(return_value=config))
+        )
+        stack.enter_context(patch("config.settings.get_settings", return_value=_settings()))
+        stack.enter_context(
+            patch("services.resource_indexer.owns_resource_point", return_value=False)
+        )
+        self.log = stack.enter_context(patch.object(user_fact_mark, "logger"))
+        return stack
+
+    async def mark(self, lane: str = "live") -> str:
+        return await user_fact_mark.mark_memory(
+            self.row.id,
+            lane=lane,  # type: ignore[arg-type]
+            session_factory=self.sessions,
+        )
+
+    async def run(self, lane: str = "live") -> str:
+        with self.patches():
+            return await self.mark(lane)
 
     def kinds(self) -> list[str]:
         return [c[0] for c in self.calls]
+
+    def writes(self) -> list[tuple]:
+        """The steps of the write: lock, payload, row, commit or rollback."""
+        return [c for c in self.calls if c[0] not in ("cap", "judge")][1:]
+
+
+_Run = _Shared
 
 
 @pytest.mark.asyncio
@@ -379,10 +456,22 @@ async def test_a_text_judged_before_makes_no_call():
 
 
 @pytest.mark.asyncio
-async def test_a_valid_true_row_reasserts_its_payload_without_a_call():
+async def test_a_valid_true_row_reasserts_its_payload_without_a_call_under_the_row_lock():
     run = _Run(_memory(user_fact=True, user_fact_digest=_digest()))
     assert await run.run() == "reasserted"
-    assert run.calls == [("payload", True)]
+    assert run.calls == [("lock",), ("payload", True), ("commit",)]
+    assert run.payload is True
+
+
+@pytest.mark.asyncio
+async def test_a_reassert_writes_nothing_when_the_mark_no_longer_holds_under_the_lock():
+    def edit(row):
+        row.summary = "Shopping list"
+
+    run = _Run(_memory(user_fact=True, user_fact_digest=_digest()), on_lock=edit)
+    assert await run.run() == "judged_before"
+    assert run.calls == [("lock",), ("rollback",)]
+    assert run.payload is None
 
 
 @pytest.mark.asyncio
@@ -414,13 +503,19 @@ async def test_no_provider_no_call():
 
 
 @pytest.mark.asyncio
-async def test_true_writes_the_payload_first_then_the_row():
+async def test_true_writes_the_payload_first_then_the_row_under_one_lock():
     run = _Run(_memory())
     assert await run.run() == "marked"
-    # The session is released before the model round trip.
-    assert run.kinds() == ["cap", "commit", "judge", "payload", "row"]
-    assert run.calls[3] == ("payload", True)
-    assert run.calls[4] == ("row", True, _digest())
+    # The session is released before the model round trip; the payload and
+    # the row are written while the row lock is held, the payload first.
+    assert run.kinds()[:3] == ["cap", "commit", "judge"]
+    assert run.writes() == [
+        ("lock",),
+        ("payload", True),
+        ("row", True, _digest()),
+        ("commit",),
+    ]
+    assert run.row.user_fact is True and run.row.user_fact_digest == _digest()
 
 
 @pytest.mark.asyncio
@@ -428,35 +523,53 @@ async def test_true_with_no_payload_target_writes_nothing_to_the_row():
     run = _Run(_memory(), payload_ok=False)
     assert await run.run() == "payload_failed"
     assert "row" not in run.kinds()
+    assert run.writes()[-1] == ("rollback",)
+    assert run.row.user_fact is None
 
 
 @pytest.mark.asyncio
-async def test_true_after_an_edit_during_the_call_writes_nothing_and_reverts_the_payload():
-    run = _Run(_memory(), write=(False, False))
+async def test_true_after_an_edit_during_the_call_writes_nothing_at_all():
+    def edit(row):
+        row.summary = "Shopping list"
+
+    run = _Run(_memory(), on_lock=edit)
     assert await run.run() == "text_changed"
-    assert [c for c in run.calls if c[0] in ("payload", "row")] == [
-        ("payload", True),
-        ("row", True, _digest()),
-        ("payload", False),
-    ]
+    # The text is compared under the lock before anything is written, so no
+    # payload is set and none has to be set back.
+    assert run.writes() == [("lock",), ("rollback",)]
+    assert run.payload is None
+    assert run.row.user_fact is None
 
 
 @pytest.mark.asyncio
 async def test_false_writes_the_row_and_no_payload_when_it_was_not_true():
-    run = _Run(_memory(), judge="false", write=(True, False))
+    run = _Run(_memory(), judge="false")
     assert await run.run() == "unmarked"
-    assert [c for c in run.calls if c[0] in ("payload", "row")] == [("row", False, _digest())]
+    assert run.writes() == [("lock",), ("row", False, _digest()), ("commit",)]
 
 
 @pytest.mark.asyncio
-async def test_false_on_a_row_that_was_true_writes_the_row_then_the_payload():
+async def test_false_on_a_row_that_was_true_sets_the_payload_before_the_lock_is_released():
     run = _Run(_memory(user_fact=True, user_fact_digest=_digest("old", "")), judge="false")
-    run.write_result = (True, True)
     assert await run.run() == "unmarked"
-    assert [c for c in run.calls if c[0] in ("payload", "row")] == [
+    assert run.writes() == [
+        ("lock",),
         ("row", False, _digest()),
         ("payload", False),
+        ("commit",),
     ]
+    assert run.payload is False
+
+
+@pytest.mark.asyncio
+async def test_false_after_an_edit_during_the_call_writes_nothing():
+    def edit(row):
+        row.summary = "Shopping list"
+
+    run = _Run(_memory(user_fact=True, user_fact_digest=_digest("old", "")), judge="false")
+    run.on_lock = edit
+    assert await run.run() == "text_changed"
+    assert run.writes() == [("lock",), ("rollback",)]
 
 
 @pytest.mark.asyncio
@@ -482,6 +595,85 @@ async def test_mark_memory_never_raises():
     ):
         assert await user_fact_mark.mark_memory(uuid4()) == "failed"
     assert log.warning.call_args.args == ("user_fact_mark_failed",)
+
+
+# ------------------------------------------- two judgements of the same row
+#
+# Nothing serialises two judgements of one row (one task per embed, two slots
+# per loop, more workers): the last payload write must still agree with the
+# row's committed mark.
+
+
+@pytest.mark.asyncio
+async def test_a_late_true_for_the_old_text_leaves_a_newer_true_mark_in_the_lane():
+    edited = "The user broke a wrist"
+    in_call = asyncio.Event()
+    release = asyncio.Event()
+
+    async def judge(memory):
+        if memory.summary == SUMMARY:
+            in_call.set()
+            await release.wait()
+        return "true"
+
+    shared = _Shared(_memory(), judge_fn=judge)
+    with shared.patches():
+        old = asyncio.create_task(shared.mark())
+        await in_call.wait()
+        # The user edits the text; its re-embed starts a judgement of its own,
+        # which answers first.
+        shared.row.summary = edited
+        assert await shared.mark() == "marked"
+        release.set()
+        assert await old == "text_changed"
+    assert shared.row.user_fact is True
+    assert shared.row.user_fact_digest == _digest(edited, CONTENT)
+    assert shared.payload is True
+
+
+@pytest.mark.asyncio
+async def test_a_false_verdict_and_a_true_one_for_the_same_text_leave_the_payload_on_the_row():
+    # A stale TRUE (from an older text), so the false task's write is one that
+    # sets the payload back.
+    shared = _Shared(_memory(user_fact=True, user_fact_digest=_digest("old", "")))
+    verdicts = iter(["false", "true"])
+    first_in_call = asyncio.Event()
+    second_in_call = asyncio.Event()
+    release_first = asyncio.Event()
+    true_may_write = asyncio.Event()
+
+    async def judge(_memory):
+        verdict = next(verdicts)
+        if verdict == "false":
+            first_in_call.set()
+            await release_first.wait()
+        else:
+            second_in_call.set()
+            await true_may_write.wait()
+        return verdict
+
+    async def before_payload(value):
+        # Just before the false task's payload write lands, the true task
+        # writes as far as it can.
+        if value is False:
+            true_may_write.set()
+            for _ in range(50):
+                await asyncio.sleep(0)
+
+    shared.judge_fn = judge
+    shared.before_payload = before_payload
+    with shared.patches():
+        false_task = asyncio.create_task(shared.mark())
+        await first_in_call.wait()
+        true_task = asyncio.create_task(shared.mark())
+        await second_in_call.wait()
+        release_first.set()
+        assert await false_task == "unmarked"
+        true_may_write.set()
+        assert await true_task == "marked"
+    assert shared.row.user_fact is True
+    assert shared.row.user_fact_digest == _digest()
+    assert shared.payload is True
 
 
 # ----------------------------------------------------- the judge call itself

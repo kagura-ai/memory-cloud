@@ -115,10 +115,11 @@ def _answer(about_user: object) -> LLMResponse:
 class _Judge:
     """The model, the payload write and the counter around ``mark_memory``."""
 
-    def __init__(self, answer: object, *, during_call=None):
+    def __init__(self, answer: object, *, during_call=None, payloads: list | None = None):
         self.answer = answer
         self.during_call = during_call
-        self.payloads: list[dict] = []
+        # Shared between two judges when the test needs the order of both.
+        self.payloads: list[dict] = payloads if payloads is not None else []
 
     async def mark(self, db, memory_id: UUID) -> str:
         from services import user_fact_mark
@@ -208,7 +209,7 @@ async def test_false_or_unusable_is_stored_and_not_tried_again(db_session, answe
 
 
 @pytest.mark.asyncio
-async def test_an_edit_during_the_call_writes_nothing_and_reverts_the_payload(db_session):
+async def test_an_edit_during_the_call_writes_nothing_to_the_row_or_the_payload(db_session):
     owner, ws, ctx = await _scope(db_session)
     note = await _remember(db_session, owner, ws, ctx, KNEE, KNEE_BODY, "note")
 
@@ -223,7 +224,37 @@ async def test_an_edit_during_the_call_writes_nothing_and_reverts_the_payload(db
     assert await judge.mark(db_session, note) == "text_changed"
     row = await _row(db_session, note)
     assert row.user_fact is None and row.user_fact_digest is None
-    assert judge.payloads == [{"user_fact": True}, {"user_fact": False}]
+    # The text is compared under the row lock before the payload is written.
+    assert judge.payloads == []
+
+
+@pytest.mark.asyncio
+async def test_a_late_true_for_the_old_text_leaves_the_newer_true_mark_in_the_lane(db_session):
+    """The user edits the text while the old text is judged; the judgement of
+    the new text answers first. The late verdict changes nothing."""
+    owner, ws, ctx = await _scope(db_session)
+    note = await _remember(
+        db_session, owner, ws, ctx, "Groceries for the week", "Bags of rice", "note"
+    )
+    payloads: list[dict] = []
+
+    async def edit_and_judge_the_new_text():
+        async with isolated_session(db_session) as other:
+            await other.execute(
+                update(Memory).where(Memory.id == note).values(summary=KNEE, content=KNEE_BODY)
+            )
+            await other.commit()
+        newer = _Judge(True, payloads=payloads)
+        assert await newer.mark(db_session, note) == "marked"
+
+    older = _Judge(True, during_call=edit_and_judge_the_new_text, payloads=payloads)
+    assert await older.mark(db_session, note) == "text_changed"
+    row = await _row(db_session, note)
+    assert row.user_fact is True
+    assert row.user_fact_digest == embedded_text_digest(KNEE, KNEE_BODY)
+    # The last payload write agrees with the row: the point stays in the arm.
+    assert payloads[-1] == {"user_fact": True}
+    assert payloads == [{"user_fact": True}]
 
 
 @pytest.mark.asyncio

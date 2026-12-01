@@ -31,13 +31,20 @@ text was not judged already, and while the workspace's daily counter
 ``type`` is never changed and never sent to the model; the memory text goes
 only between the untrusted-content markers.
 
-Write order: a TRUE verdict sets the point's payload ``user_fact: true``
-first, then writes the row under a ``FOR NO KEY UPDATE`` lock, only while the
-text is still the judged text (otherwise it writes nothing and sets the
-payload back to ``false``). A FALSE verdict writes the row first, then sets the
-payload ``false`` when the row was TRUE. A crash between the two steps leaves
-at worst a payload ``true`` over a row that is not validly TRUE, which the
-lane drops when it reads the row (Postgres is the authority).
+Write order: every payload write of the mark happens inside one short
+transaction that holds the row ``FOR NO KEY UPDATE``, after the locked read and
+before the commit, so two judgements of one row (one task per embed, nothing
+serialises them) write the payload in the order they write the row and the
+last payload write agrees with the committed mark. The text read under the
+lock is compared with the judged text first; when it changed, nothing is
+written at all. A TRUE verdict then sets the point's payload ``user_fact:
+true``, then the row. A FALSE verdict writes the row, then sets the payload
+``false`` when the row was TRUE. A re-assert writes ``true`` only while the
+locked row still holds a valid mark. A crash before the commit leaves at worst
+a payload ``true`` over a row that is not validly TRUE, which the lane drops
+when it reads the row (Postgres is the authority), or a payload ``false`` over
+the row's previous mark until its next embed. The lock is never held across
+the model call.
 
 Every billed call writes one ``llm_call_log`` row (``caller='user_fact_mark'``)
 with the outcome, never the text.
@@ -391,44 +398,81 @@ async def _set_payload(db: AsyncSession, memory: _PointRef, value: bool) -> bool
     return True
 
 
-async def _write_verdict(
-    db: AsyncSession, memory_id: UUID, *, verdict: bool, digest: str
-) -> tuple[bool, bool]:
-    """Write the verdict while the row still holds the judged text.
+async def _locked_row(db: AsyncSession, memory_id: UUID) -> Any:
+    """The row as it is now, read ``FOR NO KEY UPDATE`` (the lock is held
+    until the caller commits or rolls back)."""
+    from sqlalchemy import select
 
-    One short transaction: the row is read ``FOR NO KEY UPDATE``, the digest
-    of what was read is compared with ``digest`` in Python, and only then the
-    two columns are written. Returns ``(written, was_true)``: ``was_true`` is
-    whether the row was TRUE when it was locked.
+    return (
+        await db.execute(
+            select(Memory)
+            .where(Memory.id == memory_id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+
+
+async def _write_verdict(
+    db: AsyncSession, point: _PointRef, *, verdict: bool, digest: str
+) -> Outcome:
+    """Write the verdict and the payload while the row still holds the judged text.
+
+    One short transaction: the row is read ``FOR NO KEY UPDATE`` and the digest
+    of what was read is compared with ``digest`` in Python. Only then, with the
+    lock held, TRUE sets the payload and then the row; FALSE sets the row and
+    then the payload ``false`` when the row was TRUE. A judgement of the same
+    row in another task waits for the lock, so its payload write lands after
+    this one and matches the row it commits.
     """
-    from sqlalchemy import select, update
+    from sqlalchemy import update
 
     try:
-        row = (
-            await db.execute(
-                select(Memory.summary, Memory.content, Memory.deleted_at, Memory.user_fact)
-                .where(Memory.id == memory_id)
-                .with_for_update(key_share=True)
-            )
-        ).one_or_none()
+        row = await _locked_row(db, point.id)
         if (
             row is None
             or row.deleted_at is not None
             or embedded_text_digest(row.summary or "", row.content or "") != digest
         ):
             await db.rollback()
-            return False, False
+            return "text_changed"
         was_true = row.user_fact is True
+        # Payload first: a crash after it leaves a payload the lane ignores.
+        if verdict and not await _set_payload(db, point, True):
+            await db.rollback()
+            return "payload_failed"
         await db.execute(
             update(Memory)
-            .where(Memory.id == memory_id)
+            .where(Memory.id == point.id)
             .values(user_fact=verdict, user_fact_digest=digest)
         )
+        if not verdict and was_true:
+            await _set_payload(db, point, False)
         await db.commit()
     except BaseException:
         await db.rollback()
         raise
-    return True, was_true
+    return "marked" if verdict else "unmarked"
+
+
+async def _reassert(db: AsyncSession, point: _PointRef) -> Outcome:
+    """Set the payload ``true`` of a row that holds a valid mark, under its lock.
+
+    Another writer may have replaced the point with one built before the mark
+    committed. Nothing is written when the locked row no longer counts (an
+    edit or a later verdict came first: that writer owns the payload).
+    """
+    try:
+        row = await _locked_row(db, point.id)
+        if row is None or not mark_counts(row):
+            await db.rollback()
+            return "judged_before"
+        await _set_payload(db, point, True)
+        await db.commit()
+    except BaseException:
+        await db.rollback()
+        raise
+    return "reasserted"
 
 
 async def _record(
@@ -593,8 +637,7 @@ async def _mark_memory(
             # (another writer may have replaced the point with one built
             # before the mark committed); no call.
             if memory.user_fact is True:
-                await _set_payload(db, point, True)
-                return "reasserted"
+                return await _reassert(db, point)
             return "judged_before"
 
         from neural.config import NeuralMemoryConfig
@@ -632,19 +675,8 @@ async def _mark_memory(
                 lane=lane,
             )
 
-        if verdict:
-            # Payload first: a crash after it leaves a payload the lane ignores.
-            if not await _set_payload(db, point, True):
-                return "payload_failed"
-            written, _ = await _write_verdict(db, memory_id, verdict=True, digest=digest)
-            if not written:
-                await _set_payload(db, point, False)
-                return "text_changed"
-            return "marked"
-        written, was_true = await _write_verdict(db, memory_id, verdict=False, digest=digest)
-        if not written:
-            return "text_changed"
-        if was_true:
-            await _set_payload(db, point, False)
-        return "unusable" if result == "unusable" else "unmarked"
+        outcome = await _write_verdict(db, point, verdict=verdict, digest=digest)
+        if outcome == "unmarked" and result == "unusable":
+            return "unusable"
+        return outcome
     return "gone"
