@@ -555,6 +555,16 @@ async def test_the_call_releases_the_session_and_asks_for_json():
 
 
 @pytest.mark.asyncio
+async def test_the_judge_makes_one_attempt_per_counted_call():
+    """One provider call per counted call: no second billed attempt at a
+    higher temperature, and no retry left running for the time limit to
+    cancel after the first attempt was billed."""
+    llm = _llm(SimpleNamespace(parsed={"about_user": True}))
+    await _judge(llm)
+    assert llm.kwargs["max_attempts"] == 1
+
+
+@pytest.mark.asyncio
 async def test_an_unparseable_answer_is_unusable_and_billed():
     (result, _), record = await _judge(_llm(SimpleNamespace(parsed={"verdict": "yes"})))
     assert result == "unusable"

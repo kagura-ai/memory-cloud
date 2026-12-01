@@ -483,6 +483,11 @@ async def _judge(
                 model=config.sleep_llm_model,
                 provider=config.sleep_llm_provider,
                 max_tokens=512,
+                # One provider call per counted call: an unparseable answer
+                # raises with its usage (ledgered and stored FALSE below), and
+                # no retry is left running for the time limit to cancel after
+                # a billed first attempt.
+                max_attempts=1,
                 platform_only=judge_platform_only(config),
                 # Nothing is pending on the session; the verdict is written
                 # under a fresh row lock afterwards.

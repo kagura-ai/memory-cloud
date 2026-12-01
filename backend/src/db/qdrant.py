@@ -2141,6 +2141,9 @@ async def copy_context_points(
 
                 new_payload = dict(point.payload) if point.payload else {}
                 new_payload["context_id"] = target_context_id
+                # #3068: the copy's row starts unmarked and is not re-embedded,
+                # so its point must not carry the source's user-fact mark.
+                new_payload.pop(USER_FACT_PAYLOAD_KEY, None)
                 # Keep nested context metadata consistent
                 if isinstance(new_payload.get("context"), dict):
                     new_payload["context"] = {
