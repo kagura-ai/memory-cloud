@@ -1845,6 +1845,7 @@ class MemoryService:
                 memory_id=memory_id,
                 content=request.content,
                 details=memory.details,  # #2752: event_date_mismatch
+                memory_type=request.type,  # #3068: user_fact_type
             ),
         )
 
@@ -7172,6 +7173,7 @@ class MemoryService:
         checked_tags: list[str] | None = None,
         content: str | None = None,
         details: Any = None,
+        memory_type: str | None = None,
     ) -> list[WriteLintHint]:
         """#1502: advisory recall-ability hints for a completed write.
 
@@ -7202,6 +7204,7 @@ class MemoryService:
                 checked_tags=checked_tags,
                 content=content,
                 details=details,
+                memory_type=memory_type,
             )
         except Exception as e:  # noqa: BLE001 — advisory; never fail a committed write
             logger.warning("write_lint_unavailable", error=str(e))

@@ -1264,7 +1264,7 @@ async def test_discover_without_selection_serves_the_last_used_contexts_digest_p
     bounded session."""
     from uuid import uuid4
 
-    from mcp_server.transport import SERVER_INSTRUCTIONS_BASE, TOOLS_LIST_TTL_MS
+    from mcp_server.transport import SERVER_INSTRUCTIONS_HOWTO, TOOLS_LIST_TTL_MS
     from services.guardrail_digest import digest_header
 
     ctx = uuid4()
@@ -1275,7 +1275,9 @@ async def test_discover_without_selection_serves_the_last_used_contexts_digest_p
         send = await _post(_request("server/discover"))
 
     result = send.body["result"]
-    assert result["instructions"].startswith(SERVER_INSTRUCTIONS_BASE + "\n\n" + digest_header(ctx))
+    assert result["instructions"].startswith(
+        SERVER_INSTRUCTIONS_HOWTO + "\n\n" + digest_header(ctx)
+    )
     assert "run next build pinned to four cores" in result["instructions"]
     assert result["cacheScope"] == "private"
     assert result["ttlMs"] == TOOLS_LIST_TTL_MS
@@ -1337,7 +1339,7 @@ async def test_connector_credential_never_gets_the_last_used_fallback(
 async def test_discover_with_a_selected_context_carries_a_private_digest(digest_source):
     from uuid import uuid4
 
-    from mcp_server.transport import SERVER_INSTRUCTIONS_BASE, TOOLS_LIST_TTL_MS
+    from mcp_server.transport import SERVER_INSTRUCTIONS_HOWTO, TOOLS_LIST_TTL_MS
     from services.guardrail_digest import digest_header
 
     ctx = uuid4()
@@ -1348,7 +1350,9 @@ async def test_discover_with_a_selected_context_carries_a_private_digest(digest_
     second = await _post(_request("server/discover"), query_string=qs)
 
     result = first.body["result"]
-    assert result["instructions"].startswith(SERVER_INSTRUCTIONS_BASE + "\n\n" + digest_header(ctx))
+    assert result["instructions"].startswith(
+        SERVER_INSTRUCTIONS_HOWTO + "\n\n" + digest_header(ctx)
+    )
     assert "never force-push a shared branch" in result["instructions"]
     assert result["cacheScope"] == "private"
     assert result["ttlMs"] == TOOLS_LIST_TTL_MS <= 300_000
@@ -1364,6 +1368,8 @@ async def test_discover_with_a_selected_context_carries_a_private_digest(digest_
 async def test_digest_suffix_follows_the_urls_tool_profile(digest_source):
     from uuid import uuid4
 
+    from mcp_server.transport import USER_FACTS_TYPING
+
     ctx = uuid4()
     digest_source.entries = _digest_entries(ctx, "a", total=4)
 
@@ -1374,8 +1380,12 @@ async def test_digest_suffix_follows_the_urls_tool_profile(digest_source):
     # No profile = the core view since #1849, so the suffix names get_context_info.
     core = await _post(_request("server/discover"), query_string=f"guardrails={ctx}".encode())
 
-    assert full.body["result"]["instructions"].endswith("(+3 more: load_guardrails(context_id))")
-    assert core.body["result"]["instructions"].endswith("(+3 more: get_context_info(context_id))")
+    assert full.body["result"]["instructions"].endswith(
+        "(+3 more: load_guardrails(context_id))\n\n" + USER_FACTS_TYPING
+    )
+    assert core.body["result"]["instructions"].endswith(
+        "(+3 more: get_context_info(context_id))\n\n" + USER_FACTS_TYPING
+    )
 
 
 @pytest.mark.asyncio

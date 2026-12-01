@@ -364,17 +364,28 @@ SERVER_CAPABILITIES: dict[str, dict] = {"tools": {}}
 # of the context) and never sends the model to fetch rules to follow; what a
 # context's members stored is data, returned by the tools the model calls.
 # ``tests/mcp_server/test_directory_instruction_boundary.py`` guards the wording.
-SERVER_INSTRUCTIONS_BASE = (
+SERVER_INSTRUCTIONS_HOWTO = (
     "Kagura Memory Cloud: persistent memory for AI agents. list_contexts gives "
     "context IDs; bootstrap(context_id) opens a session (context, pinned notes, "
     "recent changes). remember stores, recall searches; changes_since lists what "
     "changed, when."
 )
+# #3068: how to type what the user says about themself, so the recall's user
+# facts lane (which reads type 'fact') finds it. At most 140 characters. It
+# follows the how-to (the "head") with a space when no digest is served, and
+# comes after a digest, behind a blank line, only when the whole string still
+# fits ``INSTRUCTIONS_CAPS.total_chars`` (``render_instructions``' ``tail``).
+USER_FACTS_TYPING = (
+    "Type what the user says about themself as 'fact' (a condition, constraint or "
+    "circumstance), 'preference' or 'event', one item per memory."
+)
+# The text a connection without a digest receives (at most 380 characters).
+SERVER_INSTRUCTIONS_BASE = f"{SERVER_INSTRUCTIONS_HOWTO} {USER_FACTS_TYPING}"
 # Kept as a module attribute for imports that still read the old name.
 SERVER_INSTRUCTIONS = SERVER_INSTRUCTIONS_BASE
 
-# #2125: the base text when the URL names a default context the caller can
-# read (``?context=<uuid>``). Same 240-char budget as the base: the fixed text
+# #2125: the head when the URL names a default context the caller can
+# read (``?context=<uuid>``). Same 240-char budget as the how-to: the fixed text
 # is under 200 characters and the name is flattened and cut to
 # ``DEFAULT_CONTEXT_NAME_CAP`` (the digest's own rules,
 # so a name cannot forge the digest boundary). Pinned with the base in
@@ -388,16 +399,16 @@ _DEFAULT_CONTEXT_INSTRUCTIONS = (
 
 
 def default_context_instructions(name: str) -> str:
-    """The base text naming the connection's default context (#2125).
+    """The head naming the connection's default context (#2125).
 
-    Falls back to ``SERVER_INSTRUCTIONS_BASE`` when nothing printable is left
-    of the name.
+    Falls back to ``SERVER_INSTRUCTIONS_HOWTO`` when nothing printable is left
+    of the name. #3068: ``build_instructions`` adds ``USER_FACTS_TYPING``.
     """
     from services.guardrail_digest import cut_summary, flatten_summary
 
     shown = cut_summary(flatten_summary(name), DEFAULT_CONTEXT_NAME_CAP)
     if not shown:
-        return SERVER_INSTRUCTIONS_BASE
+        return SERVER_INSTRUCTIONS_HOWTO
     return _DEFAULT_CONTEXT_INSTRUCTIONS.format(name=shown)
 
 
@@ -556,10 +567,11 @@ async def _instructions_base(
     deadline: float,
     google: bool = False,
 ) -> tuple[str, bool]:
-    """The base text for this connection and whether it varies by caller (#2125).
+    """The head for this connection and whether it varies by caller (#2125).
 
     ``default_context_instructions`` when ``?context=<uuid>`` names a context
-    the caller can read, else ``SERVER_INSTRUCTIONS_BASE``. ``private`` is
+    the caller can read, else ``SERVER_INSTRUCTIONS_HOWTO``. #3068: the head
+    only; ``build_instructions`` adds ``USER_FACTS_TYPING``. ``private`` is
     ``True`` whenever ``?context=`` is present in any form — the answer
     depends on the caller — and the database is opened only for a UUID.
     #2129: without ``?context=``, the credential's own default (a user API
@@ -576,12 +588,12 @@ async def _instructions_base(
     """
     from mcp_server.tools._default_context import select_default_context
     from mcp_server.tools._google_profile import (
-        GOOGLE_INSTRUCTIONS_BASE,
+        GOOGLE_INSTRUCTIONS_HOWTO,
         google_default_context_instructions,
     )
     from mcp_server.tools._helpers import get_mcp_credential_default_context
 
-    base_text = GOOGLE_INSTRUCTIONS_BASE if google else SERVER_INSTRUCTIONS_BASE
+    base_text = GOOGLE_INSTRUCTIONS_HOWTO if google else SERVER_INSTRUCTIONS_HOWTO
     named = google_default_context_instructions if google else default_context_instructions
     selection = select_default_context(query_string)
     if selection.mode == "none":
@@ -674,6 +686,11 @@ async def build_instructions(
     text of its view and nothing read from a workspace (no digest, no default
     context's name), with no I/O; ``private`` is ``True`` when the URL carries
     ``guardrails=`` or ``context=`` and ``False`` when it selects nothing.
+
+    #3068: every text without a digest is the head and ``USER_FACTS_TYPING``
+    (``SERVER_INSTRUCTIONS_BASE`` / ``GOOGLE_INSTRUCTIONS_BASE`` when no
+    default context is named). A digest is built on the head and fitted as
+    before; the sentence follows it only when the whole string still fits.
     """
     from auth.agent_scope import get_agent_scope
     from mcp_server.auth import get_mcp_connector_credential
@@ -704,7 +721,7 @@ async def build_instructions(
     # One budget for the default-context name and the digest together.
     deadline = asyncio.get_running_loop().time() + settings.mcp_guardrail_digest_timeout_ms / 1000
     google = is_google_view(query_string)
-    base, base_private = await _instructions_base(
+    head, base_private = await _instructions_base(
         user_id=user_id,
         query_string=query_string,
         key_workspace_id=key_workspace_id,
@@ -712,6 +729,7 @@ async def build_instructions(
         deadline=deadline,
         google=google,
     )
+    base = f"{head} {USER_FACTS_TYPING}"
     if google:
         return base, base_private
     selection = select_guardrail_context(query_string)
@@ -766,12 +784,18 @@ async def build_instructions(
     if entries is not None and entries.workspace_suspended:
         # #2918: no entries, one notice line; the handshake succeeds.
         logger.info("mcp_guardrail_digest_workspace_suspended: era=%s", era)
-        return render_instructions(base, entries, tool_names=None), True
+        return render_instructions(base, entries, tool_names=None, head=head), True
 
     if entries is None or not entries.entries:
         return base, True
 
-    instructions = render_instructions(base, entries, tool_names=tool_view_names(query_string))
+    instructions = render_instructions(
+        base,
+        entries,
+        tool_names=tool_view_names(query_string),
+        head=head,
+        tail=USER_FACTS_TYPING,
+    )
     logger.info(
         "mcp_guardrail_digest_served: context_id=%s entries=%d truncated=%s era=%s selection=%s",
         str(entries.context_id),

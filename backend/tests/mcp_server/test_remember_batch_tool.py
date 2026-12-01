@@ -875,3 +875,72 @@ async def test_items_with_tags_normalize_are_written_in_one_call_and_normalized(
     ids = [UUID(r["memory_id"]) for r in payload["results"]]
     rows = (await live.execute(select(Memory.tags).where(Memory.id.in_(ids)))).scalars().all()
     assert [list(tags) for tags in rows] == [["dev-environment"], ["dev-environment"]]
+
+
+# ------------------------------------------------- user_fact_type per item (#3068)
+
+
+def _linting_service():
+    """The service stub of ``_stubbed_service`` whose responses carry the hints the
+    real ``user_fact_type`` rule gives for each request."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from uuid import uuid4 as _uuid4
+
+    from services.write_lint import _user_fact_type_hints
+
+    def _response(request, *_args, **_kwargs):
+        lint = _user_fact_type_hints(request.summary, request.type, request.details)
+        return SimpleNamespace(memory_id=_uuid4(), scope="working", persistence=None, lint=lint)
+
+    async def _many(requests, **_kwargs):
+        return [_response(request) for request in requests]
+
+    return MagicMock(
+        tag_canonical_map=AsyncMock(return_value={}),
+        remember=AsyncMock(side_effect=_response),
+        remember_many=AsyncMock(side_effect=_many),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("atomic", [False, True])
+async def test_each_item_carries_its_user_fact_type_hint_and_the_envelope_is_unchanged(atomic):
+    """The hint rides on the item it is about, next to its ``memory_id``; the batch
+    envelope (its own ``lint`` included) is what a batch without the hint gets."""
+    items = [
+        {**ITEM, "summary": "The user has a knee injury and avoids long stair climbs."},
+        {**ITEM, "summary": "The user prefers green tea in the afternoon.", "type": "learning"},
+        {
+            **ITEM,
+            "summary": "ユーザーは毎朝ジムに通っていて、平日の夜は予定を入れない。",
+            "type": "memo",
+        },
+        {**ITEM, "summary": "The user works night shifts at a hospital.", "type": "fact"},
+    ]
+    payload = await _run_stubbed({"items": items, "atomic": atomic}, _linting_service())
+    assert payload["status"] == "success" and payload["succeeded"] == 4
+    per_item = [
+        [(entry["code"], entry["subject"]) for entry in result.get("lint", [])]
+        for result in payload["results"]
+    ]
+    assert per_item == [
+        [("user_fact_type", "note")],
+        [("user_fact_type", "learning")],
+        [("user_fact_type", "memo")],
+        [],
+    ]
+    assert payload["results"][0]["lint"][0]["hint"].startswith(
+        "summary opens with \"The user has\" but type is 'note'."
+    )
+    assert all("memory_id" in result for result in payload["results"])
+    assert "lint" not in payload
+
+    silent = [{**item, "type": "fact"} for item in items]
+    baseline = await _run_stubbed({"items": silent, "atomic": atomic}, _linting_service())
+    assert all("lint" not in result for result in baseline["results"])
+
+    def _envelope_of(body):
+        return {key: value for key, value in body.items() if key != "results"}
+
+    assert _envelope_of(payload) == _envelope_of(baseline)
