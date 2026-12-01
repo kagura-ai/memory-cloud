@@ -23,9 +23,11 @@ At most ``--limit`` (200) memories are handed over per run. Calls count on the
 workspace's bulk daily cap (``USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY``), apart
 from the write-time cap; the run stops when it is reached (``stopped cap``).
 It also stops after 5 calls in a row without an answer (``judge_failing``) or
-3 vector payload writes that failed (``vector_store``). Every run prints a
-``resume`` line (``--resume <created_at>,<id>`` of the last memory it finished
-with): pass it to go on with the next older memory.
+3 vector payload writes that failed (``vector_store``). An ``--apply`` that
+is not finished prints a ``resume`` line (``--resume <created_at>,<id>`` of the
+last memory it finished with, or the ``--resume`` it was given when it finished
+none): pass it to go on with the next older memory. A run without ``--resume``
+that finished no memory prints none; run it again as it was.
 
 ``--reassert`` judges nothing: it writes the vector payload again for the
 memories that hold a valid mark (no model call, no cap).

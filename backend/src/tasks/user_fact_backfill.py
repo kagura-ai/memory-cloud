@@ -27,8 +27,9 @@ no transaction while ``mark_memory`` runs.
 Bounded runs: ``limit`` memories handed over, the bulk cap (the run stops at
 ``capped``), :data:`MAX_CONSECUTIVE_FAILURES` calls in a row without an
 answer and :data:`MAX_PAYLOAD_FAILURES` payload writes that failed. A run
-reports the ``(created_at, id)`` of the last memory it finished with; passing
-it as ``resume`` continues with the next older one.
+reports the ``(created_at, id)`` of the last memory it finished with (the
+``resume`` it was given when it finished none); passing it as ``resume``
+continues with the next older one.
 
 Run by hand (``python -m src.cli.user_fact_backfill``).
 """
@@ -154,8 +155,9 @@ class UserFactBackfill:
     payload_failed: int = 0
     skipped: int = 0
     stopped: str | None = None  # STOPPED_* or None
-    # ``(created_at, id)`` of the last row the run finished with; pass them as
-    # ``resume`` to continue with the next older row.
+    # apply: ``(created_at, id)`` of the last row the run finished with (the
+    # ``resume`` it was given when it finished none); pass them as ``resume``
+    # to continue with the next older row.
     last_created_at: datetime | None = None
     last_id: UUID | None = None
 
@@ -449,6 +451,12 @@ async def run_user_fact_backfill(
         await _plan(db, context_id, result, limit=limit, resume=resume, whole_range=whole_range)
         return result
 
+    # The cursor starts where the run starts: the row ``resume`` names was
+    # finished by an earlier run, so a run that finishes no row (blocked, or
+    # stopped on its first hand-over) reports the cursor it was given and
+    # never one before it.
+    if resume is not None:
+        result.last_created_at, result.last_id = resume
     error = False
     try:
         if result.blocked is None:

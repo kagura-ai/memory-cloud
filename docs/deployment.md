@@ -3355,7 +3355,9 @@ python -m src.cli.user_fact_backfill --context <uuid> --apply --yes --reassert  
   `payload_failed` (the vector point could not be written; the memory stays without a verdict, or
   keeps its mark on a re-assert), `skipped` (the memory changed after it was read, or another
   judgement got there first), `stopped`, `finished` (`yes` when the walk reached the end of the
-  memories) and, when not finished, `resume --resume <created_at>,<id>`.
+  memories) and, when not finished, `resume --resume <created_at>,<id>` (the last memory the run
+  finished with, or the `--resume` it was given when it finished none; a run without `--resume` that
+  finished none prints no resume line, and running it again as it was is the same).
 - **`stopped`**: `-` (the run reached `--limit` or the end), `cap`, `no_provider` (no judge provider
   is configured), `mark_off`, `lane_off` or `plan` (switched off or downgraded during the run),
   `judge_failing`, `vector_store`.
@@ -4856,7 +4858,7 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 3. **Write-time changes.** A memory carrying the erased-author marker is never judged, and a verdict
    is stored only if the memory, read again under its row lock after the call, still holds the
    judged text and is still one the mark judges. A re-assert whose vector payload could not be
-   written now logs `user_fact_mark_payload_failed`.
+   written is now reported as `payload_failed` (before, it counted as `reasserted`).
 
 ## Observability API — Issue #2679
 

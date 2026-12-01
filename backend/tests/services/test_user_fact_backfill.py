@@ -542,6 +542,42 @@ async def test_a_run_stopping_outcome_ends_the_run_before_that_row(outcome, stop
     assert result.processed == 1 and result.complete is False
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["capped", "no_provider", "lane_off", "plan", "off"])
+async def test_a_resumed_run_that_stops_on_its_first_row_keeps_the_cursor_it_was_given(
+    outcome, capsys
+):
+    # The cursor a run reports is never before the one it started from: a
+    # resumed run that finishes no row hands its own --resume back, so its
+    # resume line still lies past the rows earlier runs went through.
+    from cli.user_fact_backfill import _print_applied
+    from utils.datetime import to_utc_iso
+
+    done, first, second = _row(0), _row(1), _row(2)
+    db = _Db([done, first, second])
+    mark = _Mark(db, {first.id: outcome})
+    resume = (done.created_at, done.id)
+    result = await _run(db, mark, resume=resume)
+    assert mark.calls == [first.id]
+    assert result.processed == 0 and result.complete is False
+    assert (result.last_created_at, result.last_id) == resume
+    _print_applied(result)
+    assert (
+        f"{'resume':<16}--resume {to_utc_iso(done.created_at)},{done.id}"
+        in capsys.readouterr().out.splitlines()
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_run_blocked_before_the_walk_keeps_the_cursor_it_was_given():
+    done = _row(0)
+    db = _Db([done, _row(1)])
+    resume = (done.created_at, done.id)
+    result = await _run(db, resume=resume, lane_on=False)
+    assert result.blocked == "lane_off"
+    assert (result.last_created_at, result.last_id) == resume
+
+
 def test_every_outcome_is_classified():
     assert set(ROW_OUTCOMES) | set(RUN_STOPS) == set(get_args(user_fact_mark.Outcome))
     assert not set(ROW_OUTCOMES) & set(RUN_STOPS)
