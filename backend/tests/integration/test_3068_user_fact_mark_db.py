@@ -410,3 +410,32 @@ async def test_a_merged_copy_starts_unmarked(db_session):
     ).scalar_one()
     assert copy.id != note
     assert copy.user_fact is None and copy.user_fact_digest is None
+
+
+@pytest.mark.asyncio
+async def test_an_exported_and_reimported_copy_starts_unmarked(db_session):
+    """The import path: an export carries no mark, and the row written from it
+    (``remember`` with the exported fields, in another context) is unjudged."""
+    from services.context_service import ContextService
+    from tests.integration.test_3014_user_facts_lane_db import _context, _switch
+
+    owner, ws, ctx = await _scope(db_session)
+    note = await _remember(db_session, owner, ws, ctx, KNEE, KNEE_BODY, "note")
+    await _set_mark(db_session, note, value=True, digest=embedded_text_digest(KNEE, KNEE_BODY))
+
+    export = await ContextService(db_session).export_context(owner, ctx.id)
+    exported = next(m for m in export.memories if m.id == note)
+    dumped = exported.model_dump()
+    assert "user_fact" not in dumped and "user_fact_digest" not in dumped
+
+    target = await _context(db_session, owner, ws)
+    target_id = target.id
+    await _switch(db_session, target_id, on=True)
+    copy_id = await _remember(
+        db_session, owner, ws, target, exported.summary, exported.content or "", exported.type
+    )
+    copy = await _row(db_session, copy_id)
+    assert copy.id != note and copy.context_id == target_id
+    assert copy.user_fact is None and copy.user_fact_digest is None
+    # The source keeps its own judgement.
+    assert (await _row(db_session, note)).user_fact is True
