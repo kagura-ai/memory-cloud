@@ -31,10 +31,11 @@ class MemoryCloudException(Exception):
         details: Additional context about the error
         log_level: The level the API's exception handler logs it at; a
             subclass that replaces a raw ``HTTPException`` keeps that
-            handler's ``warning``.
+            handler's ``warning``; ``info`` for an expected refusal of client
+            input that has a rate-limited warning of its own.
     """
 
-    log_level: ClassVar[Literal["error", "warning"]] = "error"
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "error"
 
     def __init__(
         self,
@@ -281,7 +282,10 @@ class CursorAheadError(CursorExpiredError):
     receives again carry the same ``event_id``.
     """
 
-    log_level = "warning"
+    # A client may retry with the same cursor: the reader logs one
+    # rate-limited ``public_mcp_usage_cursor_ahead`` warning, so the handler
+    # adds no warning per request.
+    log_level = "info"
 
     def __init__(self, oldest_cursor: str) -> None:
         MemoryCloudException.__init__(

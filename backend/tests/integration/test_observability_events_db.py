@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+import structlog
 from sqlalchemy import delete, insert, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -252,3 +253,22 @@ async def test_unconfirmed_order_is_503_and_a_cursor_ahead_is_410(
         assert body["error"] == "cursor_expired"
         assert "ahead" in body["message"]
         assert body["details"]["oldest_cursor"] == encode_cursor(UsageCursor(0, 0, 0))
+
+
+async def test_repeated_cursor_ahead_refusals_log_one_warning(world: World, monkeypatch) -> None:
+    """#3060: a client retrying with a cursor ahead of the server produces the
+    one rate-limited warning, not a warning per request."""
+    import services.public_mcp_usage_events as events_module
+
+    monkeypatch.setattr(events_module, "_last_ahead_log", None)
+    _, secret = await issue_credential(world)
+    ahead = encode_cursor(UsageCursor(0, 2**62, 0))
+    async with app_client(world) as c:
+        with structlog.testing.capture_logs() as logs:
+            for _ in range(3):
+                r = await c.get(f"{BASE}?cursor={ahead}", headers=bearer(secret))
+                assert r.status_code == 410
+    warnings = [e["event"] for e in logs if e["log_level"] in ("warning", "error", "critical")]
+    assert warnings == ["public_mcp_usage_cursor_ahead"]
+    refused = [e for e in logs if e["event"] == "exception_occurred"]
+    assert [e["log_level"] for e in refused] == ["info"] * 3

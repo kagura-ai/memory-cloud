@@ -722,7 +722,7 @@ async def memory_cloud_exception_handler(
     request: Request, exc: MemoryCloudException
 ) -> JSONResponse:
     """Handle MemoryCloudException."""
-    log = logger.warning if exc.log_level == "warning" else logger.error
+    log = {"warning": logger.warning, "info": logger.info}.get(exc.log_level, logger.error)
     log(
         "exception_occurred",
         error=exc.error_code,
