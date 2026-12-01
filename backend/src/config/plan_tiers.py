@@ -76,13 +76,11 @@ class PlanTier:
             downgrade) only the earliest-enabled contexts stay active — the
             others keep their flag and their chunk points, unused. 0 on a tier
             without the feature.
-        max_llm_selector_contexts: How many contexts of a workspace may
+        max_llm_selector_contexts: How many contexts of a workspace could
             have the recall LLM selector active (Issue #2144; feature
-            ``llm_selector``). Read only where ``LLM_SELECTOR_REQUIRE_PLAN`` is
-            on, exactly like ``max_content_chunk_contexts``: turning the flag
-            on past it is refused, and over it (after a downgrade) only the
-            earliest-enabled contexts stay active — the others keep their
-            flag, unused. 0 on a tier without the feature.
+            ``llm_selector``). Limits nothing since #3077 (recall no longer
+            runs the selector); still reported in plan answers until the
+            field is removed. 0 on a tier without the feature.
         memory_limit: Maximum memories per workspace
         memories_per_day: Memories that may be CREATED per workspace per UTC
             day (Issue #1549, epic #1547). Enforced on every path that writes
@@ -516,11 +514,9 @@ FEATURE_ENFORCEMENT: dict[str, FeatureGate] = {
     ),
     "llm_selector": FeatureGate(
         FeatureEnforcement.CONDITIONAL,
-        "services/llm_selector_policy.py refuses turning llm_selector_enabled on "
-        "without the feature or past max_llm_selector_contexts, and treats a stored "
-        "true as off past them (#2144), but only where LLM_SELECTOR_REQUIRE_PLAN is "
-        "on — it defaults to off, so a default deployment lets every tier turn the "
-        "selector on in any number of contexts.",
+        "since #3077 no request path reaches services/llm_selector_policy.py: the "
+        "feature is listed and nothing is refused or withheld; the row goes with "
+        "the feature.",
     ),
     "user_fact_mark": FeatureGate(
         FeatureEnforcement.CONDITIONAL,

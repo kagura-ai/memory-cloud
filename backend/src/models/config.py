@@ -202,17 +202,15 @@ class ContextSearchConfig(Base):
         UUID(as_uuid=True), nullable=True
     )
 
-    # Issue #2144: the recall LLM selector opt-in. When true (and allowed by
-    # the plan where the deployment gates it, services.llm_selector_policy),
-    # an MCP recall may send the page's summaries and attached content to the
-    # deployment's judge model, which keeps the rows that answer the query and
-    # cuts their content to verbatim passages. Off by default; turning it on
-    # takes the context owner.
+    # Issue #2144: the recall LLM selector opt-in. #3077: no effect — recall
+    # no longer runs the selector; the column is still written (changing it
+    # takes the context owner) and goes with the field in a later release.
     llm_selector_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False
     )
     # Issue #2144: when llm_selector_enabled was last turned on (NULL while it
     # is off) — the earliest-enabled rank under the plan's cap, as #2103.
+    # #3077: still stamped, so a rollback finds consistent rows.
     llm_selector_enabled_at: Mapped[datetime | None] = mapped_column(
         TIMESTAMP(timezone=True), nullable=True
     )

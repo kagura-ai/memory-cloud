@@ -96,7 +96,7 @@ def _add_content(item: dict[str, Any], r: Any) -> None:
     #2124: absent on the other results, and ``content_truncated`` /
     ``content_next_offset`` only when the content was cut (absent, never null).
     #2144: ``spans`` (``[{start, end}]`` in stored-content offsets) only when
-    the LLM selector cut the content to verbatim passages.
+    the LLM selector cut the content to verbatim passages; never since #3077.
     """
     content = getattr(r, "content", None)
     if not content:
