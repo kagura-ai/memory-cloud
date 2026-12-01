@@ -236,6 +236,29 @@ def mark_counts(memory: Any) -> bool:
     return mark_is_valid(memory) and mark_eligible(memory)
 
 
+# Where a row stands with the mark (:func:`mark_standing`).
+MarkStanding = Literal["ineligible", "due", "marked", "judged"]
+
+
+def mark_standing(memory: Any) -> MarkStanding:
+    """Where a row stands with the mark, by the rules ``mark_memory`` applies to it.
+
+    ``ineligible``: a row the mark never judges (:func:`mark_eligible`).
+    ``due``: no verdict for the current text (never judged, or judged for
+    another text). ``marked``: a valid TRUE. ``judged``: FALSE for this text.
+
+    The judgement itself (``_mark_attempt``) reads the same three things in the
+    same order; ``test_the_standing_agrees_with_the_judgement`` pins that the two
+    agree. Computed in Python (no hash in SQL).
+    """
+    if not mark_eligible(memory):
+        return "ineligible"
+    digest = embedded_text_digest(memory.summary or "", memory.content or "")
+    if getattr(memory, "user_fact_digest", None) != digest:
+        return "due"
+    return "marked" if getattr(memory, "user_fact", None) is True else "judged"
+
+
 # ------------------------------------------------------------------- prompt
 
 

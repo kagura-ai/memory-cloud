@@ -114,6 +114,47 @@ def test_a_resource_indexer_row_is_never_judged():
         assert mark_eligible(memory) is False
 
 
+# ---------------------------------------------------------------- standing
+
+
+@pytest.mark.parametrize(
+    ("kw", "expected"),
+    [
+        ({}, "due"),
+        ({"user_fact": True, "user_fact_digest": _digest("old", CONTENT)}, "due"),
+        ({"user_fact": False, "user_fact_digest": _digest("old", CONTENT)}, "due"),
+        ({"user_fact": True, "user_fact_digest": _digest()}, "marked"),
+        ({"user_fact": False, "user_fact_digest": _digest()}, "judged"),
+        ({"type": "fact", "user_fact": True, "user_fact_digest": _digest()}, "ineligible"),
+        ({"type": "Time"}, "ineligible"),
+        ({"details": {"tool_trigger": {"tools": ["Bash"]}}}, "ineligible"),
+        ({"source_type": "connector"}, "ineligible"),
+        ({"deleted_at": object()}, "ineligible"),
+        ({"embedding_suppressed_at": object()}, "ineligible"),
+    ],
+    ids=[
+        "unjudged",
+        "true-for-another-text",
+        "false-for-another-text",
+        "valid-true",
+        "false-for-this-text",
+        "fact",
+        "time",
+        "guardrail",
+        "connector",
+        "deleted",
+        "erased-author",
+    ],
+)
+def test_mark_standing(kw, expected):
+    assert user_fact_mark.mark_standing(_memory(**kw)) == expected
+
+
+def test_a_resource_indexer_row_stands_ineligible():
+    with patch("services.resource_indexer.owns_resource_point", return_value=True):
+        assert user_fact_mark.mark_standing(_memory()) == "ineligible"
+
+
 # ------------------------------------------------------------------ prompt
 
 
@@ -541,6 +582,33 @@ async def test_a_reassert_writes_nothing_for_a_row_that_got_the_erased_author_ma
     assert await run.run() == "judged_before"
     assert run.calls == [("lock",), ("rollback",)]
     assert run.payload is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kw", "standing", "outcome", "called"),
+    [
+        ({}, "due", "marked", True),
+        ({"user_fact": False, "user_fact_digest": _digest("old", CONTENT)}, "due", "marked", True),
+        ({"user_fact": False, "user_fact_digest": _digest()}, "judged", "judged_before", False),
+        ({"user_fact": True, "user_fact_digest": _digest()}, "marked", "reasserted", False),
+        ({"type": "time"}, "ineligible", "ineligible", False),
+        ({"embedding_suppressed_at": object()}, "ineligible", "ineligible", False),
+    ],
+    ids=["unjudged", "another-text", "judged", "marked", "time", "erased-author"],
+)
+async def test_the_standing_agrees_with_the_judgement(kw, standing, outcome, called):
+    """``mark_standing`` and the judgement read the same three things: a
+    ``due`` row is counted and called, every other standing is not."""
+    run = _Run(_memory(**kw))
+    with run.patches():
+        assert user_fact_mark.mark_standing(run.row) == standing
+        attempt = await user_fact_mark._mark_attempt(
+            run.row.id, lane="bulk", session_factory=run.sessions, judged_digest=None
+        )
+    assert attempt.outcome == outcome
+    assert ("cap", 500, "bulk") in run.calls if called else "cap" not in run.kinds()
+    assert ("judge" in run.kinds()) is called
 
 
 @pytest.mark.asyncio
