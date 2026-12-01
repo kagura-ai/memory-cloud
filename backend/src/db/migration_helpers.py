@@ -59,6 +59,21 @@ that (the older ones keep their copies, allow-listed by revision id).
   would keep such an index, so the revision drops it (``DROP INDEX
   CONCURRENTLY IF EXISTS``) before it builds again. It reads the database,
   so a revision that calls it does not run offline (``--sql``).
+
+Downgrades that depend on the target (#3060)
+--------------------------------------------
+A revision's ``downgrade()`` is not told where the command ends, and a
+revision after a commit point cannot take its work back when a later step of
+the same ``alembic downgrade`` refuses.
+
+- ``downgrade_runs(revision)``: whether the running downgrade command runs
+  ``revision``'s downgrade, resolved from the command's target (an id, a
+  prefix, ``base``, a relative ``-N``) and the heads it started from
+  (``alembic/env.py`` keeps them in ``config.attributes``), as alembic
+  resolves its own steps.
+- ``refuse_downgrade_below_usage_epoch()``: the downgrades of the revisions
+  after ``f72_3060_usage_epoch`` call it first, so a command that would reach
+  f72's refusal (a usage epoch above 0) refuses before changing anything.
 """
 
 from __future__ import annotations
@@ -285,3 +300,67 @@ def index_is_invalid(name: str) -> bool:
     """
     row = op.get_bind().execute(sa.text(_INVALID_INDEX_SQL), {"name": name}).first()
     return row is not None
+
+
+# ``config.attributes`` key under which ``alembic/env.py`` keeps the heads the
+# running command started from.
+STARTING_HEADS_ATTRIBUTE = "kagura_migration_starting_heads"
+
+
+def downgrade_runs(revision: str) -> bool:
+    """Whether the ``alembic downgrade`` running now runs ``revision``'s downgrade.
+
+    Resolves the command's target (``get_revision_argument()``) from the heads
+    the command started from, the way ``alembic downgrade`` computes its own
+    steps; without them (a command not started through ``alembic/env.py``),
+    from the current heads. A target that cannot be resolved answers ``True``,
+    so a caller that refuses on it refuses rather than goes on.
+    """
+    ctx = op.get_context()
+    env = ctx.environment_context
+    if env is None:
+        return True
+    heads = env.config.attributes.get(STARTING_HEADS_ATTRIBUTE)
+    if heads is None:
+        heads = ctx.get_current_heads()
+    try:
+        steps = env.script.iterate_revisions(
+            heads, env.get_revision_argument(), select_for_downgrade=True
+        )
+        return any(step.revision == revision for step in steps)
+    except Exception:  # noqa: BLE001 — unresolvable: answer the safe side
+        return True
+
+
+# #3060: the usage export epoch. Below ``f72_3060_usage_epoch`` the previous
+# release orders usage events by ``(txid, id)`` alone.
+USAGE_EPOCH_REVISION = "f72_3060_usage_epoch"
+_USAGE_EPOCH_ABOVE_0 = (
+    "SELECT 1 WHERE EXISTS (SELECT 1 FROM public_mcp_usage_retention WHERE epoch > 0) "
+    "OR EXISTS (SELECT 1 FROM public_mcp_usage_events WHERE epoch > 0)"
+)
+USAGE_EPOCH_DOWNGRADE_REFUSAL = (
+    "a usage export epoch above 0 is stored; the previous release orders usage "
+    "events by (txid, id) alone, so this database cannot go below "
+    f"{USAGE_EPOCH_REVISION}: this downgrade stops before changing anything "
+    f"(a downgrade to {USAGE_EPOCH_REVISION} or above is allowed)"
+)
+
+
+def usage_epoch_above_zero() -> bool:
+    """Whether the stored usage epoch or any usage event's epoch is above 0."""
+    return op.get_bind().execute(sa.text(_USAGE_EPOCH_ABOVE_0)).first() is not None
+
+
+def refuse_downgrade_below_usage_epoch() -> None:
+    """Refuse a downgrade that would reach f72's refusal, before any change.
+
+    Called first by the downgrade of every revision after
+    ``f72_3060_usage_epoch`` that changes anything: when the running command
+    goes below f72 and a usage epoch above 0 is stored, it raises the
+    ``RuntimeError`` f72 would raise, while the revisions run so far are
+    still uncommitted. A target of f72 or above is not refused. It reads the
+    database only when the command goes below f72.
+    """
+    if downgrade_runs(USAGE_EPOCH_REVISION) and usage_epoch_above_zero():
+        raise RuntimeError(USAGE_EPOCH_DOWNGRADE_REFUSAL)

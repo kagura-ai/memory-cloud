@@ -46,8 +46,12 @@ NOTHING``; an INVALID leftover of the index is dropped and built again).
 
 Downgrade refuses, before changing anything, while the stored epoch or any
 event's epoch is above 0: the previous release would order those rows by
-``(txid, id)`` alone. Otherwise it drops the index, the column default, the
-column, the function and the three retention columns.
+``(txid, id)`` alone. The downgrades of the revisions after this one refuse
+first when the command goes below this revision
+(``db.migration_helpers.refuse_downgrade_below_usage_epoch``), so such a
+command stops before any of them changes anything. Otherwise it drops the
+index, the column default, the column, the function and the three retention
+columns.
 
 Revision ID: f72_3060_usage_epoch
 Revises: f71_3020_supersede_apply_switch
@@ -56,7 +60,12 @@ Revises: f71_3020_supersede_apply_switch
 import sqlalchemy as sa
 
 from alembic import op
-from db.migration_helpers import commit_point, index_is_invalid
+from db.migration_helpers import (
+    USAGE_EPOCH_DOWNGRADE_REFUSAL,
+    commit_point,
+    index_is_invalid,
+    usage_epoch_above_zero,
+)
 
 revision: str = "f72_3060_usage_epoch"
 down_revision: str | None = "f71_3020_supersede_apply_switch"
@@ -103,11 +112,6 @@ _SET_EVENT_DEFAULT = (
     "ALTER TABLE public_mcp_usage_events ALTER COLUMN epoch SET DEFAULT public_mcp_usage_epoch()"
 )
 
-_ABOVE_EPOCH_0 = (
-    "SELECT 1 WHERE EXISTS (SELECT 1 FROM public_mcp_usage_retention WHERE epoch > 0) "
-    "OR EXISTS (SELECT 1 FROM public_mcp_usage_events WHERE epoch > 0)"
-)
-
 
 def upgrade() -> None:
     # Release the earlier revisions' locks before waiting for our own.
@@ -138,12 +142,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    above = op.get_bind().execute(sa.text(_ABOVE_EPOCH_0)).first()
-    if above is not None:
-        raise RuntimeError(
-            "a usage export epoch above 0 is stored; the previous release orders "
-            "usage events by (txid, id) alone, so this downgrade stops"
-        )
+    if usage_epoch_above_zero():
+        raise RuntimeError(USAGE_EPOCH_DOWNGRADE_REFUSAL)
     with op.get_context().autocommit_block():
         op.drop_index(_INDEX, table_name=_TABLE, postgresql_concurrently=True, if_exists=True)
     op.execute(sa.text("ALTER TABLE public_mcp_usage_events ALTER COLUMN epoch DROP DEFAULT"))

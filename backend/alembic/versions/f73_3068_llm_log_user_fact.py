@@ -26,7 +26,9 @@ never writes the new caller. Re-runnable (``DROP CONSTRAINT IF EXISTS``).
 
 Downgrade restores the previous CHECK ``NOT VALID`` and keeps the ledger rows
 (an append-only cost ledger); it is validated only when no ``user_fact_mark``
-row exists.
+row exists. When the command goes below ``f72_3060_usage_epoch`` while a usage
+epoch above 0 is stored, it refuses first, before its commit point commits
+anything (f72's downgrade would refuse after it).
 
 Revision ID: f73_3068_llm_log_user_fact
 Revises: f72_3060_usage_epoch
@@ -35,7 +37,11 @@ Revises: f72_3060_usage_epoch
 import sqlalchemy as sa
 
 from alembic import op
-from db.migration_helpers import commit_point, validate_constraint
+from db.migration_helpers import (
+    commit_point,
+    refuse_downgrade_below_usage_epoch,
+    validate_constraint,
+)
 
 revision: str = "f73_3068_llm_log_user_fact"
 down_revision: str | None = "f72_3060_usage_epoch"
@@ -72,7 +78,12 @@ def downgrade() -> None:
     while the ALTER's lock is held, and from then on the NOT VALID CHECK
     rejects new such rows. With rows present it stays ``convalidated =
     false``; re-running the upgrade validates it again.
+
+    A command that goes below f72 with a usage epoch above 0 is refused
+    before the commit point, so the downgrade of f74 run before it in the
+    same command rolls back with it.
     """
+    refuse_downgrade_below_usage_epoch()
     commit_point()
     op.execute(
         sa.text(
