@@ -298,9 +298,9 @@ Announce the window. Then:
    It ends with `raised the usage export epoch from <old> to <new>`
    ([deployment guide](../deployment.md#after-a-restore-3060)). From here on
    no API image older than the release that added the epoch (v0.189.0) may
-   run against this database. At the first start, the API may also log
-   `public_mcp_usage_epoch_raised` (`reason=counter_behind`) if it found the
-   counter behind; that is expected.
+   run against this database. After this step the API logs no raise at its
+   first start; a `public_mcp_usage_epoch_raised` line
+   (`reason=counter_behind`) there is not expected and should be looked at.
 
 8. **Validate before reopening writes.** Both API colors are stopped, so run
    alembic in a one-off container (`dc exec` fails against stopped services;
