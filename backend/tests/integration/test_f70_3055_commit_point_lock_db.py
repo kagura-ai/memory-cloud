@@ -28,6 +28,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
 from alembic import command
+from alembic.script import ScriptDirectory
 from db.migration_helpers import MIGRATION_LOCK_TIMEOUT_ENV
 from tests.integration.test_alembic_migrations import (
     _alembic_at_test_db,
@@ -38,7 +39,8 @@ from tests.integration.test_alembic_migrations import (
 
 FROM = "f67_3035_public_visitors"
 BEFORE_F70 = "f69_3053_usage_rollup"
-HEAD = "f71_3020_supersede_apply_switch"
+# The single head the upgrade ends at (later revisions move it).
+HEAD = ScriptDirectory.from_config(_get_alembic_config()).get_current_head()
 
 _WAITING_ON_SYNC_FEEDS = (
     "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'relation' "
