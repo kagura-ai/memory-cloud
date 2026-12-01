@@ -121,7 +121,11 @@ target; hold any additional authority-row locks through the helper's commit so
 they cannot change after verification. A cached inspection outside the block
 is insufficient. The helper itself grants none of those authorities. It takes
 the Workspace row lock, admits work, flushes, and checks current rights and
-current time again immediately before owning the final commit.
+current time again immediately before owning the final commit. It rolls back
+on expiry, failure or cancellation; commits inside its body are refused. Do not
+call commit/rollback, nest transactions or defer writes beyond the guarded
+block. `require_paid_integration` provides the same locked initial check for
+read-only admissions; keep its transaction until the action ends.
 
 The helper takes the Workspace row `FOR UPDATE`, both at entry and at the
 recheck before commit. The worker credential boundary (token issuance and every
@@ -131,11 +135,7 @@ writer that locks or updates the row) and every other guarded transaction, but
 not a foreign-key reference to the workspace or a synchronization activity read
 (`FOR KEY SHARE`). A consumer that locks the Workspace row `FOR UPDATE` again
 inside the guard keeps the default, or its own lock would wait for those
-readers. It rolls back
-on expiry, failure or cancellation; commits inside its body are refused. Do not
-call commit/rollback, nest transactions or defer writes beyond the guarded
-block. `require_paid_integration` provides the same locked initial check for
-read-only admissions; keep its transaction until the action ends.
+readers.
 
 Commit the authentication's own writes before entering either one. The
 standard API-key authentication writes into the request session and does not
