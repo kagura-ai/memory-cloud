@@ -21,8 +21,8 @@ from sqlalchemy.exc import DBAPIError
 from api.routes import sync_feeds
 from models.auth import Workspace
 from models.management_schemas import digest
-from models.resource import Resource, ResourceSchema
-from models.sync_feed import SyncFeed
+from models.resource import IndexerState, Resource, ResourceSchema
+from models.sync_feed import SyncFeed, SyncIndexOutbox
 from services import integration_entitlements, sync_activity
 from services import sync_credentials as credential_service
 from services.workspace_locks import lock_workspace_for_update
@@ -465,3 +465,81 @@ async def test_feed_configuration_read_branches(activity, case):
             if added_schema is not None:
                 await db.execute(delete(ResourceSchema).where(ResourceSchema.id == added_schema))
             await db.commit()
+
+
+def commit_before_index_status(activity, monkeypatch, cycle):
+    """Run ``cycle`` (worker requests that commit) inside a run read, then the evidence."""
+    original = sync_activity.index_status
+    ran = []
+
+    async def wrapped(*args, **kwargs):
+        if not ran:
+            ran.append(await asyncio.wait_for(cycle(), 10))
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(sync_activity, "index_status", wrapped)
+    return ran
+
+
+@pytest.mark.parametrize("evidence", ["pending", "failed"])
+async def test_run_read_says_superseded_when_the_feed_commits_under_it(
+    activity, monkeypatch, evidence
+):
+    first = await committed(activity, [product("one")])
+    state_id = None
+    if evidence == "failed":
+        # The indexer has passed the run's events, so the evidence reaches the row proof.
+        async with activity.factory() as db:
+            outbox = await db.get(SyncIndexOutbox, UUID(first["run_id"]))
+            assert outbox is not None
+            state = IndexerState(
+                resource_pk=UUID(activity.target["resource_pk"]),
+                resource_id=activity.target["resource_id"],
+                context_id=UUID(activity.target["context_id"]),
+                last_offset=outbox.last_event_id,
+            )
+            db.add(state)
+            await db.commit()
+            state_id = state.id
+    try:
+        ran = commit_before_index_status(
+            activity,
+            monkeypatch,
+            lambda: committed(activity, [product("one"), product("two")]),
+        )
+        response = await human(activity, "GET", f"activity/runs/{first['run_id']}")
+        assert ran and ran[0]["state"] == "committed"
+        assert response.status_code == 200, response.text
+        assert response.json()["state"] == "committed"
+        assert response.json()["search"] == {"state": "superseded", "reason": None}
+    finally:
+        if state_id is not None:
+            async with activity.factory() as db:
+                await db.execute(delete(IndexerState).where(IndexerState.id == state_id))
+                await db.commit()
+
+
+async def test_run_read_of_a_run_that_commits_under_it_is_one_state(activity, monkeypatch):
+    row = await staged(activity, [product("one")])
+
+    async def commit():
+        result = await service(
+            activity,
+            "POST",
+            f"runs/{row['run_id']}/commit",
+            body={"diff_hash": row["diff_hash"]},
+        )
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    ran = commit_before_index_status(activity, monkeypatch, commit)
+    response = await human(activity, "GET", f"activity/runs/{row['run_id']}")
+    assert ran and ran[0]["state"] == "committed"
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "prepared"
+    assert response.json()["search"] == {"state": "not_committed", "reason": None}
+    assert response.json()["index_progress"] == {"indexed": 0, "total": 0}
+    again = await human(activity, "GET", f"activity/runs/{row['run_id']}")
+    assert again.status_code == 200, again.text
+    assert again.json()["state"] == "committed"
+    assert again.json()["index_progress"]["total"] >= 1

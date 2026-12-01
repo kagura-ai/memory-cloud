@@ -29,6 +29,7 @@ def _row() -> SimpleNamespace:
         requires_approval=False,
         prepared_until=None,
         manifest={"records": 3, "chunks": 1},
+        base_revision=4,
         created_at=now,
         committed_at=now,
     )
@@ -52,6 +53,8 @@ def detail(monkeypatch):
     counts = MagicMock()
     counts.one.return_value = (1, 3)
     db.execute.return_value = counts
+    # The feed's revision read again after the evidence: no commit landed.
+    db.scalar.return_value = row.base_revision + 1
 
     async def read() -> dict:
         return await sync_activity.run_detail(
@@ -98,3 +101,35 @@ def test_index_progress_has_the_workers_shape():
         IndexProgress.model_validate({"indexed": -1, "total": 0})
     with pytest.raises(ValidationError):
         IndexProgress.model_validate({"indexed": 0})
+
+
+async def test_a_commit_of_the_feed_during_the_read_supersedes_the_run(detail):
+    """#3075: the feed's revision moved past the run while its evidence was read."""
+    detail.db.scalar.return_value = detail.row.base_revision + 2
+
+    result = await detail.read()
+
+    assert result["search"] == {"state": "superseded", "reason": None}
+
+
+@pytest.mark.parametrize("verdict", ["not_committed", "superseded"])
+async def test_a_final_verdict_reads_no_revision_again(detail, monkeypatch, verdict):
+    monkeypatch.setattr(sync_activity, "index_status", AsyncMock(return_value=verdict))
+
+    result = await detail.read()
+
+    assert result["search"] == {"state": verdict, "reason": None}
+    detail.db.scalar.assert_not_awaited()
+
+
+@pytest.mark.parametrize("state", ["uploading", "prepared", "aborted", "expired"])
+async def test_a_run_loaded_uncommitted_reads_zero_of_zero_without_the_outbox(detail, state):
+    """#3075: a commit that lands during the read shows at the next read, progress included."""
+    detail.row.state = state
+    # The stored columns are naive UTC; the run view compares them with utcnow().
+    detail.row.expires_at = detail.row.expires_at.replace(tzinfo=None)
+
+    result = await detail.read()
+
+    assert result["index_progress"] == {"indexed": 0, "total": 0}
+    detail.progress.assert_not_awaited()

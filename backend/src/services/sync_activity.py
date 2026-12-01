@@ -319,12 +319,26 @@ async def run_detail(
     async with activity_boundary(db, wid, iid, principal):
         row, feed, changes = await _run(db, iid, rid)
         result = metadata_run(row, changes)
+        # A worker request can commit while this read runs (#3075). The run is
+        # answered as it was loaded: a commit of this run that lands meanwhile
+        # shows at the next read, so a run loaded uncommitted reports no index
+        # progress either.
         state = await index_status(db, row, feed, memo=True)
+        if state not in ("not_committed", "superseded"):
+            # A commit of this feed that landed while the evidence was read
+            # supersedes the run, for good: the revision only goes up.
+            revision = await db.scalar(select(SyncFeed.revision).where(SyncFeed.id == feed.id))
+            if revision != row.base_revision + 1:
+                state = "superseded"
         result["search"] = {
             "state": state,
             "reason": {"failed": "index_not_current", "pending": "index_pending"}.get(state),
         }
-        result["index_progress"] = await index_progress(db, row)
+        result["index_progress"] = (
+            await index_progress(db, row)
+            if row.state == "committed"
+            else {"indexed": 0, "total": 0}
+        )
         counts = (
             await db.execute(
                 select(func.count(), func.coalesce(func.sum(SyncChunk.record_count), 0)).where(
