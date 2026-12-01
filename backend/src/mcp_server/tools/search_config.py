@@ -51,6 +51,7 @@ async def handle_update_search_config(
             )
             from services.reranker_service import default_reranker_model_for
             from services.search_service import resolve_fusion, stored_fusion
+            from services.user_fact_mark_policy import reported_mark_state
             from utils.exceptions import (
                 AuthorizationError,
                 FeatureNotAvailableError,
@@ -259,6 +260,9 @@ async def handle_update_search_config(
                 str(ctx_uuid),
                 workspace_id,
             )
+            # #3076: whether the mark runs for the context's workspace; the
+            # key is left out when the plan read failed.
+            mark_state = await reported_mark_state(db, ctx_uuid)
 
             return [
                 TextContent(
@@ -303,6 +307,11 @@ async def handle_update_search_config(
                                 # #3014: the user facts lane switch.
                                 "user_facts_lane": getattr(config, "user_facts_lane", False)
                                 is True,
+                                **(
+                                    {"user_fact_mark_state": mark_state}
+                                    if mark_state is not None
+                                    else {}
+                                ),
                             },
                         }
                     ),

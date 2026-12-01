@@ -256,3 +256,33 @@ describe("user facts lane switch", () => {
     );
   });
 });
+
+describe("user-fact mark plan note (#3076)", () => {
+  const NOTE = "userFactsLane.markNotInPlan";
+
+  it.each([
+    ["on", ON],
+    ["off", OFF],
+  ])(
+    "shows the note for state plan with the switch %s",
+    async (_label, config) => {
+      await renderWith({ ...config, user_fact_mark_state: "plan" });
+      expect(screen.getByText(NOTE)).toBeTruthy();
+      // The switch still works: nothing is disabled.
+      expect(laneSwitch().hasAttribute("disabled")).toBe(false);
+    },
+  );
+
+  it.each([["on"], ["off"], [null]])(
+    "shows no note for state %s",
+    async (state) => {
+      await renderWith({ ...ON, user_fact_mark_state: state });
+      expect(screen.queryByText(NOTE)).toBeNull();
+    },
+  );
+
+  it("shows no note for a backend that omits the field", async () => {
+    await renderWith(ON);
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+});

@@ -1160,9 +1160,9 @@ Returns: {status, message, merged, source_id, target_id, delete_source}. source_
             "name": "update_search_config",
             "description": """Tune a context's search: hybrid weights and fusion, reranker, reinforce re-rank and query routing. Context owner or editor only (changing content_chunks_enabled or llm_selector_enabled: context owner or workspace owner/admin). semantic_weight + bm25_weight must sum to 1.0; a recall() that omits use_rerank follows this context's use_rerank.
 
-Example (keyless local reranking): use_rerank=true, reranker_provider='self_hosted' — reranker_model may be omitted.
+Keyless local reranking: use_rerank=true, reranker_provider='self_hosted' (no reranker_model needed).
 
-Returns: {status, message, context_id, config: {semantic_weight, bm25_weight, fetch_factor, use_rerank, reranker_provider, reranker_model, reinforce_enabled, reinforce_max_boost, reinforce_require_host_arbitration, routing_mode, fusion, fusion_effective, content_chunks_enabled, content_chunks_effective, llm_selector_enabled, llm_selector_effective, user_facts_lane}}.""",
+Returns: {status, message, context_id, config: {semantic_weight, bm25_weight, fetch_factor, use_rerank, reranker_provider, reranker_model, reinforce_enabled, reinforce_max_boost, reinforce_require_host_arbitration, routing_mode, fusion, fusion_effective, content_chunks_enabled, content_chunks_effective, llm_selector_enabled, llm_selector_effective, user_facts_lane, user_fact_mark_state?}}.""",
             "inputSchema": {
                 "type": "object",
                 "required": ["context_id"],

@@ -214,6 +214,8 @@ PLAN_BASIC = PlanTier(
     # embed on the platform key without BYOK (bounded by the #709/#1033 cap).
     # Issue #2103: content chunk vectors (M and above, capped per tier).
     # Issue #2144: the recall LLM selector (M and above, capped per tier).
+    # Issue #3076: the user-fact mark (M and above; gated only where
+    # USER_FACT_MARK_REQUIRE_PLAN is on).
     features=frozenset(
         {
             "api_keys",
@@ -223,6 +225,7 @@ PLAN_BASIC = PlanTier(
             "secret_store",
             "content_chunks",
             "llm_selector",
+            "user_fact_mark",
         }
     ),
 )
@@ -275,6 +278,7 @@ PLAN_PRO = PlanTier(
             "content_chunks",  # Issue #2103: content chunk vectors (M and above)
             "llm_selector",  # Issue #2144: recall LLM selector (M and above)
             "operation_history",  # Issue #2739: workspace operation history (L and above)
+            "user_fact_mark",  # Issue #3076: the user-fact mark (M and above)
         }
     ),
 )
@@ -368,6 +372,7 @@ FEATURE_MIN_PLANS: dict[str, str] = {
     "connectors": "promax",  # Issue #1551: setup_connector is XL-only
     "content_chunks": "basic",  # Issue #2103: content chunk vectors (M and above, capped per tier)
     "llm_selector": "basic",  # Issue #2144: recall LLM selector (M and above, capped per tier)
+    "user_fact_mark": "basic",  # Issue #3076: the user-fact mark (M and above)
 }
 
 # Every feature name the registry knows (#1559): the code-default tiers'
@@ -396,9 +401,9 @@ class FeatureEnforcement(StrEnum):
             feature (``FEAT-001`` / ``plan_required`` / a raised error), on
             every deployment. This is the only mode a client may hard-disable
             a control on.
-        CONDITIONAL: A runtime check refuses, but only where a deployment
-            setting turns it on; with that setting at its default the tier
-            without the feature is served anyway. A client must NOT hard-gate
+        CONDITIONAL: A runtime check refuses or withholds, but only where a
+            deployment setting turns it on; with that setting at its default
+            the tier without the feature is served anyway. A client must NOT hard-gate
             on this mode — it would refuse what this deployment allows.
         DEGRADES: A runtime check exists but the request still SUCCEEDS with
             reduced behaviour; nothing is refused.
@@ -516,6 +521,15 @@ FEATURE_ENFORCEMENT: dict[str, FeatureGate] = {
         "true as off past them (#2144), but only where LLM_SELECTOR_REQUIRE_PLAN is "
         "on — it defaults to off, so a default deployment lets every tier turn the "
         "selector on in any number of contexts.",
+    ),
+    "user_fact_mark": FeatureGate(
+        FeatureEnforcement.CONDITIONAL,
+        "services/user_fact_mark.py judges no memory of a workspace whose plan lacks the "
+        "feature and services/user_facts_lane.py reads 'fact' rows only for it (marks "
+        "stored earlier are kept and not read) (#3076), but only where "
+        "USER_FACT_MARK_REQUIRE_PLAN is on — it defaults to off, so a default deployment "
+        "judges every tier. Nothing is refused, and user_facts_lane can be turned on on "
+        "every tier.",
     ),
     "connectors": FeatureGate(
         FeatureEnforcement.ENFORCED,

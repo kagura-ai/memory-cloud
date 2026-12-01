@@ -30,7 +30,9 @@ the daily cap like a first call and first reads the row again, so an edit, a
 change that makes the row ineligible or another judgement in between ends the
 retries. No database connection and no judgement slot is held while waiting.
 An answer, usable or not, is never retried. Only a live row of a context whose
-``user_facts_lane`` is on, not typed ``fact`` or ``time``, not a tool
+``user_facts_lane`` is on (and, where the deployment gates the mark by plan,
+``USER_FACT_MARK_REQUIRE_PLAN`` #3076, whose workspace's plan has the
+``user_fact_mark`` feature), not typed ``fact`` or ``time``, not a tool
 guardrail, not written by a connector and not a resource-indexer row, whose
 text was not judged already, and while the workspace's daily counter
 (``USER_FACT_MARK_MAX_CALLS_PER_DAY``, fail-closed) allows it. The writer's
@@ -69,6 +71,7 @@ from uuid import UUID
 
 from db.base import isolated_session
 from models.memory import SOURCE_TYPE_CONNECTOR, Memory
+from services import user_fact_mark_policy
 from services.llm_ledger import record_completion_call
 from services.sleep.judge_lane import judge_platform_only
 from services.sleep.prompts import INJECTION_RESISTANCE_DIRECTIVE, wrap_untrusted_content
@@ -138,6 +141,9 @@ Outcome = Literal[
     "off",
     "gone",
     "lane_off",
+    # #3076: the deployment gates the mark by plan and the plan of the
+    # context's workspace lacks the feature. Not a failure: no retry, no log.
+    "plan",
     "ineligible",
     "judged_before",
     "reasserted",
@@ -760,6 +766,14 @@ async def _mark_attempt(
                 return _Attempt("gone")
             if not await _lane_on(db, memory.context_id):
                 return _Attempt("lane_off")
+            # #3076: where gated by plan, the plan of the context's workspace
+            # (read at every attempt, so a downgrade ends the retries). Before
+            # the re-assert, the provider read, the cap and the call. A failed
+            # read raises into mark_memory: no call, nothing counted.
+            if user_fact_mark_policy.mark_gated() and not user_fact_mark_policy.plan_allows_mark(
+                await user_fact_mark_policy.context_plan_name(db, memory.context_id)
+            ):
+                return _Attempt("plan")
             if not mark_eligible(memory):
                 return _Attempt("ineligible")
             digest = embedded_text_digest(memory.summary or "", memory.content or "")

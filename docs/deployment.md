@@ -2334,6 +2334,41 @@ rows only and nothing is judged.
 | `USER_FACT_MARK_MODE` | `off` | `off` or `llm`; empty is `off`, anything else refuses to boot. Turning it on applies to every context whose `user_facts_lane` is already on: their memory text is sent to the judge model from then on. While it is on, changing `user_facts_lane` takes the context owner or a workspace owner/admin. |
 | `USER_FACT_MARK_MAX_CALLS_PER_DAY` | `200` | Judge calls per workspace per UTC day after embeds (Redis counter, fail-closed). Past it rows stay unjudged until their next embed. |
 | `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` | `500` | A separate daily cap for passes over many rows. Nothing in v0.189.0 uses it: every judgement runs after an embed and counts on the cap above. |
+| `USER_FACT_MARK_REQUIRE_PLAN` | `false` | Makes the mark a plan feature ([#3076](https://github.com/kagura-ai/memory-cloud/issues/3076), below). Matters only with `USER_FACT_MARK_MODE=llm`. `false` judges every workspace with no plan query. `true`: only workspaces whose plan has the `user_fact_mark` feature are judged. Nothing is refused. Shown as `features.user_fact_mark_require_plan` in `/system/info`. |
+
+*As a plan feature* (`USER_FACT_MARK_REQUIRE_PLAN=true`). The mark then runs only for a context
+whose workspace's plan has the `user_fact_mark` feature (M and above in the default tiers). The plan
+is the one of the context's workspace, read at every judgement and at every lane recall; nothing is
+cached. A workspace without the feature is never judged: no model call, no count on the daily cap, no
+`llm_call_log` row and no row or payload write. Its user facts lane returns `fact` memories only,
+as with the mark off, and marks stored earlier are kept but not read until the plan has the feature
+again. Nothing is refused: `user_facts_lane` can be turned on on every plan, and the owner rule for
+changing it applies on every plan while the mark is on. The search config says per context what
+applies (`user_fact_mark_state`: `off`, `on` or `plan`).
+
+- Cost of the check: one primary-key read per judgement of a context whose lane is on, and one
+  per lane recall (entitled workspaces included). With the gate off neither runs.
+- Plan changes. After an upgrade, memories written from then on are judged; memories written
+  before stay unjudged until their next embed. Marks from an earlier entitled period count again
+  while their text and vector point are unchanged. After a downgrade, judgements already in
+  flight (at most two per process) finish and are stored, every later one stops, and the lane
+  stops reading marks at the next recall; no stored switch is changed. A verdict that commits
+  around a downgrade while the memory is re-embedded can leave its vector point without the mark;
+  such a memory comes back to the lane at its next embed.
+- The daily cap stays one number for every plan (`USER_FACT_MARK_MAX_CALLS_PER_DAY`), below the
+  `memories_per_day` of every paid tier in the default tiers: on a busy day memories past the cap
+  stay unjudged until their next embed.
+- A `PLAN_<KEY>_FEATURES` override replaces the whole feature set, so a tier keeps the mark only
+  if its list names `user_fact_mark`. Without it the tier's workspaces are silently not judged.
+  The name is new in v0.190.0, and an earlier release refuses to start on a feature name it does
+  not know: add it to an override only with the v0.190.0 code or after it (never to the
+  environment of a process that still runs v0.189.0), and remove it before rolling back to
+  v0.189.0 or earlier ([Feature set override](#feature-set-override-plan_key_features)).
+- To verify: `GET /api/v1/workspaces/plans/tiers` shows `user_fact_mark` per tier, and a count of
+  `llm_call_log` rows with `caller = 'user_fact_mark'` grouped by `workspaces.plan_name` (joined on
+  `workspace_id`) shows none for a tier without the feature.
+- Set the gate before, or in the same deploy as, `USER_FACT_MARK_MODE=llm`: the mode alone judges
+  every tier.
 
 Cost: one completion per eligible write (up to two more attempts only when a call got no answer),
 about 450 input tokens and at most 512 output tokens. An attempt that got no answer reports no usage
@@ -2348,6 +2383,8 @@ and writes no ledger row. Each billed call is a `caller='user_fact_mark'` row in
 | `user_fact_mark_failed` | WARNING | no answer after the last attempt (timeout, transport error) or an error that is not retried (credential, rejected request), with `attempts`. One line per memory; the row stays unjudged until its next embed |
 | `user_fact_mark_cap_reached` | WARNING | a workspace hit the daily cap of a `lane`. Logged once per workspace and lane per UTC day |
 | `user_fact_mark_counter_failed` | WARNING | the daily counter could not be read; no call is made (fail-closed) |
+| `user_fact_mark_plan_read_failed` | WARNING | with `USER_FACT_MARK_REQUIRE_PLAN` on, a lane recall could not read the plan; that recall's lane returns `fact` memories only. A failed read in a judgement is a `user_fact_mark_failed` line (nothing is called or counted) |
+| `user_fact_mark_state_load_failed` | WARNING | the search config could not read the plan; its `user_fact_mark_state` is `null` |
 | `user_fact_mark_no_provider` | WARNING | the judge provider resolves to empty (a `neural_config` row `sleep_llm_provider` set to `''`); no call is made. With `SLEEP_LLM_PROVIDER` unset the judge uses `MANAGED_LLM_*`, then the code default, and this line is not logged. Logged once per process |
 | `user_fact_mark_payload_failed` | WARNING | the vector point could not be updated. A row judged about the user is then not written; the next embed judges it again |
 | `user_fact_mark_spawn_failed` | WARNING | the judgement could not be started; the embed itself succeeded |
@@ -4700,6 +4737,18 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 4. **Existing rows.** Rows written before the switch are judged at their next embed (an edit, or a re-queue); until then the lane reads them only if they are typed `fact`.
 5. **Rollback.** A code rollback without a downgrade leaves the columns and the vector payload key `user_fact` unread. A downgrade to `f73_3068_llm_log_user_fact` or `f72_3060_usage_epoch` is always allowed; one whose target is below `f72` refuses, before the downgrade of `f74` or `f73` changes anything, while a usage export epoch above 0 is stored ([usage export epoch](#v01890-usage-export-epoch-3060), item 6: check `raise --dry-run` first). After a downgrade and a re-upgrade, points may still carry `user_fact: true` over rows that are no longer marked; the lane drops such hits when it reads the row and they are corrected at the row's next judgement.
 
+### v0.190.0: the user-fact mark as a plan feature (#3076)
+
+1. **No migration**, and no setting has to change: `USER_FACT_MARK_REQUIRE_PLAN` defaults to `false`, which judges every workspace as v0.189.0 did and runs no plan query.
+2. **A deployment that sells plans** sets `USER_FACT_MARK_REQUIRE_PLAN=true` before, or in the same deploy as, `USER_FACT_MARK_MODE=llm`: the mode alone judges every tier. With the gate on, only workspaces whose plan has `user_fact_mark` (M and above in the default tiers) are judged; the others cost no call, no cap count and no ledger row, and their lane returns `fact` memories. See **The user-fact mark** next to the supersede judge's settings.
+3. **`PLAN_<KEY>_FEATURES` overrides** replace the whole set: add `user_fact_mark` to each tier that keeps the mark. Add it only together with the v0.190.0 code or after it: v0.189.0 does not know the name and refuses to start with it (`PLAN_<KEY>_FEATURES: unknown feature(s) user_fact_mark`), so a v0.189.0 process that starts after the variable changed (an old instance restarted while the new one rolls out, or a rollback) does not come up. Keep the name out of the environment of every v0.189.0 process.
+4. **Clients.** Additive only: `user_fact_mark_state` on the search config (REST, and the MCP `update_search_config` / `get_context_info` results, where it is left out when undetermined), `user_fact_mark` on each plan tier row, and `features.user_fact_mark_require_plan` in `/system/info`. The `Returns:` text of `update_search_config` and the `get_context_info` guide name the new key.
+5. **Rollback.** No schema changed, but two settings matter before a code rollback to v0.189.0:
+   - Remove `user_fact_mark` from every `PLAN_<KEY>_FEATURES` override first: v0.189.0 refuses to start on it (item 3).
+   - v0.189.0 does not read `USER_FACT_MARK_REQUIRE_PLAN` and judges every workspace while `USER_FACT_MARK_MODE=llm`. To keep the tiers without the feature unjudged, set the mode to `off` in the same rollback; the lane then returns `fact` memories only, on every plan.
+
+   Marks stored while the gate was on are the same rows and keys as in v0.189.0, which reads them on every plan while the mode is `llm`.
+
 ## Observability API — Issue #2679
 
 An internal, read-only API under `/api/v1/observability/*` for a self-hosted dashboard ([Observability API](observability-api.md)). It is read only with a scoped **observation credential** (`kagura_obs_…`) that the workspace owner issues at `/api/v1/observation-credentials`; sessions and owner API keys are refused there, and the credential is refused everywhere else.
@@ -5154,6 +5203,7 @@ Feature availability (the `features` set on each tier):
 | Connectors — `setup_connector` (`connectors`) | – | – | – | ✓ |
 | Content chunk vectors (`content_chunks`; contexts: `max_content_chunk_contexts` 0 / 1 / 5 / 20), only where `CONTENT_CHUNKS_REQUIRE_PLAN` is on | – | ✓ | ✓ | ✓ |
 | Recall LLM selector (`llm_selector`; contexts: `max_llm_selector_contexts` 0 / 1 / 5 / 20), only where `LLM_SELECTOR_REQUIRE_PLAN` is on | – | ✓ | ✓ | ✓ |
+| User-fact mark (`user_fact_mark`), only where `USER_FACT_MARK_REQUIRE_PLAN` is on | – | ✓ | ✓ | ✓ |
 | Public — `set_public`, bound public API keys (`public_contexts`) | – | – | – | ✓ |
 
 **Block-new-only rule.** The three XL-only rows gate *creation* only. A
@@ -5778,17 +5828,22 @@ contexts; a self-host that wants them on a lower tier re-enables them like so:
 
 ```bash
 # M keeps its defaults (api_keys, oauth, reranking, managed_embeddings,
-# secret_store) and may now also create resources / connectors / public contexts.
-PLAN_BASIC_FEATURES=api_keys,oauth,reranking,managed_embeddings,secret_store,resources,connectors,public_contexts
+# secret_store, content_chunks, llm_selector, user_fact_mark) and may now also
+# create resources / connectors / public contexts.
+PLAN_BASIC_FEATURES=api_keys,oauth,reranking,managed_embeddings,secret_store,content_chunks,llm_selector,user_fact_mark,resources,connectors,public_contexts
 ```
 
 Rules the API enforces when it loads the registry (a violation refuses to
 start, naming the variable):
 
-- Every name must be one of the known features (`api_keys`, `oauth`,
-  `secret_store`, `reranking`, `managed_embeddings`, `managed_llm`,
-  `team_invitations`, `shared_contexts`, `memory_analysis`, `resources`,
-  `connectors`, `public_contexts`).
+- Every name must be one of the known features of the running release
+  (`api_keys`, `oauth`, `secret_store`, `reranking`, `managed_embeddings`,
+  `managed_llm`, `team_invitations`, `shared_contexts`, `memory_analysis`,
+  `content_chunks`, `llm_selector`, `operation_history`, `user_fact_mark`,
+  `resources`, `connectors`, `public_contexts`). A name added by a release
+  is unknown to every earlier one, which then refuses to start: add a new
+  name only together with the code that knows it or after it, and remove it
+  from the override before rolling back to a release that does not know it.
 - **Invariants.** Every tier must keep `secret_store` (the zero-knowledge secret
   store is on every tier), and `resources` requires `public_contexts` —
   `setup_resource` creates a *public* context, so a tier that may create
@@ -5816,7 +5871,7 @@ anything refuses a tier without it. Each entry therefore also declares an
 | Mode | What happens on a tier WITHOUT the feature |
 | --- | --- |
 | `enforced` | A runtime check **refuses** the request (`FEAT-001` / `plan_required` / a raised error), on every deployment. |
-| `conditional` | A runtime check refuses **only where a deployment setting turns it on**; with that setting at its default the request is served anyway. |
+| `conditional` | A runtime check refuses or withholds **only where a deployment setting turns it on**; with that setting at its default the request is served anyway. |
 | `degrades` | A runtime check exists, but the request **still succeeds** with reduced behaviour. Nothing is refused. |
 | `advertised` | **No runtime check at all.** The entry exists so the plan pages can list the feature; every tier behaves the same. |
 
@@ -5838,6 +5893,7 @@ Current modes:
 | `connectors` | `enforced` | `setup_connector` is refused. |
 | `content_chunks` | `conditional` | Turning `content_chunks_enabled` on is refused, and contexts past `max_content_chunk_contexts` are searched and written without chunks, **only** where `CONTENT_CHUNKS_REQUIRE_PLAN` is on; it defaults to off. |
 | `llm_selector` | `conditional` | Turning `llm_selector_enabled` on is refused, and contexts past `max_llm_selector_contexts` are treated as off, **only** where `LLM_SELECTOR_REQUIRE_PLAN` is on; it defaults to off. |
+| `user_fact_mark` | `conditional` | Memories of a workspace without the feature are not judged and its user facts lane reads `fact` memories only (stored marks are kept, not read), **only** where `USER_FACT_MARK_REQUIRE_PLAN` is on; it defaults to off. Nothing is refused. |
 
 The modes are a property of the **code**, not of a tier, so a
 `PLAN_<KEY>_FEATURES` override does not change them — it only moves which tiers

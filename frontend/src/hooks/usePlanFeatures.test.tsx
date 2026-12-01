@@ -52,6 +52,7 @@ function tier(name: string, gates: Partial<PlanTierFeature>): PlanTierFeature {
     content_chunks: false,
     llm_selector: false,
     operation_history: false,
+    user_fact_mark: false,
     ...gates,
   };
 }
@@ -109,6 +110,7 @@ describe("planFeaturesFor (#1560)", () => {
       content_chunks: false,
       llm_selector: false,
       operation_history: false,
+      user_fact_mark: false,
     });
     expect(planFeaturesFor(MATRIX, "promax")).toEqual({
       resources: false,
@@ -123,6 +125,7 @@ describe("planFeaturesFor (#1560)", () => {
       content_chunks: false,
       llm_selector: false,
       operation_history: false,
+      user_fact_mark: false,
     });
     expect(planFeaturesFor(MATRIX, "free").secret_store).toBe(true);
   });
@@ -142,6 +145,7 @@ describe("planFeaturesFor (#1560)", () => {
       content_chunks: false,
       llm_selector: false,
       operation_history: false,
+      user_fact_mark: false,
     };
     expect(planFeaturesFor(MATRIX, "enterprise")).toEqual(closed);
     expect(planFeaturesFor(MATRIX, undefined)).toEqual(closed);

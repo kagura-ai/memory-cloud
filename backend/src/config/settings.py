@@ -2096,6 +2096,18 @@ class Settings(BaseSettings):
             "user facts lane of their author"
         ),
     )
+    # #3076: the user-fact mark as a plan feature, in the shape of
+    # llm_selector_require_plan. Off (the default) keeps self-hosted
+    # deployments free of any plan check: every workspace is judged.
+    user_fact_mark_require_plan: bool = Field(
+        default=False,
+        description=(
+            "Gate the user-fact mark by plan (#3076): with USER_FACT_MARK_MODE=llm, only "
+            "memories of workspaces whose plan has the 'user_fact_mark' feature are judged, "
+            "and the user facts lane of the others reads 'fact' memories only (marks stored "
+            "earlier are kept and not read). Nothing is refused. Default False = every plan"
+        ),
+    )
     user_fact_mark_max_calls_per_day: int = Field(
         default=200,
         ge=1,

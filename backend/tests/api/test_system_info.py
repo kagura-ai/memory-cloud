@@ -174,6 +174,14 @@ def test_system_info_exposes_the_llm_selector_plan_gate_default_off(info_with) -
     assert gated["features"]["llm_selector_require_plan"] is True
 
 
+def test_system_info_exposes_the_user_fact_mark_plan_gate_default_off(info_with) -> None:
+    """#3076: whether the user-fact mark is a plan feature, by name only.
+    Default OFF: self-hosted deployments judge every plan."""
+    assert info_with().json()["features"]["user_fact_mark_require_plan"] is False
+    gated = info_with(user_fact_mark_require_plan=True).json()
+    assert gated["features"]["user_fact_mark_require_plan"] is True
+
+
 def test_system_info_exposes_the_connector_channel_routing_flag_default_off(
     info_with, monkeypatch
 ) -> None:

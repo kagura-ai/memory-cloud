@@ -117,6 +117,28 @@ async def test_the_check_refuses_an_editor_with_a_typed_error_while_the_mark_is_
 
 
 @pytest.mark.asyncio
+async def test_the_owner_rule_stays_deployment_wide_under_the_plan_gate():
+    """#3076: with the mark gated by plan, an editor of a context whose workspace
+    lacks the feature is still refused: the rule does not read the plan."""
+    from services.permission_service import check_user_facts_lane_change
+
+    perms = _perms(owner=False)
+    plan_read = AsyncMock(return_value="free")
+    with (
+        patch(_MARK, return_value=True),
+        patch(
+            "config.settings.get_settings",
+            return_value=SimpleNamespace(user_fact_mark_require_plan=True),
+        ),
+        patch("services.user_fact_mark_policy.context_plan_name", plan_read),
+        pytest.raises(AuthorizationError),
+    ):
+        await check_user_facts_lane_change(perms, "u-1", uuid4())
+    perms.check_context_owner.assert_awaited_once()
+    plan_read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_the_check_asks_nothing_while_the_mark_is_off():
     from services.permission_service import check_user_facts_lane_change
 

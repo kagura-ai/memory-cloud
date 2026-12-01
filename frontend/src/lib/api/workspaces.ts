@@ -509,10 +509,14 @@ export interface PlanTierFeature {
   // #2144: the recall LLM selector. Enforced only where the deployment sets
   // LLM_SELECTOR_REQUIRE_PLAN ("conditional"), like `content_chunks`.
   llm_selector?: boolean;
+  // #3076: the user-fact mark. Applied only where the deployment sets
+  // USER_FACT_MARK_REQUIRE_PLAN ("conditional"); nothing is refused.
+  user_fact_mark?: boolean;
   // #1648: what each feature name actually does at runtime — "enforced" (the
-  // backend refuses), "conditional" (it refuses only where a deployment
-  // setting turns the check on), "degrades" (the request still succeeds with
-  // less) or "advertised" (no runtime check at all; plan pages only).
+  // backend refuses), "conditional" (it refuses or withholds only where a
+  // deployment setting turns the check on), "degrades" (the request still
+  // succeeds with less) or "advertised" (no runtime check at all; plan pages
+  // only).
   // Tier-independent: the same map rides on every row, so a control can look
   // up a feature THIS tier does not have. Optional — an API predating #1648
   // omits it, and a caller must then treat the mode as unknown rather than

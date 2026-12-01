@@ -19,6 +19,13 @@ the authority: a hit whose row is not ``fact`` and carries no valid mark of one
 of those authors is dropped (:func:`row_in_lane`). On the embedded LanceDB
 store, and with the switch off, the lane reads ``type='fact'`` only.
 
+#3076: where the deployment gates the mark by plan
+(``USER_FACT_MARK_REQUIRE_PLAN``), the marked arm is read only while the plan of
+the context's workspace has the ``user_fact_mark`` feature
+(:func:`_mark_arm_allowed`, one primary-key read per lane recall); otherwise
+the lane reads ``type='fact'`` only, and marks stored earlier are kept and not
+read.
+
 The lane writes one thing only: the delivery stamp (#3022) of the rows it
 returns with content, and only for a caller that ships the response as it is
 (``stamp_delivery=True``, the REST route). The MCP tool fits its reply to
@@ -235,6 +242,32 @@ def _page_ids(response: RecallResponse) -> set[UUID]:
     return ids
 
 
+async def _mark_arm_allowed(lane_db: Any, context_id: UUID) -> bool:
+    """Whether the lane may read stored marks of this context (#3076).
+
+    With the plan gate off, ``True`` and no query. With it on, whether the plan
+    of the context's workspace has the ``user_fact_mark`` feature, read in a
+    savepoint; a failed read answers ``False`` (the ``fact`` arm only) with
+    one warning and leaves the lane's session usable.
+    """
+    from services import user_fact_mark_policy
+
+    if not user_fact_mark_policy.mark_gated():
+        return True
+    try:
+        async with lane_db.begin_nested():
+            return user_fact_mark_policy.plan_allows_mark(
+                await user_fact_mark_policy.context_plan_name(lane_db, context_id)
+            )
+    except Exception as exc:  # noqa: BLE001 — fail closed: the fact arm only
+        logger.warning(
+            "user_fact_mark_plan_read_failed",
+            context_id=str(context_id),
+            error_class=type(exc).__name__,
+        )
+        return False
+
+
 async def _search(
     service: MemoryService,
     *,
@@ -254,7 +287,7 @@ async def _search(
 
     async with isolated_session(service.db) as lane_db:
         mark_authors: list[str] | None = None
-        if mark_enabled():
+        if mark_enabled() and await _mark_arm_allowed(lane_db, context_id):
             from services.search_service import own_author_ids
 
             mark_authors = await own_author_ids(

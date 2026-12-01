@@ -879,6 +879,13 @@ export function SearchSettingsSection({
                   <p className="text-sm text-muted-foreground">
                     {t("userFactsLane.description")}
                   </p>
+                  {/* #3076: the plan lacks the user-fact mark (gated
+                      deployments only); informational, no call to action. */}
+                  {config.user_fact_mark_state === "plan" && (
+                    <p className="text-xs text-muted-foreground">
+                      {t("userFactsLane.markNotInPlan")}
+                    </p>
+                  )}
                 </div>
                 <Switch
                   id="user_facts_lane"
