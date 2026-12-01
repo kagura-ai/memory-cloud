@@ -171,6 +171,7 @@ def _settings(mode: str = "llm", backend: str = "qdrant", **kw: Any) -> SimpleNa
         vector_backend=backend,
         user_fact_mark_max_calls_per_day=kw.get("live", 200),
         user_fact_mark_max_bulk_calls_per_day=kw.get("bulk", 500),
+        user_fact_mark_require_plan=kw.get("gated", False),
     )
 
 
@@ -359,6 +360,10 @@ class _Shared:
         # Called before a payload write is applied (it may run other tasks).
         self.before_payload = kw.get("before_payload")
         self.judge_fn = kw.get("judge_fn")
+        # #3076: USER_FACT_MARK_REQUIRE_PLAN, and the plan of the context's
+        # workspace (a list: one answer per read; an exception: the read fails).
+        self.gated = kw.get("gated", False)
+        self.plan = kw.get("plan", "free")
         # Called with the delay of each wait before a retry.
         self.on_wait = kw.get("on_wait")
         self.payload: bool | None = None
@@ -407,7 +412,15 @@ class _Shared:
             if self.on_wait is not None:
                 await self.on_wait(delay)
 
+        async def plan_read(_db, context_id):
+            self.calls.append(("plan",))
+            plan = self.plan.pop(0) if isinstance(self.plan, list) else self.plan
+            if isinstance(plan, BaseException):
+                raise plan
+            return plan
+
         config = SimpleNamespace(sleep_llm_provider=self.provider, sleep_llm_model="m")
+        self.from_db = AsyncMock(return_value=config)
         stack = ExitStack()
         stack.enter_context(patch.object(user_fact_mark, "mark_enabled", return_value=True))
         stack.enter_context(
@@ -417,10 +430,11 @@ class _Shared:
         stack.enter_context(patch.object(user_fact_mark, "_set_payload", set_payload))
         stack.enter_context(patch.object(user_fact_mark, "_under_daily_cap", cap))
         stack.enter_context(patch.object(user_fact_mark, "_retry_wait", wait))
+        stack.enter_context(patch("neural.config.NeuralMemoryConfig.from_db", self.from_db))
         stack.enter_context(
-            patch("neural.config.NeuralMemoryConfig.from_db", AsyncMock(return_value=config))
+            patch("config.settings.get_settings", return_value=_settings(gated=self.gated))
         )
-        stack.enter_context(patch("config.settings.get_settings", return_value=_settings()))
+        stack.enter_context(patch("services.user_fact_mark_policy.context_plan_name", plan_read))
         stack.enter_context(
             patch("services.resource_indexer.owns_resource_point", return_value=False)
         )
@@ -446,7 +460,7 @@ class _Shared:
 
     def writes(self) -> list[tuple]:
         """The steps of the write: lock, payload, row, commit or rollback."""
-        return [c for c in self.calls if c[0] not in ("cap", "judge")][1:]
+        return [c for c in self.calls if c[0] not in ("cap", "judge", "plan")][1:]
 
 
 _Run = _Shared
@@ -625,6 +639,97 @@ async def test_a_failed_call_leaves_the_row_unjudged_and_is_not_retried():
     (line,) = run.failed_logs()
     assert line.kwargs["attempts"] == 1
     assert line.kwargs["error_type"] == "RuntimeError"
+
+
+# ------------------------------------------------ the plan gate (#3076)
+
+
+@pytest.mark.asyncio
+async def test_gate_off_never_reads_the_plan():
+    # USER_FACT_MARK_REQUIRE_PLAN off (the default): a free workspace is judged
+    # as in v0.189.0 and no plan statement runs.
+    run = _Run(_memory(), gated=False, plan="free")
+    assert await run.run() == "marked"
+    assert "plan" not in run.kinds()
+    assert run.kinds()[:3] == ["cap", "commit", "judge"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kw",
+    [{}, {"user_fact": True, "user_fact_digest": _digest()}],
+    ids=["unjudged", "valid-true"],
+)
+async def test_gate_on_a_free_workspace_is_never_judged(kw):
+    run = _Run(_memory(**kw), gated=True, plan="free")
+    assert await run.run() == "plan"
+    # One plan read and nothing else: no re-assert, no provider read, no cap
+    # count, no call, no ledger row, no payload or row write.
+    assert run.calls == [("plan",)]
+    run.from_db.assert_not_awaited()
+    assert run.row.user_fact == kw.get("user_fact")
+    assert run.payload is None
+    # Not a failure: no warning, no retry.
+    assert run.log.warning.call_args_list == []
+    assert run.waits == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plan", ["basic", "pro", "promax"])
+async def test_gate_on_an_entitled_workspace_is_judged(plan):
+    run = _Run(_memory(), gated=True, plan=plan)
+    assert await run.run() == "marked"
+    assert run.kinds()[:4] == ["plan", "cap", "commit", "judge"]
+
+
+@pytest.mark.asyncio
+async def test_gate_on_a_lane_off_context_reads_no_plan():
+    run = _Run(_memory(), gated=True, lane_on=False)
+    assert await run.run() == "lane_off"
+    assert run.calls == []
+
+
+@pytest.mark.asyncio
+async def test_gate_on_an_ineligible_row_of_an_entitled_workspace_makes_no_call():
+    run = _Run(_memory(type="fact"), gated=True, plan="basic")
+    assert await run.run() == "ineligible"
+    assert run.calls == [("plan",)]
+
+
+@pytest.mark.asyncio
+async def test_a_downgrade_between_attempts_ends_the_retries():
+    run = _Run(_memory(), gated=True, plan=["basic", "free"], judge=[_no_answer(), "true"])
+    assert await run.run() == "plan"
+    assert run.kinds().count("cap") == 1
+    assert run.kinds().count("judge") == 1
+    assert run.row.user_fact is None
+    assert run.failed_logs() == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_plan_read_judges_nothing_and_counts_nothing():
+    run = _Run(_memory(), gated=True, plan=ConnectionError("down"))
+    assert await run.run() == "failed"
+    assert run.calls == [("plan",)]
+    run.from_db.assert_not_awaited()
+    assert run.row.user_fact is None
+    assert len(run.failed_logs()) == 1
+
+
+@pytest.mark.asyncio
+async def test_spawn_stays_plan_blind():
+    # The spawn runs in the embedding path: one settings read, no statement.
+    user_fact_mark._reset_mark_tasks_for_tests()
+    plan_read = AsyncMock()
+    with (
+        patch.object(user_fact_mark, "mark_enabled", return_value=True),
+        patch.object(user_fact_mark, "_run_in_mark_slot", AsyncMock()),
+        patch("services.user_fact_mark_policy.context_plan_name", plan_read),
+    ):
+        task = user_fact_mark.spawn_user_fact_mark(uuid4())
+        assert task is not None
+        await task
+    plan_read.assert_not_awaited()
 
 
 # ------------------------------------------------ retries after no answer

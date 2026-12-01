@@ -570,3 +570,108 @@ async def test_the_search_uses_the_arm_only_while_the_mark_is_enabled(enabled):
         assert kwargs["filters"] == {"type": "fact"}
         assert kwargs["k"] == USER_FACTS_ROWS + 0 + 10
         authors.assert_not_awaited()
+
+
+# ------------------------------------------------ the plan gate (#3076)
+
+
+async def _lane_search(*, gated: bool, plan: object, context_id=None):
+    """Run ``_search`` with the mark on and the gate as given; return the
+    search kwargs, the author read, the plan read, the lane session and the log."""
+    search = AsyncMock(return_value=[])
+
+    class _Service:
+        search_service = SimpleNamespace(hybrid_search=search)
+
+        def __init__(self, db=None):
+            self.db = db
+
+    lane_db = MagicMock()
+
+    class _Session:
+        async def __aenter__(self):
+            return lane_db
+
+        async def __aexit__(self, *exc):
+            return False
+
+    authors = AsyncMock(return_value=["u-1"])
+    plan_read = (
+        AsyncMock(side_effect=plan)
+        if isinstance(plan, BaseException)
+        else AsyncMock(return_value=plan)
+    )
+    with (
+        patch.object(user_facts_lane, "isolated_session", return_value=_Session()),
+        patch("services.user_fact_mark.mark_enabled", return_value=True),
+        patch(
+            "config.settings.get_settings",
+            return_value=SimpleNamespace(user_fact_mark_require_plan=gated),
+        ),
+        patch("services.user_fact_mark_policy.context_plan_name", plan_read),
+        patch("services.search_service.own_author_ids", authors),
+        patch.object(user_facts_lane, "logger") as log,
+    ):
+        await user_facts_lane._search(
+            _Service(MagicMock()),
+            exclude=set(),
+            main_facts=0,
+            page_rows=4,
+            request=RecallRequest(query="q"),
+            user_id="u-1",
+            context_id=context_id or uuid4(),
+            workspace_id=uuid4(),
+            is_shared_context_read=False,
+            content_trusted_only=True,
+        )
+    return search.await_args.kwargs, authors, plan_read, lane_db, log
+
+
+@pytest.mark.asyncio
+async def test_gate_off_reads_no_plan_and_keeps_the_arm():
+    from utils.user_facts_arm import USER_FACTS_ARM_FILTER_KEY
+
+    kwargs, authors, plan_read, _db, _log = await _lane_search(gated=False, plan="free")
+    assert kwargs["filters"] == {USER_FACTS_ARM_FILTER_KEY: ["u-1"]}
+    authors.assert_awaited_once()
+    plan_read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gate_on_a_plan_without_the_feature_reads_fact_rows_only():
+    # Marks stored earlier are kept and not read: the filter is the released
+    # type == 'fact', the pool is the released one, and no author is resolved.
+    context_id = uuid4()
+    kwargs, authors, plan_read, _db, log = await _lane_search(
+        gated=True, plan="free", context_id=context_id
+    )
+    assert kwargs["filters"] == {"type": "fact"}
+    assert kwargs["k"] == USER_FACTS_ROWS + 0 + 10
+    authors.assert_not_awaited()
+    plan_read.assert_awaited_once()
+    assert plan_read.await_args.args[1] == context_id
+    assert log.warning.call_args_list == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plan", ["basic", "pro", "promax"])
+async def test_gate_on_an_entitled_plan_keeps_the_arm(plan):
+    from utils.user_facts_arm import USER_FACTS_ARM_FILTER_KEY
+
+    kwargs, authors, plan_read, lane_db, _log = await _lane_search(gated=True, plan=plan)
+    assert kwargs["filters"] == {USER_FACTS_ARM_FILTER_KEY: ["u-1"]}
+    authors.assert_awaited_once()
+    # The plan read runs in a savepoint of the lane's session.
+    lane_db.begin_nested.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_plan_read_keeps_the_fact_arm_and_logs_once():
+    kwargs, authors, _plan, lane_db, log = await _lane_search(
+        gated=True, plan=ConnectionError("down")
+    )
+    # The lane still searches, on 'fact' rows only.
+    assert kwargs["filters"] == {"type": "fact"}
+    authors.assert_not_awaited()
+    lane_db.begin_nested.assert_called_once_with()
+    assert [c.args for c in log.warning.call_args_list] == [("user_fact_mark_plan_read_failed",)]
