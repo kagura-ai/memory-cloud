@@ -2331,7 +2331,7 @@ rows only and nothing is judged.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `USER_FACT_MARK_MODE` | `off` | `off` or `llm` (anything else refuses to boot). Turning it on applies to every context whose `user_facts_lane` is already on: their memory text is sent to the judge model from then on. While it is on, changing `user_facts_lane` takes the context owner or a workspace owner/admin. |
+| `USER_FACT_MARK_MODE` | `off` | `off` or `llm`; empty is `off`, anything else refuses to boot. Turning it on applies to every context whose `user_facts_lane` is already on: their memory text is sent to the judge model from then on. While it is on, changing `user_facts_lane` takes the context owner or a workspace owner/admin. |
 | `USER_FACT_MARK_MAX_CALLS_PER_DAY` | `200` | Judge calls per workspace per UTC day after embeds (Redis counter, fail-closed). Past it rows stay unjudged until their next embed. |
 | `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` | `500` | A separate daily cap for passes over many rows. Nothing in v0.189.0 uses it: every judgement runs after an embed and counts on the cap above. |
 
