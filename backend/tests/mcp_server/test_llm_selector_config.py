@@ -1,7 +1,9 @@
-"""#2144: ContextSearchConfig.llm_selector_enabled — the per-context opt-in.
+"""#2144 / #3077: ContextSearchConfig.llm_selector_enabled — stored, no effect.
 
 Mirrors the MCP half of ``test_content_chunks_config.py`` (no store check:
-the selector stores nothing). Nothing reads the flag at recall time yet.
+the selector stores nothing). Recall no longer runs the LLM selector (#3077):
+the flag is still accepted and stored on the owner rule, no plan or cap check
+applies, and ``llm_selector_effective`` is always false.
 """
 
 import json
@@ -181,95 +183,45 @@ async def test_mcp_both_flags_in_one_call_take_both_gates():
 
 
 # ---------------------------------------------------------------------------
-# The plan feature and the cap, on the MCP door
+# No plan gate, never effective (#3077)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_mcp_a_plan_without_the_selector_is_feature_not_available():
-    from utils.exceptions import FeatureNotAvailableError
+@pytest.mark.parametrize(("stored", "requested"), [(False, True), (True, False)])
+async def test_mcp_turning_on_or_off_never_asks_the_plan(stored, requested, monkeypatch):
+    from config.settings import get_settings
 
-    refusal = FeatureNotAvailableError.for_feature("free", "llm_selector")
-    with patch(
-        "services.llm_selector_policy.ensure_llm_selector_plan",
-        AsyncMock(side_effect=refusal),
-    ):
-        payload, perms, repo, db = await _call_update(
-            {"llm_selector_enabled": True}, stored=False, owner=True
-        )
-    assert payload["error"] == "feature_not_available"
-    assert (payload["gate"], payload["feature"]) == ("plan", "llm_selector")
-    assert (payload["required_plan"], payload["required_plan_display"]) == ("basic", "M")
-    perms.check_context_owner.assert_not_awaited()
-    repo.update.assert_not_awaited()
-    db.rollback.assert_awaited()
-
-
-@pytest.mark.asyncio
-async def test_mcp_the_cap_is_quota_exceeded_with_the_counts():
-    from services.llm_selector_policy import _raise_cap
-    from utils.exceptions import QuotaExceededError
-
-    with pytest.raises(QuotaExceededError) as exc:
-        _raise_cap("basic", 1, 1)
-    with patch(
-        "services.llm_selector_policy.ensure_llm_selector_capacity",
-        AsyncMock(side_effect=exc.value),
-    ):
-        payload, _, repo, db = await _call_update(
-            {"llm_selector_enabled": True}, stored=False, owner=True
-        )
-    assert payload["error"] == "quota_exceeded"
-    assert payload["quota_type"] == "llm_selector_contexts"
-    assert (payload["current"], payload["limit"], payload["required_plan"]) == (1, 1, "pro")
-    assert payload["feature"] == "llm_selector"
-    repo.update.assert_not_awaited()
-    db.rollback.assert_awaited()
-
-
-@pytest.mark.asyncio
-async def test_mcp_turning_off_never_asks_the_plan():
-    plan, cap = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(get_settings(), "llm_selector_require_plan", True)
+    plan = AsyncMock(side_effect=AssertionError("the plan gate was asked"))
+    cap = AsyncMock(side_effect=AssertionError("the cap was asked"))
     with (
         patch("services.llm_selector_policy.ensure_llm_selector_plan", plan),
         patch("services.llm_selector_policy.ensure_llm_selector_capacity", cap),
     ):
-        payload, _, _, _ = await _call_update(
-            {"llm_selector_enabled": False}, stored=True, owner=True
+        payload, _, repo, _ = await _call_update(
+            {"llm_selector_enabled": requested}, stored=stored, owner=True
         )
     assert payload["status"] == "success"
+    assert repo.update.await_args.args[1].llm_selector_enabled is requested
     plan.assert_not_awaited()
     cap.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("active", [True, False])
-async def test_mcp_the_result_says_whether_the_flag_is_acted_on(active):
-    with patch(
-        "services.llm_selector_policy.llm_selector_effective",
-        AsyncMock(return_value=active),
-    ):
-        payload, _, _, _ = await _call_update({"use_rerank": True}, stored=True, owner=False)
+async def test_mcp_an_owner_storing_true_is_answered_not_effective():
+    payload, _, _, _ = await _call_update({"llm_selector_enabled": True}, stored=True, owner=True)
+    assert payload["status"] == "success"
     assert payload["config"]["llm_selector_enabled"] is True
-    assert payload["config"]["llm_selector_effective"] is active
-
-
-@pytest.mark.asyncio
-async def test_mcp_with_the_gate_off_an_enabled_flag_is_effective():
-    """Default deployment: no plan query, the stored flag is the answer."""
-    payload, _, _, _ = await _call_update({"llm_selector_enabled": True}, stored=False, owner=True)
-    # The fake repo returns the (stored off) row; the stored value decides.
     assert payload["config"]["llm_selector_effective"] is False
-    payload, _, _, _ = await _call_update({"use_rerank": True}, stored=True, owner=False)
-    assert payload["config"]["llm_selector_effective"] is True
 
 
 # ---------------------------------------------------------------------------
-# get_context_info reports the flag, stored and acted on
+# get_context_info reports the stored flag; never effective since #3077
 # ---------------------------------------------------------------------------
 
 
-async def _context_info(row, *, effective=None):
+async def _context_info(row):
     from mcp_server.tools.context import handle_get_context_info
 
     ctx = SimpleNamespace(
@@ -316,9 +268,6 @@ async def _context_info(row, *, effective=None):
         patch("services.memory_service.MemoryService", new=MagicMock(return_value=service)),
         patch("mcp_server.tools.context._guardrails_field", new=AsyncMock(return_value={})),
     ]
-    effective_mock = AsyncMock(return_value=effective)
-    if effective is not None:
-        patches.append(patch("services.llm_selector_policy.llm_selector_effective", effective_mock))
     for p in patches:
         p.start()
     try:
@@ -328,7 +277,7 @@ async def _context_info(row, *, effective=None):
     finally:
         for p in reversed(patches):
             p.stop()
-    return json.loads(result[0].text)["context"]["search_config"], effective_mock
+    return json.loads(result[0].text)["context"]["search_config"], None
 
 
 def _row(enabled: bool):
@@ -346,12 +295,10 @@ def _row(enabled: bool):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("active", [True, False])
-async def test_get_context_info_reports_stored_and_effective(active):
-    config, effective = await _context_info(_row(True), effective=active)
+async def test_get_context_info_reports_stored_true_and_never_effective():
+    config, _ = await _context_info(_row(True))
     assert config["llm_selector_enabled"] is True
-    assert config["llm_selector_effective"] is active
-    assert effective.await_args.kwargs == {"stored": True}
+    assert config["llm_selector_effective"] is False
 
 
 @pytest.mark.asyncio

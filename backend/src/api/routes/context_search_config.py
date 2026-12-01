@@ -23,11 +23,6 @@ from services.content_chunk_policy import (
     content_chunks_gated,
     content_chunks_status,
 )
-from services.llm_selector_policy import (
-    LLMSelectorStatus,
-    llm_selector_gated,
-    llm_selector_status,
-)
 from services.permission_service import (
     PermissionService,
     check_content_chunks_change,
@@ -63,8 +58,9 @@ async def build_search_config_response(
     ``content_chunks_backfill_pending`` is counted only while the flag is on.
     #2103 / #2080 add whether the chunks are active, the plan's cap, the
     workspace's count and why the toggle is disabled. They inform the UI —
-    the PUT checks all of it again. #2144 adds the same fields for the recall
-    LLM selector (``llm_selector_*``), on the same owner rule. #3076 adds
+    the PUT checks all of it again. The ``llm_selector_*`` fields are fixed
+    since #3077 (the selector is off): the stored flag, the owner rule, and
+    constants. #3076 adds
     ``user_fact_mark_state`` (whether the deployment runs the user-fact mark
     for the context's workspace; null when the plan read failed).
     """
@@ -93,7 +89,7 @@ async def build_search_config_response(
         )
     can_change = owner and (stored or chunks.can_enable)
     reason = chunks.reason or (None if owner else "permission")
-    selector = await _llm_selector_fields(repo, perm_service, user_id, context_id, config)
+    selector = await _llm_selector_fields(perm_service, user_id, context_id)
     model = config.embedding_model
     provider = (
         EMBEDDING_MODEL_REGISTRY[model][1]
@@ -125,44 +121,28 @@ async def build_search_config_response(
 
 
 async def _llm_selector_fields(
-    repo: ContextSearchConfigRepository,
     perm_service: PermissionService,
     user_id: str,
     context_id: UUID,
-    config: ContextSearchConfig,
 ) -> dict[str, object]:
-    """The server-computed ``llm_selector_*`` response fields (#2144).
+    """The server-computed ``llm_selector_*`` response fields (#2144, #3077).
 
-    ``llm_selector_can_change`` asks the caller the PUT's own rule
-    (``check_llm_selector_change``). Read in a savepoint like the chunk
-    fields: a failed count degrades to the stored flag without counts
-    (inactive / not enable-able where gated) instead of turning a committed
-    PUT into a 500.
+    Recall no longer runs the LLM selector (#3077): the flag is never
+    effective and nothing is counted. ``llm_selector_can_change`` still asks
+    the caller the PUT's own rule (``check_llm_selector_change``), which stays
+    until the field is removed.
     """
     try:
         await check_llm_selector_change(perm_service, user_id, context_id)
         owner = True
     except AuthorizationError:
         owner = False
-    stored = config.llm_selector_enabled is True
-    try:
-        async with repo.db.begin_nested():
-            status = await llm_selector_status(
-                repo.db, context_id, stored=stored, include_usage=True
-            )
-    except Exception as e:  # noqa: BLE001 — informational fields only
-        logger.warning(
-            "llm_selector_status_load_failed",
-            context_id=str(context_id),
-            error_class=type(e).__name__,
-        )
-        status = LLMSelectorStatus(stored=stored, gated=llm_selector_gated())
     return {
-        "llm_selector_effective": status.effective,
-        "llm_selector_limit": status.limit,
-        "llm_selector_in_use": status.in_use or 0,
-        "llm_selector_disabled_reason": status.reason or (None if owner else "permission"),
-        "llm_selector_can_change": owner and (stored or status.can_enable),
+        "llm_selector_effective": False,
+        "llm_selector_limit": None,
+        "llm_selector_in_use": 0,
+        "llm_selector_disabled_reason": None if owner else "permission",
+        "llm_selector_can_change": owner,
     }
 
 
@@ -245,7 +225,8 @@ async def update_context_search_config(
     ``content_chunks_enabled`` and ``llm_selector_enabled``: changing either
     (on or off) takes the context owner or a workspace owner/admin, since
     turning it on sends memory content to the embedding and rerank providers
-    (#2015) or to the deployment's judge model at recall time (#2144). While
+    (#2015); llm_selector_enabled has no effect since #3077, and the owner rule
+    stays until the field is removed. While
     the deployment's user-fact mark is on, ``user_facts_lane`` follows the same
     rule (#3068): the lane switch then sends the context's memory text to the
     judge model. Sending the stored value is not a change and is allowed.
@@ -269,9 +250,6 @@ async def update_context_search_config(
             is on, #2103)
         QuotaExceededError: 429 ``QUOTA-001`` when turning it on with the
             workspace at the plan's ``max_content_chunk_contexts`` (likewise).
-            The same 403 / 429 for ``llm_selector_enabled`` against
-            ``llm_selector`` / ``max_llm_selector_contexts``, only where
-            LLM_SELECTOR_REQUIRE_PLAN is on (#2144)
     """
     user_id = user.get("user_id")
     logger.info(
@@ -321,8 +299,8 @@ async def update_context_search_config(
             update_data,
             current_enabled=current_enabled,
         )
-        # #2144: the same rule for the recall LLM selector, after the chunk
-        # gate (a fixed order for the two per-workspace cap locks).
+        # #2144 / #3077: the owner rule for llm_selector_enabled. The flag has
+        # no effect; no plan check and no cap lock since #3077.
         update_data = await gate_llm_selector_change(
             perm_service,
             user_id,
@@ -384,7 +362,7 @@ async def reset_context_search_config(
       #1572; unset: false / 'voyage' / 'rerank-2')
     - content_chunks_enabled: false — while it is on, that is a change and takes
       the context owner or a workspace owner/admin (#2015)
-    - llm_selector_enabled: false — on the same rule (#2144)
+    - llm_selector_enabled: false — on the same rule (#2144; no effect since #3077)
     - fusion: 'auto' (#2980)
     - user_facts_lane: false (#3014) — while the deployment's user-fact mark
       is on and the lane is on, that is a change and takes the context owner

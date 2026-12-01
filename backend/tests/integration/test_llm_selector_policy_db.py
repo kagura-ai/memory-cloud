@@ -187,7 +187,8 @@ async def test_the_admin_plan_change_reports_and_keeps_flags(db_session, cleanup
         db=db_session,
     )
 
-    assert result["llm_selector_deactivated"] == [str(lose)]
+    # #3077: the admin route no longer asks the policy, even with the gate on.
+    assert result["llm_selector_deactivated"] == []
     flags = (
         await db_session.execute(
             select(ContextSearchConfig.context_id, ContextSearchConfig.llm_selector_enabled)
@@ -205,7 +206,6 @@ async def test_the_admin_plan_change_reports_and_keeps_flags(db_session, cleanup
         db=db_session,
     )
     assert again["llm_selector_deactivated"] == []
-    assert (await policy.llm_selector_status(db_session, lose)).effective is True
 
 
 async def test_the_repository_stamps_an_enable_and_clears_it_on_disable(db_session, cleanup):

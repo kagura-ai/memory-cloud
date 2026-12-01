@@ -1,11 +1,12 @@
-"""#2144: changing ``llm_selector_enabled`` (REST) — owner rule, plan gate, fields.
+"""#2144 / #3077: changing ``llm_selector_enabled`` (REST) — owner rule, fields.
 
 Mirrors ``test_search_config_content_chunks_permission.py`` for the recall LLM
-selector (no store check: the selector stores nothing). Turning the flag on
-sends the context's memory text to the deployment's judge model at recall
-time, so a request that CHANGES the stored value needs ``check_context_owner``;
-editors keep every other field, and a request that leaves the flag as it is
-(omitted, or the stored value) is not a change and is not written.
+selector (no store check: the selector stores nothing). Recall no longer runs
+the selector (#3077), but the flag is still stored and a request that CHANGES
+the stored value still needs ``check_context_owner``; editors keep every other
+field, and a request that leaves the flag as it is (omitted, or the stored
+value) is not a change and is not written. No plan check and no cap lock since
+#3077, and the response fields are fixed.
 """
 
 from types import SimpleNamespace
@@ -204,153 +205,56 @@ async def test_the_lancedb_store_does_not_block_the_selector():
 
 
 # ---------------------------------------------------------------------------
-# The plan feature and the per-plan cap (LLM_SELECTOR_REQUIRE_PLAN)
+# No plan gate since #3077 (LLM_SELECTOR_REQUIRE_PLAN is read and ignored)
 # ---------------------------------------------------------------------------
 
 
-async def _put_gated(
-    *, stored: bool, requested: bool, owner: bool, order: list, plan=None, cap=None, repo=None
-):
-    async def _plan(*_a):
-        order.append("plan")
-        if plan:
-            raise plan
+@pytest.fixture
+def gate_setting_on(monkeypatch: pytest.MonkeyPatch):
+    """The setting on, and both policy refusals armed to fail the test if asked."""
+    from config.settings import get_settings
 
-    async def _cap(*_a):
-        order.append("cap")
-        if cap:
-            raise cap
-
-    perms = _perms(owner=owner)
-    owner_check = perms.check_context_owner.side_effect
-
-    async def _owner(*_a, **_k):
-        order.append("owner")
-        if owner_check:
-            raise owner_check
-
-    perms.check_context_owner = AsyncMock(side_effect=_owner)
-    repo = repo or _repo(stored)
-    from api.routes.context_search_config import update_context_search_config
-
+    monkeypatch.setattr(get_settings(), "llm_selector_require_plan", True)
+    plan = AsyncMock(side_effect=AssertionError("the plan gate was asked"))
+    cap = AsyncMock(side_effect=AssertionError("the cap was asked"))
     with (
-        patch(f"{_POLICY}.ensure_llm_selector_plan", new=_plan),
-        patch(f"{_POLICY}.ensure_llm_selector_capacity", new=_cap),
-        patch(f"{_MODULE}.PermissionService", return_value=perms),
-        patch(f"{_MODULE}.ContextSearchConfigRepository", return_value=repo),
-        patch(f"{_MODULE}.build_search_config_response", AsyncMock(return_value=None)),
+        patch(f"{_POLICY}.ensure_llm_selector_plan", new=plan),
+        patch(f"{_POLICY}.ensure_llm_selector_capacity", new=cap),
     ):
-        await update_context_search_config(
-            uuid4(),
-            ContextSearchConfigUpdate(**_BASE, llm_selector_enabled=requested),
-            {"user_id": "u-1"},
-            db=AsyncMock(),
-        )
-    return repo
-
-
-def _feat():
-    from utils.exceptions import FeatureNotAvailableError
-
-    return FeatureNotAvailableError.for_feature("free", "llm_selector")
-
-
-def _quota():
-    from services.llm_selector_policy import _raise_cap
-    from utils.exceptions import QuotaExceededError
-
-    try:
-        _raise_cap("basic", 1, 1)
-    except QuotaExceededError as e:
-        return e
-    raise AssertionError("unreachable")
+        yield plan, cap
 
 
 @pytest.mark.asyncio
-async def test_turning_on_checks_plan_then_owner_then_cap():
-    order: list = []
-    repo = await _put_gated(stored=False, requested=True, owner=True, order=order)
-    assert order == ["plan", "owner", "cap"]
-    repo.update.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("owner", [True, False])
-async def test_a_plan_without_the_feature_is_refused_before_the_owner_check(owner):
-    from utils.exceptions import FeatureNotAvailableError
-
-    order: list = []
-    with pytest.raises(FeatureNotAvailableError) as exc:
-        await _put_gated(stored=False, requested=True, owner=owner, order=order, plan=_feat())
-    assert exc.value.status_code == 403
-    assert exc.value.error_code == "FEAT-001"
-    assert exc.value.details["feature"] == "llm_selector"
-    assert order == ["plan"]
-
-
-@pytest.mark.asyncio
-async def test_an_editor_never_reaches_the_cap_lock():
-    order: list = []
-    with pytest.raises(AuthorizationError):
-        await _put_gated(stored=False, requested=True, owner=False, order=order, cap=_quota())
-    assert order == ["plan", "owner"]
-
-
-@pytest.mark.asyncio
-async def test_at_the_cap_the_owner_is_refused_and_nothing_is_written():
-    from utils.exceptions import QuotaExceededError
-
-    order: list = []
-    repo = _repo(False)
-    with pytest.raises(QuotaExceededError) as exc:
-        await _put_gated(
-            stored=False, requested=True, owner=True, order=order, cap=_quota(), repo=repo
-        )
-    assert exc.value.status_code == 429
-    assert exc.value.details["quota_type"] == "llm_selector_contexts"
-    assert order == ["plan", "owner", "cap"]
-    repo.update.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_turning_off_is_always_allowed():
-    order: list = []
-    repo = await _put_gated(
-        stored=True, requested=False, owner=True, order=order, plan=_feat(), cap=_quota()
+@pytest.mark.parametrize(("stored", "requested"), [(False, True), (True, False)])
+async def test_the_plan_gate_is_never_asked(gate_setting_on, stored, requested):
+    plan, cap = gate_setting_on
+    perms, repo = await _put(
+        ContextSearchConfigUpdate(**_BASE, llm_selector_enabled=requested),
+        stored=stored,
+        owner=True,
     )
-    assert order == ["owner"]
-    assert repo.update.await_args.args[1].llm_selector_enabled is False
+    assert repo.update.await_args.args[1].llm_selector_enabled is requested
+    plan.assert_not_awaited()
+    cap.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_a_deployment_without_the_gate_never_refuses_by_plan():
-    """Self-hosted default: no plan lookup, no lock, no refusal, on any plan."""
-    perms, repo = _perms(owner=True), _repo(False)
-    perms.db = MagicMock()
-    perms.db.execute = AsyncMock()
-    from api.routes.context_search_config import update_context_search_config
-
-    with (
-        patch(
-            f"{_POLICY}.get_settings",
-            return_value=SimpleNamespace(llm_selector_require_plan=False),
-        ),
-        patch(f"{_MODULE}.PermissionService", return_value=perms),
-        patch(f"{_MODULE}.ContextSearchConfigRepository", return_value=repo),
-        patch(f"{_MODULE}.build_search_config_response", AsyncMock(return_value=None)),
-    ):
-        await update_context_search_config(
-            uuid4(),
+async def test_an_editor_is_still_refused_with_the_gate_setting_on(gate_setting_on):
+    plan, cap = gate_setting_on
+    with pytest.raises(AuthorizationError) as exc:
+        await _put(
             ContextSearchConfigUpdate(**_BASE, llm_selector_enabled=True),
-            {"user_id": "u-1"},
-            db=AsyncMock(),
+            stored=False,
+            owner=False,
         )
-    perms.db.execute.assert_not_awaited()
-    repo.update.assert_awaited_once()
+    assert exc.value.status_code == 403
+    assert exc.value.error_code == "AUTH-101"
+    plan.assert_not_awaited()
+    cap.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
-# The server-computed fields
+# The server-computed fields: fixed since #3077
 # ---------------------------------------------------------------------------
 
 
@@ -379,118 +283,37 @@ def _row(*, enabled: bool):
     )
 
 
-def _status(stored: bool, **gated):
-    """The policy's answer for the response builder: ungated unless ``gated`` is given."""
-    from services.llm_selector_policy import LLMSelectorStatus
-
-    if gated:
-        return LLMSelectorStatus(stored=stored, gated=True, **gated)
-    return LLMSelectorStatus(stored=stored, gated=False, in_use=0)
-
-
-async def _get(row, *, owner: bool, status=None):
+async def _get(row, *, owner: bool):
     from api.routes.context_search_config import get_context_search_config
     from services.content_chunk_policy import ContentChunksStatus
 
     repo = MagicMock()
     repo.create_or_get = AsyncMock(return_value=row)
     repo.content_chunk_backfill_pending = AsyncMock(return_value=0)
-    status = status or _status(row.llm_selector_enabled)
     chunks = ContentChunksStatus(stored=False, supported=True, gated=False, in_use=0)
     with (
         patch(f"{_MODULE}.PermissionService", return_value=_perms(owner=owner)),
         patch(f"{_MODULE}.ContextSearchConfigRepository", return_value=repo),
         patch(f"{_MODULE}.chunk_points_supported", return_value=True),
         patch(f"{_MODULE}.content_chunks_status", AsyncMock(return_value=chunks)),
-        patch(f"{_MODULE}.llm_selector_status", AsyncMock(return_value=status)),
     ):
         return await get_context_search_config(uuid4(), {"user_id": "u-1"}, db=AsyncMock())
 
 
 @pytest.mark.asyncio
-async def test_get_with_the_gate_off_reports_the_flag_without_a_limit():
-    owner = await _get(_row(enabled=False), owner=True)
-    assert (owner.llm_selector_enabled, owner.llm_selector_effective) == (False, False)
-    assert owner.llm_selector_limit is None
-    assert owner.llm_selector_can_change is True
-    assert owner.llm_selector_disabled_reason is None
-    on = await _get(_row(enabled=True), owner=True)
-    assert (on.llm_selector_enabled, on.llm_selector_effective) == (True, True)
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize("owner", [False, True])
+async def test_get_reports_the_stored_flag_and_fixed_fields(stored, owner, monkeypatch):
+    from config.settings import get_settings
 
-
-@pytest.mark.asyncio
-async def test_get_reports_an_active_context_within_the_cap():
-    status = _status(True, plan_name="pro", limit=5, in_use=2, earlier=1)
-    response = await _get(_row(enabled=True), owner=True, status=status)
-    assert response.llm_selector_effective is True
-    assert (response.llm_selector_limit, response.llm_selector_in_use) == (5, 2)
-    assert response.llm_selector_disabled_reason is None
-    assert response.llm_selector_can_change is True
-    # The stored value, never the effective one: a client echoing it back must
-    # not turn the flag off.
-    assert response.llm_selector_enabled is True
-
-
-@pytest.mark.asyncio
-async def test_get_reports_an_inactive_context_past_the_cap_that_may_still_turn_off():
-    status = _status(True, plan_name="basic", limit=1, in_use=2, earlier=1)
-    response = await _get(_row(enabled=True), owner=True, status=status)
-    assert response.llm_selector_enabled is True
-    assert response.llm_selector_effective is False
-    assert response.llm_selector_disabled_reason == "cap"
-    assert response.llm_selector_can_change is True  # off is always allowed
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("gated", "reason"),
-    [
-        ({"plan_name": "basic", "limit": 1, "in_use": 1}, "cap"),
-        ({"plan_name": "free", "plan_has_feature": False, "limit": 0, "in_use": 0}, "plan"),
-    ],
-)
-async def test_get_disables_turning_on_for_the_owner_by_plan_or_cap(gated, reason):
-    response = await _get(_row(enabled=False), owner=True, status=_status(False, **gated))
-    assert response.llm_selector_can_change is False
-    assert response.llm_selector_disabled_reason == reason
-    assert response.llm_selector_effective is False
-
-
-@pytest.mark.asyncio
-async def test_get_names_permission_only_when_nothing_else_blocks():
-    editor = await _get(_row(enabled=False), owner=False)
-    assert editor.llm_selector_disabled_reason == "permission"
-    assert editor.llm_selector_can_change is False
-    blocked = _status(False, plan_name="basic", limit=1, in_use=1)
-    capped_editor = await _get(_row(enabled=False), owner=False, status=blocked)
-    assert capped_editor.llm_selector_disabled_reason == "cap"
-
-
-@pytest.mark.asyncio
-async def test_a_failed_count_degrades_the_fields_not_the_response():
-    """The PUT has already committed when the response is built: a failed
-    count must not answer 500 for a change that landed."""
-    from api.routes.context_search_config import get_context_search_config
-    from services.content_chunk_policy import ContentChunksStatus
-
-    repo = MagicMock()
-    repo.create_or_get = AsyncMock(return_value=_row(enabled=True))
-    repo.content_chunk_backfill_pending = AsyncMock(return_value=0)
-    chunks = ContentChunksStatus(stored=False, supported=True, gated=False, in_use=0)
-    for gated in (False, True):
-        with (
-            patch(f"{_MODULE}.PermissionService", return_value=_perms(owner=True)),
-            patch(f"{_MODULE}.ContextSearchConfigRepository", return_value=repo),
-            patch(f"{_MODULE}.chunk_points_supported", return_value=True),
-            patch(f"{_MODULE}.content_chunks_status", AsyncMock(return_value=chunks)),
-            patch(
-                f"{_MODULE}.llm_selector_status",
-                AsyncMock(side_effect=RuntimeError("statement timeout")),
-            ),
-            patch(f"{_MODULE}.llm_selector_gated", return_value=gated),
-        ):
-            response = await get_context_search_config(uuid4(), {"user_id": "u-1"}, db=AsyncMock())
-        assert response.llm_selector_enabled is True
-        # Ungated: the flag decides; gated without counts: inactive.
-        assert response.llm_selector_effective is (not gated)
-        assert response.llm_selector_in_use == 0
+    # The setting no longer changes any of the fields.
+    monkeypatch.setattr(get_settings(), "llm_selector_require_plan", True)
+    response = await _get(_row(enabled=stored), owner=owner)
+    assert (
+        response.llm_selector_enabled,
+        response.llm_selector_effective,
+        response.llm_selector_limit,
+        response.llm_selector_in_use,
+        response.llm_selector_disabled_reason,
+        response.llm_selector_can_change,
+    ) == (stored, False, None, 0, None if owner else "permission", owner)

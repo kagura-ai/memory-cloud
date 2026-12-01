@@ -1660,10 +1660,11 @@ async def check_llm_selector_change(
 ) -> None:
     """Require the context owner to change ``llm_selector_enabled`` (#2144).
 
-    Turning the flag on sends the context's memory text to an LLM provider at
-    recall time (and, under BYOK, the workspace pays for it), so a change of
-    the stored value (either way) takes ``check_context_owner``, the
-    ``content_chunks_enabled`` rule (#2015).
+    The flag has no effect since #3077 (recall no longer runs the LLM
+    selector), but it is still stored, and a release before #3077 acts on a
+    stored ``true``. So a change of the stored value (either way) still takes
+    ``check_context_owner``, the ``content_chunks_enabled`` rule (#2015), until
+    the field is removed.
 
     Raises:
         AuthorizationError: 403 (``AUTH-101``) for anyone below context owner.
@@ -1685,19 +1686,15 @@ async def gate_llm_selector_change(
     *,
     current_enabled: bool,
 ) -> ContextSearchConfigUpdate:
-    """Apply the #2144 owner rule and plan gate to a search-config update.
+    """Apply the #2144 owner rule to a search-config update.
 
     The twin of :func:`gate_content_chunks_change` without the store check
-    (the selector stores nothing). A request whose ``llm_selector_enabled``
-    differs from the stored value needs the context owner; one that omits it,
-    or sends the stored value, is not a change and the field is dropped from
-    the update. Where the deployment gates the selector by plan
-    (``LLM_SELECTOR_REQUIRE_PLAN``), turning it on also needs the plan's
-    feature and a free slot under its cap. Turning it off stays allowed.
-    Order when turning on: plan (403 ``FEAT-001``), owner (403 ``AUTH-101``),
-    cap (429 ``QUOTA-001``). The cap check takes the workspace's advisory
-    lock, held until the caller's transaction ends: the update must commit on
-    the same session with nothing committing in between.
+    (the flag stores nothing else). ``llm_selector_enabled`` has no effect
+    since #3077, and the owner rule stays until the field is removed: a request
+    whose ``llm_selector_enabled`` differs from the stored value needs the
+    context owner; one that omits it, or sends the stored value, is not a
+    change and the field is dropped from the update. No plan check and no cap
+    lock since #3077 (``LLM_SELECTOR_REQUIRE_PLAN`` is read and ignored).
 
     Returns:
         The update to apply (``update`` itself, or a copy without the flag).
@@ -1705,11 +1702,6 @@ async def gate_llm_selector_change(
     Raises:
         AuthorizationError: 403 when the flag changes and the caller is not
             the context owner or a workspace owner/admin.
-        FeatureNotAvailableError: 403 (``FEAT-001``) when the change turns the
-            flag on and the plan lacks ``llm_selector`` (gated only).
-        QuotaExceededError: 429 (``QUOTA-001``) when the change turns the flag
-            on and the workspace is at ``max_llm_selector_contexts`` (gated
-            only).
     """
     if "llm_selector_enabled" not in update.model_fields_set:
         return update
@@ -1717,19 +1709,7 @@ async def gate_llm_selector_change(
         return ContextSearchConfigUpdate(
             **update.model_dump(exclude_unset=True, exclude={"llm_selector_enabled"})
         )
-    from services.llm_selector_policy import (
-        ensure_llm_selector_capacity,
-        ensure_llm_selector_plan,
-    )
-
-    turning_on = update.llm_selector_enabled is True
-    # Before the owner check: the answer does not depend on the caller.
-    if turning_on:
-        await ensure_llm_selector_plan(perm_service.db, context_id)
     await check_llm_selector_change(perm_service, user_id, context_id)
-    # After it: an editor's 403 never takes the cap's lock.
-    if turning_on:
-        await ensure_llm_selector_capacity(perm_service.db, context_id)
     return update
 
 

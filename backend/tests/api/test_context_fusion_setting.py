@@ -180,7 +180,6 @@ def _row(**overrides):
 async def _get(row, *, deployment: str):
     from api.routes.context_search_config import get_context_search_config
     from services.content_chunk_policy import ContentChunksStatus
-    from services.llm_selector_policy import LLMSelectorStatus
 
     perms = MagicMock()
     perms.check_context_write = AsyncMock()
@@ -189,14 +188,12 @@ async def _get(row, *, deployment: str):
     repo.create_or_get = AsyncMock(return_value=row)
     repo.content_chunk_backfill_pending = AsyncMock(return_value=0)
     chunks = ContentChunksStatus(stored=False, supported=True, gated=False, in_use=0)
-    selector = LLMSelectorStatus(stored=False, gated=False, in_use=0)
     settings = SimpleNamespace(hybrid_fusion=deployment, embedding_provider="openai")
     with (
         patch(f"{_MODULE}.PermissionService", return_value=perms),
         patch(f"{_MODULE}.ContextSearchConfigRepository", return_value=repo),
         patch(f"{_MODULE}.chunk_points_supported", return_value=True),
         patch(f"{_MODULE}.content_chunks_status", AsyncMock(return_value=chunks)),
-        patch(f"{_MODULE}.llm_selector_status", AsyncMock(return_value=selector)),
         patch(f"{_MODULE}.get_settings", return_value=settings),
     ):
         return await get_context_search_config(uuid4(), {"user_id": "u-1"}, db=AsyncMock())

@@ -42,7 +42,6 @@ async def handle_update_search_config(
                 search_config_defaults,
             )
             from services.content_chunk_policy import content_chunks_effective
-            from services.llm_selector_policy import llm_selector_effective
             from services.permission_service import (
                 PermissionService,
                 gate_content_chunks_change,
@@ -141,7 +140,7 @@ async def handle_update_search_config(
             # exclude_unset), and changing it is gated below.
             if "content_chunks_enabled" in args:
                 update_fields["content_chunks_enabled"] = args["content_chunks_enabled"]
-            # Issue #2144: the recall LLM selector opt-in, on the same terms.
+            # #2144 / #3077: still accepted and stored; no effect.
             if "llm_selector_enabled" in args:
                 update_fields["llm_selector_enabled"] = args["llm_selector_enabled"]
             # Issue #2980: the context's fusion, sent only when the caller sends it
@@ -220,9 +219,9 @@ async def handle_update_search_config(
                 await db.rollback()
                 return _tool_exception_response("update_search_config", gate_err)
 
-            # #2144: the same owner rule and plan gate for the recall LLM
-            # selector, after the chunk gate (a fixed order for the two
-            # per-workspace cap locks), like the REST twin.
+            # #2144 / #3077: the owner rule for llm_selector_enabled, like the
+            # REST twin. The flag has no effect; no plan check and no cap lock
+            # since #3077.
             try:
                 update_data = await gate_llm_selector_change(
                     perm_service,
@@ -244,7 +243,9 @@ async def handle_update_search_config(
                     ),
                 )
             except (FeatureNotAvailableError, QuotaExceededError) as gate_err:
-                # The plan lacks llm_selector, or the workspace is at its cap.
+                # Not raised since #3077 (the gate no longer asks the plan).
+                # Kept until the field is removed:
+                # tests/api/test_gate_error_contract.py drives this arm.
                 await db.rollback()
                 return _tool_exception_response("update_search_config", gate_err)
 
@@ -297,13 +298,8 @@ async def handle_update_search_config(
                                     stored=config.content_chunks_enabled is True,
                                 ),
                                 "llm_selector_enabled": config.llm_selector_enabled,
-                                # #2144: whether recall acts on the stored flag
-                                # (the plan, where the deployment gates it).
-                                "llm_selector_effective": await llm_selector_effective(
-                                    db,
-                                    ctx_uuid,
-                                    stored=config.llm_selector_enabled is True,
-                                ),
+                                # #3077: recall no longer runs the selector
+                                "llm_selector_effective": False,
                                 # #3014: the user facts lane switch.
                                 "user_facts_lane": getattr(config, "user_facts_lane", False)
                                 is True,

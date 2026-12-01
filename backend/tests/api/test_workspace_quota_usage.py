@@ -50,13 +50,10 @@ def dependencies(monkeypatch):
         lambda: SimpleNamespace(enable_byok=False, enable_cost_display=False),
     )
     monkeypatch.setattr(meters, "content_chunks_gated", lambda: True)
-    monkeypatch.setattr(meters, "llm_selector_gated", lambda: True)
     db = AsyncMock()
     db.execute.side_effect = [
         MagicMock(
-            one=lambda: SimpleNamespace(
-                contexts=2, members=3, connectors=1, content_chunks=1, llm_selector=0
-            )
+            one=lambda: SimpleNamespace(contexts=2, members=3, connectors=1, content_chunks=1)
         ),
         MagicMock(one=lambda: SimpleNamespace(token_count=2, capacity=2000)),
     ]
@@ -79,7 +76,7 @@ async def test_effective_limits_and_all_meter_dimensions(dependencies):
             dependencies, workspace, "user", usage, plan
         )
     }
-    assert len(result) == 19  # Sleep omitted when its source payload is absent.
+    assert len(result) == 18  # Sleep omitted when its source payload is absent.
     assert result["contexts"].limit == workspace.effective_max_contexts
     assert result["contexts"].bonus == 3
     assert result["members"].used == 3
@@ -130,7 +127,6 @@ async def test_xl_only_meters_say_whether_creation_is_included(dependencies, pla
 async def test_ungated_context_features_have_no_ceiling(dependencies, monkeypatch):
     workspace = Workspace(id=uuid4(), plan_name="free", addon_context_bonus=9)
     monkeypatch.setattr(meters, "content_chunks_gated", lambda: False)
-    monkeypatch.setattr(meters, "llm_selector_gated", lambda: False)
     plan, usage, _ = payload(workspace)
     result = {
         m.id: m
@@ -139,7 +135,8 @@ async def test_ungated_context_features_have_no_ceiling(dependencies, monkeypatc
         )
     }
     assert result["content_chunks"].limit is None
-    assert result["llm_selector"].limit is None
+    # #3077: the selector meter is no longer listed.
+    assert "llm_selector" not in result
     assert result["rest_day"].limit == 0
 
 
