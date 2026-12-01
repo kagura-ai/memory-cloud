@@ -851,3 +851,24 @@ async def test_the_default_check_runs_once_a_minute_after_a_success(monkeypatch)
     finally:
         await writer.stop(timeout=1)
         epoch_module.reset_epoch_check_state()
+
+
+async def test_the_epoch_check_is_not_bounded_by_the_write_timeout():
+    """A check that outlasts the batch's write timeout (a raise waiting for the
+    epoch lock) completes, and the batch is written after it, not dropped."""
+    db = FakeDB()
+    calls = 0
+
+    async def slow_check() -> None:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.3)
+
+    writer = _writer(db, epoch_check=slow_check, write_timeout=0.1)
+    writer.start()
+    writer.offer(_event())
+    await _until(lambda: len(db.committed) == 1)
+    await writer.stop(timeout=1)
+    assert calls == 1
+    assert writer.health().dropped_since_start == 0
+    assert [r["kind"] for b in db.committed for r in _events(b)] == ["tool_call"]

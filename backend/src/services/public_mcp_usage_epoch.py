@@ -28,6 +28,17 @@ puts every new event after every position of the earlier epochs.
   and before a usage page, at most once a minute per process after a
   success; while it fails the writer writes nothing and the page answers 503.
 
+* **A raise is never cancelled by its caller.** Each check has an outer time
+  bound (``EPOCH_CHECK_TIMEOUT_SECONDS``), and a raise waits up to its lock
+  timeout for the inserts in flight. Cancelling it there would roll it back
+  (the lock is released at once, nothing is left behind), the inserts queued
+  behind its lock request would have waited for nothing, and the next check
+  would start over, so a caller with a short budget could abandon every
+  raise. A raise therefore runs as a task of its own that only its
+  server-side bounds end (lock, statement and idle-in-transaction timeouts);
+  a caller that times out stops waiting, not the raise, and one raise is in
+  flight per process at a time.
+
 * **What it cannot see.** A restore where every stored value is below the new
   counter (few or no events, or an older volume snapshot consistent with its
   counter) while a reader holds a cursor at the old horizon. The page refuses
@@ -104,6 +115,8 @@ _SET_EPOCH = text(
 # startup check, the writer and the reader).
 _last_success: float | None = None
 _last_failure_log: float | None = None
+# The process's automatic raise in flight (``_raise_to_its_end``).
+_raise_in_flight: asyncio.Task[RaiseResult] | None = None
 
 
 @dataclass(frozen=True)
@@ -221,10 +234,34 @@ def _record_success() -> None:
 
 
 def reset_epoch_check_state() -> None:
-    """Forget the last successful check (tests)."""
-    global _last_success, _last_failure_log
+    """Forget the last successful check and the raise in flight (tests)."""
+    global _last_success, _last_failure_log, _raise_in_flight
     _last_success = None
     _last_failure_log = None
+    _raise_in_flight = None
+
+
+def _retrieve_outcome(task: asyncio.Task[RaiseResult]) -> None:
+    # A raise whose callers all gave up: its failure was reported to them as
+    # their timeout; retrieve it so asyncio does not report it again.
+    if not task.cancelled():
+        task.exception()
+
+
+async def _raise_to_its_end(factory: Callable[[], Any]) -> RaiseResult:
+    """The automatic raise, run to its own end whatever happens to the caller.
+
+    A caller that is cancelled (its time bound) stops waiting; the raise goes
+    on until it commits or a server-side bound ends it, and logs itself. A
+    caller that comes while a raise is in flight waits for that raise.
+    """
+    global _raise_in_flight
+    task = _raise_in_flight
+    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+        task = asyncio.ensure_future(raise_usage_epoch(factory, reason="counter_behind"))
+        task.add_done_callback(_retrieve_outcome)
+        _raise_in_flight = task
+    return await asyncio.shield(task)
 
 
 async def ensure_usage_epoch(
@@ -245,7 +282,7 @@ async def ensure_usage_epoch(
         await session.rollback()
     result = None
     if state.counter_behind:
-        result = await raise_usage_epoch(factory, reason="counter_behind")
+        result = await _raise_to_its_end(factory)
     _record_success()
     return result
 

@@ -9,23 +9,35 @@ explicitly in an INSERT is done here only to simulate restored rows.
 
 Every inserting connection commits before a raise runs: an open insert holds
 the epoch lock shared, and the raise would wait for it.
+
+The file leaves the database as it found it: it deletes only the rows it wrote
+(its workspace's events and day counts, and gap rows written after the test
+started) and puts back the retention row it found. Gap rows belong to every
+workspace's stream, so the pages read here leave out the gap rows that were
+there before the test.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, insert, select, text, update
+from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from models.public_mcp_usage import PublicMcpUsageEvent, PublicMcpUsageRetention
+from models.public_mcp_usage import (
+    PublicMcpUsageDayCount,
+    PublicMcpUsageEvent,
+    PublicMcpUsageRetention,
+)
 from services import public_mcp_usage_epoch as epoch_service
 from services.public_mcp_usage_epoch import (
     ensure_usage_epoch,
@@ -52,46 +64,67 @@ MAX_BIGINT = 2**63 - 1
 LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended('public_mcp_usage:epoch', 0))"
 
 
+def _event_input() -> UsageEventInput:
+    return UsageEventInput(
+        endpoint_id=uuid4(),
+        workspace_id=WORKSPACE,
+        context_id=uuid4(),
+        resource_pk=uuid4(),
+        resource_id="catalog",
+        tool="recall",
+        outcome="success",
+        era="session",
+        started_at=datetime.now(UTC),
+        duration_ms=5,
+    )
+
+
 def _row() -> dict:
-    return build_usage_event_row(
-        UsageEventInput(
-            endpoint_id=uuid4(),
-            workspace_id=WORKSPACE,
-            context_id=uuid4(),
-            resource_pk=uuid4(),
-            resource_id="catalog",
-            tool="recall",
-            outcome="success",
-            era="session",
-            started_at=datetime.now(UTC),
-            duration_ms=5,
-        ),
-        key=KEY,
-        session_details_enabled=False,
-    ).row
+    return build_usage_event_row(_event_input(), key=KEY, session_details_enabled=False).row
+
+
+# Gap rows other files left behind: in every page, never this file's to delete.
+_foreign_gaps: set[UUID] = set()
 
 
 @pytest_asyncio.fixture(loop_scope="session")
 async def maker(async_engine: AsyncEngine) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     factory = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
+    e, r = PublicMcpUsageEvent, PublicMcpUsageRetention
 
-    async def clean() -> None:
-        async with factory() as s:
-            await s.execute(
-                delete(PublicMcpUsageEvent).where(PublicMcpUsageEvent.workspace_id == WORKSPACE)
-            )
-            await s.execute(delete(PublicMcpUsageEvent).where(PublicMcpUsageEvent.kind == "gap"))
-            await s.execute(delete(PublicMcpUsageRetention))
-            await s.commit()
+    async def delete_own_rows(s: AsyncSession, gaps_after: int) -> None:
+        await s.execute(delete(e).where(e.workspace_id == WORKSPACE))
+        await s.execute(delete(e).where(e.kind == "gap", e.id > gaps_after))
+        await s.execute(
+            delete(PublicMcpUsageDayCount).where(PublicMcpUsageDayCount.workspace_id == WORKSPACE)
+        )
 
-    await clean()
     async with factory() as s:
-        await s.execute(insert(PublicMcpUsageRetention).values(id=1))
+        found = (await s.execute(select(r).where(r.id == 1))).scalar_one_or_none()
+        found_values: dict[str, Any] | None = (
+            None if found is None else {c.key: getattr(found, c.key) for c in r.__table__.columns}
+        )
+        high_water = int((await s.execute(select(func.coalesce(func.max(e.id), 0)))).scalar_one())
+        _foreign_gaps.clear()
+        _foreign_gaps.update((await s.execute(select(e.event_id).where(e.kind == "gap"))).scalars())
+        # This file's rows of an interrupted earlier run.
+        await delete_own_rows(s, high_water)
+        # The singleton, fresh for the test (epoch 0, mark 0); put back below.
+        await s.execute(delete(r))
+        await s.execute(insert(r).values(id=1))
         await s.commit()
     epoch_service.reset_epoch_check_state()
-    yield factory
-    epoch_service.reset_epoch_check_state()
-    await clean()
+    try:
+        yield factory
+    finally:
+        epoch_service.reset_epoch_check_state()
+        async with factory() as s:
+            await delete_own_rows(s, high_water)
+            await s.execute(delete(r))
+            if found_values is not None:
+                await s.execute(insert(r).values(**found_values))
+            await s.commit()
+        _foreign_gaps.clear()
 
 
 async def _insert(maker, **values) -> tuple[int, int, int]:
@@ -133,7 +166,9 @@ async def _wait_sealed(maker, txid: int, timeout: float = 60.0) -> None:
 
 async def _page(maker, cursor: str | None = None, limit: int = 100):
     async with maker() as s:
-        return await read_usage_events_page(s, workspace_id=WORKSPACE, cursor=cursor, limit=limit)
+        page = await read_usage_events_page(s, workspace_id=WORKSPACE, cursor=cursor, limit=limit)
+    own = [item for item in page.events if item.event_id not in _foreign_gaps]
+    return dataclasses.replace(page, events=own)
 
 
 async def _stored_epoch(maker) -> int:
@@ -266,10 +301,22 @@ async def test_a_cursor_ahead_of_the_server_is_refused(maker):
 # ---------------------------------------------------------------------------
 
 
-async def test_concurrent_checks_raise_once(maker):
+async def test_concurrent_checks_of_one_process_share_one_raise(maker):
     await _restored_state(maker)
     results = await asyncio.gather(*(ensure_usage_epoch(maker) for _ in range(3)))
-    raised = [r for r in results if r is not None and r.raised]
+    assert len({id(r) for r in results}) == 1
+    assert results[0] is not None and results[0].raised
+    assert await _stored_epoch(maker) == results[0].new_epoch
+
+
+async def test_concurrent_raises_of_separate_processes_raise_once(maker):
+    # Each process runs its own raise; the epoch lock serialises them, and
+    # the later ones re-read the signal under it.
+    await _restored_state(maker)
+    results = await asyncio.gather(
+        *(raise_usage_epoch(maker, reason="counter_behind") for _ in range(3))
+    )
+    raised = [r for r in results if r.raised]
     assert len(raised) == 1
     assert await _stored_epoch(maker) == raised[0].new_epoch
 
@@ -414,20 +461,7 @@ async def test_the_writer_raises_before_writing_after_a_restore(maker):
         key=KEY,
         session_details_enabled=False,
     )
-    writer.offer(
-        UsageEventInput(
-            endpoint_id=uuid4(),
-            workspace_id=WORKSPACE,
-            context_id=uuid4(),
-            resource_pk=uuid4(),
-            resource_id="catalog",
-            tool="recall",
-            outcome="success",
-            era="session",
-            started_at=datetime.now(UTC),
-            duration_ms=5,
-        )
-    )
+    writer.offer(_event_input())
     writer.start()
     await writer.stop(timeout=5)
     stored = await _stored_epoch(maker)
@@ -446,3 +480,80 @@ async def test_the_writer_raises_before_writing_after_a_restore(maker):
     await _wait_sealed(maker, txid)
     page = await _page(maker, cursor=encode_cursor(UsageCursor(0, restored[1], restored[2])))
     assert len(page.events) == 1
+
+
+# ---------------------------------------------------------------------------
+# A raise that outlasts its caller's time budget
+# ---------------------------------------------------------------------------
+
+_ADVISORY_LOCKS = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
+
+
+async def _open_batch_holding_the_lock(maker, held: float) -> None:
+    """An insert transaction (it holds the epoch lock shared) open for ``held`` s."""
+    async with maker() as batch:
+        await batch.execute(insert(PublicMcpUsageEvent).values(**_row()))
+        await asyncio.sleep(held)
+        await batch.commit()
+
+
+async def test_a_writer_with_a_short_write_timeout_raises_behind_an_open_batch(maker):
+    """The raise waits for the epoch lock longer than the writer's write
+    timeout: it still completes and the batch is written, not dropped."""
+    from services.public_mcp_usage_writer import PublicMcpUsageWriter
+
+    restored = await _restored_state(maker)
+    writer = PublicMcpUsageWriter(
+        session_factory=maker,
+        queue_size=10,
+        flush_interval=0.05,
+        write_timeout=0.5,
+        retry_backoff=0.1,
+        key=KEY,
+        session_details_enabled=False,
+    )
+    holder = asyncio.create_task(_open_batch_holding_the_lock(maker, held=1.5))
+    await asyncio.sleep(0.2)
+    writer.start()
+    writer.offer(_event_input())
+    await holder
+    await writer.stop(timeout=5)
+    assert writer.health().dropped_since_start == 0
+    stored = await _stored_epoch(maker)
+    assert stored > 0
+    async with maker() as s:
+        epochs = (
+            await s.execute(
+                select(PublicMcpUsageEvent.epoch).where(
+                    PublicMcpUsageEvent.workspace_id == WORKSPACE,
+                    PublicMcpUsageEvent.id > restored[2],
+                )
+            )
+        ).scalars()
+        # The holder's row (epoch 0, it was open before the raise) and the batch.
+        assert sorted(epochs) == [0, stored]
+        gaps = (
+            await s.execute(
+                select(func.count()).where(
+                    PublicMcpUsageEvent.kind == "gap", PublicMcpUsageEvent.id > restored[2]
+                )
+            )
+        ).scalar_one()
+    assert gaps == 0
+
+
+async def test_a_raise_its_caller_gave_up_on_completes_and_releases_the_lock(maker):
+    await _restored_state(maker)
+    holder = asyncio.create_task(_open_batch_holding_the_lock(maker, held=1.0))
+    await asyncio.sleep(0.2)
+    with pytest.raises(TimeoutError):
+        await epoch_service.ensure_usage_epoch_recent(maker, timeout=0.2)
+    await holder
+    deadline = time.monotonic() + 5
+    while await _stored_epoch(maker) == 0:
+        assert time.monotonic() < deadline, "the raise did not complete on its own"
+        await asyncio.sleep(0.05)
+    async with maker() as s:
+        assert (await s.execute(text(_ADVISORY_LOCKS))).scalar_one() == 0
+    # The next check finds the order confirmed: nothing more to raise.
+    assert await ensure_usage_epoch(maker) is None

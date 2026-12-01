@@ -56,7 +56,7 @@ Stateless calls have neither. With the setting off (the default), both are alway
 
 ## How events are written, and what can be lost
 
-A public call only puts its event on a bounded in-memory queue (`MCP_PUBLIC_TELEMETRY_QUEUE_SIZE`, default 2,000 per API process); it never waits on the database. A background writer in each API process writes the queue in batches (up to 200 events, or every `MCP_PUBLIC_TELEMETRY_FLUSH_INTERVAL_SECONDS`) in one transaction bounded by `MCP_PUBLIC_TELEMETRY_WRITE_TIMEOUT_SECONDS`. A failed batch is retried once and then dropped.
+A public call only puts its event on a bounded in-memory queue (`MCP_PUBLIC_TELEMETRY_QUEUE_SIZE`, default 2,000 per API process); it never waits on the database. A background writer in each API process writes the queue in batches (up to 200 events, or every `MCP_PUBLIC_TELEMETRY_FLUSH_INTERVAL_SECONDS`) in one transaction bounded by `MCP_PUBLIC_TELEMETRY_WRITE_TIMEOUT_SECONDS`. Before a batch it confirms the export order (below), in a check with its own time bound. A failed batch is retried once and then dropped.
 
 Every dropped event is counted and written as a **gap row** at the head of the next successful batch:
 

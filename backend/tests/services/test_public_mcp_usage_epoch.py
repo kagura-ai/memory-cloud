@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -145,3 +146,44 @@ def test_the_raise_bounds_are_below_the_outer_bound():
 
     assert seconds(epoch.RAISE_LOCK_TIMEOUT) < seconds(epoch.RAISE_STATEMENT_TIMEOUT)
     assert seconds(epoch.RAISE_STATEMENT_TIMEOUT) < epoch.EPOCH_CHECK_TIMEOUT_SECONDS
+
+
+async def test_a_caller_that_gives_up_does_not_end_the_raise():
+    """The raise runs to its own end (its server-side bounds); a caller's
+    timeout stops the wait, and a later caller waits for the same raise."""
+    state = EpochState(0, None, 10, 5, UsageCursor(0, 0, 0))
+    release = asyncio.Event()
+    raised = RaiseResult(True, 0, 7, "counter_behind")
+    finished: list[RaiseResult] = []
+
+    async def slow_raise(factory, *, reason):
+        await release.wait()
+        finished.append(raised)
+        return raised
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def rollback(self):
+            return None
+
+    do_raise = AsyncMock(side_effect=slow_raise)
+    with (
+        patch.object(epoch, "read_epoch_state", AsyncMock(return_value=state)),
+        patch.object(epoch, "raise_usage_epoch", do_raise),
+    ):
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(epoch.ensure_usage_epoch(_Session), 0.05)
+        assert epoch._last_success is None
+        waiting = asyncio.ensure_future(epoch.ensure_usage_epoch(_Session))
+        await asyncio.sleep(0.05)
+        assert not waiting.done()
+        release.set()
+        assert await asyncio.wait_for(waiting, 1) == raised
+    assert do_raise.await_count == 1  # one raise in flight per process
+    assert finished == [raised]
+    assert epoch._last_success is not None

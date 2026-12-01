@@ -31,7 +31,8 @@ then its keys are dropped (an undercount) and counted.
 
 Before a batch the writer confirms the export epoch (#3060,
 ``services/public_mcp_usage_epoch.py``): at most once a minute after a
-success, in a session of its own, raising the epoch when a restore left the
+success, in a session of its own and outside the batch's write timeout (the
+check has its own bound), raising the epoch when a restore left the
 transaction counter behind the stored order. While that check fails the
 batch is not written; it takes the failed-write path (one retry, then a
 ``write_failed`` gap written with the first batch after the check succeeds).
@@ -341,6 +342,13 @@ class PublicMcpUsageWriter:
         error: Exception | None = None
         for attempt in range(2):
             try:
+                # #3060: outside the write timeout. The check has its own
+                # bound (``ensure_usage_epoch_recent``), and a raise may wait
+                # up to its lock timeout for batches in flight, longer than a
+                # short write timeout: under it, every attempt would give up
+                # on the raise and every batch would be dropped until another
+                # path raised.
+                await self._epoch_check()
                 await asyncio.wait_for(self._write(rows, doc_rows), timeout=self._write_timeout)
             except Exception as exc:  # noqa: BLE001 - includes the write timeout
                 error = exc
@@ -375,9 +383,9 @@ class PublicMcpUsageWriter:
         return False
 
     async def _write(self, rows: list[dict[str, Any]], doc_rows: list[dict[str, Any]]) -> None:
-        # #3060: in a session of its own, before this batch's transaction
-        # holds the epoch lock shared (a raise needs it exclusively).
-        await self._epoch_check()
+        # The epoch check ran just before, in a session of its own (``_flush``),
+        # before this transaction holds the epoch lock shared (a raise needs
+        # it exclusively).
         async with self._session_factory() as session:
             if rows:
                 # A retry after a commit that landed but timed out re-sends
