@@ -115,9 +115,20 @@ def _answer(about_user: object) -> LLMResponse:
 class _Judge:
     """The model, the payload write and the counter around ``mark_memory``."""
 
-    def __init__(self, answer: object, *, during_call=None, payloads: list | None = None):
+    def __init__(
+        self,
+        answer: object,
+        *,
+        during_call=None,
+        payloads: list | None = None,
+        timeouts: int = 0,
+    ):
         self.answer = answer
         self.during_call = during_call
+        # The first ``timeouts`` calls get no answer in time.
+        self.timeouts = timeouts
+        self.calls = 0
+        self.waits: list[float] = []
         # Shared between two judges when the test needs the order of both.
         self.payloads: list[dict] = payloads if payloads is not None else []
 
@@ -125,9 +136,15 @@ class _Judge:
         from services import user_fact_mark
 
         async def complete_json(_llm, **kwargs):
+            self.calls += 1
+            if self.calls <= self.timeouts:
+                raise TimeoutError
             if self.during_call is not None:
                 await self.during_call()
             return _answer(self.answer)
+
+        async def wait(delay):
+            self.waits.append(delay)
 
         async def payload(**kwargs):
             self.payloads.append(kwargs["payload_updates"])
@@ -148,6 +165,7 @@ class _Judge:
             patch.object(LLMService, "complete_json", complete_json),
             patch.object(LLMService, "resolve_paid_by", return_value="platform"),
             patch("db.qdrant.update_memory_payload_in_qdrant", payload),
+            patch.object(user_fact_mark, "_retry_wait", wait),
         ):
             return await user_fact_mark.mark_memory(memory_id, session_factory=sessions)
 
@@ -255,6 +273,38 @@ async def test_a_late_true_for_the_old_text_leaves_the_newer_true_mark_in_the_la
     # The last payload write agrees with the row: the point stays in the arm.
     assert payloads[-1] == {"user_fact": True}
     assert payloads == [{"user_fact": True}]
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_then_an_answer_marks_the_row_and_bills_one_call(db_session):
+    owner, ws, ctx = await _scope(db_session)
+    note = await _remember(db_session, owner, ws, ctx, KNEE, KNEE_BODY, "note")
+
+    judge = _Judge(True, timeouts=1)
+    assert await judge.mark(db_session, note) == "marked"
+    assert judge.calls == 2 and judge.waits == [2.0]
+    row = await _row(db_session, note)
+    assert row.user_fact is True
+    assert row.user_fact_digest == embedded_text_digest(KNEE, KNEE_BODY)
+    # The attempt that got no answer writes no ledger row.
+    (ledger,) = await _ledger(db_session, owner)
+    assert ledger.call_metadata["outcome"] == "judged"
+
+
+@pytest.mark.asyncio
+async def test_three_timeouts_leave_the_row_unjudged_for_the_next_embed(db_session):
+    owner, ws, ctx = await _scope(db_session)
+    note = await _remember(db_session, owner, ws, ctx, KNEE, KNEE_BODY, "note")
+
+    judge = _Judge(True, timeouts=3)
+    assert await judge.mark(db_session, note) == "failed"
+    assert judge.calls == 3 and judge.waits == [2.0, 8.0]
+    row = await _row(db_session, note)
+    assert row.user_fact is None and row.user_fact_digest is None
+    assert judge.payloads == []
+    assert await _ledger(db_session, owner) == []
+    # Nothing marks the text judged: the next embed judges it.
+    assert await _Judge(True).mark(db_session, note) == "marked"
 
 
 @pytest.mark.asyncio

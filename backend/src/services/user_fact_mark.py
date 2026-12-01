@@ -23,7 +23,13 @@ When a row is judged (:func:`mark_memory`): after its embedding run succeeded
 (``process_pending_embedding`` spawns :func:`spawn_user_fact_mark`), in a task
 of its own outside the embedding slot, at most
 :data:`MAX_CONCURRENT_JUDGEMENTS` at once per event loop, each model round trip
-bounded by :data:`JUDGE_TIMEOUT_SECONDS`. Only a live row of a context whose
+bounded by :data:`JUDGE_TIMEOUT_SECONDS`. A call that got no answer (a
+timeout, a transport or connection error) is tried again at most
+``len(RETRY_DELAYS_SECONDS)`` times after short waits; every attempt counts on
+the daily cap like a first call and first reads the row again, so an edit, a
+change that makes the row ineligible or another judgement in between ends the
+retries. No database connection and no judgement slot is held while waiting.
+An answer, usable or not, is never retried. Only a live row of a context whose
 ``user_facts_lane`` is on, not typed ``fact`` or ``time``, not a tool
 guardrail, not written by a connector and not a resource-indexer row, whose
 text was not judged already, and while the workspace's daily counter
@@ -53,7 +59,9 @@ with the outcome, never the text.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
+import importlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -85,8 +93,12 @@ SKIPPED_TYPES: frozenset[str] = frozenset({USER_FACTS_TYPE, "time"})
 
 # At most this many judgements run at once per event loop; the rest wait.
 MAX_CONCURRENT_JUDGEMENTS = 2
-# The time limit of one model round trip. Past it the row stays unjudged.
+# The time limit of one model round trip.
 JUDGE_TIMEOUT_SECONDS = 15.0
+# The waits before the further attempts of a call that got no answer (a
+# timeout, a transport or connection error): at most two more attempts. Past
+# the last one the row stays unjudged until its next embed.
+RETRY_DELAYS_SECONDS: tuple[float, ...] = (2.0, 8.0)
 
 # Prompt revision: bump on every wording change; it is recorded in the ledger.
 PROMPT_REVISION = 1
@@ -304,8 +316,13 @@ def _mark_slots() -> asyncio.Semaphore:
 
 
 async def _run_in_mark_slot(memory_id: UUID) -> None:
-    async with _mark_slots():
-        await mark_memory(memory_id)
+    # Each attempt takes a judgement slot; the wait before a retry holds none.
+    await mark_memory(memory_id, slots=_mark_slots())
+
+
+async def _retry_wait(delay: float) -> None:
+    """The wait before a retry (a seam for the tests)."""
+    await asyncio.sleep(delay)
 
 
 def _log_mark_task_result(task: asyncio.Task[Any], *, memory_id: str) -> None:
@@ -326,7 +343,8 @@ def spawn_user_fact_mark(memory_id: UUID) -> asyncio.Task[Any] | None:
     Synchronous and cheap: one settings read and ``asyncio.create_task``. The
     task waits for a judgement slot of its own, never an embedding slot; a loop
     that closes first (a CLI run) drops it, and the row stays unjudged until
-    its next embed.
+    its next embed. A cancelled task (shutdown) ends at once, also during the
+    wait before a retry, and leaves the row unjudged.
     """
     if not mark_enabled():
         return None
@@ -508,19 +526,62 @@ async def _record(
     )
 
 
+@functools.cache
+def _transient_error_types() -> tuple[type[BaseException], ...]:
+    """The errors of a call that got no answer and may get one if tried again:
+    a timeout, a transport or connection error, the self-hosted server not
+    reachable. The SDK classes are looked up only where the SDK is installed."""
+    import httpx
+
+    from utils.exceptions import SelfHostedUnreachableError
+
+    types: list[type[BaseException]] = [
+        TimeoutError,
+        ConnectionError,
+        httpx.TransportError,
+        SelfHostedUnreachableError,
+    ]
+    for module in ("openai", "anthropic"):
+        try:
+            types.append(importlib.import_module(module).APIConnectionError)
+        except (ImportError, AttributeError):
+            continue
+    return tuple(types)
+
+
+def is_transient_failure(exc: BaseException) -> bool:
+    """Whether ``exc``, or an error it was raised from, is a timeout or a
+    transport / connection error. ``LLMService`` raises a provider error as
+    ``LLMServiceError`` from it, so the cause chain is followed (a few steps)."""
+    current: BaseException | None = exc
+    for _ in range(8):
+        if current is None:
+            return False
+        if isinstance(current, _transient_error_types()):
+            return True
+        current = current.__cause__
+    return False
+
+
+JudgeResult = Literal["true", "false", "unusable", "failed", "transient"]
+
+
 async def _judge(
     db: AsyncSession,
     *,
     config: NeuralMemoryConfig,
     memory: Any,
     lane: MarkLane,
-) -> tuple[Literal["true", "false", "unusable", "failed"], Any]:
+) -> tuple[JudgeResult, Any]:
     """Ask the judge about ``memory``'s text. Never raises.
 
-    Returns the result and the response (or the spent usage) for the ledger.
-    "unusable": an answer that is not a JSON boolean, or an error after an
-    attempt answered (it carries ``usage``). "failed": no answer (transport
-    error, timeout, no credential).
+    Returns the result and the response (or the spent usage) for the ledger,
+    or the error of a call that got no answer. "unusable": an answer that is
+    not a JSON boolean, or an error after an attempt answered (it carries
+    ``usage``). "transient": no answer because of a timeout or a transport /
+    connection error (worth another attempt). "failed": no answer for any
+    other reason (no credential, a refused request). Neither of the last two
+    is billed or logged here: the caller logs the give-up once.
     """
     from services.llm_service import LLMService
 
@@ -565,12 +626,7 @@ async def _judge(
                 **ledger,
             )
             return "unusable", spent
-        logger.warning(
-            "user_fact_mark_failed",
-            memory_id=str(memory.id),
-            error_type=type(exc).__name__,
-        )
-        return "failed", None
+        return ("transient" if is_transient_failure(exc) else "failed"), exc
     verdict = parse_verdict(response.parsed)
     await _record(
         db,
@@ -591,14 +647,20 @@ async def mark_memory(
     *,
     lane: MarkLane = LANE_LIVE,
     session_factory: Callable[[], Any] | None = None,
+    slots: asyncio.Semaphore | None = None,
 ) -> Outcome:
-    """Judge one row and store the verdict, when it is due. Never raises.
+    """Judge one row and store the verdict, when it is due. Never raises
+    (but a cancellation, so a cancelled task ends at once).
 
-    Opens its own session and reads the row fresh. See the module docstring
-    for the rules; the returned outcome says what happened.
+    Each attempt opens its own session and reads the row fresh; with
+    ``slots`` each attempt holds one of them, and the wait before a retry
+    holds none. See the module docstring for the rules; the returned outcome
+    says what happened.
     """
     try:
-        return await _mark_memory(memory_id, lane=lane, session_factory=session_factory)
+        return await _mark_memory(
+            memory_id, lane=lane, session_factory=session_factory, slots=slots
+        )
     except Exception as exc:  # noqa: BLE001 — the task never breaks anything
         logger.warning(
             "user_fact_mark_failed",
@@ -608,75 +670,152 @@ async def mark_memory(
         return "failed"
 
 
+@dataclass(frozen=True)
+class _Attempt:
+    """What one attempt did. ``digest`` is the judged text's digest and
+    ``transient`` says whether a call that got no answer may be tried again."""
+
+    outcome: Outcome
+    digest: str | None = None
+    error_type: str | None = None
+    transient: bool = False
+
+
 async def _mark_memory(
-    memory_id: UUID, *, lane: MarkLane, session_factory: Callable[[], Any] | None
+    memory_id: UUID,
+    *,
+    lane: MarkLane,
+    session_factory: Callable[[], Any] | None,
+    slots: asyncio.Semaphore | None,
 ) -> Outcome:
+    if not mark_enabled():
+        return "off"
+    judged_digest: str | None = None
+    attempts = 0
+    attempt = _Attempt("failed")
+    for delay in (None, *RETRY_DELAYS_SECONDS):
+        if delay is not None:
+            logger.info(
+                "user_fact_mark_retrying",
+                memory_id=str(memory_id),
+                attempt=attempts + 1,
+                error_type=attempt.error_type,
+            )
+            # No session and no judgement slot is held while waiting.
+            await _retry_wait(delay)
+        slot: contextlib.AbstractAsyncContextManager[Any] = (
+            slots if slots is not None else contextlib.nullcontext()
+        )
+        async with slot:
+            attempt = await _mark_attempt(
+                memory_id,
+                lane=lane,
+                session_factory=session_factory,
+                judged_digest=judged_digest,
+            )
+        if attempt.outcome != "failed":
+            return attempt.outcome
+        attempts += 1
+        judged_digest = attempt.digest
+        if not attempt.transient:
+            break
+    # One line per give-up, whatever the number of attempts.
+    logger.warning(
+        "user_fact_mark_failed",
+        memory_id=str(memory_id),
+        error_type=attempt.error_type,
+        attempts=attempts,
+    )
+    return "failed"
+
+
+async def _mark_attempt(
+    memory_id: UUID,
+    *,
+    lane: MarkLane,
+    session_factory: Callable[[], Any] | None,
+    judged_digest: str | None,
+) -> _Attempt:
+    """One attempt: read the row, check it is still due, count the call on the
+    cap, ask the judge, write the verdict. ``judged_digest`` is the digest an
+    earlier attempt of this task judged: a text that differs from it now ends
+    the retries (the re-embed of the new text starts its own judgement).
+
+    The session is closed when the attempt ends, so a wait after it holds no
+    database connection.
+    """
     global _NO_PROVIDER_REPORTED
 
     from sqlalchemy import select
 
     from db.base import get_db
 
-    if not mark_enabled():
-        return "off"
     sessions = session_factory() if session_factory is not None else get_db()
-    async for db in sessions:
-        memory = (
-            await db.execute(select(Memory).where(Memory.id == memory_id))
-        ).scalar_one_or_none()
-        if memory is None or memory.deleted_at is not None:
-            return "gone"
-        if not await _lane_on(db, memory.context_id):
-            return "lane_off"
-        if not mark_eligible(memory):
-            return "ineligible"
-        digest = embedded_text_digest(memory.summary or "", memory.content or "")
-        point = _PointRef(memory.id, memory.point_id, memory.context_id)
-        if memory.user_fact_digest == digest:
-            # Already judged for this text. A valid TRUE re-asserts the payload
-            # (another writer may have replaced the point with one built
-            # before the mark committed); no call.
-            if memory.user_fact is True:
-                return await _reassert(db, point)
-            return "judged_before"
+    async with contextlib.aclosing(sessions) as opened:
+        async for db in opened:
+            memory = (
+                await db.execute(select(Memory).where(Memory.id == memory_id))
+            ).scalar_one_or_none()
+            if memory is None or memory.deleted_at is not None:
+                return _Attempt("gone")
+            if not await _lane_on(db, memory.context_id):
+                return _Attempt("lane_off")
+            if not mark_eligible(memory):
+                return _Attempt("ineligible")
+            digest = embedded_text_digest(memory.summary or "", memory.content or "")
+            if judged_digest is not None and digest != judged_digest:
+                return _Attempt("text_changed")
+            point = _PointRef(memory.id, memory.point_id, memory.context_id)
+            if memory.user_fact_digest == digest:
+                # Already judged for this text. A valid TRUE re-asserts the
+                # payload (another writer may have replaced the point with one
+                # built before the mark committed); no call.
+                if memory.user_fact is True:
+                    return _Attempt(await _reassert(db, point))
+                return _Attempt("judged_before")
 
-        from neural.config import NeuralMemoryConfig
+            from neural.config import NeuralMemoryConfig
 
-        config = await NeuralMemoryConfig.from_db(db)
-        if not config.sleep_llm_provider:
-            if not _NO_PROVIDER_REPORTED:
-                _NO_PROVIDER_REPORTED = True
-                logger.warning("user_fact_mark_no_provider")
-            return "no_provider"
-        from config.settings import get_settings
+            config = await NeuralMemoryConfig.from_db(db)
+            if not config.sleep_llm_provider:
+                if not _NO_PROVIDER_REPORTED:
+                    _NO_PROVIDER_REPORTED = True
+                    logger.warning("user_fact_mark_no_provider")
+                return _Attempt("no_provider")
+            from config.settings import get_settings
 
-        settings = get_settings()
-        max_calls = (
-            settings.user_fact_mark_max_bulk_calls_per_day
-            if lane == LANE_BULK
-            else settings.user_fact_mark_max_calls_per_day
-        )
-        if not await _under_daily_cap(str(memory.workspace_id), max_calls, lane):
-            return "capped"
-        await db.commit()
-
-        result, _ = await _judge(db, config=config, memory=memory, lane=lane)
-        if result == "failed":
-            return "failed"
-        verdict = result == "true"
-        if result == "unusable":
-            logger.warning("user_fact_mark_unusable", memory_id=str(memory_id))
-        else:
-            logger.info(
-                "user_fact_mark_judged",
-                memory_id=str(memory_id),
-                context_id=str(memory.context_id),
-                about_user=verdict,
-                lane=lane,
+            settings = get_settings()
+            max_calls = (
+                settings.user_fact_mark_max_bulk_calls_per_day
+                if lane == LANE_BULK
+                else settings.user_fact_mark_max_calls_per_day
             )
+            if not await _under_daily_cap(str(memory.workspace_id), max_calls, lane):
+                return _Attempt("capped")
+            await db.commit()
 
-        outcome = await _write_verdict(db, point, verdict=verdict, digest=digest)
-        if outcome == "unmarked" and result == "unusable":
-            return "unusable"
-        return outcome
-    return "gone"
+            result, carried = await _judge(db, config=config, memory=memory, lane=lane)
+            if result in ("failed", "transient"):
+                return _Attempt(
+                    "failed",
+                    digest=digest,
+                    error_type=type(carried).__name__ if carried is not None else None,
+                    transient=result == "transient",
+                )
+            verdict = result == "true"
+            if result == "unusable":
+                logger.warning("user_fact_mark_unusable", memory_id=str(memory_id))
+            else:
+                logger.info(
+                    "user_fact_mark_judged",
+                    memory_id=str(memory_id),
+                    context_id=str(memory.context_id),
+                    about_user=verdict,
+                    lane=lane,
+                )
+
+            outcome = await _write_verdict(db, point, verdict=verdict, digest=digest)
+            if outcome == "unmarked" and result == "unusable":
+                return _Attempt("unusable")
+            return _Attempt(outcome)
+    return _Attempt("gone")

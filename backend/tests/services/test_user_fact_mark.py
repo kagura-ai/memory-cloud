@@ -228,11 +228,11 @@ async def test_judgements_run_two_at_a_time_outside_the_embedding_slots():
         peak = max(peak, running)
         await release.wait()
         running -= 1
-        return "marked"
+        return user_fact_mark._Attempt("marked")
 
     with (
         patch.object(user_fact_mark, "mark_enabled", return_value=True),
-        patch.object(user_fact_mark, "mark_memory", slow),
+        patch.object(user_fact_mark, "_mark_attempt", slow),
     ):
         tasks = [user_fact_mark.spawn_user_fact_mark(uuid4()) for _ in range(6)]
         for _ in range(5):
@@ -349,12 +349,20 @@ class _Shared:
         # Called before a payload write is applied (it may run other tasks).
         self.before_payload = kw.get("before_payload")
         self.judge_fn = kw.get("judge_fn")
+        # Called with the delay of each wait before a retry.
+        self.on_wait = kw.get("on_wait")
         self.payload: bool | None = None
         self.calls: list[tuple] = []
+        self.waits: list[float] = []
+        self.open_sessions = 0
         self.lock = asyncio.Lock()
 
     async def sessions(self):
-        yield _Db(self)
+        self.open_sessions += 1
+        try:
+            yield _Db(self)
+        finally:
+            self.open_sessions -= 1
 
     def patches(self):
         from contextlib import ExitStack
@@ -362,8 +370,13 @@ class _Shared:
         async def judge(_db, *, config, memory, lane):
             self.calls.append(("judge", lane))
             if self.judge_fn is not None:
-                return await self.judge_fn(memory), None
-            return self.judge_result, None
+                result = await self.judge_fn(memory)
+            elif isinstance(self.judge_result, list):
+                result = self.judge_result.pop(0)
+            else:
+                result = self.judge_result
+            # A result may carry the error of a call that got no answer.
+            return result if isinstance(result, tuple) else (result, None)
 
         async def set_payload(_db, point, value):
             if self.before_payload is not None:
@@ -375,7 +388,14 @@ class _Shared:
 
         async def cap(workspace_id, max_calls, lane):
             self.calls.append(("cap", max_calls, lane))
+            if isinstance(self.under_cap, list):
+                return self.under_cap.pop(0)
             return self.under_cap
+
+        async def wait(delay):
+            self.waits.append(delay)
+            if self.on_wait is not None:
+                await self.on_wait(delay)
 
         config = SimpleNamespace(sleep_llm_provider=self.provider, sleep_llm_model="m")
         stack = ExitStack()
@@ -386,6 +406,7 @@ class _Shared:
         stack.enter_context(patch.object(user_fact_mark, "_judge", judge))
         stack.enter_context(patch.object(user_fact_mark, "_set_payload", set_payload))
         stack.enter_context(patch.object(user_fact_mark, "_under_daily_cap", cap))
+        stack.enter_context(patch.object(user_fact_mark, "_retry_wait", wait))
         stack.enter_context(
             patch("neural.config.NeuralMemoryConfig.from_db", AsyncMock(return_value=config))
         )
@@ -409,6 +430,9 @@ class _Shared:
 
     def kinds(self) -> list[str]:
         return [c[0] for c in self.calls]
+
+    def failed_logs(self) -> list[Any]:
+        return [c for c in self.log.warning.call_args_list if c.args == ("user_fact_mark_failed",)]
 
     def writes(self) -> list[tuple]:
         """The steps of the write: lock, payload, row, commit or rollback."""
@@ -581,10 +605,149 @@ async def test_an_unusable_answer_stores_false_so_it_is_not_tried_again():
 
 
 @pytest.mark.asyncio
-async def test_a_failed_call_leaves_the_row_unjudged():
-    run = _Run(_memory(), judge="failed")
+async def test_a_failed_call_leaves_the_row_unjudged_and_is_not_retried():
+    # An error that is not a timeout or a transport error (a refused
+    # credential, a 4xx) is not tried again.
+    run = _Run(_memory(), judge=("failed", RuntimeError("401")))
     assert await run.run() == "failed"
     assert "row" not in run.kinds() and "payload" not in run.kinds()
+    assert run.kinds().count("judge") == 1 and run.waits == []
+    (line,) = run.failed_logs()
+    assert line.kwargs["attempts"] == 1
+    assert line.kwargs["error_type"] == "RuntimeError"
+
+
+# ------------------------------------------------ retries after no answer
+
+
+def test_the_retry_policy_is_two_more_attempts_after_short_waits():
+    assert user_fact_mark.RETRY_DELAYS_SECONDS == (2.0, 8.0)
+
+
+def _no_answer() -> tuple[str, BaseException]:
+    return ("transient", TimeoutError())
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_then_an_answer_marks_the_row():
+    run = _Run(_memory(), judge=[_no_answer(), "true"])
+    assert await run.run() == "marked"
+    assert run.waits == [2.0]
+    # Each attempt counts on the daily cap like a first call.
+    assert [c[0] for c in run.calls if c[0] in ("cap", "judge")] == [
+        "cap",
+        "judge",
+        "cap",
+        "judge",
+    ]
+    assert run.row.user_fact is True and run.row.user_fact_digest == _digest()
+    assert run.payload is True
+    assert run.failed_logs() == []
+
+
+@pytest.mark.asyncio
+async def test_three_timeouts_leave_the_row_unjudged_and_log_once():
+    run = _Run(_memory(), judge=[_no_answer(), _no_answer(), _no_answer()])
+    assert await run.run() == "failed"
+    assert run.kinds().count("judge") == 3
+    assert run.waits == [2.0, 8.0]
+    assert run.row.user_fact is None and run.row.user_fact_digest is None
+    assert "row" not in run.kinds() and "payload" not in run.kinds()
+    # One warning for the give-up, none per attempt.
+    assert [c.args for c in run.log.warning.call_args_list] == [("user_fact_mark_failed",)]
+    (line,) = run.failed_logs()
+    assert line.kwargs["attempts"] == 3
+    assert line.kwargs["error_type"] == "TimeoutError"
+
+
+@pytest.mark.asyncio
+async def test_an_unparseable_answer_is_not_retried():
+    run = _Run(_memory(), judge=["unusable", "true"])
+    assert await run.run() == "unusable"
+    assert run.kinds().count("judge") == 1 and run.waits == []
+    assert run.row.user_fact is False
+
+
+@pytest.mark.asyncio
+async def test_a_text_edited_between_attempts_ends_the_retries():
+    async def judge(memory):
+        # The user edits the text while the first call times out; the
+        # re-embed of the new text starts its own judgement.
+        run.row.summary = "The user broke a wrist"
+        return _no_answer()
+
+    run = _Run(_memory(), judge_fn=judge)
+    assert await run.run() == "text_changed"
+    assert run.kinds().count("judge") == 1
+    assert run.kinds().count("cap") == 1
+    assert run.row.user_fact is None
+    assert run.failed_logs() == []
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_became_ineligible_between_attempts_is_not_called_again():
+    async def judge(memory):
+        run.row.type = "fact"
+        return _no_answer()
+
+    run = _Run(_memory(), judge_fn=judge)
+    assert await run.run() == "ineligible"
+    assert run.kinds().count("judge") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_retry_over_the_cap_does_not_run():
+    run = _Run(_memory(), judge=[_no_answer(), "true"], under_cap=[True, False])
+    assert await run.run() == "capped"
+    assert run.kinds().count("judge") == 1
+    assert run.row.user_fact is None
+    assert run.failed_logs() == []
+
+
+@pytest.mark.asyncio
+async def test_no_session_and_no_judgement_slot_is_held_while_waiting():
+    user_fact_mark._reset_mark_tasks_for_tests()
+    seen: list[tuple[int, bool]] = []
+
+    async def on_wait(_delay):
+        slots = user_fact_mark._mark_slots()
+        seen.append((run.open_sessions, slots._value == MAX_CONCURRENT_JUDGEMENTS))
+
+    run = _Run(_memory(), judge=[_no_answer(), _no_answer(), "false"], on_wait=on_wait)
+    with run.patches():
+        outcome = await user_fact_mark.mark_memory(
+            run.row.id, session_factory=run.sessions, slots=user_fact_mark._mark_slots()
+        )
+    assert outcome == "unmarked"
+    assert seen == [(0, True), (0, True)]
+    assert run.open_sessions == 0
+
+
+@pytest.mark.asyncio
+async def test_a_task_cancelled_while_waiting_ends_cleanly():
+    user_fact_mark._reset_mark_tasks_for_tests()
+    waiting = asyncio.Event()
+
+    async def on_wait(_delay):
+        waiting.set()
+        await asyncio.Event().wait()
+
+    run = _Run(_memory(), judge=[_no_answer(), "true"], on_wait=on_wait)
+    with run.patches(), patch("db.base.get_db", run.sessions):
+        task = user_fact_mark.spawn_user_fact_mark(run.row.id)
+        assert task is not None
+        await waiting.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for _ in range(3):
+            await asyncio.sleep(0)
+    assert task.cancelled()
+    assert run.open_sessions == 0
+    assert run.log.warning.call_args_list == []
+    assert user_fact_mark._mark_tasks == set()
+    # The slot is free again for the next judgement.
+    assert user_fact_mark._mark_slots()._value == MAX_CONCURRENT_JUDGEMENTS
 
 
 @pytest.mark.asyncio
@@ -772,9 +935,62 @@ async def test_a_refusal_that_spent_tokens_is_unusable_and_billed():
     assert record.await_args.args[1] is error.usage  # type: ignore[attr-defined]
 
 
+def _wrapped(cause: BaseException) -> BaseException:
+    """``LLMService`` raises a provider error as ``LLMServiceError`` from it."""
+    from services.llm_service import LLMServiceError
+
+    try:
+        raise LLMServiceError("LLM API call failed") from cause
+    except LLMServiceError as exc:
+        return exc
+
+
+def _openai_connection_error() -> BaseException:
+    import httpx
+    import openai
+
+    return openai.APIConnectionError(request=httpx.Request("POST", "https://example.com/v1"))
+
+
+def _httpx_connect_error() -> BaseException:
+    import httpx
+
+    return httpx.ConnectError("refused")
+
+
 @pytest.mark.asyncio
-async def test_a_transport_error_is_failed_and_not_billed():
-    (result, _), record = await _judge(_llm(exc=ConnectionError("down")))
+@pytest.mark.parametrize(
+    "make_error",
+    [
+        lambda: ConnectionError("down"),
+        lambda: _wrapped(ConnectionResetError("reset")),
+        lambda: _wrapped(_openai_connection_error()),
+        lambda: _wrapped(_httpx_connect_error()),
+        lambda: _wrapped(TimeoutError()),
+        lambda: __import__("utils.exceptions").exceptions.SelfHostedUnreachableError("down"),
+    ],
+    ids=["connection", "wrapped-reset", "sdk-connection", "httpx-connect", "sdk-timeout", "probe"],
+)
+async def test_a_transport_error_is_transient_and_not_billed(make_error):
+    error = make_error()
+    (result, carried), record = await _judge(_llm(exc=error))
+    assert result == "transient"
+    assert carried is error
+    record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_error",
+    [
+        lambda: _wrapped(RuntimeError("401 invalid key")),
+        lambda: __import__("utils.exceptions").exceptions.ConfigurationError("no key"),
+        lambda: ValueError("bad"),
+    ],
+    ids=["api-error", "no-credential", "other"],
+)
+async def test_an_error_that_is_not_transport_is_failed(make_error):
+    (result, _), record = await _judge(_llm(exc=make_error()))
     assert result == "failed"
     record.assert_not_awaited()
 
@@ -782,10 +998,11 @@ async def test_a_transport_error_is_failed_and_not_billed():
 @pytest.mark.asyncio
 async def test_a_slow_call_ends_at_the_time_limit():
     assert JUDGE_TIMEOUT_SECONDS == 15.0
-    (result, _), record = await _judge(
+    (result, error), record = await _judge(
         _llm(SimpleNamespace(parsed={"about_user": True}), delay=1.0), timeout=0.01
     )
-    assert result == "failed"
+    assert result == "transient"
+    assert isinstance(error, TimeoutError)
     record.assert_not_awaited()
 
 

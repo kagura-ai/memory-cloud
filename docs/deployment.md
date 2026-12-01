@@ -2320,8 +2320,13 @@ the content (600) are sent, between the untrusted-content markers; the writer's 
 and never changed. The verdict is stored on the row (`memories.user_fact`, `memories.user_fact_digest`)
 and holds only while the text is the one judged: an edit takes the row out of the lane until its next
 embed judges it again. Judgements run in tasks of their own (two at once per process, 15 seconds per
-call), never in an embedding slot. Rows written before the switch, and rows skipped by the cap or a
-failed call, are judged at their next embed. Not on the LanceDB store: there the lane reads `fact`
+call), never in an embedding slot. A call that gets no answer (a timeout, a transport or connection
+error) is tried at most twice more, after 2 and then 8 seconds; each attempt counts on the daily cap
+like a first call and first reads the row again, so an edit, a change that makes the row
+ineligible, or the cap ends the retries. No database connection and no judgement slot is held while
+waiting. An answer is never retried, usable or not; another error (a refused credential, a rejected
+request) is not retried either. Rows written before the switch, and rows skipped by the cap or left
+unjudged after the last attempt, are judged at their next embed. Not on the LanceDB store: there the lane reads `fact`
 rows only and nothing is judged.
 
 | Variable | Default | Notes |
@@ -2330,16 +2335,17 @@ rows only and nothing is judged.
 | `USER_FACT_MARK_MAX_CALLS_PER_DAY` | `200` | Judge calls per workspace per UTC day after embeds (Redis counter, fail-closed). Past it rows stay unjudged until their next embed. |
 | `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` | `500` | A separate daily cap for bulk passes over many rows. |
 
-Cost: one completion per eligible write (one provider attempt, no retry), about 450 input tokens and
-at most 512 output tokens; each
-billed call is a `caller='user_fact_mark'` row in `llm_call_log` (outcome, verdict and `lane` in
+Cost: one completion per eligible write (up to two more attempts only when a call got no answer),
+about 450 input tokens and at most 512 output tokens. An attempt that got no answer reports no usage
+and writes no ledger row. Each billed call is a `caller='user_fact_mark'` row in `llm_call_log` (outcome, verdict and `lane` in
 `call_metadata`, never text), shown as the `user_fact_mark` source of the cost page.
 
 | event | level | meaning |
 |---|---|---|
 | `user_fact_mark_judged` | INFO | one judge answer, with `about_user` and `lane` |
 | `user_fact_mark_unusable` | WARNING | the answer was not a JSON boolean, or the provider answered and the call still failed. Stored as "not about the user", so the text is not tried again |
-| `user_fact_mark_failed` | WARNING | no answer (transport error, timeout, credential). The row stays unjudged |
+| `user_fact_mark_retrying` | INFO | an attempt got no answer (timeout, transport or connection error) and is tried again, with `error_type` and the number of the next `attempt` |
+| `user_fact_mark_failed` | WARNING | no answer after the last attempt (timeout, transport error) or an error that is not retried (credential, rejected request), with `attempts`. One line per memory; the row stays unjudged until its next embed |
 | `user_fact_mark_cap_reached` | WARNING | a workspace hit the daily cap of a `lane`. Logged once per workspace and lane per UTC day |
 | `user_fact_mark_counter_failed` | WARNING | the daily counter could not be read; no call is made (fail-closed) |
 | `user_fact_mark_no_provider` | WARNING | `SLEEP_LLM_PROVIDER` is unset. Logged once per process |
