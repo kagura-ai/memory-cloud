@@ -11448,11 +11448,12 @@ def build_memory_point(
         payload["event_start"] = event_payload_value(memory.event_start)
         payload["event_end"] = event_payload_value(memory.event_end or memory.event_start)
     # #3068: the user facts lane's marked arm reads ``user_fact == true``; only
-    # a mark that belongs to the text written here is carried (a stale or
-    # absent mark leaves the key out).
-    from services.user_fact_mark import mark_is_valid
+    # a mark that belongs to the text written here, on a row the mark judges at
+    # all, is carried (a stale or absent mark, or a row since made a guardrail
+    # or a 'time' row, leaves the key out).
+    from services.user_fact_mark import mark_counts
 
-    if mark_is_valid(memory):
+    if mark_counts(memory):
         payload[USER_FACT_PAYLOAD_KEY] = True
     return payload, sparse_indices, sparse_values
 

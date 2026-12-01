@@ -462,6 +462,13 @@ def _marked(**kw):
     memory.user_id = kw.get("user_id", "u-1")
     memory.user_fact = kw.get("user_fact", True)
     memory.user_fact_digest = kw.get("digest", embedded_text_digest(memory.summary, memory.content))
+    memory.deleted_at = None
+    memory.details = kw.get("details")
+    memory.source_type = kw.get("source_type", "manual")
+    memory.summary_embedding_id = memory.id
+    memory.resource_id = None
+    memory.resource_doc_id = None
+    memory.resource_version = None
     return memory
 
 
@@ -482,6 +489,22 @@ def test_the_row_check_reads_postgres_not_the_payload():
     assert row_in_lane(_marked(user_fact=None, digest=None), mark_authors=authors) is False
     assert row_in_lane(_marked(user_fact=False), mark_authors=authors) is False
     assert row_in_lane(_marked(digest="0" * 32), mark_authors=authors) is False
+
+
+def test_a_marked_row_that_became_ineligible_leaves_the_lane():
+    """A metadata edit that keeps the text (no re-embed, the digest still
+    matches) can make a marked row one the mark never judges: a tool
+    guardrail, a 'time' reminder, a connector row. The row check holds the
+    mark's eligibility rule too, so such a row is not delivered as a user fact."""
+    from services.user_facts_lane import row_in_lane
+
+    authors = ["u-1"]
+    assert row_in_lane(_marked(), mark_authors=authors) is True
+    assert row_in_lane(_marked(type="time"), mark_authors=authors) is False
+    assert row_in_lane(_marked(type=" Time "), mark_authors=authors) is False
+    guardrail = _marked(details={"tool_trigger": {"tool": "Bash"}})
+    assert row_in_lane(guardrail, mark_authors=authors) is False
+    assert row_in_lane(_marked(source_type="connector"), mark_authors=authors) is False
 
 
 def test_the_pool_counts_page_rows_while_the_arm_is_active():

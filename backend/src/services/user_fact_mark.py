@@ -162,8 +162,8 @@ def mark_is_valid(memory: Any) -> bool:
     """Whether ``memory`` carries a mark that belongs to its current text.
 
     TRUE and ``user_fact_digest`` equal to the digest of the summary and
-    content as they are now. Computed in Python (no hash in SQL). Read by the
-    lane's row check and by ``build_memory_point``.
+    content as they are now. Computed in Python (no hash in SQL). The lane's
+    row check and ``build_memory_point`` read it through :func:`mark_counts`.
     """
     if getattr(memory, "user_fact", None) is not True:
         return False
@@ -187,6 +187,19 @@ def mark_eligible(memory: Any) -> bool:
     if memory.source_type == SOURCE_TYPE_CONNECTOR:
         return False
     return not owns_resource_point(memory)
+
+
+def mark_counts(memory: Any) -> bool:
+    """Whether ``memory`` is in the marked arm: a valid mark on a row the mark
+    judges at all.
+
+    Both halves are read on the row as it is now. A metadata edit that keeps
+    the text (no re-embed, so the digest still matches) can make a marked row
+    a tool guardrail, a ``time`` row or a connector row; such a row leaves the
+    lane and its rebuilt point drops the key, as if it had never been judged.
+    Read by the lane's row check and by ``build_memory_point``.
+    """
+    return mark_is_valid(memory) and mark_eligible(memory)
 
 
 # ------------------------------------------------------------------- prompt

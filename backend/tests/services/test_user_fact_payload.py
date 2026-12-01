@@ -52,6 +52,16 @@ def test_false_no_key():
     assert "user_fact" not in payload
 
 
+def test_a_valid_mark_on_a_row_the_mark_never_judges_is_not_carried():
+    """A marked row later made a 'time' row or a guardrail (a metadata edit,
+    same text) keeps its digest; its rebuilt point leaves the key out."""
+    for kw in ({"type": "time"}, {"details": {"tool_trigger": {"tool": "Bash"}}}):
+        memory = _memory(user_fact=True, **kw)
+        memory.user_fact_digest = _digest(memory)
+        payload, _, _ = build_memory_point(memory)
+        assert "user_fact" not in payload
+
+
 def test_a_mark_for_older_text_is_not_carried():
     """An edit while the switch is off, over the cap, after a failed call or by
     a Sleep reindex leaves the old digest: the rebuilt point drops the mark."""

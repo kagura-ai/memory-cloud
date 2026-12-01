@@ -147,18 +147,19 @@ def row_in_lane(memory: Any, *, mark_authors: list[str] | None) -> bool:
     """Whether a hydrated row belongs in the lane (Postgres decides).
 
     A ``fact`` row always does. With the marked arm active (``mark_authors``
-    set), so does a row whose mark is valid for its current text
-    (``user_fact_mark.mark_is_valid``) and whose author is one of
-    ``mark_authors``: a payload that says ``true`` for a row that is not
-    marked, marked for older text, or another member's is dropped here.
+    set), so does a row whose mark is valid for its current text and that the
+    mark would judge at all (``user_fact_mark.mark_counts``) and whose author
+    is one of ``mark_authors``: a payload that says ``true`` for a row that is
+    not marked, marked for older text, since made a guardrail or a ``time``
+    row, or another member's is dropped here.
     """
     if memory.type == USER_FACTS_TYPE:
         return True
     if not mark_authors:
         return False
-    from services.user_fact_mark import mark_is_valid
+    from services.user_fact_mark import mark_counts
 
-    return memory.user_id in mark_authors and mark_is_valid(memory)
+    return memory.user_id in mark_authors and mark_counts(memory)
 
 
 def pool_size(*, main_facts: int, page_rows: int, mark_active: bool) -> int:

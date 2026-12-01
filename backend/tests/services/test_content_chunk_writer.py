@@ -886,8 +886,37 @@ async def test_sync_copies_the_payload_without_embedding():
         memory.id,
         {"summary": "s", "importance": 0.9, "scope": "persistent"},
         "c",
-        delete_keys=["context", "location", "observed_at", "event_start", "event_end"],
+        delete_keys=[
+            "context",
+            "location",
+            "observed_at",
+            "event_start",
+            "event_end",
+            "user_fact",
+        ],
     )
+
+
+async def test_sync_removes_a_user_fact_mark_the_summary_point_no_longer_carries():
+    """#3068: a mark cascaded onto the chunk points earlier must leave them
+    when the rebuilt summary payload drops it (the mark became invalid), and
+    stay while it carries it."""
+    with (
+        patch.object(writer, "chunk_points_supported", return_value=True),
+        patch.object(writer, "sync_chunk_points_payload", AsyncMock(return_value=True)) as sync,
+    ):
+        await writer.sync_content_chunk_payload(
+            _db(True), _memory(LONG), base_payload={"summary": "s"}, collection_name="c"
+        )
+        assert "user_fact" in sync.await_args.kwargs["delete_keys"]
+        await writer.sync_content_chunk_payload(
+            _db(True),
+            _memory(LONG),
+            base_payload={"summary": "s", "user_fact": True},
+            collection_name="c",
+        )
+    assert sync.await_args.args[1] == {"summary": "s", "user_fact": True}
+    assert "user_fact" not in sync.await_args.kwargs["delete_keys"]
 
 
 async def test_sync_keeps_the_optional_fields_the_memory_has():
@@ -898,6 +927,7 @@ async def test_sync_keeps_the_optional_fields_the_memory_has():
         "observed_at": "2024-03-07T00:00:00Z",
         "event_start": "2024-03-02T00:00:00Z",
         "event_end": "2024-03-03T00:00:00Z",
+        "user_fact": True,
     }
     with (
         patch.object(writer, "chunk_points_supported", return_value=True),
