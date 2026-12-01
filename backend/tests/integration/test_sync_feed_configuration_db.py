@@ -353,8 +353,25 @@ async def test_current_editor_and_version_counter_bounds_still_apply(configured)
     assert invalid.status_code == 400
 
 
-@pytest.mark.parametrize("endpoint", ["list", "detail", "configure"])
-async def test_schema_row_contention_is_private_conflict_and_rolls_back(configured, endpoint):
+@pytest.mark.parametrize("endpoint", ["list", "detail"])
+async def test_schema_row_contention_does_not_refuse_a_configuration_read(configured, endpoint):
+    """The configuration reads take no schema row lock; they report the committed schema (#3075)."""
+    async with configured.factory() as blocker:
+        schema = await blocker.scalar(
+            select(ResourceSchema)
+            .where(ResourceSchema.resource_pk == UUID(configured.target["resource_pk"]))
+            .with_for_update()
+        )
+        assert schema is not None
+        suffix = "activity/feeds" + (f"/{configured.fid}" if endpoint == "detail" else "")
+        response = await human(configured, "GET", suffix)
+        assert response.status_code == 200, response.text
+        assert response.json()["schema_version"] == schema.schema_version
+        assert response.json()["schema_hash"] == digest(schema.field_definitions)
+        await blocker.rollback()
+
+
+async def test_schema_row_contention_is_private_conflict_and_rolls_back(configured):
     before = await saved(configured)
     async with configured.factory() as blocker:
         schema = await blocker.scalar(
@@ -363,11 +380,7 @@ async def test_schema_row_contention_is_private_conflict_and_rolls_back(configur
             .with_for_update()
         )
         assert schema is not None
-        if endpoint == "configure":
-            response = await put(configured, snapshot=expected())
-        else:
-            suffix = "activity/feeds" + (f"/{configured.fid}" if endpoint == "detail" else "")
-            response = await human(configured, "GET", suffix)
+        response = await put(configured, snapshot=expected())
         assert response.status_code == 409, response.text
         assert response.headers["cache-control"] == "no-store"
         assert "resource_schemas" not in response.text and "55P03" not in response.text

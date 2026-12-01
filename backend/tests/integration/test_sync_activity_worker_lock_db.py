@@ -10,15 +10,18 @@ modes are the database's own.
 """
 
 import asyncio
+import re
 from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import delete, event, select, text
 from sqlalchemy.exc import DBAPIError
 
 from api.routes import sync_feeds
 from models.auth import Workspace
+from models.management_schemas import digest
+from models.resource import Resource, ResourceSchema
 from models.sync_feed import SyncFeed
 from services import integration_entitlements, sync_activity
 from services import sync_credentials as credential_service
@@ -36,6 +39,8 @@ store, worker, feeds, activity = fixtures.store, fixtures.worker, fixtures.feeds
 
 SUFFIXES = [
     "activity",
+    "activity/feeds",
+    "activity/feeds/{fid}",
     "activity/runs",
     "activity/runs/{run_id}",
     "activity/events",
@@ -206,7 +211,7 @@ async def test_activity_read_answers_while_a_token_issuance_is_open(activity, mo
     issuance = asyncio.create_task(credentials.mint(activity))
     try:
         await asyncio.wait_for(inside.wait(), 10)
-        for suffix in ("activity",):
+        for suffix in ("activity", "activity/feeds"):
             response = await asyncio.wait_for(human(activity, "GET", suffix), 10)
             assert response.status_code == 200, response.text
     finally:
@@ -328,3 +333,135 @@ async def test_two_worker_requests_still_take_turns(activity, monkeypatch):
         finish.set()
     await asyncio.wait_for(task, 10)
     await asyncio.wait_for(follower, 10)
+
+
+def statements_emitted(activity):
+    """Record every statement the engine runs."""
+    seen: list[str] = []
+    engine = activity.factory.kw["bind"].sync_engine
+
+    def record(_conn, _cursor, statement, *_args):
+        seen.append(" ".join(statement.split()))
+
+    event.listen(engine, "before_cursor_execute", record)
+    return seen, lambda: event.remove(engine, "before_cursor_execute", record)
+
+
+@pytest.mark.parametrize("path", ["list", "detail"])
+async def test_feed_configuration_reads_take_no_resource_or_schema_lock(activity, path):
+    suffix = "activity/feeds" + (f"/{activity.fid}" if path == "detail" else "")
+    resource_pk = UUID(activity.target["resource_pk"])
+    async with activity.factory() as holder:
+        await holder.execute(
+            select(Resource.id).where(Resource.id == resource_pk).with_for_update()
+        )
+        latest = await holder.scalar(
+            select(ResourceSchema)
+            .where(ResourceSchema.resource_pk == resource_pk)
+            .order_by(ResourceSchema.schema_version.desc())
+            .limit(1)
+            .with_for_update()
+        )
+        assert latest is not None
+        # Longer than the whole retry window of a NOWAIT lock.
+        response = await asyncio.wait_for(human(activity, "GET", suffix), 10)
+        assert response.status_code == 200, response.text
+        assert response.json()["schema_version"] == latest.schema_version
+        assert response.json()["schema_hash"] == digest(latest.field_definitions)
+        await holder.rollback()
+
+
+async def test_feed_configuration_read_is_one_statement(activity):
+    seen, stop_recording = statements_emitted(activity)
+    try:
+        response = await human(activity, "GET", "activity/feeds")
+    finally:
+        stop_recording()
+    assert response.status_code == 200, response.text
+    schema_reads = [statement for statement in seen if "resource_schemas" in statement]
+    assert len(schema_reads) == 1, schema_reads
+    assert "sync_feeds" in schema_reads[0]
+    resource_locks = [
+        statement
+        for statement in seen
+        if re.search(r"\bresources\b", statement) and " FOR " in statement
+    ]
+    assert resource_locks == []
+
+
+@pytest.mark.parametrize(
+    "case", ["no_feed", "unknown_feed", "too_many", "two_schemas", "no_schema"]
+)
+async def test_feed_configuration_read_branches(activity, case):
+    resource_pk = UUID(activity.target["resource_pk"])
+    added_feeds: list[UUID] = []
+    added_schema: int | None = None
+    try:
+        async with activity.factory() as db:
+            current = await db.scalar(
+                select(ResourceSchema)
+                .where(ResourceSchema.resource_pk == resource_pk)
+                .order_by(ResourceSchema.schema_version.desc())
+                .limit(1)
+            )
+            assert current is not None
+            if case == "no_feed":
+                await db.execute(delete(SyncFeed).where(SyncFeed.id == activity.fid))
+            elif case == "too_many":
+                added_feeds = [uuid4() for _ in range(20)]
+                db.add_all(
+                    SyncFeed(
+                        id=feed_id,
+                        installation_id=activity.iid,
+                        kind="product",
+                        config_hash="3" * 64,
+                    )
+                    for feed_id in added_feeds
+                )
+            elif case == "two_schemas":
+                fields = [{"name": "second-version", "type": "string"}]
+                newer = ResourceSchema(
+                    resource_pk=resource_pk,
+                    resource_id=current.resource_id,
+                    schema_version=current.schema_version + 1,
+                    field_definitions=fields,
+                )
+                db.add(newer)
+                await db.flush()
+                added_schema = newer.id
+            elif case == "no_schema":
+                await db.execute(
+                    delete(ResourceSchema).where(ResourceSchema.resource_pk == resource_pk)
+                )
+            await db.commit()
+        if case == "unknown_feed":
+            response = await human(activity, "GET", f"activity/feeds/{uuid4()}")
+            assert response.status_code == 404, response.text
+            assert response.json() == {"error": "not_found"}
+            return
+        response = await human(activity, "GET", "activity/feeds")
+        if case == "too_many":
+            assert response.status_code == 409, response.text
+            assert response.json() == {"error": "RES-002"}
+            assert "retry-after" not in response.headers
+            return
+        assert response.status_code == 200, response.text
+        body = response.json()
+        if case == "no_feed":
+            assert body["items"] == []
+            assert body["schema_version"] == current.schema_version
+            assert body["schema_hash"] == digest(current.field_definitions)
+        elif case == "two_schemas":
+            assert body["schema_version"] == current.schema_version + 1
+            assert body["schema_hash"] == digest(fields)
+            assert [item["feed_id"] for item in body["items"]] == [str(activity.fid)]
+        else:
+            assert (body["schema_version"], body["schema_hash"]) == (None, None)
+            assert [item["feed_id"] for item in body["items"]] == [str(activity.fid)]
+    finally:
+        async with activity.factory() as db:
+            if added_feeds:
+                await db.execute(delete(SyncFeed).where(SyncFeed.id.in_(added_feeds)))
+            if added_schema is not None:
+                await db.execute(delete(ResourceSchema).where(ResourceSchema.id == added_schema))
+            await db.commit()
