@@ -230,15 +230,6 @@ Announce the window. Then:
    post-fence numbers (not the days-old preflight ones) are the authoritative
    reference for step 8's validation.
 
-   Also record the old server's next transaction id (#3059; step 7 needs it,
-   and no dump carries it — a usage export reader's cursor can be above every
-   stored row):
-
-   ```bash
-   docker run --rm --network "$NET" -e PGPASSWORD="$DB_PASSWORD" "$PG18_IMAGE" \
-     psql -h postgres -U kagura -d kagura -Atc \
-     "SELECT pg_snapshot_xmax(pg_current_snapshot())" | tee "$HOME/pg15-next-txid"
-   ```
 3. **Final backup** per §2 (postgres is still running — the dump needs it).
    Verify checksums; start the off-VM copy in the background.
 4. **Stop PG15 and snapshot its volume:** `dc stop postgres`, then take the
@@ -290,29 +281,26 @@ Announce the window. Then:
    Then re-apply any database-level settings/GRANTs recorded in §1's `\l+` /
    `pg_db_role_setting` output — dumps do not carry them.
 
-   Then advance the new server's transaction counter to the old server's
-   counter recorded in step 2 (#3059). A restored database keeps the stored
-   `txid` of every public MCP usage event and the retention purge mark, and
-   readers hold cursors up to the old server's counter, while the new
-   server's counter starts lower; without this step, events recorded after
-   the cutover sort before the ones already exported, a reader that continues
-   from its cursor never receives them, and nothing reports it as a gap. The
-   stored values alone are not enough (a reader's cursor can be above all of
-   them, and the API's startup check cannot see that). The command changes
-   no row and no cursor, and is safe to run again:
+   Then raise the public MCP usage export epoch (#3060). The restored
+   server's transaction counter starts below the stored usage export
+   positions and below the cursors readers hold; a new epoch puts every event
+   recorded after the cutover after all of them. The API raises it by itself
+   at its first start when stored positions are above the counter, but not
+   when every stored value happens to be below it, so raise it here, before
+   step 9 reopens writes. The command waits at most 3 seconds for its lock
+   and is safe to run again:
 
    ```bash
-   OLD_NEXT_TXID=$(cat "$HOME/pg15-next-txid")
-   dc run --rm --no-deps api-blue python -m src.cli.public_mcp_usage_txid_catch_up --at-least "$OLD_NEXT_TXID" --dry-run
-   dc run --rm --no-deps api-blue python -m src.cli.public_mcp_usage_txid_catch_up --at-least "$OLD_NEXT_TXID"
+   dc run --rm --no-deps api-blue python -m src.cli.public_mcp_usage_epoch raise --dry-run
+   dc run --rm --no-deps api-blue python -m src.cli.public_mcp_usage_epoch raise
    ```
 
-   It prints one progress line per batch and ends with `done` or `nothing to
-   do`. A `refused` answer means the need is above its `--max-ids` bound:
-   check the largest stored `txid` before raising it
-   ([deployment guide](../deployment.md#after-a-logical-restore-3059)). Run it
-   before step 9 reopens writes; the API also logs
-   `public_mcp_usage_txid_order_behind` at startup while it is still needed.
+   It ends with `raised the usage export epoch from <old> to <new>`
+   ([deployment guide](../deployment.md#after-a-restore-3060)). From here on
+   no API image older than the release that added the epoch (v0.189.0) may
+   run against this database. After this step the API logs no raise at its
+   first start; a `public_mcp_usage_epoch_raised` line
+   (`reason=counter_behind`) there is not expected and should be looked at.
 
 8. **Validate before reopening writes.** Both API colors are stopped, so run
    alembic in a one-off container (`dc exec` fails against stopped services;
@@ -362,6 +350,11 @@ Announce the window. Then:
   (PG18 `pg_dump` → restore into PG15) — decide and document per incident.
   Any restore of an older backup must **re-apply completed erasure
   requests** (`docs/ops/erasure-runbook.md` — GDPR obligation).
+- After going back to an older volume, snapshot or backup (either case
+  above), run `python -m src.cli.public_mcp_usage_epoch raise` in a one-off
+  API container **before** an API color starts (#3060,
+  [deployment guide](../deployment.md#after-a-restore-3060)): readers may hold
+  usage cursors issued by the newer server, above the restored counter.
 - Do **not** delete `kagura_postgres_data` or the PG15 backups until the
   rollback window is formally closed on #1302. (The PG15 container/image are
   already gone — see §4 step 4 — that is expected and not a data-loss

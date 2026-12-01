@@ -1,5 +1,6 @@
 """Row builder of the public MCP usage events (#2678): privacy and observations."""
 
+import base64
 import json
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
@@ -254,10 +255,31 @@ def test_gap_row_shape():
 
 
 def test_cursor_round_trip():
-    cursor = UsageCursor(710444, 42)
+    cursor = UsageCursor(0, 710444, 42)
     encoded = encode_cursor(cursor)
     assert "=" not in encoded
     assert decode_cursor(encoded) == cursor
+
+
+def test_an_epoch_0_cursor_is_the_v1_string_byte_for_byte():
+    """#3060: before any raise both releases issue and accept the same strings."""
+    assert encode_cursor(UsageCursor(0, 710444, 42)) == "eyJ2IjoxLCJ0Ijo3MTA0NDQsImkiOjQyfQ"
+    assert decode_cursor("eyJ2IjoxLCJ0Ijo3MTA0NDQsImkiOjQyfQ") == UsageCursor(0, 710444, 42)
+
+
+def test_a_later_epoch_cursor_is_v2():
+    cursor = UsageCursor(1_800_000_000_000_000, 12, 7)
+    encoded = encode_cursor(cursor)
+    raw = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+    assert raw == {"v": 2, "e": 1_800_000_000_000_000, "t": 12, "i": 7}
+    assert decode_cursor(encoded) == cursor
+    largest = encode_cursor(UsageCursor(2**63 - 1, 2**63 - 1, 2**63 - 1))
+    assert len(largest) < 200
+    assert decode_cursor(largest) == UsageCursor(2**63 - 1, 2**63 - 1, 2**63 - 1)
+
+
+def test_cursor_order_is_epoch_first():
+    assert UsageCursor(0, 10**12, 2**63 - 1) < UsageCursor(1, 0, 0)
 
 
 @pytest.mark.parametrize(
@@ -266,8 +288,19 @@ def test_cursor_round_trip():
         "",
         "not-base64!!",
         "e30",  # {}
-        encode_cursor(UsageCursor(1, 2)).replace("e", "f", 1),
-        "eyJ2IjoyLCJ0IjoxLCJpIjoyfQ",  # v=2
+        encode_cursor(UsageCursor(0, 1, 2)).replace("e", "f", 1),
+        "eyJ2IjoyLCJ0IjoxLCJpIjoyfQ",  # v=2 without e
+        "eyJ2IjoyLCJlIjowLCJ0IjoxLCJpIjoyfQ",  # v=2, e=0
+        "eyJ2IjoyLCJlIjotMSwidCI6MSwiaSI6Mn0",  # v=2, e=-1
+        "eyJ2IjoyLCJlIjp0cnVlLCJ0IjoxLCJpIjoyfQ",  # v=2, e=true
+        "eyJ2IjoyLCJlIjoiMSIsInQiOjEsImkiOjJ9",  # v=2, e="1"
+        "eyJ2IjoyLCJlIjo5MjIzMzcyMDM2ODU0Nzc1ODA4LCJ0IjoxLCJpIjoyfQ",  # v=2, e=2^63
+        "eyJ2IjoyLCJlIjoxLCJ0IjoxLCJpIjoyLCJ4IjowfQ",  # v=2, extra key
+        "eyJ2IjoxLCJlIjoxLCJ0IjoxLCJpIjoyfQ",  # v=1 with e
+        "eyJ2IjozLCJlIjoxLCJ0IjoxLCJpIjoyfQ",  # v=3
+        "eyJ2Ijp0cnVlLCJ0IjoxLCJpIjoyfQ",  # v=true
+        "eyJ2IjoxLCJ0IjpmYWxzZSwiaSI6Mn0",  # t=false
+        "WzEsMiwzXQ",  # a list
         "eyJ2IjoxLCJ0IjotMSwiaSI6Mn0",  # t=-1
         "eyJ2IjoxLCJ0IjoiMSIsImkiOjJ9",  # t="1"
         "a" * 300,

@@ -234,7 +234,8 @@ stopping; old credentials/runs cannot commit after this transaction.
 
 Finalization takes the exclusive target fence. It requires the index cursor to
 reach the watermark, no recorded failed event through that point, and the latest
-canonical feed rows' actual indexed/deletion postconditions to agree. Advancing
+canonical feed rows' actual indexed/deletion postconditions to agree; it
+compares every row and never uses the result the run reads keep. Advancing
 a cursor alone cannot unlock. The transaction then sets `manual`, advances the
 mode epoch, records the manual event floor and restores the saved Sleep mode.
 If a process dies, a vector operation fails, quota/capacity holds indexing, or

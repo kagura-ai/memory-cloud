@@ -305,7 +305,7 @@ async def run_detail(
     async with activity_boundary(db, wid, iid, principal):
         row, feed, changes = await _run(db, iid, rid)
         result = metadata_run(row, changes)
-        state = await index_status(db, row, feed)
+        state = await index_status(db, row, feed, memo=True)
         result["search"] = {
             "state": state,
             "reason": {"failed": "index_not_current", "pending": "index_pending"}.get(state),

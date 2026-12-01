@@ -362,7 +362,7 @@ async def _instructions(query: bytes, key_workspace_id=None) -> tuple[str, bool]
 
 @pytest.mark.asyncio
 async def test_the_credential_default_is_named_privately_through_the_read_resolver(reader):
-    from mcp_server.transport import default_context_instructions
+    from mcp_server.transport import USER_FACTS_TYPING, default_context_instructions
     from services.capacity_lock import CapacityPolicy
 
     key_ws = uuid4()
@@ -371,7 +371,8 @@ async def test_the_credential_default_is_named_privately_through_the_read_resolv
 
     text, private = await _instructions(b"profile=core", key_workspace_id=key_ws)
 
-    assert (text, private) == (default_context_instructions("proj-key"), True)
+    expected = f"{default_context_instructions('proj-key')} {USER_FACTS_TYPING}"  # #3068
+    assert (text, private) == (expected, True)
     (call,) = reader.calls
     assert call["context_id"] == CREDENTIAL
     assert call["key_workspace_id"] == key_ws

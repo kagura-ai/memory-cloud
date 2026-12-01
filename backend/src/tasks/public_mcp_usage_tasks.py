@@ -1,11 +1,12 @@
 """Daily retention of public MCP usage events (#2678).
 
 Events older than ``mcp_public_telemetry_retention_days`` are deleted in
-batches in ``(txid, id)`` order. After each batch the purge mark in
-``public_mcp_usage_retention`` advances to the largest ``(txid, id)`` deleted,
-in the same transaction as the deletes: every purged row is at or below the
-mark, so an export cursor below it may have missed rows and is answered with
-``cursor_expired`` instead of skipping them silently. The mark never moves
+batches in the export order ``(epoch, txid, id)`` (#3060). After each batch
+the purge mark in ``public_mcp_usage_retention`` advances to the largest
+``(epoch, txid, id)`` deleted, in the same transaction as the deletes:
+every purged row is at or below the mark, so an export cursor below it may
+have missed rows and is answered with ``cursor_expired`` instead of skipping
+them silently. The mark never moves
 back, and each batch is idempotent, so a rerun (or a second process) is
 harmless.
 
@@ -47,21 +48,25 @@ PURGE_BATCH_SIZE = 5_000
 _DELETE_BATCH = text(
     "DELETE FROM public_mcp_usage_events WHERE id IN ("
     "  SELECT id FROM public_mcp_usage_events WHERE occurred_at < :cutoff"
-    "  ORDER BY txid, id LIMIT :limit"
-    ") RETURNING txid, id"
+    "  ORDER BY epoch, txid, id LIMIT :limit"
+    ") RETURNING epoch, txid, id"
 )
 
 # Upsert so a database built without the migration's row still gets a mark;
-# the CASE keeps the mark monotonic.
+# the CASE keeps the mark monotonic. A restored mark of an older epoch is
+# below every row of a later one, so it advances again as those age out.
 _ADVANCE_MARK = text(
     "INSERT INTO public_mcp_usage_retention AS r "
-    "  (id, purged_through_txid, purged_through_id, purged_total, purged_at) "
-    "VALUES (1, :t, :i, :n, :now) "
+    "  (id, purged_through_epoch, purged_through_txid, purged_through_id, purged_total, "
+    "   purged_at) "
+    "VALUES (1, :e, :t, :i, :n, :now) "
     "ON CONFLICT (id) DO UPDATE SET "
-    "  purged_through_txid = CASE WHEN (r.purged_through_txid, r.purged_through_id) < (:t, :i) "
-    "    THEN :t ELSE r.purged_through_txid END, "
-    "  purged_through_id = CASE WHEN (r.purged_through_txid, r.purged_through_id) < (:t, :i) "
-    "    THEN :i ELSE r.purged_through_id END, "
+    "  purged_through_epoch = CASE WHEN (r.purged_through_epoch, r.purged_through_txid, "
+    "    r.purged_through_id) < (:e, :t, :i) THEN :e ELSE r.purged_through_epoch END, "
+    "  purged_through_txid = CASE WHEN (r.purged_through_epoch, r.purged_through_txid, "
+    "    r.purged_through_id) < (:e, :t, :i) THEN :t ELSE r.purged_through_txid END, "
+    "  purged_through_id = CASE WHEN (r.purged_through_epoch, r.purged_through_txid, "
+    "    r.purged_through_id) < (:e, :t, :i) THEN :i ELSE r.purged_through_id END, "
     "  purged_total = r.purged_total + :n, "
     "  purged_at = :now"
 )
@@ -120,8 +125,8 @@ async def purge_public_mcp_usage_events(
         deleted = (await db.execute(_DELETE_BATCH, {"cutoff": cutoff, "limit": batch_size})).all()
         if not deleted:
             break
-        t, i = max((int(row.txid), int(row.id)) for row in deleted)
-        await db.execute(_ADVANCE_MARK, {"t": t, "i": i, "n": len(deleted), "now": now})
+        e, t, i = max((int(row.epoch), int(row.txid), int(row.id)) for row in deleted)
+        await db.execute(_ADVANCE_MARK, {"e": e, "t": t, "i": i, "n": len(deleted), "now": now})
         await db.commit()
         total += len(deleted)
         if len(deleted) < batch_size:

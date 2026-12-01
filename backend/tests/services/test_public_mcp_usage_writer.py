@@ -109,8 +109,13 @@ def _table(stmt: Any) -> str | None:
     return getattr(table, "name", None)
 
 
+async def _epoch_confirmed() -> None:
+    """The export epoch check (#3060) as when it succeeds."""
+
+
 def _writer(db: FakeDB, **overrides: Any) -> PublicMcpUsageWriter:
     values: dict[str, Any] = {
+        "epoch_check": _epoch_confirmed,
         "session_factory": db.factory,
         "queue_size": 100,
         "flush_interval": 0.02,
@@ -750,3 +755,120 @@ async def test_the_counts_take_the_rows_of_their_own_transaction():
     assert "DO UPDATE SET calls = c.calls + EXCLUDED.calls" in sql
     for literal in ("'mcp'", "'anonymous'"):
         assert literal not in sql
+
+
+# ---------------------------------------------------------------------------
+# #3060: the export epoch check before a batch
+# ---------------------------------------------------------------------------
+
+
+class _EpochCheck:
+    """Fails while ``failing`` is set; counts its calls."""
+
+    def __init__(self, failing: bool = True) -> None:
+        self.failing = failing
+        self.calls = 0
+
+    async def __call__(self) -> None:
+        self.calls += 1
+        if self.failing:
+            raise TimeoutError("epoch check")
+
+
+async def test_while_the_epoch_check_fails_nothing_is_written_and_a_gap_follows():
+    db = FakeDB()
+    check = _EpochCheck()
+    writer = _writer(db, epoch_check=check)
+    writer.start()
+    for _ in range(2):
+        writer.offer(_event())
+    await _until(lambda: writer.health().dropped_since_start == 2)
+    assert check.calls == 2  # one write and one retry
+    assert db.attempts == 0  # no session was opened for the batch
+    assert db.committed == []
+    assert writer.health().pending_gap == 2
+
+    check.failing = False
+    writer.offer(_event())
+    await _until(lambda: any(r["kind"] == "tool_call" for b in db.committed for r in _events(b)))
+    await writer.stop(timeout=1)
+    rows = [r for b in db.committed for r in _events(b)]
+    assert [r["kind"] for r in rows] == ["gap", "tool_call"]
+    assert rows[0]["gap_reason"] == "write_failed"
+    assert rows[0]["dropped_count"] == 2
+
+
+async def test_stop_while_the_epoch_check_fails_reports_the_loss(monkeypatch):
+    log = MagicMock()
+    monkeypatch.setattr(writer_module, "logger", log)
+    db = FakeDB()
+    writer = _writer(db, epoch_check=_EpochCheck(), flush_interval=5.0)
+    writer.start()
+    writer.offer(_event())
+    await writer.stop(timeout=2)
+    assert db.committed == []
+    lost = [
+        c
+        for c in log.warning.call_args_list
+        if c.args[0] == "public_mcp_telemetry_lost_at_shutdown"
+    ]
+    assert len(lost) == 1
+
+
+async def test_the_default_check_runs_once_a_minute_after_a_success(monkeypatch):
+    from services import public_mcp_usage_epoch as epoch_module
+
+    epoch_module.reset_epoch_check_state()
+    calls: list[object] = []
+
+    async def ensure(session_factory=None):
+        calls.append(session_factory)
+        epoch_module._record_success()
+
+    monkeypatch.setattr(epoch_module, "ensure_usage_epoch", ensure)
+    db = FakeDB()
+    writer = PublicMcpUsageWriter(
+        session_factory=db.factory,
+        queue_size=100,
+        flush_interval=0.02,
+        write_timeout=0.5,
+        retry_backoff=0.01,
+        key="k" * 40,
+        session_details_enabled=False,
+    )
+    try:
+        writer.start()
+        writer.offer(_event())
+        await _until(lambda: len(db.committed) == 1)
+        writer.offer(_event())
+        await _until(lambda: len(db.committed) == 2)
+        assert calls == [db.factory]  # within the minute: not again
+        # A minute later the check runs again.
+        monkeypatch.setattr(epoch_module, "_last_success", epoch_module._last_success - 61)
+        writer.offer(_event())
+        await _until(lambda: len(db.committed) == 3)
+        assert len(calls) == 2
+    finally:
+        await writer.stop(timeout=1)
+        epoch_module.reset_epoch_check_state()
+
+
+async def test_the_epoch_check_is_not_bounded_by_the_write_timeout():
+    """A check that outlasts the batch's write timeout (a raise waiting for the
+    epoch lock) completes, and the batch is written after it, not dropped."""
+    db = FakeDB()
+    calls = 0
+
+    async def slow_check() -> None:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.3)
+
+    writer = _writer(db, epoch_check=slow_check, write_timeout=0.1)
+    writer.start()
+    writer.offer(_event())
+    await _until(lambda: len(db.committed) == 1)
+    await writer.stop(timeout=1)
+    assert calls == 1
+    assert writer.health().dropped_since_start == 0
+    assert [r["kind"] for b in db.committed for r in _events(b)] == ["tool_call"]

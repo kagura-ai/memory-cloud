@@ -31,10 +31,11 @@ class MemoryCloudException(Exception):
         details: Additional context about the error
         log_level: The level the API's exception handler logs it at; a
             subclass that replaces a raw ``HTTPException`` keeps that
-            handler's ``warning``.
+            handler's ``warning``; ``info`` for an expected refusal of client
+            input that has a rate-limited warning of its own.
     """
 
-    log_level: ClassVar[Literal["error", "warning"]] = "error"
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "error"
 
     def __init__(
         self,
@@ -266,6 +267,30 @@ class CursorExpiredError(MemoryCloudException):
     def __init__(self, oldest_cursor: str) -> None:
         super().__init__(
             "The cursor is older than the retained events; restart from oldest_cursor.",
+            status_code=410,
+            error_code="cursor_expired",
+            oldest_cursor=oldest_cursor,
+        )
+
+
+class CursorAheadError(CursorExpiredError):
+    """An export cursor ahead of this server (410 Gone, ``cursor_expired``, #3060).
+
+    The database went back to an earlier state (a restore) after the cursor
+    was issued: continuing from it could skip the events written since.
+    ``details.oldest_cursor`` is where a client restarts; the events it then
+    receives again carry the same ``event_id``.
+    """
+
+    # A client may retry with the same cursor: the reader logs one
+    # rate-limited ``public_mcp_usage_cursor_ahead`` warning, so the handler
+    # adds no warning per request.
+    log_level = "info"
+
+    def __init__(self, oldest_cursor: str) -> None:
+        MemoryCloudException.__init__(
+            self,
+            "The cursor is ahead of this server; restart from oldest_cursor.",
             status_code=410,
             error_code="cursor_expired",
             oldest_cursor=oldest_cursor,
@@ -2226,6 +2251,28 @@ class SyncSchemaUpgradeRunsActive(MemoryCloudException):
             status_code=409,
             error_code="sync_schema_upgrade_runs_active",
         )
+
+
+class UsageOrderUnconfirmedError(MemoryCloudException):
+    """The usage event order is not confirmed yet (503, ``Retry-After: 5``, #3060).
+
+    The server checks its export order after a start (and once a minute);
+    until that check succeeds a usage page is not served, so a cursor that is
+    valid once the order is confirmed is never answered as expired.
+    """
+
+    # Clients retry after ``Retry-After``: the failed check logs one
+    # rate-limited ``public_mcp_usage_epoch_check_failed`` warning, so the
+    # handler adds no warning per request.
+    log_level = "info"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The usage events are briefly unavailable. Try again shortly.",
+            status_code=503,
+            error_code="temporarily_unavailable",
+        )
+        self.response_headers = {"Retry-After": "5"}
 
 
 class TemporarilyUnavailableError(MemoryCloudException):

@@ -15,10 +15,18 @@ No foreign keys on the events table (audit posture, as
 ``memory_access_events``): rows outlive endpoints, so an unpublish and
 re-publish is visible as a change of ``endpoint_id``.
 
-Export order is ``(txid, id)``: ``txid`` is the inserting top-level
-transaction (``pg_current_xact_id()``), which with the snapshot ``xmin``
-horizon gives a cursor that cannot skip a late commit
-(``services/public_mcp_usage_events.py``).
+Export order is ``(epoch, txid, id)`` (#3060): ``txid`` is the inserting
+top-level transaction (``pg_current_xact_id()``), which with the snapshot
+``xmin`` horizon gives a cursor that cannot skip a late commit
+(``services/public_mcp_usage_events.py``). ``epoch`` is the export epoch
+stored in ``public_mcp_usage_retention`` when the row was inserted, read by
+the column default ``public_mcp_usage_epoch()`` under a shared advisory lock;
+a raise takes that lock exclusively (``services/public_mcp_usage_epoch.py``),
+so the rows of an older epoch are final and sort before every later row even
+after a restore restarted the transaction counter. No code names ``epoch`` in
+an INSERT: the default (and its lock) is what makes an older epoch final. The
+inserting session must be READ COMMITTED (the default), so the function's
+read after the lock wait sees a raise that just committed.
 
 CHECK constraints are rendered from the module tuples below byte-identically
 to the migration literals (``f28_2678_public_mcp_usage_events``,
@@ -49,6 +57,7 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import (
+    DDL,
     BigInteger,
     Boolean,
     CheckConstraint,
@@ -59,6 +68,7 @@ from sqlalchemy import (
     Integer,
     SmallInteger,
     String,
+    event,
     func,
     text,
 )
@@ -109,6 +119,25 @@ PMU_DOCUMENTS_MAX_BYTES = 4096
 # The inserting top-level transaction id as a bigint (xid8 never wraps).
 PMU_TXID_DEFAULT = "pg_current_xact_id()::text::bigint"
 
+# #3060: the export epoch of an inserted row. The function takes the epoch
+# lock shared and reads the stored epoch (0 without a retention row). It is
+# VOLATILE (it locks, and each statement gets a fresh snapshot under READ
+# COMMITTED, so the read after a lock wait sees a raise that just committed)
+# and pins the search_path it was created with, so an insert from a session
+# with another search_path still finds the retention table. Byte-identical to
+# the literal in alembic f72_3060_usage_epoch.
+PMU_EPOCH_FUNCTION_DDL = """CREATE OR REPLACE FUNCTION public_mcp_usage_epoch() RETURNS bigint
+LANGUAGE plpgsql VOLATILE
+SET search_path FROM CURRENT
+AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock_shared(hashtextextended('public_mcp_usage:epoch', 0));
+  RETURN COALESCE((SELECT epoch FROM public_mcp_usage_retention WHERE id = 1), 0);
+END $$"""
+PMU_EPOCH_DEFAULT = "public_mcp_usage_epoch()"
+# The key of the epoch lock (shared by every insert, exclusive for a raise).
+PMU_EPOCH_LOCK_KEY_SQL = "hashtextextended('public_mcp_usage:epoch', 0)"
+
 PMU_TOOL_CALL_SHAPE = (
     "kind <> 'tool_call' OR (endpoint_id IS NOT NULL AND workspace_id IS NOT NULL "
     "AND context_id IS NOT NULL AND resource_pk IS NOT NULL AND resource_id IS NOT NULL "
@@ -138,6 +167,10 @@ class PublicMcpUsageEvent(Base):
     )
     txid: Mapped[int] = mapped_column(
         BigInteger, nullable=False, server_default=text(PMU_TXID_DEFAULT)
+    )
+    # #3060: the first key of the export order; never named in an INSERT.
+    epoch: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default=text(PMU_EPOCH_DEFAULT)
     )
     occurred_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -197,7 +230,9 @@ class PublicMcpUsageEvent(Base):
         CheckConstraint(
             f"route IS NULL OR route IN ({_in_list(PMU_ROUTES)})", name="valid_pmue_route"
         ),
+        # The previous release's order; kept while it may still run (#3060).
         Index("ix_pmue_txid_id", "txid", "id"),
+        Index("ix_pmue_epoch_txid_id", "epoch", "txid", "id"),
         Index("ix_pmue_occurred_at", "occurred_at"),
         Index(
             "ix_pmue_endpoint_occurred",
@@ -210,6 +245,15 @@ class PublicMcpUsageEvent(Base):
         # ``autovacuum_vacuum_insert_scale_factor`` on the table; neither is
         # declared here (create_all does not build them).
     )
+
+
+# create_all() builds the epoch function before the events table whose default
+# calls it (the migration creates it in f72).
+event.listen(
+    PublicMcpUsageEvent.__table__,
+    "before_create",
+    DDL(PMU_EPOCH_FUNCTION_DDL).execute_if(dialect="postgresql"),
+)
 
 
 class PublicMcpDocKey(Base):
@@ -259,10 +303,13 @@ class PublicMcpDailyVisitor(Base):
 
 
 class PublicMcpUsageRetention(Base):
-    """Singleton purge mark: every purged event is at or below ``(txid, id)``.
+    """Singleton purge mark and export epoch.
 
-    A cursor below the mark may have missed purged rows and is answered with
-    ``cursor_expired``; the migration inserts row 1.
+    Every purged event is at or below ``(purged_through_epoch,
+    purged_through_txid, purged_through_id)``: a cursor below the mark may
+    have missed purged rows and is answered with ``cursor_expired``. ``epoch``
+    is the export epoch new events get (#3060); it only grows. The migration
+    inserts row 1; every reader treats a missing row as epoch 0 and mark 0.
     """
 
     __tablename__ = "public_mcp_usage_retention"
@@ -275,8 +322,17 @@ class PublicMcpUsageRetention(Base):
     purged_through_id: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     purged_total: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
     purged_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # #3060: the current export epoch, the mark's epoch, and when it was raised.
+    epoch: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default="0")
+    purged_through_epoch: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default="0"
+    )
+    epoch_raised_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
-    __table_args__ = (CheckConstraint("id = 1", name="pmur_singleton"),)
+    __table_args__ = (
+        CheckConstraint("id = 1", name="pmur_singleton"),
+        CheckConstraint("epoch >= 0", name="pmur_epoch_nonnegative"),
+    )
 
 
 class PublicMcpUsageDayCount(Base):

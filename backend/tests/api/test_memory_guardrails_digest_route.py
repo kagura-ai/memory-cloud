@@ -16,7 +16,11 @@ from fastapi import HTTPException
 
 import services.guardrail_digest as digest_mod
 from api.routes.memory import GUARDRAIL_DIGEST_VERSION_HEADER, guardrail_digest
-from mcp_server.transport import SERVER_INSTRUCTIONS_BASE
+from mcp_server.transport import (
+    SERVER_INSTRUCTIONS_BASE,
+    SERVER_INSTRUCTIONS_HOWTO,
+    USER_FACTS_TYPING,
+)
 from services.guardrail_digest import (
     EXPORT_END_MARKER,
     DigestEntries,
@@ -117,14 +121,25 @@ async def test_instructions_target_previews_exactly_what_lane_a_serves(source):
 
     assert full.headers["content-type"] == "text/plain; charset=utf-8"
     assert full.body.decode() == render_instructions(
-        SERVER_INSTRUCTIONS_BASE, source.result, tool_names=frozenset({"load_guardrails"})
+        SERVER_INSTRUCTIONS_BASE,
+        source.result,
+        tool_names=frozenset({"load_guardrails"}),
+        head=SERVER_INSTRUCTIONS_HOWTO,
+        tail=USER_FACTS_TYPING,
     )
-    assert full.body.decode().startswith(SERVER_INSTRUCTIONS_BASE + "\n\n")
-    assert full.body.decode().endswith("(+2 more: load_guardrails(context_id))")
+    # #3068: the digest follows the how-to; the typing sentence comes after it.
+    assert full.body.decode().startswith(SERVER_INSTRUCTIONS_HOWTO + "\n\n")
+    assert full.body.decode().endswith(
+        "(+2 more: load_guardrails(context_id))\n\n" + USER_FACTS_TYPING
+    )
     # The bare URL lists the core profile (#1849), whose suffix names get_context_info.
     assert bare.body.decode() == core.body.decode()
-    assert core.body.decode().endswith("(+2 more: get_context_info(context_id))")
-    assert allow.body.decode().endswith("(+2 more: get_context_info(context_id))")
+    assert core.body.decode().endswith(
+        "(+2 more: get_context_info(context_id))\n\n" + USER_FACTS_TYPING
+    )
+    assert allow.body.decode().endswith(
+        "(+2 more: get_context_info(context_id))\n\n" + USER_FACTS_TYPING
+    )
     assert source.kwargs["limit"] == 5
 
 
@@ -170,9 +185,13 @@ async def test_instructions_preview_reads_add_tools_like_the_mcp_url(source):
         context_id=str(ctx), target="instructions", tools="recall", add_tools="load_guardrails"
     )
 
-    assert added.body.decode().endswith("(+2 more: load_guardrails(context_id))")
+    assert added.body.decode().endswith(
+        "(+2 more: load_guardrails(context_id))\n\n" + USER_FACTS_TYPING
+    )
     # ``tools`` wins: ``add_tools`` is ignored next to it.
-    assert beaten.body.decode().endswith("(+2 more: get_context_info(context_id))")
+    assert beaten.body.decode().endswith(
+        "(+2 more: get_context_info(context_id))\n\n" + USER_FACTS_TYPING
+    )
 
 
 @pytest.mark.asyncio

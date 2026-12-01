@@ -23,7 +23,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pytest
-from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
@@ -39,8 +38,8 @@ from tests.integration.test_alembic_migrations import (
 
 FROM = "f67_3035_public_visitors"
 BEFORE_F70 = "f69_3053_usage_rollup"
-# The single head the upgrade ends at (later revisions move it).
-HEAD = ScriptDirectory.from_config(_get_alembic_config()).get_current_head()
+# The v0.188.0 head: the upgrade under test (later revisions are not part of it).
+TO = "f71_3020_supersede_apply_switch"
 
 _WAITING_ON_SYNC_FEEDS = (
     "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'relation' "
@@ -129,7 +128,7 @@ def test_f68_is_committed_while_f70_waits_for_sync_feeds(engine) -> None:
     def _upgrade() -> None:
         try:
             with _alembic_at_test_db(), _lock_timeout("20s"):
-                command.upgrade(_get_alembic_config(), "head")
+                command.upgrade(_get_alembic_config(), TO)
         except BaseException as exc:  # reported by the main thread
             errors.append(exc)
 
@@ -159,7 +158,7 @@ def test_f68_is_committed_while_f70_waits_for_sync_feeds(engine) -> None:
     assert not worker.is_alive()
     assert errors == []
     with engine.connect() as conn:
-        assert _version(conn) == HEAD
+        assert _version(conn) == TO
 
 
 def test_a_lock_timeout_in_f70_keeps_f68_and_reruns(engine) -> None:
@@ -169,7 +168,7 @@ def test_a_lock_timeout_in_f70_keeps_f68_and_reruns(engine) -> None:
             started = time.monotonic()
             with pytest.raises(DBAPIError) as excinfo:
                 with _alembic_at_test_db(), _lock_timeout("300ms"):
-                    command.upgrade(_get_alembic_config(), "head")
+                    command.upgrade(_get_alembic_config(), TO)
             elapsed = time.monotonic() - started
         finally:
             blocker.rollback()
@@ -181,9 +180,9 @@ def test_a_lock_timeout_in_f70_keeps_f68_and_reruns(engine) -> None:
         assert _has_f68_column(conn)
 
     with _alembic_at_test_db():
-        command.upgrade(_get_alembic_config(), "head")
+        command.upgrade(_get_alembic_config(), TO)
     with engine.connect() as conn:
-        assert _version(conn) == HEAD
+        assert _version(conn) == TO
         validated = conn.execute(
             text(
                 "SELECT convalidated FROM pg_constraint "

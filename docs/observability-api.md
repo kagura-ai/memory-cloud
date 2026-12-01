@@ -158,7 +158,14 @@ it has finished, so a late commit, a page replay or a dashboard restart from a
 stored cursor never skips a row; rows waiting for that are counted in
 `coverage.unsealed_events`. A cursor older than the retention purge is `410
 cursor_expired` with `details.oldest_cursor`: continue from there, knowing
-there is a hole, or start again without a cursor.
+there is a hole, or start again without a cursor. A cursor ahead of the server
+(the database was restored to an earlier state after it was issued) is the
+same `410 cursor_expired`, with its own message: continue from
+`oldest_cursor` or start again without a cursor; events arrive again with the
+same `event_id`, none is skipped. While the server has not yet confirmed its
+event order after a start, the answer is `503 temporarily_unavailable` with
+`Retry-After: 5`: retry shortly. The cursor is opaque; after a restore it can
+be a longer string, and every cursor issued before stays valid.
 
 ### GET /api/v1/observability/ingestion-events
 
@@ -233,10 +240,10 @@ Every error body is `{"error", "message", "details"}`:
 | `401` | `AUTH-001` | No bearer, not an observation credential, unknown, revoked or expired (one message for all). |
 | `404` | `HTTP-404` | API switched off, or the client address is outside `OBSERVABILITY_API_ALLOWED_CIDRS`. |
 | `404` | `resource_not_found` | `resource_id` outside the credential's scope or nonexistent. |
-| `410` | `cursor_expired` | The cursor is older than the retained events; `details.oldest_cursor`. |
+| `410` | `cursor_expired` | The cursor is older than the retained events, or ahead of this server after a restore; `details.oldest_cursor`. |
 | `422` | `VAL-001` | `limit` outside 1–500, too many or malformed doc keys, missing `resource_id` with a workspace credential. |
 | `429` | `RATE-001` | Per-credential minute budget spent; `Retry-After: 60`. |
-| `503` | `temporarily_unavailable` | `documents/resolve` on a paused or capacity-locked workspace; `Retry-After: 300`. |
+| `503` | `temporarily_unavailable` | `documents/resolve` on a paused or capacity-locked workspace; `Retry-After: 300`. `events` while the server has not confirmed its event order after a start; `Retry-After: 5`. |
 
 ## Coverage and what the numbers mean
 

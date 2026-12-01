@@ -519,21 +519,60 @@ def wait_for_redirect(
 # ============================================================================
 
 
+def _string_value(node: ast.expr, known: dict[str, str]) -> str | None:
+    """Evaluate a string expression without running code, or return None.
+
+    Accepts a string literal, the name of a string constant assigned earlier in
+    the module, ``a + b`` of those, and an f-string whose fields are such names
+    with no conversion or format spec.
+    """
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name):
+        return known.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _string_value(node.left, known)
+        right = _string_value(node.right, known)
+        return None if left is None or right is None else left + right
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for part in node.values:
+            if isinstance(part, ast.FormattedValue):
+                if part.conversion != -1 or part.format_spec is not None:
+                    return None
+                value = _string_value(part.value, known)
+            else:
+                value = _string_value(part, known)
+            if value is None:
+                return None
+            parts.append(value)
+        return "".join(parts)
+    return None
+
+
 def read_module_constant(path: Path, name: str) -> str | None:
-    """Return the string literal assigned to ``name`` at module level in ``path``."""
+    """Return the string constant assigned to ``name`` at module level in ``path``.
+
+    The value may be composed of string constants assigned before it (see
+    ``_string_value``); anything that would need the module to run is None.
+    """
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except (OSError, SyntaxError, UnicodeDecodeError):
         return None
+    known: dict[str, str] = {}
     for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == name for target in node.targets
-        ):
-            try:
-                value = ast.literal_eval(node.value)
-            except ValueError:
-                return None
-            return value if isinstance(value, str) else None
+        if not isinstance(node, ast.Assign):
+            continue
+        value = _string_value(node.value, known)
+        targets = [target.id for target in node.targets if isinstance(target, ast.Name)]
+        if name in targets:
+            return value
+        for target in targets:
+            if value is None:
+                known.pop(target, None)
+            else:
+                known[target] = value
     return None
 
 

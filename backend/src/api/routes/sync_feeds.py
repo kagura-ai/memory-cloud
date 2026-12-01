@@ -207,7 +207,7 @@ async def inspect_feed_run(
         row, feed = await runs.run_for(db, authority, run_id)
         result = {
             **runs.run_view(row),
-            "index_status": await index_status(db, row, feed),
+            "index_status": await index_status(db, row, feed, memo=True),
             "index_progress": await index_progress(db, row),
         }
     return result

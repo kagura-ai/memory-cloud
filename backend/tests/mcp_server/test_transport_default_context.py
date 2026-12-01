@@ -175,7 +175,7 @@ async def _instructions(query: bytes, key_workspace_id=None) -> tuple[str, bool]
 
 @pytest.mark.asyncio
 async def test_a_readable_default_is_named_through_the_read_resolver(reader):
-    from mcp_server.transport import default_context_instructions
+    from mcp_server.transport import USER_FACTS_TYPING, default_context_instructions
     from services.capacity_lock import CapacityPolicy
 
     ctx, key_ws = uuid4(), uuid4()
@@ -183,7 +183,9 @@ async def test_a_readable_default_is_named_through_the_read_resolver(reader):
 
     text, private = await _instructions(f"context={ctx}".encode(), key_workspace_id=key_ws)
 
-    assert (text, private) == (default_context_instructions("proj-alpha"), True)
+    # #3068: the named head, then the typing sentence.
+    expected = f"{default_context_instructions('proj-alpha')} {USER_FACTS_TYPING}"
+    assert (text, private) == (expected, True)
     assert "Default context: proj-alpha;" in text
     (call,) = reader.calls
     assert call["context_id"] == ctx
@@ -252,7 +254,7 @@ async def test_guardrails_off_keeps_the_default_context_text(reader):
 
 @pytest.mark.asyncio
 async def test_discover_with_the_parameter_is_private_and_names_the_default(reader):
-    from mcp_server.transport import TOOLS_LIST_TTL_MS
+    from mcp_server.transport import TOOLS_LIST_TTL_MS, USER_FACTS_TYPING
     from mcp_server.transport_stateless import handle_stateless_post
 
     reader.result = SimpleNamespace(name="proj-alpha")
@@ -269,6 +271,7 @@ async def test_discover_with_the_parameter_is_private_and_names_the_default(read
 
     result = send.body["result"]
     assert "Default context: proj-alpha;" in result["instructions"]
+    assert result["instructions"].endswith(" " + USER_FACTS_TYPING)  # #3068
     assert result["cacheScope"] == "private"
     assert result["ttlMs"] == TOOLS_LIST_TTL_MS
 
@@ -298,7 +301,7 @@ async def test_discover_with_a_denied_default_is_still_private(reader):
 
 @pytest.mark.asyncio
 async def test_legacy_initialize_carries_the_default_context_text(reader):
-    from mcp_server.transport import handle_streamable_http_post
+    from mcp_server.transport import USER_FACTS_TYPING, handle_streamable_http_post
 
     reader.result = SimpleNamespace(name="proj-alpha")
     body = {
@@ -320,6 +323,7 @@ async def test_legacy_initialize_carries_the_default_context_text(reader):
     await handle_streamable_http_post(scope, _receive_for(body), send, session, {})
 
     assert "Default context: proj-alpha;" in send.body["result"]["instructions"]
+    assert send.body["result"]["instructions"].endswith(" " + USER_FACTS_TYPING)  # #3068
 
 
 @pytest.mark.asyncio

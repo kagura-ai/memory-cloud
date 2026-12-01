@@ -16,6 +16,12 @@ returns instead of sending the model there for "rules and guardrails";
 ``bootstrap(context_id)`` (context block + pinned + recent changes in one
 call); ``changes_since`` is named for "what changed and when" so that question
 does not go to ``recall``, whose ranking carries no recency.
+
+#3068 adds one sentence on typing what the user says about themself. The how-to
+(the "head") keeps the 240-character budget; the plain text is the head, a
+space and the sentence (at most 380). With a digest the sentence comes after
+it, behind a blank line, and only when the whole string still fits 1,200: the
+digest is fitted exactly as before and never loses an entry to the sentence.
 """
 
 from __future__ import annotations
@@ -26,6 +32,8 @@ from mcp_server.transport import (
     DEFAULT_CONTEXT_NAME_CAP,
     SERVER_INSTRUCTIONS,
     SERVER_INSTRUCTIONS_BASE,
+    SERVER_INSTRUCTIONS_HOWTO,
+    USER_FACTS_TYPING,
     default_context_instructions,
 )
 from services.guardrail_digest import (
@@ -37,6 +45,8 @@ from services.guardrail_digest import (
 )
 
 BASE_BUDGET = 240
+PLAIN_BUDGET = 380
+SENTENCE_BUDGET = 140
 HEADER_BUDGET = 150
 FIRST_512 = 512
 
@@ -60,8 +70,33 @@ def _worst_case(context_id: UUID) -> DigestEntries:
     )
 
 
+def _small(context_id: UUID) -> DigestEntries:
+    return DigestEntries(
+        context_id=context_id,
+        entries=[
+            DigestEntry(
+                memory_id=str(uuid4()),
+                summary="Run the migration before the new code.",
+                importance=0.9,
+                authored_by_caller=True,
+                source_type="manual",
+            )
+        ],
+        total_available=1,
+        truncated=False,
+        tool_triggered_version="0123456789abcdef",
+    )
+
+
+def _render(base: str, head: str, entries: DigestEntries, tool_names=None) -> str:
+    return render_instructions(
+        base, entries, tool_names=tool_names, head=head, tail=USER_FACTS_TYPING
+    )
+
+
 def test_base_text_is_at_most_240_characters_and_points_at_bootstrap():
-    assert len(SERVER_INSTRUCTIONS_BASE) <= BASE_BUDGET
+    assert len(SERVER_INSTRUCTIONS_HOWTO) <= BASE_BUDGET
+    assert len(SERVER_INSTRUCTIONS_BASE) <= PLAIN_BUDGET
     assert "list_contexts" in SERVER_INSTRUCTIONS_BASE
     # Session start is one call: the context block, the pinned set and the
     # recent changes together. get_context_info alone is no longer the entry.
@@ -76,27 +111,119 @@ def test_base_text_is_at_most_240_characters_and_points_at_bootstrap():
     assert SERVER_INSTRUCTIONS == SERVER_INSTRUCTIONS_BASE  # legacy import name
 
 
+def test_the_plain_text_is_the_how_to_and_the_typing_sentence():
+    """#3068: without a digest the sentence is always inside the first 512."""
+    assert len(USER_FACTS_TYPING) <= SENTENCE_BUDGET
+    assert SERVER_INSTRUCTIONS_BASE == f"{SERVER_INSTRUCTIONS_HOWTO} {USER_FACTS_TYPING}"
+    assert USER_FACTS_TYPING == (
+        "Type what the user says about themself as 'fact' (a condition, constraint or "
+        "circumstance), 'preference' or 'event', one item per memory."
+    )
+    assert len(SERVER_INSTRUCTIONS_BASE) <= FIRST_512
+
+
 def test_header_is_at_most_150_characters_with_a_uuid():
     assert len(digest_header(uuid4())) <= HEADER_BUDGET
 
 
 def test_full_instructions_stay_under_1200_with_the_worst_case_fixture():
-    text = render_instructions(
-        SERVER_INSTRUCTIONS_BASE, _worst_case(uuid4()), tool_names=frozenset({"load_guardrails"})
+    text = _render(
+        SERVER_INSTRUCTIONS_BASE,
+        SERVER_INSTRUCTIONS_HOWTO,
+        _worst_case(uuid4()),
+        tool_names=frozenset({"load_guardrails"}),
     )
     assert len(text) <= INSTRUCTIONS_CAPS.total_chars == 1_200
+
+
+def test_the_worst_digest_is_fitted_as_before_and_still_carries_the_sentence():
+    """The digest is fitted first; the sentence never costs an entry. At the
+    current caps even the worst digest leaves room for it."""
+    entries = _worst_case(uuid4())
+    names = frozenset({"load_guardrails"})
+    with_tail = _render(SERVER_INSTRUCTIONS_BASE, SERVER_INSTRUCTIONS_HOWTO, entries, names)
+    without = render_instructions(SERVER_INSTRUCTIONS_HOWTO, entries, tool_names=names)
+    assert with_tail == without + "\n\n" + USER_FACTS_TYPING
+    assert without.count("\n- (") == INSTRUCTIONS_CAPS.entries
+    assert len(with_tail) <= INSTRUCTIONS_CAPS.total_chars
+
+
+def test_a_tail_that_does_not_fit_is_left_out_and_no_entry_is_dropped():
+    entries = _worst_case(uuid4())
+    names = frozenset({"load_guardrails"})
+    without = render_instructions(SERVER_INSTRUCTIONS_HOWTO, entries, tool_names=names)
+    tail = "t" * (INSTRUCTIONS_CAPS.total_chars - len(without) - 1)  # one past the cap with "\n\n"
+    text = render_instructions(
+        SERVER_INSTRUCTIONS_BASE,
+        entries,
+        tool_names=names,
+        head=SERVER_INSTRUCTIONS_HOWTO,
+        tail=tail,
+    )
+    assert text == without
+    fits = tail[:-1]
+    text = render_instructions(
+        SERVER_INSTRUCTIONS_BASE,
+        entries,
+        tool_names=names,
+        head=SERVER_INSTRUCTIONS_HOWTO,
+        tail=fits,
+    )
+    assert text == without + "\n\n" + fits
+    assert len(text) == INSTRUCTIONS_CAPS.total_chars
+
+
+def test_a_small_digest_is_followed_by_the_sentence_after_a_blank_line():
+    ctx = uuid4()
+    entries = _small(ctx)
+    text = _render(SERVER_INSTRUCTIONS_BASE, SERVER_INSTRUCTIONS_HOWTO, entries)
+    digest = render_instructions(SERVER_INSTRUCTIONS_HOWTO, entries, tool_names=None)
+    assert text == digest + "\n\n" + USER_FACTS_TYPING
+    assert text.startswith(SERVER_INSTRUCTIONS_HOWTO + "\n\n" + digest_header(ctx) + "\n- (")
+    assert len(text) <= INSTRUCTIONS_CAPS.total_chars
+
+
+def test_without_a_digest_the_plain_text_is_returned():
+    assert _render(SERVER_INSTRUCTIONS_BASE, SERVER_INSTRUCTIONS_HOWTO, None) == (
+        SERVER_INSTRUCTIONS_BASE
+    )
+    empty = DigestEntries(
+        context_id=uuid4(),
+        entries=[],
+        total_available=0,
+        truncated=False,
+        tool_triggered_version="0",
+    )
+    assert _render(SERVER_INSTRUCTIONS_BASE, SERVER_INSTRUCTIONS_HOWTO, empty) == (
+        SERVER_INSTRUCTIONS_BASE
+    )
+
+
+def test_a_suspended_workspace_gets_the_head_and_the_notice():
+    from services.guardrail_digest import WORKSPACE_SUSPENDED_NOTICE
+
+    suspended = DigestEntries(
+        context_id=uuid4(),
+        entries=[],
+        total_available=0,
+        truncated=False,
+        tool_triggered_version="0",
+        workspace_suspended=True,
+    )
+    text = _render(SERVER_INSTRUCTIONS_BASE, SERVER_INSTRUCTIONS_HOWTO, suspended)
+    assert text == SERVER_INSTRUCTIONS_HOWTO + "\n\n" + WORKSPACE_SUSPENDED_NOTICE
 
 
 def test_first_512_characters_hold_base_header_and_the_whole_first_entry():
     ctx = uuid4()
     entries = _worst_case(ctx)
-    text = render_instructions(SERVER_INSTRUCTIONS_BASE, entries, tool_names=None)
+    text = _render(SERVER_INSTRUCTIONS_BASE, SERVER_INSTRUCTIONS_HOWTO, entries)
     first_line = f"- ({entries.entries[0].memory_id[:8]}) " + "w" * INSTRUCTIONS_CAPS.summary_chars
-    head = SERVER_INSTRUCTIONS_BASE + "\n\n" + digest_header(ctx) + "\n" + first_line
+    head = SERVER_INSTRUCTIONS_HOWTO + "\n\n" + digest_header(ctx) + "\n" + first_line
     assert text.startswith(head + "\n")
     assert len(head) <= FIRST_512
     # The arithmetic behind the pin: 240 + 2 + 150 + 1 + 113 = 506.
-    assert len(head) == len(SERVER_INSTRUCTIONS_BASE) + 2 + len(digest_header(ctx)) + 1 + 113
+    assert len(head) == len(SERVER_INSTRUCTIONS_HOWTO) + 2 + len(digest_header(ctx)) + 1 + 113
 
 
 # ---------------------------------------------------- #2125 default context
@@ -113,6 +240,8 @@ def test_the_default_context_variant_fits_the_same_budget():
     assert DEFAULT_CONTEXT_NAME_CAP == 40
     text = _variant()
     assert len(text) <= BASE_BUDGET
+    assert USER_FACTS_TYPING not in text  # the head; build_instructions adds the sentence
+    assert len(f"{text} {USER_FACTS_TYPING}") <= PLAIN_BUDGET
     # The fixed text leaves the whole name cap inside the budget.
     assert len(default_context_instructions("x")) - 1 + DEFAULT_CONTEXT_NAME_CAP <= BASE_BUDGET
 
@@ -136,16 +265,80 @@ def test_the_name_is_flattened_and_cut_so_it_cannot_forge_the_digest_boundary():
     assert name.endswith("…")
 
 
-def test_a_name_with_nothing_printable_falls_back_to_the_base():
-    assert default_context_instructions("\n\t \u200b") == SERVER_INSTRUCTIONS_BASE
+def test_a_name_with_nothing_printable_falls_back_to_the_how_to():
+    assert default_context_instructions("\n\t \u200b") == SERVER_INSTRUCTIONS_HOWTO
 
 
 def test_the_variant_keeps_the_512_and_1200_invariants_with_the_worst_digest():
     ctx = uuid4()
     entries = _worst_case(ctx)
-    text = render_instructions(_variant(), entries, tool_names=frozenset({"load_guardrails"}))
+    text = _render(
+        f"{_variant()} {USER_FACTS_TYPING}",
+        _variant(),
+        entries,
+        tool_names=frozenset({"load_guardrails"}),
+    )
     assert len(text) <= INSTRUCTIONS_CAPS.total_chars
     first_line = f"- ({entries.entries[0].memory_id[:8]}) " + "w" * INSTRUCTIONS_CAPS.summary_chars
     head = _variant() + "\n\n" + digest_header(ctx) + "\n" + first_line
     assert text.startswith(head + "\n")
     assert len(head) <= FIRST_512
+
+
+# ------------------------------------------------- #3068 build_instructions
+
+
+async def _build(query: bytes) -> tuple[str, bool]:
+    from mcp_server.transport import build_instructions
+
+    return await build_instructions(
+        user_id="user-1", query_string=query, key_workspace_id=None, era="stateless"
+    )
+
+
+async def test_build_instructions_serves_the_sentence_without_a_digest():
+    assert await _build(b"guardrails=off") == (SERVER_INSTRUCTIONS_BASE, True)
+    text, _private = await _build(b"profile=core")
+    assert text == SERVER_INSTRUCTIONS_BASE
+
+
+async def test_build_instructions_puts_the_sentence_after_a_digest(monkeypatch):
+    import mcp_server.transport as transport
+
+    ctx = uuid4()
+    entries = _small(ctx)
+
+    async def fake_digest(**_kwargs):
+        return entries
+
+    monkeypatch.setattr(transport, "_read_digest", fake_digest)
+    text, private = await _build(f"guardrails={ctx}".encode())
+    assert private is True
+    assert text == (
+        render_instructions(SERVER_INSTRUCTIONS_HOWTO, entries, tool_names=None)
+        + "\n\n"
+        + USER_FACTS_TYPING
+    )
+
+
+async def test_build_instructions_for_a_suspended_workspace_is_the_head_and_the_notice(
+    monkeypatch,
+):
+    import mcp_server.transport as transport
+    from services.guardrail_digest import WORKSPACE_SUSPENDED_NOTICE
+
+    ctx = uuid4()
+
+    async def fake_digest(**_kwargs):
+        return DigestEntries(
+            context_id=ctx,
+            entries=[],
+            total_available=0,
+            truncated=False,
+            tool_triggered_version="0",
+            workspace_suspended=True,
+        )
+
+    monkeypatch.setattr(transport, "_read_digest", fake_digest)
+    text, _private = await _build(f"guardrails={ctx}".encode())
+    assert text == SERVER_INSTRUCTIONS_HOWTO + "\n\n" + WORKSPACE_SUSPENDED_NOTICE

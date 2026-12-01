@@ -184,13 +184,13 @@ async def lifespan(app: FastAPI):
         except Exception as e:  # noqa: BLE001 — startup must not die on a pricing sync
             logger.error("llm_pricing_overrides_sync_failed", error=str(e))
 
-    # #3059: after a logical restore the transaction counter can be below the
-    # stored usage export order; one WARNING (public_mcp_usage_txid_order_behind)
-    # names the repair command. Two index reads, bounded, never a reason not to
-    # boot (a failed check is logged and ignored).
-    from services.public_mcp_usage_txid import check_usage_txid_order_at_startup
+    # #3060: confirm the usage export order. After a restore that left the
+    # transaction counter behind the stored order it raises the export epoch
+    # (public_mcp_usage_epoch_raised). Bounded, never a reason not to boot (a
+    # failure is logged; the writer and the usage page check again).
+    from services.public_mcp_usage_epoch import check_usage_epoch_at_startup
 
-    await check_usage_txid_order_at_startup()
+    await check_usage_epoch_at_startup()
 
     # Start background task scheduler — in ONE process of the deployment
     # (#1980). With UVICORN_WORKERS > 1 every worker runs this lifespan; the
@@ -722,7 +722,7 @@ async def memory_cloud_exception_handler(
     request: Request, exc: MemoryCloudException
 ) -> JSONResponse:
     """Handle MemoryCloudException."""
-    log = logger.warning if exc.log_level == "warning" else logger.error
+    log = {"warning": logger.warning, "info": logger.info}.get(exc.log_level, logger.error)
     log(
         "exception_occurred",
         error=exc.error_code,

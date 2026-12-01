@@ -311,7 +311,9 @@ def run_failure_recorded(metrics: Any, event_ids: Sequence[int] | None) -> bool:
     return len(recorded) >= MAX_RECORDED_FAILED_EVENTS and max(recorded) < max(run_ids)
 
 
-async def index_status(db: AsyncSession, row: SyncRun, feed: SyncFeed) -> str:
+async def index_status(
+    db: AsyncSession, row: SyncRun, feed: SyncFeed, *, memo: bool = False
+) -> str:
     """An advanced cursor alone never proves success; validate visible rows too.
 
     Below the run's watermark the run is ``pending`` while the indexer has not
@@ -322,6 +324,12 @@ async def index_status(db: AsyncSession, row: SyncRun, feed: SyncFeed) -> str:
     count for it. ``failed`` there can still turn ``complete`` (``unchanged``):
     the outbox replay re-queues the target and a retry that applies the event
     moves the cursor past the watermark.
+
+    The rows are proved with ``canonical_index_complete``. ``memo=True`` (the
+    run reads, #3069) proves them through ``feed_rows_current`` instead, which
+    gives the same answer and compares only the records whose rows were
+    written since this process last proved them; a caller that gates a
+    transition leaves it off.
     """
     if row.state != "committed":
         return "not_committed"
@@ -378,7 +386,13 @@ async def index_status(db: AsyncSession, row: SyncRun, feed: SyncFeed) -> str:
     # A shared job's historical/other-feed errors cannot override actual
     # current canonical proof for this feed. Stop/drain retains its stricter
     # context-wide failure barrier independently.
-    if not await canonical_index_complete(db, installation, feed_id=feed.id):
+    if memo:
+        from services.sync_feed_row_proof import feed_rows_current
+
+        current = await feed_rows_current(db, installation, feed.id)
+    else:
+        current = await canonical_index_complete(db, installation, feed_id=feed.id)
+    if not current:
         return "failed"
     return "unchanged" if outbox is None else "complete"
 
