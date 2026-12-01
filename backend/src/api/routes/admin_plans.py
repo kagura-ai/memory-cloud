@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.dependencies import require_admin as auth_require_admin
-from config.plan_tiers import PLAN_ORDER, PLAN_TIERS, get_plan_tier, has_feature
+from config.plan_tiers import PLAN_ORDER, PLAN_TIERS, PlanTier, get_plan_tier, has_feature
 from config.retention import (
     OPERATION_HISTORY_MAX_RETENTION_BONUS_DAYS,
     OPERATION_HISTORY_RETENTION_DAYS,
@@ -340,6 +340,26 @@ class AddonCacheDriftEntry(BaseModel):
     cache_column: str
     cache_value: int
     expected_value: int
+
+
+def effective_llm_selector_contexts(plan_tier: PlanTier) -> int:
+    """The effective ``max_llm_selector_contexts`` of the workspace quota answer.
+
+    #2144 / #3077: 0 on a tier without the ``llm_selector`` feature, whatever
+    its per-plan setting; the tier's value otherwise, never below 0 (the
+    ``PLAN_<KEY>_MAX_LLM_SELECTOR_CONTEXTS`` overrides have no lower bound).
+    The value limits nothing since #3077; the answer keeps it until the field
+    is removed.
+
+    Args:
+        plan_tier: The workspace's plan tier.
+
+    Returns:
+        The reported number of contexts (0 or more).
+    """
+    if "llm_selector" not in plan_tier.features:
+        return 0
+    return max(0, int(plan_tier.max_llm_selector_contexts))
 
 
 class PlanTierInfo(BaseModel):
@@ -1119,11 +1139,7 @@ async def get_workspace_quotas(
                 max_content_chunk_contexts=content_chunk_context_limit(workspace.plan_name),
                 # #2144: 0 when the tier lacks llm_selector; limits nothing
                 # since #3077.
-                max_llm_selector_contexts=(
-                    max(0, plan_tier.max_llm_selector_contexts)
-                    if "llm_selector" in plan_tier.features
-                    else 0
-                ),
+                max_llm_selector_contexts=effective_llm_selector_contexts(plan_tier),
             ),
             usage=UsageValues(
                 memories=memory_count,
