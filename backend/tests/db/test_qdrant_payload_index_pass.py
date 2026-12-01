@@ -22,6 +22,7 @@ from db.qdrant import (
 )
 from utils.content_chunks import CHUNK_OF_FIELD
 from utils.exceptions import QdrantError
+from utils.user_facts_arm import USER_FACT_PAYLOAD_KEY
 
 pytestmark = pytest.mark.asyncio
 
@@ -57,6 +58,9 @@ _V0151_SCHEMA = {
         CHUNK_OF_FIELD,
     )
 }
+# The late indexes added after v0.151.0: the event dates (v0.152.0) and the
+# user-fact mark (#3068).
+_LATER = {"event_start": object(), "event_end": object(), USER_FACT_PAYLOAD_KEY: object()}
 
 
 @pytest.fixture
@@ -87,7 +91,7 @@ async def test_startup_pass_adds_the_event_date_indexes_to_an_upgraded_collectio
     complete = "kagura_memories"
     mock_client.get_collections.return_value = _collections(complete, upgraded, "other")
     schemas = {
-        complete: {**_V0151_SCHEMA, "event_start": object(), "event_end": object()},
+        complete: {**_V0151_SCHEMA, **_LATER},
         upgraded: dict(_V0151_SCHEMA),
     }
     mock_client.get_collection.side_effect = lambda name: SimpleNamespace(
@@ -96,9 +100,13 @@ async def test_startup_pass_adds_the_event_date_indexes_to_an_upgraded_collectio
 
     added = await ensure_payload_indexes_on_all()
 
-    assert added == {upgraded: ["event_start", "event_end"]}
+    assert added == {upgraded: ["event_start", "event_end", USER_FACT_PAYLOAD_KEY]}
     assert _created(mock_client) == {
-        upgraded: {"event_start": "datetime", "event_end": "datetime"},
+        upgraded: {
+            "event_start": "datetime",
+            "event_end": "datetime",
+            USER_FACT_PAYLOAD_KEY: "bool",
+        },
     }
     # The build is requested, not awaited: the REST client has the default
     # (short) timeout and a large collection builds an index for longer.
@@ -134,6 +142,7 @@ async def test_startup_pass_creates_the_same_indexes_as_the_ensure_retrofit(mock
         "event_start",
         "event_end",
         CHUNK_OF_FIELD,
+        USER_FACT_PAYLOAD_KEY,
     }
 
 
@@ -152,9 +161,9 @@ async def test_startup_pass_continues_past_one_refused_index(mock_client):
 
     added = await ensure_payload_indexes_on_all()
 
-    assert added == {"kagura_memories": ["event_end", CHUNK_OF_FIELD]}
+    assert added == {"kagura_memories": ["event_end", CHUNK_OF_FIELD, USER_FACT_PAYLOAD_KEY]}
     attempted = [c.kwargs["field_name"] for c in mock_client.create_payload_index.await_args_list]
-    assert attempted == ["event_start", "event_end", CHUNK_OF_FIELD]
+    assert attempted == ["event_start", "event_end", CHUNK_OF_FIELD, USER_FACT_PAYLOAD_KEY]
 
 
 async def test_startup_pass_skips_the_collection_on_a_transport_error(mock_client):
@@ -173,7 +182,9 @@ async def test_startup_pass_skips_the_collection_on_a_transport_error(mock_clien
 
     added = await ensure_payload_indexes_on_all()
 
-    assert added == {"kagura_memories_b": ["event_start", "event_end", CHUNK_OF_FIELD]}
+    assert added == {
+        "kagura_memories_b": ["event_start", "event_end", CHUNK_OF_FIELD, USER_FACT_PAYLOAD_KEY]
+    }
     attempted = [
         (c.kwargs["collection_name"], c.kwargs["field_name"])
         for c in mock_client.create_payload_index.await_args_list
@@ -183,6 +194,7 @@ async def test_startup_pass_skips_the_collection_on_a_transport_error(mock_clien
         ("kagura_memories_b", "event_start"),
         ("kagura_memories_b", "event_end"),
         ("kagura_memories_b", CHUNK_OF_FIELD),
+        ("kagura_memories_b", USER_FACT_PAYLOAD_KEY),
     ]
 
 
@@ -202,7 +214,7 @@ async def test_ensure_retrofit_does_not_fail_context_creation_on_a_refused_index
     await ensure_kagura_memories_collection()
 
     attempted = [c.kwargs["field_name"] for c in mock_client.create_payload_index.await_args_list]
-    assert attempted == ["event_start", "event_end", CHUNK_OF_FIELD]
+    assert attempted == ["event_start", "event_end", CHUNK_OF_FIELD, USER_FACT_PAYLOAD_KEY]
     mock_client.create_collection.assert_not_awaited()
 
 
@@ -226,7 +238,7 @@ async def test_ensure_retrofit_still_fails_on_a_transport_error(mock_client):
 async def test_startup_pass_leaves_a_complete_collection_alone(mock_client):
     mock_client.get_collections.return_value = _collections("kagura_memories")
     mock_client.get_collection.return_value = SimpleNamespace(
-        payload_schema={**_V0151_SCHEMA, "event_start": object(), "event_end": object()}
+        payload_schema={**_V0151_SCHEMA, **_LATER}
     )
 
     assert await ensure_payload_indexes_on_all() == {}
@@ -243,7 +255,7 @@ async def test_startup_pass_is_fail_soft_per_collection(mock_client):
     ]
 
     assert await ensure_payload_indexes_on_all() == {
-        "kagura_memories_b": ["event_start", "event_end"]
+        "kagura_memories_b": ["event_start", "event_end", USER_FACT_PAYLOAD_KEY]
     }
 
     mock_client.get_collections.side_effect = RuntimeError("down")

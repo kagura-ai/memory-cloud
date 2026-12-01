@@ -88,6 +88,7 @@ def _info(*, quantization=None, on_disk=None, named=True, dense_quantization=Non
             "event_start": object(),
             "event_end": object(),
             "chunk_of": object(),
+            "user_fact": object(),
         },
     )
 
