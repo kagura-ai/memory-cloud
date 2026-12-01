@@ -29,6 +29,14 @@ visitors' calls except for a day's (or a process's) last few values. Rows are
 inserted sorted, ``ON CONFLICT DO NOTHING``; a failed write is retried once,
 then its keys are dropped (an undercount) and counted.
 
+Before a batch the writer confirms the export epoch (#3060,
+``services/public_mcp_usage_epoch.py``): at most once a minute after a
+success, in a session of its own and outside the batch's write timeout (the
+check has its own bound), raising the epoch when a restore left the
+transaction counter behind the stored order. While that check fails the
+batch is not written; it takes the failed-write path (one retry, then a
+``write_failed`` gap written with the first batch after the check succeeds).
+
 One writer per process (``start_usage_writer`` in the API lifespan); its
 health numbers are process-local.
 """
@@ -37,7 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -50,6 +58,7 @@ from sqlalchemy.exc import IntegrityError
 from config.settings import get_settings
 from models.public_mcp_usage import PublicMcpDailyVisitor, PublicMcpDocKey, PublicMcpUsageEvent
 from models.resource import Resource
+from services.public_mcp_usage_epoch import ensure_usage_epoch_recent
 from services.public_mcp_usage_events import (
     BuiltUsageEvent,
     UsageEventInput,
@@ -115,8 +124,14 @@ class PublicMcpUsageWriter:
         retry_backoff: float = 1.0,
         batch_max: int = PUBLIC_TELEMETRY_BATCH_MAX,
         visitor_flush_min_keys: int = VISITOR_FLUSH_MIN_KEYS,
+        epoch_check: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._session_factory = session_factory
+        # #3060: confirms the export epoch before a batch; raises while it
+        # cannot. The process's shared check with this writer's sessions.
+        self._epoch_check: Callable[[], Awaitable[None]] = epoch_check or (
+            lambda: ensure_usage_epoch_recent(session_factory)
+        )
         self._capacity = queue_size
         # ``None`` is the stop sentinel; it never counts as an event.
         self._queue: asyncio.Queue[BuiltUsageEvent | None] = asyncio.Queue(maxsize=queue_size)
@@ -327,6 +342,13 @@ class PublicMcpUsageWriter:
         error: Exception | None = None
         for attempt in range(2):
             try:
+                # #3060: outside the write timeout. The check has its own
+                # bound (``ensure_usage_epoch_recent``), and a raise may wait
+                # up to its lock timeout for batches in flight, longer than a
+                # short write timeout: under it, every attempt would give up
+                # on the raise and every batch would be dropped until another
+                # path raised.
+                await self._epoch_check()
                 await asyncio.wait_for(self._write(rows, doc_rows), timeout=self._write_timeout)
             except Exception as exc:  # noqa: BLE001 - includes the write timeout
                 error = exc
@@ -361,6 +383,9 @@ class PublicMcpUsageWriter:
         return False
 
     async def _write(self, rows: list[dict[str, Any]], doc_rows: list[dict[str, Any]]) -> None:
+        # The epoch check ran just before, in a session of its own (``_flush``),
+        # before this transaction holds the epoch lock shared (a raise needs
+        # it exclusively).
         async with self._session_factory() as session:
             if rows:
                 # A retry after a commit that landed but timed out re-sends

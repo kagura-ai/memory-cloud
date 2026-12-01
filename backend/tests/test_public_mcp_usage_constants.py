@@ -6,6 +6,7 @@ migration ``f28_2678_public_mcp_usage_events``.
 """
 
 import ast
+import re
 from pathlib import Path
 
 from sqlalchemy import Index
@@ -122,3 +123,39 @@ def test_f67_builds_no_endpoint_counts_index():
     assert "ix_pmue_endpoint_counts" not in names
     assert not any("ix_pmue_endpoint_counts" in t for t in _f67_literals())
     assert not any("CONCURRENTLY" in t for t in _f67_literals())
+
+
+_F72 = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "f72_3060_usage_epoch.py"
+
+
+def test_f72_epoch_function_and_check_equal_the_model():
+    """#3060: create_all() and the migration build the same function and CHECK."""
+    from models.public_mcp_usage import (
+        PMU_EPOCH_DEFAULT,
+        PMU_EPOCH_FUNCTION_DDL,
+        PublicMcpUsageRetention,
+    )
+
+    literals = [
+        node.value
+        for node in ast.walk(ast.parse(_F72.read_text()))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+    ]
+    assert PMU_EPOCH_FUNCTION_DDL in literals
+    assert PMU_EPOCH_DEFAULT == "public_mcp_usage_epoch()"
+    assert any(f"SET DEFAULT {PMU_EPOCH_DEFAULT}" in t for t in literals)
+    assert _check("pmur_epoch_nonnegative", PublicMcpUsageRetention) == "epoch >= 0"
+    names = {i.name for i in PublicMcpUsageEvent.__table_args__ if isinstance(i, Index)}
+    assert {"ix_pmue_txid_id", "ix_pmue_epoch_txid_id"} <= names
+
+
+def test_no_source_insert_names_the_epoch():
+    """#3060: the default (and its lock) fills ``epoch``; no INSERT in src names it."""
+    src = Path(__file__).resolve().parents[1] / "src"
+    for path in src.rglob("*.py"):
+        text = path.read_text()
+        for statement in re.findall(r"INSERT INTO public_mcp_usage_events[^;\"]*", text):
+            assert "epoch" not in statement, path
+    from services.public_mcp_usage_events import _ROW_KEYS
+
+    assert "epoch" not in _ROW_KEYS
