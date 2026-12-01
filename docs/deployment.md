@@ -4351,102 +4351,50 @@ WHERE coalesce(plan_name, 'free') NOT IN ('basic', 'pro', 'promax')
    OR rn > CASE plan_name WHEN 'basic' THEN 1 WHEN 'pro' THEN 5 ELSE 20 END;
 ```
 
-### Recall LLM selector: opt-in, plan gate and bounds (#2144)
+### Recall LLM selector: no effect since v0.191.0 (#2144, #3077)
 
-`llm_selector_enabled` (per context, off by default; `update_search_config` or
-`PUT /api/v1/contexts/{id}/search-config`) opts a context in to the recall LLM
-selector: an MCP recall may send the page's summaries and attached content to
-the deployment's judge model (the `SLEEP_LLM_PROVIDER` / `SLEEP_LLM_MODEL` lane
-that `SUPERSEDE_VERIFY_MODE=llm` uses), which keeps the results that answer the
-query and cuts their content to verbatim passages. Changing the flag takes the
-context owner or a workspace owner/admin. Only the MCP `recall` tool runs the
-stage; REST `/api/v1/memory/recall`, share keys, agent bootstrap and
-`forget(query=...)` never do.
+Recall no longer runs the LLM selector, for any context, whatever is stored or
+configured: no memory text is sent to the judge model at recall time, no
+result is dropped or cut to passages, and a recall reply never carries
+`selector` or `spans`. The plan gate is gone too: turning the flag on is no
+longer refused with `403` `FEAT-001` or `429` `QUOTA-001`, and no per-workspace
+advisory lock is taken.
+
+What still exists, until a later release removes it:
+
+- The stored flag `llm_selector_enabled` (and its `llm_selector_enabled_at`
+  stamp). `update_search_config` and `PUT /api/v1/contexts/{id}/search-config`
+  still accept and store it; changing the stored value still takes the context
+  owner or a workspace owner/admin (`403` `AUTH-101` for an editor, also for a
+  reset while it is on), and sending the stored value is a no-op.
+- The reply fields, with fixed values: `llm_selector_effective` is always
+  `false`; on REST `llm_selector_limit` is always `null`,
+  `llm_selector_in_use` always `0`, `llm_selector_disabled_reason` is
+  `permission` or `null` and `llm_selector_can_change` says whether the caller
+  may change the stored flag. `/system/info` reports
+  `features.llm_selector_require_plan: false`; the admin plan change answers
+  `llm_selector_deactivated: []`.
+- The `llm_selector` cost source, for selector calls made before v0.191.0
+  (`llm_call_log` rows with `call_metadata.stage='llm_selector'`).
+
+The settings are still read and validated at start-up as before (a value that
+was invalid stays invalid), and ignored; they can be left set or removed:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `LLM_SELECTOR_REQUIRE_PLAN` | `false` | Gate the selector by plan, on the [content chunk](#content-chunk-vectors-as-a-plan-feature) shape. `false` keeps every workspace able to turn `llm_selector_enabled` on in any number of contexts, with no plan query. `true`: turning the flag on needs a plan with the `llm_selector` feature (M and above, `403` `FEAT-001`) and a free slot under the plan's `max_llm_selector_contexts` (S 0 / M 1 / L 5 / XL 20, `429` `QUOTA-001`, `quota_type: llm_selector_contexts`); turning it off is always allowed. Shown as `features.llm_selector_require_plan` in `/system/info`. |
-| `PLAN_<KEY>_MAX_LLM_SELECTOR_CONTEXTS` | tier value | Per-tier override of `max_llm_selector_contexts` (`PLAN_FREE_…`, `PLAN_BASIC_…`, `PLAN_PRO_…`, `PLAN_PROMAX_…`). Read only where `LLM_SELECTOR_REQUIRE_PLAN` is on; 0 on a tier without the `llm_selector` feature whatever the number. |
-| `LLM_SELECTOR_TIMEOUT_SECONDS` | `8.0` | Time limit of one selector call; past it the recall returns its unselected page. |
-| `LLM_SELECTOR_MAX_ROWS` | `10` | Rows of a recall page sent to the selector; rows after them are returned unchanged. |
-| `LLM_SELECTOR_MAX_PROMPT_CHARS` | `24000` | Characters of row headers, summaries and content one call may send; a larger page is returned unselected. |
-| `LLM_SELECTOR_MAX_CALLS_PER_DAY` | `2000` | Selector calls per workspace per UTC day, a counter separate from `SUPERSEDE_VERIFY_MAX_CALLS_PER_DAY` (recalls must not starve the judge); past it recalls return their unselected page. |
+| `LLM_SELECTOR_REQUIRE_PLAN` | `false` | Read and ignored. |
+| `PLAN_<KEY>_MAX_LLM_SELECTOR_CONTEXTS` | tier value | Read and ignored for any decision; the per-tier value still appears as `max_llm_selector_contexts` in the plan answers. |
+| `LLM_SELECTOR_TIMEOUT_SECONDS` | `8.0` | Read and ignored. |
+| `LLM_SELECTOR_MAX_ROWS` | `10` | Read and ignored. |
+| `LLM_SELECTOR_MAX_PROMPT_CHARS` | `24000` | Read and ignored. |
+| `LLM_SELECTOR_MAX_CALLS_PER_DAY` | `2000` | Read and ignored. |
 
-With the gate on, a context whose workspace plan lacks the feature, or that
-ranks past the cap, keeps its stored flag but is treated as off. The contexts
-that stay active are the earliest-enabled ones
-(`context_search_configs.llm_selector_enabled_at`, then the context id). The
-admin plan change lists the contexts that go inactive
-(`llm_selector_deactivated`, also logged as `llm_selector_deactivated_by_plan`);
-an upgrade makes them active again. The search-config response reports
-`llm_selector_effective`, `llm_selector_limit`, `llm_selector_in_use`,
-`llm_selector_disabled_reason` and `llm_selector_can_change`; `get_context_info`
-reports `search_config.llm_selector_enabled` and `llm_selector_effective`.
-Migration `f06_2144_llm_selector` adds both columns (`BOOLEAN NOT NULL DEFAULT
-false`, metadata-only, and a nullable timestamp); no row is turned on.
-
-**At recall time.** The stage runs after the page is built (fold, rerank and the
-`full` content rule have run) on a single-context MCP recall whose flag is
-effective, with at least one result carrying content, not under
-`include_superseded=true` and not on a degraded search. The model receives the
-query, each sent row in rank order with the UTC day it was last written
-(`updated_at`, else `created_at`), its summary and its attached content split
-into numbered segments — no memory ids, scores, tags or sources; every string
-passes the control-token neutraliser and sits between the untrusted-content
-markers — and answers with row and segment indices only. The selector judges
-whether a row helps answer the query, treating the store as true (#2171): a
-row is never dropped or cut because its stored fact contradicts the model's
-general knowledge. When two rows answer the same question differently it
-prefers the newer one, keeping both when the days match or it is unsure, and
-for a counting or listing query it keeps every row that is one of the things
-counted. The server validates each answer
-item on its own, drops the rows marked irrelevant (their ids are listed in
-`selector.dropped_memory_ids`, at most 20) and rebuilds a kept row's content by
-slicing the stored text at the chosen segments, joined with `" … "`, with
-`spans: [{start, end}]` in stored-content offsets. Nothing the model writes is
-copied into a result. With a defaulted `full`, only trusted, non-connector rows
-carry content, so only those are sent with content. One provider attempt is
-made (no retry) at temperature 0, on the judge's credential lane, paid by the
-context's workspace (#708); the recall's own connection is released before the
-round trip. Rows the selector drops do not feed Hebbian learning, and an
-emptied page gets no `tag_suggestions`; `confidence` still describes the search
-before selection.
-A kept row whose stored content goes past the 1,500-character head keeps
-`content_truncated` / `content_next_offset`.
-
-Every failure returns the unselected page with `selector: {applied: false,
-reason}`: `timeout`, `provider_error` (the call or the judge config read
-failed), `invalid_answer` (not JSON, or no usable `rows`), `daily_cap`, `too_large` (over
-`LLM_SELECTOR_MAX_PROMPT_CHARS`), `no_provider` (`SLEEP_LLM_PROVIDER` empty),
-`counter_unavailable` (the Redis day counter could not be read: no call is
-made), or `inactive` (the flag is stored on but the plan gate does not cover the
-context, or the plan lookup failed — `llm_selector_status_load_failed` says
-which). A recall timed with the stage logs `select_ms` on `recall_completed`.
-Each provider call writes one `llm_call_log` row with `caller='recall'`,
-`call_type='completion'` and `call_metadata.stage='llm_selector'` (outcome
-`applied`, `invalid_answer`, `failed` or `timeout`, plus `rows_sent`, `kept`,
-`dropped` and the prompt revision); a timed-out call may still be billed but
-its usage never came back, so its row carries zero tokens. The admin and
-workspace cost dashboards show these rows as their own *By Source* row
-(`llm_selector`, also a `source` filter value of the cost aggregation API); a
-timed-out call counts as a call with unknown cost (`—`), not as `$0.00` (see
-[Where cost is recorded](#where-cost-is-recorded-sleep_reports-vs-llm_call_log)). The
-recall audit row
-adds `selector_applied` and `selector_dropped_count` when the stage applied.
-
-| Event | Level | When |
-| --- | --- | --- |
-| `recall_selector_applied` | INFO | the selector applied: `rows_sent`, `kept`, `dropped`, provider, model, tokens, `select_ms` |
-| `recall_selector_failed_open` | WARNING (INFO for `daily_cap`) | the stage failed open: `reason`, `error_type`, provider, model, `rows`, `elapsed_ms`. Over the daily cap every recall logs it, so `daily_cap` is INFO; `recall_selector_cap_reached` carries the warning once a day |
-| `recall_selector_inactive` | INFO | the flag is stored on but the plan gate treats it as off |
-| `recall_selector_cap_reached` | WARNING | a workspace hit `LLM_SELECTOR_MAX_CALLS_PER_DAY`. Logged once per workspace per UTC day |
-| `recall_selector_ledger_failed` | WARNING | the `llm_call_log` row could not be written; the page is unaffected |
-
-The stage is measured before any default changes: enable it per context with
-`update_search_config(context_id, llm_selector_enabled=true)` on a deployment
-with `SLEEP_LLM_PROVIDER` set and compare the same queries with the flag off and
-on (tokens from the `llm_call_log` rows above, `select_ms` from
-`recall_completed`, misses from `dropped_memory_ids`).
+Gone: the model call, the plan gate and its refusals, the `recall_selector_*`
+log events, `select_ms` on `recall_completed`, the `selector_applied` /
+`selector_dropped_count` keys of the recall audit row, the `llm_selector`
+meter of `quota_usage` and the `recall_selector` lane of the operations
+status. Going back to v0.190.0 needs no schema change and acts on every stored
+flag again, including flags stored while v0.191.0 ran.
 
 ## MCP recall defaults — Issues #2002, #2140
 
@@ -5202,7 +5150,7 @@ Feature availability (the `features` set on each tier):
 | Resources — `setup_resource`, new resource tokens (`resources`) | – | – | – | ✓ |
 | Connectors — `setup_connector` (`connectors`) | – | – | – | ✓ |
 | Content chunk vectors (`content_chunks`; contexts: `max_content_chunk_contexts` 0 / 1 / 5 / 20), only where `CONTENT_CHUNKS_REQUIRE_PLAN` is on | – | ✓ | ✓ | ✓ |
-| Recall LLM selector (`llm_selector`; contexts: `max_llm_selector_contexts` 0 / 1 / 5 / 20), only where `LLM_SELECTOR_REQUIRE_PLAN` is on | – | ✓ | ✓ | ✓ |
+| Recall LLM selector (`llm_selector`; contexts: `max_llm_selector_contexts` 0 / 1 / 5 / 20): listed only, no effect since v0.191.0 | – | ✓ | ✓ | ✓ |
 | User-fact mark (`user_fact_mark`), only where `USER_FACT_MARK_REQUIRE_PLAN` is on | – | ✓ | ✓ | ✓ |
 | Public — `set_public`, bound public API keys (`public_contexts`) | – | – | – | ✓ |
 
@@ -5270,7 +5218,6 @@ PLAN_PRO_MAX_CONTEXTS=50
 PLAN_PROMAX_MAX_CONTEXTS=2000
 PLAN_PRO_OWNED_WORKSPACE_GRANT=4      # L owners may own 1 + 4 = 5 workspaces
 PLAN_PROMAX_OWNED_WORKSPACE_GRANT=49  # XL owners may own 50
-PLAN_PRO_MAX_LLM_SELECTOR_CONTEXTS=10 # with LLM_SELECTOR_REQUIRE_PLAN=true (#2144)
 ```
 
 ### Migration `e95_1951_memories_ws_not_null` (#1951)
@@ -5892,7 +5839,7 @@ Current modes:
 | `resources` | `enforced` | `setup_resource` / new resource tokens are refused. |
 | `connectors` | `enforced` | `setup_connector` is refused. |
 | `content_chunks` | `conditional` | Turning `content_chunks_enabled` on is refused, and contexts past `max_content_chunk_contexts` are searched and written without chunks, **only** where `CONTENT_CHUNKS_REQUIRE_PLAN` is on; it defaults to off. |
-| `llm_selector` | `conditional` | Turning `llm_selector_enabled` on is refused, and contexts past `max_llm_selector_contexts` are treated as off, **only** where `LLM_SELECTOR_REQUIRE_PLAN` is on; it defaults to off. |
+| `llm_selector` | `conditional` | Listed; nothing is refused or withheld since v0.191.0 (the recall LLM selector no longer runs). |
 | `user_fact_mark` | `conditional` | Memories of a workspace without the feature are not judged and its user facts lane reads `fact` memories only (stored marks are kept, not read), **only** where `USER_FACT_MARK_REQUIRE_PLAN` is on; it defaults to off. Nothing is refused. |
 
 The modes are a property of the **code**, not of a tier, so a
@@ -5984,9 +5931,9 @@ Cost is recorded in two places, by shape:
   consolidation, importance re-evaluation) are counted here, and only here.
 - **Event-shaped: `llm_call_log`.** One row per provider call made outside a
   run: recall embeddings (`caller='recall'`, `call_type='embedding'`), the
-  recall LLM selector stage (`caller='recall'`, `call_type='completion'`,
-  `call_metadata.stage='llm_selector'`, see
-  [Recall LLM selector](#recall-llm-selector-opt-in-plan-gate-and-bounds-2144)) and the write-time
+  recall LLM selector stage of releases before v0.191.0 (`caller='recall'`,
+  `call_type='completion'`, `call_metadata.stage='llm_selector'`, see
+  [Recall LLM selector](#recall-llm-selector-no-effect-since-v01910-2144-3077)) and the write-time
   supersede check (`caller='supersede_verify'`, enabled by
   `SUPERSEDE_VERIFY_MODE=llm`).
   Each row stores its tokens, a cost snapshot priced when it is written,
@@ -6005,9 +5952,10 @@ reconciling them on every report. The per-run totals in `sleep_reports` are the
 record of Sleep cost.
 
 The admin and workspace cost dashboards combine Sleep, Memory Analysis, the
-supersede check, the recall LLM selector and the user-fact check, and each one
-appears as its own row in the *By Source* table (sources `sleep`, `analysis`,
-`supersede_verify`, `llm_selector`, `user_fact_mark`). They price the two kinds
+supersede check, the recall LLM selector (calls made before v0.191.0) and the
+user-fact check, and each one appears as its own row in the *By Source* table
+(sources `sleep`, `analysis`, `supersede_verify`, `llm_selector`,
+`user_fact_mark`). They price the two kinds
 differently: Sleep and Memory Analysis usage is priced from `llm_pricing` each
 time the dashboard is read, so a price change also changes past Sleep figures,
 while a supersede-check, selector or user-fact-check row keeps the cost it was
@@ -6351,7 +6299,7 @@ Every recall that completes logs one `recall_completed` line (also when the page
 | `qdrant_ms`, `fulltext_ms` | The dense and the BM25 search. When a recall is `degraded` (#1515), the failed arm carries its time-to-failure: `embed_ms` for `embedding_unavailable`, `qdrant_ms` for `vector_search_unavailable`; the rest of the recall ran keyword-only. |
 | `rerank_ms` | The cross-encoder rerank; absent when there was nothing to score or no active provider (never `0` for a skipped one). A rerank that failed open (`rerank_failed_open`) keeps its time-to-failure here. |
 | `hydrate_ms` | The Postgres row fetch. |
-| `select_ms` | The recall LLM selector (#2144), including its plan-gate check; absent when the stage did not run. |
+| `select_ms` | The recall LLM selector (#2144). Not emitted since v0.191.0. |
 | `finalize_ms` | Response build, explore hints, related tags, confidence and the `memory_access_events` row. |
 | `commit_ms` | The read transaction's commit, before the post-commit writes. |
 | `post_commit_ms` | The access-statistics and Hebbian writes that run after the read commits (#1985) and still delay the response. |
@@ -6589,7 +6537,7 @@ when the count could not be read.
 
 One entry per platform-paid LLM lane the deployment configures: `embedding`
 (the default embedding model), `sleep_judge`, `supersede_verify` (with
-`SUPERSEDE_VERIFY_MODE=llm`), `recall_selector`, `analysis` (with
+`SUPERSEDE_VERIFY_MODE=llm`), `analysis` (with
 `MANAGED_LLM_PROVIDER`), and `rerank` (a self-hosted reranker: `RERANK_BASE_URL`,
 or `DEFAULT_RERANKER_PROVIDER=self_hosted`). Lanes served by a workspace's own
 key are out of scope.
