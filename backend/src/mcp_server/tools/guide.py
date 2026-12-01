@@ -426,7 +426,8 @@ GUIDE_TOPICS: dict[str, str] = {
     "recall.selector": (
         "llm_selector_enabled has no effect: recall no longer runs the LLM selector, "
         "so no result is dropped or cut to passages by it and a reply never carries "
-        "selector or spans. update_search_config still accepts and stores the flag "
+        "selector or spans. update_search_config (outside the core profile: "
+        'describe_tools(["update_search_config"])) still accepts and stores the flag '
         "(llm_selector_effective is always false); it will be removed in a later release."
     ),
     "remember.tags_normalize": (
