@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 from uuid import UUID
 
-from sqlalchemy import Select, and_, case, cast, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, and_, case, cast, func, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -82,22 +82,49 @@ async def discard_pending_runs(db: AsyncSession, iid: UUID) -> None:
     )
 
 
-async def canonical_index_complete(
-    db: AsyncSession, installation: SyncInstallation, *, feed_id: UUID | None = None
-) -> bool:
-    """Current rows/deletions prove completeness even when the latest run was a no-op."""
-    context = await db.get(Context, installation.context_id)
-    if context is None:
-        return False
-    content = case(
-        (func.pg_input_is_valid(Memory.content, "jsonb"), cast(Memory.content, JSONB)), else_=None
-    )
-    live = and_(
+def feed_memory(installation: SyncInstallation) -> ColumnElement[bool]:
+    """The live memory rows of a feed record: the join the proof reads (#3069)."""
+    return and_(
         Memory.context_id == installation.context_id,
         Memory.resource_id == installation.resource_id,
         Memory.resource_doc_id == SyncRecord.doc_id,
         Memory.deleted_at.is_(None),
     )
+
+
+def memory_not_current(creator: str | ColumnElement[str]) -> ColumnElement[bool]:
+    """A joined memory row that is not the record's current indexed row (#3069).
+
+    ``creator`` is the context creator's id as text, the author every indexed
+    row carries. A context without a creator (``NULL``) makes every joined row
+    not current: no row can carry an author that does not exist.
+    """
+    content = case(
+        (func.pg_input_is_valid(Memory.content, "jsonb"), cast(Memory.content, JSONB)), else_=None
+    )
+    return or_(
+        Memory.version != 1,
+        Memory.resource_version.is_distinct_from(SyncRecord.version),
+        Memory.embedding_status != "success",
+        Memory.source != "resource_ingest",
+        Memory.user_id.is_distinct_from(creator),
+        content.is_distinct_from(SyncRecord.payload),
+    )
+
+
+async def canonical_index_complete(
+    db: AsyncSession, installation: SyncInstallation, *, feed_id: UUID | None = None
+) -> bool:
+    """Current rows/deletions prove completeness even when the latest run was a no-op.
+
+    A live record needs exactly one current row (``memory_not_current`` false),
+    a deleted record none. ``services.sync_feed_row_proof`` evaluates the same
+    two conditions per record and keeps the result for a feed's repeated reads.
+    """
+    context = await db.get(Context, installation.context_id)
+    if context is None:
+        return False
+    live = feed_memory(installation)
     invalid = await db.scalar(
         select(SyncRecord.id)
         .join(SyncFeed)
@@ -111,16 +138,7 @@ async def canonical_index_complete(
         .having(
             or_(
                 func.count(Memory.id) != 1,
-                func.bool_or(
-                    or_(
-                        Memory.version != 1,
-                        Memory.resource_version.is_distinct_from(SyncRecord.version),
-                        Memory.embedding_status != "success",
-                        Memory.source != "resource_ingest",
-                        Memory.user_id != str(context.created_by),
-                        content.is_distinct_from(SyncRecord.payload),
-                    )
-                ),
+                func.bool_or(memory_not_current(str(context.created_by))),
             )
         )
         .limit(1)

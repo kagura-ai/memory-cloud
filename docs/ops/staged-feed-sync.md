@@ -148,7 +148,9 @@ ambiguous credentials and invalid payloads receive fixed no-store errors.
 8. Worker `GET .../runs/{run}` (`results:read`) recovers lost responses.
    Besides `index_status` it returns `index_progress`
    (`{"indexed": n, "total": m}`, see
-   [Search reflection pace](#search-reflection-pace)).
+   [Search reflection pace](#search-reflection-pace)). `index_status`
+   reuses the completion check kept for the feed, as the member's run read
+   does (see [what a run read costs](sync-activity.md#what-a-run-read-costs)).
    `POST .../runs/{run}/abort` clears uncommitted payloads, retaining receipts;
    it cannot undo committed data. Repeating an identical successful commit
    returns the stored receipt; a changed commit body returns 409.
@@ -531,7 +533,10 @@ requires; an event the indexer recorded as failed is passed too, so
 or a commit that changed nothing) reads `0` of `0`, and its `index_status` can
 still be `pending` while the feed's earlier events wait: `indexed == total` is
 not a completion signal, `index_status` (`search.state` in the member's
-read) is.
+read) is. Both reads compare only the records whose rows were written since
+the feed was last checked, so polling an unchanged feed does not repeat the
+feed-wide comparison (see
+[what a run read costs](sync-activity.md#what-a-run-read-costs)).
 The owner's `GET /api/v1/resources/{resource_id}/indexer-status` carries
 `pending_events`: the resource's events after the target's cursor (all of
 them before the first run), `0` once the indexer has caught up.
