@@ -50,19 +50,15 @@ _NEW_CHECK = (
 )
 
 
-def _replace_check(check: str) -> None:
+def upgrade() -> None:
     """DROP + ADD as one ALTER TABLE: no window without a caller CHECK."""
     op.execute(
         sa.text(
-            f"ALTER TABLE {_TABLE} "
-            f"DROP CONSTRAINT IF EXISTS {_CONSTRAINT}, "
-            f"ADD CONSTRAINT {_CONSTRAINT} CHECK ({check}) NOT VALID"
+            "ALTER TABLE llm_call_log "
+            "DROP CONSTRAINT IF EXISTS valid_llm_call_log_caller, "
+            f"ADD CONSTRAINT valid_llm_call_log_caller CHECK ({_NEW_CHECK}) NOT VALID"
         )
     )
-
-
-def upgrade() -> None:
-    _replace_check(_NEW_CHECK)
     validate_constraint(_TABLE, _CONSTRAINT)
 
 
@@ -78,7 +74,13 @@ def downgrade() -> None:
     false``; re-running the upgrade validates it again.
     """
     commit_point()
-    _replace_check(_OLD_CHECK)
+    op.execute(
+        sa.text(
+            "ALTER TABLE llm_call_log "
+            "DROP CONSTRAINT IF EXISTS valid_llm_call_log_caller, "
+            f"ADD CONSTRAINT valid_llm_call_log_caller CHECK ({_OLD_CHECK}) NOT VALID"
+        )
+    )
     leftover = (
         op.get_bind()
         .execute(sa.text("SELECT 1 FROM llm_call_log WHERE caller = 'user_fact_mark' LIMIT 1"))
