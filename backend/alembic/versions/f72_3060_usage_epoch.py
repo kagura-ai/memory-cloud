@@ -9,19 +9,24 @@ older epoch has committed once a raise is visible. The retention row gains
 ``epoch`` (the current one), ``purged_through_epoch`` (the purge mark becomes
 a triple) and ``epoch_raised_at``.
 
-Steps: a commit point; the three retention columns, the retention row 1 and
-the function; ``epoch`` added with the constant default 0 (a catalog change on
-PostgreSQL 11 and later: no rewrite, no scan, existing rows read 0) and then
-given the function as its default (catalog only: a volatile default in the
-``ADD COLUMN`` itself would rewrite the table); a commit point; the index
-``ix_pmue_epoch_txid_id`` built concurrently.
+Steps: a commit point; the function; ``epoch`` added with the constant
+default 0 (a catalog change on PostgreSQL 11 and later: no rewrite, no scan,
+existing rows read 0) and then given the function as its default (catalog
+only: a volatile default in the ``ADD COLUMN`` itself would rewrite the
+table); the three retention columns and the retention row 1; a commit point;
+the index ``ix_pmue_epoch_txid_id`` built concurrently. The function comes
+first because PL/pgSQL does not resolve the body's table and column at
+creation.
 
 Locks: the commit point at the start releases the locks of the revisions
-before it in the same ``alembic upgrade``. The retention columns take a brief
-``ACCESS EXCLUSIVE`` lock on ``public_mcp_usage_retention`` (one row), and the
-two column changes a brief ``ACCESS EXCLUSIVE`` lock on
-``public_mcp_usage_events``, both under the migration ``lock_timeout``; the
-commit point after them releases both before the index build. The build holds
+before it in the same ``alembic upgrade``. The two column changes take a brief
+``ACCESS EXCLUSIVE`` lock on ``public_mcp_usage_events``, and then the
+retention columns one on ``public_mcp_usage_retention`` (one row), both under
+the migration ``lock_timeout``; the commit point after them releases both
+before the index build. Events before retention is the order in which the
+previous release's export reader (page, then purge mark) and purge (delete,
+then mark) take the two tables in one transaction, so the upgrade waits
+behind them instead of deadlocking with them. The build holds
 ``SHARE UPDATE EXCLUSIVE`` on the events table (reads and writes continue) for
 a time linear in the table, which the retention bounds; it has no
 ``lock_timeout``. No lock is taken on ``users``, ``workspaces``, ``contexts``
@@ -72,10 +77,12 @@ BEGIN
   RETURN COALESCE((SELECT epoch FROM public_mcp_usage_retention WHERE id = 1), 0);
 END $$"""
 
+# Defaults written as the f28 retention columns and the model write them
+# (``'0'``), so create_all() and ``alembic upgrade head`` store the same text.
 _RETENTION_COLUMNS = (
     "ALTER TABLE public_mcp_usage_retention "
-    "ADD COLUMN IF NOT EXISTS epoch BIGINT NOT NULL DEFAULT 0, "
-    "ADD COLUMN IF NOT EXISTS purged_through_epoch BIGINT NOT NULL DEFAULT 0, "
+    "ADD COLUMN IF NOT EXISTS epoch BIGINT NOT NULL DEFAULT '0', "
+    "ADD COLUMN IF NOT EXISTS purged_through_epoch BIGINT NOT NULL DEFAULT '0', "
     "ADD COLUMN IF NOT EXISTS epoch_raised_at TIMESTAMP WITHOUT TIME ZONE"
 )
 _DROP_EPOCH_CHECK = (
@@ -105,13 +112,16 @@ _ABOVE_EPOCH_0 = (
 def upgrade() -> None:
     # Release the earlier revisions' locks before waiting for our own.
     commit_point()
+    # No table lock; the body is resolved at the first call, not here.
+    op.execute(sa.text(_EPOCH_FUNCTION))
+    # Events before retention: the order the previous release's reader and
+    # purge take the two tables in one transaction (no deadlock with them).
+    op.execute(sa.text(_ADD_EVENT_EPOCH))
+    op.execute(sa.text(_SET_EVENT_DEFAULT))
     op.execute(sa.text(_RETENTION_COLUMNS))
     op.execute(sa.text(_DROP_EPOCH_CHECK))
     op.execute(sa.text(_ADD_EPOCH_CHECK))
     op.execute(sa.text(_RETENTION_ROW))
-    op.execute(sa.text(_EPOCH_FUNCTION))
-    op.execute(sa.text(_ADD_EVENT_EPOCH))
-    op.execute(sa.text(_SET_EVENT_DEFAULT))
     # Release ACCESS EXCLUSIVE on the events table before the index build.
     commit_point()
     invalid = index_is_invalid(_INDEX)

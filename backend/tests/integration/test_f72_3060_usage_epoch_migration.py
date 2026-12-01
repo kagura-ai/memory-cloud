@@ -11,11 +11,19 @@
    leftover of the index (an interrupted concurrent build) is rebuilt.
 3. The downgrade refuses while the stored epoch or any event's epoch is
    above 0, and otherwise removes everything the upgrade added.
+4. The upgrade locks the events table before the retention table, the order
+   the previous release's reader and purge take them in one transaction: a
+   reader that has read the events table and then reads the retention row
+   while the upgrade waits does not deadlock with it, and the upgrade
+   completes once the reader commits.
 
 Not executed in the local unit run — needs the DB container.
 """
 
 from __future__ import annotations
+
+import threading
+import time
 
 import pytest
 from sqlalchemy import text
@@ -86,8 +94,9 @@ def _assert_upgraded(conn: Connection) -> None:
     assert events["epoch"][:2] == ("NO", "bigint")
     assert events["epoch"][2] == "public_mcp_usage_epoch()"
     retention = _columns(conn, "public_mcp_usage_retention")
-    assert retention["epoch"] == ("NO", "bigint", "0")
-    assert retention["purged_through_epoch"] == ("NO", "bigint", "0")
+    # Written as the f28 retention columns are, so create_all() matches.
+    assert retention["epoch"] == ("NO", "bigint", "'0'::bigint")
+    assert retention["purged_through_epoch"] == ("NO", "bigint", "'0'::bigint")
     assert retention["epoch_raised_at"][:2] == ("YES", "timestamp without time zone")
     assert _index_valid(conn) is True
     assert "(epoch, txid, id)" in (_index_columns(conn) or "")
@@ -174,6 +183,61 @@ def test_f72_upgrade_rerun_and_downgrade() -> None:
             assert conn.scalar(text("SELECT count(*) FROM public_mcp_usage_events")) == 1
 
         _upgrade_to(REVISION)
+        with engine.begin() as conn:
+            _assert_upgraded(conn)
+    finally:
+        try:
+            _reset_alembic_state()
+            _upgrade_to("head")
+        finally:
+            engine.dispose()
+
+
+def _upgrade_waits_on_events(conn: Connection) -> bool:
+    return bool(
+        conn.scalar(
+            text(
+                "SELECT count(*) FROM pg_locks WHERE NOT granted "
+                "AND relation = CAST('public_mcp_usage_events' AS regclass)"
+            )
+        )
+    )
+
+
+def test_f72_upgrade_takes_events_before_retention() -> None:
+    _reset_alembic_state()
+    engine = _sync_engine()
+    errors: list[BaseException] = []
+
+    def upgrade() -> None:
+        try:
+            _upgrade_to(REVISION)
+        except BaseException as exc:  # noqa: BLE001 — reported by the assertion below
+            errors.append(exc)
+
+    try:
+        _upgrade_to(BEFORE)
+        upgrader = threading.Thread(target=upgrade)
+        with engine.connect() as reader, engine.connect() as watcher:
+            tx = reader.begin()
+            # The previous release's page statement, then (below) its stats
+            # statement, in one transaction; the purge's DELETE and mark
+            # upsert take the same two tables in the same order.
+            reader.execute(text("SELECT count(*) FROM public_mcp_usage_events"))
+            upgrader.start()
+            deadline = time.monotonic() + 4.0
+            while not _upgrade_waits_on_events(watcher):
+                assert time.monotonic() < deadline, "the upgrade never waited on the events table"
+                time.sleep(0.05)
+            # Longer than deadlock_timeout (1s): a cycle would be detected now.
+            time.sleep(1.5)
+            reader.execute(
+                text("SELECT purged_through_txid FROM public_mcp_usage_retention WHERE id = 1")
+            )
+            tx.commit()
+        upgrader.join(60)
+        assert not upgrader.is_alive()
+        assert errors == []
         with engine.begin() as conn:
             _assert_upgraded(conn)
     finally:
