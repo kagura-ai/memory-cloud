@@ -329,6 +329,7 @@ def render_instructions(
     tool_names: frozenset[str] | None,
     head: str | None = None,
     tail: str = "",
+    short_tail: str = "",
 ) -> str:
     """The MCP ``instructions`` string: the base text, then the digest if any.
 
@@ -341,7 +342,8 @@ def render_instructions(
     built on; ``base`` is what a connection without a digest receives. The
     digest is fitted to ``INSTRUCTIONS_CAPS.total_chars`` exactly as without a
     ``tail``; ``tail`` then follows after a blank line only when the whole
-    string still fits, so it never costs an entry.
+    string still fits, so it never costs an entry. #3088: when ``tail`` does
+    not fit, ``short_tail`` follows instead under the same rule.
     """
     lead = base if head is None else head
     if entries is not None and entries.workspace_suspended:
@@ -367,8 +369,9 @@ def render_instructions(
     if not body:
         return base
     text = prefix + "\n".join(body)
-    if tail and len(text) + 2 + len(tail) <= caps.total_chars:
-        return f"{text}\n\n{tail}"
+    for ending in (tail, short_tail):
+        if ending and len(text) + 2 + len(ending) <= caps.total_chars:
+            return f"{text}\n\n{ending}"
     return text
 
 

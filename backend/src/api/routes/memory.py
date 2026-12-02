@@ -536,6 +536,7 @@ async def guardrail_digest(
         SERVER_INSTRUCTIONS_BASE,
         SERVER_INSTRUCTIONS_HOWTO,
         USER_FACTS_TYPING,
+        USER_FACTS_TYPING_SENTENCE,
     )
     from services.guardrail_digest import (
         EXPORT_CAPS,
@@ -598,14 +599,16 @@ async def guardrail_digest(
             # above still decides the uniform 404 and the version header.
             body = SERVER_INSTRUCTIONS_BASE
         else:
-            # #3068: the digest is built on the how-to and the typing sentence
-            # follows it when it fits, as ``build_instructions`` serves it.
+            # #3068: the digest is built on the how-to and the typing text
+            # follows it when it fits (#3088: else the typing sentence alone),
+            # as ``build_instructions`` serves it.
             body = render_instructions(
                 SERVER_INSTRUCTIONS_BASE,
                 entries,
                 tool_names=tool_view_names(query),
                 head=SERVER_INSTRUCTIONS_HOWTO,
                 tail=USER_FACTS_TYPING,
+                short_tail=USER_FACTS_TYPING_SENTENCE,
             )
         media_type = "text/plain"
 
