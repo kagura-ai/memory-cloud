@@ -1644,10 +1644,6 @@ async def handle_recall(
                     context_workspace_id=current_context.workspace_id,
                     context_ids=cross_context_ids,
                     content_trusted_only=content_trusted_only,
-                    # #2144: this tool is the only caller that allows the
-                    # LLM selector; it runs where the context's flag is
-                    # effective.
-                    llm_selector=True,
                     # #2728: may add Sleep-indexed one-hop candidates when
                     # RECALL_RELATED_INDEX_ENABLED is set.
                     related_index=True,

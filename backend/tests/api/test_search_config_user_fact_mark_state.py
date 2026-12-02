@@ -72,23 +72,18 @@ async def test_a_put_answers_after_a_failed_read():
     must not turn it into an error."""
     from api.routes.context_search_config import build_search_config_response
     from services.content_chunk_policy import ContentChunksStatus
-    from services.llm_selector_policy import LLMSelectorStatus
 
     repo = MagicMock()
     repo.content_chunk_backfill_pending = AsyncMock(return_value=0)
     perms = MagicMock()
     perms.check_context_owner = AsyncMock()
     chunks = ContentChunksStatus(stored=False, supported=True, gated=False, in_use=0)
-    selector = LLMSelectorStatus(stored=False, gated=False, in_use=0)
     with (
         patch("services.user_fact_mark.mark_enabled", return_value=True),
         patch(f"{_POLICY}.mark_gated", return_value=True),
         patch(f"{_POLICY}.context_plan_name", AsyncMock(side_effect=RuntimeError("x"))),
         patch(
             "api.routes.context_search_config.content_chunks_status", AsyncMock(return_value=chunks)
-        ),
-        patch(
-            "api.routes.context_search_config.llm_selector_status", AsyncMock(return_value=selector)
         ),
         patch("api.routes.context_search_config.chunk_points_supported", return_value=True),
     ):

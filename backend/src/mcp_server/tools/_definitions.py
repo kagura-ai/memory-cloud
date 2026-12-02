@@ -1225,7 +1225,7 @@ Returns: {status, message, context_id, config: {semantic_weight, bm25_weight, fe
                     },
                     "llm_selector_enabled": {
                         "type": "boolean",
-                        "description": "A small model (the deployment's judge model) keeps only the results that answer the query and cuts their content to the verbatim passages that do; off by default. Memory text of this context is then sent to that model at recall time. Context owner or workspace owner/admin; where gated by plan, needs the llm_selector feature and a free slot (llm_selector_effective says whether it is acted on).",
+                        "description": "Deprecated, no effect: recall no longer runs the LLM selector, whatever this is set to. Still accepted and stored (changing the stored value takes the context owner or a workspace owner/admin); llm_selector_effective in the result is always false. The argument will be removed in a later release: stop sending it.",
                     },
                     "user_facts_lane": {
                         "type": "boolean",

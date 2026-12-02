@@ -517,6 +517,7 @@ class FoldedVersions(TZAwareBaseModel):
 
 
 # #2144: the recall LLM selector's reasons for returning the unselected page.
+# #3077: never set; removed with the field.
 SelectorReason = Literal[
     "timeout",
     "provider_error",
@@ -541,6 +542,7 @@ class SpanRef(BaseModel):
     end: int
 
 
+# #3077: never set; removed with the field.
 class SelectorReport(BaseModel):
     """#2144: what the recall LLM selector did to this page.
 
@@ -622,6 +624,7 @@ class MemoryResponse(TZAwareBaseModel):
     # #2144: set only when the recall LLM selector cut this row's content to
     # verbatim passages: ``content`` is those passages joined with " … " and
     # spans are their offsets in the stored content. MCP recall only.
+    # #3077: never set; removed with the field.
     spans: list[SpanRef] | None = None
     # #3004: set only by recall with order="date": the row's day (YYYY-MM-DD,
     # UTC) and where it came from. Absent from every body otherwise, explore's
@@ -964,6 +967,7 @@ class RecallResponse(BaseModel):
     selection_evidence: dict[str, Any] | None = Field(default=None, exclude=True)
     # #2144: the recall LLM selector's report — None (absent) unless the MCP
     # recall ran, or was refused, the stage on a context with the flag on.
+    # #3077: never set; removed with the field.
     selector: SelectorReport | None = None
     # #2754: one line pointing at the MCP ``list`` tool for a tag the candidate
     # pool holds more of than the page shows. Set only for the MCP recall tool
@@ -2086,57 +2090,44 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
     )
     # Issue #2144: the recall LLM selector opt-in. llm_selector_enabled is the
     # STORED value (a client echoing an effective false back would turn it
-    # off); the server-computed fields below say whether it is acted on.
+    # off). #3077: recall no longer runs the selector; the fields below are
+    # fixed and go with the field.
     llm_selector_enabled: bool = Field(
         default=False,
         description=(
-            "Recall LLM selector opt-in: an MCP recall may send this context's "
-            "summaries and attached content to the deployment's judge model, which "
-            "keeps the results that answer the query and cuts their content to "
-            "verbatim passages"
+            "Deprecated, no effect: the stored value. Recall no longer runs the "
+            "LLM selector. Will be removed in a later release."
         ),
     )
     llm_selector_effective: bool = Field(
         default=False,
         description=(
-            "Whether recall acts on llm_selector_enabled: on, and, where the "
-            "deployment gates it by plan (LLM_SELECTOR_REQUIRE_PLAN), a plan with the "
-            "llm_selector feature on which this context is among the earliest-enabled "
-            "max_llm_selector_contexts"
+            "Always false: recall no longer runs the LLM selector. Will be "
+            "removed in a later release."
         ),
     )
     llm_selector_limit: int | None = Field(
         default=None,
-        description=(
-            "The workspace plan's max_llm_selector_contexts (0 without the "
-            "llm_selector feature); null when the deployment does not gate the "
-            "selector by plan"
-        ),
+        description="Always null. Will be removed in a later release.",
     )
     llm_selector_in_use: int = Field(
         default=0,
-        description=(
-            "Live contexts of the workspace with llm_selector_enabled on, this one "
-            "included when it is on"
-        ),
+        description="Always 0. Will be removed in a later release.",
     )
     llm_selector_disabled_reason: Literal["permission", "plan", "cap"] | None = Field(
         default=None,
         description=(
-            "Why the toggle cannot be turned on (flag off) or why the selector is "
-            "inactive (flag on): plan (the plan lacks llm_selector), cap "
-            "(max_llm_selector_contexts reached), or permission (nothing else "
-            "blocks, but only the context owner or a workspace owner/admin may "
-            "change it); null when nothing blocks"
+            "permission when the caller may not change the stored "
+            "llm_selector_enabled, otherwise null; plan and cap are no longer "
+            "reported. Will be removed in a later release."
         ),
     )
     llm_selector_can_change: bool = Field(
         default=False,
         description=(
-            "Whether the caller may change llm_selector_enabled: the context owner "
-            "or a workspace owner/admin, and, to turn it on where gated by plan, the "
-            "plan's feature and a free slot under its cap. Turning it off is always "
-            "allowed"
+            "Whether the caller may change the stored llm_selector_enabled: the "
+            "context owner or a workspace owner/admin. Will be removed in a later "
+            "release."
         ),
     )
     # Issue #3076: computed by the server, independent of user_facts_lane.
@@ -2240,16 +2231,14 @@ class ContextSearchConfigUpdate(BaseModel):
         "refused (422)",
     )
     # Issue #2144: optional (default-preserving via exclude_unset in the repo).
+    # #3077: no effect; still accepted and stored until the field is removed.
     llm_selector_enabled: bool = Field(
         default=False,
-        description="Recall LLM selector opt-in: an MCP recall may send this "
-        "context's summaries and attached content to the deployment's judge model, "
-        "which keeps the results that answer the query and cuts their content to "
-        "verbatim passages. Changing it takes the context owner or a workspace "
-        "owner/admin (403 for an editor); sending the stored value is a no-op. "
-        "Where the deployment gates it by plan (LLM_SELECTOR_REQUIRE_PLAN), turning "
-        "it on needs the llm_selector feature (403 FEAT-001) and a free slot under "
-        "max_llm_selector_contexts (429 QUOTA-001)",
+        description="Deprecated, no effect: recall no longer runs the LLM selector. "
+        "Still accepted and stored; changing the stored value takes the context "
+        "owner or a workspace owner/admin (403 for an editor) and sending the "
+        "stored value is a no-op. No plan or cap check applies. The field will be "
+        "removed in a later release: stop sending it.",
     )
 
     @model_validator(mode="after")

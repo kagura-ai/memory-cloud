@@ -652,25 +652,6 @@ def _recall_audit_metadata(
     return metadata or None
 
 
-def _without_dropped_rows(
-    search_results: list[dict],
-    memories: Mapping[str, Any],
-    page: list[MemoryResponse],
-    kept: list[MemoryResponse],
-) -> list[dict]:
-    """The candidate pool minus the page rows the #2144 selector dropped.
-
-    Dropped = on the page before selection, not after. Candidates beyond the
-    page stay: the selector never judged them.
-    """
-    dropped = {r.memory_id for r in page} - {r.memory_id for r in kept}
-    return [
-        sr
-        for sr in search_results
-        if (memory := memories.get(sr["id"])) is None or memory.id not in dropped
-    ]
-
-
 def _hit_rank_score(hit: Mapping[str, Any]) -> float:
     """The score a hit ranks by: ``hybrid_score`` (the reranker writes its own
     score there), else ``score`` (a semantic- or keyword-only search)."""
@@ -6370,87 +6351,6 @@ class MemoryService:
             )
         return responses
 
-    async def _recall_apply_llm_selector(
-        self,
-        request: RecallRequest,
-        responses: list[MemoryResponse],
-        *,
-        llm_selector: bool,
-        search_config: Any,
-        cross_context: bool,
-        selection_config: RecallSelectionConfig | None,
-        degradation: dict[str, Any],
-        user_id: str,
-        context_id: UUID,
-        effective_workspace_id: UUID,
-        timings: RecallTimings,
-    ) -> tuple[list[MemoryResponse], SelectorReport | None]:
-        """Run the #2144 LLM selector over the built page when it applies.
-
-        Checked cheapest first; any miss returns the page unchanged and no
-        report (the envelope then has no ``selector`` key):
-
-        1. the caller opted in (``llm_selector`` — only the MCP recall tool);
-        2. a single-context recall whose prefetched search config has
-           ``llm_selector_enabled`` stored on;
-        3. at least one row carries content (``full`` >= 1) — selecting among
-           summaries alone saves nothing;
-        4. not ``include_superseded`` (audit mode shows the raw page), not the
-           #1306 evaluation seam, not a degraded (keyword-only) search;
-        5. the plan gate says the flag is effective — otherwise
-           ``{applied: false, reason: "inactive"}`` (also when the plan lookup
-           itself failed: ``llm_selector_effective`` fails closed and logs
-           ``llm_selector_status_load_failed``).
-
-        The stage itself (:func:`services.recall_selector.run_selector`) never
-        raises; its failures come back as ``{applied: false, reason}`` with the
-        page unchanged. It is timed as the ``select`` stage.
-
-        Returns:
-            The page to ship and the report (None when the stage did not apply).
-        """
-        if not llm_selector or cross_context:
-            return responses, None
-        if getattr(search_config, "llm_selector_enabled", False) is not True:
-            return responses, None
-        if effective_full(request.full, request.k) < 1 or not any(r.content for r in responses):
-            return responses, None
-        if request.include_superseded or selection_config is not None:
-            return responses, None
-        if degradation.get("degraded"):
-            return responses, None
-
-        from config.settings import get_settings
-        from services.llm_selector_policy import llm_selector_effective
-        from services.recall_selector import run_selector
-
-        with timings.stage("select"):
-            if not await llm_selector_effective(self.db, context_id, stored=True):
-                logger.info("recall_selector_inactive", context_id=str(context_id))
-                return responses, SelectorReport(applied=False, reason="inactive")
-            try:
-                result = await run_selector(
-                    self.db,
-                    query=request.query,
-                    responses=responses,
-                    user_id=user_id,
-                    workspace_id=str(effective_workspace_id),
-                    context_id=str(context_id),
-                    settings=get_settings(),
-                    # The page is read-only (#1985) and recall commits right
-                    # after this stage: commit before the round trip so the
-                    # connection is not held idle in transaction (#2070 rule).
-                    release_db_before_call=True,
-                )
-            except Exception as exc:  # noqa: BLE001 — the stage must never fail a recall
-                logger.warning(
-                    "recall_selector_failed_open",
-                    reason="provider_error",
-                    error_type=type(exc).__name__,
-                )
-                return responses, SelectorReport(applied=False, reason="provider_error")
-        return result.responses, result.report
-
     async def _recall_trusted_context_ids(self, context_ids: set[UUID]) -> set[UUID]:
         """The ids among ``context_ids`` whose context is trusted (#2124).
 
@@ -7281,7 +7181,6 @@ class MemoryService:
         *,
         capacity_gate: bool = True,
         content_trusted_only: bool = False,
-        llm_selector: bool = False,
         supersede_acceptance: bool = True,
         related_index: bool = False,
         list_hint: bool = False,
@@ -7325,10 +7224,6 @@ class MemoryService:
                 CWE-639 / OWASP A01).
             content_trusted_only: #2124 only trusted rows may carry content
                 (the MCP tool's defaulted ``full``).
-            llm_selector: #2144 the caller allows the LLM selector stage. Only
-                the MCP recall tool passes True; the stage then runs when the
-                context's flag is effective (see
-                :meth:`_recall_apply_llm_selector`).
             supersede_acceptance: #2508 each row's ``supersede_candidate``
                 carries the caller's ``acceptance``. False where nobody can
                 act on it: a share-key read (the principal is the key's
@@ -7768,34 +7663,10 @@ class MemoryService:
                 supersede_acceptance=supersede_acceptance,
             )
 
-        # #2144: the opt-in LLM selector over the page that would ship — after
-        # fold, rerank, the selection plan and the #2124 content rule, before
-        # the commit, so access stats and the audit row describe the selected
-        # page. None (no ``selector`` key) unless the stage ran or was refused.
-        built_page = responses
-        responses, selector_report = await self._recall_apply_llm_selector(
-            request,
-            responses,
-            llm_selector=llm_selector,
-            search_config=search_config,
-            cross_context=bool(context_ids),
-            selection_config=selection_config,
-            degradation=degradation,
-            user_id=user_id,
-            context_id=current_context_id,
-            effective_workspace_id=effective_workspace_id,
-            timings=timings,
-        )
-        # Rows the selector judged irrelevant do not feed the Hebbian pass.
-        # confidence keeps reading the whole pool: it is the search's signal,
-        # and selector.dropped reports what the model removed.
         hebbian_pool = search_results
-        if selector_report is not None and selector_report.applied and selector_report.dropped:
-            hebbian_pool = _without_dropped_rows(hebbian_pool, memories, built_page, responses)
         # #2754: the pool the opt-in hint counts — the query's own candidates
-        # after every subtractive gate, without the rows the selector judged
-        # irrelevant and without the related-index extras (not hits for the
-        # query, like confidence's baseline_pool). None: no hint.
+        # after every subtractive gate, without the related-index extras (not
+        # hits for the query, like confidence's baseline_pool). None: no hint.
         list_hint_pool: list[dict] | None = None
         if list_hint and not context_ids and not degradation.get("degraded"):
             list_hint_pool = hebbian_pool
@@ -7881,7 +7752,6 @@ class MemoryService:
                 degradation=degradation,
                 timings=timings,
                 context_count=context_count,
-                selector=selector_report,
                 baseline_pool=baseline_pool,
                 list_hint_pool=list_hint_pool,
             )
@@ -9486,12 +9356,11 @@ class MemoryService:
 
         The pool is ``search_results`` before the top-k cut: the hits that passed
         the filters, the binding and the supersede shadowing and fold, the same
-        as the page, minus the rows the LLM selector dropped and the
-        related-index extras. Only hits still in ``memories`` count (one that
+        as the page, minus the related-index extras. Only hits still in ``memories`` count (one that
         hydrated to nothing cannot be in a reply). Reads no row and runs no query.
 
         Args:
-            responses: The page that ships (after the LLM selector, if any).
+            responses: The page that ships.
             search_results: The candidate pool the page was cut from.
             memories: The hydrated, binding-filtered hit id -> Memory map.
 

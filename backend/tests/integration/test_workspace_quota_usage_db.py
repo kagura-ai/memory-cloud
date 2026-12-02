@@ -106,7 +106,8 @@ async def test_quota_counts_stay_in_workspace_and_use_live_populations(db_sessio
     }
     assert result["contexts"].used == 1
     assert result["content_chunks"].used == 1
-    assert result["llm_selector"].used == 1
+    # #3077: the selector meter is no longer listed.
+    assert "llm_selector" not in result
     assert result["members"].used == 3  # Owner plus two unexpired invitations.
     assert result["connectors"].used == 1
     assert result["resource_tokens"].used == 1

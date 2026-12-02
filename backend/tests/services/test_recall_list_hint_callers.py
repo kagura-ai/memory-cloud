@@ -1,13 +1,13 @@
 """#2754: who gets the recall ``hint`` and which candidates it counts.
 
 The hint names the MCP ``list`` tool, so it is opt-in per caller exactly like
-``llm_selector`` and ``related_index``: only the MCP recall tool passes
+``related_index``: only the MCP recall tool passes
 ``list_hint=True``. Share-key, REST, bootstrap and ``forget(query=...)`` never
 compute it, and ``RecallResponse`` never serialises it into a REST body.
 
 Driven through the real ``MemoryService.recall`` (IO boundaries stubbed): the
-pool it counts is the query's own candidates minus the rows the LLM selector
-dropped and minus the related-index extras, which are not hits for the query.
+pool it counts is the query's own candidates minus the related-index extras,
+which are not hits for the query.
 """
 
 from __future__ import annotations
@@ -27,10 +27,8 @@ from models.schemas import (
     MemoryResponse,
     RecallRequest,
     RecallResponse,
-    SelectorReport,
 )
 from services.memory_service import MemoryService
-from services.recall_selector import SelectorResult
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 
@@ -126,33 +124,6 @@ class TestTheRealRecall:
         page = [_row(["trip"])]
         result = await _recall(_service(page, [["trip"], ["trip"]]))
         assert result.hint is None
-
-    async def test_rows_the_selector_dropped_do_not_count(self, hint_on: None) -> None:
-        page = [_row(["trip"]), _row(["trip"]), _row(["trip"])]
-
-        def selected(*_a: Any, **kw: Any) -> SelectorResult:
-            rows = kw["responses"]
-            return SelectorResult(
-                responses=[rows[0]],
-                report=SelectorReport(
-                    applied=True,
-                    model="m",
-                    kept=1,
-                    dropped=2,
-                    dropped_memory_ids=[r.memory_id for r in rows[1:]],
-                ),
-            )
-
-        with (
-            patch("services.recall_selector.run_selector", new=AsyncMock(side_effect=selected)),
-            patch(
-                "services.llm_selector_policy.llm_selector_effective",
-                new=AsyncMock(return_value=True),
-            ),
-        ):
-            result = await _recall(_service(page, [["trip"]]), llm_selector=True, list_hint=True)
-        # The pool without the two dropped rows: the shown row + the one beyond.
-        assert result.hint == _hint("trip", 2, 1)
 
     async def test_related_index_extras_do_not_count(self, hint_on: None) -> None:
         page = [_row(["trip"])]

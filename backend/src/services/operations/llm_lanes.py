@@ -24,7 +24,7 @@ The lanes:
 | ``embedding`` | always | ``llm_call_log`` recall query embeddings |
 | ``sleep_judge`` | the judge provider is set | Sleep reports' usage rows |
 | ``supersede_verify`` | + ``SUPERSEDE_VERIFY_MODE=llm`` | ``llm_call_log`` judge rows |
-| ``recall_selector`` | the judge provider is set | ``llm_call_log`` selector rows |
+| ``recall_selector`` | not configured since #3077 (ledger rows of earlier releases remain) | ``llm_call_log`` selector rows |
 | ``analysis`` | ``MANAGED_LLM_PROVIDER`` is set | Analysis reports' usage rows |
 | ``rerank`` | a self-hosted platform reranker | not ledgered (``usage_recorded: false``) |
 
@@ -72,7 +72,7 @@ _LOCAL_TIMEOUTS_SQL = text(
     "SELECT set_config('lock_timeout', '2000', true), set_config('statement_timeout', '5000', true)"
 )
 
-_JUDGE_LANES: tuple[LlmLane, ...] = ("sleep_judge", "supersede_verify", "recall_selector")
+_JUDGE_LANES: tuple[LlmLane, ...] = ("sleep_judge", "supersede_verify")
 
 
 @dataclass(frozen=True)

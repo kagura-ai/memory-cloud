@@ -256,10 +256,9 @@ export const GATE_SPECS = {
   // names the wire refusals (FEAT-001 `content_chunks`, QUOTA-001
   // `content_chunk_contexts`).
   content_chunks: {},
-  // #2144: same shape as `content_chunks` — gated by plan only where the
-  // deployment sets LLM_SELECTOR_REQUIRE_PLAN; the search-config response's
-  // `llm_selector_disabled_reason` is the pre-check, and this key names the
-  // wire refusals (FEAT-001 `llm_selector`, QUOTA-001 `llm_selector_contexts`).
+  // #2144 / #3077: the server no longer sends these refusals (the recall LLM
+  // selector is off). The key and the `llm_selector_contexts` mapping below
+  // stay while the server lists that quota type.
   llm_selector: {},
 } as const satisfies Record<string, GateSpec>;
 

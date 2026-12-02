@@ -133,8 +133,8 @@ class PlanTierFeature(BaseModel):
     # sets CONTENT_CHUNKS_REQUIRE_PLAN — see ``feature_enforcement``.
     max_content_chunk_contexts: int
     # Issue #2144: contexts that may have the recall LLM selector active (0
-    # when the tier lacks ``llm_selector``). Enforced only where the
-    # deployment sets LLM_SELECTOR_REQUIRE_PLAN — see ``feature_enforcement``.
+    # when the tier lacks ``llm_selector``). #3077: still reported, limits
+    # nothing (recall no longer runs the selector).
     max_llm_selector_contexts: int
     analysis_runs_per_day: int
     sleep_enabled_contexts_limit: int

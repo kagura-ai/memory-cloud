@@ -13,7 +13,6 @@ from models.config import ContextSearchConfig
 from models.resource import ResourceToken, WorkspaceConnector
 from services.analysis.query_service import get_today_analysis_count
 from services.content_chunk_policy import content_chunk_context_limit, content_chunks_gated
-from services.llm_selector_policy import llm_selector_context_limit, llm_selector_gated
 from services.permission_service import PermissionService
 from services.plan_seats import live_contexts
 from services.storage_quota_service import get_current_storage_usage
@@ -76,7 +75,6 @@ async def build_workspace_quota_usage(
                 configured_contexts(ContextSearchConfig.content_chunks_enabled).label(
                     "content_chunks"
                 ),
-                configured_contexts(ContextSearchConfig.llm_selector_enabled).label("llm_selector"),
             )
         )
     ).one()
@@ -165,11 +163,6 @@ async def build_workspace_quota_usage(
             limit=content_chunk_context_limit(workspace.plan_name)
             if content_chunks_gated()
             else None,
-        ),
-        QuotaUsage(
-            id="llm_selector",
-            used=counts.llm_selector,
-            limit=llm_selector_context_limit(workspace.plan_name) if llm_selector_gated() else None,
         ),
     ]
     for mode in ("mcp", "rest", "public"):

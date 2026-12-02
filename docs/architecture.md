@@ -151,7 +151,6 @@ Results A       Results B
 - **Modes**: `search_mode` = `hybrid` (default), `semantic` or `keyword`; a context can opt into the deterministic query router (`routing_mode`)
 - **Reranking**: off by default (`use_rerank`); when on, Voyage `rerank-2` by default, or Cohere or a self-hosted reranker (`backend/src/services/reranker_service.py`); plan-gated
 - **Embedding**: OpenAI by default; Cohere, Hugging Face and self-hosted (Ollama / vLLM) providers are supported (`EMBEDDING_PROVIDER`)
-- **Recall LLM selector**: an opt-in, plan-gated LLM pass that picks from the candidates (`backend/src/services/recall_selector.py`)
 
 ## Neural Memory Engine
 

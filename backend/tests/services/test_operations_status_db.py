@@ -230,7 +230,6 @@ class TestConfiguredLanes:
             "embedding",
             "sleep_judge",
             "supersede_verify",
-            "recall_selector",
             "analysis",
             "rerank",
         ]

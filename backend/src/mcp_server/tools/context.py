@@ -145,16 +145,11 @@ async def handle_get_context_info(
                     )
                 )
                 search_config = config_result.scalar_one_or_none()
-                # #2144: the recall LLM selector, stored and acted on (one
-                # fail-closed read; none with the flag off or the gate off).
-                from services.llm_selector_policy import llm_selector_effective
+                # #2144: the stored flag; never acted on since #3077.
                 from services.search_service import resolve_fusion, stored_fusion
 
                 selector_stored = (
                     search_config is not None and search_config.llm_selector_enabled is True
-                )
-                selector_effective = await llm_selector_effective(
-                    db, current_context.id, stored=selector_stored
                 )
                 # #3076: whether the user-fact mark runs for the context's
                 # workspace; the key is left out when the plan read failed.
@@ -195,7 +190,8 @@ async def handle_get_context_info(
                         "fusion": stored_fusion(search_config),
                         "fusion_effective": resolve_fusion(search_config, _settings.hybrid_fusion),
                         "llm_selector_enabled": selector_stored,
-                        "llm_selector_effective": selector_effective,
+                        # #3077: recall no longer runs the selector
+                        "llm_selector_effective": False,
                         # #3014: the user facts lane switch.
                         "user_facts_lane": getattr(search_config, "user_facts_lane", False) is True,
                         **({"user_fact_mark_state": mark_state} if mark_state is not None else {}),

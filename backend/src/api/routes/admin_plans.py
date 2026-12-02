@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.dependencies import require_admin as auth_require_admin
-from config.plan_tiers import PLAN_ORDER, PLAN_TIERS, get_plan_tier, has_feature
+from config.plan_tiers import PLAN_ORDER, PLAN_TIERS, PlanTier, get_plan_tier, has_feature
 from config.retention import (
     OPERATION_HISTORY_MAX_RETENTION_BONUS_DAYS,
     OPERATION_HISTORY_RETENTION_DAYS,
@@ -43,10 +43,6 @@ from models.resource import WorkspaceAddon  # Issue #665: row-based admin grants
 from services.addon_calculator_service import ADDON_UNIT_VALUES, AddonCalculatorService
 from services.content_chunk_policy import content_chunk_context_limit
 from services.effective_quota_service import EffectiveQuotaService
-from services.llm_selector_policy import (
-    contexts_losing_llm_selector,
-    llm_selector_context_limit,
-)
 from services.memory_counts import count_live_memories, live_memory_counts_by_workspace
 from utils import db_transaction
 from utils.datetime import to_utc_iso, utcnow
@@ -346,6 +342,26 @@ class AddonCacheDriftEntry(BaseModel):
     expected_value: int
 
 
+def effective_llm_selector_contexts(plan_tier: PlanTier) -> int:
+    """The effective ``max_llm_selector_contexts`` of the workspace quota answer.
+
+    #2144 / #3077: 0 on a tier without the ``llm_selector`` feature, whatever
+    its per-plan setting; the tier's value otherwise, never below 0 (the
+    ``PLAN_<KEY>_MAX_LLM_SELECTOR_CONTEXTS`` overrides have no lower bound).
+    The value limits nothing since #3077; the answer keeps it until the field
+    is removed.
+
+    Args:
+        plan_tier: The workspace's plan tier.
+
+    Returns:
+        The reported number of contexts (0 or more).
+    """
+    if "llm_selector" not in plan_tier.features:
+        return 0
+    return max(0, int(plan_tier.max_llm_selector_contexts))
+
+
 class PlanTierInfo(BaseModel):
     """Plan tier configuration served to the admin tiers comparison table.
 
@@ -626,9 +642,8 @@ async def update_workspace_plan(
         contexts whose content chunk vectors go inactive under the new plan
         (#2103; their flag and chunk points are kept; empty where
         CONTENT_CHUNKS_REQUIRE_PLAN is off), and ``llm_selector_deactivated``:
-        the ids of the contexts whose recall LLM selector goes inactive
-        (#2144; their flag is kept; empty where LLM_SELECTOR_REQUIRE_PLAN is
-        off)
+        always empty since #3077 (recall no longer runs the LLM selector; the
+        key stays until the field is removed)
 
     Raises:
         404: Workspace not found
@@ -759,21 +774,6 @@ async def update_workspace_plan(
                 context_ids=[str(context_id) for context_id in chunks_deactivated],
             )
 
-        # Issue #2144: the same report for the recall LLM selector. The stored
-        # flag is kept; empty where LLM_SELECTOR_REQUIRE_PLAN is off.
-        selector_deactivated = await contexts_losing_llm_selector(
-            db, workspace.id, old_plan, request.plan_name
-        )
-        if selector_deactivated:
-            logger.info(
-                "llm_selector_deactivated_by_plan",
-                workspace_id=str(workspace_id),
-                old_plan=old_plan,
-                new_plan=request.plan_name,
-                count=len(selector_deactivated),
-                context_ids=[str(context_id) for context_id in selector_deactivated],
-            )
-
         # #2918: owned-workspace slots, under the row lock, in every mode
         # after the flush. A change that may lower the owner's allowance
         # answers 409 ``workspace_slots_busy`` when the owner's slot lock
@@ -806,7 +806,8 @@ async def update_workspace_plan(
         return {
             "message": f"Plan changed from {old_plan} to {request.plan_name}",
             "content_chunks_deactivated": [str(context_id) for context_id in chunks_deactivated],
-            "llm_selector_deactivated": [str(context_id) for context_id in selector_deactivated],
+            # #2144 / #3077: always empty; the key goes with the field.
+            "llm_selector_deactivated": [],
         }
 
 
@@ -1136,8 +1137,9 @@ async def get_workspace_quotas(
                 history_retention_days=workspace.effective_history_retention_days,
                 # #2103: no addon column; 0 when the tier lacks content_chunks.
                 max_content_chunk_contexts=content_chunk_context_limit(workspace.plan_name),
-                # #2144: likewise; 0 when the tier lacks llm_selector.
-                max_llm_selector_contexts=llm_selector_context_limit(workspace.plan_name),
+                # #2144: 0 when the tier lacks llm_selector; limits nothing
+                # since #3077.
+                max_llm_selector_contexts=effective_llm_selector_contexts(plan_tier),
             ),
             usage=UsageValues(
                 memories=memory_count,
