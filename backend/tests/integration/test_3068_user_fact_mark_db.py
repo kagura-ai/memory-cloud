@@ -247,6 +247,34 @@ async def test_an_edit_during_the_call_writes_nothing_to_the_row_or_the_payload(
 
 
 @pytest.mark.asyncio
+async def test_the_erased_author_marker_set_during_the_call_keeps_the_verdict_off(db_session):
+    """The account erasure marks a surviving row of an erased author while
+    its call runs: the locked read finds the marker and writes nothing; the
+    billed call keeps its ledger row."""
+    from utils.datetime import utcnow
+
+    owner, ws, ctx = await _scope(db_session)
+    note = await _remember(db_session, owner, ws, ctx, KNEE, KNEE_BODY, "note")
+
+    async def erase():
+        async with isolated_session(db_session) as other:
+            await other.execute(
+                update(Memory)
+                .where(Memory.id == note)
+                .values(embedding_status="failed", embedding_suppressed_at=utcnow())
+            )
+            await other.commit()
+
+    judge = _Judge(True, during_call=erase)
+    assert await judge.mark(db_session, note) == "ineligible"
+    row = await _row(db_session, note)
+    assert row.user_fact is None and row.user_fact_digest is None
+    assert judge.payloads == []
+    (ledger,) = await _ledger(db_session, owner)
+    assert ledger.call_metadata["outcome"] == "judged"
+
+
+@pytest.mark.asyncio
 async def test_a_late_true_for_the_old_text_leaves_the_newer_true_mark_in_the_lane(db_session):
     """The user edits the text while the old text is judged; the judgement of
     the new text answers first. The late verdict changes nothing."""

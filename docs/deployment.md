@@ -2315,7 +2315,8 @@ memories typed `fact`. With the mark on, the server also asks the Sleep judge mo
 themself, and a memory it judged so joins the lane of its author and the author's linked accounts,
 whatever its `type`. A memory is judged once per text, after its embedding run succeeded, when its
 context has `user_facts_lane` on and it is not typed `fact` or `time`, not a tool guardrail, not
-written by a connector and not a resource-indexer row. The summary (500 characters) and the head of
+written by a connector, not a resource-indexer row and does not carry the erased-author marker
+(the rows of an erased author that stay in a shared context). The summary (500 characters) and the head of
 the content (600) are sent, between the untrusted-content markers; the writer's `type` is not sent
 and never changed. The verdict is stored on the row (`memories.user_fact`, `memories.user_fact_digest`)
 and holds only while the text is the one judged: an edit takes the row out of the lane until its next
@@ -2326,14 +2327,15 @@ like a first call and first reads the row again, so an edit, a change that makes
 ineligible, or the cap ends the retries. No database connection and no judgement slot is held while
 waiting. An answer is never retried, usable or not; another error (a refused credential, a rejected
 request) is not retried either. Rows written before the switch, and rows skipped by the cap or left
-unjudged after the last attempt, are judged at their next embed. Not on the LanceDB store: there the lane reads `fact`
+unjudged after the last attempt, are judged at their next embed, or by the
+[backfill command](#user-fact-mark-backfill--issue-3068). Not on the LanceDB store: there the lane reads `fact`
 rows only and nothing is judged.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `USER_FACT_MARK_MODE` | `off` | `off` or `llm`; empty is `off`, anything else refuses to boot. Turning it on applies to every context whose `user_facts_lane` is already on: their memory text is sent to the judge model from then on. While it is on, changing `user_facts_lane` takes the context owner or a workspace owner/admin. |
-| `USER_FACT_MARK_MAX_CALLS_PER_DAY` | `200` | Judge calls per workspace per UTC day after embeds (Redis counter, fail-closed). Past it rows stay unjudged until their next embed. |
-| `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` | `500` | A separate daily cap for passes over many rows. Nothing in v0.189.0 uses it: every judgement runs after an embed and counts on the cap above. |
+| `USER_FACT_MARK_MAX_CALLS_PER_DAY` | `200` | Judge calls per workspace per UTC day after embeds (Redis counter, fail-closed). Past it rows stay unjudged until their next embed or a [backfill run](#user-fact-mark-backfill--issue-3068). |
+| `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` | `500` | A separate daily cap for the [backfill command](#user-fact-mark-backfill--issue-3068), counted apart from the cap above (Redis counter, fail-closed). A backfill cannot take the judgements the day's writes need, and the day's writes cannot stop a backfill. At most the sum of the two caps (700 at the defaults) is called per workspace per UTC day. |
 | `USER_FACT_MARK_REQUIRE_PLAN` | `false` | Makes the mark a plan feature ([#3076](https://github.com/kagura-ai/memory-cloud/issues/3076), below). Matters only with `USER_FACT_MARK_MODE=llm`. `false` judges every workspace with no plan query. `true`: only workspaces whose plan has the `user_fact_mark` feature are judged. Nothing is refused. Shown as `features.user_fact_mark_require_plan` in `/system/info`. |
 
 *As a plan feature* (`USER_FACT_MARK_REQUIRE_PLAN=true`). The mark then runs only for a context
@@ -2349,12 +2351,13 @@ applies (`user_fact_mark_state`: `off`, `on` or `plan`).
 - Cost of the check: one primary-key read per judgement of a context whose lane is on, and one
   per lane recall (entitled workspaces included). With the gate off neither runs.
 - Plan changes. After an upgrade, memories written from then on are judged; memories written
-  before stay unjudged until their next embed. Marks from an earlier entitled period count again
+  before stay unjudged until their next embed or a [backfill run](#user-fact-mark-backfill--issue-3068). Marks from an earlier entitled period count again
   while their text and vector point are unchanged. After a downgrade, judgements already in
   flight (at most two per process) finish and are stored, every later one stops, and the lane
   stops reading marks at the next recall; no stored switch is changed. A verdict that commits
   around a downgrade while the memory is re-embedded can leave its vector point without the mark;
-  such a memory comes back to the lane at its next embed.
+  such a memory comes back to the lane at its next embed, or with a backfill run with
+  [`--reassert`](#user-fact-mark-backfill--issue-3068).
 - The daily cap stays one number for every plan (`USER_FACT_MARK_MAX_CALLS_PER_DAY`), below the
   `memories_per_day` of every paid tier in the default tiers: on a busy day memories past the cap
   stay unjudged until their next embed.
@@ -2380,13 +2383,14 @@ and writes no ledger row. Each billed call is a `caller='user_fact_mark'` row in
 | `user_fact_mark_judged` | INFO | one judge answer, with `about_user` and `lane` |
 | `user_fact_mark_unusable` | WARNING | the answer was not a JSON boolean, or the provider answered and the call still failed. Stored as "not about the user", so the text is not tried again |
 | `user_fact_mark_retrying` | INFO | an attempt got no answer (timeout, transport or connection error) and is tried again, with `error_type` and the number of the next `attempt` |
-| `user_fact_mark_failed` | WARNING | no answer after the last attempt (timeout, transport error) or an error that is not retried (credential, rejected request), with `attempts`. One line per memory; the row stays unjudged until its next embed |
+| `user_fact_mark_failed` | WARNING | no answer after the last attempt (timeout, transport error) or an error that is not retried (credential, rejected request), with `attempts`. One line per memory; the row stays unjudged until its next embed or a backfill run |
 | `user_fact_mark_cap_reached` | WARNING | a workspace hit the daily cap of a `lane`. Logged once per workspace and lane per UTC day |
 | `user_fact_mark_counter_failed` | WARNING | the daily counter could not be read; no call is made (fail-closed) |
 | `user_fact_mark_plan_read_failed` | WARNING | with `USER_FACT_MARK_REQUIRE_PLAN` on, a lane recall could not read the plan; that recall's lane returns `fact` memories only. A failed read in a judgement is a `user_fact_mark_failed` line (nothing is called or counted) |
 | `user_fact_mark_state_load_failed` | WARNING | the search config could not read the plan; its `user_fact_mark_state` is `null` |
 | `user_fact_mark_no_provider` | WARNING | the judge provider resolves to empty (a `neural_config` row `sleep_llm_provider` set to `''`); no call is made. With `SLEEP_LLM_PROVIDER` unset the judge uses `MANAGED_LLM_*`, then the code default, and this line is not logged. Logged once per process |
-| `user_fact_mark_payload_failed` | WARNING | the vector point could not be updated. A row judged about the user is then not written; the next embed judges it again |
+| `user_fact_mark_payload_failed` | WARNING | the vector point could not be updated. A row judged about the user is then not written; the next embed (or a backfill run) judges it again. A re-assert of a valid mark whose point could not be written logs it too; the mark on the row is unchanged |
+| `user_fact_backfill_completed` | INFO | the end of a backfill `--apply` run: `context_id`, `reassert`, `blocked`, the tallies, `complete`, `stopped` (`error` when the run ended in an exception) and the cursor (`last_created_at`, `last_id`). No text |
 | `user_fact_mark_spawn_failed` | WARNING | the judgement could not be started; the embed itself succeeded |
 | `user_fact_mark_ledger_failed` | WARNING | the `llm_call_log` row of a call could not be written. The verdict is still used |
 
@@ -3301,6 +3305,101 @@ python -m src.cli.supersede_catch_up --context <uuid> --apply --yes  # run the d
   "checked"); pass the `resume` line's `--after` to walk on through the
   context. An older memory never takes a newer one as its candidate, so of a
   near-duplicate pair only the newer row ends up with one.
+
+## User-fact mark backfill — Issue #3068
+
+[The user-fact mark](#supersede-suggestions-and-k-nn-seeding-log-events-issue-2023) judges a memory
+after it is embedded. Memories embedded before `USER_FACT_MARK_MODE=llm` was set, memories past the
+daily cap and memories whose judge call got no answer have no verdict for their text until their
+next edit. The one-shot command judges them for one context, in process, through the same
+judgement. Inside the API container, from `backend/`:
+
+```bash
+python -m src.cli.user_fact_backfill --context <uuid>                            # plan: how many memories
+python -m src.cli.user_fact_backfill --context <uuid> --apply --yes              # judge them
+python -m src.cli.user_fact_backfill --context <uuid> --apply --yes --reassert   # re-write payloads, judge nothing
+```
+
+- **Which memories.** The context's live, embedded memories that are not typed `fact` or `time`,
+  not a tool guardrail, not written by a connector, not a resource-indexer row and do not carry the
+  erased-author marker, and that have no verdict for their current text (never judged, or judged
+  for an earlier text). Newest first. A memory judged "not about the user" for its text, or holding
+  a valid mark, is passed over.
+- **Pre-checks**, in the order the judgement checks them. The command says why it judges nothing:
+  - `blocked: the user-fact mark is off on this deployment (USER_FACT_MARK_MODE is not 'llm', or
+    the vector store is not Qdrant)`
+  - `blocked: user_facts_lane is off for this context`
+  - `blocked: the plan of this context's workspace does not include the user_fact_mark feature
+    (USER_FACT_MARK_REQUIRE_PLAN is on)`
+
+  A plan still counts the memories when blocked (a read of Postgres only), so a backfill can be
+  sized before the switch is turned on. `--apply` on a blocked context reads no memory, judges
+  nothing and exits 1. The judge provider is not pre-checked: the first memory answers
+  `no_provider` and the run stops.
+- **Bounds.** At most `--limit` memories handed over per run (default 200), one call at a time.
+  Calls count on the workspace's bulk daily cap, `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` (default
+  500), apart from the write-time cap; a run that reaches it stops (`stopped cap`), and a run that
+  cannot read the counter stops the same way (the `user_fact_mark_cap_reached` or
+  `user_fact_mark_counter_failed` line on stderr says which). A memory whose call fails does not
+  stop the ones after it, but 5 calls in a row without an answer stop the run (`judge_failing`), and
+  so do 3 vector payload writes that failed (`vector_store`). To allow more calls for one run, set
+  the variable in the environment of the command's own process (for a container, in that exec's
+  environment): `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY=<n> python -m src.cli.user_fact_backfill
+  ...`. The counter is the workspace's total for the UTC day, not the run's.
+- **Report.** The plan prints `memories read`, `not yet judged` (and `valid marks` with
+  `--reassert`) when it read to the end, and `this run judges: <n>` (`this run re-asserts: <n>`).
+  The planning pass of an `--apply` stops at `--limit` and prints no totals. An `--apply` prints
+  `processed <n> memory(s)` (memories handed over that came back with a result, failed and skipped
+  ones included), then `marked`, `unmarked`, `unusable` (the answer was not usable; stored as "not
+  about the user"), `reasserted`, `failed` (no answer; the memory stays without a verdict),
+  `payload_failed` (the vector point could not be written; the memory stays without a verdict, or
+  keeps its mark on a re-assert), `skipped` (the memory changed after it was read, or another
+  judgement got there first), `stopped`, `finished` (`yes` when the walk reached the end of the
+  memories) and, when not finished, `resume --resume <created_at>,<id>` (the last memory the run
+  finished with, or the `--resume` it was given when it finished none; a run without `--resume` that
+  finished none prints no resume line, and running it again as it was is the same).
+- **`stopped`**: `-` (the run reached `--limit` or the end), `cap`, `no_provider` (no judge provider
+  is configured), `mark_off`, `lane_off` or `plan` (switched off or downgraded during the run),
+  `judge_failing`, `vector_store`.
+- **Exit codes.** 0: a plan; an `--apply` that ended at `--limit`, at the end of the memories or with
+  `stopped cap` (go on with the resume line, or come back after the UTC day turns). 1: an error, an
+  `--apply` that was blocked, or one that stopped for any other reason (fix the cause first; stderr
+  says what). 2: usage. A script that loops over contexts must not read exit 1 as done.
+- **How to continue.** Go on with the printed `--resume` line until a run reports `finished yes` or
+  plans nothing. Run once without `--resume` to pick up memories that earlier runs left without a
+  verdict (a run without a cursor starts at the newest memory and passes over what holds a
+  verdict). After `judge_failing` or `vector_store`, fix the cause and repeat the run with the same
+  arguments; if the same memories fail again, go on from the resume line, which lies past them. A
+  run that stopped on a memory (the cap, a switch) does not move the cursor past it.
+- **`--reassert`** judges nothing: it writes the vector payload `user_fact: true` again for the
+  memories that hold a valid mark. It makes no model call and counts on no cap, so pass a larger
+  `--limit` or follow the resume line to the end. Use it for a vector point left without the mark
+  around a plan downgrade, or after an embedding-model switch. Do not run the backfill while the
+  context's embedding model is being switched; run `--reassert` afterwards.
+- **What a run reads.** A plain plan reads the text of every candidate memory of the context once,
+  50 at a time, so a context of very many long memories takes minutes to plan. An `--apply` plans
+  only up to `--limit`; on a context that is mostly judged it still reads the text of the judged
+  memories it passes on the way, because "judged for this text" needs the text. `--resume` shortens
+  both.
+- **Stderr.** At the default level one `user_fact_mark_judged` line per judged memory (memory and
+  context ids and the verdict, never text) shows the progress; `--log-level WARNING` keeps the
+  warnings only. stdout is the report either way. The INFO event `user_fact_backfill_completed`
+  carries the tallies and the cursor, also when the run ended in an exception.
+- **What is sent.** The summary and the head of the content of the context's older memories go to
+  the judge model, as the mark does for new ones. The operator chooses the contexts, and the
+  command does not look at the workspace's state beyond its plan (it also runs for a workspace that
+  is suspended or being removed). Run one at a time per context: two runs on one context are
+  correct but call the judge twice for the memories both reach.
+- **Cost.** Each billed call is a `caller='user_fact_mark'` row in `llm_call_log` with `lane: bulk`
+  in `call_metadata`, part of the `user_fact_mark` source of the cost page. Count-only queries:
+
+  ```sql
+  -- judge calls per lane and day
+  SELECT call_metadata->>'lane' AS lane, date_trunc('day', occurred_at) AS day, count(*)
+    FROM llm_call_log WHERE caller = 'user_fact_mark' GROUP BY 1, 2 ORDER BY 2, 1;
+  -- the contexts whose user facts lane is on (ids only)
+  SELECT context_id FROM context_search_configs WHERE user_facts_lane IS TRUE;
+  ```
 
 ## Orphaned vectors — Issue #1798
 
@@ -4734,7 +4833,7 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    Neither locks `users`, `workspaces` or `contexts`, so the last `alembic upgrade head` of a multi-step upgrade stays as safe as before. v0.188.0 never names the new columns or the new caller and keeps working on the migrated schema while the usage export epoch is 0 ([usage export epoch](#v01890-usage-export-epoch-3060), item 2, says when it may no longer run).
 2. **The switch.** `USER_FACT_MARK_MODE` defaults to `off`: deploying changes nothing in recall or in what is sent to a model. Setting it to `llm` sends the text of the eligible memories of **every context whose `user_facts_lane` is already on** to the Sleep judge model (the paragraph **The user-fact mark** next to the supersede judge's settings says what is sent, the caps and the cost). From then on only the context owner or a workspace owner/admin may change a context's `user_facts_lane` (an editor gets `403` `AUTH-101` / `permission_denied`); with the switch `off` editors keep changing it as before.
 3. **Clients.** With the switch on, a `user_facts` row may carry any `type`, not only `fact`: a client that assumed `type == "fact"` there must not. A row in the lane only by the mark is returned to its author and the author's linked accounts only; `fact` rows are returned to every reader of the context as before.
-4. **Existing rows.** Rows written before the switch are judged at their next embed (an edit, or a re-queue); until then the lane reads them only if they are typed `fact`.
+4. **Existing rows.** Rows written before the switch are judged at their next embed (an edit, or a re-queue); until then the lane reads them only if they are typed `fact`. From v0.191.0 the [backfill command](#user-fact-mark-backfill--issue-3068) judges them for one context.
 5. **Rollback.** A code rollback without a downgrade leaves the columns and the vector payload key `user_fact` unread. A downgrade to `f73_3068_llm_log_user_fact` or `f72_3060_usage_epoch` is always allowed; one whose target is below `f72` refuses, before the downgrade of `f74` or `f73` changes anything, while a usage export epoch above 0 is stored ([usage export epoch](#v01890-usage-export-epoch-3060), item 6: check `raise --dry-run` first). After a downgrade and a re-upgrade, points may still carry `user_fact: true` over rows that are no longer marked; the lane drops such hits when it reads the row and they are corrected at the row's next judgement.
 
 ### v0.190.0: the user-fact mark as a plan feature (#3076)
@@ -4748,6 +4847,18 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    - v0.189.0 does not read `USER_FACT_MARK_REQUIRE_PLAN` and judges every workspace while `USER_FACT_MARK_MODE=llm`. To keep the tiers without the feature unjudged, set the mode to `off` in the same rollback; the lane then returns `fact` memories only, on every plan.
 
    Marks stored while the gate was on are the same rows and keys as in v0.189.0, which reads them on every plan while the mode is `llm`.
+
+### v0.191.0: user-fact mark backfill (#3068)
+
+1. **No migration and no new setting.** `alembic heads` stays `f74_3068_user_fact_mark`.
+2. **The command.** `python -m src.cli.user_fact_backfill --context <uuid>` judges the memories of
+   one context that have no verdict for their text yet ([User-fact mark backfill](#user-fact-mark-backfill--issue-3068)). It
+   plans by default; `--apply --yes` judges. `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` (default 500)
+   now has a caller: the command's calls count on it, apart from the write-time cap.
+3. **Write-time changes.** A memory carrying the erased-author marker is never judged, and a verdict
+   is stored only if the memory, read again under its row lock after the call, still holds the
+   judged text and is still one the mark judges. A re-assert whose vector payload could not be
+   written is now reported as `payload_failed` (before, it counted as `reasserted`).
 
 ## Observability API — Issue #2679
 

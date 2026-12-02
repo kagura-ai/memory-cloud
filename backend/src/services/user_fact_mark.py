@@ -33,26 +33,27 @@ An answer, usable or not, is never retried. Only a live row of a context whose
 ``user_facts_lane`` is on (and, where the deployment gates the mark by plan,
 ``USER_FACT_MARK_REQUIRE_PLAN`` #3076, whose workspace's plan has the
 ``user_fact_mark`` feature), not typed ``fact`` or ``time``, not a tool
-guardrail, not written by a connector and not a resource-indexer row, whose
-text was not judged already, and while the workspace's daily counter
-(``USER_FACT_MARK_MAX_CALLS_PER_DAY``, fail-closed) allows it. The writer's
-``type`` is never changed and never sent to the model; the memory text goes
-only between the untrusted-content markers.
+guardrail, not written by a connector, not a resource-indexer row and not a
+row carrying the erased-author marker, whose text was not judged already, and
+while the workspace's daily counter (``USER_FACT_MARK_MAX_CALLS_PER_DAY``,
+fail-closed) allows it. The writer's ``type`` is never changed and never sent
+to the model; the memory text goes only between the untrusted-content markers.
 
 Write order: every payload write of the mark happens inside one short
 transaction that holds the row ``FOR NO KEY UPDATE``, after the locked read and
 before the commit, so two judgements of one row (one task per embed, nothing
 serialises them) write the payload in the order they write the row and the
 last payload write agrees with the committed mark. The text read under the
-lock is compared with the judged text first; when it changed, nothing is
-written at all. A TRUE verdict then sets the point's payload ``user_fact:
-true``, then the row. A FALSE verdict writes the row, then sets the payload
-``false`` when the row was TRUE. A re-assert writes ``true`` only while the
-locked row still holds a valid mark. A crash before the commit leaves at worst
-a payload ``true`` over a row that is not validly TRUE, which the lane drops
-when it reads the row (Postgres is the authority), or a payload ``false`` over
-the row's previous mark until its next embed. The lock is never held across
-the model call.
+lock is compared with the judged text first; when it changed, or the row
+stopped being one the mark judges, nothing is written at all. A TRUE verdict
+then sets the point's payload ``user_fact: true``, then the row. A FALSE
+verdict writes the row, then sets the payload ``false`` when the row was TRUE.
+A re-assert writes ``true`` only while the locked row still holds a valid mark.
+A crash before the commit leaves at worst a payload ``true`` over a row that is
+not validly TRUE, which the lane drops when it reads the row (Postgres is the
+authority), or a payload ``false`` over the row's previous mark until its next
+embed or a backfill run (``python -m src.cli.user_fact_backfill``, #3068). The
+lock is never held across the model call.
 
 Every billed call writes one ``llm_call_log`` row (``caller='user_fact_mark'``)
 with the outcome, never the text.
@@ -100,7 +101,7 @@ MAX_CONCURRENT_JUDGEMENTS = 2
 JUDGE_TIMEOUT_SECONDS = 15.0
 # The waits before the further attempts of a call that got no answer (a
 # timeout, a transport or connection error): at most two more attempts. Past
-# the last one the row stays unjudged until its next embed.
+# the last one the row stays unjudged until its next embed or a backfill run.
 RETRY_DELAYS_SECONDS: tuple[float, ...] = (2.0, 8.0)
 
 # Prompt revision: bump on every wording change; it is recorded in the ledger.
@@ -110,8 +111,9 @@ PROMPT_REVISION = 1
 LEDGER_CALLER = "user_fact_mark"
 
 # Which daily cap a judge call counts on: "live" for the judgement after an
-# embed (USER_FACT_MARK_MAX_CALLS_PER_DAY), "bulk" for a pass over many rows
-# (USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY).
+# embed (USER_FACT_MARK_MAX_CALLS_PER_DAY), "bulk" for the backfill command's
+# pass over many rows (``tasks.user_fact_backfill``,
+# USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY).
 MarkLane = Literal["live", "bulk"]
 LANE_LIVE: MarkLane = "live"
 LANE_BULK: MarkLane = "bulk"
@@ -200,10 +202,19 @@ def mark_is_valid(memory: Any) -> bool:
 
 def mark_eligible(memory: Any) -> bool:
     """Whether ``memory`` is a row the mark judges at all (the lane switch,
-    the deployment switch and the cap aside)."""
+    the deployment switch and the cap aside).
+
+    A row carrying the erased-author marker (``embedding_suppressed_at``,
+    set by the account erasure on the rows of an erased author that stay in
+    a shared context) is not judged: the mark is a judgement about the
+    author. Read by the judgement, by the locked read before a verdict or a
+    re-assert is written, and through :func:`mark_counts`.
+    """
     from services.resource_indexer import owns_resource_point
 
     if getattr(memory, "deleted_at", None) is not None:
+        return False
+    if getattr(memory, "embedding_suppressed_at", None) is not None:
         return False
     if (memory.type or "").strip().lower() in SKIPPED_TYPES:
         return False
@@ -225,6 +236,29 @@ def mark_counts(memory: Any) -> bool:
     Read by the lane's row check and by ``build_memory_point``.
     """
     return mark_is_valid(memory) and mark_eligible(memory)
+
+
+# Where a row stands with the mark (:func:`mark_standing`).
+MarkStanding = Literal["ineligible", "due", "marked", "judged"]
+
+
+def mark_standing(memory: Any) -> MarkStanding:
+    """Where a row stands with the mark, by the rules ``mark_memory`` applies to it.
+
+    ``ineligible``: a row the mark never judges (:func:`mark_eligible`).
+    ``due``: no verdict for the current text (never judged, or judged for
+    another text). ``marked``: a valid TRUE. ``judged``: FALSE for this text.
+
+    The judgement itself (``_mark_attempt``) reads the same three things in the
+    same order; ``test_the_standing_agrees_with_the_judgement`` pins that the two
+    agree. Computed in Python (no hash in SQL).
+    """
+    if not mark_eligible(memory):
+        return "ineligible"
+    digest = embedded_text_digest(memory.summary or "", memory.content or "")
+    if getattr(memory, "user_fact_digest", None) != digest:
+        return "due"
+    return "marked" if getattr(memory, "user_fact", None) is True else "judged"
 
 
 # ------------------------------------------------------------------- prompt
@@ -349,7 +383,7 @@ def spawn_user_fact_mark(memory_id: UUID) -> asyncio.Task[Any] | None:
     Synchronous and cheap: one settings read and ``asyncio.create_task``. The
     task waits for a judgement slot of its own, never an embedding slot; a loop
     that closes first (a CLI run) drops it, and the row stays unjudged until
-    its next embed. A cancelled task (shutdown) ends at once, also during the
+    its next embed or a backfill run. A cancelled task (shutdown) ends at once, also during the
     wait before a retry, and leaves the row unjudged.
     """
     if not mark_enabled():
@@ -443,8 +477,11 @@ async def _write_verdict(
     """Write the verdict and the payload while the row still holds the judged text.
 
     One short transaction: the row is read ``FOR NO KEY UPDATE`` and the digest
-    of what was read is compared with ``digest`` in Python. Only then, with the
-    lock held, TRUE sets the payload and then the row; FALSE sets the row and
+    of what was read is compared with ``digest`` in Python (``text_changed``
+    when it differs), then the locked row is checked to be one the mark judges
+    (:func:`mark_eligible`; ``ineligible`` when it stopped being one while the
+    call ran). Only then, with the lock held, TRUE sets the payload and then
+    the row; FALSE sets the row and
     then the payload ``false`` when the row was TRUE. A judgement of the same
     row in another task waits for the lock, so its payload write lands after
     this one and matches the row it commits.
@@ -460,6 +497,9 @@ async def _write_verdict(
         ):
             await db.rollback()
             return "text_changed"
+        if not mark_eligible(row):
+            await db.rollback()
+            return "ineligible"
         was_true = row.user_fact is True
         # Payload first: a crash after it leaves a payload the lane ignores.
         if verdict and not await _set_payload(db, point, True):
@@ -485,13 +525,17 @@ async def _reassert(db: AsyncSession, point: _PointRef) -> Outcome:
     Another writer may have replaced the point with one built before the mark
     committed. Nothing is written when the locked row no longer counts (an
     edit or a later verdict came first: that writer owns the payload).
+    ``payload_failed`` when the payload could not be written (nothing in
+    Postgres changes either way).
     """
     try:
         row = await _locked_row(db, point.id)
         if row is None or not mark_counts(row):
             await db.rollback()
             return "judged_before"
-        await _set_payload(db, point, True)
+        if not await _set_payload(db, point, True):
+            await db.rollback()
+            return "payload_failed"
         await db.commit()
     except BaseException:
         await db.rollback()
