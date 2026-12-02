@@ -146,7 +146,7 @@ class QuotaBreakdown(BaseModel):
     history_retention_days: int = 0
     # #2103: tier-fixed (no addon); read only where CONTENT_CHUNKS_REQUIRE_PLAN is on.
     max_content_chunk_contexts: int = 0
-    # #2144: tier-fixed (no addon); read only where LLM_SELECTOR_REQUIRE_PLAN is on.
+    # #2144: tier-fixed (no addon); limits nothing since #3077, still reported.
     max_llm_selector_contexts: int = 0
 
 
@@ -381,7 +381,8 @@ class PlanTierInfo(BaseModel):
     max_connectors: int  # Issue #1551: serve-only cap on M/L, creation cap on XL
     # Issue #2103: contexts with active content chunks (CONTENT_CHUNKS_REQUIRE_PLAN).
     max_content_chunk_contexts: int
-    # Issue #2144: contexts with the recall LLM selector (LLM_SELECTOR_REQUIRE_PLAN).
+    # Issue #2144: the recall LLM selector's per-tier cap; limits nothing since
+    # #3077, still reported.
     max_llm_selector_contexts: int
     memory_limit: int
     mcp_calls_per_day: int
