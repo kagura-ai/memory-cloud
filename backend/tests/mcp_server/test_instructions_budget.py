@@ -19,9 +19,13 @@ does not go to ``recall``, whose ranking carries no recency.
 
 #3068 adds one sentence on typing what the user says about themself. The how-to
 (the "head") keeps the 240-character budget; the plain text is the head, a
-space and the sentence (at most 380). With a digest the sentence comes after
+space and the sentence. With a digest the sentence comes after
 it, behind a blank line, and only when the whole string still fits 1,200: the
 digest is fitted exactly as before and never loses an entry to the sentence.
+
+#3088 adds two sentences after it (keep stated values; a change is a new
+memory) for every view but the google one. The plain text is at most 512, so
+all of it is inside the part ChatGPT / Codex read.
 """
 
 from __future__ import annotations
@@ -34,6 +38,8 @@ from mcp_server.transport import (
     SERVER_INSTRUCTIONS_BASE,
     SERVER_INSTRUCTIONS_HOWTO,
     USER_FACTS_TYPING,
+    USER_FACTS_TYPING_SENTENCE,
+    USER_FACTS_WRITING,
     default_context_instructions,
 )
 from services.guardrail_digest import (
@@ -45,8 +51,9 @@ from services.guardrail_digest import (
 )
 
 BASE_BUDGET = 240
-PLAIN_BUDGET = 380
-SENTENCE_BUDGET = 140
+PLAIN_BUDGET = 512
+SENTENCE_BUDGET = 137
+WRITING_BUDGET = 133
 HEADER_BUDGET = 150
 FIRST_512 = 512
 
@@ -90,7 +97,12 @@ def _small(context_id: UUID) -> DigestEntries:
 
 def _render(base: str, head: str, entries: DigestEntries, tool_names=None) -> str:
     return render_instructions(
-        base, entries, tool_names=tool_names, head=head, tail=USER_FACTS_TYPING
+        base,
+        entries,
+        tool_names=tool_names,
+        head=head,
+        tail=USER_FACTS_TYPING,
+        short_tail=USER_FACTS_TYPING_SENTENCE,
     )
 
 
@@ -113,11 +125,19 @@ def test_base_text_is_at_most_240_characters_and_points_at_bootstrap():
 
 def test_the_plain_text_is_the_how_to_and_the_typing_sentence():
     """#3068: without a digest the sentence is always inside the first 512."""
-    assert len(USER_FACTS_TYPING) <= SENTENCE_BUDGET
+    assert len(USER_FACTS_TYPING_SENTENCE) <= SENTENCE_BUDGET
+    assert len(USER_FACTS_WRITING) <= WRITING_BUDGET
+    assert BASE_BUDGET + 1 + SENTENCE_BUDGET + 1 + WRITING_BUDGET <= FIRST_512
     assert SERVER_INSTRUCTIONS_BASE == f"{SERVER_INSTRUCTIONS_HOWTO} {USER_FACTS_TYPING}"
-    assert USER_FACTS_TYPING == (
+    assert USER_FACTS_TYPING == f"{USER_FACTS_TYPING_SENTENCE} {USER_FACTS_WRITING}"
+    assert USER_FACTS_TYPING_SENTENCE == (
         "Type what the user says about themself as 'fact' (a condition, constraint or "
         "circumstance), 'preference' or 'event', one item per memory."
+    )
+    # #3088
+    assert USER_FACTS_WRITING == (
+        "Keep names, numbers and dates as stated. When something about the user "
+        "changes, store it as a new memory; do not rewrite the old one."
     )
     assert len(SERVER_INSTRUCTIONS_BASE) <= FIRST_512
 
@@ -138,12 +158,14 @@ def test_full_instructions_stay_under_1200_with_the_worst_case_fixture():
 
 def test_the_worst_digest_is_fitted_as_before_and_still_carries_the_sentence():
     """The digest is fitted first; the sentence never costs an entry. At the
-    current caps even the worst digest leaves room for it."""
+    current caps even the worst digest leaves room for the typing sentence;
+    #3088: the two sentences after it do not fit there and are left out."""
     entries = _worst_case(uuid4())
     names = frozenset({"load_guardrails"})
     with_tail = _render(SERVER_INSTRUCTIONS_BASE, SERVER_INSTRUCTIONS_HOWTO, entries, names)
     without = render_instructions(SERVER_INSTRUCTIONS_HOWTO, entries, tool_names=names)
-    assert with_tail == without + "\n\n" + USER_FACTS_TYPING
+    assert with_tail == without + "\n\n" + USER_FACTS_TYPING_SENTENCE
+    assert len(without) + 2 + len(USER_FACTS_TYPING) > INSTRUCTIONS_CAPS.total_chars
     assert without.count("\n- (") == INSTRUCTIONS_CAPS.entries
     assert len(with_tail) <= INSTRUCTIONS_CAPS.total_chars
 

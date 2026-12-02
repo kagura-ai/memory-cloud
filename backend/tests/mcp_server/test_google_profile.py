@@ -48,7 +48,7 @@ from mcp_server.tools._profiles import (
     not_listed_reason,
     select_tool_definitions,
 )
-from mcp_server.transport import USER_FACTS_TYPING
+from mcp_server.transport import USER_FACTS_TYPING_SENTENCE
 from tests.mcp_server.test_directory_instruction_boundary import FORBIDDEN
 
 GOOGLE = b"profile=google"
@@ -299,10 +299,12 @@ def test_the_instructions_name_no_tool_and_fit_the_base_budget():
         assert len(head) <= 240
         assert _other_tools_named("", head) == set(), head
         # #3068: the head, a space and the typing sentence, at most 340 in all.
-        text = f"{head} {USER_FACTS_TYPING}"
+        text = f"{head} {USER_FACTS_TYPING_SENTENCE}"
         assert len(text) <= 340
         assert _other_tools_named("", text) == set(), text
-    assert GOOGLE_INSTRUCTIONS_BASE == f"{GOOGLE_INSTRUCTIONS_HOWTO} {USER_FACTS_TYPING}"
+    assert GOOGLE_INSTRUCTIONS_BASE == f"{GOOGLE_INSTRUCTIONS_HOWTO} {USER_FACTS_TYPING_SENTENCE}"
+    # #3088: the two sentences the other views add are not served here.
+    assert "rewrite" not in GOOGLE_INSTRUCTIONS_BASE
     assert "Default context: proj-alpha" in google_default_context_instructions("proj-alpha")
     assert google_default_context_instructions("\n\t") == GOOGLE_INSTRUCTIONS_HOWTO
 
@@ -347,7 +349,7 @@ async def test_google_instructions_are_the_static_base_without_a_digest(digest):
 @pytest.mark.asyncio
 async def test_google_instructions_name_the_default_context_without_a_tool(digest):
     text, private = await _instructions(b"profile=google&context=" + str(uuid4()).encode())
-    expected = f"{google_default_context_instructions('proj-alpha')} {USER_FACTS_TYPING}"
+    expected = f"{google_default_context_instructions('proj-alpha')} {USER_FACTS_TYPING_SENTENCE}"
     assert (text, private) == (expected, True)
     assert digest.digest_reads == 0
 
@@ -358,6 +360,7 @@ async def test_core_instructions_still_carry_the_digest(digest):
         SERVER_INSTRUCTIONS_BASE,
         SERVER_INSTRUCTIONS_HOWTO,
         USER_FACTS_TYPING,
+        USER_FACTS_TYPING_SENTENCE,
     )
 
     with patch("services.guardrail_digest.render_instructions", return_value="digest") as render:
@@ -367,6 +370,7 @@ async def test_core_instructions_still_carry_the_digest(digest):
     # #3068: the digest is built on the how-to; the sentence goes after it.
     assert render.call_args.kwargs["head"] == SERVER_INSTRUCTIONS_HOWTO
     assert render.call_args.kwargs["tail"] == USER_FACTS_TYPING
+    assert render.call_args.kwargs["short_tail"] == USER_FACTS_TYPING_SENTENCE  # #3088
     assert digest.digest_reads == 1
 
 

@@ -20,6 +20,7 @@ from mcp_server.transport import (
     SERVER_INSTRUCTIONS_BASE,
     SERVER_INSTRUCTIONS_HOWTO,
     USER_FACTS_TYPING,
+    USER_FACTS_TYPING_SENTENCE,
 )
 from services.guardrail_digest import (
     EXPORT_END_MARKER,
@@ -192,6 +193,22 @@ async def test_instructions_preview_reads_add_tools_like_the_mcp_url(source):
     assert beaten.body.decode().endswith(
         "(+2 more: get_context_info(context_id))\n\n" + USER_FACTS_TYPING
     )
+
+
+@pytest.mark.asyncio
+async def test_instructions_target_ends_with_the_typing_sentence_when_the_text_does_not_fit(
+    source,
+):
+    """#3088: a digest that leaves no room for the three sentences is followed
+    by the typing sentence alone, as the handshake serves it."""
+    ctx = uuid4()
+    source.result = _entries(ctx, *["w" * 100] * 5, total=999)
+
+    body = (await _call(context_id=str(ctx), target="instructions", profile="full")).body.decode()
+
+    assert body.endswith("\n\n" + USER_FACTS_TYPING_SENTENCE)
+    assert USER_FACTS_TYPING not in body
+    assert body.count("\n- (") == 5
 
 
 @pytest.mark.asyncio

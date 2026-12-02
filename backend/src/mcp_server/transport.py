@@ -371,15 +371,25 @@ SERVER_INSTRUCTIONS_HOWTO = (
     "changed, when."
 )
 # #3068: how to type what the user says about themself, so the recall's user
-# facts lane (which reads type 'fact') finds it. At most 140 characters. It
-# follows the how-to (the "head") with a space when no digest is served, and
-# comes after a digest, behind a blank line, only when the whole string still
-# fits ``INSTRUCTIONS_CAPS.total_chars`` (``render_instructions``' ``tail``).
-USER_FACTS_TYPING = (
+# facts lane (which reads type 'fact') finds it. At most 137 characters. The
+# google view serves this sentence alone.
+USER_FACTS_TYPING_SENTENCE = (
     "Type what the user says about themself as 'fact' (a condition, constraint or "
     "circumstance), 'preference' or 'event', one item per memory."
 )
-# The text a connection without a digest receives (at most 380 characters).
+# #3088: how to write such a memory and what to do when the user's state
+# changes, for a writer that carries no skill text. At most 133 characters.
+USER_FACTS_WRITING = (
+    "Keep names, numbers and dates as stated. When something about the user "
+    "changes, store it as a new memory; do not rewrite the old one."
+)
+# What every view but the google one serves (at most 271 characters, so a
+# 240-character head, a space and this text end inside the first 512). It
+# follows the how-to (the "head") with a space when no digest is served, and
+# comes after a digest, behind a blank line, only when the whole string still
+# fits ``INSTRUCTIONS_CAPS.total_chars`` (``render_instructions``' ``tail``).
+USER_FACTS_TYPING = f"{USER_FACTS_TYPING_SENTENCE} {USER_FACTS_WRITING}"
+# The text a connection without a digest receives (at most 512 characters).
 SERVER_INSTRUCTIONS_BASE = f"{SERVER_INSTRUCTIONS_HOWTO} {USER_FACTS_TYPING}"
 # Kept as a module attribute for imports that still read the old name.
 SERVER_INSTRUCTIONS = SERVER_INSTRUCTIONS_BASE
@@ -571,7 +581,8 @@ async def _instructions_base(
 
     ``default_context_instructions`` when ``?context=<uuid>`` names a context
     the caller can read, else ``SERVER_INSTRUCTIONS_HOWTO``. #3068: the head
-    only; ``build_instructions`` adds ``USER_FACTS_TYPING``. ``private`` is
+    only; ``build_instructions`` adds ``USER_FACTS_TYPING`` (the google view:
+    ``USER_FACTS_TYPING_SENTENCE``, #3088). ``private`` is
     ``True`` whenever ``?context=`` is present in any form — the answer
     depends on the caller — and the database is opened only for a UUID.
     #2129: without ``?context=``, the credential's own default (a user API
@@ -688,9 +699,11 @@ async def build_instructions(
     ``guardrails=`` or ``context=`` and ``False`` when it selects nothing.
 
     #3068: every text without a digest is the head and ``USER_FACTS_TYPING``
-    (``SERVER_INSTRUCTIONS_BASE`` / ``GOOGLE_INSTRUCTIONS_BASE`` when no
+    (``USER_FACTS_TYPING_SENTENCE`` in the google view, #3088;
+    ``SERVER_INSTRUCTIONS_BASE`` / ``GOOGLE_INSTRUCTIONS_BASE`` when no
     default context is named). A digest is built on the head and fitted as
-    before; the sentence follows it only when the whole string still fits.
+    before; ``USER_FACTS_TYPING`` follows it only when the whole string still
+    fits, else ``USER_FACTS_TYPING_SENTENCE`` alone (#3088).
     """
     from auth.agent_scope import get_agent_scope
     from mcp_server.auth import get_mcp_connector_credential
@@ -729,9 +742,10 @@ async def build_instructions(
         deadline=deadline,
         google=google,
     )
-    base = f"{head} {USER_FACTS_TYPING}"
     if google:
-        return base, base_private
+        # #3088: the google view keeps the typing sentence alone.
+        return f"{head} {USER_FACTS_TYPING_SENTENCE}", base_private
+    base = f"{head} {USER_FACTS_TYPING}"
     selection = select_guardrail_context(query_string)
     default_selection = select_default_context(query_string)
     if selection.mode == "binding" and default_selection.mode == "url":
@@ -795,6 +809,7 @@ async def build_instructions(
         tool_names=tool_view_names(query_string),
         head=head,
         tail=USER_FACTS_TYPING,
+        short_tail=USER_FACTS_TYPING_SENTENCE,
     )
     logger.info(
         "mcp_guardrail_digest_served: context_id=%s entries=%d truncated=%s era=%s selection=%s",
