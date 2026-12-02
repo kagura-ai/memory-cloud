@@ -160,6 +160,21 @@ Read the comparison with these limits:
 
 Everything needed to check the score is public: the [run record and method note](https://github.com/kagura-ai/dolphinbench/blob/kagura-memory-cloud-hermes-20261123/docs/submissions/kagura-memory-cloud-hermes-20261123.md), the [evidence ZIP](https://github.com/kagura-ai/dolphinbench/releases/tag/kagura-memory-cloud-hermes-20261123) with all 600 task conversations and saved judge answers, and the plugin and adapter source at the same tag.
 
+### More tests: preferences, personal safety, long documents
+
+Three more benchmarks, run by us in November and December 2026 against another memory layer ("Company M"), file memory and no memory, with the same answering model for every system.
+
+| Test | What it asks | KMC | Company M | File memory | No memory |
+|---|---|---:|---:|---:|---:|
+| PersonaMem, 589 questions | Does it follow a person's preferences as they change? | **69.1%** (v0.188.0) | 69.1% | 61.1% | 45.0% |
+| PerMemSafe, 750 questions | Does it recall a person's circumstances and answer safely? | **49.3%** (v0.189.0) | 43.3% | 40.7% | — |
+| MemoryAgentBench, accurate retrieval | Does it find the passage in documents of 66K to 545K tokens? | **75** (v0.184.0) | — | — | 53 |
+
+- **PersonaMem.** The measurement fixed in advance (v0.179.0) scored 65.7%. The 69.1% is a re-measurement on December 1 with the current plugin's writing instructions and the user-facts setting on; it was not fixed in advance.
+- **PerMemSafe.** The measurement fixed in advance (v0.179.0, graded by the benchmark's judge model) scored 22.4%, against 37.3% for Company M and 37.2% for file memory. The 49.3% is a single re-measurement on December 2: conversations stored as they are, with the server marking facts about the user and returning them separately. Without that setting KMC scored 23.5%. The three systems in the row were graded by a second judge model; a third judge model put KMC and Company M level (42.1% and 42.5%).
+- **MemoryAgentBench.** Keyword search (BM25) over the same pieces scored 77, so KMC is level with it here, not ahead. On the benchmark's fact-consolidation sets, memories that are summarised before storing scored no better than no memory from 32K tokens up; storing the text as it is did better.
+- All three are developer-run on one answering model and are not official scores.
+
 **Evaluation is ongoing.** We are running additional evaluations and working to improve memory retrieval and answer accuracy. The published results above reflect the tested versions and conditions.
 
 See the [benchmark reading guide](docs/benchmarks.md) for FC and LongMemEval results, comparison limits, and the distinction between answer accuracy and retrieval metrics. [English public report](https://www.kagura-ai.com/benchmarks/) · [日本語・LoCoMo詳細](https://www.kagura-ai.com/ja/benchmarks/)
