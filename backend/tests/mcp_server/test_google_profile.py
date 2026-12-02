@@ -360,6 +360,7 @@ async def test_core_instructions_still_carry_the_digest(digest):
         SERVER_INSTRUCTIONS_BASE,
         SERVER_INSTRUCTIONS_HOWTO,
         USER_FACTS_TYPING,
+        USER_FACTS_TYPING_SENTENCE,
     )
 
     with patch("services.guardrail_digest.render_instructions", return_value="digest") as render:
@@ -369,6 +370,7 @@ async def test_core_instructions_still_carry_the_digest(digest):
     # #3068: the digest is built on the how-to; the sentence goes after it.
     assert render.call_args.kwargs["head"] == SERVER_INSTRUCTIONS_HOWTO
     assert render.call_args.kwargs["tail"] == USER_FACTS_TYPING
+    assert render.call_args.kwargs["short_tail"] == USER_FACTS_TYPING_SENTENCE  # #3088
     assert digest.digest_reads == 1
 
 
