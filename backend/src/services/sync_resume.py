@@ -46,7 +46,7 @@ from services.sync_management import (
     save_operation,
 )
 from utils.datetime import to_utc_iso, utcnow
-from utils.exceptions import ConflictError, NotFoundException
+from utils.exceptions import ConflictError, LockBusyError, NotFoundException
 
 
 def memory_hash(memory: Memory) -> str:
@@ -190,7 +190,7 @@ async def manual_snapshot(
         from utils.db_helpers import is_lock_not_available
 
         if is_lock_not_available(exc):
-            raise ConflictError("Manual data is changing; retry the preview") from exc
+            raise LockBusyError("Manual data is changing; retry the preview") from exc
         raise
     if sum(memory.deleted_at is None for memory in memories) > MAX_RECORDS:
         raise ConflictError("Manual snapshot exceeds resume limits")

@@ -112,11 +112,14 @@ The management reads (`GET .../management`, `GET .../management/access` and
 (`FOR SHARE NOWAIT`): parallel reads from one browser or several members do not
 exclude each other, and neither do writes that only reference the workspace.
 When the Workspace row is busy a read tries again for under a second before it
-answers 409 (`RES-002`), so a short holder such as a memory being saved in the
-same workspace no longer turns a read into a conflict. Ownership transfer, role
-change, an ownership-epoch change, workspace deletion and every management
-control (stop, finalize, resume preview, diff and confirm, reconnect) still
-exclude an open read, and the controls keep the Workspace row to themselves.
+answers 409 (`RES-002`, with `Retry-After: 1`), so a short holder such as a
+memory being saved in the same workspace no longer turns a read into a
+conflict. Ownership transfer, role change, an ownership-epoch change, workspace
+deletion and every management control (stop, finalize, resume preview, diff and
+confirm, reconnect) still exclude an open read, and the controls keep the
+Workspace row to themselves. A worker request of the workspace also excludes
+the management reads for its duration (same retry, same 409); unlike the
+[activity reads](sync-activity.md#member-api), which proceed during one.
 
 ## Human control contract
 

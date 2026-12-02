@@ -659,3 +659,39 @@ async def test_api_key_bookkeeping_is_refused_until_committed(store, entry):
         async with store.factory() as db:
             await db.execute(delete(APIKey).where(APIKey.id == key_id))
             await db.commit()
+
+
+@pytest.mark.parametrize(
+    ("no_key_update", "mode"),
+    [(False, "FOR UPDATE"), (True, "FOR NO KEY UPDATE")],
+)
+async def test_guard_locks_the_workspace_row_in_one_mode_at_entry_and_recheck(
+    store, no_key_update, mode
+):
+    """The default stays FOR UPDATE; the worker credential mode is FOR NO KEY UPDATE
+    at entry and at the recheck before commit, never upgraded (#3075)."""
+    from sqlalchemy import event
+
+    await apply(store, snapshot())
+    seen: list[str] = []
+    engine = store.factory.kw["bind"].sync_engine
+
+    def record(_conn, _cursor, statement, *_args):
+        flat = " ".join(statement.split())
+        if "FROM workspaces" in flat and " FOR " in flat:
+            seen.append(flat[flat.rindex(" FOR ") + 1 :])
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        async with store.factory() as db:
+            if no_key_update:
+                async with service.paid_integration_write(
+                    db, store.wid, SERVICE, no_key_update=True
+                ):
+                    pass
+            else:
+                async with service.paid_integration_write(db, store.wid, SERVICE):
+                    pass
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert seen == [mode, mode], seen

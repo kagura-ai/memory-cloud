@@ -15,7 +15,7 @@ from services.workspace_locks import (
     NOWAIT_LOCK_TRIES,
     retry_nowait,
 )
-from utils.exceptions import ConflictError
+from utils.exceptions import ConflictError, LockBusyError
 
 
 class _DriverError(Exception):
@@ -92,3 +92,25 @@ async def test_another_database_error_is_not_retried() -> None:
     assert lock.await_count == 1
     assert savepoints == ["rolled back"]
     sleep.assert_not_awaited()
+
+
+async def test_the_last_lost_try_is_a_lock_busy_refusal_with_retry_after() -> None:
+    """#3075: the same 409 body as before, plus ``Retry-After: 1``."""
+    db, _savepoints = _session()
+    lock = AsyncMock(side_effect=_db_error("55P03"))
+
+    with (
+        patch("services.workspace_locks.asyncio.sleep", AsyncMock()),
+        pytest.raises(LockBusyError) as raised,
+    ):
+        await retry_nowait(db, lock)
+
+    busy = raised.value
+    assert isinstance(busy, ConflictError)
+    assert (busy.message, busy.status_code, busy.error_code, busy.details) == (
+        "Workspace is being modified; retry the operation",
+        409,
+        "RES-002",
+        {},
+    )
+    assert busy.response_headers == {"Retry-After": "1"}

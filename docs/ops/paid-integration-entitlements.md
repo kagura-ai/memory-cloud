@@ -127,6 +127,16 @@ call commit/rollback, nest transactions or defer writes beyond the guarded
 block. `require_paid_integration` provides the same locked initial check for
 read-only admissions; keep its transaction until the action ends.
 
+The helper takes the Workspace row `FOR UPDATE`, both at entry and at the
+recheck before commit. The worker credential boundary (token issuance and every
+synchronization worker request) passes `no_key_update=True` and takes it `FOR
+NO KEY UPDATE` both times instead. That mode excludes the same writers (every
+writer that locks or updates the row) and every other guarded transaction, but
+not a foreign-key reference to the workspace or a synchronization activity read
+(`FOR KEY SHARE`). A consumer that locks the Workspace row `FOR UPDATE` again
+inside the guard keeps the default, or its own lock would wait for those
+readers.
+
 Commit the authentication's own writes before entering either one. The
 standard API-key authentication writes into the request session and does not
 commit: `APIKeyManager.verify_key` flushes `api_keys.last_used_at`, and for an

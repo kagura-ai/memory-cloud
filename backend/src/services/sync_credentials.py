@@ -405,7 +405,10 @@ async def issue_token(db: AsyncSession, form: dict[str, str]) -> dict[str, Any]:
         raise SyncCredentialError("invalid_target", 400)
     workspace_id = initial.workspace_id
     async with AsyncExitStack() as fences:
-        async with paid_integration_write(db, workspace_id, proof.service_id) as paid:
+        # FOR NO KEY UPDATE: activity reads (FOR KEY SHARE) proceed (#3075).
+        async with paid_integration_write(
+            db, workspace_id, proof.service_id, no_key_update=True
+        ) as paid:
             if paid.valid_until is None:
                 raise SyncCredentialError()
             authority = await fences.enter_async_context(
@@ -483,7 +486,8 @@ async def sync_token_boundary(
         initial.expires_at,
     )
     async with AsyncExitStack() as fences:
-        async with paid_integration_write(db, wid, sid) as paid:
+        # FOR NO KEY UPDATE: activity reads (FOR KEY SHARE) proceed (#3075).
+        async with paid_integration_write(db, wid, sid, no_key_update=True) as paid:
             if paid.valid_until is None:
                 raise SyncCredentialError()
             authority = await fences.enter_async_context(

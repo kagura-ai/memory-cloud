@@ -19,7 +19,7 @@ from models.auth import User
 from models.oidc import OIDCClient, OIDCGrant, OIDCToken
 from utils.datetime import utcnow
 from utils.db_helpers import is_lock_not_available
-from utils.exceptions import ConflictError
+from utils.exceptions import LockBusyError
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ async def _authority_row(
         row = (await db.execute(stmt)).first()
     except DBAPIError as exc:
         if is_lock_not_available(exc):
-            raise ConflictError("Identity authority is changing; retry") from exc
+            raise LockBusyError("Identity authority is changing; retry") from exc
         raise
     if row is None or any(item.revoked_at is not None for item in row[:3]):
         raise HTTPException(401, "invalid_token", headers={"WWW-Authenticate": "Bearer"})

@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -13,7 +13,7 @@ from auth.sync_identity import SyncPrincipal, load_sync_identity
 from config.settings import get_settings
 from models.auth import AuditLog, User, Workspace
 from models.management_schemas import digest
-from models.resource import Resource
+from models.resource import ResourceSchema
 from models.sync_activity import SyncManualRequest
 from models.sync_feed import SyncChunk, SyncFeed, SyncRecord, SyncRun
 from models.sync_installation import SyncInstallation, SyncService
@@ -23,13 +23,12 @@ from services.public_usage_budget import read_public_usage_budget
 from services.sync_audit import ACTIONS, RETENTION_DAYS, SCHEMA, bind_actor, event_view, human_actor
 from services.sync_feed_authority import (
     FeedFence,
-    current_schema,
     feed_fence,
     lock_membership,
     locked,
 )
 from services.sync_feed_index import index_progress, index_status
-from services.workspace_locks import lock_workspace_nowait, retry_nowait
+from services.workspace_locks import lock_workspace_nowait
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import ConflictError, NotFoundException
 
@@ -54,10 +53,16 @@ async def activity_boundary(
     async with feed_fence(db) as fence:
         try:
             await locked(db, User, User.user_id == principal.user_id)
-            # Reads share the row with each other and with foreign-key checks;
-            # ownership, epoch, role and deletion writers still exclude them.
-            # Holding the users row, the boundary retries instead of waiting.
-            workspace = await lock_workspace_nowait(db, wid, shared=not write)
+            # Reads take the row FOR KEY SHARE: they share it with each other,
+            # with synchronization worker requests (FOR NO KEY UPDATE) and with
+            # foreign-key checks, so a read neither waits for nor delays a
+            # worker request (#3075). Ownership, epoch, role, member, deletion
+            # and synchronization writers take FOR UPDATE and still exclude
+            # them; a manual request (write) takes FOR UPDATE itself. Holding
+            # the users row, the boundary retries instead of waiting.
+            workspace = await lock_workspace_nowait(
+                db, wid, mode="update" if write else "key_share"
+            )
             live = await load_sync_identity(
                 db,
                 principal.token_hash,
@@ -151,31 +156,40 @@ async def feed_configuration(
 ) -> dict:
     """Observe opaque current configuration without a data grant or a source URL."""
     async with activity_boundary(db, wid, iid, principal) as (installation, _workspace, _fence):
-        # Exclude a concurrent schema insertion through its Resource FK, as the
-        # write path does: only FOR UPDATE conflicts with the insert's FOR KEY
-        # SHARE, so two feed reads take turns on this row. Holding the users
-        # row, the read retries a short holder (another feed read) instead of
-        # waiting (#2914).
-        async def lock_resource() -> Resource | None:
-            return await db.scalar(
-                select(Resource)
-                .where(Resource.id == installation.resource_pk)
-                .with_for_update(nowait=True)
+        # The latest schema and the feed rows come from ONE statement, so both
+        # are read from one snapshot, and the read takes no row lock of the
+        # target: a worker request holding the Resource row, or a schema row
+        # held by a writer, does not refuse it (#3075). A writer that changes
+        # schema and configuration together holds the workspace row FOR
+        # UPDATE, which the boundary's FOR KEY SHARE excludes.
+        latest = (
+            select(ResourceSchema.schema_version, ResourceSchema.field_definitions)
+            .where(ResourceSchema.resource_pk == installation.resource_pk)
+            .order_by(ResourceSchema.schema_version.desc())
+            .limit(1)
+            .subquery("latest_schema")
+        )
+        feed_of = SyncFeed.installation_id == SyncInstallation.id
+        if feed_id is not None:
+            feed_of = and_(feed_of, SyncFeed.id == feed_id)
+        found = (
+            await db.execute(
+                select(latest.c.schema_version, latest.c.field_definitions, SyncFeed)
+                .select_from(SyncInstallation)
+                .outerjoin(latest, true())
+                .outerjoin(SyncFeed, feed_of)
+                .where(SyncInstallation.id == iid)
+                .order_by(SyncFeed.id)
+                .limit(21)
                 .execution_options(populate_existing=True)
             )
-
-        resource = await retry_nowait(db, lock_resource)
-        schema = await current_schema(db, installation) if resource is not None else None
-        query = select(SyncFeed).where(SyncFeed.installation_id == iid)
-        if feed_id is not None:
-            query = query.where(SyncFeed.id == feed_id)
-        rows = list(
-            (
-                await db.scalars(
-                    query.order_by(SyncFeed.id).limit(21).execution_options(populate_existing=True)
-                )
-            ).all()
-        )
+        ).all()
+        if not found:
+            # The boundary share-locks the installation row, so this is unreachable
+            # unless the row went away; answer as for an unknown installation.
+            raise NotFoundException("Synchronization activity")
+        schema_version, field_definitions = found[0][0], found[0][1]
+        rows = [row[2] for row in found if row[2] is not None]
         if feed_id is not None and not rows:
             raise NotFoundException("Synchronization feed")
         if len(rows) > 20:
@@ -184,8 +198,8 @@ async def feed_configuration(
             "workspace_id": str(wid),
             "installation_id": str(iid),
             "generation": installation.generation,
-            "schema_hash": digest(schema.field_definitions) if schema else None,
-            "schema_version": schema.schema_version if schema else None,
+            "schema_hash": digest(field_definitions) if schema_version is not None else None,
+            "schema_version": schema_version,
             "as_of": to_utc_iso(utcnow()),
         }
         items = [
@@ -305,12 +319,26 @@ async def run_detail(
     async with activity_boundary(db, wid, iid, principal):
         row, feed, changes = await _run(db, iid, rid)
         result = metadata_run(row, changes)
+        # A worker request can commit while this read runs (#3075). The run is
+        # answered as it was loaded: a commit of this run that lands meanwhile
+        # shows at the next read, so a run loaded uncommitted reports no index
+        # progress either.
         state = await index_status(db, row, feed, memo=True)
+        if state not in ("not_committed", "superseded"):
+            # A commit of this feed that landed while the evidence was read
+            # supersedes the run, for good: the revision only goes up.
+            revision = await db.scalar(select(SyncFeed.revision).where(SyncFeed.id == feed.id))
+            if revision != row.base_revision + 1:
+                state = "superseded"
         result["search"] = {
             "state": state,
             "reason": {"failed": "index_not_current", "pending": "index_pending"}.get(state),
         }
-        result["index_progress"] = await index_progress(db, row)
+        result["index_progress"] = (
+            await index_progress(db, row)
+            if row.state == "committed"
+            else {"indexed": 0, "total": 0}
+        )
         counts = (
             await db.execute(
                 select(func.count(), func.coalesce(func.sum(SyncChunk.record_count), 0)).where(

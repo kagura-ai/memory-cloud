@@ -132,7 +132,10 @@ metadata inspection is not authority.
 
 The boundary owns the transaction. Only plain SELECTs may precede the paid guard;
 pending/flushed writes or earlier row locks are refused without rolling back
-the caller's transaction. After the workspace paid fence, shared locks reload
+the caller's transaction. The workspace paid fence holds the Workspace row `FOR
+NO KEY UPDATE`, so it waits for (and excludes) every other worker request and
+every writer of the row, while member activity reads of the workspace proceed
+beside it. After the workspace paid fence, shared locks reload
 service, client, key, installation, and the exact Resource/Context/publication
 binding, then the access-token row. Secondary authority locks use NOWAIT to
 avoid waiting under a workspace lock on opposing legacy lock orders; changing

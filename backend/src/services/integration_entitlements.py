@@ -37,10 +37,13 @@ from utils.logger import get_logger
 logger = get_logger(__name__)
 
 
-async def _workspace(db: AsyncSession, workspace_id: UUID, *, lock: bool) -> Workspace | None:
+async def _workspace(
+    db: AsyncSession, workspace_id: UUID, *, lock: bool, no_key_update: bool = False
+) -> Workspace | None:
     stmt = select(Workspace).where(Workspace.id == workspace_id)
     if lock:
-        stmt = stmt.with_for_update()
+        # FOR UPDATE, or FOR NO KEY UPDATE for the worker credential boundary.
+        stmt = stmt.with_for_update(key_share=no_key_update)
     return (await db.execute(stmt.execution_options(populate_existing=True))).scalar_one_or_none()
 
 
@@ -363,9 +366,14 @@ def _decide_access(
 
 
 async def _access(
-    db: AsyncSession, workspace_id: UUID, service_id: str, *, lock: bool
+    db: AsyncSession,
+    workspace_id: UUID,
+    service_id: str,
+    *,
+    lock: bool,
+    no_key_update: bool = False,
 ) -> PaidIntegrationAccess:
-    workspace = await _workspace(db, workspace_id, lock=lock)
+    workspace = await _workspace(db, workspace_id, lock=lock, no_key_update=no_key_update)
     if workspace is None or workspace.deleted_at is not None:
         return PaidIntegrationAccess(False, "unavailable")
     state = await _state(db, workspace_id)
@@ -504,9 +512,9 @@ async def _refuse_started_transaction(db: AsyncSession) -> None:
 
 
 async def _require_paid_integration_locked(
-    db: AsyncSession, workspace_id: UUID, service_id: str
+    db: AsyncSession, workspace_id: UUID, service_id: str, *, no_key_update: bool = False
 ) -> PaidIntegrationAccess:
-    result = await _access(db, workspace_id, service_id, lock=True)
+    result = await _access(db, workspace_id, service_id, lock=True, no_key_update=no_key_update)
     if not result.allowed:
         raise AuthorizationError(
             "Paid integration is not available", reason="paid_integration_unavailable"
@@ -533,7 +541,7 @@ async def require_paid_integration(
 
 @asynccontextmanager
 async def paid_integration_write(
-    db: AsyncSession, workspace_id: UUID, service_id: str
+    db: AsyncSession, workspace_id: UUID, service_id: str, *, no_key_update: bool = False
 ) -> AsyncIterator[PaidIntegrationAccess]:
     """Own a write transaction and recheck paid rights after flush, before commit.
 
@@ -549,6 +557,16 @@ async def paid_integration_write(
     authority-row locks through this helper's commit. No caller-controlled
     commit, rollback or nested transaction is allowed. Cancellation, expiry
     and errors roll back the batch.
+
+    The workspace row is locked ``FOR UPDATE`` at entry and again right before
+    the commit. ``no_key_update=True`` (the worker credential boundary, #3075)
+    takes ``FOR NO KEY UPDATE`` both times instead: it still conflicts with
+    every other row lock but ``FOR KEY SHARE``, so it excludes every ``FOR
+    UPDATE`` / ``FOR SHARE`` taker, every ``UPDATE`` of the row and every other
+    guarded transaction, and lets a foreign-key reference to the workspace and
+    a synchronization activity read (``FOR KEY SHARE``) pass. A caller that
+    locks the row ``FOR UPDATE`` again inside the guard must keep the default:
+    its own lock would otherwise wait for those readers.
     """
     if db.new or db.dirty or db.deleted or db.info.get("paid_integration_write"):
         raise RuntimeError("Paid integration guard requires a clean, unguarded session")
@@ -564,13 +582,19 @@ async def paid_integration_write(
     db.info["paid_integration_write"] = True
     event.listen(db.sync_session, "before_commit", only_guard_commits)
     try:
-        access = await _require_paid_integration_locked(db, workspace_id, service_id)
+        access = await _require_paid_integration_locked(
+            db, workspace_id, service_id, no_key_update=no_key_update
+        )
         transaction = db.get_transaction()
         yield access
         if db.get_transaction() is not transaction:
             raise RuntimeError("Paid integration transaction changed inside the guard")
         await db.flush()
-        await _require_paid_integration_locked(db, workspace_id, service_id)
+        # The same mode as at entry: a FOR UPDATE recheck would wait for the
+        # key-share readers the entry let in.
+        await _require_paid_integration_locked(
+            db, workspace_id, service_id, no_key_update=no_key_update
+        )
         may_commit = True
         await db.commit()
     except BaseException:
