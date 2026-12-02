@@ -1,0 +1,79 @@
+name: Web UI error
+description: Report an error screen or a page that does not work in the web UI
+title: "[UI] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This repository is public. Do not write an e-mail address, a workspace or context name, an identifier, memory content, a token or a key. Replace identifiers in paths with `<id>` and check screenshots for these before you attach them.
+
+        Report a security vulnerability through the [security policy](https://github.com/kagura-ai/memory-cloud/blob/main/SECURITY.md), not here.
+  - type: input
+    id: when
+    attributes:
+      label: When it happened
+      description: Date and time with the time zone. The time lets an operator find the requests in the logs.
+      placeholder: "2026-01-15 09:41 JST"
+    validations:
+      required: true
+  - type: input
+    id: path
+    attributes:
+      label: Page
+      description: The path of the page that was open, with identifiers replaced.
+      placeholder: "/workspace/contexts/<id>?tab=members"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did just before
+      description: The last few steps, in order.
+      placeholder: |
+        1. Signed in
+        2. Opened the context list
+        3. Clicked ...
+    validations:
+      required: true
+  - type: textarea
+    id: screen
+    attributes:
+      label: What the screen showed
+      description: The text of the error screen or a screenshot. If the screen shows an error digest, include it.
+    validations:
+      required: true
+  - type: textarea
+    id: console
+    attributes:
+      label: Browser console errors
+      description: Open the developer tools (F12 or Ctrl+Shift+I, on macOS Cmd+Option+I), select Console, and paste the red lines. Remove identifiers and tokens.
+      render: text
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and version
+      placeholder: "Chrome 142 on Windows 11"
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often
+      options:
+        - Once
+        - Sometimes
+        - Every time
+    validations:
+      required: true
+  - type: textarea
+    id: repeat
+    attributes:
+      label: Steps that repeat it
+      description: If the same steps show the error again, list them. Leave empty if you could not repeat it.
+  - type: input
+    id: version
+    attributes:
+      label: Server version
+      description: If you know it (an administrator sees it in the system information).
+      placeholder: "0.191.0"
