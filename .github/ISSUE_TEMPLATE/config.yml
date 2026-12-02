@@ -6,3 +6,6 @@ contact_links:
   - name: Discussions
     url: https://github.com/kagura-ai/memory-cloud/discussions
     about: Ask questions and discuss ideas
+  - name: Private contact
+    url: https://www.kagura-ai.com/contact/
+    about: For a report that needs private details (an account, a workspace, memory content)

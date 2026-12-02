@@ -8,6 +8,8 @@ body:
       value: |
         This repository is public. Do not write an e-mail address, a workspace or context name, an identifier, memory content, a token or a key. Replace identifiers in paths with `<id>` and check screenshots for these before you attach them.
 
+        If the report cannot be made without such details, use the [contact page](https://www.kagura-ai.com/contact/) instead.
+
         Report a security vulnerability through the [security policy](https://github.com/kagura-ai/memory-cloud/blob/main/SECURITY.md), not here.
   - type: input
     id: when
