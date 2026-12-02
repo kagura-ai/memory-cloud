@@ -3341,8 +3341,10 @@ python -m src.cli.user_fact_backfill --context <uuid> --apply --yes --reassert  
   500), apart from the write-time cap; a run that reaches it stops (`stopped cap`), and a run that
   cannot read the counter stops the same way (the `user_fact_mark_cap_reached` or
   `user_fact_mark_counter_failed` line on stderr says which). A memory whose call fails does not
-  stop the ones after it, but 5 calls in a row without an answer stop the run (`judge_failing`), and
-  so do 3 vector payload writes that failed (`vector_store`). To allow more calls for one run, set
+  stop the ones after it, but 5 memories in a row whose call got no answer stop the run
+  (`judge_failing`), and so do 3 vector payload writes that failed (`vector_store`). As at write
+  time, a call that times out or cannot connect is tried up to three times for one memory, and every
+  attempt counts on the cap. To allow more calls for one run, set
   the variable in the environment of the command's own process (for a container, in that exec's
   environment): `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY=<n> python -m src.cli.user_fact_backfill
   ...`. The counter is the workspace's total for the UTC day, not the run's.
@@ -4488,12 +4490,16 @@ was invalid stays invalid), and ignored; they can be left set or removed:
 | `LLM_SELECTOR_MAX_PROMPT_CHARS` | `24000` | Read and ignored. |
 | `LLM_SELECTOR_MAX_CALLS_PER_DAY` | `2000` | Read and ignored. |
 
-Gone: the model call, the plan gate and its refusals, the `recall_selector_*`
-log events, `select_ms` on `recall_completed`, the `selector_applied` /
-`selector_dropped_count` keys of the recall audit row, the `llm_selector`
-meter of `quota_usage` and the `recall_selector` lane of the operations
-status. Going back to v0.190.0 needs no schema change and acts on every stored
-flag again, including flags stored while v0.191.0 ran.
+Gone: the model call, the plan gate and its refusals, the log events
+`recall_selector_*`, `llm_selector_deactivated_by_plan` and
+`llm_selector_status_load_failed`, `select_ms` on `recall_completed`, the
+`selector_applied` / `selector_dropped_count` keys of the recall audit row, the
+`llm_selector` meter of `quota_usage` and the `recall_selector` lane of the
+operations status. Going back to v0.190.0 needs no schema change, and v0.190.0
+reads the stored flags again, including flags stored while v0.191.0 ran. Where
+`LLM_SELECTOR_REQUIRE_PLAN` is off, every stored flag takes effect; where it is
+on, the plan and its cap apply again at recall time, so a flag stored on a plan
+without the feature or past the cap stays inactive.
 
 ## MCP recall defaults — Issues #2002, #2140
 
@@ -4807,6 +4813,54 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    is stored only if the memory, read again under its row lock after the call, still holds the
    judged text and is still one the mark judges. A re-assert whose vector payload could not be
    written is now reported as `payload_failed` (before, it counted as `reasserted`).
+4. **Rollback.** No schema changed. v0.190.0 has no backfill command; marks a backfill stored are
+   the same rows and keys as those written at write time, and v0.190.0 reads them.
+
+### v0.191.0: activity reads during a synchronization (#3075)
+
+1. **No migration, no new setting, no table lock.** A rolling deploy is safe in either mix of
+   v0.190.0 and v0.191.0 processes: a new activity read beside an old worker request is refused as
+   before, and a new worker request beside an old read waits as before.
+2. **Activity reads.** The six `GET .../activity` routes proceed during a worker request of the
+   same workspace and no longer delay one ([Member API](ops/sync-activity.md#member-api)).
+   `POST .../activity/requests`, the human record reads and the management reads still answer
+   `409` while a worker request runs.
+3. **`Retry-After: 1`.** A `409` (`RES-002`) for a held row lock now carries the header, on the
+   standard error body and on the workspace synchronization routes; the worker protocol routes are
+   unchanged. Status, code and message texts are unchanged, so no client has to change.
+4. **Waiting on the workspace row.** Activity reads and worker requests share the workspace row. A
+   change that needs the row to itself (a memory save, a member addition, a role change) waits
+   until no activity read and no worker request holds it, which can be longer than before while
+   reads overlap a long synchronization.
+5. **Rollback.** No schema changed. v0.190.0's activity reads answer `409` during a worker request
+   again, and its lock-wait answers carry no `Retry-After`.
+
+### v0.191.0: the recall LLM selector is switched off (#3077)
+
+1. **No migration, and no setting has to change.** Recall no longer runs the selector for any
+   context ([Recall LLM selector](#recall-llm-selector-no-effect-since-v01910-2144-3077)).
+   Instances still on v0.190.0 keep running it until they are replaced.
+2. **Settings.** `LLM_SELECTOR_REQUIRE_PLAN`, `LLM_SELECTOR_TIMEOUT_SECONDS`,
+   `LLM_SELECTOR_MAX_ROWS`, `LLM_SELECTOR_MAX_PROMPT_CHARS`, `LLM_SELECTOR_MAX_CALLS_PER_DAY` and
+   `PLAN_<KEY>_MAX_LLM_SELECTOR_CONTEXTS` are read, validated at start-up as before and ignored.
+   Leave them or remove them.
+3. **Clients.** `llm_selector_enabled` is still accepted and stored, and `llm_selector_effective`
+   is always `false`. Turning the flag on is no longer answered `403` `FEAT-001` or `429`
+   `QUOTA-001`. `quota_usage` no longer lists the `llm_selector` meter and the operations status no
+   longer lists the `recall_selector` lane. The field, the tool argument and the reply keys are
+   removed in a later release: stop sending `llm_selector_enabled`.
+4. **Logs.** No longer written: the `recall_selector_*` events, `llm_selector_deactivated_by_plan`,
+   `llm_selector_status_load_failed`, `select_ms` on `recall_completed` and the `selector_applied` /
+   `selector_dropped_count` keys of the recall audit row. Drop alerts and dashboards that read them.
+5. **Rollback.** No schema changed. v0.190.0 reads the stored flags again, including flags stored
+   while v0.191.0 ran. Where `LLM_SELECTOR_REQUIRE_PLAN` is off, every stored flag takes effect;
+   where it is on, the plan and its cap apply again at recall time, so a flag stored on a plan
+   without the feature or past the cap stays inactive. To see which contexts have the flag stored
+   before a rollback (ids only):
+
+   ```sql
+   SELECT context_id FROM context_search_configs WHERE llm_selector_enabled IS TRUE;
+   ```
 
 ## Observability API — Issue #2679
 
