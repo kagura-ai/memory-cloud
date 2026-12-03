@@ -84,6 +84,8 @@ SKELETON_PATH = Path(__file__).parent / "fixtures" / "tool_schema_skeleton.json"
 # #2126 added bootstrap's format parameter and one line on the index rows
 # (bootstrap 1,987, +449): full list 106,699, core list 38,946 — 2,554 of
 # headroom under an unchanged ceiling.
+# #3095 added update_search_config's user_fact_mark (paid in part by its
+# content_chunks_enabled text): full list 110,321.
 FULL_LIST_BUDGET = 111_000  # (#2043, #2044) list_revisions + rollback_session joined
 # #1973 added create_context / update_context / delete_context: core list 39,575.
 # #2353 added create_edge (1,398) and moved Returns detail of reference, remember

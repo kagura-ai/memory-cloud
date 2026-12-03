@@ -178,8 +178,9 @@ def test_the_returns_lists_name_the_key():
     from mcp_server.tools.guide import GUIDE_TOPICS
 
     tool = next(t for t in get_tool_definitions() if t["name"] == "update_search_config")
-    assert "user_facts_lane, user_fact_mark_state?}" in tool["description"]
-    assert "user_facts_lane, user_fact_mark_state?}" in GUIDE_TOPICS["get_context_info.returns"]
+    expected = "user_facts_lane, user_fact_mark, user_fact_mark_state?}"
+    assert expected in tool["description"]
+    assert expected in GUIDE_TOPICS["get_context_info.returns"]
 
 
 # ------------------------------------------- #3095: the context setting

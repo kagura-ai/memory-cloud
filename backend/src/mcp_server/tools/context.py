@@ -192,6 +192,8 @@ async def handle_get_context_info(
                         "fusion_effective": resolve_fusion(search_config, _settings.hybrid_fusion),
                         # #3014: the user facts lane switch.
                         "user_facts_lane": getattr(search_config, "user_facts_lane", False) is True,
+                        # #3095: the stored setting (no row reads auto).
+                        "user_fact_mark": stored_mark_setting(search_config),
                         **({"user_fact_mark_state": mark_state} if mark_state is not None else {}),
                     },
                 }

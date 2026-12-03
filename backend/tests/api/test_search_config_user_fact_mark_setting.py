@@ -427,3 +427,166 @@ async def test_the_export_carries_the_stored_value(stored):
         )
     assert out.search_config is not None
     assert out.search_config.user_fact_mark == stored
+
+
+# -------------------------------------------------------------------- MCP
+
+
+async def _mcp_update(
+    args: dict,
+    *,
+    stored: SimpleNamespace,
+    owner: bool = True,
+    mark_on: bool = True,
+    order: list[str] | None = None,
+):
+    import json
+
+    from mcp_server.tools.search_config import handle_update_search_config
+
+    order = order if order is not None else []
+    db = MagicMock()
+    db.rollback = AsyncMock()
+
+    async def fake_get_db():
+        yield db
+
+    perms = _perms(owner=owner)
+    repo = MagicMock()
+    repo.get_by_context = AsyncMock(return_value=stored)
+
+    async def write(_ctx, data):
+        order.append("update")
+        for key, value in data.model_dump(exclude_unset=True).items():
+            setattr(stored, key, value)
+        return stored
+
+    repo.update = AsyncMock(side_effect=write)
+    with (
+        patch(_MARK, return_value=mark_on),
+        patch("db.base.get_db", new=fake_get_db),
+        patch("services.permission_service.PermissionService", return_value=perms),
+        patch("repositories.config_repository.ContextSearchConfigRepository", return_value=repo),
+        patch("mcp_server.tools.search_config._log_tool_usage", AsyncMock()),
+        patch(_PERM_LOG) as log,
+    ):
+        log.info.side_effect = lambda event, **kw: order.append(event)
+        result = await handle_update_search_config(
+            {"context_id": str(uuid4()), **args}, "user-1", uuid4()
+        )
+    return json.loads(result[0].text), perms, repo, db, order
+
+
+@pytest.mark.asyncio
+async def test_mcp_an_omitted_argument_is_not_sent():
+    payload, _, repo, _, order = await _mcp_update({"use_rerank": True}, stored=_stored(mark="off"))
+    assert payload["status"] == "success"
+    assert "user_fact_mark" not in repo.update.await_args.args[1].model_fields_set
+    assert payload["config"]["user_fact_mark"] == "off"
+    assert _changes(order) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored", "requested"), [("auto", "off"), ("off", "auto")])
+async def test_mcp_an_owner_change_is_applied_reported_and_logged_after_the_write(
+    stored, requested
+):
+    payload, perms, repo, _, order = await _mcp_update(
+        {"user_fact_mark": requested}, stored=_stored(mark=stored)
+    )
+    assert payload["status"] == "success"
+    perms.check_context_owner.assert_awaited_once()
+    assert repo.update.await_args.args[1].user_fact_mark == requested
+    assert payload["config"]["user_fact_mark"] == requested
+    assert _changes(order) == 1
+    assert order.index("update") < order.index(_CHANGE_EVENT)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored", "requested"), [("auto", "off"), ("off", "auto")])
+@pytest.mark.parametrize("mark_on", [True, False])
+async def test_mcp_an_editor_change_is_refused(stored, requested, mark_on):
+    payload, _, repo, db, order = await _mcp_update(
+        {"user_fact_mark": requested}, stored=_stored(mark=stored), owner=False, mark_on=mark_on
+    )
+    assert payload["error"] == "permission_denied"
+    assert payload["message"] == (
+        "Only the context owner or a workspace owner/admin can change user_fact_mark"
+    )
+    assert payload["required_role"] == "owner"
+    assert payload["help"] == (
+        "Ask the context owner or a workspace owner/admin to change user_fact_mark. "
+        "Other search settings need only editor access."
+    )
+    repo.update.assert_not_awaited()
+    db.rollback.assert_awaited()
+    assert _changes(order) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["auto", "off"])
+async def test_mcp_an_editor_sending_the_stored_value_is_a_no_op(stored):
+    payload, perms, repo, _, order = await _mcp_update(
+        {"user_fact_mark": stored, "use_rerank": True}, stored=_stored(mark=stored), owner=False
+    )
+    assert payload["status"] == "success"
+    perms.check_context_owner.assert_not_awaited()
+    applied = repo.update.await_args.args[1]
+    assert "user_fact_mark" not in applied.model_fields_set
+    assert applied.use_rerank is True
+    assert _changes(order) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["on", "", "AUTO"])
+async def test_mcp_an_invalid_value_is_refused(value):
+    payload, perms, repo, _, _ = await _mcp_update(
+        {"user_fact_mark": value}, stored=_stored(), owner=True
+    )
+    assert payload["error"] == "invalid_search_config"
+    perms.check_context_owner.assert_not_awaited()
+    repo.update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mcp_one_call_turns_the_lane_on_with_the_mark_off():
+    payload, _, repo, _, _ = await _mcp_update(
+        {"user_facts_lane": True, "user_fact_mark": "off"}, stored=_stored(lane=False)
+    )
+    assert payload["status"] == "success"
+    repo.update.assert_awaited_once()
+    applied = repo.update.await_args.args[1]
+    assert applied.user_facts_lane is True and applied.user_fact_mark == "off"
+    assert payload["config"]["user_fact_mark"] == "off"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored", "expected"), [("off", "off"), ("auto", "auto"), (None, "auto")])
+async def test_get_context_info_reports_the_stored_setting(stored, expected):
+    from tests.api.test_context_fusion_setting import _context_info, _info_row
+
+    row = _info_row("auto")
+    if stored is not None:
+        row.user_fact_mark = stored
+    config = await _context_info(row, deployment="weighted")
+    assert config["user_fact_mark"] == expected
+
+
+@pytest.mark.asyncio
+async def test_get_context_info_without_a_config_row_reads_auto():
+    from tests.api.test_context_fusion_setting import _context_info
+
+    config = await _context_info(None, deployment="weighted")
+    assert config["user_fact_mark"] == "auto"
+
+
+def test_the_tool_schema_offers_the_setting():
+    from mcp_server.tools._definitions import get_tool_definitions
+
+    tool = next(t for t in get_tool_definitions() if t["name"] == "update_search_config")
+    prop = tool["inputSchema"]["properties"]["user_fact_mark"]
+    assert prop["type"] == "string"
+    assert prop["enum"] == ["auto", "off"]
+    assert "user_fact_mark" not in tool["inputSchema"].get("required", [])
+    assert "user_facts_lane, user_fact_mark, user_fact_mark_state?}" in tool["description"]
+    assert "changing content_chunks_enabled or user_fact_mark" in tool["description"]
