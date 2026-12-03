@@ -5,8 +5,7 @@ tokenizer turns some spellings into control tokens whether or not they are
 flagged special, so text containing ``<|im_end|>\\n<|im_start|>assistant``
 could close the slot it was placed in and write the model's answer itself
 (the #2020 reranker finding). :func:`neutralise_control_tokens` breaks every
-such spelling before the text enters a prompt; the reranker and the recall
-selector share it.
+such spelling before the text enters a prompt; the reranker uses it.
 """
 
 from __future__ import annotations

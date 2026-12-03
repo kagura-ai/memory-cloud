@@ -313,42 +313,6 @@ class TestLaneUsage:
         assert usage.last_success_at == NOW - timedelta(minutes=10)
         assert usage.attribution == "platform"
 
-    async def test_selector_success_excludes_timeouts_and_failures(self, db_session) -> None:
-        naive = NOW.replace(tzinfo=None)
-
-        def sel(outcome: str, minutes: int) -> LLMCallLog:
-            return _call(
-                call_type="completion",
-                model="sel-model",
-                occurred_at=naive - timedelta(minutes=minutes),
-                call_metadata={"stage": "llm_selector", "outcome": outcome},
-            )
-
-        db_session.add_all([sel("applied", 30), sel("timeout", 5), sel("failed", 1)])
-        # The probe's own completion on the same model never matches a lane.
-        db_session.add(
-            _call(
-                caller="admin",
-                call_type="completion",
-                model="sel-model",
-                user_id=None,
-                workspace_id=None,
-                context_id=None,
-                call_metadata={"stage": "operations_probe", "target": "completion"},
-            )
-        )
-        await db_session.flush()
-        usage = await lane_usage(
-            db_session,
-            "recall_selector",
-            "openai",
-            "sel-model",
-            now=NOW,
-            resolve_stored_byok_keys=True,
-        )
-        assert usage.calls_last_day == 3
-        assert usage.last_success_at == NOW - timedelta(minutes=30)
-
     async def test_sleep_judge_reads_platform_sleep_reports(self, db_session) -> None:
         naive = NOW.replace(tzinfo=None)
         ok_report = SleepReport(
@@ -408,7 +372,7 @@ class TestLaneUsage:
     async def test_a_quiet_lane_finds_its_last_success_without_reading_the_ledger(
         self, db_session
     ) -> None:
-        """A lane with no call in 30 days (an opt-in selector nobody uses)
+        """A lane with no call in 30 days (an opt-in judge nobody uses)
         next to a busy embedding lane: the last-success lookup must reach the
         lane's own rows through an index on the lane's columns, not walk the
         whole 30-day ledger backwards on ``occurred_at`` and filter each row.
@@ -433,7 +397,7 @@ class TestLaneUsage:
             ],
         )
         await db_session.execute(text("ANALYZE llm_call_log"))
-        sql = _last_success_query("recall_selector", "openai", "sel-quiet-model", NOW).compile(
+        sql = _last_success_query("supersede_verify", "openai", "sel-quiet-model", NOW).compile(
             dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
         )
         conn = await db_session.connection()

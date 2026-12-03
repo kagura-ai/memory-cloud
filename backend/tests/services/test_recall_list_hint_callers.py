@@ -71,7 +71,7 @@ def _service(page: list[MemoryResponse], beyond_tags: list[list[str]]) -> Memory
         effective_workspace_id=uuid4(),
         is_shared_context_read=False,
         neural_enabled=True,
-        search_config=SimpleNamespace(llm_selector_enabled=True),
+        search_config=SimpleNamespace(),
         search_context_id=str(uuid4()),
     )
     memories: dict[str, Any] = {

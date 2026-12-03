@@ -2029,51 +2029,6 @@ class Settings(BaseSettings):
             "searched and written without chunks. Default False = every plan, no cap."
         ),
     )
-    # #2144: the recall LLM selector as a plan feature with a per-plan context
-    # cap, and the bounds of its stage. #3077: recall no longer runs the
-    # selector and nothing reads these for a decision; they stay declared with
-    # their types, defaults and bounds (start-up validates them as before)
-    # until the field is removed. extra="ignore" lets that later release drop
-    # them without breaking a deployment that still sets them.
-    llm_selector_require_plan: bool = Field(
-        default=False,
-        description=(
-            "No effect since v0.191.0 (#3077): still accepted, read and "
-            "ignored; will be removed in a later release."
-        ),
-    )
-    llm_selector_timeout_seconds: float = Field(
-        default=8.0,
-        gt=0,
-        description=(
-            "No effect since v0.191.0 (#3077): still accepted, read and "
-            "ignored; will be removed in a later release."
-        ),
-    )
-    llm_selector_max_rows: int = Field(
-        default=10,
-        ge=1,
-        description=(
-            "No effect since v0.191.0 (#3077): still accepted, read and "
-            "ignored; will be removed in a later release."
-        ),
-    )
-    llm_selector_max_prompt_chars: int = Field(
-        default=24000,
-        ge=1,
-        description=(
-            "No effect since v0.191.0 (#3077): still accepted, read and "
-            "ignored; will be removed in a later release."
-        ),
-    )
-    llm_selector_max_calls_per_day: int = Field(
-        default=2000,
-        ge=0,
-        description=(
-            "No effect since v0.191.0 (#3077): still accepted, read and "
-            "ignored; will be removed in a later release."
-        ),
-    )
     # #3068: the server-side user-fact mark. Here, not in NeuralMemoryConfig:
     # the user facts lane reads the switch on the recall path, where
     # NeuralMemoryConfig.from_env() must never run (#2016). The judge model is
@@ -2090,9 +2045,8 @@ class Settings(BaseSettings):
         ),
     )
     # #3076: the user-fact mark as a plan feature, in the shape of
-    # llm_selector_require_plan (#2144; no effect since #3077). Off (the
-    # default) keeps self-hosted deployments free of any plan check: every
-    # workspace is judged.
+    # content_chunks_require_plan (#2103). Off (the default) keeps self-hosted
+    # deployments free of any plan check: every workspace is judged.
     user_fact_mark_require_plan: bool = Field(
         default=False,
         description=(
@@ -2942,33 +2896,6 @@ class Settings(BaseSettings):
     plan_promax_sleep_enabled_contexts_limit: int | None = Field(
         default=None,
         description="Override PROMAX plan sleep-enabled contexts cap (Issue #560; default 15)",
-    )
-    # Issue #2144: contexts with the recall LLM selector active, per tier.
-    # #3077: limits nothing; still applied to PLAN_TIERS by the override map,
-    # so the value still shows in plan answers.
-    plan_free_max_llm_selector_contexts: int | None = Field(
-        default=None,
-        description="No effect since v0.191.0 (#3077): still accepted, read and "
-        "ignored; will be removed in a later release. The value still appears as "
-        "max_llm_selector_contexts in plan answers (FREE default 0).",
-    )
-    plan_basic_max_llm_selector_contexts: int | None = Field(
-        default=None,
-        description="No effect since v0.191.0 (#3077): still accepted, read and "
-        "ignored; will be removed in a later release. The value still appears as "
-        "max_llm_selector_contexts in plan answers (BASIC default 1).",
-    )
-    plan_pro_max_llm_selector_contexts: int | None = Field(
-        default=None,
-        description="No effect since v0.191.0 (#3077): still accepted, read and "
-        "ignored; will be removed in a later release. The value still appears as "
-        "max_llm_selector_contexts in plan answers (PRO default 5).",
-    )
-    plan_promax_max_llm_selector_contexts: int | None = Field(
-        default=None,
-        description="No effect since v0.191.0 (#3077): still accepted, read and "
-        "ignored; will be removed in a later release. The value still appears as "
-        "max_llm_selector_contexts in plan answers (PROMAX default 20).",
     )
     plan_promax_embedding_daily_cap_usd: float | None = Field(
         default=None,

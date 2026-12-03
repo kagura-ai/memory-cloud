@@ -203,8 +203,6 @@ export interface ContextSearchConfig {
   /** Workspace contexts with the flag stored on (this one included). */
   content_chunks_in_use?: number;
   content_chunks_disabled_reason?: ContentChunksDisabledReason | null;
-  // #2144 / #3077: the server still sends llm_selector_* (fixed values; the
-  // recall LLM selector no longer runs). The UI reads none of them.
   // #2980: the context's hybrid fusion. Optional — a backend predating it
   // omits both, and the control is then hidden (nothing is sent).
   /** The STORED choice: auto, rrf or weighted. */

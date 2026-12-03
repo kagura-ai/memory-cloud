@@ -3107,12 +3107,6 @@
           "fetch_factor": {},
           "fusion": {},
           "fusion_effective": {},
-          "llm_selector_can_change": {},
-          "llm_selector_disabled_reason": {},
-          "llm_selector_effective": {},
-          "llm_selector_enabled": {},
-          "llm_selector_in_use": {},
-          "llm_selector_limit": {},
           "reinforce_enabled": {},
           "reinforce_max_boost": {},
           "reinforce_require_host_arbitration": {},
@@ -3164,10 +3158,6 @@
               "weighted"
             ],
             "type": "string"
-          },
-          "llm_selector_enabled": {
-            "default": false,
-            "type": "boolean"
           },
           "reinforce_enabled": {
             "default": true,
@@ -5077,10 +5067,6 @@
           "fusion": {
             "default": "auto",
             "type": "string"
-          },
-          "llm_selector_enabled": {
-            "default": false,
-            "type": "boolean"
           },
           "reinforce_enabled": {
             "default": true,
@@ -8230,7 +8216,6 @@
           "score": {},
           "source_type": {},
           "source_uri": {},
-          "spans": {},
           "summary": {},
           "supersede_candidate": {},
           "superseded_by": {},
@@ -9765,9 +9750,6 @@
             },
             "type": "object"
           },
-          "llm_selector": {
-            "type": "boolean"
-          },
           "managed_embeddings": {
             "type": "boolean"
           },
@@ -9781,9 +9763,6 @@
             "type": "integer"
           },
           "max_contexts": {
-            "type": "integer"
-          },
-          "max_llm_selector_contexts": {
             "type": "integer"
           },
           "max_members": {
@@ -9852,13 +9831,11 @@
           "content_chunks",
           "display_name",
           "feature_enforcement",
-          "llm_selector",
           "managed_embeddings",
           "managed_llm",
           "max_connectors",
           "max_content_chunk_contexts",
           "max_contexts",
-          "max_llm_selector_contexts",
           "max_members",
           "max_resource_tokens",
           "mcp_calls_per_day",
@@ -9932,6 +9909,7 @@
             "type": "integer"
           },
           "max_llm_selector_contexts": {
+            "default": 0,
             "type": "integer"
           },
           "max_members_per_workspace": {
@@ -9996,7 +9974,6 @@
           "max_connectors",
           "max_content_chunk_contexts",
           "max_contexts_per_workspace",
-          "max_llm_selector_contexts",
           "max_members_per_workspace",
           "max_resource_tokens",
           "mcp_calls_per_day",
@@ -11462,16 +11439,6 @@
               "$ref": "#/components/schemas/MemoryResponse"
             },
             "type": "array"
-          },
-          "selector": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SelectorReport"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "tag_suggestions": {
             "anyOf": [
@@ -13058,81 +13025,6 @@
         ],
         "type": "object"
       },
-      "SelectorReport": {
-        "properties": {
-          "applied": {
-            "type": "boolean"
-          },
-          "dropped": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "dropped_memory_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "kept": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "model": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "enum": [
-                  "timeout",
-                  "provider_error",
-                  "invalid_answer",
-                  "daily_cap",
-                  "too_large",
-                  "no_provider",
-                  "counter_unavailable",
-                  "inactive"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "applied"
-        ],
-        "type": "object"
-      },
       "ServiceEntitlement-Input": {
         "additionalProperties": false,
         "properties": {
@@ -13866,21 +13758,6 @@
           "as_of",
           "deployment_id",
           "snapshots"
-        ],
-        "type": "object"
-      },
-      "SpanRef": {
-        "properties": {
-          "end": {
-            "type": "integer"
-          },
-          "start": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "end",
-          "start"
         ],
         "type": "object"
       },

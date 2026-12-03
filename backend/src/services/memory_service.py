@@ -81,7 +81,6 @@ from models.schemas import (
     RelatedTagItem,
     RememberRequest,
     RememberResponse,
-    SelectorReport,
     SupersedeCandidate,
     UpdateMemoryRequest,
     UpdateMemoryResponse,
@@ -623,17 +622,13 @@ class _PreparedRemember:
 def _recall_audit_metadata(
     responses: list[MemoryResponse],
     binding_row_filtered: int,
-    selector: SelectorReport | None = None,
 ) -> dict[str, Any] | None:
-    """``event_metadata`` of the recall success audit row (#1299, #2124, #2144).
+    """``event_metadata`` of the recall success audit row (#1299, #2124).
 
     #1299: the enforce-mode row-filter count. #2124: the ids of the results
     that shipped their content — a Layer-3 read that reference() audits on its
     own row, so a recall that carries content says which memories it read
     (identifiers only, capped like every id list in the audit metadata).
-    #2144: when the LLM selector applied, ``selector_applied`` and
-    ``selector_dropped_count`` (counts only; the content ids above are the
-    selected page's).
     """
     from services.agent_binding_service import ROW_FILTER_KIND
     from services.memory_access_event_writer import MAX_METADATA_MEMORY_IDS
@@ -646,9 +641,6 @@ def _recall_audit_metadata(
     if content_ids:
         metadata["content_memory_ids"] = content_ids[:MAX_METADATA_MEMORY_IDS]
         metadata["content_count"] = len(content_ids)
-    if selector is not None and selector.applied:
-        metadata["selector_applied"] = True
-        metadata["selector_dropped_count"] = selector.dropped or 0
     return metadata or None
 
 
@@ -6844,7 +6836,6 @@ class MemoryService:
         degradation: dict[str, Any] | None = None,
         timings: RecallTimings | None = None,
         context_count: int = 1,
-        selector: SelectorReport | None = None,
         baseline_pool: list[dict] | None = None,
         list_hint_pool: list[dict] | None = None,
     ) -> RecallResponse:
@@ -6873,7 +6864,6 @@ class MemoryService:
                 last, after the audit row. ``None`` (direct callers) logs no
                 line, like :meth:`_empty_recall_response`.
             context_count: Contexts the recall spanned, for the log line.
-            selector: #2144 the LLM selector's report, or None.
             list_hint_pool: #2754 the candidates the opt-in ``hint`` counts,
                 or None (the caller did not opt in: no hint).
 
@@ -6894,7 +6884,6 @@ class MemoryService:
                 selection_evidence=selection_evidence,
                 cross_context=cross_context,
                 degradation=degradation,
-                selector=selector,
                 baseline_pool=baseline_pool,
                 list_hint_pool=list_hint_pool,
             )
@@ -6936,7 +6925,6 @@ class MemoryService:
         selection_evidence: dict[str, Any] | None,
         cross_context: bool,
         degradation: dict[str, Any] | None,
-        selector: SelectorReport | None = None,
         baseline_pool: list[dict] | None = None,
         list_hint_pool: list[dict] | None = None,
     ) -> RecallResponse:
@@ -7030,12 +7018,11 @@ class MemoryService:
             context_id=current_context_id,
             result_count=len(responses),
             query=request.query,
-            extra_metadata=_recall_audit_metadata(responses, binding_row_filtered, selector),
+            extra_metadata=_recall_audit_metadata(responses, binding_row_filtered),
         )
 
         return RecallResponse(
             results=responses,
-            selector=selector,
             related_tags=related_tags,
             hint=hint,
             explore_hints=explore_hints,
@@ -7047,19 +7034,13 @@ class MemoryService:
             ),
             selection_evidence=selection_evidence,
             # #1503: only on an empty tag-filtered recall — see the helper.
-            # #2144: not when the selector emptied the page — the filter did
-            # match; the rows were judged irrelevant.
-            tag_suggestions=(
-                None
-                if selector is not None and selector.applied and selector.dropped
-                else await self._tag_suggestions_for_empty_result(
-                    request,
-                    responses,
-                    user_id=user_id,
-                    workspace_id=effective_workspace_id,
-                    context_id=current_context_id,
-                    cross_context=cross_context,
-                )
+            tag_suggestions=await self._tag_suggestions_for_empty_result(
+                request,
+                responses,
+                user_id=user_id,
+                workspace_id=effective_workspace_id,
+                context_id=current_context_id,
+                cross_context=cross_context,
             ),
         )
 

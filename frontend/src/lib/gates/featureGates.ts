@@ -256,10 +256,6 @@ export const GATE_SPECS = {
   // names the wire refusals (FEAT-001 `content_chunks`, QUOTA-001
   // `content_chunk_contexts`).
   content_chunks: {},
-  // #2144 / #3077: the server no longer sends these refusals (the recall LLM
-  // selector is off). The key and the `llm_selector_contexts` mapping below
-  // stay while the server lists that quota type.
-  llm_selector: {},
 } as const satisfies Record<string, GateSpec>;
 
 export type GateKey = keyof typeof GATE_SPECS;
@@ -296,7 +292,6 @@ export const QUOTA_TYPE_TO_GATE_KEY: Readonly<Record<string, GateKey>> = {
   resource_tokens: "resource_tokens",
   connectors: "connectors",
   content_chunk_contexts: "content_chunks",
-  llm_selector_contexts: "llm_selector",
   embedding_spend_daily: "embedding_spend",
   embedding_spend_monthly: "embedding_spend",
   api_mcp_daily: "api_calls",

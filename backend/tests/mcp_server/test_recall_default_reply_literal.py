@@ -7,6 +7,7 @@ produced by running this file's fixture (the same rows, the same stubs) with
 the code at origin/main d00a3c64, in a temporary detached worktree of that
 commit, through a one-off script that printed ``handle_recall``'s text, the
 REST route's body and the explore body; they were pasted here unchanged.
+#3077 removed ``spans`` (always null) from the explore body's seed memory.
 """
 
 from __future__ import annotations
@@ -87,8 +88,8 @@ EXPLORE_BODY = (
     '-08-01","client":"mcp","tags":["t"],"context":null,"score":0.8,"source_uri":null'
     ',"source_type":null,"superseded_by":"00000000-0000-0000-0000-000000000003","cont'
     'radicts":[],"supersede_candidate":null,"folded":null,"version":null,"content":nu'
-    'll,"content_truncated":null,"content_next_offset":null,"spans":null},"related_me'
-    'mories":[],"metadata":{}}'
+    'll,"content_truncated":null,"content_next_offset":null},"related_memories":[],"m'
+    'etadata":{}}'
 )
 
 

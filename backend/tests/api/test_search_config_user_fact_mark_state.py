@@ -7,14 +7,64 @@ no query either), ``plan`` (gated by plan and the plan lacks the feature), or
 that already committed, still answers).
 """
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 
-from tests.api.test_search_config_llm_selector_permission import _get, _row
+from utils.exceptions import AuthorizationError
 
+_MODULE = "api.routes.context_search_config"
 _POLICY = "services.user_fact_mark_policy"
+
+
+def _perms(*, owner: bool) -> MagicMock:
+    perms = MagicMock()
+    perms.check_context_write = AsyncMock()
+    perms.check_context_owner = AsyncMock(side_effect=None if owner else AuthorizationError())
+    return perms
+
+
+def _row():
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 10, 19, tzinfo=UTC)
+    return SimpleNamespace(
+        context_id=uuid4(),
+        semantic_weight=0.6,
+        bm25_weight=0.4,
+        fetch_factor=3,
+        use_rerank=False,
+        reranker_provider="voyage",
+        reranker_model="rerank-2",
+        embedding_model="qwen3-embedding:4b",
+        embedding_dimensions=2560,
+        reinforce_enabled=True,
+        reinforce_max_boost=0.15,
+        reinforce_require_host_arbitration=False,
+        routing_mode="off",
+        content_chunks_enabled=False,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+async def _get(row, *, owner: bool):
+    from api.routes.context_search_config import get_context_search_config
+    from services.content_chunk_policy import ContentChunksStatus
+
+    repo = MagicMock()
+    repo.create_or_get = AsyncMock(return_value=row)
+    repo.content_chunk_backfill_pending = AsyncMock(return_value=0)
+    chunks = ContentChunksStatus(stored=False, supported=True, gated=False, in_use=0)
+    with (
+        patch(f"{_MODULE}.PermissionService", return_value=_perms(owner=owner)),
+        patch(f"{_MODULE}.ContextSearchConfigRepository", return_value=repo),
+        patch(f"{_MODULE}.chunk_points_supported", return_value=True),
+        patch(f"{_MODULE}.content_chunks_status", AsyncMock(return_value=chunks)),
+    ):
+        return await get_context_search_config(uuid4(), {"user_id": "u-1"}, db=AsyncMock())
 
 
 async def _state(*, mark: bool, gated: bool, plan: object = "free"):
@@ -29,7 +79,7 @@ async def _state(*, mark: bool, gated: bool, plan: object = "free"):
         patch(f"{_POLICY}.context_plan_name", plan_read),
         patch(f"{_POLICY}.logger") as log,
     ):
-        response = await _get(_row(enabled=False), owner=True)
+        response = await _get(_row(), owner=True)
     return response, plan_read, log
 
 
@@ -63,7 +113,7 @@ async def test_a_failed_read_answers_null_and_logs_once():
     assert response.user_fact_mark_state is None
     assert [c.args for c in log.warning.call_args_list] == [("user_fact_mark_state_load_failed",)]
     # The rest of the response is built as usual.
-    assert response.llm_selector_can_change is True
+    assert response.content_chunks_can_change is True
 
 
 @pytest.mark.asyncio
@@ -87,9 +137,7 @@ async def test_a_put_answers_after_a_failed_read():
         ),
         patch("api.routes.context_search_config.chunk_points_supported", return_value=True),
     ):
-        response = await build_search_config_response(
-            repo, perms, "u-1", uuid4(), _row(enabled=False)
-        )
+        response = await build_search_config_response(repo, perms, "u-1", uuid4(), _row())
     assert response.user_fact_mark_state is None
 
 

@@ -2420,7 +2420,6 @@
       "resource_capacity": "Allocated resource events per hour",
       "analysis": "Analyses per day",
       "content_chunks": "Content-chunk contexts",
-      "llm_selector": "LLM-selector contexts",
       "mcp_day": "MCP requests per day",
       "mcp_week": "MCP requests per week",
       "rest_day": "REST API requests per day",
@@ -5228,11 +5227,6 @@
         "label": "Content chunk vectors",
         "plural": "content chunk contexts",
         "singular": "content chunk context"
-      },
-      "llm_selector": {
-        "label": "LLM result selection",
-        "plural": "LLM result selection contexts",
-        "singular": "LLM result selection context"
       },
       "operation_history": {
         "label": "Operation history",

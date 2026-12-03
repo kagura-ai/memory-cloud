@@ -1,6 +1,6 @@
 """One ``llm_call_log`` row per billed completion call (#2019, #2144).
 
-The supersede judge (#2016) and the recall selector (#2144) both record their
+The supersede judge (#2016) and the user-fact mark (#3068) both record their
 provider calls the same way: through ``isolated_session`` (the #1985 recipe),
 so the row lands whatever the caller does next and a failed ledger write never
 leaves the caller's session needing a rollback; and fail-open, because a lost

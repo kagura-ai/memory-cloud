@@ -33,11 +33,7 @@ async def test_quota_counts_stay_in_workspace_and_use_live_populations(db_sessio
     db_session.add_all([live, deleted, foreign])
     await db_session.flush()
     for context in [live, deleted, foreign]:
-        db_session.add(
-            ContextSearchConfig(
-                context_id=context.id, content_chunks_enabled=True, llm_selector_enabled=True
-            )
-        )
+        db_session.add(ContextSearchConfig(context_id=context.id, content_chunks_enabled=True))
     db_session.add(
         WorkspaceMember(workspace_id=workspace.id, user_id=owner.user_id, role=WorkspaceRole.OWNER)
     )
@@ -106,8 +102,6 @@ async def test_quota_counts_stay_in_workspace_and_use_live_populations(db_sessio
     }
     assert result["contexts"].used == 1
     assert result["content_chunks"].used == 1
-    # #3077: the selector meter is no longer listed.
-    assert "llm_selector" not in result
     assert result["members"].used == 3  # Owner plus two unexpired invitations.
     assert result["connectors"].used == 1
     assert result["resource_tokens"].used == 1

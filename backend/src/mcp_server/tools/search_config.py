@@ -45,7 +45,6 @@ async def handle_update_search_config(
             from services.permission_service import (
                 PermissionService,
                 gate_content_chunks_change,
-                gate_llm_selector_change,
                 gate_user_facts_lane_change,
             )
             from services.reranker_service import default_reranker_model_for
@@ -140,9 +139,6 @@ async def handle_update_search_config(
             # exclude_unset), and changing it is gated below.
             if "content_chunks_enabled" in args:
                 update_fields["content_chunks_enabled"] = args["content_chunks_enabled"]
-            # #2144 / #3077: still accepted and stored; no effect.
-            if "llm_selector_enabled" in args:
-                update_fields["llm_selector_enabled"] = args["llm_selector_enabled"]
             # Issue #2980: the context's fusion, sent only when the caller sends it
             # (an omitted one keeps the stored value).
             if "fusion" in args:
@@ -219,36 +215,6 @@ async def handle_update_search_config(
                 await db.rollback()
                 return _tool_exception_response("update_search_config", gate_err)
 
-            # #2144 / #3077: the owner rule for llm_selector_enabled, like the
-            # REST twin. The flag has no effect; no plan check and no cap lock
-            # since #3077.
-            try:
-                update_data = await gate_llm_selector_change(
-                    perm_service,
-                    user_id,
-                    ctx_uuid,
-                    update_data,
-                    current_enabled=config.llm_selector_enabled is True,
-                )
-            except AuthorizationError as perm_err:
-                await db.rollback()
-                return _error_response(
-                    "permission_denied",
-                    str(perm_err),
-                    required_role="owner",
-                    help=(
-                        "Ask the context owner or a workspace owner/admin to change "
-                        "llm_selector_enabled. Other search settings need only "
-                        "editor access."
-                    ),
-                )
-            except (FeatureNotAvailableError, QuotaExceededError) as gate_err:
-                # Not raised since #3077 (the gate no longer asks the plan).
-                # Kept until the field is removed:
-                # tests/api/test_gate_error_contract.py drives this arm.
-                await db.rollback()
-                return _tool_exception_response("update_search_config", gate_err)
-
             # Apply via repository (same as REST API)
             config = await repo.update(ctx_uuid, update_data)
 
@@ -297,9 +263,6 @@ async def handle_update_search_config(
                                     ctx_uuid,
                                     stored=config.content_chunks_enabled is True,
                                 ),
-                                "llm_selector_enabled": config.llm_selector_enabled,
-                                # #3077: recall no longer runs the selector
-                                "llm_selector_effective": False,
                                 # #3014: the user facts lane switch.
                                 "user_facts_lane": getattr(config, "user_facts_lane", False)
                                 is True,

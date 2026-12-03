@@ -577,7 +577,7 @@ instructions carry one notice line instead of the digest.
 
 `contexts`, `members`, `workspace_limit_reached`, `memories`, `memories_per_day`,
 `memory_analysis`, `sleep_enabled_contexts`, `storage_bytes`, `agents`, `resource_tokens`,
-`connectors`, `content_chunk_contexts`, `llm_selector_contexts`, `embedding_spend_daily`,
+`connectors`, `content_chunk_contexts`, `embedding_spend_daily`,
 `embedding_spend_monthly`, `api_mcp_daily`, `api_rest_daily`, `api_public_daily`.
 
 Frozen in `backend/src/config/constants.py` and enumerated by

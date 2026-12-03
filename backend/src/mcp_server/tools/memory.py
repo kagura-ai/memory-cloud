@@ -1271,15 +1271,6 @@ def _recall_envelope(
     user_facts = getattr(result, "user_facts", None)
     if isinstance(user_facts, list):
         response_data["user_facts"] = [recall_result_item(r, verbosity) for r in user_facts]
-    # #2144: what the LLM selector did — absent (never null) unless the stage
-    # ran or was refused on a context with the flag on. Right after count:
-    # count is the selected page's and the dropped ids are listed here. The
-    # type check keeps a loose stand-in result (a bare mock) from inventing one.
-    from models.schemas import SelectorReport
-
-    selector = getattr(result, "selector", None)
-    if isinstance(selector, SelectorReport):
-        response_data["selector"] = selector.model_dump(mode="json", exclude_none=True)
     response_data |= _context_response_fields(context)
     # #1599: tag + count only. ``RelatedTagItem.sample_summary`` (still served
     # over REST) repeats, in full, a summary that is already in ``results`` —

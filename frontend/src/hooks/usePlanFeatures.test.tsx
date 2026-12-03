@@ -38,7 +38,6 @@ function tier(name: string, gates: Partial<PlanTierFeature>): PlanTierFeature {
     max_resource_tokens: 0,
     max_connectors: 0,
     max_content_chunk_contexts: 0,
-    max_llm_selector_contexts: 0,
     analysis_runs_per_day: 0,
     sleep_enabled_contexts_limit: 0,
     reranking: false,
@@ -50,7 +49,6 @@ function tier(name: string, gates: Partial<PlanTierFeature>): PlanTierFeature {
     connectors: false,
     public_contexts: false,
     content_chunks: false,
-    llm_selector: false,
     operation_history: false,
     user_fact_mark: false,
     ...gates,
@@ -108,7 +106,6 @@ describe("planFeaturesFor (#1560)", () => {
       managed_llm: false,
       secret_store: false,
       content_chunks: false,
-      llm_selector: false,
       operation_history: false,
       user_fact_mark: false,
     });
@@ -123,7 +120,6 @@ describe("planFeaturesFor (#1560)", () => {
       managed_llm: false,
       secret_store: false,
       content_chunks: false,
-      llm_selector: false,
       operation_history: false,
       user_fact_mark: false,
     });
@@ -143,7 +139,6 @@ describe("planFeaturesFor (#1560)", () => {
       managed_llm: false,
       secret_store: false,
       content_chunks: false,
-      llm_selector: false,
       operation_history: false,
       user_fact_mark: false,
     };

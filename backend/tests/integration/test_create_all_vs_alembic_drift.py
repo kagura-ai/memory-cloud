@@ -175,6 +175,13 @@ _KNOWN_DRIFT: frozenset[str] = frozenset(
         # matching ``Index(...)`` entries in models/memory.py,
         # models/analysis.py, and models/auth.py (Context).
         # Cat E: uniqueness / expression drift — RESOLVED (PR #733).
+        # Cat F: columns left in place for one release (#3077). The recall
+        # LLM selector's model mapping is gone; its two columns stay in the
+        # database so that the previous release keeps working during a
+        # deploy. Delete these two entries with the revision that drops
+        # the columns.
+        "context_search_configs.llm_selector_enabled.column.alembic_only",
+        "context_search_configs.llm_selector_enabled_at.column.alembic_only",
     }
 )
 

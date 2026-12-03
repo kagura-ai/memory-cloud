@@ -2420,7 +2420,6 @@
       "resource_capacity": "リソースの割り当て枠／時",
       "analysis": "分析回数／日",
       "content_chunks": "チャンク検索のコンテキスト数",
-      "llm_selector": "LLM選別のコンテキスト数",
       "mcp_day": "MCPリクエスト／日",
       "mcp_week": "MCPリクエスト／週",
       "rest_day": "REST APIリクエスト／日",
@@ -5228,11 +5227,6 @@
         "label": "コンテンツチャンクベクトル",
         "plural": "コンテンツチャンクのコンテキスト",
         "singular": "コンテンツチャンクのコンテキスト"
-      },
-      "llm_selector": {
-        "label": "LLM による結果の選別",
-        "plural": "LLM 選別のコンテキスト",
-        "singular": "LLM 選別のコンテキスト"
       },
       "operation_history": {
         "label": "操作履歴",

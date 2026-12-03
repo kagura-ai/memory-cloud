@@ -227,7 +227,7 @@ class LLMService:
                 (Sleep, the supersede judge). 1 makes an unparseable answer
                 raise at once with its usage on the error — for a fail-open
                 caller under its own timeout, where a retry would only bill a
-                second call for the same fallback (#2144 recall selector).
+                second call for the same fallback (#3068 user-fact mark).
 
         Returns:
             LLMResponse — parsed JSON + per-class token counts +

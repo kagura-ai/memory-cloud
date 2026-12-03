@@ -28,7 +28,7 @@ def _session_cm():
 async def _record(**overrides):
     kwargs = {
         "caller": "recall",
-        "call_metadata": {"stage": "llm_selector"},
+        "call_metadata": {"outcome": "ok"},
         "paid_by": "platform",
         "user_id": "u",
         "workspace_id": "w",
@@ -48,7 +48,7 @@ async def test_writes_one_completion_row_and_commits() -> None:
         await _record(session_factory=factory)
     kwargs = writer.return_value.record.await_args.kwargs
     assert kwargs["caller"] == "recall" and kwargs["call_type"] == "completion"
-    assert kwargs["call_metadata"] == {"stage": "llm_selector"}
+    assert kwargs["call_metadata"] == {"outcome": "ok"}
     assert kwargs["fail_on_error"] is False
     session.commit.assert_awaited_once()
 

@@ -63,6 +63,15 @@ _ACCEPTED_ALIASES: dict[str, frozenset[str]] = {
     "merge_contexts": frozenset({"source_id", "target_id"}),
 }
 
+# Arguments a tool no longer takes. An unknown-argument refusal names them as
+# removed and never offers a look-alike (a close match would point an agent at
+# an unrelated switch).
+_RETIRED_ARGUMENTS: dict[str, dict[str, str]] = {
+    "update_search_config": {
+        "llm_selector_enabled": "removed: recall no longer runs the LLM selector, drop it",
+    },
+}
+
 # Accepted on every tool and ignored: MCP request metadata some clients also
 # put inside ``arguments``.
 _ALWAYS_ACCEPTED: frozenset[str] = frozenset({"_meta"})
@@ -203,7 +212,9 @@ def find_unknown_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[st
         envelope. ``allowed_arguments`` is the schema's declared names only:
         the deprecated aliases and ``_meta`` are tolerated, not advertised,
         so a repaired call never reaches for them. ``suggestions`` maps an unknown name to its closest declared
-        name (difflib) when one is close enough.
+        name (difflib) when one is close enough; an argument the tool no
+        longer takes (``_RETIRED_ARGUMENTS``) is named as removed instead and
+        gets no suggestion.
     """
     if not arguments or tool_name not in _CLOSED_TOOLS:
         return None
@@ -214,11 +225,16 @@ def find_unknown_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[st
         return None
 
     allowed = sorted(props)
+    retired = _RETIRED_ARGUMENTS.get(tool_name, {})
     suggestions: dict[str, str] = {}
     parts: list[str] = []
     for name in unknown[:_MAX_UNKNOWN_SHOWN]:
-        close = difflib.get_close_matches(name, allowed, n=1, cutoff=0.6)
         shown = _shown_name(name)
+        note = retired.get(name)
+        if note is not None:
+            parts.append(f"{shown} ({note})")
+            continue
+        close = difflib.get_close_matches(name, allowed, n=1, cutoff=0.6)
         if close:
             suggestions[name[:_MAX_NAME_CHARS]] = close[0]
             parts.append(f"{shown} (did you mean '{close[0]}'?)")

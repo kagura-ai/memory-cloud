@@ -3,8 +3,8 @@
 With the deployment's mark on (``USER_FACT_MARK_MODE=llm`` on the Qdrant
 store, ``user_fact_mark.mark_enabled()``), turning the lane on sends the text
 of the context's memories to the judge model, so a request that CHANGES the
-stored value needs ``check_context_owner`` (the twin of the #2144
-``llm_selector_enabled`` rule). A request that leaves it as it is (omitted, or
+stored value needs ``check_context_owner`` (the twin of the #2015
+``content_chunks_enabled`` rule). A request that leaves it as it is (omitted, or
 the stored value) is not a change and is not written. With the mark off the
 switch keeps the role of every other search setting (owner or editor), as
 released with #3014. Covered on every writer: the REST PUT, the REST reset and
@@ -44,7 +44,6 @@ def _perms(*, owner: bool) -> MagicMock:
 def _stored(lane: bool) -> SimpleNamespace:
     return SimpleNamespace(
         content_chunks_enabled=False,
-        llm_selector_enabled=False,
         user_facts_lane=lane,
         semantic_weight=0.6,
         bm25_weight=0.4,

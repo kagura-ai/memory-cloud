@@ -24,7 +24,6 @@ STAGES: tuple[str, ...] = (
     "rerank",
     "hydrate",
     "related_index",
-    "select",
     "finalize",
     "commit",
     "post_commit",
