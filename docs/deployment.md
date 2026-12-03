@@ -4458,7 +4458,9 @@ Recall has not run the LLM selector since v0.191.0. v0.192.0 removes the rest:
 the `llm_selector_enabled` field of `PUT /api/v1/contexts/{id}/search-config`,
 the `update_search_config` argument, the `llm_selector_*` reply keys, the
 `llm_selector` plan feature and its `max_llm_selector_contexts` limit, the
-`llm_selector_contexts` quota type, the settings and the code. A REST request
+`llm_selector_contexts` quota type, `features.llm_selector_require_plan` in
+`/system/info`, `search_config.llm_selector_enabled` in a context export, the
+guide topic `recall.selector`, the settings and the code. A REST request
 that still carries `llm_selector_enabled` is answered as before and the field is
 ignored; an MCP call that still passes it is refused with `invalid_argument`,
 which names the argument as removed.

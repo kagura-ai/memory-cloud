@@ -4,6 +4,50 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.192.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.192.0) — 2026-12-03
+
+Three changes. The recall LLM selector, switched off in v0.191.0, is removed: the `llm_selector_enabled` field and tool argument, the reply keys, the plan feature and its limit, and the settings. The server instructions line gets two more sentences on how to write what the user says about themself. An exception thrown while a page of the Web UI renders now ends on an error page of the application with a retry. There is no migration and no setting has to change; the removed settings are ignored if still set. MCP callers that still send `llm_selector_enabled` to `update_search_config` are refused and should read the upgrade notes.
+
+### Changed
+- **Server instructions: two sentences on writing user facts** ([#3088](https://github.com/kagura-ai/memory-cloud/issues/3088), [#3089](https://github.com/kagura-ai/memory-cloud/pull/3089)): after the sentence on typing what the user says about themself, the `instructions` of the MCP handshake now say "Keep names, numbers and dates as stated. When something about the user changes, store it as a new memory; do not rewrite the old one." They are for a client that carries no skill text.
+  - The base text is 511 characters, and at most 507 with a default-context head, so all of it stays inside the first 512 characters.
+  - With a guardrail digest, the digest is fitted as before. The three sentences follow when the whole string fits 1,200 characters; otherwise the typing sentence alone follows. At the current caps the typing sentence always fits.
+  - The google view (`?profile=google`, `?profile=microsoft`) keeps the typing sentence alone; its text does not change.
+  - The guardrail digest preview route serves the same text as the handshake. See "Server instructions" in `docs/mcp-tools.md`.
+- **Web UI: context list** ([#3084](https://github.com/kagura-ai/memory-cloud/issues/3084), [#3092](https://github.com/kagura-ai/memory-cloud/pull/3092)): the list no longer prefetches each row's Health and Members links, so a long list does not send a request per row on scroll and hover.
+
+### Removed
+- **The recall LLM selector** ([#3077](https://github.com/kagura-ai/memory-cloud/issues/3077), step 2 of 2, [#3093](https://github.com/kagura-ai/memory-cloud/pull/3093)): recall has not run it since v0.191.0; this release removes what was left.
+  - `llm_selector_enabled` is no longer a field of `PUT /api/v1/contexts/{id}/search-config` or an argument of `update_search_config`. On REST a request that still carries it is answered as before and the field is ignored. On MCP the call is refused with `invalid_argument`, which names the argument as removed: stop sending it. The current SDK releases send it only when a caller sets it explicitly.
+  - The search-config answers no longer carry `llm_selector_enabled`, `llm_selector_effective`, `llm_selector_limit`, `llm_selector_in_use`, `llm_selector_disabled_reason` or `llm_selector_can_change`; `update_search_config` and `get_context_info` no longer return the first two. The recall response models no longer have `selector` and `spans` (never set since v0.191.0), and a context export no longer carries `llm_selector_enabled`.
+  - Changing the flag needed the context owner or a workspace owner/admin; that rule is gone with the flag. A search-config reset by an editor is no longer refused on a context where the flag had been stored on.
+  - Plan answers: the feature `llm_selector` and the limit `max_llm_selector_contexts` are removed from the plan tiers, `feature_enforcement` and the available-plans list; the `quota_type` `llm_selector_contexts` is no longer part of the refusal vocabulary (it was not sent since v0.191.0). `/system/info` no longer has `features.llm_selector_require_plan`.
+  - Admin answers keep three keys with fixed values for one more release, for clients that read them strictly: `max_llm_selector_contexts` (always `0`) in the admin plan tiers and workspace quotas, and `llm_selector_deactivated` (always empty) in the plan-change result.
+  - Settings removed: `LLM_SELECTOR_REQUIRE_PLAN`, `LLM_SELECTOR_TIMEOUT_SECONDS`, `LLM_SELECTOR_MAX_ROWS`, `LLM_SELECTOR_MAX_PROMPT_CHARS`, `LLM_SELECTOR_MAX_CALLS_PER_DAY` and `PLAN_<KEY>_MAX_LLM_SELECTOR_CONTEXTS`.
+  - Kept: `llm_selector` as a cost source, so calls made before v0.191.0 stay in the cost views and can be filtered.
+  - The guide topic `recall.selector` is removed and the tool description of `update_search_config` no longer lists the argument.
+
+### Fixed
+- **Web UI: an exception while a page renders no longer ends on the framework's built-in error page** ([#3084](https://github.com/kagura-ai/memory-cloud/issues/3084), [#3092](https://github.com/kagura-ai/memory-cloud/pull/3092)).
+  - In the signed-in area the layout stays (sidebar, banners) and the page shows an error page with **Try again**, which fetches the page again.
+  - An error that reaches the root (one in the signed-in layout itself, for example) gets a page of its own, in the language saved in the browser (English otherwise), with **Try again** and a link to the home page.
+  - Both show the error's digest as a reference when it has one, never the raw message or the stack. The title takes the keyboard focus. EN and JA.
+  - Each caught error is written once to the browser console with the prefix `[client-error]`: the boundary, the message, the stack, the digest and the pathname (no query string). Nothing is sent to the server. On an invitation or join link the token in the pathname is replaced by `[token]`.
+
+### Docs
+- An issue form for Web UI error reports and a contact link for reports that need private details ([#3085](https://github.com/kagura-ai/memory-cloud/issues/3085), [#3086](https://github.com/kagura-ai/memory-cloud/pull/3086), [#3087](https://github.com/kagura-ai/memory-cloud/pull/3087)); three more benchmark rows in the README pages ([#3090](https://github.com/kagura-ai/memory-cloud/pull/3090)).
+
+### Upgrade notes
+- **No migration, and no setting has to change.** `alembic upgrade head` is a no-op: the head stays `f74_3068_user_fact_mark`. No new setting. The columns `llm_selector_enabled` and `llm_selector_enabled_at` of `context_search_configs` stay in the database, unread and unwritten, and are dropped in the following release, so that the previous release keeps working while both run during a deploy. Upgrade to v0.192.0 before that release: do not replace anything older with it in one step.
+- **Rolling deploys** are safe in either mix of v0.191.0 and v0.192.0 processes. An instance still on v0.191.0 accepts, stores and reports the flag until it is replaced; nothing acts on it.
+- **Settings.** The removed variables are ignored if still set, also with a value that was refused before; remove them from the environment at your convenience. A `PLAN_<KEY>_FEATURES` value that still lists `llm_selector` is accepted and the name is ignored; remove it there too.
+- **Clients.**
+  - MCP callers must stop sending `llm_selector_enabled` to `update_search_config` (REST ignores it). Clients that read the removed answer keys find them absent.
+  - The input schema and the description of `update_search_config`, the guide topics, the OpenAPI schema and the server instructions line changed: a client or tool directory that keeps a copy reads them again.
+  - Dashboards on `select_ms` have had nothing to read since v0.191.0; the stage name is gone.
+- **Web UI.** The error pages need nothing. A report of one can quote the reference shown on the page (`Reference: …`, the error digest) and the `[client-error]` entry of the browser console, with identifiers removed.
+- **Rollback.** No schema changed, so v0.191.0 runs on the same database and reports the stored flags again (still without effect). It validates the selector settings at start-up again, so a value it refuses has to be removed first. On v0.190.0 a stored flag takes effect again; this release offers no way to change a stored flag. To list the contexts that store one (ids only): `SELECT context_id FROM context_search_configs WHERE llm_selector_enabled IS TRUE;`
+
 ## [v0.191.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.191.0) — 2026-12-02
 
 Three changes. An operator command judges the memories the user-fact mark has not judged yet, one context at a time. The synchronization activity reads no longer answer `409` while a synchronization of the same workspace runs, and every `409` that only means "a row is locked, send the request again" now carries `Retry-After: 1`. The recall LLM selector is switched off for every context: `llm_selector_enabled` is still accepted and stored and has no effect, and the field goes in a later release. There is no migration and no setting has to change. Operators who run dashboards or alerts on the selector's log events, or who rely on the selector, should read the upgrade notes.

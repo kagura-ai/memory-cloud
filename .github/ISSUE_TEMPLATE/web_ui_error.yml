@@ -42,7 +42,7 @@ body:
     id: screen
     attributes:
       label: What the screen showed
-      description: The text of the error screen or a screenshot. If the screen shows an error digest, include it.
+      description: The text of the error screen or a screenshot. If the screen shows a reference (`Reference: …`, the error digest), include it.
     validations:
       required: true
   - type: textarea
