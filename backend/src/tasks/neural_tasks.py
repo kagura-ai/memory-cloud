@@ -342,34 +342,44 @@ async def cleanup_deleted_memories_task() -> JobResult:
     the row (Sleep off, ``sleep_mode='skip'``, dead contexts). The Sleep retention windows
     (``sleep_merge_retention_days`` / ``sleep_forget_retention_days``) purge
     earlier when set; they never extend past this one.
+
+    #3091: stored turns the retention job removed (``deleted_by =
+    DELETED_BY_TURN_RETENTION``) are erased after ``TURN_TOMBSTONE_GRACE_DAYS``
+    (0: at the next run), in the same statement, so the table is read once a
+    day. That arm runs also when the general window is 0. ``memory_revisions``
+    rows go with their memory (``ON DELETE CASCADE``).
     """
     logger.info("cleanup_deleted_memories_task_started")
 
     try:
         from datetime import timedelta
 
+        from sqlalchemy import and_, delete, or_
+        from sqlalchemy.engine import CursorResult
+
+        from config.settings import get_settings
+        from models.memory import DELETED_BY_TURN_RETENTION, Memory
+
         retention_days = _cleanup_retention_days()
         if retention_days == 0:
+            # The general sweep stays off; the stored-turn arm still runs.
             logger.info("cleanup_deleted_memories_disabled", reason="retention_days_zero")
-            return
+        grace_days = int(get_settings().turn_tombstone_grace_days)
 
         async for db in get_db():
-            cutoff = utcnow() - timedelta(days=retention_days)
-
-            from sqlalchemy import delete
-            from sqlalchemy.engine import CursorResult
-
-            from models.memory import Memory
+            now = utcnow()
+            cutoff = now - timedelta(days=retention_days)
+            turn_arm = and_(
+                Memory.deleted_by == DELETED_BY_TURN_RETENTION,
+                Memory.deleted_at < now - timedelta(days=grace_days),
+            )
+            general_arm = Memory.deleted_at < cutoff
+            where = or_(general_arm, turn_arm) if retention_days > 0 else turn_arm
 
             # Set-based, like services.sleep.merge_retention.purge_tombstones:
             # the predicate is evaluated at DELETE time, so a row restored by
             # a concurrent undo/rollback (deleted_at back to NULL) survives.
-            result = await db.execute(
-                delete(Memory).where(
-                    Memory.deleted_at.is_not(None),
-                    Memory.deleted_at < cutoff,
-                )
-            )
+            result = await db.execute(delete(Memory).where(Memory.deleted_at.is_not(None), where))
             # Result[Any] at type level, CursorResult at runtime (#1442).
             purged = int(cast(CursorResult[Any], result).rowcount or 0)
             await db.commit()
@@ -378,7 +388,8 @@ async def cleanup_deleted_memories_task() -> JobResult:
                 "cleanup_deleted_memories_task_completed",
                 purged=purged,
                 retention_days=retention_days,
-                cutoff=to_utc_iso(cutoff),
+                cutoff=to_utc_iso(cutoff) if retention_days > 0 else None,
+                turn_grace_days=grace_days,
             )
             return {"purged": purged}
 
