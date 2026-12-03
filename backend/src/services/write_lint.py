@@ -341,8 +341,8 @@ def _tag_hints(
 
 
 STORE_TURNS_OFF_HINT = (
-    "type 'conversation' is the type of stored conversation turns. This context has "
-    "store_turns off, so this was stored as an ordinary memory."
+    "type 'conversation' is the type of stored conversation turns. This context does "
+    "not store conversation turns, so this was stored as an ordinary memory."
 )
 
 

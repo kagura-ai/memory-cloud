@@ -5002,18 +5002,49 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 
 ### v0.193.0: stored conversation turns (#3091)
 
-1. **Nothing changes while `STORE_TURNS_ENABLED` stays off** (the default). The new daily job
+1. **Migration.** An upgrade from v0.192.0 runs four revisions, in this order:
+   - `f75_3095_context_mark_setting`: a brief `ACCESS EXCLUSIVE` lock on `context_search_configs`
+     (see the user-fact mark setting above).
+   - `f76_3091_turn_rows_index`: starts with a commit point, then builds the partial index
+     `idx_memories_turns_live` on `memories` with `CREATE INDEX CONCURRENTLY`: `SHARE UPDATE
+     EXCLUSIVE` on `memories` (reads and writes go on) for two scans of the table, with no lock
+     timeout; it waits for transactions open on `memories` to end. It does not run with
+     `alembic upgrade --sql` (it reads the database for an invalid leftover of the index).
+   - `f77_3077_drop_selector_columns`: a brief `ACCESS EXCLUSIVE` lock on `context_search_configs`
+     (see the selector columns above).
+   - `f78_3091_store_turns`: starts with a commit point (it releases the lock f77 took), then a
+     brief `ACCESS EXCLUSIVE` lock on `contexts` for four `ADD COLUMN`s with constant defaults (no
+     rewrite) and two `NOT VALID` CHECKs, each validated in a transaction of its own under `SHARE
+     UPDATE EXCLUSIVE`.
+
+   No revision locks `users` or `workspaces`. Run the migration before the new code; the previous
+   release keeps working against the migrated schema.
+2. **With `STORE_TURNS_ENABLED` off** (the default) no turn is stored and no context can turn the
+   setting on. One change reaches every deployment: a write of type `conversation` answers with
+   the lint entry `store_turns_off` (the context does not store conversation turns, so the write
+   was stored as an ordinary memory) and no longer draws `user_fact_type`. The new daily job
    `turn_retention_sweep` (03:30 UTC) runs and finds nothing to do while no context has ever had
    the setting.
-2. **Turning the switch on** is a configuration change of its own, made only after every instance
+3. **Turning the switch on** is a configuration change of its own, made only after every instance
    of the previous release has stopped serving, never in the deploy that brings this release (see
    [Stored conversation turns](#stored-conversation-turns)). Before it: the user-fact mark is on
    (`USER_FACT_MARK_MODE=llm`), and the deployment's own privacy notice covers stored conversation
    content and its retention period.
-3. **Rollback.** With the switch on, do not roll back to a release before this one: turn the
-   switch off first, then roll back. An older release counts stored turns against the memory
-   limit and its Sleep may merge them.
-4. **Admin context recovery** restores stored turns as ordinary memories without retention (the
+4. **Rollback.** Turning the switch off removes no stored turn. The previous release counts every
+   live stored turn against the memory limit, runs no retention for them, may merge them in Sleep,
+   and has no guard that keeps their contexts private (a context could then be shared with its
+   turns in it). Before a rollback, count the live stored turns:
+
+   ```sql
+   SELECT count(*) FROM memories
+    WHERE source = 'conversation_turn' AND deleted_at IS NULL;
+   ```
+
+   Above 0, have the stored turns deleted first (their context owners delete them, or a shorter
+   retention period lets the daily job remove them) until the count is 0, or roll forward instead.
+   Keep the schema: the previous release works with the new columns and the index; a downgrade of
+   the revisions drops which contexts had the setting on.
+5. **Admin context recovery** restores stored turns as ordinary memories without retention (the
    search store does not record the class).
 
 ## Observability API — Issue #2679

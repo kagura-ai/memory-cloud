@@ -1221,3 +1221,13 @@ class TestStoreTurnsOff:
 
         hint = store_turns_off_hint().hint
         assert "(" not in hint and "update_context" not in hint
+
+    def test_the_hint_is_true_where_the_deployment_stores_no_turns(self):
+        """Every deployment answers a conversation write with the entry, also
+        one where nobody can turn the setting on: the hint states only that
+        the context does not store turns."""
+        from services.write_lint import store_turns_off_hint
+
+        hint = store_turns_off_hint().hint
+        assert "has store_turns off" not in hint
+        assert "does not store conversation turns" in hint
