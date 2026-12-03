@@ -1122,6 +1122,8 @@ class ExportedSearchConfig(BaseModel):
     content_chunks_enabled: bool = False
     # #3014: default keeps older exports parseable.
     user_facts_lane: bool = False
+    # #3095: default keeps older exports parseable.
+    user_fact_mark: str = "auto"
 
 
 class ExportedMemory(TZAwareBaseModel):
@@ -1956,6 +1958,17 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "model)"
         ),
     )
+    # Issue #3095: the stored user-fact mark setting.
+    user_fact_mark: Literal["auto", "off"] = Field(
+        default="auto",
+        description=(
+            "The context's user-fact mark setting: auto (the mark runs while "
+            "user_facts_lane is on, where the deployment and the plan run it) or off "
+            "(the text of this context's memories is not sent to the judge model for "
+            "the mark and the lane returns 'fact' memories only). "
+            "user_fact_mark_state says what applies now"
+        ),
+    )
     # Issue #2015: content chunk vectors opt-in.
     content_chunks_enabled: bool = Field(
         default=False, description="Embed long content as chunk vectors for dense retrieval"
@@ -2121,6 +2134,16 @@ class ContextSearchConfigUpdate(BaseModel):
         "memories is sent to the deployment's judge model. Skipped when the recall "
         "filters by type, uses order='date', spans several contexts or degraded. Off "
         "by default",
+    )
+    # Issue #3095: optional (default-preserving via exclude_unset in the repo).
+    user_fact_mark: Literal["auto", "off"] = Field(
+        default="auto",
+        description="User-fact mark for this context: auto (default) or off. With off, "
+        "the text of this context's memories is not sent to the judge model for the mark "
+        "and the user facts lane returns 'fact' memories only; marks already stored are "
+        "kept and not read. With auto the mark runs while user_facts_lane is on, where "
+        "the deployment and the plan run it. Changing it takes the context owner or a "
+        "workspace owner/admin (403 for an editor); sending the stored value is a no-op",
     )
     # Issue #2015: optional (default-preserving via exclude_unset in the repo).
     content_chunks_enabled: bool = Field(

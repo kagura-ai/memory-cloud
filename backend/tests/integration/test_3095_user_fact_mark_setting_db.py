@@ -156,3 +156,57 @@ async def test_the_lane_reads_fact_rows_only_while_off_and_marks_again_under_aut
     assert set(ids) == {note, fact}
     assert call["filters"] == {USER_FACTS_ARM_FILTER_KEY: [owner]}
     assert await _ledger(db_session, owner) == []
+
+
+_BASE = {
+    "semantic_weight": 0.6,
+    "bm25_weight": 0.4,
+    "fetch_factor": 3,
+    "use_rerank": False,
+    "reranker_provider": "voyage",
+    "reranker_model": "rerank-2",
+}
+
+
+async def _stored_setting(db, context_id: UUID) -> str:
+    from sqlalchemy import select
+
+    value = await db.scalar(
+        select(ContextSearchConfig.user_fact_mark).where(
+            ContextSearchConfig.context_id == context_id
+        )
+    )
+    await db.commit()
+    return value
+
+
+@pytest.mark.asyncio
+async def test_the_rest_routes_store_keep_and_do_not_reset_the_setting(db_session):
+    """The REST PUT and reset through the real repository and permission
+    service: the owner's ``off`` is stored, a PUT that omits the field keeps
+    it, and a reset keeps it (the reset turns the lane off)."""
+    from api.routes.context_search_config import (
+        reset_context_search_config,
+        update_context_search_config,
+    )
+    from models.schemas import ContextSearchConfigUpdate
+
+    owner, _ws, ctx = await _scoped(db_session)
+    user = {"user_id": owner}
+
+    response = await update_context_search_config(
+        ctx.id, ContextSearchConfigUpdate(**_BASE, user_fact_mark="off"), user, db=db_session
+    )
+    assert response.user_fact_mark == "off"
+    assert await _stored_setting(db_session, ctx.id) == "off"
+
+    response = await update_context_search_config(
+        ctx.id, ContextSearchConfigUpdate(**{**_BASE, "fetch_factor": 4}), user, db=db_session
+    )
+    assert response.user_fact_mark == "off" and response.fetch_factor == 4
+    assert await _stored_setting(db_session, ctx.id) == "off"
+
+    response = await reset_context_search_config(ctx.id, user, db=db_session)
+    assert response.user_fact_mark == "off"
+    assert response.user_facts_lane is False
+    assert await _stored_setting(db_session, ctx.id) == "off"

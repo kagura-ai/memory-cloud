@@ -709,6 +709,7 @@ class ContextService:
         )
         from services.permission_service import PermissionService
         from services.search_service import stored_fusion
+        from services.user_fact_mark_policy import stored_mark_setting
 
         ctx = await PermissionService(self.db).resolve_context_for_workspace_read(
             user_id=user_id,
@@ -759,6 +760,8 @@ class ContextService:
                 fusion=stored_fusion(cfg),
                 content_chunks_enabled=cfg.content_chunks_enabled,
                 user_facts_lane=getattr(cfg, "user_facts_lane", False) is True,
+                # #3095: the stored setting.
+                user_fact_mark=stored_mark_setting(cfg),
             )
             if cfg is not None
             else None

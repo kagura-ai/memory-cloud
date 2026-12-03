@@ -81,6 +81,8 @@ def _cfg():
     c.content_chunks_enabled = False
     # #2980: a non-default fusion, so the assertion below proves it is carried.
     c.fusion = "rrf"
+    # #3095: a non-default setting, so the assertion below proves it is carried.
+    c.user_fact_mark = "off"
     return c
 
 
@@ -131,6 +133,7 @@ async def test_export_private_context_is_creator_scoped_and_serializes():
     assert out.search_config.reinforce_max_boost == 0.15
     assert out.search_config.reinforce_require_host_arbitration is False
     assert out.search_config.fusion == "rrf"
+    assert out.search_config.user_fact_mark == "off"
 
     # Private context => the memory query MUST carry a user_id (creator) filter
     # alongside context_id + the soft-delete guard.
