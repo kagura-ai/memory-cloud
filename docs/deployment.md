@@ -2438,6 +2438,39 @@ gives can be read without the log or the database:
 `GET /api/v1/admin/neural/calibrations` (#2845,
 [Embedding calibrations](api-reference.md#embedding-calibrations)).
 
+## Stored conversation turns
+
+A context owner can turn on `store_turns` for a private context ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091)): a connected client then stores every finished conversation turn — the user's message and the assistant's reply, unchanged — as a memory of type `conversation`. Stored turns count in a pool of their own per workspace, are left out of the listing reads unless asked for, and are removed after the context's retention period unless the user-fact mark judged them to state something about the user, or they are pinned or linked. What clients do is in [mcp-tools](mcp-tools.md#stored-conversation-turns); the routes are in the [API reference](api-reference.md#stored-conversation-turns).
+
+**In this release the switch has no effect.** The retention job that removes old turns ships separately, and until it does `STORE_TURNS_ENABLED=true` only logs the startup warning `store_turns_switch_ignored`: no context can turn the setting on, and a `conversation` write is an ordinary memory with the lint entry `store_turns_off`.
+
+The feature needs the user-fact mark (`USER_FACT_MARK_MODE=llm`, [above](#supersede-suggestions-and-k-nn-seeding-log-events-issue-2023)): turning the setting on is refused where the mark does not run, and a context that has it on pauses (its turn writes are refused, nothing is stored) when the mark is turned off for the deployment or, with `USER_FACT_MARK_REQUIRE_PLAN=true`, when the workspace's plan loses the `user_fact_mark` feature. There is no plan feature of its own: the plans that include the mark are the plans that can store turns.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `STORE_TURNS_ENABLED` | `false` | Lets context owners turn `store_turns` on. No effect in this release (see above). |
+| `TURN_RETENTION_DAYS` | `30` | Days a stored turn is kept unless it is marked, pinned or linked, 1 to 365 (anything else refuses to boot). A context can set its own period (`turn_retention_days`, web UI or REST). |
+| `TURN_TOMBSTONE_GRACE_DAYS` | `7` | Days a stored turn removed by its retention period stays restorable before it is erased, 0 to 30. |
+| `PLAN_<KEY>_TURN_MEMORY_LIMIT` | unset | Live stored turns per workspace on the tier (`<KEY>` = `FREE`, `BASIC`, `PRO`, `PROMAX`). Unset follows the tier's memory limit, including a `PLAN_<KEY>_MEMORY_LIMIT` override. |
+| `PLAN_<KEY>_TURNS_PER_DAY` | unset | Stored turns created per workspace per UTC day on the tier. Unset follows the tier's `memories_per_day`, including its override. |
+
+The turn pool is separate from the memory limit: stored turns never count against the memory limit or the daily creation limit, and ordinary memories never count against the turn pool. A full pool refuses new turns only (`quota_type` `turn_memories` or `turns_per_day`). The pool never blocks a plan change and never starts the capacity lock; after a downgrade a full pool refuses new turns until retention makes room. The plan page shows the pool where the deployment stores turns or turns exist.
+
+**What to tell your users** before they turn it on (the notice the web UI and the MCP tool show says it, in version `1`): whole turns are stored as they were said, including whatever they contain about health, family, work or other people; each stored turn is sent to the deployment's judge model (the model the user-fact mark uses), which decides whether it states something about the user; turns that are not marked, pinned or linked are removed after the retention period and erased `TURN_TOMBSTONE_GRACE_DAYS` later, marked turns are kept until the user deletes them; the context has to stay private, without share keys, while it holds stored turns; turning the setting off deletes nothing.
+
+Rules the server keeps:
+
+- Only the context owner or a workspace owner/admin changes the setting, with a user credential; turning it on needs the acknowledgement of the current notice version. Each change is an audit row (`context.store_turns_enabled`, `context.store_turns_disabled`, `context.turn_retention_changed`, with the surface in `user_metadata.via`) and an operation-history `context.updated` event; no memory text is written to either.
+- A context that has the setting on, or still holds stored turns, cannot be made shared or public, given a resource id, chosen as a connector's destination, merged or given a share key. The database refuses a context row with the setting on that is shared, public or has a resource id (CHECK `ck_contexts_store_turns_private`).
+- When a context passes to another person — an administrator deletes its creator and names a successor, the CLI user deletion hands it to the workspace's surviving owner, or `transfer_context_creator` moves it (its plan names the contexts whose setting is turned off) — the setting is turned off and `store_turns_changed_by` is cleared. The stored turns stay, and the rule above keeps applying to them. A linked account of the same person taking a context over is not a hand-over.
+- The account erasure pseudonymises `contexts.store_turns_changed_by` like the other authorship columns.
+
+| event | level | meaning |
+|---|---|---|
+| `store_turns_switch_ignored` | WARNING | at startup: `STORE_TURNS_ENABLED=true`, but this release cannot store turns yet |
+| `store_turns_changed` | INFO | a context's setting changed, with `context_id`, `workspace_id`, `enabled` and `via` (`web`, `api`, `mcp` or `handover`); no text |
+| `turn_retention_changed` | INFO | a context's retention period changed, with the effective `retention_days` and `via` |
+
 ## Tag Co-Occurrence Cold-Start Seeding (Issue #223)
 
 Migration `b05_223_tag_cooccurrence` adds the schema; seeding fires

@@ -214,6 +214,8 @@ Store a new memory with 3-layer architecture (summary, context_summary, details)
 }
 ```
 
+**Type `conversation`** ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091)) is the type of stored conversation turns. It is matched exactly: `Conversation` or a padded spelling is an ordinary memory of an unknown type. In a context whose `store_turns` setting is off, a `conversation` write is an ordinary memory and the write lint carries `store_turns_off`. Where the setting is on, it is stored as a turn in the workspace's turn pool, or refused — see [Stored conversation turns](#stored-conversation-turns) for each answer (`403 FEAT-001` with `store_turns_paused`, `409 RES-002` with `reason: "store_turns_changed"`, `422` for a pin, guardrail, supersede or link on the write, `429 QUOTA-001` with `quota_type` `turn_memories` or `turns_per_day`).
+
 **Refused at the workspace's memory limit** (`429 QUOTA-001`, [#3022](https://github.com/kagura-ai/memory-cloud/issues/3022)):
 
 ```json
@@ -910,6 +912,8 @@ Update a context. All fields are optional.
 | `is_locked` | boolean | No | Lock to prevent deletion (owner-only) |
 | `sleep_mode` | string | No | Sleep maintenance mode: `full`, `edges_only`, or `skip` (owner-only) |
 
+A context that stores conversation turns, or still holds stored turns after the setting was turned off, stays private ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091)): a request that makes it shared (`is_private: false`) or public (`is_public: true`), or sets a `resource_id`, answers `409 RES-002` with `details.reason` `store_turns_on` ("Turn store_turns off first.") or `stored_turns_remain` (delete the stored turns or wait for their retention period). The context responses (list and detail) carry `store_turns` (boolean). See [Stored conversation turns](#stored-conversation-turns).
+
 **Response:**
 
 ```json
@@ -995,6 +999,86 @@ How many of the caller's own memories in the context were never delivered ([#302
 The count is computed on every request (nothing caches it) and is served while the workspace is over its capacity, like the memory list. Errors: `401` without a session; `403` for any bearer credential (API key, workspace-scoped or agent-bound key, connector key, OAuth access token); the uniform `404` `Context not found` for a context the caller may not read.
 
 **Programmatic equivalent:** `GET /api/v1/memory/list?context_id=<id>&never_delivered=true&limit=1` returns the same number as `total` (and the memories themselves without `limit=1`), and so does the MCP `list` tool with `filters={"never_delivered": true}`. `never_delivered=true` needs `context_id` (`422` `never_delivered needs context_id` without it) and ANDs with `q`, `tags`, `type` and `scope`; under it a shared context lists the caller's own memories only.
+
+### Stored conversation turns
+
+A context's `store_turns` setting ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091), off by default) lets connected clients store whole conversation turns as memories of type `conversation`. What the setting does, the block clients read and the hook contract are in the [MCP tools reference](mcp-tools.md#stored-conversation-turns). Session or API key (an agent-bound key cannot change it), like the search-config routes.
+
+#### GET /api/v1/contexts/{context_id}/store-turns
+
+Read access to the context (viewer or above; the uniform `404` otherwise). Served while the workspace is over its capacity.
+
+```json
+{
+  "enabled": false,
+  "send": false,
+  "reason": "off",
+  "type": "conversation",
+  "retention_days": 30,
+  "turn_retention_days": null,
+  "retention_default_days": 30,
+  "tombstone_grace_days": 7,
+  "changed_at": null,
+  "changed_by": null,
+  "turn_count": 0,
+  "can_change": true,
+  "disabled_reason": null,
+  "notice": "Turning this on stores every conversation turn ...",
+  "notice_version": "1",
+  "also_changed": []
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `enabled` | The stored setting |
+| `send` | Enabled and effective: a client sends turns now |
+| `reason` | Why `send` is false: `off`, `deployment` (the deployment does not store turns or run the user-fact mark) or `plan` (the workspace's plan does not include the mark, where the deployment makes it a plan feature); `null` when `send` is true |
+| `type` | The memory type a client sends a turn as (`conversation`) |
+| `retention_days` | The effective retention period in days |
+| `turn_retention_days` | The context's own period, `null` for the deployment default |
+| `retention_default_days`, `tombstone_grace_days` | The deployment's `TURN_RETENTION_DAYS` and `TURN_TOMBSTONE_GRACE_DAYS` |
+| `changed_at`, `changed_by` | The last change of the setting (either direction) and who made it; `changed_by` is `null` after a hand-over |
+| `turn_count` | Live stored turns in the context |
+| `can_change` / `disabled_reason` | Whether this caller could turn it on now, and why not: `permission`, `deployment`, `not_private`, `share_key`, `plan` or `mark_off` (the first failing check; read without locks, the `PUT` decides again) |
+| `notice`, `notice_version` | The notice to show before turning it on, and the version to send back as `ack` |
+| `also_changed` | `PUT` only: other settings the call changed (`user_facts_lane` when turning on turned it on) |
+
+#### PUT /api/v1/contexts/{context_id}/store-turns
+
+Turn the setting on or off, or set the context's retention period. The context owner or a workspace owner/admin (for a private context, its creator or an account linked to the creator), with a user credential. Blocked while the workspace is over its capacity.
+
+```json
+{"enabled": true, "ack": "1"}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `enabled` | boolean | Turn it on or off |
+| `ack` | string | The `notice_version` of the notice shown; required to turn it on |
+| `turn_retention_days` | integer or null | 1 to 365; `null` resets it to the deployment default |
+
+At least one of `enabled` / `turn_retention_days` (`422` otherwise; unknown fields are `422` too). Turning it off and changing the retention period need no `ack`. Turning it on also turns the context's `user_facts_lane` on. Sending the stored value changes nothing. Every change writes an audit row (`context.store_turns_enabled`, `context.store_turns_disabled` or `context.turn_retention_changed`) and an operation-history `context.updated` event. The response is the `GET` body with `also_changed`.
+
+Refusals, in the order the checks run (nothing is written):
+
+| Status | Code | `details.reason` / gate | When |
+|--------|------|-------------------------|------|
+| `404` | `RES-001` | — | The caller cannot reach the context |
+| `403` | `AUTH-101` | — | Not the context owner or a workspace owner/admin, or an agent credential |
+| `403` | `FEAT-001` | `gate: "deployment"`, `feature: "store_turns"` | The deployment does not store turns, or does not run the user-fact mark |
+| `409` | `RES-002` | `store_turns_private_only` | The context is shared or public, has a `resource_id`, is not of trust tier `trusted`, or is a connector's destination |
+| `409` | `RES-002` | `store_turns_share_key` | A live share key is bound to the context (revoke it first) |
+| `403` | `FEAT-001` | `gate: "plan"`, `feature: "user_fact_mark"` | The deployment makes the mark a plan feature and the workspace's plan lacks it |
+| `409` | `RES-002` | `store_turns_mark_off` | The context's `user_fact_mark` is `off` |
+| `409` | `RES-002` | `store_turns_notice_required` | `ack` is missing or not the current version; `details` carry `notice` and `notice_version` |
+
+#### The turn pool, the memory list and the other refusals
+
+- **Plan.** `GET /api/v1/workspaces/{workspace_id}/plan` carries `turn_memory_count` (live stored turns, not in `usage.memories`), `quotas.turn_memory_limit`, `quotas.turns_per_day` and `store_turns_available` (whether the deployment stores turns). A write refused by the pool answers `429 QUOTA-001` with `quota_type: "turn_memories"` (`current`, `limit`, `remedies`) or `"turns_per_day"` (`current`, `limit`, `used_today`, `requested`, `resets_at`).
+- **Memory list.** `GET /api/v1/memory/list` leaves stored turns out, with and without `context_id`. `include_turns=true`, or a `type` filter naming `conversation`, lists them; `include_turns` must be a boolean (`422`).
+- **A turn write** to a context whose setting is on but paused answers `403 FEAT-001` with `details.store_turns_paused` (`deployment` or `plan`); one that met a concurrent turn-off answers `409 RES-002` with `reason: "store_turns_changed"`. Nothing was stored in either case.
+- **Guards.** While the setting is on, a search-config update that turns `user_facts_lane` off or sets `user_fact_mark` to `off` answers `409 RES-002` with `reason: "store_turns_on"` (a reset keeps both). While it is on or stored turns remain: making the context shared or public or setting a `resource_id` (`PUT /api/v1/contexts/{id}`), minting a share key for it, choosing it as a connector's destination and merging it answer `409 RES-002` with `reason` `store_turns_on` or `stored_turns_remain`.
 
 ---
 
@@ -2011,7 +2095,7 @@ Revoke an API key (soft delete, preserves audit trail).
 
 ### Share keys (`/api/v1/config/share-keys`)
 
-A share key (`kagura_sk_…`) lets its holder run `POST /api/v1/share/recall` and `GET /api/v1/share/sessions` against one context, read-only, for at most 30 days. Minting it (`POST /api/v1/config/share-keys`) takes OWNER-level access to that context: on a shared context the workspace owner or an admin, or a member holding the context's owner role whose access list reaches it; on a private context only its creator (or an account linked to the creator); always with a plan seat. The management routes are session-only.
+A share key (`kagura_sk_…`) lets its holder run `POST /api/v1/share/recall` and `GET /api/v1/share/sessions` against one context, read-only, for at most 30 days. Minting it (`POST /api/v1/config/share-keys`) takes OWNER-level access to that context: on a shared context the workspace owner or an admin, or a member holding the context's owner role whose access list reaches it; on a private context only its creator (or an account linked to the creator); always with a plan seat. The management routes are session-only. A context that stores conversation turns, or still holds stored turns, gets no share key: minting answers `409 RES-002` with `details.reason` `store_turns_on` or `stored_turns_remain` ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091)).
 
 **Lifetime ([#2930](https://github.com/kagura-ai/memory-cloud/issues/2930)).** A share key never outlives its creator's right to share the context: on every request the creator must have that OWNER-level access. When the creator leaves the workspace, loses the context's owner role, loses the context from the access list or has no plan seat (until seated again), the share routes answer `401` "Invalid or missing share key", the same answer as for an unknown, revoked or expired key or a deleted context or workspace; a refused request records no use of the key. Removing a member revokes the member's share keys for that workspace's contexts; deleting or erasing an account deletes its share keys, and migration `f57_2930_share_key_creators` deletes those whose creating account does not exist.
 

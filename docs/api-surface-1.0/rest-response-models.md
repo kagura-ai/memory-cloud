@@ -595,6 +595,7 @@ Notes:
 - `member_count: int | None` — optional
 - `memory_count: int` — optional (default `0`)
 - `last_activity_at: datetime | None` — optional
+- `store_turns: bool` — optional (default `False`; [#3091](https://github.com/kagura-ai/memory-cloud/issues/3091): the context stores conversation turns)
 
 ### ContextListResponse (BaseModel, L253)
 > Response model for context list.
@@ -678,6 +679,36 @@ Notes:
 - `count: int` — required (never-delivered memories of the caller in this context)
 - `older_than_days: int` — required (the age threshold the count applied)
 - `exempt_tags: list[str]` — required (tags that keep a memory out of the count, exact match, sorted)
+
+## context_store_turns.py
+
+[#3091](https://github.com/kagura-ai/memory-cloud/issues/3091): `GET` / `PUT /api/v1/contexts/{context_id}/store-turns`. Both models are defined in `models/schemas.py`.
+
+### StoreTurnsResponse (TZAwareBaseModel)
+> A context's `store_turns` setting and what a caller can do with it.
+- `enabled: bool` — required
+- `send: bool` — required
+- `reason: Literal['off', 'deployment', 'plan'] | None` — optional
+- `type: str` — required (`conversation`)
+- `retention_days: int` — required
+- `turn_retention_days: int | None` — optional
+- `retention_default_days: int` — required
+- `tombstone_grace_days: int` — required
+- `changed_at: datetime | None` — optional
+- `changed_by: str | None` — optional
+- `turn_count: int` — required
+- `can_change: bool` — required
+- `disabled_reason: Literal['permission', 'deployment', 'not_private', 'share_key', 'plan', 'mark_off'] | None` — optional
+- `notice: str` — required
+- `notice_version: str` — required
+- `also_changed: list[str]` — optional (default `[]`; set on the `PUT` reply)
+
+### StoreTurnsUpdate (BaseModel) (request model)
+> At least one of `enabled` / `turn_retention_days`; unknown fields are refused.
+- `enabled: bool | None` — optional
+- `ack: str | None` — optional (max 16 characters; the notice version, required to turn it on)
+- `turn_retention_days: int | None` — optional (1..365; sent as `null` resets it to the default)
+
 
 ## cost_aggregation.py
 
@@ -1722,9 +1753,11 @@ Notes:
 - `current_plan: str` — required
 - `plan_display_name: str` — required
 - `usage: dict` — required
-- `quotas: dict` — required
+- `quotas: dict` — required (since [#3091](https://github.com/kagura-ai/memory-cloud/issues/3091) also `turn_memory_limit`, `turns_per_day`)
 - `can_upgrade: bool` — required
 - `can_downgrade: bool` — required
+- `turn_memory_count: int` — optional (default `0`; #3091: live stored conversation turns, not in `usage.memories`)
+- `store_turns_available: bool` — optional (default `False`; #3091: whether the deployment stores conversation turns)
 
 ### AvailablePlanInfo (BaseModel, L59)
 > Available plan tier information.
