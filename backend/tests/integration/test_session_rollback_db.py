@@ -1402,14 +1402,18 @@ def test_f05_round_trip() -> None:
             ).scalar_one()
             assert "UNIQUE" in definition and "WHERE (window_since IS NOT NULL)" in definition
         with engine.begin() as conn:
-            # Through the model tables, so their Python-side defaults apply.
+            # Through the workspace model table, so its Python-side defaults apply.
             conn.execute(
                 Workspace.__table__.insert().values(id=ws_id, name=marker, owner_user_id=marker)
             )
+            # Raw SQL for the context: its model has columns added after f05
+            # (#3091's store_turns, with a Python-side default).
             conn.execute(
-                Context.__table__.insert().values(
-                    id=ctx_id, workspace_id=ws_id, name="f05", created_by=marker
-                )
+                text(
+                    "INSERT INTO contexts (id, workspace_id, name, created_by) "
+                    "VALUES (:id, :ws, 'f05', :by)"
+                ),
+                {"id": ctx_id, "ws": ws_id, "by": marker},
             )
             conn.execute(
                 text(
