@@ -595,7 +595,7 @@ async def transfer_context_creator(
         # #3091: the receiving identity gives its own consent to store turns.
         from services.turn_store import turn_off_for_handover
 
-        turn_off_for_handover(db, context)
+        await turn_off_for_handover(db, context)
         # Tombstoned rows move too, so a restore keeps the context consistent.
         await db.execute(
             update(Memory)

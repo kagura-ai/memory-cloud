@@ -104,7 +104,7 @@ async def update_store_turns(
     user_id = user["user_id"]
     perm = PermissionService(db)
     try:
-        await perm.check_context_owner(
+        authorised = await perm.check_context_owner(
             user_id,
             context_id,
             capacity=CapacityPolicy.BLOCKED,
@@ -114,6 +114,9 @@ async def update_store_turns(
         raise AuthorizationError(
             turn_store.OWNER_ONLY_MESSAGE, reason="store_turns_owner_only"
         ) from exc
+    # The creator the check saw; the change is refused under its locks when
+    # the context was handed over since.
+    authorised_creator = authorised.created_by
     turn_store.require_user_credential()
     via: turn_store.Via = "api" if user.get("api_key_prefix") else "web"
 
@@ -121,7 +124,13 @@ async def update_store_turns(
     fields = body.model_fields_set
     if "enabled" in fields and body.enabled is not None:
         result = await turn_store.set_store_turns(
-            db, context_id, user_id=user_id, enabled=body.enabled, ack=body.ack, via=via
+            db,
+            context_id,
+            user_id=user_id,
+            enabled=body.enabled,
+            ack=body.ack,
+            via=via,
+            authorised_creator=authorised_creator,
         )
         if result.notice_required:
             await db.rollback()

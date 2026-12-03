@@ -944,3 +944,93 @@ async def test_each_item_carries_its_user_fact_type_hint_and_the_envelope_is_unc
         return {key: value for key, value in body.items() if key != "results"}
 
     assert _envelope_of(payload) == _envelope_of(baseline)
+
+
+# ------------------------------------------ #3091: stored-turn refusals per item
+
+
+async def _paused() -> Exception:
+    from services import turn_store
+
+    try:
+        await turn_store.raise_paused(None, None, "deployment")
+    except Exception as exc:
+        return exc
+    raise AssertionError("raise_paused did not raise")
+
+
+def _changed() -> Exception:
+    from services import turn_store
+    from utils.exceptions import ConflictError
+
+    return ConflictError(turn_store.CHANGED_MESSAGE, reason=turn_store.REASON_CHANGED)
+
+
+@pytest.mark.asyncio
+async def test_item_errors_carry_the_stored_turn_refusals():
+    paused = item_error(await _paused())
+    assert paused["error"] == "feature_not_available"
+    assert paused["store_turns_paused"] == "deployment"
+    assert paused["gate"] == "deployment"
+    changed = item_error(_changed())
+    assert (changed["error"], changed["reason"]) == ("conflict", "store_turns_changed")
+    pool = item_error(QuotaExceededError("Stored turn limit reached", "turn_memories"))
+    assert (pool["error"], pool["quota_type"]) == ("quota_exceeded", "turn_memories")
+    day = item_error(QuotaExceededError("Daily quota for stored turns exceeded", "turns_per_day"))
+    assert day["quota_type"] == "turns_per_day"
+    assert "quota_type" not in item_error(QuotaExceededError("full"))
+    assert "quota_type" not in item_error(QuotaExceededError("full", "memories"))  # #3022
+
+
+def test_usage_status_of_the_stored_turn_refusals():
+    paused = {"index": 0, "status": "error", "error": "feature_not_available"}
+    conflict = {"index": 0, "status": "error", "error": "conflict"}
+    skipped = {"index": 1, "status": "skipped"}
+    assert usage_status([paused, skipped]) == 403
+    assert usage_status([conflict, skipped]) == 409
+
+
+_TURN_ITEM = {
+    "summary": "The user asked about the coast train.",
+    "content": "t",
+    "type": "conversation",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("atomic", [False, True])
+@pytest.mark.parametrize("kind", ["paused", "changed", "turn_pool"])
+async def test_a_stored_turn_refusal_is_that_items_error(atomic, kind):
+    from services.memory_service import BatchItemError
+
+    if kind == "paused":
+        exc = await _paused()
+    elif kind == "changed":
+        exc = _changed()
+    else:
+        exc = QuotaExceededError("Stored turn limit reached", "turn_memories")
+    service = _stubbed_service()
+    if atomic:
+        service.remember_many.side_effect = BatchItemError(1, exc)
+    else:
+        ok = service.remember.side_effect
+
+        async def _remember(request, **kwargs):
+            if request.type == "conversation":
+                raise exc
+            return ok(request, **kwargs)
+
+        service.remember.side_effect = _remember
+    payload = await _run_stubbed({"items": [ITEM, _TURN_ITEM], "atomic": atomic}, service)
+    item = payload["results"][1]
+    assert item["status"] == "error"
+    if kind == "paused":
+        assert (item["error"], item["store_turns_paused"]) == (
+            "feature_not_available",
+            "deployment",
+        )
+    elif kind == "changed":
+        assert (item["error"], item["reason"]) == ("conflict", "store_turns_changed")
+    else:
+        assert (item["error"], item["quota_type"]) == ("quota_exceeded", "turn_memories")
+    assert payload["results"][0]["status"] == ("skipped" if atomic else "success")

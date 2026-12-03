@@ -896,6 +896,17 @@ async def handle_update_context(
 
             from services import turn_store
 
+            # #3091: the creator the owner check saw (the change is refused
+            # under its locks when the context was handed over since).
+            authorised_creator = context.created_by
+            # Turning it on in the same call that makes the context public or
+            # gives it a resource_id: refused before anything is applied.
+            if args.get("store_turns") is True and (
+                args.get("is_public") is True or args.get("resource_id")
+            ):
+                raise ConflictError(
+                    turn_store.PRIVATE_ONLY_MESSAGE, reason=turn_store.REASON_PRIVATE_ONLY
+                )
             # #3091: a context that stores turns (or still holds them) is not
             # made public or given a resource_id. Here, before any attribute
             # is written: the guard's workspace row lock comes first.
@@ -924,6 +935,7 @@ async def handle_update_context(
                     enabled=args["store_turns"],
                     ack=args.get("store_turns_ack"),
                     via="mcp",
+                    authorised_creator=authorised_creator,
                 )
                 if store_turns_result.notice_required:
                     # Nothing in the call is applied.

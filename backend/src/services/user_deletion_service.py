@@ -536,7 +536,7 @@ async def transfer_user_ownership(
         context.created_by = (
             context_transfers.get(context.id) or workspace_transfers[context.workspace_id]
         )
-        turn_off_for_handover(db, context)
+        await turn_off_for_handover(db, context)
     # The owner the connector's key goes to in ``delete_user_rows``: locked
     # above, so the same one.
     for context in fixed_contexts:
@@ -544,7 +544,7 @@ async def transfer_user_ownership(
             fixed_successors[context.id] or workspace_transfers[context.workspace_id]
         )
         # A connector target cannot store turns; kept so no hand-over is unguarded.
-        turn_off_for_handover(db, context)
+        await turn_off_for_handover(db, context)
     await db.flush()
     return changed
 
@@ -868,7 +868,7 @@ async def delete_user_rows(
         for context, owner in rows:
             context.created_by = owner
             # #3091: a hand-over turns store_turns off where it is on.
-            turn_off_for_handover(db, context)
+            await turn_off_for_handover(db, context)
         await db.flush()
     settled = await settle_departing_credentials(db, user_id, path="user_deletion")
     result.connector_api_keys = settled.connector_api_keys_reowned

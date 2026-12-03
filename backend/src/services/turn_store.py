@@ -70,6 +70,14 @@ ROWS_REMAIN_MESSAGE = (
     "Delete them or wait for their retention period."
 )
 CHANGED_MESSAGE = "store_turns changed while this was being written. Nothing was stored."
+CREATOR_CHANGED_MESSAGE = (
+    "This context changed hands while store_turns was being changed. Nothing changed; "
+    "read the context again."
+)
+PRIVATE_ONLY_MESSAGE = (
+    "store_turns is for private contexts only: not shared, not public, "
+    "not a resource or connector context."
+)
 TURN_WRITE_REFUSED_MESSAGE = (
     "A stored conversation turn cannot be pinned, be a guardrail, supersede or link "
     "another memory when it is written."
@@ -242,11 +250,7 @@ async def validate_target(db: AsyncSession, context: Context) -> None:
             "This deployment does not store conversation turns.", "store_turns"
         )
     if not await _is_private_target(db, context):
-        raise ConflictError(
-            "store_turns is for private contexts only: not shared, not public, "
-            "not a resource or connector context.",
-            reason=REASON_PRIVATE_ONLY,
-        )
+        raise ConflictError(PRIVATE_ONLY_MESSAGE, reason=REASON_PRIVATE_ONLY)
     if await has_live_share_key(db, context.id):
         raise ConflictError("Revoke this context's share keys first.", reason=REASON_SHARE_KEY)
     blocker = await mark_blocker(db, context)
@@ -376,19 +380,24 @@ async def set_store_turns(
     enabled: bool,
     ack: str | None,
     via: Via,
+    authorised_creator: str | None,
 ) -> SetResult:
     """Turn the setting on or off. No commit: the caller commits (or rolls
     back on ``notice_required``).
 
-    The caller has checked the owner role and the credential. Takes the
-    workspace row lock, then the context row, re-checks the enable
+    The caller has checked the owner role and the credential, and passes the
+    context's ``created_by`` as it read it then (``authorised_creator``).
+    Takes the workspace row lock, then the context row, re-checks the enable
     conditions under them, and writes the columns, one audit row, one
     operation history event and a log line. Sending the stored value
     changes nothing.
 
     Raises:
         NotFoundException: the context is gone.
-        FeatureNotAvailableError / ConflictError: an enable check failed.
+        FeatureNotAvailableError / ConflictError: an enable check failed, or
+            (``store_turns_changed``) the context was handed over to another
+            person after the caller's check: the hand-over turned the setting
+            off for a creator who has not acknowledged the notice.
     """
     from utils.exceptions import NotFoundException
 
@@ -399,6 +408,8 @@ async def set_store_turns(
         return SetResult(changed=False)
     lane_turned_on = False
     if enabled:
+        if context.created_by != authorised_creator:
+            raise ConflictError(CREATOR_CHANGED_MESSAGE, reason=REASON_CHANGED)
         await validate_target(db, context)
         if ack != TURN_NOTICE_VERSION:
             return SetResult(changed=False, notice_required=True)
@@ -531,15 +542,36 @@ async def still_on(db: AsyncSession, context_id: UUID) -> bool:
     return (await db.scalar(select(Context.store_turns).where(Context.id == context_id))) is True
 
 
-def turn_off_for_handover(db: AsyncSession, context: Context) -> bool:
+async def turn_off_for_handover(db: AsyncSession, context: Context) -> bool:
     """A hand-over of the context to another person turns the setting off
-    where it is on (no audit row: that table needs a user). The site flushes
-    the object with its new ``created_by``. Returns whether it changed."""
-    if context.store_turns is not True:
+    where it is on (no audit row: that table needs a user). The site calls it
+    right after assigning the new ``created_by``. Returns whether it changed.
+
+    Decided by the database, never by the loaded object (the site may have
+    read it before an enable committed): the flush writes the new creator,
+    which holds the row to the commit (an enable that waits behind it meets
+    the new creator and is refused, see :func:`set_store_turns`), then one
+    UPDATE turns the setting off on the row as it is committed now.
+    """
+    from sqlalchemy.orm.attributes import set_committed_value
+
+    await db.flush()
+    values = {
+        "store_turns": False,
+        "store_turns_changed_at": datetime.now(UTC),
+        "store_turns_changed_by": None,
+    }
+    turned_off = await db.scalar(
+        update(Context)
+        .where(Context.id == context.id, Context.store_turns.is_(True))
+        .values(**values)
+        .returning(Context.id)
+        .execution_options(synchronize_session=False)
+    )
+    if turned_off is None:
         return False
-    context.store_turns = False
-    context.store_turns_changed_at = datetime.now(UTC)
-    context.store_turns_changed_by = None
+    for name, value in values.items():
+        set_committed_value(context, name, value)
     _history(db, context, user_id=None, field="store_turns", surface="system")
     logger.info(
         "store_turns_changed",

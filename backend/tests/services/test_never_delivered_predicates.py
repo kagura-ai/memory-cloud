@@ -15,6 +15,7 @@ from models.memory import (
     not_pinned_predicate,
     not_resource_owned_predicate,
     not_tool_triggered_predicate,
+    not_turn_row_predicate,
 )
 from services.never_delivered import never_delivered_predicates
 
@@ -37,10 +38,10 @@ def test_the_threshold_is_180_days():
     assert NEVER_DELIVERED_AGE_DAYS == 180
 
 
-def test_eleven_clauses_with_exempt_tags_ten_without():
+def test_twelve_clauses_with_exempt_tags_eleven_without():
     now = _now()
-    assert len(never_delivered_predicates("v", now=now, exempt={"status:open"})) == 11
-    assert len(never_delivered_predicates("v", now=now, exempt=frozenset())) == 10
+    assert len(never_delivered_predicates("v", now=now, exempt={"status:open"})) == 12
+    assert len(never_delivered_predicates("v", now=now, exempt=frozenset())) == 11
 
 
 def test_every_clause_is_present():
@@ -55,6 +56,7 @@ def test_every_clause_is_present():
     assert "memories.last_used_at IS NULL" in sql
     assert "memories.delivery_mode != 'always'" in sql
     assert "memories.type != 'time'" in sql
+    assert "memories.source != 'conversation_turn'" in sql  # #3091
     assert "memories.resource_id IS NOT NULL" in sql
     assert (
         "memories.tags IS NULL OR NOT (memories.tags && CAST(ARRAY['status:open'] AS VARCHAR[]))"
@@ -89,6 +91,7 @@ def test_the_clauses_come_in_the_decided_order():
         "memories.access_count = 0",
         "memories.delivery_mode !=",
         "memories.type !=",
+        "memories.source !=",
         "memories.resource_id IS NOT NULL",
         "memories.tags IS NULL",
         "'tool_trigger'",
@@ -111,6 +114,7 @@ def test_the_lane_predicates_are_the_model_ones():
     assert _sql(not_pinned_predicate()) in compiled
     assert _sql(not_resource_owned_predicate()) in compiled
     assert _sql(not_tool_triggered_predicate()) in compiled
+    assert _sql(not_turn_row_predicate()) in compiled
 
 
 def test_the_viewer_is_inside_the_predicate():
