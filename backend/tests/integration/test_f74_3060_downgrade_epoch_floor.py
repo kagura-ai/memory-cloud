@@ -9,7 +9,10 @@ stamp. The downgrades of f74 and f73 therefore refuse first, before changing
 anything, when the command's target is below f72; a target of f72 or above
 is still allowed.
 
-1. At head with epoch 1: ``downgrade f71``, ``downgrade base`` and the
+Each test starts at f74 (the stage these refusals belong to; later
+revisions are applied by the ``finally`` blocks).
+
+1. At f74 with epoch 1: ``downgrade f71``, ``downgrade base`` and the
    relative ``downgrade -3`` refuse; nothing changed (stamp at head, both
    columns, the widened CHECK validated).
 2. ``downgrade -2`` (target f72) succeeds; ``upgrade head`` brings back the
@@ -42,6 +45,10 @@ F71 = "f71_3020_supersede_apply_switch"
 F72 = "f72_3060_usage_epoch"
 F73 = "f73_3068_llm_log_user_fact"
 F74 = "f74_3068_user_fact_mark"
+# #3095: the chain these tests walk ends at f74. Later revisions (f75 on) sit
+# above it and are upgraded by the ``finally`` blocks only, so the relative
+# targets (``-1`` .. ``-3``) keep naming the same revisions; the refusal from
+# the real head is pinned in tests/integration/test_f75_3095_context_mark_setting.py.
 
 
 def _current(conn: Connection) -> list[str]:
@@ -86,7 +93,7 @@ def test_downgrade_below_f72_with_an_epoch_refuses_before_changing_anything() ->
     _reset_alembic_state()
     engine = _sync_engine()
     try:
-        _upgrade_to("head")
+        _upgrade_to(F74)
         with engine.begin() as conn:
             _assert_head(conn)
             _set_epoch(conn, 1)
@@ -104,7 +111,7 @@ def test_downgrade_below_f72_with_an_epoch_refuses_before_changing_anything() ->
             assert _current(conn) == [F72]
             assert _mark_columns(conn) == set()
             assert "'user_fact_mark'" not in _caller_check(conn)[0]
-        _upgrade_to("head")
+        _upgrade_to(F74)
         with engine.begin() as conn:
             _assert_head(conn)
 
@@ -126,7 +133,7 @@ def test_downgrade_below_f72_with_an_epoch_refuses_before_changing_anything() ->
         with engine.begin() as conn:
             assert _current(conn) == [F72]
 
-        _upgrade_to("head")
+        _upgrade_to(F74)
         with engine.begin() as conn:
             _assert_head(conn)
     finally:
@@ -152,7 +159,7 @@ def test_downgrade_below_f70_with_a_page_feed_refuses_before_changing_anything()
     _reset_alembic_state()
     engine = _sync_engine()
     try:
-        _upgrade_to("head")
+        _upgrade_to(F74)
         with Session(engine) as db, db.begin():
             ids = _installation(db)
             db.add(
@@ -172,7 +179,7 @@ def test_downgrade_below_f70_with_a_page_feed_refuses_before_changing_anything()
 
         # A target at f70 or above is not refused by it.
         _downgrade_to("f70_3055_sync_schema_v2")
-        _upgrade_to("head")
+        _upgrade_to(F74)
         with engine.begin() as conn:
             _assert_head(conn)
     finally:

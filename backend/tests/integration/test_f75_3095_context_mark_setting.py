@@ -162,3 +162,31 @@ def test_f75_round_trip_defaults_auto_without_locking_other_tables() -> None:
         finally:
             engine.dispose()
             holder.dispose()
+
+
+def test_a_refused_downgrade_below_f72_from_f75_changes_nothing() -> None:
+    """#3060's floor: a downgrade below f72 with a usage epoch above 0 is
+    refused by f74 / f73 before they change anything. From f75 the command
+    runs f75's downgrade first; it has no commit point, so the refusal rolls
+    it back with the rest: the stamp stays at f75 with the column and the
+    CHECK in place."""
+    _reset_alembic_state()
+    engine = _sync_engine()
+    try:
+        _upgrade_to(REVISION)
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE public_mcp_usage_retention SET epoch = 1 WHERE id = 1"))
+        with pytest.raises(RuntimeError, match="epoch above 0"):
+            _downgrade_to("f71_3020_supersede_apply_switch")
+        with engine.connect() as conn:
+            version = [r[0] for r in conn.execute(text("SELECT version_num FROM alembic_version"))]
+            assert version == [REVISION]
+            assert _column(conn) is not None
+            assert conn.scalar(text(_CONSTRAINT)) is True
+    finally:
+        try:
+            # Drops the schema (and the stored epoch) and builds head again.
+            _reset_alembic_state()
+            _upgrade_to("head")
+        finally:
+            engine.dispose()
