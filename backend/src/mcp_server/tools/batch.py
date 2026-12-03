@@ -250,6 +250,10 @@ def _request_from_item(
         return {"error": "validation_error", "message": _format_validation_error(e)}
 
 
+#: The quota types of the stored-turn pool and day counter (#3091).
+_TURN_QUOTA_TYPES = frozenset({"turn_memories", "turns_per_day"})
+
+
 def item_error(exc: BaseException) -> dict[str, Any]:
     """Map a write failure onto the per-item ``{error, message}`` the batch reports."""
     if isinstance(exc, DuplicateCandidateError):
@@ -265,13 +269,12 @@ def item_error(exc: BaseException) -> dict[str, Any]:
             "help": PAYLOAD_HELP,
         }
     if isinstance(exc, QuotaExceededError):
-        # #3091: which pool or counter refused (a client stops on a turn quota).
+        # #3091: a turn quota names itself (a client stops sending turns on
+        # it); every other quota item keeps its {error, message} (#3022).
         quota_type = exc.details.get("quota_type")
-        return {
-            "error": "quota_exceeded",
-            "message": str(exc),
-            **({"quota_type": quota_type} if quota_type is not None else {}),
-        }
+        if quota_type in _TURN_QUOTA_TYPES:
+            return {"error": "quota_exceeded", "message": str(exc), "quota_type": quota_type}
+        return {"error": "quota_exceeded", "message": str(exc)}
     if isinstance(exc, (FeatureNotAvailableError, ConflictError)):
         # #3091: a paused stored turn (``store_turns_paused``, ``gate``) or a
         # conflict (``reason``): the payload a single remember answers.

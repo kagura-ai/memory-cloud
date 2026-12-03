@@ -976,7 +976,10 @@ async def test_item_errors_carry_the_stored_turn_refusals():
     assert (changed["error"], changed["reason"]) == ("conflict", "store_turns_changed")
     pool = item_error(QuotaExceededError("Stored turn limit reached", "turn_memories"))
     assert (pool["error"], pool["quota_type"]) == ("quota_exceeded", "turn_memories")
+    day = item_error(QuotaExceededError("Daily quota for stored turns exceeded", "turns_per_day"))
+    assert day["quota_type"] == "turns_per_day"
     assert "quota_type" not in item_error(QuotaExceededError("full"))
+    assert "quota_type" not in item_error(QuotaExceededError("full", "memories"))  # #3022
 
 
 def test_usage_status_of_the_stored_turn_refusals():
