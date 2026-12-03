@@ -21,7 +21,9 @@ list their columns), so it keeps working against the migrated schema.
 Re-runnable (``IF NOT EXISTS`` / ``DROP CONSTRAINT IF EXISTS``).
 
 Downgrade drops the CHECK and the column; a context that had ``off`` is then
-judged again like every other context.
+judged again like every other context. When the command goes below a revision
+whose downgrade would refuse, it refuses first, before changing anything
+(``db.migration_helpers.check_downgrade_floors``).
 
 Revision ID: f75_3095_context_mark_setting
 Revises: f74_3068_user_fact_mark
@@ -30,7 +32,7 @@ Revises: f74_3068_user_fact_mark
 import sqlalchemy as sa
 
 from alembic import op
-from db.migration_helpers import validate_constraint
+from db.migration_helpers import check_downgrade_floors, validate_constraint
 
 revision: str = "f75_3095_context_mark_setting"
 down_revision: str | None = "f74_3068_user_fact_mark"
@@ -55,5 +57,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    check_downgrade_floors()
     op.execute("ALTER TABLE context_search_configs DROP CONSTRAINT IF EXISTS user_fact_mark_check")
     op.drop_column(_TABLE, "user_fact_mark", if_exists=True)
