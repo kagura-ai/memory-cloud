@@ -69,6 +69,16 @@ def test_recall_rows_ignore_the_key():
 
 def test_the_scope_without_owner_and_binding():
     sql = _sql(listing_scope(context_id=_CTX, owner_user_id=None, binding=None))
+    # #3091: stored conversation turns are left out unless asked for.
+    assert sql.endswith(
+        "WHERE memories.deleted_at IS NULL "
+        "AND memories.context_id = '11111111-1111-1111-1111-111111111111' "
+        "AND memories.source != 'conversation_turn'"
+    )
+
+
+def test_the_scope_with_turns():
+    sql = _sql(listing_scope(context_id=_CTX, owner_user_id=None, binding=None, include_turns=True))
     assert sql.endswith(
         "WHERE memories.deleted_at IS NULL "
         "AND memories.context_id = '11111111-1111-1111-1111-111111111111'"
@@ -78,7 +88,7 @@ def test_the_scope_without_owner_and_binding():
 def test_the_scope_with_owner_and_binding_in_that_order():
     binding = Memory.type.in_(["note"])
     preds = listing_scope(context_id=_CTX, owner_user_id="owner-1", binding=binding)
-    assert len(preds) == 4
+    assert len(preds) == 5  # #3091: the turn exclusion after the context
     sql = _sql(preds)
     order = [
         "memories.deleted_at IS NULL",
@@ -92,5 +102,5 @@ def test_the_scope_with_owner_and_binding_in_that_order():
 
 def test_the_scope_with_a_binding_only():
     preds = listing_scope(context_id=_CTX, owner_user_id=None, binding=Memory.type.in_(["x"]))
-    assert len(preds) == 3
+    assert len(preds) == 4  # #3091: the turn exclusion
     assert "memories.user_id" not in _sql(preds)
