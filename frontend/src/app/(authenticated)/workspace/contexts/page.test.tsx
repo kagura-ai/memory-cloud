@@ -65,6 +65,21 @@ vi.mock("@/lib/api/external-keys", () => ({
   createExternalAPIKey: vi.fn(),
 }));
 
+// #3084: the `prefetch` prop each rendered link was given, by href. The real
+// Link still renders, so every other assertion sees the same anchor.
+const { mockLinkPrefetch } = vi.hoisted(() => ({
+  mockLinkPrefetch: new Map<string, unknown>(),
+}));
+vi.mock("next/link", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("next/link")>();
+  const ActualLink = actual.default;
+  function RecordingLink(props: React.ComponentProps<typeof ActualLink>) {
+    mockLinkPrefetch.set(String(props.href), props.prefetch);
+    return <ActualLink {...props} />;
+  }
+  return { ...actual, default: RecordingLink };
+});
+
 const mockPush = vi.fn();
 const mockReplace = vi.fn();
 vi.mock("next/navigation", () => ({
@@ -1418,6 +1433,8 @@ describe("ContextsPage memory health (#2764)", () => {
 
     const badge = await screen.findByTestId("health-badge-ctx-full");
     expect(badge).toHaveAttribute("href", "/workspace/contexts/ctx-full?tab=health");
+    // #3084: one link per row; a long list must not prefetch each of them.
+    expect(mockLinkPrefetch.get("/workspace/contexts/ctx-full?tab=health")).toBe(false);
     expect(within(badge).getByTestId("health-status-warn")).toBeInTheDocument();
     expect(screen.getByTestId("health-badge-ctx-skip")).toBeInTheDocument();
     // A context the breakdown does not cover gets no badge.
@@ -1500,6 +1517,9 @@ describe("ContextsPage visibility badge links to the Members tab (#2895)", () =>
       'visibilityMembersLink {"visibility":"publicLabel","name":"Public Docs"}',
     );
     expect(pub).toHaveTextContent("publicLabel");
+    // #3084: one link per row; a long list must not prefetch each of them.
+    expect(mockLinkPrefetch.get("/workspace/contexts/ctx-bob?tab=members")).toBe(false);
+    expect(mockLinkPrefetch.get("/workspace/contexts/ctx-public?tab=members")).toBe(false);
   });
 
   it("leaves the Private badge as plain text", async () => {

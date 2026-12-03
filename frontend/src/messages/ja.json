@@ -2820,7 +2820,14 @@
     "unauthorized": "認証が必要です",
     "forbidden": "アクセス権がありません",
     "serverError": "サーバーエラー",
-    "networkError": "ネットワークエラー"
+    "networkError": "ネットワークエラー",
+    "boundary": {
+      "title": "このページを表示できませんでした",
+      "description": "このページの表示中に問題が発生しました。もう一度お試しください。繰り返し発生する場合は、下に参照番号があればそれを添えてお知らせください。",
+      "retry": "もう一度試す",
+      "reference": "参照番号: {digest}",
+      "home": "ホームページへ移動"
+    }
   },
   "invitation": {
     "planBlocked": {

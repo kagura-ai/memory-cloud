@@ -2820,7 +2820,14 @@
     "unauthorized": "Unauthorized",
     "forbidden": "Forbidden",
     "serverError": "Server error",
-    "networkError": "Network error"
+    "networkError": "Network error",
+    "boundary": {
+      "title": "This page could not be shown",
+      "description": "Something went wrong while showing this page. Try again. If it keeps happening, report it and include the reference below when there is one.",
+      "retry": "Try again",
+      "reference": "Reference: {digest}",
+      "home": "Go to the home page"
+    }
   },
   "invitation": {
     "planBlocked": {
