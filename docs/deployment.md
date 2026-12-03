@@ -4519,16 +4519,19 @@ ignored; an MCP call that still passes it is refused with `invalid_argument`,
 which names the argument as removed.
 
 v0.193.0 drops the columns `llm_selector_enabled` and `llm_selector_enabled_at`
-of `context_search_configs` ([upgrade note](#v01930-the-selector-columns-are-dropped-3077)).
+of `context_search_configs` and the three admin keys v0.192.0 still sent with
+fixed values: `max_llm_selector_contexts` in the admin plan tiers
+(`GET /api/v1/admin/plans/tiers`) and in both breakdowns (`base`, `effective`)
+of the workspace quotas (`GET /api/v1/admin/plans/workspaces/{workspace_id}/quotas`),
+and `llm_selector_deactivated` in the admin plan-change result
+(`PUT /api/v1/admin/plans/workspaces/{workspace_id}/plan`)
+([upgrade note](#v01930-the-selector-columns-are-dropped-3077)).
 
 What remains:
 
 - The `llm_selector` cost source, for selector calls made before v0.191.0
   (`llm_call_log` rows with `call_metadata.stage='llm_selector'`).
 - `recall_selector` in the operations lane constraint (never written).
-- Three admin keys with fixed values: `max_llm_selector_contexts: 0` in the
-  admin plan tiers and the workspace quotas, and `llm_selector_deactivated: []`
-  in the admin plan-change result. Still sent; removed in a later release.
 
 Settings removed: `LLM_SELECTOR_REQUIRE_PLAN`, `LLM_SELECTOR_TIMEOUT_SECONDS`,
 `LLM_SELECTOR_MAX_ROWS`, `LLM_SELECTOR_MAX_PROMPT_CHARS`,
@@ -4970,7 +4973,11 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    lock timeout. v0.192.0 never names either column, so it keeps serving while the migration runs
    and until the new code takes over. An older release maps them and fails on the migrated schema:
    upgrade to v0.192.0 first, then to v0.193.0.
-2. **No setting or client changes.** Nothing reads the columns since v0.192.0.
+2. **Admin clients.** The admin answers no longer carry `max_llm_selector_contexts` (plan tiers,
+   and the `base` and `effective` breakdowns of the workspace quotas) or `llm_selector_deactivated`
+   (plan-change result); v0.192.0 sent them with fixed values (`0`, `[]`). A client that reads
+   these keys strictly must be updated before the upgrade. No setting changes; nothing reads the
+   columns since v0.192.0.
 3. **Rollback.** A rollback to v0.192.0 works without the columns; keep the schema. A rollback to
    an older release needs the columns back: `alembic downgrade` past this revision adds them again,
    every context reading the flag off (the values stored before the upgrade are gone).

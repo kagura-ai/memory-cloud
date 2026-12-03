@@ -9922,10 +9922,6 @@
           "max_contexts_per_workspace": {
             "type": "integer"
           },
-          "max_llm_selector_contexts": {
-            "default": 0,
-            "type": "integer"
-          },
           "max_members_per_workspace": {
             "type": "integer"
           },
@@ -11099,10 +11095,6 @@
             "type": "integer"
           },
           "max_contexts": {
-            "type": "integer"
-          },
-          "max_llm_selector_contexts": {
-            "default": 0,
             "type": "integer"
           },
           "max_members": {
