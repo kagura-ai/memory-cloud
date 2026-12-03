@@ -2038,7 +2038,8 @@ class Settings(BaseSettings):
         description=(
             "Server-side user-fact mark (#3068): 'off' (default) or 'llm'. With 'llm' "
             "(and the Qdrant vector store) every embedded memory of a context whose "
-            "user_facts_lane is on, other than 'fact' / 'time' rows, tool guardrails "
+            "user_facts_lane is on and whose user_fact_mark is not 'off', other than "
+            "'fact' / 'time' rows, tool guardrails "
             "and connector rows, is sent once per text to the Sleep judge model, which "
             "decides whether it states something about the user; such rows join the "
             "user facts lane of their author"

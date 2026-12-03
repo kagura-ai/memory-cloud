@@ -2314,7 +2314,7 @@ memories typed `fact`. With the mark on, the server also asks the Sleep judge mo
 (a `neural_config` row `sleep_llm_provider` / `sleep_llm_model`, else `SLEEP_LLM_PROVIDER` / `SLEEP_LLM_MODEL`, else `MANAGED_LLM_PROVIDER` / `MANAGED_LLM_MODEL`, else the code default: the text goes to whichever pair resolves) whether a memory states something about the user
 themself, and a memory it judged so joins the lane of its author and the author's linked accounts,
 whatever its `type`. A memory is judged once per text, after its embedding run succeeded, when its
-context has `user_facts_lane` on and it is not typed `fact` or `time`, not a tool guardrail, not
+context has `user_facts_lane` on and its `user_fact_mark` is `auto`, and it is not typed `fact` or `time`, not a tool guardrail, not
 written by a connector, not a resource-indexer row and does not carry the erased-author marker
 (the rows of an erased author that stay in a shared context). The summary (500 characters) and the head of
 the content (600) are sent, between the untrusted-content markers; the writer's `type` is not sent
@@ -2333,7 +2333,7 @@ rows only and nothing is judged.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `USER_FACT_MARK_MODE` | `off` | `off` or `llm`; empty is `off`, anything else refuses to boot. Turning it on applies to every context whose `user_facts_lane` is already on: their memory text is sent to the judge model from then on. While it is on, changing `user_facts_lane` takes the context owner or a workspace owner/admin. |
+| `USER_FACT_MARK_MODE` | `off` | `off` or `llm`; empty is `off`, anything else refuses to boot. Turning it on applies to every context whose `user_facts_lane` is already on and whose `user_fact_mark` is not `off`: their memory text is sent to the judge model from then on. While it is on, changing `user_facts_lane` takes the context owner or a workspace owner/admin. |
 | `USER_FACT_MARK_MAX_CALLS_PER_DAY` | `200` | Judge calls per workspace per UTC day after embeds (Redis counter, fail-closed). Past it rows stay unjudged until their next embed or a [backfill run](#user-fact-mark-backfill--issue-3068). |
 | `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` | `500` | A separate daily cap for the [backfill command](#user-fact-mark-backfill--issue-3068), counted apart from the cap above (Redis counter, fail-closed). A backfill cannot take the judgements the day's writes need, and the day's writes cannot stop a backfill. At most the sum of the two caps (700 at the defaults) is called per workspace per UTC day. |
 | `USER_FACT_MARK_REQUIRE_PLAN` | `false` | Makes the mark a plan feature ([#3076](https://github.com/kagura-ai/memory-cloud/issues/3076), below). Matters only with `USER_FACT_MARK_MODE=llm`. `false` judges every workspace with no plan query. `true`: only workspaces whose plan has the `user_fact_mark` feature are judged. Nothing is refused. Shown as `features.user_fact_mark_require_plan` in `/system/info`. |
@@ -2346,7 +2346,23 @@ cached. A workspace without the feature is never judged: no model call, no count
 as with the mark off, and marks stored earlier are kept but not read until the plan has the feature
 again. Nothing is refused: `user_facts_lane` can be turned on on every plan, and the owner rule for
 changing it applies on every plan while the mark is on. The search config says per context what
-applies (`user_fact_mark_state`: `off`, `on` or `plan`).
+applies (`user_fact_mark_state`: `off`, `on`, `plan` or `context_off`).
+
+*Per context* (`user_fact_mark`, [#3095](https://github.com/kagura-ai/memory-cloud/issues/3095)). A context's search config has a setting
+`user_fact_mark`, `auto` (the default) or `off`. With `off`, no memory of the context is judged
+(not after a write, not on a retry, not by the backfill command, not by `--reassert`) and its user
+facts lane returns `fact` memories only; marks stored earlier are kept but not read, nothing is
+cleared and nothing is written. The setting is read when a judgement starts, together with the lane
+switch: a judgement already under way when it changes finishes and stores its answer; no new
+judgement starts, and a retry stops. Back to `auto`, memories that hold a verdict for their current
+text are used again at once; memories written or edited while it was `off` are judged at their next
+embed or by a [backfill run](#user-fact-mark-backfill--issue-3068). Changing it (either way) takes
+the context owner or a workspace owner/admin in every deployment state, also while the mark is off
+or the plan lacks it, so the stored choice outlives a later change of `USER_FACT_MARK_MODE`. With the
+lane off it is stored and has no effect. This context setting is not the plan feature of the same
+name: the plan feature decides whether the mark is available for the workspace, the setting whether
+this context takes part. It covers the user-fact mark only; other uses of the judge model have
+their own settings.
 
 - Cost of the check: one primary-key read per judgement of a context whose lane is on, and one
   per lane recall (entitled workspaces included). With the gate off neither runs.
@@ -2388,6 +2404,7 @@ and writes no ledger row. Each billed call is a `caller='user_fact_mark'` row in
 | `user_fact_mark_counter_failed` | WARNING | the daily counter could not be read; no call is made (fail-closed) |
 | `user_fact_mark_plan_read_failed` | WARNING | with `USER_FACT_MARK_REQUIRE_PLAN` on, a lane recall could not read the plan; that recall's lane returns `fact` memories only. A failed read in a judgement is a `user_fact_mark_failed` line (nothing is called or counted) |
 | `user_fact_mark_state_load_failed` | WARNING | the search config could not read the plan; its `user_fact_mark_state` is `null` |
+| `user_fact_mark_setting_change` | INFO | a change of a context's `user_fact_mark` was stored, with `context_id`, `user_id` and `value` ([#3095](https://github.com/kagura-ai/memory-cloud/issues/3095)). Written after the write committed; a refused or failed request writes none |
 | `user_fact_mark_no_provider` | WARNING | the judge provider resolves to empty (a `neural_config` row `sleep_llm_provider` set to `''`); no call is made. With `SLEEP_LLM_PROVIDER` unset the judge uses `MANAGED_LLM_*`, then the code default, and this line is not logged. Logged once per process |
 | `user_fact_mark_payload_failed` | WARNING | the vector point could not be updated. A row judged about the user is then not written; the next embed (or a backfill run) judges it again. A re-assert of a valid mark whose point could not be written logs it too; the mark on the row is unchanged |
 | `user_fact_backfill_completed` | INFO | the end of a backfill `--apply` run: `context_id`, `reassert`, `blocked`, the tallies, `complete`, `stopped` (`error` when the run ended in an exception) and the cursor (`last_created_at`, `last_id`). No text |
@@ -3329,6 +3346,7 @@ python -m src.cli.user_fact_backfill --context <uuid> --apply --yes --reassert  
   - `blocked: the user-fact mark is off on this deployment (USER_FACT_MARK_MODE is not 'llm', or
     the vector store is not Qdrant)`
   - `blocked: user_facts_lane is off for this context`
+  - `blocked: this context's user_fact_mark setting is off` ([#3095](https://github.com/kagura-ai/memory-cloud/issues/3095))
   - `blocked: the plan of this context's workspace does not include the user_fact_mark feature
     (USER_FACT_MARK_REQUIRE_PLAN is on)`
 
@@ -3361,7 +3379,8 @@ python -m src.cli.user_fact_backfill --context <uuid> --apply --yes --reassert  
   finished with, or the `--resume` it was given when it finished none; a run without `--resume` that
   finished none prints no resume line, and running it again as it was is the same).
 - **`stopped`**: `-` (the run reached `--limit` or the end), `cap`, `no_provider` (no judge provider
-  is configured), `mark_off`, `lane_off` or `plan` (switched off or downgraded during the run),
+  is configured), `mark_off`, `lane_off`, `context_off` (`this context's user_fact_mark setting was
+  turned off`) or `plan` (switched off or downgraded during the run),
   `judge_failing`, `vector_store`.
 - **Exit codes.** 0: a plan; an `--apply` that ended at `--limit`, at the end of the memories or with
   `stopped cap` (go on with the resume line, or come back after the UTC day turns). 1: an error, an
@@ -3399,8 +3418,9 @@ python -m src.cli.user_fact_backfill --context <uuid> --apply --yes --reassert  
   -- judge calls per lane and day
   SELECT call_metadata->>'lane' AS lane, date_trunc('day', occurred_at) AS day, count(*)
     FROM llm_call_log WHERE caller = 'user_fact_mark' GROUP BY 1, 2 ORDER BY 2, 1;
-  -- the contexts whose user facts lane is on (ids only)
-  SELECT context_id FROM context_search_configs WHERE user_facts_lane IS TRUE;
+  -- the contexts the mark judges: lane on, user_fact_mark auto (ids only)
+  SELECT context_id FROM context_search_configs
+   WHERE user_facts_lane IS TRUE AND user_fact_mark = 'auto';
   ```
 
 ## Orphaned vectors — Issue #1798
@@ -4862,6 +4882,51 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    ```sql
    SELECT context_id FROM context_search_configs WHERE llm_selector_enabled IS TRUE;
    ```
+
+### v0.193.0: a per-context user-fact mark setting (#3095)
+
+1. **Migration** `f75_3095_context_mark_setting`: adds `context_search_configs.user_fact_mark`
+   (`VARCHAR(20) NOT NULL DEFAULT 'auto'`) and the CHECK `user_fact_mark_check`. A catalog change
+   with a constant default, no rewrite and no backfill; a brief `ACCESS EXCLUSIVE` lock on
+   `context_search_configs` only (the `ADD COLUMN` and the `ADD CONSTRAINT ... NOT VALID`), then a
+   `VALIDATE` in its own transaction under `SHARE UPDATE EXCLUSIVE`, which lets reads and writes go
+   on. No other table is locked. Run it before starting the new code; v0.192.0 keeps working
+   against the migrated schema (it never names the column; its INSERTs take the default `auto`).
+2. **No setting changes.** Nothing is judged that was not judged before.
+3. **Order.** Run the migration, then start every API instance (and worker) of this release, then
+   the web UI. Start the web UI only after no instance of the previous release serves the API: it
+   is the only client that sends the field, and an older instance drops it.
+4. **Clients.** Additive: the field `user_fact_mark` and the value `context_off` of
+   `user_fact_mark_state`. A client that matches the state exhaustively should accept the new value;
+   it appears only for a context someone set to `off`. An MCP client that sends `user_fact_mark` to
+   an older server is refused (`invalid_argument`). An older REST server ignores the field and
+   answers 200: a `PUT` that turns the lane on with `user_fact_mark: "off"` then turns the lane on
+   with the mark running. Check that the answer carries `user_fact_mark` with the value you sent;
+   the web UI does and says so when it was not stored.
+5. **Upgrading with both versions serving.** Until the last instance of the previous release stops,
+   it ignores the setting everywhere:
+   - *Judging*: a memory of a context set to `off` through a new instance can be judged by an old
+     API or worker process (its text is sent to the judge model).
+   - *Reading*: an old instance's lane reads stored marks, so a recall it serves returns marked
+     memories of a context set to `off`.
+   - *A lost `off`*: a REST `PUT .../search-config` with
+     `{"user_facts_lane": true, "user_fact_mark": "off"}` that lands on an old instance is answered
+     200, turns the lane on and drops `off`; the context is then judged like any other. The answer
+     carries no `user_fact_mark`, which is how a client can tell. MCP is not affected (an old
+     instance refuses the unknown argument).
+
+   Keep the overlap as short as the deploy allows and switch the web UI last. Nothing to clean up
+   afterwards: a mark stored in the window is kept and not read once only new code runs.
+6. **Rollback.** v0.192.0 does not read the setting: after a code rollback a context set to `off`
+   is judged again while its lane is on and `USER_FACT_MARK_MODE=llm`. Count such contexts first:
+
+   ```sql
+   SELECT count(*) FROM context_search_configs
+    WHERE user_fact_mark = 'off' AND user_facts_lane IS TRUE;
+   ```
+
+   Above 0, set `USER_FACT_MARK_MODE=off` for the time of the rollback. Keep the schema (v0.192.0
+   works with the column); a downgrade of the revision drops the stored choices.
 
 ## Observability API — Issue #2679
 
