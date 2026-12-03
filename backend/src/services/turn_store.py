@@ -59,6 +59,9 @@ REASON_NOTICE_REQUIRED = "store_turns_notice_required"
 REASON_ON = "store_turns_on"
 REASON_ROWS_REMAIN = "stored_turns_remain"
 REASON_CHANGED = "store_turns_changed"
+#: The refusals of a change a context that stores turns (or holds stored
+#: turns) does not take; every surface answers them as ``conflict``.
+GUARD_REASONS = frozenset({REASON_ON, REASON_ROWS_REMAIN})
 
 AGENT_CREDENTIAL_MESSAGE = (
     "store_turns is changed with a user credential; an agent credential cannot change it."
@@ -252,6 +255,11 @@ def turn_restore_allowed_clause(context_id: Any) -> ColumnElement[bool]:
         ~exists().where(WorkspaceConnector.context_id == context_id),
         ~exists().where(WorkspaceConnectorChannelRoute.context_id == context_id),
     )
+
+
+def is_guard_refusal(exc: BaseException) -> bool:
+    """Whether ``exc`` is a stored-turn guard's refusal (:data:`GUARD_REASONS`)."""
+    return isinstance(exc, ConflictError) and exc.details.get("reason") in GUARD_REASONS
 
 
 async def turn_restore_allowed(db: AsyncSession, context_id: UUID) -> bool:

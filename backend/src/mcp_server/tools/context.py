@@ -1898,6 +1898,11 @@ async def handle_merge_contexts(
                 source_raw,
                 workspace_id,
             )
+            from services.turn_store import is_guard_refusal
+
+            if is_guard_refusal(e):
+                # #3091: a party that stores turns: conflict with its reason.
+                return _tool_exception_response("merge_contexts", e)
             return _tool_exception_response("merge_contexts", e, error="merge_contexts_error")
 
     return _error_response("internal_error", "Database session unavailable")
