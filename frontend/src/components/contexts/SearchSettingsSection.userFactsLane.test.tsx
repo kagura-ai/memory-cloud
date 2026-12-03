@@ -286,3 +286,198 @@ describe("user-fact mark plan note (#3076)", () => {
     expect(screen.queryByText(NOTE)).toBeNull();
   });
 });
+
+describe("user-fact mark checkbox (#3095)", () => {
+  const LABEL = "userFactsLane.markLabel";
+  const HINT = "userFactsLane.markNeedsLane";
+
+  function markBox(): HTMLElement {
+    return screen.getByRole("checkbox", { name: LABEL });
+  }
+
+  // (guard) offered only where the mark is available.
+  it("is not shown by a backend that omits the field", async () => {
+    await renderWith({ ...ON, user_fact_mark_state: "on" });
+    expect(screen.queryByRole("checkbox", { name: LABEL })).toBeNull();
+  });
+
+  it.each([["off"], ["plan"], [null]])(
+    "is not shown for state %s",
+    async (state) => {
+      await renderWith({
+        ...ON,
+        user_fact_mark: "auto",
+        user_fact_mark_state: state,
+      });
+      expect(screen.queryByRole("checkbox", { name: LABEL })).toBeNull();
+      expect(screen.queryByText(LABEL)).toBeNull();
+      if (state === "plan") {
+        expect(screen.getByText("userFactsLane.markNotInPlan")).toBeTruthy();
+      }
+    },
+  );
+
+  it.each([
+    ["auto", "on", "true"],
+    ["off", "context_off", "false"],
+  ])(
+    "is shown for %s / %s with checked=%s",
+    async (stored, state, checked) => {
+      await renderWith({
+        ...ON,
+        user_fact_mark: stored,
+        user_fact_mark_state: state,
+      });
+      expect(markBox().getAttribute("aria-checked")).toBe(checked);
+      expect(screen.getByText("userFactsLane.markDescription")).toBeTruthy();
+    },
+  );
+
+  it("is disabled with a hint while the lane is off, enabled once it is turned on", async () => {
+    await renderWith({
+      ...OFF,
+      user_fact_mark: "auto",
+      user_fact_mark_state: "on",
+    });
+    expect(markBox().hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText(HINT)).toBeTruthy();
+    fireEvent.click(laneSwitch());
+    await waitFor(() => expect(markBox().hasAttribute("disabled")).toBe(false));
+    expect(screen.queryByText(HINT)).toBeNull();
+  });
+
+  it("turning the lane on and unchecking sends one PUT with both", async () => {
+    mockUpdateConfig.mockResolvedValue({
+      ...ON,
+      user_fact_mark: "off",
+      user_fact_mark_state: "context_off",
+    });
+    await renderWith({
+      ...OFF,
+      user_fact_mark: "auto",
+      user_fact_mark_state: "on",
+    });
+    fireEvent.click(laneSwitch());
+    await waitFor(() => expect(markBox().hasAttribute("disabled")).toBe(false));
+    fireEvent.click(markBox());
+    expect(markBox().getAttribute("aria-checked")).toBe("false");
+    expect(
+      await screen.findByText(
+        "unsavedFields(fields=unsavedFieldUserFacts, unsavedFieldUserFactMark)",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "saveChanges" }));
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+    expect(mockUpdateConfig.mock.calls[0][1]).toEqual({
+      ...STORED_FIELDS,
+      user_facts_lane: true,
+      user_fact_mark: "off",
+    });
+  });
+
+  it("checking back to the stored value clears the bar; an unchanged box is not sent", async () => {
+    await renderWith({
+      ...ON,
+      user_fact_mark: "auto",
+      user_fact_mark_state: "on",
+    });
+    fireEvent.click(markBox());
+    expect(saveBar()).not.toBeNull();
+    fireEvent.click(markBox());
+    await waitFor(() => expect(saveBar()).toBeNull());
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "saveChanges" }));
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+    expect(mockUpdateConfig.mock.calls[0][1]).not.toHaveProperty(
+      "user_fact_mark",
+    );
+  });
+
+  it("turning the lane off in the form drops a staged change", async () => {
+    await renderWith({
+      ...ON,
+      user_fact_mark: "auto",
+      user_fact_mark_state: "on",
+    });
+    fireEvent.click(markBox());
+    expect(markBox().getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(laneSwitch());
+    await waitFor(() => expect(markBox().hasAttribute("disabled")).toBe(true));
+    // The stored value again.
+    expect(markBox().getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "saveChanges" }));
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+    expect(mockUpdateConfig.mock.calls[0][1]).toEqual({
+      ...STORED_FIELDS,
+      user_facts_lane: false,
+    });
+  });
+
+  it.each([
+    ["an answer without the field", {}],
+    ["an answer with another value", { user_fact_mark: "auto" }],
+  ])(
+    "a save that sent the field and got %s says it was not stored",
+    async (_label, answer) => {
+      mockUpdateConfig.mockResolvedValue({ ...ON, ...answer });
+      await renderWith({
+        ...ON,
+        user_fact_mark: "auto",
+        user_fact_mark_state: "on",
+      });
+      fireEvent.click(markBox());
+      fireEvent.click(
+        await screen.findByRole("button", { name: "saveChanges" }),
+      );
+      await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+      expect(mockToast).toHaveBeenCalledWith({
+        title: "error",
+        description: "userFactsLane.markNotStored",
+        variant: "destructive",
+      });
+      // The config is loaded again.
+      await waitFor(() => expect(mockGetConfig).toHaveBeenCalledTimes(2));
+    },
+  );
+
+  it("a save whose answer carries the sent value says saved", async () => {
+    mockUpdateConfig.mockResolvedValue({
+      ...ON,
+      user_fact_mark: "off",
+      user_fact_mark_state: "context_off",
+    });
+    await renderWith({
+      ...ON,
+      user_fact_mark: "auto",
+      user_fact_mark_state: "on",
+    });
+    fireEvent.click(markBox());
+    fireEvent.click(await screen.findByRole("button", { name: "saveChanges" }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "success",
+      description: "configSaved",
+    });
+  });
+
+  it("a save that did not send the field is not checked", async () => {
+    // The default answer carries no user_fact_mark.
+    await renderWith({
+      ...ON,
+      user_fact_mark: "auto",
+      user_fact_mark_state: "on",
+    });
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "saveChanges" }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "success",
+      description: "configSaved",
+    });
+  });
+});
