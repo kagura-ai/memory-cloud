@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from alembic import command
-from models.auth import Context, User, Workspace
+from models.auth import User, Workspace
 from models.public_mcp import PublicMcpEndpoint
 from models.resource import Resource
 from models.sync_installation import (
@@ -18,6 +18,7 @@ from models.sync_installation import (
     SyncInstallation,
     SyncService,
 )
+from tests.integration._legacy_context import insert_context
 from tests.integration.test_alembic_migrations import (
     _alembic_at_test_db,
     _get_alembic_config,
@@ -53,16 +54,15 @@ def test_sync_migration_round_trip_preserves_targets_and_enforces_authority_cons
             db.add(Workspace(id=wid, name="Keep workspace", owner_user_id=uid))
             db.flush()
             db.add(Resource(id=rid, workspace_id=wid, resource_id=slug))
-            db.add(
-                Context(
-                    id=cid,
-                    workspace_id=wid,
-                    name=slug,
-                    is_private=False,
-                    is_public=True,
-                    resource_id=slug,
-                    display_name="Retained canonical data",
-                )
+            insert_context(
+                db,
+                id=cid,
+                workspace_id=wid,
+                name=slug,
+                is_private=False,
+                is_public=True,
+                resource_id=slug,
+                display_name="Retained canonical data",
             )
             db.flush()
             db.add(
@@ -161,7 +161,10 @@ def test_sync_migration_round_trip_preserves_targets_and_enforces_authority_cons
             with _alembic_at_test_db():
                 command.downgrade(_get_alembic_config(), PARENT)
             with Session(engine) as db:
-                assert db.get(Context, cid).display_name == "Retained canonical data"
+                assert (
+                    db.scalar(text("SELECT display_name FROM contexts WHERE id = :id"), {"id": cid})
+                    == "Retained canonical data"
+                )
                 assert db.get(PublicMcpEndpoint, eid).public_name == "Retained publication"
                 assert db.get(Resource, rid).resource_id == slug
                 assert db.scalar(text("SELECT to_regclass('sync_installations')")) is None

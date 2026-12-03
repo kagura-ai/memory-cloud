@@ -9,10 +9,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from alembic import command
-from models.auth import Context, User, Workspace
+from models.auth import User, Workspace
 from models.resource import Resource, ResourceEvent
 from models.sync_feed import SyncChunk, SyncFeed, SyncIndexOutbox, SyncRecord, SyncRun
 from models.sync_installation import SyncInstallation, SyncService
+from tests.integration._legacy_context import insert_context
 from tests.integration.test_alembic_migrations import (
     _alembic_at_test_db,
     _get_alembic_config,
@@ -49,15 +50,14 @@ def test_feed_migration_roundtrip_constraints_cascades_and_event_preservation(as
             )
             db.flush()
             db.add(Resource(id=rid, workspace_id=wid, resource_id=slug))
-            db.add(
-                Context(
-                    id=cid,
-                    workspace_id=wid,
-                    name=slug,
-                    resource_id=slug,
-                    is_public=True,
-                    is_private=False,
-                )
+            insert_context(
+                db,
+                id=cid,
+                workspace_id=wid,
+                name=slug,
+                resource_id=slug,
+                is_public=True,
+                is_private=False,
             )
             db.flush()
             db.add(

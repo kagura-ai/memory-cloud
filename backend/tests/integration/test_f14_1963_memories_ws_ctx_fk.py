@@ -370,10 +370,16 @@ def test_f14_repairs_cross_rooted_rows_and_enforces_the_fk() -> None:
             conn.commit()
 
         # A context hard delete through the ORM cascades through both FKs.
+        from sqlalchemy.orm import load_only
+
         from models.auth import Context
 
         with Session(engine) as session:
-            session.delete(session.get(Context, ctx_a))
+            # Only the columns f14's schema has (#3091 added store_turns later).
+            context = session.get(
+                Context, ctx_a, options=[load_only(Context.id, Context.workspace_id)]
+            )
+            session.delete(context)
             session.commit()
         with engine.begin() as conn:
             assert _rows(conn, live) == {}

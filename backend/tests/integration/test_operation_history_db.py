@@ -7,6 +7,7 @@ REQUIRE_TEST_DATABASE=1 makes missing infrastructure fail rather than skip.
 import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
@@ -535,11 +536,17 @@ async def test_connector_rebinding_keeps_private_history_boundary(history_db):
     await db.commit()
     service = ConnectorProvisioningService(db)
     # Private -> shared -> private -> unbound: each transition touches private data.
-    for target in (s.shared, s.private, None):
-        await service.update_connector_settings(
-            workspace_id=s.workspace, connector_id=connector.id, user_id=s.owner, context_id=target
-        )
-        await db.commit()
+    # #3091: the stored-turn guard on a new target counts memories, a table this
+    # private schema does not have; it has its own DB tests.
+    with patch("services.turn_store.refuse_if_turns", new_callable=AsyncMock):
+        for target in (s.shared, s.private, None):
+            await service.update_connector_settings(
+                workspace_id=s.workspace,
+                connector_id=connector.id,
+                user_id=s.owner,
+                context_id=target,
+            )
+            await db.commit()
     events = (await db.scalars(select(Event))).all()
     assert len(events) == 3
     assert all(e.context_id == s.private and e.context_private for e in events)

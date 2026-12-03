@@ -10,11 +10,12 @@ from sqlalchemy import insert, inspect, select, text
 from sqlalchemy.orm import Session
 
 from alembic import command
-from models.auth import Context, User, Workspace
+from models.auth import User, Workspace
 from models.public_usage_budget import PublicUsageBudget
 from models.resource import Resource, ResourceEvent
 from models.sync_feed import SyncChunk, SyncFeed, SyncIndexOutbox, SyncRecord, SyncRun
 from models.sync_installation import SyncInstallation, SyncService
+from tests.integration._legacy_context import insert_context
 from tests.integration.test_alembic_migrations import (
     _alembic_at_test_db,
     _get_alembic_config,
@@ -61,7 +62,7 @@ def _seed_common(engine):
         )
         db.flush()
         db.add(Resource(id=ids.rid, workspace_id=ids.wid, resource_id=ids.sid))
-        db.add(Context(id=ids.cid, workspace_id=ids.wid, name=ids.sid, resource_id=ids.sid))
+        insert_context(db, id=ids.cid, workspace_id=ids.wid, name=ids.sid, resource_id=ids.sid)
         db.flush()
         db.add(
             SyncInstallation(
