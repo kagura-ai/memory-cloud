@@ -2042,7 +2042,8 @@ class MemoryService:
         except BaseException:  # a timeout's CancelledError must roll back too
             await self.db.rollback()
             await self._release_daily_reservation(quota_service, reservation)
-            await self._release_daily_reservation(quota_service, turn_reservation)
+            if turn_reservation is not None:  # a batch without turns reserved none
+                await self._release_daily_reservation(quota_service, turn_reservation)
             raise
         responses: list[RememberResponse] = []
         for item in prepared:
