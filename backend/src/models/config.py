@@ -202,18 +202,8 @@ class ContextSearchConfig(Base):
         UUID(as_uuid=True), nullable=True
     )
 
-    # Issue #2144: the recall LLM selector opt-in. #3077: no effect — recall
-    # no longer runs the selector; the column is still written (changing it
-    # takes the context owner) and goes with the field in a later release.
-    llm_selector_enabled: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default="false", default=False
-    )
-    # Issue #2144: when llm_selector_enabled was last turned on (NULL while it
-    # is off) — the earliest-enabled rank under the plan's cap, as #2103.
-    # #3077: still stamped, so a rollback finds consistent rows.
-    llm_selector_enabled_at: Mapped[datetime | None] = mapped_column(
-        TIMESTAMP(timezone=True), nullable=True
-    )
+    # #3077: `llm_selector_enabled` and `llm_selector_enabled_at` are still columns of
+    # the table until the release after v0.192.0 drops them; not mapped, never read or written.
 
     # Issue #3014: the user facts lane. When true, a recall of this context
     # also runs one fixed search over its 'fact' memories and returns up to

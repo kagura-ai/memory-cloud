@@ -24,7 +24,6 @@ The lanes:
 | ``embedding`` | always | ``llm_call_log`` recall query embeddings |
 | ``sleep_judge`` | the judge provider is set | Sleep reports' usage rows |
 | ``supersede_verify`` | + ``SUPERSEDE_VERIFY_MODE=llm`` | ``llm_call_log`` judge rows |
-| ``recall_selector`` | not configured since #3077 (ledger rows of earlier releases remain) | ``llm_call_log`` selector rows |
 | ``analysis`` | ``MANAGED_LLM_PROVIDER`` is set | Analysis reports' usage rows |
 | ``rerank`` | a self-hosted platform reranker | not ledgered (``usage_recorded: false``) |
 
@@ -295,16 +294,6 @@ def _ledger_lane(lane: str) -> tuple[list[Any], Any] | None:
         return [LLMCallLog.caller == "recall", LLMCallLog.call_type == "embedding"], None
     if lane == "supersede_verify":
         return [LLMCallLog.caller == "supersede_verify"], _outcome() != "failed"
-    if lane == "recall_selector":
-        stage = func.jsonb_extract_path_text(LLMCallLog.call_metadata, "stage")
-        return (
-            [
-                LLMCallLog.caller == "recall",
-                LLMCallLog.call_type == "completion",
-                stage == "llm_selector",
-            ],
-            _outcome().not_in(("timeout", "failed")),
-        )
     return None
 
 

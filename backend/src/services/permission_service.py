@@ -1650,69 +1650,6 @@ async def gate_content_chunks_change(
     return update
 
 
-LLM_SELECTOR_OWNER_ONLY_MESSAGE = (
-    "Only the context owner or a workspace owner/admin can change llm_selector_enabled"
-)
-
-
-async def check_llm_selector_change(
-    perm_service: PermissionService, user_id: str, context_id: UUID
-) -> None:
-    """Require the context owner to change ``llm_selector_enabled`` (#2144).
-
-    The flag has no effect since #3077 (recall no longer runs the LLM
-    selector), but it is still stored, and a release before #3077 acts on a
-    stored ``true``. So a change of the stored value (either way) still takes
-    ``check_context_owner``, the ``content_chunks_enabled`` rule (#2015), until
-    the field is removed.
-
-    Raises:
-        AuthorizationError: 403 (``AUTH-101``) for anyone below context owner.
-    """
-    try:
-        # The write check before this one carries the capacity decision.
-        await perm_service.check_context_owner(user_id, context_id, capacity=CapacityPolicy.ALLOWED)
-    except AuthorizationError as exc:
-        raise AuthorizationError(
-            LLM_SELECTOR_OWNER_ONLY_MESSAGE, reason="llm_selector_owner_only"
-        ) from exc
-
-
-async def gate_llm_selector_change(
-    perm_service: PermissionService,
-    user_id: str,
-    context_id: UUID,
-    update: ContextSearchConfigUpdate,
-    *,
-    current_enabled: bool,
-) -> ContextSearchConfigUpdate:
-    """Apply the #2144 owner rule to a search-config update.
-
-    The twin of :func:`gate_content_chunks_change` without the store check
-    (the flag stores nothing else). ``llm_selector_enabled`` has no effect
-    since #3077, and the owner rule stays until the field is removed: a request
-    whose ``llm_selector_enabled`` differs from the stored value needs the
-    context owner; one that omits it, or sends the stored value, is not a
-    change and the field is dropped from the update. No plan check and no cap
-    lock since #3077 (``LLM_SELECTOR_REQUIRE_PLAN`` is read and ignored).
-
-    Returns:
-        The update to apply (``update`` itself, or a copy without the flag).
-
-    Raises:
-        AuthorizationError: 403 when the flag changes and the caller is not
-            the context owner or a workspace owner/admin.
-    """
-    if "llm_selector_enabled" not in update.model_fields_set:
-        return update
-    if update.llm_selector_enabled == current_enabled:
-        return ContextSearchConfigUpdate(
-            **update.model_dump(exclude_unset=True, exclude={"llm_selector_enabled"})
-        )
-    await check_llm_selector_change(perm_service, user_id, context_id)
-    return update
-
-
 USER_FACTS_LANE_OWNER_ONLY_MESSAGE = (
     "Only the context owner or a workspace owner/admin can change user_facts_lane "
     "while the deployment's user-fact mark is on"
@@ -1737,7 +1674,7 @@ async def check_user_facts_lane_change(
 ) -> None:
     """Require the context owner to change ``user_facts_lane`` while the mark is on.
 
-    The twin of :func:`check_llm_selector_change` (#2144): with the user-fact
+    The twin of :func:`check_content_chunks_change` (#2015): with the user-fact
     mark on, turning the lane on sends the text of the context's memories
     (every member's) to the deployment's judge model, so a change of the
     stored value (either way) takes ``check_context_owner``. With the mark off

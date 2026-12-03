@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.dependencies import require_admin as auth_require_admin
-from config.plan_tiers import PLAN_ORDER, PLAN_TIERS, PlanTier, get_plan_tier, has_feature
+from config.plan_tiers import PLAN_ORDER, PLAN_TIERS, get_plan_tier, has_feature
 from config.retention import (
     OPERATION_HISTORY_MAX_RETENTION_BONUS_DAYS,
     OPERATION_HISTORY_RETENTION_DAYS,
@@ -146,7 +146,8 @@ class QuotaBreakdown(BaseModel):
     history_retention_days: int = 0
     # #2103: tier-fixed (no addon); read only where CONTENT_CHUNKS_REQUIRE_PLAN is on.
     max_content_chunk_contexts: int = 0
-    # #2144: tier-fixed (no addon); limits nothing since #3077, still reported.
+    # #3077: the recall LLM selector is removed. Kept as a fixed value for one more
+    # release: the admin console reads this key strictly. Remove with the column drop.
     max_llm_selector_contexts: int = 0
 
 
@@ -342,26 +343,6 @@ class AddonCacheDriftEntry(BaseModel):
     expected_value: int
 
 
-def effective_llm_selector_contexts(plan_tier: PlanTier) -> int:
-    """The effective ``max_llm_selector_contexts`` of the workspace quota answer.
-
-    #2144 / #3077: 0 on a tier without the ``llm_selector`` feature, whatever
-    its per-plan setting; the tier's value otherwise, never below 0 (the
-    ``PLAN_<KEY>_MAX_LLM_SELECTOR_CONTEXTS`` overrides have no lower bound).
-    The value limits nothing since #3077; the answer keeps it until the field
-    is removed.
-
-    Args:
-        plan_tier: The workspace's plan tier.
-
-    Returns:
-        The reported number of contexts (0 or more).
-    """
-    if "llm_selector" not in plan_tier.features:
-        return 0
-    return max(0, int(plan_tier.max_llm_selector_contexts))
-
-
 class PlanTierInfo(BaseModel):
     """Plan tier configuration served to the admin tiers comparison table.
 
@@ -381,9 +362,9 @@ class PlanTierInfo(BaseModel):
     max_connectors: int  # Issue #1551: serve-only cap on M/L, creation cap on XL
     # Issue #2103: contexts with active content chunks (CONTENT_CHUNKS_REQUIRE_PLAN).
     max_content_chunk_contexts: int
-    # Issue #2144: the recall LLM selector's per-tier cap; limits nothing since
-    # #3077, still reported.
-    max_llm_selector_contexts: int
+    # #3077: the recall LLM selector is removed. Kept as a fixed value for one more
+    # release: the admin console reads this key strictly. Remove with the column drop.
+    max_llm_selector_contexts: int = 0
     memory_limit: int
     mcp_calls_per_day: int
     mcp_calls_per_week: int
@@ -643,8 +624,9 @@ async def update_workspace_plan(
         contexts whose content chunk vectors go inactive under the new plan
         (#2103; their flag and chunk points are kept; empty where
         CONTENT_CHUNKS_REQUIRE_PLAN is off), and ``llm_selector_deactivated``:
-        always empty since #3077 (recall no longer runs the LLM selector; the
-        key stays until the field is removed)
+        always empty. #3077: the recall LLM selector is removed. Kept as a
+        fixed value for one more release: the admin console reads this key
+        strictly. Remove with the column drop.
 
     Raises:
         404: Workspace not found
@@ -807,7 +789,8 @@ async def update_workspace_plan(
         return {
             "message": f"Plan changed from {old_plan} to {request.plan_name}",
             "content_chunks_deactivated": [str(context_id) for context_id in chunks_deactivated],
-            # #2144 / #3077: always empty; the key goes with the field.
+            # #3077: the recall LLM selector is removed. Kept as a fixed value for one more
+            # release: the admin console reads this key strictly. Remove with the column drop.
             "llm_selector_deactivated": [],
         }
 
@@ -1106,7 +1089,6 @@ async def get_workspace_quotas(
                 memories_per_day=plan_tier.memories_per_day,
                 history_retention_days=OPERATION_HISTORY_RETENTION_DAYS,
                 max_content_chunk_contexts=plan_tier.max_content_chunk_contexts,
-                max_llm_selector_contexts=plan_tier.max_llm_selector_contexts,
             ),
             addon=AddonValues(
                 memory_bonus=workspace.addon_memory_bonus,
@@ -1138,9 +1120,6 @@ async def get_workspace_quotas(
                 history_retention_days=workspace.effective_history_retention_days,
                 # #2103: no addon column; 0 when the tier lacks content_chunks.
                 max_content_chunk_contexts=content_chunk_context_limit(workspace.plan_name),
-                # #2144: 0 when the tier lacks llm_selector; limits nothing
-                # since #3077.
-                max_llm_selector_contexts=effective_llm_selector_contexts(plan_tier),
             ),
             usage=UsageValues(
                 memories=memory_count,

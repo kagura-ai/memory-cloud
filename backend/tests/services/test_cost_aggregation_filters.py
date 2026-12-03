@@ -62,13 +62,12 @@ def test_ledger_source_case_matches_the_selector_by_caller_and_stage():
     )
 
 
-def test_selector_source_matches_what_the_selector_writes():
-    """The match table mirrors the selector's ledger constants: a rename there
-    must not drop selector spend from the dashboards silently."""
+def test_selector_source_matches_what_the_selector_wrote():
+    """#3077: nothing writes these rows any more; the ledger rows of earlier
+    releases must stay matched, so their spend stays in the dashboards."""
     from services.cost_aggregation_service import _LEDGER_SOURCE_MATCH
-    from services.recall_selector import LEDGER_CALLER, LEDGER_STAGE
 
-    assert _LEDGER_SOURCE_MATCH["llm_selector"] == (LEDGER_CALLER, LEDGER_STAGE)
+    assert _LEDGER_SOURCE_MATCH["llm_selector"] == ("recall", "llm_selector")
 
 
 def test_user_fact_mark_source_matches_what_the_mark_writes():

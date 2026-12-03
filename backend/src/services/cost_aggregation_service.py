@@ -29,8 +29,9 @@ even when cost is unknown.
 
 Event-shaped calls (#2019, #2154): ``llm_call_log`` completion rows matched by
 :data:`LEDGER_COST_SOURCES` (the ingest-time supersede judge,
-``supersede_verify``, and the recall LLM selector stage, ``llm_selector``:
-``caller='recall'`` with ``call_metadata.stage='llm_selector'``) join as a
+``supersede_verify``, the recall LLM selector stage of releases before
+v0.191.0, ``llm_selector``: ``caller='recall'`` with
+``call_metadata.stage='llm_selector'``, and the user-fact mark) join as a
 third leg, each tagged with its source name. Their cost is the row's write-time snapshot (``cost_usd``), not a
 read-time pricing join: a later ``llm_pricing`` change re-prices the Sleep legs
 on the next read but leaves ledger rows at what they cost when written. The
@@ -38,7 +39,7 @@ snapshot follows the same row rule as the Sleep LLM leg (``subscription``
 rows are skipped, so such a model is a pricing miss); a row flagged
 ``call_metadata.pricing_miss`` makes its bucket "cost unknown" like an
 unpriced Sleep usage row, and so does a timed-out call
-(``call_metadata.outcome='timeout'``, written by the selector with zero tokens:
+(``call_metadata.outcome='timeout'``, written with zero tokens:
 the request may have been billed but its usage never came back, so its stored
 ``cost_usd = 0`` is not a price). The other ledger rows (recall
 embeddings, reranks) are not part of this view yet.
@@ -81,10 +82,9 @@ VALID_PERIODS: tuple[str, ...] = ("day", "week", "month")
 # writes its embedding rows under the same caller; only the selector's
 # completion rows carry the stage), #3068 the user-fact mark. Interpolated into the SQL as literals —
 # hardcoded constants, never user input; each caller must be a member of
-# ``LLM_CALL_LOG_CALLERS``. The selector pair mirrors
-# ``services.recall_selector.LEDGER_CALLER`` / ``LEDGER_STAGE`` (pinned by
-# ``tests/services/test_cost_aggregation_filters.py``; not imported, to keep the
-# recall stage's dependencies out of this module).
+# ``LLM_CALL_LOG_CALLERS``. ``llm_selector`` is the recall LLM selector stage of
+# releases before v0.191.0; nothing writes these rows any more, they stay
+# visible and filterable (#3077).
 _LEDGER_SOURCE_MATCH: dict[str, tuple[str, str | None]] = {
     "supersede_verify": ("supersede_verify", None),
     "llm_selector": ("recall", "llm_selector"),

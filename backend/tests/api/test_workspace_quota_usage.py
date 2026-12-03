@@ -135,8 +135,6 @@ async def test_ungated_context_features_have_no_ceiling(dependencies, monkeypatc
         )
     }
     assert result["content_chunks"].limit is None
-    # #3077: the selector meter is no longer listed.
-    assert "llm_selector" not in result
     assert result["rest_day"].limit == 0
 
 

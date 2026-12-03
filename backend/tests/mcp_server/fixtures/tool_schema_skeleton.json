@@ -1024,9 +1024,6 @@
         "content_chunks_enabled": {
           "type": "boolean"
         },
-        "llm_selector_enabled": {
-          "type": "boolean"
-        },
         "user_facts_lane": {
           "type": "boolean"
         }

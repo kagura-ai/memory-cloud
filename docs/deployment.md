@@ -4452,54 +4452,33 @@ WHERE coalesce(plan_name, 'free') NOT IN ('basic', 'pro', 'promax')
    OR rn > CASE plan_name WHEN 'basic' THEN 1 WHEN 'pro' THEN 5 ELSE 20 END;
 ```
 
-### Recall LLM selector: no effect since v0.191.0 (#2144, #3077)
+### Recall LLM selector: removed in v0.192.0 (#2144, #3077)
 
-Recall no longer runs the LLM selector, for any context, whatever is stored or
-configured: no memory text is sent to the judge model at recall time, no
-result is dropped or cut to passages, and a recall reply never carries
-`selector` or `spans`. The plan gate is gone too: turning the flag on is no
-longer refused with `403` `FEAT-001` or `429` `QUOTA-001`, and no per-workspace
-advisory lock is taken.
+Recall has not run the LLM selector since v0.191.0. v0.192.0 removes the rest:
+the `llm_selector_enabled` field of `PUT /api/v1/contexts/{id}/search-config`,
+the `update_search_config` argument, the `llm_selector_*` reply keys, the
+`llm_selector` plan feature and its `max_llm_selector_contexts` limit, the
+`llm_selector_contexts` quota type, the settings and the code. A REST request
+that still carries `llm_selector_enabled` is answered as before and the field is
+ignored; an MCP call that still passes it is refused with `invalid_argument`,
+which names the argument as removed.
 
-What still exists, until a later release removes it:
+What remains:
 
-- The stored flag `llm_selector_enabled` (and its `llm_selector_enabled_at`
-  stamp). `update_search_config` and `PUT /api/v1/contexts/{id}/search-config`
-  still accept and store it; changing the stored value still takes the context
-  owner or a workspace owner/admin (`403` `AUTH-101` for an editor, also for a
-  reset while it is on), and sending the stored value is a no-op.
-- The reply fields, with fixed values: `llm_selector_effective` is always
-  `false`; on REST `llm_selector_limit` is always `null`,
-  `llm_selector_in_use` always `0`, `llm_selector_disabled_reason` is
-  `permission` or `null` and `llm_selector_can_change` says whether the caller
-  may change the stored flag. `/system/info` reports
-  `features.llm_selector_require_plan: false`; the admin plan change answers
-  `llm_selector_deactivated: []`.
+- The columns `llm_selector_enabled` and `llm_selector_enabled_at` of
+  `context_search_configs`: not read or written; dropped in the following
+  release.
 - The `llm_selector` cost source, for selector calls made before v0.191.0
   (`llm_call_log` rows with `call_metadata.stage='llm_selector'`).
+- `recall_selector` in the operations lane constraint (never written).
+- Three admin keys with fixed values: `max_llm_selector_contexts: 0` in the
+  admin plan tiers and the workspace quotas, and `llm_selector_deactivated: []`
+  in the admin plan-change result.
 
-The settings are still read and validated at start-up as before (a value that
-was invalid stays invalid), and ignored; they can be left set or removed:
-
-| Variable | Default | Notes |
-| --- | --- | --- |
-| `LLM_SELECTOR_REQUIRE_PLAN` | `false` | Read and ignored. |
-| `PLAN_<KEY>_MAX_LLM_SELECTOR_CONTEXTS` | tier value | Read and ignored for any decision; the per-tier value still appears as `max_llm_selector_contexts` in the plan answers. |
-| `LLM_SELECTOR_TIMEOUT_SECONDS` | `8.0` | Read and ignored. |
-| `LLM_SELECTOR_MAX_ROWS` | `10` | Read and ignored. |
-| `LLM_SELECTOR_MAX_PROMPT_CHARS` | `24000` | Read and ignored. |
-| `LLM_SELECTOR_MAX_CALLS_PER_DAY` | `2000` | Read and ignored. |
-
-Gone: the model call, the plan gate and its refusals, the log events
-`recall_selector_*`, `llm_selector_deactivated_by_plan` and
-`llm_selector_status_load_failed`, `select_ms` on `recall_completed`, the
-`selector_applied` / `selector_dropped_count` keys of the recall audit row, the
-`llm_selector` meter of `quota_usage` and the `recall_selector` lane of the
-operations status. Going back to v0.190.0 needs no schema change, and v0.190.0
-reads the stored flags again, including flags stored while v0.191.0 ran. Where
-`LLM_SELECTOR_REQUIRE_PLAN` is off, every stored flag takes effect; where it is
-on, the plan and its cap apply again at recall time, so a flag stored on a plan
-without the feature or past the cap stays inactive.
+Settings removed: `LLM_SELECTOR_REQUIRE_PLAN`, `LLM_SELECTOR_TIMEOUT_SECONDS`,
+`LLM_SELECTOR_MAX_ROWS`, `LLM_SELECTOR_MAX_PROMPT_CHARS`,
+`LLM_SELECTOR_MAX_CALLS_PER_DAY` and `PLAN_<KEY>_MAX_LLM_SELECTOR_CONTEXTS`.
+They are ignored at start-up if still set; remove them from the environment.
 
 ## MCP recall defaults — Issues #2002, #2140
 
@@ -4838,7 +4817,7 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 ### v0.191.0: the recall LLM selector is switched off (#3077)
 
 1. **No migration, and no setting has to change.** Recall no longer runs the selector for any
-   context ([Recall LLM selector](#recall-llm-selector-no-effect-since-v01910-2144-3077)).
+   context ([Recall LLM selector](#recall-llm-selector-removed-in-v01920-2144-3077)).
    Instances still on v0.190.0 keep running it until they are replaced.
 2. **Settings.** `LLM_SELECTOR_REQUIRE_PLAN`, `LLM_SELECTOR_TIMEOUT_SECONDS`,
    `LLM_SELECTOR_MAX_ROWS`, `LLM_SELECTOR_MAX_PROMPT_CHARS`, `LLM_SELECTOR_MAX_CALLS_PER_DAY` and
@@ -4857,6 +4836,26 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    where it is on, the plan and its cap apply again at recall time, so a flag stored on a plan
    without the feature or past the cap stays inactive. To see which contexts have the flag stored
    before a rollback (ids only):
+
+   ```sql
+   SELECT context_id FROM context_search_configs WHERE llm_selector_enabled IS TRUE;
+   ```
+
+### v0.192.0: the recall LLM selector is removed (#3077)
+
+1. **No migration.** The columns `llm_selector_enabled` and `llm_selector_enabled_at` of
+   `context_search_configs` stay in the database, unread and unwritten, and are dropped in the
+   following release, so that the previous release keeps working while both run during a deploy
+   ([Recall LLM selector](#recall-llm-selector-removed-in-v01920-2144-3077)).
+2. **Settings.** The removed variables are ignored if still set; remove them from the environment
+   at your convenience. A `PLAN_<KEY>_FEATURES` value that still lists `llm_selector` is accepted
+   and the name is ignored; remove it there too.
+3. **Clients.** MCP callers must stop sending `llm_selector_enabled` to `update_search_config`
+   (REST ignores it). Clients that read the removed answer keys find them absent. Dashboards on
+   `select_ms` have had nothing to read since v0.191.0; the stage name is gone.
+4. **Rollback.** No schema changed, so v0.191.0 runs on the same database and reports the stored
+   flags again (still without effect). On v0.190.0 a stored flag takes effect again; this release
+   offers no way to change a stored flag. To list the contexts that store one (ids only):
 
    ```sql
    SELECT context_id FROM context_search_configs WHERE llm_selector_enabled IS TRUE;
@@ -5315,7 +5314,6 @@ Feature availability (the `features` set on each tier):
 | Resources — `setup_resource`, new resource tokens (`resources`) | – | – | – | ✓ |
 | Connectors — `setup_connector` (`connectors`) | – | – | – | ✓ |
 | Content chunk vectors (`content_chunks`; contexts: `max_content_chunk_contexts` 0 / 1 / 5 / 20), only where `CONTENT_CHUNKS_REQUIRE_PLAN` is on | – | ✓ | ✓ | ✓ |
-| Recall LLM selector (`llm_selector`; contexts: `max_llm_selector_contexts` 0 / 1 / 5 / 20): listed only, no effect since v0.191.0 | – | ✓ | ✓ | ✓ |
 | User-fact mark (`user_fact_mark`), only where `USER_FACT_MARK_REQUIRE_PLAN` is on | – | ✓ | ✓ | ✓ |
 | Public — `set_public`, bound public API keys (`public_contexts`) | – | – | – | ✓ |
 
@@ -5940,9 +5938,9 @@ contexts; a self-host that wants them on a lower tier re-enables them like so:
 
 ```bash
 # M keeps its defaults (api_keys, oauth, reranking, managed_embeddings,
-# secret_store, content_chunks, llm_selector, user_fact_mark) and may now also
-# create resources / connectors / public contexts.
-PLAN_BASIC_FEATURES=api_keys,oauth,reranking,managed_embeddings,secret_store,content_chunks,llm_selector,user_fact_mark,resources,connectors,public_contexts
+# secret_store, content_chunks, user_fact_mark) and may now also create
+# resources / connectors / public contexts.
+PLAN_BASIC_FEATURES=api_keys,oauth,reranking,managed_embeddings,secret_store,content_chunks,user_fact_mark,resources,connectors,public_contexts
 ```
 
 Rules the API enforces when it loads the registry (a violation refuses to
@@ -5951,11 +5949,13 @@ start, naming the variable):
 - Every name must be one of the known features of the running release
   (`api_keys`, `oauth`, `secret_store`, `reranking`, `managed_embeddings`,
   `managed_llm`, `team_invitations`, `shared_contexts`, `memory_analysis`,
-  `content_chunks`, `llm_selector`, `operation_history`, `user_fact_mark`,
+  `content_chunks`, `operation_history`, `user_fact_mark`,
   `resources`, `connectors`, `public_contexts`). A name added by a release
   is unknown to every earlier one, which then refuses to start: add a new
   name only together with the code that knows it or after it, and remove it
   from the override before rolling back to a release that does not know it.
+  `llm_selector`, a feature of earlier releases, is accepted in a
+  `PLAN_<KEY>_FEATURES` value and ignored.
 - **Invariants.** Every tier must keep `secret_store` (the zero-knowledge secret
   store is on every tier), and `resources` requires `public_contexts` —
   `setup_resource` creates a *public* context, so a tier that may create
@@ -6004,7 +6004,6 @@ Current modes:
 | `resources` | `enforced` | `setup_resource` / new resource tokens are refused. |
 | `connectors` | `enforced` | `setup_connector` is refused. |
 | `content_chunks` | `conditional` | Turning `content_chunks_enabled` on is refused, and contexts past `max_content_chunk_contexts` are searched and written without chunks, **only** where `CONTENT_CHUNKS_REQUIRE_PLAN` is on; it defaults to off. |
-| `llm_selector` | `conditional` | Listed; nothing is refused or withheld since v0.191.0 (the recall LLM selector no longer runs). |
 | `user_fact_mark` | `conditional` | Memories of a workspace without the feature are not judged and its user facts lane reads `fact` memories only (stored marks are kept, not read), **only** where `USER_FACT_MARK_REQUIRE_PLAN` is on; it defaults to off. Nothing is refused. |
 
 The modes are a property of the **code**, not of a tier, so a
@@ -6098,7 +6097,7 @@ Cost is recorded in two places, by shape:
   run: recall embeddings (`caller='recall'`, `call_type='embedding'`), the
   recall LLM selector stage of releases before v0.191.0 (`caller='recall'`,
   `call_type='completion'`, `call_metadata.stage='llm_selector'`, see
-  [Recall LLM selector](#recall-llm-selector-no-effect-since-v01910-2144-3077)) and the write-time
+  [Recall LLM selector](#recall-llm-selector-removed-in-v01920-2144-3077)) and the write-time
   supersede check (`caller='supersede_verify'`, enabled by
   `SUPERSEDE_VERIFY_MODE=llm`).
   Each row stores its tokens, a cost snapshot priced when it is written,
@@ -6464,14 +6463,13 @@ Every recall that completes logs one `recall_completed` line (also when the page
 | `qdrant_ms`, `fulltext_ms` | The dense and the BM25 search. When a recall is `degraded` (#1515), the failed arm carries its time-to-failure: `embed_ms` for `embedding_unavailable`, `qdrant_ms` for `vector_search_unavailable`; the rest of the recall ran keyword-only. |
 | `rerank_ms` | The cross-encoder rerank; absent when there was nothing to score or no active provider (never `0` for a skipped one). A rerank that failed open (`rerank_failed_open`) keeps its time-to-failure here. |
 | `hydrate_ms` | The Postgres row fetch. |
-| `select_ms` | The recall LLM selector (#2144). Not emitted since v0.191.0. |
 | `finalize_ms` | Response build, explore hints, related tags, confidence and the `memory_access_events` row. |
 | `commit_ms` | The read transaction's commit, before the post-commit writes. |
 | `post_commit_ms` | The access-statistics and Hebbian writes that run after the read commits (#1985) and still delay the response. |
 | `other_ms` | `duration_ms` minus the stages above: preparation and config lookups, the `llm_call_log` write after a cold embed, the plan-tier check before a rerank, and the binding, supersede, reinforce and selection passes between hydrate and the response build. |
 | `candidates`, `results`, `k`, `context_count`, `degraded` | Size context: candidate pool, returned page, requested page, contexts searched; `degraded: true` when the semantic arm was unavailable (#1515). |
 
-The stages run one after another, so `embed_ms + qdrant_ms + fulltext_ms + rerank_ms + hydrate_ms + select_ms + finalize_ms + commit_ms + post_commit_ms + other_ms` equals `duration_ms` up to rounding. `memory_access_events.latency_ms` and `usage_stats` keep the total only; the breakdown lives in the log. A p50 / p95 per stage from the live color's JSON log (`LOG_COLORIZE=false`, the production default; the colored console renderer is not JSON):
+The stages run one after another, so `embed_ms + qdrant_ms + fulltext_ms + rerank_ms + hydrate_ms + finalize_ms + commit_ms + post_commit_ms + other_ms` equals `duration_ms` up to rounding. `memory_access_events.latency_ms` and `usage_stats` keep the total only; the breakdown lives in the log. A p50 / p95 per stage from the live color's JSON log (`LOG_COLORIZE=false`, the production default; the colored console renderer is not JSON):
 
 ```bash
 docker logs kagura-api-blue --since 1h 2>&1 | grep recall_completed | jq -s '
@@ -6479,7 +6477,7 @@ docker logs kagura-api-blue --since 1h 2>&1 | grep recall_completed | jq -s '
   def stage(f): {p50: (map(f // empty) | pct(0.5)), p95: (map(f // empty) | pct(0.95))};
   {duration: stage(.duration_ms), embed: stage(.embed_ms), qdrant: stage(.qdrant_ms),
    fulltext: stage(.fulltext_ms), rerank: stage(.rerank_ms), hydrate: stage(.hydrate_ms),
-   select: stage(.select_ms), finalize: stage(.finalize_ms), commit: stage(.commit_ms), post_commit: stage(.post_commit_ms),
+   finalize: stage(.finalize_ms), commit: stage(.commit_ms), post_commit: stage(.post_commit_ms),
    other: stage(.other_ms)}'
 ```
 

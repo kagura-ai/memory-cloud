@@ -40,6 +40,8 @@ JOB_TRIGGER_KINDS: tuple[JobTriggerKind, ...] = ("interval", "cron", "other")
 JobOutcome = Literal["ok", "failed", "missed"]
 JOB_OUTCOMES: tuple[JobOutcome, ...] = ("ok", "failed", "missed")
 
+# `recall_selector`: retired (#3077). No code writes it; it stays here and in the
+# CHECK until the migrated constraint is narrowed.
 LlmLane = Literal[
     "embedding", "sleep_judge", "supersede_verify", "recall_selector", "analysis", "rerank"
 ]

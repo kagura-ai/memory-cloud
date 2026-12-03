@@ -76,11 +76,6 @@ class PlanTier:
             downgrade) only the earliest-enabled contexts stay active — the
             others keep their flag and their chunk points, unused. 0 on a tier
             without the feature.
-        max_llm_selector_contexts: How many contexts of a workspace could
-            have the recall LLM selector active (Issue #2144; feature
-            ``llm_selector``). Limits nothing since #3077 (recall no longer
-            runs the selector); still reported in plan answers until the
-            field is removed. 0 on a tier without the feature.
         memory_limit: Maximum memories per workspace
         memories_per_day: Memories that may be CREATED per workspace per UTC
             day (Issue #1549, epic #1547). Enforced on every path that writes
@@ -123,7 +118,6 @@ class PlanTier:
     max_resource_tokens: int = 0  # Issue #242: Active resource tokens limit
     max_connectors: int = 0  # Issue #850 (F6-a of #755): ai-worker connector seat cap
     max_content_chunk_contexts: int = 0  # Issue #2103: contexts with active content chunks
-    max_llm_selector_contexts: int = 0  # Issue #2144: contexts with the recall LLM selector
     mcp_calls_per_day: int = 0  # Issue #238: MCP API quota
     mcp_calls_per_week: int = 0  # Issue #238: MCP API quota
     rest_calls_per_day: int = 0  # Issue #238: REST API quota
@@ -160,7 +154,6 @@ PLAN_FREE = PlanTier(
     max_resource_tokens=0,  # Issue #242: No resource tokens (PRO only)
     max_connectors=0,  # Issue #850: no ai-worker connectors on Free
     max_content_chunk_contexts=0,  # Issue #2103: no content chunks on Free
-    max_llm_selector_contexts=0,  # Issue #2144: no recall LLM selector on Free
     memory_limit=1000,
     memories_per_day=50,  # Issue #1549 (#1547 matrix)
     daily_api_limit=100,  # Legacy (backward compatibility)
@@ -192,7 +185,6 @@ PLAN_BASIC = PlanTier(
     # serve-only: existing objects; creation is feature-gated (#1551)
     max_connectors=3,  # Issue #850 → Spec(2026-06-02): Basic 1→3
     max_content_chunk_contexts=1,  # Issue #2103
-    max_llm_selector_contexts=1,  # Issue #2144
     allows_shared_contexts=False,  # Issue #271: Private contexts only (like Free)
     memory_limit=10000,
     memories_per_day=300,  # Issue #1549 (#1547 matrix)
@@ -211,7 +203,6 @@ PLAN_BASIC = PlanTier(
     # Issue #1030: paid tiers (M/L) get platform-managed embeddings — they may
     # embed on the platform key without BYOK (bounded by the #709/#1033 cap).
     # Issue #2103: content chunk vectors (M and above, capped per tier).
-    # Issue #2144: the recall LLM selector (M and above, capped per tier).
     # Issue #3076: the user-fact mark (M and above; gated only where
     # USER_FACT_MARK_REQUIRE_PLAN is on).
     features=frozenset(
@@ -222,7 +213,6 @@ PLAN_BASIC = PlanTier(
             "managed_embeddings",
             "secret_store",
             "content_chunks",
-            "llm_selector",
             "user_fact_mark",
         }
     ),
@@ -239,7 +229,6 @@ PLAN_PRO = PlanTier(
     # serve-only: existing objects; creation is feature-gated (#1551)
     max_connectors=10,  # Issue #850 → Spec(2026-06-02): Pro 5→10
     max_content_chunk_contexts=5,  # Issue #2103
-    max_llm_selector_contexts=5,  # Issue #2144
     allows_shared_contexts=True,  # Issue #271: Shared contexts enabled
     memory_limit=100000,
     memories_per_day=2000,  # Issue #1549 (#1547 matrix)
@@ -274,7 +263,6 @@ PLAN_PRO = PlanTier(
             "managed_llm",  # Issue #1569: Analysis on the platform-managed LLM lane (no BYOK)
             "secret_store",  # Issue #1128: zero-knowledge secret store (all tiers)
             "content_chunks",  # Issue #2103: content chunk vectors (M and above)
-            "llm_selector",  # Issue #2144: recall LLM selector (M and above)
             "operation_history",  # Issue #2739: workspace operation history (L and above)
             "user_fact_mark",  # Issue #3076: the user-fact mark (M and above)
         }
@@ -292,7 +280,6 @@ PLAN_PROMAX = PlanTier(
     max_resource_tokens=150,
     max_connectors=50,
     max_content_chunk_contexts=20,  # Issue #2103
-    max_llm_selector_contexts=20,  # Issue #2144
     allows_shared_contexts=True,
     memory_limit=100000,  # Issue #1547 matrix
     memories_per_day=10000,  # Issue #1549 (#1547 matrix)
@@ -369,7 +356,6 @@ FEATURE_MIN_PLANS: dict[str, str] = {
     "resources": "promax",  # Issue #1551: setup_resource / new resource tokens are XL-only
     "connectors": "promax",  # Issue #1551: setup_connector is XL-only
     "content_chunks": "basic",  # Issue #2103: content chunk vectors (M and above, capped per tier)
-    "llm_selector": "basic",  # Issue #2144: recall LLM selector (M and above, capped per tier)
     "user_fact_mark": "basic",  # Issue #3076: the user-fact mark (M and above)
 }
 
@@ -380,6 +366,11 @@ FEATURE_MIN_PLANS: dict[str, str] = {
 KNOWN_FEATURES: frozenset[str] = frozenset(FEATURE_MIN_PLANS).union(
     *(tier.features for tier in PLAN_TIERS.values())
 )
+
+# Feature names of earlier releases. A PLAN_<KEY>_FEATURES value may still list
+# them (an env file written for an earlier release): accepted and dropped.
+RETIRED_FEATURES: frozenset[str] = frozenset({"llm_selector"})
+assert RETIRED_FEATURES.isdisjoint(KNOWN_FEATURES)
 
 # ============================================================================
 # Feature enforcement modes (#1648)
@@ -512,12 +503,6 @@ FEATURE_ENFORCEMENT: dict[str, FeatureGate] = {
         "on — it defaults to off, so a default deployment lets every tier turn chunks "
         "on in any number of contexts.",
     ),
-    "llm_selector": FeatureGate(
-        FeatureEnforcement.CONDITIONAL,
-        "since #3077 no request path reaches services/llm_selector_policy.py: the "
-        "feature is listed and nothing is refused or withheld; the row goes with "
-        "the feature.",
-    ),
     "user_fact_mark": FeatureGate(
         FeatureEnforcement.CONDITIONAL,
         "services/user_fact_mark.py judges no memory of a workspace whose plan lacks the "
@@ -545,6 +530,7 @@ def _parse_features_override(plan_name: str, raw: str) -> frozenset[str]:
     name is not in ``KNOWN_FEATURES`` or the set breaks a registry invariant: every tier
     carries ``secret_store`` (#1128), and ``resources`` implies
     ``public_contexts`` because ``setup_resource`` inserts a *public* context.
+    A name in ``RETIRED_FEATURES`` is accepted and dropped (#3077).
 
     Args:
         plan_name: Tier key (``free`` / ``basic`` / ``pro`` / ``promax``).
@@ -559,6 +545,7 @@ def _parse_features_override(plan_name: str, raw: str) -> frozenset[str]:
     """
     env_name = f"PLAN_{plan_name.upper()}_FEATURES"
     features = frozenset(name.strip() for name in raw.split(",") if name.strip())
+    features -= RETIRED_FEATURES
     unknown = sorted(features - KNOWN_FEATURES)
     if unknown:
         raise ValueError(
@@ -640,7 +627,6 @@ def _apply_settings_overrides(
             "mcp_calls_per_day": settings.plan_free_mcp_calls_per_day,
             "storage_limit_bytes": settings.plan_free_storage_limit_bytes,
             "sleep_enabled_contexts_limit": settings.plan_free_sleep_enabled_contexts_limit,
-            "max_llm_selector_contexts": settings.plan_free_max_llm_selector_contexts,
             "memories_per_day": settings.plan_free_memories_per_day,
             "embedding_daily_cap_usd": settings.plan_free_embedding_daily_cap_usd,
             "embedding_monthly_cap_usd": settings.plan_free_embedding_monthly_cap_usd,
@@ -654,7 +640,6 @@ def _apply_settings_overrides(
             "mcp_calls_per_day": settings.plan_basic_mcp_calls_per_day,
             "storage_limit_bytes": settings.plan_basic_storage_limit_bytes,
             "sleep_enabled_contexts_limit": settings.plan_basic_sleep_enabled_contexts_limit,
-            "max_llm_selector_contexts": settings.plan_basic_max_llm_selector_contexts,
             "memories_per_day": settings.plan_basic_memories_per_day,
             "embedding_daily_cap_usd": settings.plan_basic_embedding_daily_cap_usd,
             "embedding_monthly_cap_usd": settings.plan_basic_embedding_monthly_cap_usd,
@@ -668,7 +653,6 @@ def _apply_settings_overrides(
             "mcp_calls_per_day": settings.plan_pro_mcp_calls_per_day,
             "storage_limit_bytes": settings.plan_pro_storage_limit_bytes,
             "sleep_enabled_contexts_limit": settings.plan_pro_sleep_enabled_contexts_limit,
-            "max_llm_selector_contexts": settings.plan_pro_max_llm_selector_contexts,
             "memories_per_day": settings.plan_pro_memories_per_day,
             "embedding_daily_cap_usd": settings.plan_pro_embedding_daily_cap_usd,
             "embedding_monthly_cap_usd": settings.plan_pro_embedding_monthly_cap_usd,
@@ -682,7 +666,6 @@ def _apply_settings_overrides(
             "mcp_calls_per_day": settings.plan_promax_mcp_calls_per_day,
             "storage_limit_bytes": settings.plan_promax_storage_limit_bytes,
             "sleep_enabled_contexts_limit": settings.plan_promax_sleep_enabled_contexts_limit,
-            "max_llm_selector_contexts": settings.plan_promax_max_llm_selector_contexts,
             "memories_per_day": settings.plan_promax_memories_per_day,
             "embedding_daily_cap_usd": settings.plan_promax_embedding_daily_cap_usd,
             "embedding_monthly_cap_usd": settings.plan_promax_embedding_monthly_cap_usd,

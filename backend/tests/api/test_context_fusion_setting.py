@@ -169,7 +169,6 @@ def _row(**overrides):
         "reinforce_require_host_arbitration": False,
         "routing_mode": "off",
         "content_chunks_enabled": False,
-        "llm_selector_enabled": False,
         "created_at": now,
         "updated_at": now,
     }
@@ -235,7 +234,6 @@ async def test_get_reports_the_stored_and_the_effective_fusion(
 def _mcp_config(fusion: str | None = "auto", *, semantic: float = 0.6, bm25: float = 0.4):
     row = SimpleNamespace(
         content_chunks_enabled=False,
-        llm_selector_enabled=False,
         semantic_weight=semantic,
         bm25_weight=bm25,
         fetch_factor=3,
@@ -418,7 +416,6 @@ def _info_row(fusion: str | None, *, semantic: float = 0.6, bm25: float = 0.4):
         reranker_model="rerank-2",
         embedding_model="text-embedding-3-small",
         embedding_dimensions=512,
-        llm_selector_enabled=False,
     )
     if fusion is not None:
         row.fusion = fusion

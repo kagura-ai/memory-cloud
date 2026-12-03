@@ -516,50 +516,6 @@ class FoldedVersions(TZAwareBaseModel):
     memory_ids: list[UUID]
 
 
-# #2144: the recall LLM selector's reasons for returning the unselected page.
-# #3077: never set; removed with the field.
-SelectorReason = Literal[
-    "timeout",
-    "provider_error",
-    "invalid_answer",
-    "daily_cap",
-    "too_large",
-    "no_provider",
-    "counter_unavailable",
-    "inactive",
-]
-
-
-class SpanRef(BaseModel):
-    """#2144: one verbatim passage of a recall row's stored content.
-
-    ``start`` / ``end`` are character offsets into the memory's stored
-    content (end exclusive) — ``reference(memory_id, content_offset=start)``
-    reads from there.
-    """
-
-    start: int
-    end: int
-
-
-# #3077: never set; removed with the field.
-class SelectorReport(BaseModel):
-    """#2144: what the recall LLM selector did to this page.
-
-    ``applied: true`` carries ``model``, ``kept`` / ``dropped`` (results left
-    and removed) and ``dropped_memory_ids`` (at most 20, page order);
-    ``applied: false`` carries only ``reason`` and the page is the unselected
-    one. Serialized without the unset keys.
-    """
-
-    applied: bool
-    model: str | None = None
-    kept: int | None = None
-    dropped: int | None = None
-    dropped_memory_ids: list[UUID] | None = None
-    reason: SelectorReason | None = None
-
-
 class MemoryResponse(TZAwareBaseModel):
     """Response schema for single memory."""
 
@@ -621,11 +577,6 @@ class MemoryResponse(TZAwareBaseModel):
     content: str | None = None
     content_truncated: bool | None = None
     content_next_offset: int | None = None
-    # #2144: set only when the recall LLM selector cut this row's content to
-    # verbatim passages: ``content`` is those passages joined with " … " and
-    # spans are their offsets in the stored content. MCP recall only.
-    # #3077: never set; removed with the field.
-    spans: list[SpanRef] | None = None
     # #3004: set only by recall with order="date": the row's day (YYYY-MM-DD,
     # UTC) and where it came from. Absent from every body otherwise, explore's
     # included, which serializes this model without exclude_none
@@ -965,10 +916,6 @@ class RecallResponse(BaseModel):
     # outside their returned top-k.  Bootstrap copies only the documented,
     # identity-only evaluation metadata when that mode was explicitly requested.
     selection_evidence: dict[str, Any] | None = Field(default=None, exclude=True)
-    # #2144: the recall LLM selector's report — None (absent) unless the MCP
-    # recall ran, or was refused, the stage on a context with the flag on.
-    # #3077: never set; removed with the field.
-    selector: SelectorReport | None = None
     # #2754: one line pointing at the MCP ``list`` tool for a tag the candidate
     # pool holds more of than the page shows. Set only for the MCP recall tool
     # (the one caller passing ``list_hint`` to ``MemoryService.recall``), which
@@ -1173,8 +1120,6 @@ class ExportedSearchConfig(BaseModel):
     fusion: str = "auto"
     # #2015: default keeps older exports parseable.
     content_chunks_enabled: bool = False
-    # #2144: the recall LLM selector opt-in, like the chunk one.
-    llm_selector_enabled: bool = False
     # #3014: default keeps older exports parseable.
     user_facts_lane: bool = False
 
@@ -2088,48 +2033,6 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             ),
         )
     )
-    # Issue #2144: the recall LLM selector opt-in. llm_selector_enabled is the
-    # STORED value (a client echoing an effective false back would turn it
-    # off). #3077: recall no longer runs the selector; the fields below are
-    # fixed and go with the field.
-    llm_selector_enabled: bool = Field(
-        default=False,
-        description=(
-            "Deprecated, no effect: the stored value. Recall no longer runs the "
-            "LLM selector. Will be removed in a later release."
-        ),
-    )
-    llm_selector_effective: bool = Field(
-        default=False,
-        description=(
-            "Always false: recall no longer runs the LLM selector. Will be "
-            "removed in a later release."
-        ),
-    )
-    llm_selector_limit: int | None = Field(
-        default=None,
-        description="Always null. Will be removed in a later release.",
-    )
-    llm_selector_in_use: int = Field(
-        default=0,
-        description="Always 0. Will be removed in a later release.",
-    )
-    llm_selector_disabled_reason: Literal["permission", "plan", "cap"] | None = Field(
-        default=None,
-        description=(
-            "permission when the caller may not change the stored "
-            "llm_selector_enabled, otherwise null; plan and cap are no longer "
-            "reported. Will be removed in a later release."
-        ),
-    )
-    llm_selector_can_change: bool = Field(
-        default=False,
-        description=(
-            "Whether the caller may change the stored llm_selector_enabled: the "
-            "context owner or a workspace owner/admin. Will be removed in a later "
-            "release."
-        ),
-    )
     # Issue #3076: computed by the server, independent of user_facts_lane.
     user_fact_mark_state: Literal["off", "on", "plan"] | None = Field(
         default=None,
@@ -2229,16 +2132,6 @@ class ContextSearchConfigUpdate(BaseModel):
         "workspace owner/admin (403 for an editor); sending the stored value is "
         "a no-op. Needs the Qdrant vector store: turning it on with LanceDB is "
         "refused (422)",
-    )
-    # Issue #2144: optional (default-preserving via exclude_unset in the repo).
-    # #3077: no effect; still accepted and stored until the field is removed.
-    llm_selector_enabled: bool = Field(
-        default=False,
-        description="Deprecated, no effect: recall no longer runs the LLM selector. "
-        "Still accepted and stored; changing the stored value takes the context "
-        "owner or a workspace owner/admin (403 for an editor) and sending the "
-        "stored value is a no-op. No plan or cap check applies. The field will be "
-        "removed in a later release: stop sending it.",
     )
 
     @model_validator(mode="after")

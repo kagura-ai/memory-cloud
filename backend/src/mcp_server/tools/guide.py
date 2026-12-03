@@ -423,13 +423,6 @@ GUIDE_TOPICS: dict[str, str] = {
         "(else workspace_mismatch / context_privacy_mismatch / "
         "embedding_model_mismatch)."
     ),
-    "recall.selector": (
-        "llm_selector_enabled has no effect: recall no longer runs the LLM selector, "
-        "so no result is dropped or cut to passages by it and a reply never carries "
-        "selector or spans. update_search_config (outside the core profile: "
-        'describe_tools(["update_search_config"])) still accepts and stores the flag '
-        "(llm_selector_effective is always false); it will be removed in a later release."
-    ),
     "remember.tags_normalize": (
         "remember(tags_normalize=true) / remember_batch(tags_normalize=true) store each "
         "tag as the context's established spelling when the two differ only "
@@ -761,8 +754,7 @@ GUIDE_TOPICS: dict[str, str] = {
         "name, display_name, summary, usage_guide, is_private, is_locked, "
         "embedding_model, embedding_dimensions, search_config: {semantic_weight, "
         "bm25_weight, fetch_factor, use_rerank, reranker_provider, reranker_model, "
-        "fusion, fusion_effective, llm_selector_enabled, llm_selector_effective, "
-        "user_facts_lane, user_fact_mark_state?}}, "
+        "fusion, fusion_effective, user_facts_lane, user_fact_mark_state?}}, "
         "workspace: {id, name, description, description_truncated?}, stats: "
         "{total_memories, working_memories, persistent_memories, details?: {by_type, "
         "by_type_truncated?, by_type_total_types?, by_importance, recent_7days}}, "
@@ -993,7 +985,6 @@ GUIDE_INDEX: dict[str, tuple[str, ...]] = {
         "recall.filters",
         "recall.reading-results",
         "recall.returns",
-        "recall.selector",
         "ids",
     ),
     "update_memory": (

@@ -26,10 +26,8 @@ from services.content_chunk_policy import (
 from services.permission_service import (
     PermissionService,
     check_content_chunks_change,
-    check_llm_selector_change,
     check_user_facts_lane_change,
     gate_content_chunks_change,
-    gate_llm_selector_change,
     gate_user_facts_lane_change,
     user_facts_lane_owner_only,
 )
@@ -58,9 +56,7 @@ async def build_search_config_response(
     ``content_chunks_backfill_pending`` is counted only while the flag is on.
     #2103 / #2080 add whether the chunks are active, the plan's cap, the
     workspace's count and why the toggle is disabled. They inform the UI —
-    the PUT checks all of it again. The ``llm_selector_*`` fields are fixed
-    since #3077 (the selector is off): the stored flag, the owner rule, and
-    constants. #3076 adds
+    the PUT checks all of it again. #3076 adds
     ``user_fact_mark_state`` (whether the deployment runs the user-fact mark
     for the context's workspace; null when the plan read failed).
     """
@@ -89,7 +85,6 @@ async def build_search_config_response(
         )
     can_change = owner and (stored or chunks.can_enable)
     reason = chunks.reason or (None if owner else "permission")
-    selector = await _llm_selector_fields(perm_service, user_id, context_id)
     model = config.embedding_model
     provider = (
         EMBEDDING_MODEL_REGISTRY[model][1]
@@ -113,37 +108,10 @@ async def build_search_config_response(
             "content_chunks_limit": chunks.limit,
             "content_chunks_in_use": chunks.in_use or 0,
             "content_chunks_disabled_reason": reason,
-            **selector,
             # #3076: in a savepoint; a failed plan read answers null.
             "user_fact_mark_state": await reported_mark_state(repo.db, context_id),
         }
     )
-
-
-async def _llm_selector_fields(
-    perm_service: PermissionService,
-    user_id: str,
-    context_id: UUID,
-) -> dict[str, object]:
-    """The server-computed ``llm_selector_*`` response fields (#2144, #3077).
-
-    Recall no longer runs the LLM selector (#3077): the flag is never
-    effective and nothing is counted. ``llm_selector_can_change`` still asks
-    the caller the PUT's own rule (``check_llm_selector_change``), which stays
-    until the field is removed.
-    """
-    try:
-        await check_llm_selector_change(perm_service, user_id, context_id)
-        owner = True
-    except AuthorizationError:
-        owner = False
-    return {
-        "llm_selector_effective": False,
-        "llm_selector_limit": None,
-        "llm_selector_in_use": 0,
-        "llm_selector_disabled_reason": None if owner else "permission",
-        "llm_selector_can_change": owner,
-    }
 
 
 @router.get("/{context_id}/search-config", response_model=ContextSearchConfigResponse)
@@ -222,11 +190,9 @@ async def update_context_search_config(
     Validates that weights sum to 1.0 and model matches provider.
 
     Context owners and editors may change every field except
-    ``content_chunks_enabled`` and ``llm_selector_enabled``: changing either
-    (on or off) takes the context owner or a workspace owner/admin, since
-    turning it on sends memory content to the embedding and rerank providers
-    (#2015); llm_selector_enabled has no effect since #3077, and the owner rule
-    stays until the field is removed. While
+    ``content_chunks_enabled``: changing it (on or off) takes the context
+    owner or a workspace owner/admin, since turning it on sends memory content
+    to the embedding and rerank providers (#2015). While
     the deployment's user-fact mark is on, ``user_facts_lane`` follows the same
     rule (#3068): the lane switch then sends the context's memory text to the
     judge model. Sending the stored value is not a change and is allowed.
@@ -281,7 +247,7 @@ async def update_context_search_config(
         current = await repo.get_by_context(context_id)
         # #3068: while the user-fact mark is on, changing user_facts_lane takes
         # the context owner too. First: it takes no lock, so an editor's 403
-        # never reaches the cap locks of the two gates below.
+        # never reaches the cap lock of the gate below.
         update_data = await gate_user_facts_lane_change(
             perm_service,
             user_id,
@@ -298,15 +264,6 @@ async def update_context_search_config(
             context_id,
             update_data,
             current_enabled=current_enabled,
-        )
-        # #2144 / #3077: the owner rule for llm_selector_enabled. The flag has
-        # no effect; no plan check and no cap lock since #3077.
-        update_data = await gate_llm_selector_change(
-            perm_service,
-            user_id,
-            context_id,
-            update_data,
-            current_enabled=current is not None and current.llm_selector_enabled is True,
         )
         config = await repo.update(context_id, update_data)
 
@@ -362,7 +319,6 @@ async def reset_context_search_config(
       #1572; unset: false / 'voyage' / 'rerank-2')
     - content_chunks_enabled: false — while it is on, that is a change and takes
       the context owner or a workspace owner/admin (#2015)
-    - llm_selector_enabled: false — on the same rule (#2144; no effect since #3077)
     - fusion: 'auto' (#2980)
     - user_facts_lane: false (#3014) — while the deployment's user-fact mark
       is on and the lane is on, that is a change and takes the context owner
@@ -377,10 +333,9 @@ async def reset_context_search_config(
         Reset ContextSearchConfigResponse
 
     Raises:
-        HTTPException: 403 if content_chunks_enabled or llm_selector_enabled
-            is on (or user_facts_lane, while the user-fact mark is on) and the
-            caller is not the context owner, 404 if context not found, 500 on
-            error
+        HTTPException: 403 if content_chunks_enabled is on (or
+            user_facts_lane, while the user-fact mark is on) and the caller is
+            not the context owner, 404 if context not found, 500 on error
     """
     user_id = user.get("user_id")
     logger.info("reset_search_config_requested", user_id=user_id, context_id=str(context_id))
@@ -404,10 +359,6 @@ async def reset_context_search_config(
         chunks_on = current is not None and current.content_chunks_enabled is True
         if chunks_on:
             await check_content_chunks_change(perm_service, user_id, context_id)
-        # #2144: the selector on the same rule.
-        selector_on = current is not None and current.llm_selector_enabled is True
-        if selector_on:
-            await check_llm_selector_change(perm_service, user_id, context_id)
         # #3068: while the user-fact mark is on, the user facts lane on the
         # same rule; with the mark off the reset turns it off as before.
         lane_on = getattr(current, "user_facts_lane", False) is True
@@ -417,7 +368,6 @@ async def reset_context_search_config(
         config = await repo.reset_to_default(
             context_id,
             reset_content_chunks=chunks_on,
-            reset_llm_selector=selector_on,
             # Mark on and the lane off: not a change, so not written (a
             # concurrent owner enable is not undone by an editor's reset).
             reset_user_facts_lane=lane_on or not lane_owner_only,
