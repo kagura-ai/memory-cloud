@@ -2921,3 +2921,70 @@ def validate_pii_guardrail_config(raw: dict | None) -> dict | None:
             # the message rather than a dangling "<empty>: msg" prefix.
             parts.append(f"{loc}: {err['msg']}" if loc else err["msg"])
         raise ValueError(f"invalid pii_guardrail_config — {'; '.join(parts)}") from e
+
+
+# ---------------------------------------------------------------------------
+# #3091: the store_turns setting (GET / PUT /api/v1/contexts/{id}/store-turns)
+# ---------------------------------------------------------------------------
+
+
+class StoreTurnsResponse(TZAwareBaseModel):
+    """A context's ``store_turns`` setting and what a caller can do with it."""
+
+    enabled: bool = Field(description="The stored setting.")
+    send: bool = Field(description="Enabled and effective: a client sends turns now.")
+    reason: Literal["off", "deployment", "plan"] | None = Field(
+        default=None, description="Why send is false."
+    )
+    type: str = Field(description="The memory type a client sends a turn as.")
+    retention_days: int = Field(description="The effective retention period in days.")
+    turn_retention_days: int | None = Field(
+        default=None, description="The context's own retention period (null: the default)."
+    )
+    retention_default_days: int = Field(description="The deployment's default retention period.")
+    tombstone_grace_days: int = Field(
+        description="Days a removed turn stays restorable before it is erased."
+    )
+    changed_at: datetime | None = Field(default=None, description="When the setting last changed.")
+    changed_by: str | None = Field(default=None, description="Who changed the setting last.")
+    turn_count: int = Field(description="Live stored turns in the context.")
+    can_change: bool = Field(description="Whether this caller could turn it on now.")
+    disabled_reason: (
+        Literal["permission", "deployment", "not_private", "share_key", "plan", "mark_off"] | None
+    ) = Field(default=None, description="Why can_change is false.")
+    notice: str = Field(description="The notice to show before turning it on.")
+    notice_version: str = Field(description="The version to send back as ack.")
+    also_changed: list[str] = Field(
+        default_factory=list,
+        description="Other settings the PUT changed (user_facts_lane when it turned it on).",
+    )
+
+
+class StoreTurnsUpdate(BaseModel):
+    """``PUT /api/v1/contexts/{id}/store-turns``. At least one of ``enabled`` /
+    ``turn_retention_days``; ``turn_retention_days`` sent as null resets it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = Field(default=None, description="Turn the setting on or off.")
+    ack: str | None = Field(
+        default=None,
+        max_length=16,
+        description="The notice_version of the notice shown (required to turn it on).",
+    )
+    turn_retention_days: int | None = Field(
+        default=None,
+        ge=1,
+        le=365,
+        description="The context's retention period in days; null resets it to the default.",
+    )
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> "StoreTurnsUpdate":
+        if not ({"enabled", "turn_retention_days"} & self.model_fields_set) or (
+            "enabled" in self.model_fields_set
+            and self.enabled is None
+            and "turn_retention_days" not in self.model_fields_set
+        ):
+            raise ValueError("Send enabled, turn_retention_days or both.")
+        return self

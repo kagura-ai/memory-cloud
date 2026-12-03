@@ -183,6 +183,8 @@ class PlanLine:
     is_private: bool
     memory_count: int  # every row, tombstones included — what the UPDATE touches
     edges: EdgeCounts = EdgeCounts()
+    # #3091: the context stores conversation turns; the transfer turns that off.
+    store_turns: bool = False
 
 
 @dataclass
@@ -584,11 +586,16 @@ async def transfer_context_creator(
                 is_private=context.is_private,
                 memory_count=memory_count,
                 edges=edges,
+                store_turns=context.store_turns is True,
             )
         )
         if dry_run:
             continue
         context.created_by = to_user_id
+        # #3091: the receiving identity gives its own consent to store turns.
+        from services.turn_store import turn_off_for_handover
+
+        turn_off_for_handover(db, context)
         # Tombstoned rows move too, so a restore keeps the context consistent.
         await db.execute(
             update(Memory)
@@ -731,6 +738,8 @@ def _print_plan(result: TransferResult) -> None:
             f"({line.memory_count} memor{'y' if line.memory_count == 1 else 'ies'}, "
             f"{_edge_note(line.edges)})"
         )
+        if line.store_turns:
+            print("    store_turns will be turned off")
     verb = "would transfer" if result.dry_run else "transferred"
     print(
         f"{verb} {result.transferred} context(s), {result.memories} memory row(s) "

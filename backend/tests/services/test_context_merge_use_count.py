@@ -66,6 +66,14 @@ def _source_memory(
 
 
 @pytest.fixture(autouse=True)
+def _no_stored_turns():
+    """#3091: the merge's store_turns guard reads the database; these mocked
+    sessions script none of it (the guard has its own DB tests)."""
+    with patch("services.turn_store.refuse_merge_if_turns", new_callable=AsyncMock) as guard:
+        yield guard
+
+
+@pytest.fixture(autouse=True)
 def vector_store_calls():
     """#1798: merge takes the point-writer advisory lock (one more
     ``db.execute`` than these mocked sessions script) and removes the source's

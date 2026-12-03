@@ -27,6 +27,14 @@ _WS = uuid.uuid4()
 _NON_XL = ["free", "basic", "pro"]
 
 
+@pytest.fixture(autouse=True)
+def _no_stored_turns():
+    """#3091: the context update's store_turns guard reads the database; the
+    mocked sessions here script none of it (the guard has its own DB tests)."""
+    with patch("services.turn_store.refuse_if_turns", new_callable=AsyncMock):
+        yield
+
+
 def _result(*, one=None, scalar=None) -> MagicMock:
     result = MagicMock()
     result.scalar_one_or_none.return_value = one

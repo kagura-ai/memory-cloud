@@ -268,6 +268,10 @@ class ContextResponse(TZAwareBaseModel):
     is_locked: bool = Field(
         default=False, description="When true, deletion is prevented until unlocked"
     )
+    # #3091: the context stores connected clients' conversation turns.
+    store_turns: bool = Field(
+        default=False, description="Whether conversation turns are stored in this context"
+    )
     sleep_mode: SleepMode = Field(
         default="skip", description="Sleep maintenance mode: full, edges_only, or skip"
     )
@@ -500,6 +504,7 @@ async def list_contexts(
                 is_public=context.is_public,  # Issue #238
                 resource_id=context.resource_id,  # Issue #238
                 is_locked=context.is_locked,  # Issue #85
+                store_turns=getattr(context, "store_turns", False) is True,  # #3091
                 writes_paused=context.id in writes_paused_ids,  # #1943
                 feed_management_mode=managed_modes.get(context.id),
                 public_mcp_endpoint_live=context.id in live_public,
@@ -754,6 +759,7 @@ async def get_context(
             is_public=context.is_public,
             resource_id=context.resource_id,
             is_locked=context.is_locked,
+            store_turns=getattr(context, "store_turns", False) is True,  # #3091
             feed_management_mode=managed_modes.get(context.id),
             public_mcp_endpoint_live=context.id in live_public,
             sleep_mode=context.sleep_mode,
@@ -1019,6 +1025,18 @@ async def update_context(
         # Save workspace_id for later use (before potential rollback)
         existing_workspace_id = existing_context.workspace_id if existing_context else None
 
+        # #3091: a context that stores conversation turns, or still holds
+        # stored turns, stays private. The first row lock of this request
+        # (the workspace row), before ContextService.update_context writes.
+        if existing_context and (
+            (request.is_private is False and existing_context.is_private)
+            or (request.is_public and not existing_context.is_public)
+            or (request.resource_id and request.resource_id != existing_context.resource_id)
+        ):
+            from services.turn_store import refuse_if_turns
+
+            await refuse_if_turns(db, context_id)
+
         # #1583: the privacy rules fire on a real transition only. A request
         # that re-submits the stored value changes nothing, so it must not
         # refuse an unrelated edit (sleep_mode, summary, ...) riding with it.
@@ -1127,6 +1145,7 @@ async def update_context(
             is_default=context.is_default,
             # Issue #246: is_current removed
             is_locked=context.is_locked,
+            store_turns=getattr(context, "store_turns", False) is True,  # #3091
             sleep_mode=context.sleep_mode,
             is_private=context.is_private,
             is_public=context.is_public,

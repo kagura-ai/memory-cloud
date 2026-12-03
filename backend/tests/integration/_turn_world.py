@@ -122,6 +122,16 @@ class TurnWorld:
                             {"ws": ws_id},
                         )
                         continue
+                    if table == "audit_logs":
+                        await db.execute(
+                            text(
+                                "DELETE FROM audit_logs WHERE resource IN "
+                                "(SELECT 'context:' || id::text FROM contexts "
+                                "WHERE workspace_id = :ws)"
+                            ),
+                            {"ws": ws_id},
+                        )
+                        continue
                     if table == "share_keys":
                         await db.execute(
                             text(

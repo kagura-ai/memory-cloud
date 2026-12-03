@@ -254,6 +254,10 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/contexts/{context_id}/search-config"): ALLOWED,
     ("PUT", "/api/v1/contexts/{context_id}/search-config"): BLOCKED,
     ("POST", "/api/v1/contexts/{context_id}/search-config/reset"): BLOCKED,
+    # #3091: the store_turns setting — reading it is metadata; changing it is
+    # refused on a capacity-locked workspace like the search settings
+    ("GET", "/api/v1/contexts/{context_id}/store-turns"): ALLOWED,
+    ("PUT", "/api/v1/contexts/{context_id}/store-turns"): BLOCKED,
     # analyses — derive from memory content; cancelling only stops work
     ("POST", "/api/v1/contexts/{context_id}/analyses"): BLOCKED,
     ("POST", "/api/v1/contexts/{context_id}/analyses/preview"): BLOCKED,
@@ -402,6 +406,7 @@ CONTENT_ROUTERS = {
     "agent_state",
     "feedback",
     "context_search_config",
+    "context_store_turns",
     "analyses",
     "sleep_reports",
     "share_keys",

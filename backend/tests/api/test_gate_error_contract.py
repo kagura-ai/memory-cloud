@@ -394,6 +394,50 @@ REFUSALS: list[Refusal] = [
         site_literal="byok",
         carries_counts=False,
     ),
+    # ---- #3091: stored conversation turns ---------------------------------
+    Refusal(
+        id="deployment/store_turns",
+        site="services.turn_store:validate_target",
+        exc=FeatureNotAvailableError.for_deployment(
+            "This deployment does not store conversation turns.", "store_turns"
+        ),
+        site_literal="store_turns",
+        carries_counts=False,
+    ),
+    Refusal(
+        # Turning store_turns on needs the user-fact mark, which this plan lacks.
+        id="plan/store_turns-user_fact_mark",
+        site="services.turn_store:validate_target",
+        exc=FeatureNotAvailableError(
+            "store_turns needs the user-fact mark, which this workspace's plan does not include.",
+            **feature_gate_details(_FREE, "user_fact_mark"),
+        ),
+        site_literal=None,
+        carries_counts=False,
+    ),
+    Refusal(
+        id="deployment/store_turns-paused",
+        site="services.turn_store:raise_paused",
+        exc=FeatureNotAvailableError(
+            "turn storage is switched off on this deployment",
+            feature="store_turns",
+            gate=GATE_DEPLOYMENT,
+            store_turns_paused="deployment",
+        ),
+        site_literal="store_turns",
+        carries_counts=False,
+    ),
+    Refusal(
+        id="plan/store_turns-paused",
+        site="services.turn_store:raise_paused",
+        exc=FeatureNotAvailableError(
+            "the workspace's plan no longer includes the user-fact mark",
+            **feature_gate_details(_FREE, "user_fact_mark"),
+            store_turns_paused="plan",
+        ),
+        site_literal="plan",
+        carries_counts=False,
+    ),
     # ---- QUOTA-001 -------------------------------------------------------
     Refusal(
         id="quota/contexts",
@@ -1745,6 +1789,12 @@ MCP_ROUTES: dict[str, tuple[McpRoute, ...]] = {
 # Every other refusal, and why no MCP tool sees it. A new refusal must land
 # in exactly one of the two tables (``test_every_refusal_is_routed_or_excused``).
 NOT_ON_MCP = {
+    "deployment/store_turns-paused": "routed on remember with the write path",
+    "plan/store_turns-paused": "routed on remember with the write path",
+    "deployment/store_turns": "the REST store-turns route; MCP update_context in its own commit",
+    "plan/store_turns-user_fact_mark": (
+        "the REST store-turns route; MCP update_context in its own commit"
+    ),
     "plan/resources-sync-target": "OIDC/internal REST controls only; no MCP tool provisions a target",
     "plan/team_invitations": "REST route only; no MCP tool invites members",
     "plan/team_invitations-direct-add": "REST route only; no MCP tool adds members",

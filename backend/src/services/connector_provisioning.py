@@ -552,6 +552,11 @@ class ConnectorProvisioningService:
             )
             if result.scalar_one_or_none() is None:
                 raise NotFoundException("Context", str(context_id))
+            # #3091: a context that stores conversation turns (or still holds
+            # stored turns) is never a connector's write target.
+            from services.turn_store import refuse_if_turns
+
+            await refuse_if_turns(self.db, context_id)
             return context_id
         if auto_create_context_name:
             from services.context_service import ContextService
@@ -1504,6 +1509,19 @@ class ConnectorProvisioningService:
             await self._check_route_destinations_readable(
                 _changed_routes(new_routes, stored_unlocked), workspace_id, user_id
             )
+
+        # #3091: a context that stores conversation turns (or still holds
+        # stored turns) is never a write target: the new default context and
+        # every route destination, in ascending id order. Before the connector
+        # row lock, so the workspace row is the first row this request locks.
+        chosen = {r.context_id for r in new_routes or [] if r.action == ROUTE and r.context_id}
+        if context_id is not _UNSET and context_id is not None:
+            chosen.add(context_id)
+        if chosen:
+            from services.turn_store import refuse_if_turns
+
+            for chosen_id in sorted(chosen, key=str):
+                await refuse_if_turns(self.db, chosen_id)
 
         connector = await self._get_connector_for_update(
             workspace_id, connector_id, expected_config_version
