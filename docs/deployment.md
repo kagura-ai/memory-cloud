@@ -4485,17 +4485,17 @@ that still carries `llm_selector_enabled` is answered as before and the field is
 ignored; an MCP call that still passes it is refused with `invalid_argument`,
 which names the argument as removed.
 
+v0.193.0 drops the columns `llm_selector_enabled` and `llm_selector_enabled_at`
+of `context_search_configs` ([upgrade note](#v01930-the-selector-columns-are-dropped-3077)).
+
 What remains:
 
-- The columns `llm_selector_enabled` and `llm_selector_enabled_at` of
-  `context_search_configs`: not read or written; dropped in the following
-  release.
 - The `llm_selector` cost source, for selector calls made before v0.191.0
   (`llm_call_log` rows with `call_metadata.stage='llm_selector'`).
 - `recall_selector` in the operations lane constraint (never written).
 - Three admin keys with fixed values: `max_llm_selector_contexts: 0` in the
   admin plan tiers and the workspace quotas, and `llm_selector_deactivated: []`
-  in the admin plan-change result.
+  in the admin plan-change result. Still sent; removed in a later release.
 
 Settings removed: `LLM_SELECTOR_REQUIRE_PLAN`, `LLM_SELECTOR_TIMEOUT_SECONDS`,
 `LLM_SELECTOR_MAX_ROWS`, `LLM_SELECTOR_MAX_PROMPT_CHARS`,
@@ -4866,8 +4866,8 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 ### v0.192.0: the recall LLM selector is removed (#3077)
 
 1. **No migration.** The columns `llm_selector_enabled` and `llm_selector_enabled_at` of
-   `context_search_configs` stay in the database, unread and unwritten, and are dropped in the
-   following release, so that the previous release keeps working while both run during a deploy
+   `context_search_configs` stay in the database, unread and unwritten, and are dropped in
+   v0.193.0, so that the previous release keeps working while both run during a deploy
    ([Recall LLM selector](#recall-llm-selector-removed-in-v01920-2144-3077)).
 2. **Settings.** The removed variables are ignored if still set; remove them from the environment
    at your convenience. A `PLAN_<KEY>_FEATURES` value that still lists `llm_selector` is accepted
@@ -4927,6 +4927,20 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 
    Above 0, set `USER_FACT_MARK_MODE=off` for the time of the rollback. Keep the schema (v0.192.0
    works with the column); a downgrade of the revision drops the stored choices.
+
+### v0.193.0: the selector columns are dropped (#3077)
+
+1. **Upgrade from v0.192.0.** Migration `f77_3077_drop_selector_columns` drops
+   `llm_selector_enabled` and `llm_selector_enabled_at` from `context_search_configs`
+   (`DROP COLUMN IF EXISTS`; a database built without them is left as it is). A catalog change, no
+   rewrite: a brief `ACCESS EXCLUSIVE` lock on `context_search_configs` only, under the migration
+   lock timeout. v0.192.0 never names either column, so it keeps serving while the migration runs
+   and until the new code takes over. An older release maps them and fails on the migrated schema:
+   upgrade to v0.192.0 first, then to v0.193.0.
+2. **No setting or client changes.** Nothing reads the columns since v0.192.0.
+3. **Rollback.** A rollback to v0.192.0 works without the columns; keep the schema. A rollback to
+   an older release needs the columns back: `alembic downgrade` past this revision adds them again,
+   every context reading the flag off (the values stored before the upgrade are gone).
 
 ## Observability API — Issue #2679
 
