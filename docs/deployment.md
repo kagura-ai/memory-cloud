@@ -2442,15 +2442,18 @@ gives can be read without the log or the database:
 
 A context owner can turn on `store_turns` for a private context ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091)): a connected client then stores every finished conversation turn — the user's message and the assistant's reply, unchanged — as a memory of type `conversation`. Stored turns count in a pool of their own per workspace, are left out of the listing reads unless asked for, and are removed after the context's retention period unless the user-fact mark judged them to state something about the user, or they are pinned or linked. What clients do is in [mcp-tools](mcp-tools.md#stored-conversation-turns); the routes are in the [API reference](api-reference.md#stored-conversation-turns).
 
-**In this release the switch has no effect.** The retention job that removes old turns ships separately, and until it does `STORE_TURNS_ENABLED=true` only logs the startup warning `store_turns_switch_ignored`: no context can turn the setting on, and a `conversation` write is an ordinary memory with the lint entry `store_turns_off`.
+`STORE_TURNS_ENABLED=true` takes effect together with the daily retention job (`TURN_RETENTION_SWEEP_ENABLED`, on by default). With the job turned off, turn storage is paused: no context can turn the setting on, contexts that have it on refuse new turns (reason `deployment`), and the stored turns stay searchable. The startup warning `store_turns_paused_no_retention` says so.
+
+**When to turn it on.** Only after every instance of the previous release has stopped serving, as a configuration change of its own, never in the deploy that brings this release. An instance of the previous release does not know stored turns: it counts them against the memory limit, lists them, and its maintenance passes may merge or rescore them. The same holds the other way: with the switch on, do not roll back to a release before stored turns existed; turn the switch off first, then roll back, or roll forward.
 
 The feature needs the user-fact mark (`USER_FACT_MARK_MODE=llm`, [above](#supersede-suggestions-and-k-nn-seeding-log-events-issue-2023)): turning the setting on is refused where the mark does not run, and a context that has it on pauses (its turn writes are refused, nothing is stored) when the mark is turned off for the deployment or, with `USER_FACT_MARK_REQUIRE_PLAN=true`, when the workspace's plan loses the `user_fact_mark` feature. There is no plan feature of its own: the plans that include the mark are the plans that can store turns.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `STORE_TURNS_ENABLED` | `false` | Lets context owners turn `store_turns` on. No effect in this release (see above). |
+| `STORE_TURNS_ENABLED` | `false` | Lets context owners turn `store_turns` on. Takes effect only with `TURN_RETENTION_SWEEP_ENABLED` on (see above). |
 | `TURN_RETENTION_DAYS` | `30` | Days a stored turn is kept unless it is marked, pinned or linked, 1 to 365 (anything else refuses to boot). A context can set its own period (`turn_retention_days`, web UI or REST). |
 | `TURN_TOMBSTONE_GRACE_DAYS` | `7` | Days a stored turn removed by its retention period stays restorable before it is erased, 0 to 30. |
+| `TURN_RETENTION_SWEEP_ENABLED` | `true` | The daily retention job below. Turned off, turn storage is paused as well. |
 | `PLAN_<KEY>_TURN_MEMORY_LIMIT` | unset | Live stored turns per workspace on the tier (`<KEY>` = `FREE`, `BASIC`, `PRO`, `PROMAX`). Unset follows the tier's memory limit, including a `PLAN_<KEY>_MEMORY_LIMIT` override. |
 | `PLAN_<KEY>_TURNS_PER_DAY` | unset | Stored turns created per workspace per UTC day on the tier. Unset follows the tier's `memories_per_day`, including its override. |
 
@@ -2465,9 +2468,24 @@ Rules the server keeps:
 - When a context passes to another person — an administrator deletes its creator and names a successor, the CLI user deletion hands it to the workspace's surviving owner, or `transfer_context_creator` moves it (its plan names the contexts whose setting is turned off) — the setting is turned off and `store_turns_changed_by` is cleared. The stored turns stay, and the rule above keeps applying to them. A linked account of the same person taking a context over is not a hand-over.
 - The account erasure pseudonymises `contexts.store_turns_changed_by` like the other authorship columns.
 
+### Retention of stored turns
+
+A daily job, `turn_retention_sweep` (03:30 UTC, before the 04:00 tombstone cleanup and the 04:30 orphan vector sweep), removes stored turns older than their context's retention period (`turn_retention_days`, else `TURN_RETENTION_DAYS`; age is the creation time). It runs outside Sleep, so it also covers contexts Sleep never visits, and it visits every context whose setting was ever changed, also after the setting was turned off again and whatever `STORE_TURNS_ENABLED` says. It is leader-only and single-flight like the other scheduled jobs.
+
+- **Kept**: turns the user-fact mark marked as stating something about the user, pinned turns, guardrails, Time Memories, and turns with a declared link or a `supersedes` link in either direction. Learned (Hebbian) and other semantic links do not keep a turn, nor does an edit. Turns the mark has not judged yet are removed like unmarked ones; the result counts them as `expired_unjudged`.
+- **Removal** is a soft delete with `deleted_by = 'system:turn-retention'`: the turn leaves search and the lists at once, its links are deleted and its search point is deleted after the commit (a point that could not be deleted then is retried by the point-delete drain). One operation-history `memory.deleted` event per batch, from the `system` surface. No revision rows.
+- **Erasure**: the daily tombstone cleanup erases these tombstones `TURN_TOMBSTONE_GRACE_DAYS` after the removal (with `0`, at its next run), also when `CLEANUP_DELETED_MEMORIES_RETENTION_DAYS=0`. Neither Sleep retention window purges them, and a Sleep undo, a session rollback or a context restore does not bring them back.
+- **Bounds**: batches of 500 turns, one transaction each, oldest first, and a 15-minute budget per run; what is left goes the next day (`truncated: 1` in the result). A turn another transaction holds at that moment is left for the next run.
+- **Restoring a mistaken run** (a period set too short, for example) inside the grace: `UPDATE memories SET deleted_at = NULL, deleted_by = NULL WHERE deleted_by = 'system:turn-retention' AND context_id = '<context id>' AND deleted_at >= '<run time>'`, then queue the rows for embedding again (`UPDATE memories SET embedding_status = 'pending' WHERE ...` on the same rows), since their search points were deleted. The links are not restored.
+
+**Admin context recovery** (`POST /api/v1/admin/contexts/recover`) rebuilds rows from the search store, which does not record that a row was a stored turn. Recovered turns come back as ordinary memories: they count against the memory limit and are not removed by retention. Delete them, or the recovered context, if that is not wanted. The recovered context has `store_turns` off.
+
 | event | level | meaning |
 |---|---|---|
-| `store_turns_switch_ignored` | WARNING | at startup: `STORE_TURNS_ENABLED=true`, but this release cannot store turns yet |
+| `store_turns_paused_no_retention` | WARNING | at startup: `STORE_TURNS_ENABLED=true` while `TURN_RETENTION_SWEEP_ENABLED=false`, so turn storage is paused |
+| `turn_retention_context_done` | INFO | the retention job removed turns in a context: `context_id`, `workspace_id`, `expired`, `expired_unjudged`, `retention_days`, `duration_ms`; no text |
+| `turn_retention_context_failed` | WARNING | the retention job failed on a context (`error_class`); that context's batch is rolled back and the run goes on |
+| `turn_retention_run_done` | INFO | one per run: `contexts`, `expired`, `expired_unjudged`, `truncated` |
 | `store_turns_changed` | INFO | a context's setting changed, with `context_id`, `workspace_id`, `enabled` and `via` (`web`, `api`, `mcp` or `handover`); no text |
 | `turn_retention_changed` | INFO | a context's retention period changed, with the effective `retention_days` and `via` |
 
@@ -4974,6 +4992,22 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 3. **Rollback.** A rollback to v0.192.0 works without the columns; keep the schema. A rollback to
    an older release needs the columns back: `alembic downgrade` past this revision adds them again,
    every context reading the flag off (the values stored before the upgrade are gone).
+
+### v0.193.0: stored conversation turns (#3091)
+
+1. **Nothing changes while `STORE_TURNS_ENABLED` stays off** (the default). The new daily job
+   `turn_retention_sweep` (03:30 UTC) runs and finds nothing to do while no context has ever had
+   the setting.
+2. **Turning the switch on** is a configuration change of its own, made only after every instance
+   of the previous release has stopped serving, never in the deploy that brings this release (see
+   [Stored conversation turns](#stored-conversation-turns)). Before it: the user-fact mark is on
+   (`USER_FACT_MARK_MODE=llm`), and the deployment's own privacy notice covers stored conversation
+   content and its retention period.
+3. **Rollback.** With the switch on, do not roll back to a release before this one: turn the
+   switch off first, then roll back. An older release counts stored turns against the memory
+   limit and its Sleep may merge them.
+4. **Admin context recovery** restores stored turns as ordinary memories without retention (the
+   search store does not record the class).
 
 ## Observability API — Issue #2679
 
