@@ -10,7 +10,7 @@
 
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { useFormatter, useTranslations } from "next-intl";
 import Link from "next/link";
 import { Input } from "@/components/ui/input";
@@ -138,12 +138,20 @@ const DEFAULT_RERANKER_MODELS: Record<string, string> = {
 
 interface SearchSettingsSectionProps {
   contextId: string;
+  /**
+   * #3091: the context stores conversation turns. The user facts lane and the
+   * user-fact mark cannot be turned off then (the server refuses it), so both
+   * controls are locked with a hint.
+   */
+  storeTurnsEnabled?: boolean;
 }
 
 export function SearchSettingsSection({
   contextId,
+  storeTurnsEnabled = false,
 }: SearchSettingsSectionProps) {
   const t = useTranslations("searchSettings");
+  const tStoreTurns = useTranslations("contexts.storeTurns");
   const tCommon = useTranslations("common");
   const format = useFormatter();
 
@@ -279,6 +287,14 @@ export function SearchSettingsSection({
     Promise.all([loadConfig(), loadTelemetry()]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contextId]);
+
+  // #3091: turning store_turns on turns the lane on server-side; read the
+  // config again on that transition so the switch shows it.
+  const storeTurnsWasEnabled = useRef(storeTurnsEnabled);
+  useEffect(() => {
+    if (storeTurnsEnabled && !storeTurnsWasEnabled.current) void refreshConfig();
+    storeTurnsWasEnabled.current = storeTurnsEnabled;
+  }, [storeTurnsEnabled, refreshConfig]);
 
   // Issue #1167: probe external keys only once the byok flag resolves enabled
   // (kept out of the effect above so a late flag resolution doesn't re-fire
@@ -832,6 +848,11 @@ export function SearchSettingsSection({
                         {t("userFactsLane.markNotInPlan")}
                       </p>
                     )}
+                    {storeTurnsEnabled && (
+                      <p className="text-xs text-muted-foreground">
+                        {tStoreTurns("laneLocked")}
+                      </p>
+                    )}
                   </div>
                   <Switch
                     id="user_facts_lane"
@@ -845,7 +866,7 @@ export function SearchSettingsSection({
                         ...(checked ? {} : { user_fact_mark: undefined }),
                       })
                     }
-                    disabled={saving}
+                    disabled={saving || storeTurnsEnabled}
                   />
                 </div>
                 {/* #3095: the context's user-fact mark setting, offered only
@@ -865,7 +886,9 @@ export function SearchSettingsSection({
                           })
                         }
                         disabled={
-                          saving || getCurrentValue("user_facts_lane") !== true
+                          saving ||
+                          storeTurnsEnabled ||
+                          getCurrentValue("user_facts_lane") !== true
                         }
                       />
                       <div className="space-y-1">

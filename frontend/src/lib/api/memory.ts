@@ -17,7 +17,7 @@ import type {
 } from "../types/memory";
 
 // Issue #431/#433/#580: Backend `GET /api/v1/memory/list` accepts only
-// {context_id, scope, type, q, limit, offset}.
+// {context_id, scope, type, q, limit, offset} (plus the filters below).
 //
 // `q` (Issue #580): case-insensitive substring filter on memory summary.
 // Trimmed client-side; whitespace-only values are dropped (the param is not
@@ -52,6 +52,11 @@ export interface ListMemoriesParams {
    * `context_id` (the backend refuses it without one).
    */
   neverDelivered?: boolean;
+  /**
+   * #3091: also list stored conversation turns (left out by default). Sent as
+   * `include_turns=true` only when true.
+   */
+  includeTurns?: boolean;
 }
 
 /**
@@ -85,6 +90,7 @@ export async function getMemories(
   if (params.lonMin != null) searchParams.set("lon_min", String(params.lonMin));
   if (params.lonMax != null) searchParams.set("lon_max", String(params.lonMax));
   if (params.neverDelivered === true) searchParams.set("never_delivered", "true");
+  if (params.includeTurns === true) searchParams.set("include_turns", "true");
   searchParams.set("limit", String(params.limit ?? 50));
   searchParams.set("offset", String(params.offset ?? 0));
 

@@ -765,3 +765,58 @@ describe("MemoriesTabPanel — never-delivered filter (#3022)", () => {
     expect(screen.getByRole("button", { name: "open" })).toBeInTheDocument();
   });
 });
+
+describe("MemoriesTabPanel — stored turns switch (#3091)", () => {
+  const lastFetch = () =>
+    mockGetMemories.mock.calls.at(-1)?.[0] as
+      | { includeTurns?: boolean; offset: number }
+      | undefined;
+  const turnsSwitch = () =>
+    screen.queryByRole("switch", { name: "showTurns" });
+
+  it("is not shown unless the context stores turns or holds some", async () => {
+    render(<MemoriesTabPanel contextId="ctx-1" />);
+    await waitFor(() => expect(mockGetMemories).toHaveBeenCalled());
+    expect(turnsSwitch()).toBeNull();
+    expect(lastFetch()?.includeTurns).toBeUndefined();
+  });
+
+  it("is off by default and adds includeTurns when turned on", async () => {
+    render(<MemoriesTabPanel contextId="ctx-1" showStoredTurnsToggle />);
+    await waitFor(() => expect(mockGetMemories).toHaveBeenCalled());
+    const toggle = turnsSwitch();
+    expect(toggle).not.toBeNull();
+    expect(toggle!.getAttribute("aria-checked")).toBe("false");
+    expect(lastFetch()?.includeTurns).toBeUndefined();
+    fireEvent.click(toggle!);
+    await waitFor(() => expect(lastFetch()?.includeTurns).toBe(true));
+    fireEvent.click(turnsSwitch()!);
+    await waitFor(() => expect(lastFetch()?.includeTurns).toBeUndefined());
+  });
+
+  it("resets the page to 1 when it changes", async () => {
+    mockGetMemories.mockResolvedValue({
+      memories: [
+        {
+          id: "99999999-9999-9999-9999-999999999999",
+          summary: "Some row",
+          type: "note",
+          scope: "working",
+          importance: 0.4,
+          created_at: "2026-04-25T00:00:00Z",
+          updated_at: "2026-04-25T00:00:00Z",
+        },
+      ],
+      total: 120,
+      has_more: true,
+    });
+    render(<MemoriesTabPanel contextId="ctx-1" showStoredTurnsToggle />);
+    fireEvent.click(await screen.findByRole("button", { name: "paginationNext" }));
+    await waitFor(() => expect(lastFetch()?.offset).toBe(50));
+    fireEvent.click(turnsSwitch()!);
+    await waitFor(() => {
+      expect(lastFetch()?.includeTurns).toBe(true);
+      expect(lastFetch()?.offset).toBe(0);
+    });
+  });
+});

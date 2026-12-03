@@ -40,6 +40,51 @@ export interface Context {
   // Issue #187: Memory stats for contexts table
   memory_count: number;
   last_activity_at: string | null;
+  // #3091: the context stores conversation turns (optional: an older backend omits it)
+  store_turns?: boolean;
+}
+
+/** #3091: why `send` is false on a context's `store_turns` setting. */
+export type StoreTurnsReason = "off" | "deployment" | "plan";
+
+/** #3091: why the caller cannot turn `store_turns` on now (first failing check). */
+export type StoreTurnsDisabledReason =
+  | "permission"
+  | "deployment"
+  | "not_private"
+  | "share_key"
+  | "plan"
+  | "mark_off";
+
+/** #3091: `GET` / `PUT /api/v1/contexts/{id}/store-turns` (`StoreTurnsResponse`). */
+export interface StoreTurns {
+  enabled: boolean;
+  send: boolean;
+  reason: StoreTurnsReason | null;
+  type: string;
+  retention_days: number;
+  turn_retention_days: number | null;
+  retention_default_days: number;
+  tombstone_grace_days: number;
+  changed_at: string | null;
+  changed_by: string | null;
+  turn_count: number;
+  can_change: boolean;
+  disabled_reason: StoreTurnsDisabledReason | null;
+  notice: string;
+  notice_version: string;
+  also_changed: string[];
+}
+
+/**
+ * #3091: the `PUT` body. At least one of `enabled` / `turn_retention_days`;
+ * `ack` is the notice version shown (required to turn it on);
+ * `turn_retention_days: null` resets the period to the deployment default.
+ */
+export interface StoreTurnsUpdate {
+  enabled?: boolean;
+  ack?: string;
+  turn_retention_days?: number | null;
 }
 
 export interface ContextListResponse {

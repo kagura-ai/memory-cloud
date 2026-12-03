@@ -11,11 +11,19 @@ import type {
   ContextListResponse,
   ContextStats,
   CreateContextRequest,
+  StoreTurns,
+  StoreTurnsUpdate,
   UpdateContextRequest,
 } from "@/lib/types/context";
 
 // Re-export types for consumers
-export type { Context, ContextListResponse, ContextStats };
+export type {
+  Context,
+  ContextListResponse,
+  ContextStats,
+  StoreTurns,
+  StoreTurnsUpdate,
+};
 
 // ---------------------------------------------------------------------------
 // Tags (#614 / #618): GET /contexts/{id}/tags drives the tag cloud + autocomplete
@@ -291,6 +299,29 @@ export async function resetContextSearchConfig(
 ): Promise<ContextSearchConfig> {
   return apiClient.post<ContextSearchConfig>(
     `/api/v1/contexts/${contextId}/search-config/reset`,
+  );
+}
+
+/**
+ * #3091: the context's `store_turns` setting, its retention period, the count
+ * of stored turns and the notice (read access to the context).
+ */
+export async function getStoreTurns(contextId: string): Promise<StoreTurns> {
+  return apiClient.get<StoreTurns>(`/api/v1/contexts/${contextId}/store-turns`);
+}
+
+/**
+ * #3091: turn `store_turns` on (with the notice version as `ack`) or off, or
+ * set the retention period. Turning it on without a matching `ack` answers
+ * 409 `store_turns_notice_required` with the current notice.
+ */
+export async function updateStoreTurns(
+  contextId: string,
+  body: StoreTurnsUpdate,
+): Promise<StoreTurns> {
+  return apiClient.put<StoreTurns>(
+    `/api/v1/contexts/${contextId}/store-turns`,
+    body,
   );
 }
 

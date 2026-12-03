@@ -470,3 +470,68 @@ describe("WorkspacePlanPage deployment notice (#1646 D3)", () => {
     expect(screen.queryByText("deployment.title")).toBeNull();
   });
 });
+
+describe("WorkspacePlanPage — stored turns meter (#3091)", () => {
+  const TURN_QUOTAS = {
+    memory_limit: 1,
+    max_contexts: 1,
+    mcp_calls_per_day: 1,
+    mcp_calls_per_week: 1,
+    rest_calls_per_day: 1,
+    public_calls_per_day: 1,
+    max_resource_tokens: 3,
+    max_quota_capacity: 30000,
+    turn_memory_limit: 5000,
+    turns_per_day: 250,
+  };
+
+  it("shows the pool and its daily limit where the deployment stores turns", async () => {
+    mockWorkspace = { current_user_role: "owner", plan_name: "basic" };
+    mockGetWorkspacePlan.mockResolvedValue(
+      planInfo({
+        quotas: TURN_QUOTAS,
+        turn_memory_count: 1234,
+        store_turns_available: true,
+      }),
+    );
+    render(<WorkspacePlanPage />);
+    expect(await screen.findByText("planMeter")).toBeInTheDocument();
+    expect(screen.getByText("1,234 / 5,000")).toBeInTheDocument();
+    expect(screen.getByText("planPerDay")).toBeInTheDocument();
+    expect(screen.getByText("250")).toBeInTheDocument();
+  });
+
+  it("shows the pool while stored turns remain on a deployment that stopped storing them", async () => {
+    mockWorkspace = { current_user_role: "owner", plan_name: "basic" };
+    mockGetWorkspacePlan.mockResolvedValue(
+      planInfo({
+        quotas: TURN_QUOTAS,
+        turn_memory_count: 3,
+        store_turns_available: false,
+      }),
+    );
+    render(<WorkspacePlanPage />);
+    expect(await screen.findByText("planMeter")).toBeInTheDocument();
+  });
+
+  it("leaves the meter out where the deployment stores no turns and none exist", async () => {
+    mockWorkspace = { current_user_role: "owner", plan_name: "basic" };
+    mockGetWorkspacePlan.mockResolvedValue(
+      planInfo({
+        quotas: TURN_QUOTAS,
+        turn_memory_count: 0,
+        store_turns_available: false,
+      }),
+    );
+    render(<WorkspacePlanPage />);
+    await screen.findByText("planPage.currentPlan");
+    expect(screen.queryByText("planMeter")).toBeNull();
+  });
+
+  it("leaves the meter out for a backend that predates the fields", async () => {
+    mockWorkspace = { current_user_role: "owner", plan_name: "basic" };
+    render(<WorkspacePlanPage />);
+    await screen.findByText("planPage.currentPlan");
+    expect(screen.queryByText("planMeter")).toBeNull();
+  });
+});

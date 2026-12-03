@@ -45,6 +45,12 @@ import { SettingsTabPanel } from "@/components/contexts/SettingsTabPanel";
 import { SearchSettingsSection } from "@/components/contexts/SearchSettingsSection";
 import { ContextMembersTabPanel } from "@/components/contexts/ContextMembersTabPanel";
 import { ProtectionSection } from "@/components/contexts/ProtectionSection";
+import {
+  StoreTurnsSection,
+  storeTurnsSectionHidden,
+} from "@/components/contexts/StoreTurnsSection";
+import { useStoreTurns } from "@/hooks/useStoreTurns";
+import type { StoreTurns } from "@/lib/types/context";
 import { ExportContextButton } from "@/components/contexts/ExportContextButton";
 import { MemoryHealthReport } from "@/components/contexts/MemoryHealthReport";
 import { useMemoryHealthBreakdown } from "@/hooks/useMemoryHealthBreakdown";
@@ -179,6 +185,23 @@ function ScopedContextDetail() {
   const handleContextUpdated = useCallback((updated: Context) => {
     setContext(updated);
   }, []);
+
+  // #3091: the store_turns status, for the settings section, the lane lock in
+  // the search settings and the memory list's "Show stored turns" switch.
+  const tStoreTurns = useTranslations("contexts.storeTurns");
+  const storeTurns = useStoreTurns(
+    contextId,
+    canSeeAdminTabs && context !== null,
+    tStoreTurns("loadFailed"),
+  );
+  const { setStatus: setStoreTurnsStatus } = storeTurns;
+  const handleStoreTurnsChanged = useCallback(
+    (next: StoreTurns) => {
+      setStoreTurnsStatus(next);
+      setContext((prev) => (prev ? { ...prev, store_turns: next.enabled } : prev));
+    },
+    [setStoreTurnsStatus],
+  );
 
   if (loading) {
     return (
@@ -363,7 +386,14 @@ function ScopedContextDetail() {
         {canSeeAdminTabs ? (
           <>
             <TabsContent value="memories">
-              <MemoriesTabPanel contextId={contextId} readOnly={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"} />
+              <MemoriesTabPanel
+                contextId={contextId}
+                readOnly={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}
+                showStoredTurnsToggle={
+                  storeTurns.status !== null &&
+                  (storeTurns.status.enabled || storeTurns.status.turn_count > 0)
+                }
+              />
             </TabsContent>
 
             <TabsContent value="connections">
@@ -382,12 +412,31 @@ function ScopedContextDetail() {
                 onContextUpdated={handleContextUpdated}
               />
               <Separator className="my-8" />
-              <SearchSettingsSection contextId={contextId} />
+              <SearchSettingsSection
+                contextId={contextId}
+                storeTurnsEnabled={
+                  storeTurns.status?.enabled ?? context.store_turns === true
+                }
+              />
               </fieldset>
               <Separator className="my-8" />
               <fieldset disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
               <ProtectionSection context={context} />
               </fieldset>
+              {!storeTurnsSectionHidden(storeTurns.status) && (
+                <>
+                  <Separator className="my-8" />
+                  <fieldset disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
+                  <StoreTurnsSection
+                    contextId={contextId}
+                    status={storeTurns.status}
+                    loading={storeTurns.loading}
+                    error={storeTurns.error}
+                    onChanged={handleStoreTurnsChanged}
+                  />
+                  </fieldset>
+                </>
+              )}
             </TabsContent>
           </>
         ) : (

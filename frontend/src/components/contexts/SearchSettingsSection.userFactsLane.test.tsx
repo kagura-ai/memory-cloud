@@ -481,3 +481,55 @@ describe("user-fact mark checkbox (#3095)", () => {
     });
   });
 });
+
+describe("store_turns locks the lane and the mark (#3091)", () => {
+  async function renderStoring(
+    config: Record<string, unknown>,
+    storeTurnsEnabled: boolean,
+  ) {
+    mockGetConfig.mockResolvedValue(config);
+    const view = render(
+      <SearchSettingsSection
+        contextId="ctx-1"
+        storeTurnsEnabled={storeTurnsEnabled}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByText("hybridSearchWeights")).toBeTruthy(),
+    );
+    return view;
+  }
+
+  const MARKED = { ...ON, user_fact_mark: "auto", user_fact_mark_state: "on" };
+
+  function markBox(): HTMLElement {
+    return screen.getByRole("checkbox", { name: "userFactsLane.markLabel" });
+  }
+
+  it("disables the lane switch and the mark checkbox with the hint", async () => {
+    await renderStoring(MARKED, true);
+    expect(laneSwitch()).toBeDisabled();
+    expect(markBox()).toBeDisabled();
+    expect(screen.getByText("laneLocked")).toBeTruthy();
+  });
+
+  it("leaves both enabled while the context does not store turns", async () => {
+    await renderStoring(MARKED, false);
+    expect(laneSwitch()).not.toBeDisabled();
+    expect(markBox()).not.toBeDisabled();
+    expect(screen.queryByText("laneLocked")).toBeNull();
+  });
+
+  it("reads the config again when store_turns is turned on (it turns the lane on)", async () => {
+    const view = await renderStoring(OFF, false);
+    expect(mockGetConfig).toHaveBeenCalledTimes(1);
+    mockGetConfig.mockResolvedValue(ON);
+    view.rerender(
+      <SearchSettingsSection contextId="ctx-1" storeTurnsEnabled />,
+    );
+    await waitFor(() => expect(mockGetConfig).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(laneSwitch().getAttribute("aria-checked")).toBe("true"),
+    );
+  });
+});

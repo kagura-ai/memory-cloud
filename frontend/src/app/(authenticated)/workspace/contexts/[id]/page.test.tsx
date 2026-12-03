@@ -8,8 +8,10 @@ import ContextDetailPage from "./page";
 // ---------- Mocks ------------------------------------------------------------
 
 const mockGetContext = vi.fn();
+const mockGetStoreTurns = vi.fn();
 vi.mock("@/lib/api/contexts", () => ({
   getContext: (...a: unknown[]) => mockGetContext(...a),
+  getStoreTurns: (...a: unknown[]) => mockGetStoreTurns(...a),
 }));
 
 // #2764: the Health tab is decided by the caller's memory-health breakdown.
@@ -68,7 +70,17 @@ vi.mock("@/components/contexts/SettingsTabPanel", () => ({
   SettingsTabPanel: () => <div data-testid="settings-panel" />,
 }));
 vi.mock("@/components/contexts/SearchSettingsSection", () => ({
-  SearchSettingsSection: () => <div />,
+  SearchSettingsSection: ({ storeTurnsEnabled }: { storeTurnsEnabled?: boolean }) => (
+    <div data-testid="search-settings" data-store-turns={String(storeTurnsEnabled)} />
+  ),
+}));
+// #3091: the section's own behaviour is covered in StoreTurnsSection.test.tsx.
+vi.mock("@/components/contexts/StoreTurnsSection", () => ({
+  storeTurnsSectionHidden: (s: { enabled: boolean; disabled_reason: string | null } | null) =>
+    s !== null && !s.enabled && s.disabled_reason === "deployment",
+  StoreTurnsSection: ({ status }: { status: { enabled: boolean } | null }) => (
+    <div data-testid="store-turns-section" data-enabled={String(status?.enabled)} />
+  ),
 }));
 vi.mock("@/components/contexts/MembersSection", () => ({
   MembersSection: () => <div data-testid="members-section" />,
@@ -136,6 +148,30 @@ function setupWithRole(role: Role, urlTab: string | null = null) {
   });
   mockUseMemoryContext.mockReturnValue({ currentContext: null });
   mockGetContext.mockResolvedValue(makeContext());
+  mockGetStoreTurns.mockResolvedValue(storeTurnsStatus());
+}
+
+/** #3091: a store_turns status as the server answers it. */
+function storeTurnsStatus(overrides: Record<string, unknown> = {}) {
+  return {
+    enabled: false,
+    send: false,
+    reason: "off",
+    type: "conversation",
+    retention_days: 30,
+    turn_retention_days: null,
+    retention_default_days: 30,
+    tombstone_grace_days: 7,
+    changed_at: null,
+    changed_by: null,
+    turn_count: 0,
+    can_change: true,
+    disabled_reason: null,
+    notice: "",
+    notice_version: "1",
+    also_changed: [],
+    ...overrides,
+  };
 }
 
 /** A breakdown naming the given context ids (the caller's own contexts). */
@@ -155,6 +191,7 @@ function breakdownListing(...contextIds: string[]) {
 // Default: the viewer did not create ctx-1, so no Health tab.
 beforeEach(() => {
   mockGetContext.mockReset();
+  mockGetStoreTurns.mockReset();
   mockGetMemoryHealthBreakdown.mockReset();
   mockGetMemoryHealthBreakdown.mockResolvedValue(breakdownListing());
   mockUseParams.mockReset();
@@ -421,5 +458,41 @@ describe("ContextDetailPage Members tab (#2895)", () => {
     await screen.findByTestId("members-panel");
     fireEvent.click(screen.getByRole("button", { name: "open-settings" }));
     expect(mockReplace).toHaveBeenCalledWith("/workspace/contexts/ctx-1?tab=settings");
+  });
+});
+
+describe("ContextDetailPage — store_turns (#3091)", () => {
+  it("renders the section below protection and tells the search settings", async () => {
+    setupWithRole("owner", "settings");
+    mockGetStoreTurns.mockResolvedValue(
+      storeTurnsStatus({ enabled: true, send: true, reason: null }),
+    );
+    render(<ContextDetailPage />);
+    const section = await screen.findByTestId("store-turns-section");
+    await waitFor(() => expect(section.getAttribute("data-enabled")).toBe("true"));
+    expect(
+      screen.getByTestId("search-settings").getAttribute("data-store-turns"),
+    ).toBe("true");
+    expect(mockGetStoreTurns).toHaveBeenCalledWith("ctx-1");
+  });
+
+  it("leaves the section out where the deployment does not store turns", async () => {
+    setupWithRole("owner", "settings");
+    mockGetStoreTurns.mockResolvedValue(
+      storeTurnsStatus({ can_change: false, disabled_reason: "deployment" }),
+    );
+    render(<ContextDetailPage />);
+    await screen.findByTestId("search-settings");
+    await waitFor(() => expect(mockGetStoreTurns).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.queryByTestId("store-turns-section")).toBeNull(),
+    );
+  });
+
+  it("reads nothing for a role that cannot open the settings", async () => {
+    setupWithRole("member", "settings");
+    render(<ContextDetailPage />);
+    await screen.findByText("tabs.settings");
+    expect(mockGetStoreTurns).not.toHaveBeenCalled();
   });
 });

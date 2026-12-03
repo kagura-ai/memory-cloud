@@ -420,9 +420,17 @@ export interface WorkspacePlanInfo {
     // matrix boolean (`usePlanFeatures`), not these numbers.
     max_resource_tokens: number;
     max_quota_capacity: number;
+    // #3091: the stored-turn pool (live turns; turns created per UTC day).
+    // Optional: an older backend omits them.
+    turn_memory_limit?: number;
+    turns_per_day?: number;
   };
   can_upgrade: boolean;
   can_downgrade: boolean;
+  /** #3091: live stored conversation turns (not in `usage.memories`). */
+  turn_memory_count?: number;
+  /** #3091: whether this deployment stores conversation turns at all. */
+  store_turns_available?: boolean;
   /**
    * #1939: paid-only features paused because the plan no longer carries them
    * (back on Free) while the workspace still has objects they drive. Nothing

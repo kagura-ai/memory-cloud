@@ -47,6 +47,7 @@ import { FeatureGateNotice } from "@/components/common/FeatureGateNotice";
 
 export default function WorkspacePlanPage() {
   const t = useTranslations("workspace");
+  const tStoreTurns = useTranslations("contexts.storeTurns");
   const tCommon = useTranslations("common");
   const access = useTranslations("featureAccess");
   const { locale } = useLocale();
@@ -185,6 +186,15 @@ export default function WorkspacePlanPage() {
   const subscribedTier = canonicalTier ?? plan?.current_plan;
   const isSubscribed = isPaidTier(subscribedTier);
 
+  // #3091: the stored-turn pool, where the deployment stores turns or some
+  // remain. An older backend sends none of the fields: no meter.
+  const turnCount = plan?.turn_memory_count ?? 0;
+  const turnLimit = plan?.quotas.turn_memory_limit;
+  const turnsPerDay = plan?.quotas.turns_per_day;
+  const showTurnPool =
+    turnLimit !== undefined &&
+    (plan?.store_turns_available === true || turnCount > 0);
+
   return (
     <PageContainer>
       <PageHeader
@@ -277,6 +287,24 @@ export default function WorkspacePlanPage() {
                 {plan.quotas.memory_limit.toLocaleString()}
               </dd>
             </div>
+            {showTurnPool && turnLimit !== undefined && (
+              <div className="flex justify-between border-b border-gray-100 pb-1 dark:border-gray-800">
+                <dt className="text-gray-500 dark:text-gray-400">
+                  {tStoreTurns("planMeter")}
+                </dt>
+                <dd className="font-medium">
+                  {turnCount.toLocaleString()} / {turnLimit.toLocaleString()}
+                </dd>
+              </div>
+            )}
+            {showTurnPool && turnsPerDay !== undefined && (
+              <div className="flex justify-between border-b border-gray-100 pb-1 dark:border-gray-800">
+                <dt className="text-gray-500 dark:text-gray-400">
+                  {tStoreTurns("planPerDay")}
+                </dt>
+                <dd className="font-medium">{turnsPerDay.toLocaleString()}</dd>
+              </div>
+            )}
             <div className="flex justify-between border-b border-gray-100 pb-1 dark:border-gray-800">
               <dt className="text-gray-500 dark:text-gray-400">
                 {t("planPage.contexts")}

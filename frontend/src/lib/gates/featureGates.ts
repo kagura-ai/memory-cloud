@@ -256,6 +256,9 @@ export const GATE_SPECS = {
   // names the wire refusals (FEAT-001 `content_chunks`, QUOTA-001
   // `content_chunk_contexts`).
   content_chunks: {},
+  // #3091: the stored-turn pool (QUOTA-001 `turn_memories` / `turns_per_day`).
+  // Quota-only: the pool has no plan column of its own in the tier matrix.
+  stored_turns: {},
 } as const satisfies Record<string, GateSpec>;
 
 export type GateKey = keyof typeof GATE_SPECS;
@@ -285,6 +288,10 @@ export const QUOTA_TYPE_TO_GATE_KEY: Readonly<Record<string, GateKey>> = {
   workspace_limit_reached: "workspaces",
   memories: "memories",
   memories_per_day: "memories",
+  // #3091: the separate pool of stored conversation turns; it never answers
+  // as the memory cap.
+  turn_memories: "stored_turns",
+  turns_per_day: "stored_turns",
   memory_analysis: "memory_analysis",
   sleep_enabled_contexts: "sleep_reports",
   storage_bytes: "storage",

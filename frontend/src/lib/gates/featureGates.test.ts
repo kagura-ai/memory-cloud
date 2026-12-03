@@ -51,6 +51,8 @@ const SERVER_QUOTA_TYPES = [
   "workspace_limit_reached",
   "memories",
   "memories_per_day",
+  "turn_memories",
+  "turns_per_day",
   "memory_analysis",
   "sleep_enabled_contexts",
   "storage_bytes",
@@ -339,6 +341,25 @@ describe("normalizeGate — legacy count aliases", () => {
     expect(QUOTA_TYPE_TO_GATE_KEY.memories).toBe("memories");
   });
 
+  it("names both turn-pool refusals as the stored_turns gate (#3091)", () => {
+    expect(
+      normalizeGate(429, "QUOTA-001", {
+        gate: "quota",
+        quota_type: "turn_memories",
+        current: 500,
+        limit: 500,
+        remedies: ["cleanup", "admin"],
+      }),
+    ).toMatchObject({
+      state: "quota",
+      quotaType: "turn_memories",
+      current: 500,
+      limit: 500,
+    });
+    expect(QUOTA_TYPE_TO_GATE_KEY.turn_memories).toBe("stored_turns");
+    expect(QUOTA_TYPE_TO_GATE_KEY.turns_per_day).toBe("stored_turns");
+  });
+
   it("aliases used_today/limit onto current/limit for memories_per_day", () => {
     expect(
       normalizeGate(429, "QUOTA-001", {
@@ -484,7 +505,7 @@ describe("normalizeGate — fields", () => {
 
 describe("GATE_KEYS / QUOTA_TYPE_TO_GATE_KEY", () => {
   it("lists every gate key exactly once", () => {
-    expect(GATE_KEYS).toHaveLength(25);
+    expect(GATE_KEYS).toHaveLength(26);
     expect(new Set(GATE_KEYS).size).toBe(GATE_KEYS.length);
   });
 
@@ -1638,6 +1659,7 @@ describe("GATE_SPECS key space (#1645)", () => {
         "api_calls",
         "content_chunks",
     "operation_history",
+        "stored_turns",
       ].sort(),
     );
   });

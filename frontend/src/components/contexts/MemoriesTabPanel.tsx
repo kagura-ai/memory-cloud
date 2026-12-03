@@ -80,6 +80,12 @@ interface MemoriesTabPanelProps {
   contextId: string;
   recallOnly?: boolean;
   readOnly?: boolean;
+  /**
+   * #3091: offer the "Show stored turns" switch (the context stores
+   * conversation turns or still holds some). The list leaves stored turns
+   * out unless it is on.
+   */
+  showStoredTurnsToggle?: boolean;
 }
 
 const PAGE_SIZE = 50;
@@ -99,8 +105,9 @@ function recallScope(request: { query: string; include_superseded: boolean; filt
 
 type SearchMode = "text" | "recall";
 
-export function MemoriesTabPanel({ contextId, recallOnly = false, readOnly = false }: MemoriesTabPanelProps) {
+export function MemoriesTabPanel({ contextId, recallOnly = false, readOnly = false, showStoredTurnsToggle = false }: MemoriesTabPanelProps) {
   const t = useTranslations("contextDetail.memoriesPanel");
+  const tStoreTurns = useTranslations("contexts.storeTurns");
   const tRecall = useTranslations("contextDetail.memoriesPanel.recall");
   const tNever = useTranslations("neverDelivered");
   const { toast } = useToast();
@@ -197,6 +204,15 @@ export function MemoriesTabPanel({ contextId, recallOnly = false, readOnly = fal
     setPrevNeverDelivered(neverDeliveredParam);
     setPage(1);
   }
+
+  // #3091: text list only; off unless the switch is offered and turned on.
+  const [showTurns, setShowTurns] = useState(false);
+  const includeTurns = showStoredTurnsToggle && showTurns && searchMode === "text";
+  const showTurnsId = useId();
+  const toggleShowTurns = useCallback((checked: boolean) => {
+    setShowTurns(checked);
+    setPage(1);
+  }, []);
 
   const removeNeverDelivered = useCallback(() => {
     const params = new URLSearchParams(searchParams.toString());
@@ -316,8 +332,9 @@ export function MemoriesTabPanel({ contextId, recallOnly = false, readOnly = fal
       tags: selectedTags.length ? selectedTags : undefined,
       tagsMatch: selectedTags.length ? "all" as const : undefined,
       neverDelivered: neverDelivered || undefined,
+      includeTurns: includeTurns || undefined,
     },
-  }), [contextId, page, debouncedQuery, selectedTags, searchMode, neverDelivered]);
+  }), [contextId, page, debouncedQuery, selectedTags, searchMode, neverDelivered, includeTurns]);
 
   // Resolves to the number of rows the page received (undefined when the
   // response was dropped as stale or the fetch failed).
@@ -659,6 +676,16 @@ export function MemoriesTabPanel({ contextId, recallOnly = false, readOnly = fal
               </p>
             </div>
           </div>
+        </div>
+      )}
+      {showStoredTurnsToggle && searchMode === "text" && (
+        <div className="flex items-center gap-3">
+          <Switch
+            id={showTurnsId}
+            checked={showTurns}
+            onCheckedChange={toggleShowTurns}
+          />
+          <Label htmlFor={showTurnsId}>{tStoreTurns("showTurns")}</Label>
         </div>
       )}
       {neverDelivered && (
