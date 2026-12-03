@@ -7,7 +7,9 @@
  * destination: one `console.error` entry per error, carrying the message, the
  * stack when the thrown value has one, the digest (the server-side reference
  * of an error that came from the server) and the route's pathname. Nothing of
- * the query string or of the page's content is recorded.
+ * the query string or of the page's content is recorded, and the token of an
+ * invitation or join link is replaced in the pathname: a user may paste the
+ * entry into a public report.
  */
 
 export type ClientErrorBoundary = "segment" | "global";
@@ -43,9 +45,20 @@ function errorMessage(error: unknown): string {
   return `non-Error value (${error === null ? "null" : typeof error})`;
 }
 
+// Routes whose path segment is a one-time token (`app/invite/[token]`,
+// `app/join/[token]`).
+const TOKEN_ROUTE = /^\/(invite|join)\/[^/]+/;
+
+/** `pathname` with the token of an invitation or join link replaced. */
+export function maskedPath(pathname: string): string {
+  return pathname.replace(TOKEN_ROUTE, "/$1/[token]");
+}
+
 function currentPath(): string {
   try {
-    return typeof window === "undefined" ? "" : window.location.pathname;
+    return typeof window === "undefined"
+      ? ""
+      : maskedPath(window.location.pathname);
   } catch {
     return "";
   }
