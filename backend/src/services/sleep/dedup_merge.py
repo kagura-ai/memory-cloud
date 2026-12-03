@@ -50,6 +50,7 @@ from models.memory import (
     not_pinned_predicate,
     not_resource_owned_predicate,
     not_tool_triggered_predicate,
+    not_turn_row_predicate,
     pinned_predicate,
     resource_owned_predicate,
     tool_triggered_predicate,
@@ -156,6 +157,9 @@ def dedup_eligible(
         # documents that read alike are two records, and the source alone
         # removes either.
         not_resource_owned_predicate(),
+        # #3091: a stored conversation turn has its own pool and retention;
+        # two turns that read alike are two turns.
+        not_turn_row_predicate(),
         Memory.workspace_id == UUID(workspace_id) if workspace_id else true(),
         Memory.context_id == UUID(context_id) if context_id else true(),
     )

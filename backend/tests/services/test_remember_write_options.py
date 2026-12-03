@@ -1190,3 +1190,51 @@ async def test_a_linked_accounts_candidate_in_a_private_context_is_supersedable(
             user_id=owner, workspace_id_str=str(ws.id), context_id_str=str(ctx.id), summary="x"
         )
     assert candidate is not None and "supersedable" not in candidate
+
+
+@pytest.mark.asyncio
+async def test_find_duplicate_candidate_never_returns_a_stored_turn(db_session, quiet_write):
+    """#3091: a stored conversation turn is not a duplicate candidate; the next
+    hit above the threshold is."""
+    from models.memory import TURN_SOURCE
+
+    owner = f"o-{uuid4().hex[:6]}"
+    ws, ctx = await _scope(db_session, owner)
+
+    def _row(summary: str, **fields) -> Memory:
+        return Memory(
+            id=uuid4(),
+            user_id=owner,
+            workspace_id=ws.id,
+            context_id=ctx.id,
+            summary=summary,
+            content="c",
+            client="pytest",
+            embedding_status="success",
+            **{"type": "note", **fields},
+        )
+
+    turn = _row("the user said the build is green", type="conversation", source=TURN_SOURCE)
+    curated = _row("the build is green")
+    db_session.add_all([turn, curated])
+    await db_session.flush()
+    embedder = MagicMock(embed=AsyncMock(return_value=[0.1, 0.2]))
+
+    async def run(hits):
+        with (
+            patch(
+                "services.context_routing.resolve_context_routing",
+                new=AsyncMock(return_value=("collection", embedder)),
+            ),
+            patch("db.qdrant.search_memories_qdrant", new=AsyncMock(return_value=hits)),
+        ):
+            return await MemoryService(db_session)._find_duplicate_candidate(
+                user_id=owner,
+                workspace_id_str=str(ws.id),
+                context_id_str=str(ctx.id),
+                summary="the build is green again",
+            )
+
+    assert await run([{"id": str(turn.id), "score": 0.97}]) is None
+    found = await run([{"id": str(turn.id), "score": 0.97}, {"id": str(curated.id), "score": 0.93}])
+    assert found is not None and found["memory_id"] == str(curated.id)

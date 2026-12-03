@@ -39,6 +39,7 @@ from models.memory import (
     not_pinned_predicate,
     not_resource_owned_predicate,
     not_tool_triggered_predicate,
+    not_turn_row_predicate,
 )
 from repositories.memory import MemoryRepository
 from services.graph_service import GraphService
@@ -527,6 +528,9 @@ class ConsolidationPhase(LLMSpendTracker):
             # working (written before f62, or a rollback undid an earlier
             # promotion of it).
             not_resource_owned_predicate(),
+            # #3091: a stored conversation turn keeps its scope; its own
+            # retention decides its lifecycle.
+            not_turn_row_predicate(),
         )
         if workspace_id:
             stmt = stmt.where(Memory.workspace_id == UUID(workspace_id))

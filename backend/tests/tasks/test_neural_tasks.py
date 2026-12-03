@@ -423,6 +423,21 @@ class TestConsolidationTask:
         mock_memory_repo.delete.assert_not_called()
         assert result is not None and result["resource_skipped"] == 2
 
+    @pytest.mark.asyncio
+    async def test_leaves_a_stored_turn_alone(self):
+        """#3091: a stored conversation turn has its own lifecycle: a turn that
+        meets every promotion rule stays working; the curated row beside it is
+        promoted."""
+        from models.memory import TURN_SOURCE
+
+        turn = _make_memory(access_count=9, importance=0.9, age_days=45)
+        turn.source = TURN_SOURCE
+        curated = _make_memory(access_count=9, importance=0.9, age_days=45)
+
+        repo, _result = await self._run(turn, curated)
+
+        repo.bulk_promote_to_persistent.assert_awaited_once_with([curated.id])
+
 
 class TestGraphPaging:
     """#2385: both tasks cover every graph, one id-ordered page per transaction.

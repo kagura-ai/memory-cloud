@@ -48,9 +48,12 @@ from models.memory import (
     REVISION_WRITER_API,
     SOURCE_TYPE_CONNECTOR,
     SOURCE_TYPE_MANUAL,
+    TURN_SOURCE,
     Memory,
     MemoryRevision,
+    not_turn_row_predicate,
     tool_triggered_predicate,
+    turn_row_predicate,
 )
 from models.schemas import (
     MEMORY_TAGS_MAX_COUNT,
@@ -2223,10 +2226,14 @@ class MemoryService:
             score = float(hit["score"])
             if score < _SUPERSEDE_SUGGEST_THRESHOLD:
                 return None
+            # #3091: a stored conversation turn is never the candidate; the
+            # next hit above the threshold is looked at instead.
             row = (
                 await self.db.execute(
                     select(Memory).where(
-                        Memory.id == UUID(str(hit["id"])), Memory.deleted_at.is_(None)
+                        Memory.id == UUID(str(hit["id"])),
+                        Memory.deleted_at.is_(None),
+                        not_turn_row_predicate(),
                     )
                 )
             ).scalar_one_or_none()
@@ -9814,7 +9821,9 @@ async def _store_supersede_candidate(
       column, #2059), compared by ``sha256`` of the UTF-8 bytes: SQL
       ``md5()`` raises on a FIPS-mode server (#2511);
     - no ``supersedes`` edge to the target exists (an accept that did not
-      touch the column), and the memory is not deleted.
+      touch the column), and the memory is not deleted;
+    - the target is not a stored conversation turn (#3091): the vector search
+      does not know the class, so the one write decides it in every mode.
 
     ``updated_at`` stays: detection is a system annotation, not a user edit
     (#1317). Commit is safe: the caller already committed the
@@ -9828,6 +9837,7 @@ async def _store_supersede_candidate(
     from sqlalchemy import LargeBinary, Text, literal, update
     from sqlalchemy import cast as sql_cast
     from sqlalchemy.dialects.postgresql import JSONB
+    from sqlalchemy.orm import aliased
     from sqlalchemy.orm.attributes import set_committed_value
 
     from models.memory import EDGE_TYPE_SUPERSEDES, NeuralMemoryEdge
@@ -9850,6 +9860,11 @@ async def _store_supersede_candidate(
         NeuralMemoryEdge.dst_id == UUID(str(candidate["memory_id"])),
         NeuralMemoryEdge.edge_type == EDGE_TYPE_SUPERSEDES,
     )
+    target = aliased(Memory)
+    target_is_turn = exists().where(
+        target.id == UUID(str(candidate["memory_id"])),
+        target.source == TURN_SOURCE,
+    )
     result = await db.execute(
         update(Memory)
         .where(
@@ -9859,6 +9874,7 @@ async def _store_supersede_candidate(
             text_unchanged(Memory.summary, memory.summary),
             text_unchanged(Memory.content, memory.content),
             ~accepted,
+            ~target_is_turn,
         )
         .values(supersede_candidate=candidate)
         .execution_options(synchronize_session=False)
@@ -10024,10 +10040,14 @@ async def _detect_supersede_candidate(
             "detected_at": to_utc_iso(utcnow()),
         }
         if getattr(config, "supersede_verify_mode", None) == VERIFY_MODE_LLM:
+            # #3091: a stored conversation turn is treated as not found (no
+            # judge call); the store below refuses it in every mode.
             old = (
                 await db.execute(
                     select(Memory).where(
-                        Memory.id == UUID(target_id_str), Memory.deleted_at.is_(None)
+                        Memory.id == UUID(target_id_str),
+                        Memory.deleted_at.is_(None),
+                        not_turn_row_predicate(),
                     )
                 )
             ).scalar_one_or_none()
@@ -10180,6 +10200,41 @@ async def _reload_after_rollback(db: AsyncSession, memory: Memory) -> None:
             memory_id=_memory_log_id(memory),
             error=str(exc),
         )
+
+
+async def _turn_row_ids(db: AsyncSession, ids: list[UUID]) -> set[UUID]:
+    """Which of ``ids`` are stored conversation turns (#3091), in one query.
+
+    The vector search's payload does not carry ``source``, so the neighbours
+    it returns are checked against the rows. An empty list issues no query.
+    """
+    if not ids:
+        return set()
+    rows = await db.execute(select(Memory.id).where(Memory.id.in_(ids), turn_row_predicate()))
+    return set(rows.scalars().all())
+
+
+def _hit_uuid(hit: dict[str, Any]) -> UUID | None:
+    """A search hit's id as a UUID, or None when it does not parse."""
+    try:
+        return UUID(str(hit["id"]))
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+async def _drop_turn_hits(db: AsyncSession, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``hits`` without the ones that are stored conversation turns (#3091).
+
+    A hit whose id does not parse is kept: the caller skips it as before. No
+    hits, no query.
+    """
+    if not hits:
+        return hits
+    ids = [hit_id for hit_id in (_hit_uuid(h) for h in hits) if hit_id is not None]
+    turns = await _turn_row_ids(db, ids)
+    if not turns:
+        return hits
+    return [h for h in hits if _hit_uuid(h) not in turns]
 
 
 async def _create_knn_seed_edges(
@@ -10500,9 +10555,10 @@ async def _create_knn_seed_edges(
             return True
 
         # Filter: exclude self, apply resolved (calibrated) similarity threshold, cap at k
-        seed_neighbors = [
-            c for c in candidates if str(c["id"]) != memory_id_str and c["score"] >= threshold
-        ][: config.knn_seed_k]
+        above = [c for c in candidates if str(c["id"]) != memory_id_str and c["score"] >= threshold]
+        # #3091: a curated row gets no seed edge to a stored conversation turn.
+        # Dropped before the cap, so a turn ranked first does not take a slot.
+        seed_neighbors = (await _drop_turn_hits(db, above))[: config.knn_seed_k]
 
         if not seed_neighbors:
             logger.debug(
@@ -10778,6 +10834,7 @@ async def _create_tag_cooccurrence_seed_edges(
                   AND workspace_id = CAST(:workspace_id AS uuid)
                   AND context_id = CAST(:context_id AS uuid)
                   AND deleted_at IS NULL
+                  AND source <> :turn_source
                   AND id != CAST(:self_id AS uuid)
                   AND tags && CAST(:query_tags AS varchar[])
             ) m
@@ -10793,6 +10850,8 @@ async def _create_tag_cooccurrence_seed_edges(
                 "workspace_id": workspace_id_str,
                 "context_id": context_id_str,
                 "self_id": memory_id_str,
+                # #3091: a curated row gets no seed edge to a stored turn.
+                "turn_source": TURN_SOURCE,
                 "query_tags": query_tags,
                 "min_shared": config.tag_cooccurrence_min_shared,
                 "max_matches": config.tag_cooccurrence_max_per_remember,
@@ -11828,6 +11887,11 @@ async def process_pending_embedding(memory_id: UUID) -> None:
                 # indexer seeds no edges for its rows, and neither does this.
                 return
 
+            # #3091: a stored conversation turn gets no seed edges and no
+            # supersede detection (which runs inside the k-NN step); the
+            # user-fact mark below still judges it.
+            seeds = memory.source != TURN_SOURCE
+
             # ================================================================
             # Issue #221: k-NN cold-start seeding
             # ================================================================
@@ -11839,14 +11903,15 @@ async def process_pending_embedding(memory_id: UUID) -> None:
             # Best-effort: failures must NOT affect memory creation.
             # Runs in the background embedding task, so no impact on
             # remember() response latency.
-            await _create_knn_seed_edges(
-                db=db,
-                memory=memory,
-                vector=vector,
-                collection_name=collection,
-                model_name=embed_svc.model,
-                mechanical_reembed=mechanical_reembed,
-            )
+            if seeds:
+                await _create_knn_seed_edges(
+                    db=db,
+                    memory=memory,
+                    vector=vector,
+                    collection_name=collection,
+                    model_name=embed_svc.model,
+                    mechanical_reembed=mechanical_reembed,
+                )
 
             # ================================================================
             # Issue #223: tag co-occurrence cold-start seeding (Tier 2)
@@ -11856,10 +11921,11 @@ async def process_pending_embedding(memory_id: UUID) -> None:
             # ON CONFLICT DO NOTHING ensure no double-write per pair. The
             # idempotency guard inside the function is edge-type-scoped so
             # this does NOT skip just because knn already wrote edges.
-            await _create_tag_cooccurrence_seed_edges(
-                db=db,
-                memory=memory,
-            )
+            if seeds:
+                await _create_tag_cooccurrence_seed_edges(
+                    db=db,
+                    memory=memory,
+                )
 
             # #3068: the user-fact mark, in a task of its own outside the
             # embedding slot. Nothing after the success write may raise into

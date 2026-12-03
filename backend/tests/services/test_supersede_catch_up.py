@@ -56,6 +56,11 @@ class TestRowsQuery:
         assert "(memories.supersede_candidate ->> 'verification') AS VARCHAR) IS NULL" in sql
         assert " ? " not in sql  # json, not jsonb
 
+    def test_stored_turns_are_left_out(self) -> None:
+        """#3091: the pass never reads a stored conversation turn."""
+        for include_unverified in (False, True):
+            assert "memories.source != 'conversation_turn'" in _sql(include_unverified)
+
     def test_before_bounds_created_at(self) -> None:
         assert "memories.created_at < '2026-01-01 00:00:00'" in _sql(False, datetime(2026, 1, 1))
 
