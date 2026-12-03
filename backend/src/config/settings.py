@@ -2105,6 +2105,15 @@ class Settings(BaseSettings):
             "before it is erased (#3091). Default 7"
         ),
     )
+    turn_retention_sweep_enabled: bool = Field(
+        default=True,
+        description=(
+            "Run the daily retention job for stored conversation turns (03:30 UTC, "
+            "#3091). Turned off, turn storage is paused as well: the store_turns "
+            "setting cannot be turned on and contexts that have it on refuse new "
+            "turns. Default True"
+        ),
+    )
 
     @field_validator("user_fact_mark_mode", mode="before")
     @classmethod
