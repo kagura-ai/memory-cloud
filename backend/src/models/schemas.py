@@ -1122,6 +1122,8 @@ class ExportedSearchConfig(BaseModel):
     content_chunks_enabled: bool = False
     # #3014: default keeps older exports parseable.
     user_facts_lane: bool = False
+    # #3095: default keeps older exports parseable.
+    user_fact_mark: str = "auto"
 
 
 class ExportedMemory(TZAwareBaseModel):
@@ -1956,6 +1958,17 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "model)"
         ),
     )
+    # Issue #3095: the stored user-fact mark setting.
+    user_fact_mark: Literal["auto", "off"] = Field(
+        default="auto",
+        description=(
+            "The context's user-fact mark setting: auto (the mark runs while "
+            "user_facts_lane is on, where the deployment and the plan run it) or off "
+            "(the text of this context's memories is not sent to the judge model for "
+            "the mark and the lane returns 'fact' memories only). "
+            "user_fact_mark_state says what applies now"
+        ),
+    )
     # Issue #2015: content chunk vectors opt-in.
     content_chunks_enabled: bool = Field(
         default=False, description="Embed long content as chunk vectors for dense retrieval"
@@ -2034,16 +2047,19 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
         )
     )
     # Issue #3076: computed by the server, independent of user_facts_lane.
-    user_fact_mark_state: Literal["off", "on", "plan"] | None = Field(
+    user_fact_mark_state: Literal["off", "on", "plan", "context_off"] | None = Field(
         default=None,
         description=(
-            "Whether the deployment runs the user-fact mark for this context's "
-            "workspace: off (it does not run the mark), on (memories of this context "
+            "What applies to the user-fact mark for this context: off (the deployment "
+            "does not run the mark), on (memories of this context "
             "are judged while user_facts_lane is on, subject to the daily cap and a "
             "configured judge model), plan (the deployment runs the mark as a plan "
             "feature, USER_FACT_MARK_REQUIRE_PLAN, and the workspace's current plan does "
             "not include it: the lane returns 'fact' memories only and no memory text is "
-            "sent to the judge model); null when it could not be determined"
+            "sent to the judge model), context_off (the mark is available and this "
+            "context's user_fact_mark is off: no memory text of this context is sent to "
+            "the judge model for the mark and the lane returns 'fact' memories only); "
+            "null when it could not be determined"
         ),
     )
     created_at: datetime
@@ -2118,6 +2134,16 @@ class ContextSearchConfigUpdate(BaseModel):
         "memories is sent to the deployment's judge model. Skipped when the recall "
         "filters by type, uses order='date', spans several contexts or degraded. Off "
         "by default",
+    )
+    # Issue #3095: optional (default-preserving via exclude_unset in the repo).
+    user_fact_mark: Literal["auto", "off"] = Field(
+        default="auto",
+        description="User-fact mark for this context: auto (default) or off. With off, "
+        "the text of this context's memories is not sent to the judge model for the mark "
+        "and the user facts lane returns 'fact' memories only; marks already stored are "
+        "kept and not read. With auto the mark runs while user_facts_lane is on, where "
+        "the deployment and the plan run it. Changing it takes the context owner or a "
+        "workspace owner/admin (403 for an editor); sending the stored value is a no-op",
     )
     # Issue #2015: optional (default-preserving via exclude_unset in the repo).
     content_chunks_enabled: bool = Field(

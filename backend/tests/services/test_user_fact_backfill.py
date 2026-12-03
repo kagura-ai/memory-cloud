@@ -142,6 +142,7 @@ def _patches(
     *,
     enabled: bool = True,
     lane_on: bool = True,
+    context_on: bool = True,
     plan_ok: bool | None = True,
 ):
     from contextlib import ExitStack
@@ -158,7 +159,11 @@ def _patches(
         patch.object(backfill, "backfill_text_query", lambda context_id, ids: ("text", ids))
     )
     stack.enter_context(patch.object(user_fact_mark, "mark_enabled", return_value=enabled))
-    stack.enter_context(patch.object(user_fact_mark, "_lane_on", AsyncMock(return_value=lane_on)))
+    # #3095: context_block answers the lane switch and the context's setting.
+    block = "lane_off" if not lane_on else (None if context_on else "context_off")
+    stack.enter_context(
+        patch.object(user_fact_mark, "context_block", AsyncMock(return_value=block))
+    )
     if plan_ok is not None:
         stack.enter_context(
             patch(
@@ -172,7 +177,7 @@ def _patches(
 
 async def _run(db: _Db, mark: _Mark | None = None, **kw: Any) -> backfill.UserFactBackfill:
     dry_run = kw.pop("dry_run", False)
-    patch_kw = {k: kw.pop(k) for k in ("enabled", "lane_on", "plan_ok") if k in kw}
+    patch_kw = {k: kw.pop(k) for k in ("enabled", "lane_on", "context_on", "plan_ok") if k in kw}
     with _patches(mark or _Mark(db), **patch_kw):
         return await run_user_fact_backfill(db, CONTEXT, dry_run=dry_run, **kw)
 
@@ -344,11 +349,12 @@ async def test_a_reassert_plan_counts_the_marks():
 @pytest.mark.parametrize(
     ("kw", "blocked"),
     [
-        ({"enabled": False, "lane_on": False, "plan_ok": False}, "mark_off"),
-        ({"lane_on": False, "plan_ok": False}, "lane_off"),
+        ({"enabled": False, "lane_on": False, "context_on": False, "plan_ok": False}, "mark_off"),
+        ({"lane_on": False, "context_on": False, "plan_ok": False}, "lane_off"),
+        ({"context_on": False, "plan_ok": False}, "context_off"),
         ({"plan_ok": False}, "plan"),
     ],
-    ids=["mark-off", "lane-off", "plan"],
+    ids=["mark-off", "lane-off", "context-off", "plan"],
 )
 async def test_blocked_in_the_order_the_judgement_checks(kw, blocked):
     # A plain plan still counts the rows.
@@ -526,6 +532,7 @@ async def test_a_reassert_run_stops_on_three_payload_writes_that_failed():
         ("capped", "cap"),
         ("no_provider", "no_provider"),
         ("lane_off", "lane_off"),
+        ("context_off", "context_off"),
         ("plan", "plan"),
         ("off", "mark_off"),
     ],
@@ -543,7 +550,9 @@ async def test_a_run_stopping_outcome_ends_the_run_before_that_row(outcome, stop
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["capped", "no_provider", "lane_off", "plan", "off"])
+@pytest.mark.parametrize(
+    "outcome", ["capped", "no_provider", "lane_off", "context_off", "plan", "off"]
+)
 async def test_a_resumed_run_that_stops_on_its_first_row_keeps_the_cursor_it_was_given(
     outcome, capsys
 ):
@@ -576,6 +585,30 @@ async def test_a_resumed_run_blocked_before_the_walk_keeps_the_cursor_it_was_giv
     result = await _run(db, resume=resume, lane_on=False)
     assert result.blocked == "lane_off"
     assert (result.last_created_at, result.last_id) == resume
+
+
+def test_the_context_block_values_are_the_blocked_reasons():
+    # _blocked returns context_block's answer as it is.
+    assert backfill.BLOCKED_LANE_OFF == "lane_off"
+    assert backfill.BLOCKED_CONTEXT_OFF == "context_off"
+    assert backfill.BLOCKED_TEXT["context_off"] == "this context's user_fact_mark setting is off"
+    assert backfill.STOPPED_TEXT["context_off"] == (
+        "this context's user_fact_mark setting was turned off"
+    )
+    assert RUN_STOPS["context_off"] == backfill.STOPPED_CONTEXT_OFF == "context_off"
+
+
+@pytest.mark.asyncio
+async def test_a_context_set_to_off_reads_no_plan():
+    plan_read = AsyncMock(return_value=True)
+    db = _Db([_row(0)])
+    with (
+        _patches(_Mark(db), context_on=False, plan_ok=None),
+        patch("services.user_fact_mark_policy.mark_runs_for_context", plan_read),
+    ):
+        result = await run_user_fact_backfill(db, CONTEXT, dry_run=True)
+    assert result.blocked == "context_off"
+    plan_read.assert_not_awaited()
 
 
 def test_every_outcome_is_classified():

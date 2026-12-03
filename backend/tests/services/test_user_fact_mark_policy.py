@@ -145,7 +145,7 @@ async def test_mark_off_runs_nothing_and_reads_nothing(gate_on):
     db = _db("pro")
     with patch("services.user_fact_mark.mark_enabled", return_value=False):
         assert await policy.mark_runs_for_context(db, uuid4()) is False
-        assert await policy.mark_state(db, uuid4()) == "off"
+        assert await policy.mark_state(db, uuid4(), setting="auto") == "off"
     db.scalar.assert_not_awaited()
 
 
@@ -154,7 +154,7 @@ async def test_gate_off_runs_for_every_plan_without_a_read(gate_off):
     db = _db("free")
     with patch("services.user_fact_mark.mark_enabled", return_value=True):
         assert await policy.mark_runs_for_context(db, uuid4()) is True
-        assert await policy.mark_state(db, uuid4()) == "on"
+        assert await policy.mark_state(db, uuid4(), setting="auto") == "on"
     db.scalar.assert_not_awaited()
 
 
@@ -166,7 +166,7 @@ async def test_gate_off_runs_for_every_plan_without_a_read(gate_off):
 async def test_gate_on_reads_the_plan(gate_on, plan, runs, state):
     with patch("services.user_fact_mark.mark_enabled", return_value=True):
         assert await policy.mark_runs_for_context(_db(plan), uuid4()) is runs
-        assert await policy.mark_state(_db(plan), uuid4()) == state
+        assert await policy.mark_state(_db(plan), uuid4(), setting="auto") == state
 
 
 # ------------------------------------------------- the reported state
@@ -197,7 +197,7 @@ def _nested_db(*, plan: str | None = None, error: Exception | None = None) -> Ma
 async def test_the_reported_state_reads_in_a_savepoint(gate_on):
     db = _nested_db(plan="free")
     with patch("services.user_fact_mark.mark_enabled", return_value=True):
-        assert await policy.reported_mark_state(db, uuid4()) == "plan"
+        assert await policy.reported_mark_state(db, uuid4(), setting="auto") == "plan"
     assert db.calls == ["savepoint", "release"]
 
 
@@ -208,7 +208,7 @@ async def test_a_failed_read_reports_no_state_and_logs_once(gate_on):
         patch("services.user_fact_mark.mark_enabled", return_value=True),
         patch.object(policy, "logger") as log,
     ):
-        assert await policy.reported_mark_state(db, uuid4()) is None
+        assert await policy.reported_mark_state(db, uuid4(), setting="auto") is None
     assert db.calls == ["savepoint", "rollback"]
     assert [c.args for c in log.warning.call_args_list] == [("user_fact_mark_state_load_failed",)]
 
@@ -217,8 +217,78 @@ async def test_a_failed_read_reports_no_state_and_logs_once(gate_on):
 async def test_off_and_ungated_states_open_no_savepoint(gate_off):
     db = _nested_db(plan="free")
     with patch("services.user_fact_mark.mark_enabled", return_value=False):
-        assert await policy.reported_mark_state(db, uuid4()) == "off"
+        assert await policy.reported_mark_state(db, uuid4(), setting="auto") == "off"
     with patch("services.user_fact_mark.mark_enabled", return_value=True):
-        assert await policy.reported_mark_state(db, uuid4()) == "on"
+        assert await policy.reported_mark_state(db, uuid4(), setting="auto") == "on"
     assert db.calls == []
     db.scalar.assert_not_awaited()
+
+
+# ------------------------------------------------- #3095: the context setting
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        (None, "auto"),
+        (SimpleNamespace(), "auto"),
+        (SimpleNamespace(user_fact_mark="auto"), "auto"),
+        (SimpleNamespace(user_fact_mark="off"), "off"),
+        (SimpleNamespace(user_fact_mark="always"), "off"),
+        (SimpleNamespace(user_fact_mark=None), "off"),
+        (SimpleNamespace(user_fact_mark=""), "off"),
+        # A bare MagicMock's attribute is a mock, not "auto": fail closed.
+        (MagicMock(), "off"),
+    ],
+)
+def test_stored_mark_setting(config, expected):
+    assert policy.stored_mark_setting(config) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["auto", "off"])
+async def test_mark_off_is_off_for_both_settings(gate_on, setting):
+    db = _nested_db(plan="pro")
+    with patch("services.user_fact_mark.mark_enabled", return_value=False):
+        assert await policy.mark_state(db, uuid4(), setting=setting) == "off"
+        assert await policy.reported_mark_state(db, uuid4(), setting=setting) == "off"
+    assert db.calls == []
+    db.scalar.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("setting", "state"), [("auto", "on"), ("off", "context_off")])
+async def test_ungated_answers_from_the_setting_without_a_query(gate_off, setting, state):
+    db = _nested_db(plan="free")
+    with patch("services.user_fact_mark.mark_enabled", return_value=True):
+        assert await policy.mark_state(db, uuid4(), setting=setting) == state
+        assert await policy.reported_mark_state(db, uuid4(), setting=setting) == state
+    assert db.calls == []
+    db.scalar.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("setting", "state"), [("auto", "on"), ("off", "context_off")])
+async def test_gated_with_the_feature_answers_from_the_setting(gate_on, setting, state):
+    with patch("services.user_fact_mark.mark_enabled", return_value=True):
+        assert await policy.mark_state(_db("pro"), uuid4(), setting=setting) == state
+        db = _nested_db(plan="pro")
+        assert await policy.reported_mark_state(db, uuid4(), setting=setting) == state
+    assert db.calls == ["savepoint", "release"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["auto", "off"])
+async def test_gated_without_the_feature_is_plan_for_both_settings(gate_on, setting):
+    with patch("services.user_fact_mark.mark_enabled", return_value=True):
+        assert await policy.mark_state(_db("free"), uuid4(), setting=setting) == "plan"
+        db = _nested_db(plan="free")
+        assert await policy.reported_mark_state(db, uuid4(), setting=setting) == "plan"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["auto", "off"])
+async def test_a_failed_read_is_none_for_both_settings(gate_on, setting):
+    db = _nested_db(error=ConnectionError("down"))
+    with patch("services.user_fact_mark.mark_enabled", return_value=True):
+        assert await policy.reported_mark_state(db, uuid4(), setting=setting) is None

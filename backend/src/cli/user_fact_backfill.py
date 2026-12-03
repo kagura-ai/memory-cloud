@@ -15,9 +15,9 @@ Memories: embedded (``success``), live, without the erased-author marker, not
 typed ``fact`` or ``time``, not a tool guardrail, not written by a connector,
 not a resource-indexer row, and without a verdict for their current text. The
 write-time rules hold: the mark must be on, the context's ``user_facts_lane``
-on and, where the mark is a plan feature (``USER_FACT_MARK_REQUIRE_PLAN``), the
-workspace's plan must have it; otherwise the command says why and judges
-nothing.
+on and its ``user_fact_mark`` setting not ``off`` (#3095) and, where the mark
+is a plan feature (``USER_FACT_MARK_REQUIRE_PLAN``), the workspace's plan must
+have it; otherwise the command says why and judges nothing.
 
 At most ``--limit`` (200) memories are handed over per run. Calls count on the
 workspace's bulk daily cap (``USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY``), apart

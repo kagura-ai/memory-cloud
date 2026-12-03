@@ -3,15 +3,14 @@
 Recall stopped running the selector in v0.191.0; this release removes what
 was left: the two service modules, the search-config field, the tool
 argument, the reply keys, the plan feature, its limit and quota type, and the
-settings. These tests pin the removal and the few things that deliberately
+settings; v0.193.0 also drops the three admin answer keys that were kept with
+fixed values for one release. These tests pin the removal and the few things that deliberately
 stay:
 
 - the ``llm_selector`` cost source (ledger rows of earlier releases stay
   visible and filterable);
 - ``recall_selector`` in the operations lane literal (the migrated CHECK still
   allows it until the constraint is narrowed);
-- three admin answer keys with fixed values (the admin console reads them
-  strictly), removed with the columns in the following release;
 - an environment written for an earlier release still boots.
 """
 
@@ -32,10 +31,8 @@ _SRC = Path(__file__).resolve().parents[2] / "src"
 _ALLOWED = {
     "services/cost_aggregation_service.py": "the llm_selector cost source of earlier releases",
     "models/operations_status.py": "recall_selector is still a value of the migrated CHECK",
-    "api/routes/admin_plans.py": "three admin console keys kept as fixed values",
     "config/plan_tiers.py": "RETIRED_FEATURES accepts the old feature name in an env value",
     "mcp_server/tools/_arg_coercion.py": "the retired-argument note of update_search_config",
-    "models/config.py": "the note on the two columns the model no longer maps",
 }
 _NEEDLES = ("llm_selector", "llm-selector", "recall_selector", "selector_system")
 
@@ -249,12 +246,13 @@ def test_the_quota_and_feature_vocabularies_no_longer_list_it() -> None:
     assert "spans" not in RECALL_CONTENT_KEYS
 
 
-# ------------------------------------------------------- kept for one release
+# ------------------------------------------------- admin answers (v0.193.0)
 
 
 @pytest.mark.asyncio
-async def test_the_admin_console_keys_stay_as_fixed_values() -> None:
-    """Remove with the three keys (column-drop release; kagura-adm#163)."""
+async def test_the_admin_answers_no_longer_carry_the_selector_keys() -> None:
+    """The plan tiers, both quota breakdowns and the plan-change result name no
+    selector key (kept with fixed values in v0.192.0, removed in v0.193.0)."""
     from fastapi.testclient import TestClient
 
     from api.main import app
@@ -262,14 +260,16 @@ async def test_the_admin_console_keys_stay_as_fixed_values() -> None:
         AdminUpdatePlanRequest,
         PlanTierInfo,
         QuotaBreakdown,
+        WorkspaceQuotaDetail,
         update_workspace_plan,
     )
     from auth.dependencies import require_admin
     from db.base import get_db
 
     for model in (PlanTierInfo, QuotaBreakdown):
-        field = model.model_fields["max_llm_selector_contexts"]
-        assert field.default == 0, model.__name__
+        assert [name for name in model.model_fields if "selector" in name] == [], model.__name__
+    for name in ("base", "effective"):
+        assert WorkspaceQuotaDetail.model_fields[name].annotation is QuotaBreakdown
 
     async def mock_admin() -> dict:
         return {"user_id": "admin_runner", "email": "admin@test.invalid", "role": "admin"}
@@ -285,7 +285,8 @@ async def test_the_admin_console_keys_stay_as_fixed_values() -> None:
         app.dependency_overrides.clear()
     assert tiers.status_code == 200
     tiers = tiers.json()
-    assert [t["max_llm_selector_contexts"] for t in tiers] == [0, 0, 0, 0]
+    assert len(tiers) == 4
+    assert [key for t in tiers for key in t if "selector" in key] == []
     assert [t["name"] for t in tiers if "llm_selector" in t["features"]] == []
 
     workspace = SimpleNamespace(
@@ -315,7 +316,7 @@ async def test_the_admin_console_keys_stay_as_fixed_values() -> None:
             admin_user={"user_id": "admin_runner", "role": "admin"},
             db=db,
         )
-    assert answer["llm_selector_deactivated"] == []
+    assert set(answer) == {"message", "content_chunks_deactivated"}
 
 
 def test_the_cost_source_of_earlier_releases_stays() -> None:

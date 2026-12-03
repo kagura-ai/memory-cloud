@@ -391,7 +391,9 @@ class _Shared:
 
     def __init__(self, memory: SimpleNamespace, **kw: Any) -> None:
         self.row = memory
-        self.lane_on = kw.get("lane_on", True)
+        # #3095: what context_block answers (``None``, ``"lane_off"`` or
+        # ``"context_off"``; a list: one answer per attempt).
+        self.block = kw.get("block", None if kw.get("lane_on", True) else "lane_off")
         self.provider = kw.get("provider", "openai")
         self.under_cap = kw.get("under_cap", True)
         self.judge_result = kw.get("judge", "true")
@@ -465,9 +467,11 @@ class _Shared:
         self.from_db = AsyncMock(return_value=config)
         stack = ExitStack()
         stack.enter_context(patch.object(user_fact_mark, "mark_enabled", return_value=True))
-        stack.enter_context(
-            patch.object(user_fact_mark, "_lane_on", AsyncMock(return_value=self.lane_on))
-        )
+
+        async def context_block(_db, context_id):
+            return self.block.pop(0) if isinstance(self.block, list) else self.block
+
+        stack.enter_context(patch.object(user_fact_mark, "context_block", context_block))
         stack.enter_context(patch.object(user_fact_mark, "_judge", judge))
         stack.enter_context(patch.object(user_fact_mark, "_set_payload", set_payload))
         stack.enter_context(patch.object(user_fact_mark, "_under_daily_cap", cap))
@@ -844,6 +848,77 @@ async def test_spawn_stays_plan_blind():
         assert task is not None
         await task
     plan_read.assert_not_awaited()
+
+
+# ------------------------------------------- the context setting (#3095)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kw",
+    [{}, {"user_fact": True, "user_fact_digest": _digest()}],
+    ids=["unjudged", "valid-true"],
+)
+@pytest.mark.parametrize("gated", [False, True])
+async def test_a_context_set_to_off_is_never_judged(kw, gated):
+    run = _Run(_memory(**kw), gated=gated, plan="pro", block="context_off")
+    assert await run.run() == "context_off"
+    # Nothing at all: no plan read, no re-assert, no provider read, no cap
+    # count, no call, no payload or row write.
+    assert run.calls == []
+    run.from_db.assert_not_awaited()
+    assert run.row.user_fact == kw.get("user_fact")
+    assert run.payload is None
+    # Not a failure: no warning, no retry.
+    assert run.log.warning.call_args_list == []
+    assert run.waits == []
+
+
+@pytest.mark.asyncio
+async def test_a_setting_turned_off_between_attempts_ends_the_retries():
+    run = _Run(_memory(), block=[None, "context_off"], judge=[_no_answer(), "true"])
+    assert await run.run() == "context_off"
+    assert run.kinds().count("judge") == 1
+    assert run.kinds().count("cap") == 1
+    assert run.waits == [2.0]
+    assert run.row.user_fact is None
+    assert run.failed_logs() == []
+
+
+class _BlockDb:
+    """A session that answers the one switches read of ``context_block``."""
+
+    def __init__(self, row: Any) -> None:
+        self.row = row
+        self.statements: list[Any] = []
+
+    async def execute(self, stmt: Any) -> Any:
+        self.statements.append(stmt)
+        result = MagicMock()
+        result.first = MagicMock(return_value=self.row)
+        return result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        (None, "lane_off"),
+        (SimpleNamespace(user_facts_lane=False, user_fact_mark="auto"), "lane_off"),
+        (SimpleNamespace(user_facts_lane=False, user_fact_mark="off"), "lane_off"),
+        (SimpleNamespace(user_facts_lane=None, user_fact_mark="auto"), "lane_off"),
+        (SimpleNamespace(user_facts_lane=True, user_fact_mark="off"), "context_off"),
+        (SimpleNamespace(user_facts_lane=True, user_fact_mark="always"), "context_off"),
+        (SimpleNamespace(user_facts_lane=True, user_fact_mark=None), "context_off"),
+        (SimpleNamespace(user_facts_lane=True, user_fact_mark="auto"), None),
+    ],
+)
+async def test_context_block_reads_both_switches_in_one_statement(row, expected):
+    db = _BlockDb(row)
+    assert await user_fact_mark.context_block(db, uuid4()) == expected  # type: ignore[arg-type]
+    assert len(db.statements) == 1
+    columns = [c.name for c in db.statements[0].selected_columns]
+    assert columns == ["user_facts_lane", "user_fact_mark"]
 
 
 # ------------------------------------------------ retries after no answer

@@ -45,11 +45,13 @@ async def handle_update_search_config(
             from services.permission_service import (
                 PermissionService,
                 gate_content_chunks_change,
+                gate_user_fact_mark_change,
                 gate_user_facts_lane_change,
+                log_user_fact_mark_change,
             )
             from services.reranker_service import default_reranker_model_for
             from services.search_service import resolve_fusion, stored_fusion
-            from services.user_fact_mark_policy import reported_mark_state
+            from services.user_fact_mark_policy import reported_mark_state, stored_mark_setting
             from utils.exceptions import (
                 AuthorizationError,
                 FeatureNotAvailableError,
@@ -147,6 +149,9 @@ async def handle_update_search_config(
             # sends it (an omitted one keeps the stored value).
             if "user_facts_lane" in args:
                 update_fields["user_facts_lane"] = args["user_facts_lane"]
+            # Issue #3095: the user-fact mark setting, sent only when the caller sends it.
+            if "user_fact_mark" in args:
+                update_fields["user_fact_mark"] = args["user_fact_mark"]
 
             # Validate via Pydantic (same as REST API)
             try:
@@ -177,6 +182,29 @@ async def handle_update_search_config(
                     help=(
                         "Ask the context owner or a workspace owner/admin to change "
                         "user_facts_lane. Other search settings need only editor access."
+                    ),
+                )
+
+            # #3095: changing user_fact_mark takes the context owner (or a
+            # workspace owner/admin) in every deployment state, like the REST
+            # twin. Before the chunk gate: it takes no lock.
+            try:
+                update_data = await gate_user_fact_mark_change(
+                    perm_service,
+                    user_id,
+                    ctx_uuid,
+                    update_data,
+                    current=stored_mark_setting(config),
+                )
+            except AuthorizationError as perm_err:
+                await db.rollback()
+                return _error_response(
+                    "permission_denied",
+                    str(perm_err),
+                    required_role="owner",
+                    help=(
+                        "Ask the context owner or a workspace owner/admin to change "
+                        "user_fact_mark. Other search settings need only editor access."
                     ),
                 )
 
@@ -217,6 +245,9 @@ async def handle_update_search_config(
 
             # Apply via repository (same as REST API)
             config = await repo.update(ctx_uuid, update_data)
+            # #3095: written and committed; nothing is logged when a gate
+            # above or the write raised.
+            log_user_fact_mark_change(update_data, user_id=user_id, context_id=ctx_uuid)
 
             await _log_tool_usage(
                 db,
@@ -229,7 +260,11 @@ async def handle_update_search_config(
             )
             # #3076: whether the mark runs for the context's workspace; the
             # key is left out when the plan read failed.
-            mark_state = await reported_mark_state(db, ctx_uuid)
+            # #3095: config is the updated row, so the state follows its
+            # user_fact_mark.
+            mark_state = await reported_mark_state(
+                db, ctx_uuid, setting=stored_mark_setting(config)
+            )
 
             return [
                 TextContent(
@@ -266,6 +301,8 @@ async def handle_update_search_config(
                                 # #3014: the user facts lane switch.
                                 "user_facts_lane": getattr(config, "user_facts_lane", False)
                                 is True,
+                                # #3095: the stored user-fact mark setting.
+                                "user_fact_mark": stored_mark_setting(config),
                                 **(
                                     {"user_fact_mark_state": mark_state}
                                     if mark_state is not None

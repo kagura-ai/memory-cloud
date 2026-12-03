@@ -3116,6 +3116,7 @@
           "semantic_weight": {},
           "updated_at": {},
           "use_rerank": {},
+          "user_fact_mark": {},
           "user_fact_mark_state": {},
           "user_facts_lane": {}
         },
@@ -3191,6 +3192,14 @@
           },
           "use_rerank": {
             "type": "boolean"
+          },
+          "user_fact_mark": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "off"
+            ],
+            "type": "string"
           },
           "user_facts_lane": {
             "default": false,
@@ -5109,6 +5118,10 @@
           },
           "use_rerank": {
             "type": "boolean"
+          },
+          "user_fact_mark": {
+            "default": "auto",
+            "type": "string"
           },
           "user_facts_lane": {
             "default": false,
@@ -9908,10 +9921,6 @@
           "max_contexts_per_workspace": {
             "type": "integer"
           },
-          "max_llm_selector_contexts": {
-            "default": 0,
-            "type": "integer"
-          },
           "max_members_per_workspace": {
             "type": "integer"
           },
@@ -11085,10 +11094,6 @@
             "type": "integer"
           },
           "max_contexts": {
-            "type": "integer"
-          },
-          "max_llm_selector_contexts": {
-            "default": 0,
             "type": "integer"
           },
           "max_members": {

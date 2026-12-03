@@ -38,6 +38,7 @@ from models.memory import (
     not_pinned_predicate,
     not_resource_owned_predicate,
     not_tool_triggered_predicate,
+    not_turn_row_predicate,
 )
 from services.llm_service import LLMService, billed_usage
 from services.sleep.judge_lane import judge_platform_only
@@ -222,6 +223,8 @@ class ImportanceReevalPhase(LLMSpendTracker):
                         # importance (the event carries it); a row the indexer
                         # took over since the fetch is refused here.
                         not_resource_owned_predicate(),
+                        # #3091: a stored conversation turn is never rescored.
+                        not_turn_row_predicate(),
                     )
                     # #3019: importance only — a re-evaluation is not an edit,
                     # so ``updated_at`` stays; the batch's marker is set above.
@@ -330,6 +333,8 @@ class ImportanceReevalPhase(LLMSpendTracker):
             not_tool_triggered_predicate(),
             # #2996: the source owns a resource-indexed row's importance.
             not_resource_owned_predicate(),
+            # #3091: stored conversation turns are not rescored.
+            not_turn_row_predicate(),
         )
         if workspace_id:
             stmt = stmt.where(Memory.workspace_id == UUID(workspace_id))

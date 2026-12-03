@@ -146,9 +146,6 @@ class QuotaBreakdown(BaseModel):
     history_retention_days: int = 0
     # #2103: tier-fixed (no addon); read only where CONTENT_CHUNKS_REQUIRE_PLAN is on.
     max_content_chunk_contexts: int = 0
-    # #3077: the recall LLM selector is removed. Kept as a fixed value for one more
-    # release: the admin console reads this key strictly. Remove with the column drop.
-    max_llm_selector_contexts: int = 0
 
 
 class AddonValues(BaseModel):
@@ -362,9 +359,6 @@ class PlanTierInfo(BaseModel):
     max_connectors: int  # Issue #1551: serve-only cap on M/L, creation cap on XL
     # Issue #2103: contexts with active content chunks (CONTENT_CHUNKS_REQUIRE_PLAN).
     max_content_chunk_contexts: int
-    # #3077: the recall LLM selector is removed. Kept as a fixed value for one more
-    # release: the admin console reads this key strictly. Remove with the column drop.
-    max_llm_selector_contexts: int = 0
     memory_limit: int
     mcp_calls_per_day: int
     mcp_calls_per_week: int
@@ -623,10 +617,7 @@ async def update_workspace_plan(
         ``message``, and ``content_chunks_deactivated``: the ids of the
         contexts whose content chunk vectors go inactive under the new plan
         (#2103; their flag and chunk points are kept; empty where
-        CONTENT_CHUNKS_REQUIRE_PLAN is off), and ``llm_selector_deactivated``:
-        always empty. #3077: the recall LLM selector is removed. Kept as a
-        fixed value for one more release: the admin console reads this key
-        strictly. Remove with the column drop.
+        CONTENT_CHUNKS_REQUIRE_PLAN is off).
 
     Raises:
         404: Workspace not found
@@ -789,9 +780,6 @@ async def update_workspace_plan(
         return {
             "message": f"Plan changed from {old_plan} to {request.plan_name}",
             "content_chunks_deactivated": [str(context_id) for context_id in chunks_deactivated],
-            # #3077: the recall LLM selector is removed. Kept as a fixed value for one more
-            # release: the admin console reads this key strictly. Remove with the column drop.
-            "llm_selector_deactivated": [],
         }
 
 

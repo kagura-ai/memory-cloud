@@ -1026,6 +1026,13 @@
         },
         "user_facts_lane": {
           "type": "boolean"
+        },
+        "user_fact_mark": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "off"
+          ]
         }
       },
       "additionalProperties": false

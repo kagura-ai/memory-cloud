@@ -61,3 +61,31 @@ async def test_a_failed_embed_does_not_spawn_the_mark():
     with patch("services.user_fact_mark.spawn_user_fact_mark", spawn):
         await _run(db, _embed_svc(fail=True))
     spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_stored_turn_seeds_no_edges_and_is_still_marked():
+    """#3091: a stored conversation turn gets no seed edges (and so no supersede
+    detection, which runs inside the k-NN step); the mark still judges it."""
+    from models.memory import TURN_SOURCE
+
+    memory = _memory(uuid4(), None)
+    memory.source = TURN_SOURCE
+    db = _success_run(memory)
+    spawn = MagicMock()
+    with patch("services.user_fact_mark.spawn_user_fact_mark", spawn):
+        knn, tags, _log = await _run(db, _embed_svc())
+    knn.assert_not_called()
+    tags.assert_not_called()
+    spawn.assert_called_once_with(memory.id)
+
+
+@pytest.mark.asyncio
+async def test_a_curated_row_still_seeds_both_edge_kinds():
+    memory = _memory(uuid4(), None)
+    memory.source = "mcp_remember"
+    db = _success_run(memory)
+    with patch("services.user_fact_mark.spawn_user_fact_mark", MagicMock()):
+        knn, tags, _log = await _run(db, _embed_svc())
+    knn.assert_awaited_once()
+    tags.assert_awaited_once()

@@ -149,9 +149,14 @@ async def handle_get_context_info(
 
                 # #3076: whether the user-fact mark runs for the context's
                 # workspace; the key is left out when the plan read failed.
-                from services.user_fact_mark_policy import reported_mark_state
+                from services.user_fact_mark_policy import (
+                    reported_mark_state,
+                    stored_mark_setting,
+                )
 
-                mark_state = await reported_mark_state(db, current_context.id)
+                mark_state = await reported_mark_state(
+                    db, current_context.id, setting=stored_mark_setting(search_config)
+                )
 
                 context_data = {
                     "id": str(current_context.id),
@@ -187,6 +192,8 @@ async def handle_get_context_info(
                         "fusion_effective": resolve_fusion(search_config, _settings.hybrid_fusion),
                         # #3014: the user facts lane switch.
                         "user_facts_lane": getattr(search_config, "user_facts_lane", False) is True,
+                        # #3095: the stored setting (no row reads auto).
+                        "user_fact_mark": stored_mark_setting(search_config),
                         **({"user_fact_mark_state": mark_state} if mark_state is not None else {}),
                     },
                 }

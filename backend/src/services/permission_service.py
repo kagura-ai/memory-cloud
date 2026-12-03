@@ -1729,3 +1729,86 @@ async def gate_user_facts_lane_change(
         )
     await check_user_facts_lane_change(perm_service, user_id, context_id)
     return update
+
+
+USER_FACT_MARK_OWNER_ONLY_MESSAGE = (
+    "Only the context owner or a workspace owner/admin can change user_fact_mark"
+)
+
+
+async def check_user_fact_mark_change(
+    perm_service: PermissionService, user_id: str, context_id: UUID
+) -> None:
+    """Require the context owner to change ``user_fact_mark`` (#3095).
+
+    The field decides whether the text of the context's memories (every
+    member's) goes to the judge model for the user-fact mark, so a change of
+    the stored value (either way) takes ``check_context_owner``, whatever the
+    deployment's mark switch says: the stored value outlives it.
+
+    Raises:
+        AuthorizationError: 403 (``AUTH-101``) for anyone below context owner.
+    """
+    try:
+        # The write check before this one carries the capacity decision.
+        await perm_service.check_context_owner(user_id, context_id, capacity=CapacityPolicy.ALLOWED)
+    except AuthorizationError as exc:
+        raise AuthorizationError(
+            USER_FACT_MARK_OWNER_ONLY_MESSAGE, reason="user_fact_mark_owner_only"
+        ) from exc
+
+
+async def gate_user_fact_mark_change(
+    perm_service: PermissionService,
+    user_id: str,
+    context_id: UUID,
+    update: ContextSearchConfigUpdate,
+    *,
+    current: str,
+) -> ContextSearchConfigUpdate:
+    """Apply the #3095 owner rule to a search-config update.
+
+    An update that omits ``user_fact_mark`` is returned as it is. One that sends
+    the stored value (``current``) is not a change: the field is dropped, so
+    the write never touches it (a concurrent owner change is not overwritten
+    by it). A change needs the context owner
+    (:func:`check_user_fact_mark_change`). No plan gate, no cap, no lock.
+
+    The one place where a change of the field is refused, on both surfaces: a
+    later rule about the field (#3091) goes here, after the owner check.
+    Nothing is logged here: the request can still fail after this gate
+    (:func:`log_user_fact_mark_change`).
+
+    Returns:
+        The update to apply (``update`` itself, or a copy without the field).
+
+    Raises:
+        AuthorizationError: 403 (``AUTH-101``) when the field changes and the
+            caller is not the context owner or a workspace owner/admin.
+    """
+    if "user_fact_mark" not in update.model_fields_set:
+        return update
+    if update.user_fact_mark == current:
+        return ContextSearchConfigUpdate(
+            **update.model_dump(exclude_unset=True, exclude={"user_fact_mark"})
+        )
+    await check_user_fact_mark_change(perm_service, user_id, context_id)
+    return update
+
+
+def log_user_fact_mark_change(
+    update: ContextSearchConfigUpdate, *, user_id: str, context_id: UUID
+) -> None:
+    """One INFO line for a stored change of ``user_fact_mark`` (#3095).
+
+    Called after ``repo.update`` returned, with the update the gate returned:
+    the gate drops the field unless an allowed caller changes it, so a set
+    field here means the new value was written and committed.
+    """
+    if "user_fact_mark" in update.model_fields_set:
+        logger.info(
+            "user_fact_mark_setting_change",
+            context_id=str(context_id),
+            user_id=user_id,
+            value=update.user_fact_mark,
+        )

@@ -16,6 +16,7 @@ import Link from "next/link";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Card,
   CardContent,
@@ -110,9 +111,9 @@ const SELF_HOSTED_MODELS = [
 /**
  * The fields the save bar stages (#2159). The content chunk switch is not
  * among them: it saves as soon as it is confirmed. The
- * first six are also the fields the PUT body requires; `fusion` (#2980) and
- * `user_facts_lane` (#3014) are optional on the server and sent only when they
- * changed.
+ * first six are also the fields the PUT body requires; `fusion` (#2980),
+ * `user_facts_lane` (#3014) and `user_fact_mark` (#3095) are optional on the
+ * server and sent only when they changed.
  */
 const STAGED_FIELDS = [
   "semantic_weight",
@@ -123,6 +124,7 @@ const STAGED_FIELDS = [
   "reranker_model",
   "fusion",
   "user_facts_lane",
+  "user_fact_mark",
 ] as const;
 type StagedField = (typeof STAGED_FIELDS)[number];
 type StagedEdits = Partial<Pick<ContextSearchConfigUpdate, StagedField>>;
@@ -208,6 +210,7 @@ export function SearchSettingsSection({
   const isDirty = dirtyFields.length > 0;
   const fusionDirty = dirtyFields.includes("fusion");
   const userFactsDirty = dirtyFields.includes("user_facts_lane");
+  const userFactMarkDirty = dirtyFields.includes("user_fact_mark");
 
   const providerLabel = (provider: string) =>
     provider === "voyage"
@@ -315,10 +318,28 @@ export function SearchSettingsSection({
         editedConfig.user_facts_lane !== config.user_facts_lane
           ? { user_facts_lane: editedConfig.user_facts_lane }
           : {}),
+        // #3095: the user-fact mark setting only when it changed, likewise.
+        ...(config.user_fact_mark !== undefined &&
+        editedConfig.user_fact_mark !== undefined &&
+        editedConfig.user_fact_mark !== config.user_fact_mark
+          ? { user_fact_mark: editedConfig.user_fact_mark }
+          : {}),
       };
 
-      await updateContextSearchConfig(contextId, updateData);
-      toast({ title: tCommon("success"), description: t("configSaved") });
+      const saved = await updateContextSearchConfig(contextId, updateData);
+      // #3095: a server older than the field answers 200 and drops it.
+      const markNotStored =
+        updateData.user_fact_mark !== undefined &&
+        saved?.user_fact_mark !== updateData.user_fact_mark;
+      toast(
+        markNotStored
+          ? {
+              title: tCommon("error"),
+              description: t("userFactsLane.markNotStored"),
+              variant: "destructive",
+            }
+          : { title: tCommon("success"), description: t("configSaved") },
+      );
       await refreshConfig();
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : t("errorSave");
@@ -604,6 +625,7 @@ export function SearchSettingsSection({
     ...(rerankerDirty ? [t("unsavedFieldReranker")] : []),
     ...(fusionDirty ? [t("unsavedFieldFusion")] : []),
     ...(userFactsDirty ? [t("unsavedFieldUserFacts")] : []),
+    ...(userFactMarkDirty ? [t("unsavedFieldUserFactMark")] : []),
   ];
   // #2980: what `auto` resolves to now (server-computed for the stored
   // config), named only while the stored choice is auto and neither the
@@ -794,33 +816,73 @@ export function SearchSettingsSection({
 
             {/* #3014: shown only by a backend that reports the setting. */}
             {config?.user_facts_lane !== undefined && (
-              <div className="flex items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <Label htmlFor="user_facts_lane">
-                    {t("userFactsLane.label")}
-                  </Label>
-                  <p className="text-sm text-muted-foreground">
-                    {t("userFactsLane.description")}
-                  </p>
-                  {/* #3076: the plan lacks the user-fact mark (gated
-                      deployments only); informational, no call to action. */}
-                  {config.user_fact_mark_state === "plan" && (
-                    <p className="text-xs text-muted-foreground">
-                      {t("userFactsLane.markNotInPlan")}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <Label htmlFor="user_facts_lane">
+                      {t("userFactsLane.label")}
+                    </Label>
+                    <p className="text-sm text-muted-foreground">
+                      {t("userFactsLane.description")}
                     </p>
-                  )}
+                    {/* #3076: the plan lacks the user-fact mark (gated
+                        deployments only); informational, no call to action. */}
+                    {config.user_fact_mark_state === "plan" && (
+                      <p className="text-xs text-muted-foreground">
+                        {t("userFactsLane.markNotInPlan")}
+                      </p>
+                    )}
+                  </div>
+                  <Switch
+                    id="user_facts_lane"
+                    checked={getCurrentValue("user_facts_lane") === true}
+                    onCheckedChange={(checked) =>
+                      setEditedConfig({
+                        ...editedConfig,
+                        user_facts_lane: checked,
+                        // #3095: turning the lane off drops a staged change of
+                        // the user-fact mark checkbox.
+                        ...(checked ? {} : { user_fact_mark: undefined }),
+                      })
+                    }
+                    disabled={saving}
+                  />
                 </div>
-                <Switch
-                  id="user_facts_lane"
-                  checked={getCurrentValue("user_facts_lane") === true}
-                  onCheckedChange={(checked) =>
-                    setEditedConfig({
-                      ...editedConfig,
-                      user_facts_lane: checked,
-                    })
-                  }
-                  disabled={saving}
-                />
+                {/* #3095: the context's user-fact mark setting, offered only
+                    where the mark is available and the server reports it. */}
+                {config.user_fact_mark !== undefined &&
+                  (config.user_fact_mark_state === "on" ||
+                    config.user_fact_mark_state === "context_off") && (
+                    <div className="flex items-start gap-3 pl-4">
+                      <Checkbox
+                        id="user_fact_mark"
+                        className="mt-0.5"
+                        checked={getCurrentValue("user_fact_mark") === "auto"}
+                        onCheckedChange={(checked) =>
+                          setEditedConfig({
+                            ...editedConfig,
+                            user_fact_mark: checked === true ? "auto" : "off",
+                          })
+                        }
+                        disabled={
+                          saving || getCurrentValue("user_facts_lane") !== true
+                        }
+                      />
+                      <div className="space-y-1">
+                        <Label htmlFor="user_fact_mark">
+                          {t("userFactsLane.markLabel")}
+                        </Label>
+                        <p className="text-sm text-muted-foreground">
+                          {t("userFactsLane.markDescription")}
+                        </p>
+                        {getCurrentValue("user_facts_lane") !== true && (
+                          <p className="text-xs text-muted-foreground">
+                            {t("userFactsLane.markNeedsLane")}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
               </div>
             )}
 

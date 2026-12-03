@@ -133,7 +133,7 @@ def _row():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["off", "on", "plan"])
+@pytest.mark.parametrize("state", ["off", "on", "plan", "context_off"])
 async def test_update_search_config_reports_the_state(state):
     reported = AsyncMock(return_value=state)
     with patch(_STATE, reported):
@@ -158,7 +158,7 @@ async def test_update_search_config_with_the_mark_off_reports_off():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["off", "on", "plan"])
+@pytest.mark.parametrize("state", ["off", "on", "plan", "context_off"])
 async def test_get_context_info_reports_the_state(state):
     with patch(_STATE, AsyncMock(return_value=state)):
         config, _ = await _context_info(_row())
@@ -178,5 +178,60 @@ def test_the_returns_lists_name_the_key():
     from mcp_server.tools.guide import GUIDE_TOPICS
 
     tool = next(t for t in get_tool_definitions() if t["name"] == "update_search_config")
-    assert "user_facts_lane, user_fact_mark_state?}" in tool["description"]
-    assert "user_facts_lane, user_fact_mark_state?}" in GUIDE_TOPICS["get_context_info.returns"]
+    expected = "user_facts_lane, user_fact_mark, user_fact_mark_state?}"
+    assert expected in tool["description"]
+    assert expected in GUIDE_TOPICS["get_context_info.returns"]
+
+
+# ------------------------------------------- #3095: the context setting
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("setting", "state"), [("auto", "on"), ("off", "context_off")])
+async def test_update_search_config_passes_the_stored_setting(setting, state):
+    from services import user_fact_mark_policy
+
+    real = user_fact_mark_policy.reported_mark_state
+    seen: list[str] = []
+
+    async def reported(db, context_id, *, setting):
+        seen.append(setting)
+        return await real(db, context_id, setting=setting)
+
+    config = _mcp_config()
+    config.user_fact_mark = setting
+    with (
+        patch(_STATE, reported),
+        patch("services.user_fact_mark.mark_enabled", return_value=True),
+        patch("services.user_fact_mark_policy.mark_gated", return_value=False),
+        patch(f"{__name__}._mcp_config", return_value=config),
+    ):
+        payload, _, _, _ = await _call_update({"use_rerank": True}, owner=True)
+    assert seen == [setting]
+    assert payload["config"]["user_fact_mark_state"] == state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setting", "state"), [(None, "on"), ("auto", "on"), ("off", "context_off")]
+)
+async def test_get_context_info_passes_the_stored_setting(setting, state):
+    row = _row()
+    if setting is not None:
+        row.user_fact_mark = setting
+    with (
+        patch("services.user_fact_mark.mark_enabled", return_value=True),
+        patch("services.user_fact_mark_policy.mark_gated", return_value=False),
+    ):
+        config, _ = await _context_info(row)
+    assert config["user_fact_mark_state"] == state
+
+
+@pytest.mark.asyncio
+async def test_get_context_info_without_a_config_row_reads_auto():
+    with (
+        patch("services.user_fact_mark.mark_enabled", return_value=True),
+        patch("services.user_fact_mark_policy.mark_gated", return_value=False),
+    ):
+        config, _ = await _context_info(None)
+    assert config["user_fact_mark_state"] == "on"

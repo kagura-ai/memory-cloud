@@ -10,7 +10,7 @@ import math
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -3438,3 +3438,78 @@ class TestMechanicalReembed:
         assert str(detect.await_args.kwargs["raw_top"]["id"]) == str(dup)
         repo.create_edge_if_absent.assert_not_called()
         repo.get_outgoing_edges.assert_not_called()
+
+
+class TestStoredTurnNeighbours:
+    """#3091: a stored conversation turn is never a supersede suggestion or a
+    seed-edge neighbour of a curated row. The seed neighbours are checked with
+    one query (``_turn_row_ids``), stubbed here; the suggestion is refused by
+    its store statement. Both run against rows in
+    ``tests/integration/test_turn_row_seed_edges_db.py``."""
+
+    async def _run(self, candidates, turn_ids, *, k=5, suggest=True, seed=True, db=None):
+        memory = _make_memory()
+        db = db or _make_db()
+        repo = _make_edge_repo()
+        lookup = AsyncMock(side_effect=lambda _db, ids: {i for i in ids if str(i) in turn_ids})
+        with (
+            patch(
+                "neural.config.NeuralMemoryConfig.from_db",
+                new=AsyncMock(
+                    return_value=_make_config(
+                        enabled=seed, suggest=suggest, k=k, min_similarity=0.6
+                    )
+                ),
+            ),
+            patch("db.qdrant.search_memories_qdrant", new=AsyncMock(return_value=candidates)),
+            patch("repositories.neural_edge.NeuralEdgeRepository", return_value=repo),
+            patch.object(memory_service, "_turn_row_ids", new=lookup),
+            patch("services.memory_service.logger") as log,
+        ):
+            await _create_knn_seed_edges(
+                db=db,
+                memory=memory,
+                vector=[0.1] * 512,
+                collection_name="kagura_memories",
+                model_name="text-embedding-3-small",
+            )
+        return memory, repo, lookup, log
+
+    async def test_the_suggestion_store_refuses_a_turn_target(self):
+        from sqlalchemy import Update
+        from sqlalchemy.dialects import postgresql
+
+        curated_id = str(uuid4())
+        db = _make_db()
+        candidates = [{"id": curated_id, "score": 0.97, "payload": {}}]
+        memory, _repo, lookup, _log = await self._run(candidates, set(), seed=False, db=db)
+
+        updates = [c.args[0] for c in db.execute.await_args_list if isinstance(c.args[0], Update)]
+        assert len(updates) == 1
+        compiled = updates[0].whereclause.compile(dialect=postgresql.dialect())
+        where, params = str(compiled), list(compiled.params.values())
+        assert "NOT (EXISTS (SELECT" in where
+        assert "memories_1.source = %(source_1)s" in where
+        assert compiled.params["source_1"] == "conversation_turn"
+        assert UUID(curated_id) in params
+        # No extra read for the suggestion: the one statement decides.
+        lookup.assert_not_called()
+        assert memory.supersede_candidate["memory_id"] == curated_id
+
+    async def test_seed_edges_skip_turns_before_the_cap(self):
+        turn_id, curated_id = str(uuid4()), str(uuid4())
+        candidates = [
+            {"id": turn_id, "score": 0.8, "payload": {}},
+            {"id": curated_id, "score": 0.7, "payload": {}},
+        ]
+        _memory, repo, _lookup, _log = await self._run(candidates, {turn_id}, k=1, suggest=False)
+
+        dsts = [str(c.kwargs["dst_id"]) for c in repo.create_edge_if_absent.await_args_list]
+        assert dsts == [curated_id]
+
+    async def test_no_lookup_without_neighbours_above_the_threshold(self):
+        candidates = [{"id": str(uuid4()), "score": 0.3, "payload": {}}]
+        _memory, repo, lookup, _log = await self._run(candidates, set(), suggest=False)
+
+        lookup.assert_not_called()
+        repo.create_edge_if_absent.assert_not_called()

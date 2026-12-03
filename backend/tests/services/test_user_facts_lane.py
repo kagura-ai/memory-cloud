@@ -675,3 +675,159 @@ async def test_a_failed_plan_read_keeps_the_fact_arm_and_logs_once():
     authors.assert_not_awaited()
     lane_db.begin_nested.assert_called_once_with()
     assert [c.args for c in log.warning.call_args_list] == [("user_fact_mark_plan_read_failed",)]
+
+
+# ----------------------------------------- the context setting (#3095)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gated", [False, True])
+async def test_a_context_set_to_off_reads_fact_rows_only_and_drops_marked_hits(gated):
+    """``context_mark_off``: the lane's filter is the released ``type='fact'``,
+    no plan and no author is read, and a hit whose row holds a valid mark but
+    is not ``fact`` is dropped while a ``fact`` row is returned."""
+    marked_note = _marked(type="note")
+    fact = _marked(type="fact", user_fact=None, digest=None)
+    hits = [{"id": marked_note.id}, {"id": fact.id}]
+    search = AsyncMock(return_value=hits)
+
+    class _Service:
+        search_service = SimpleNamespace(hybrid_search=search)
+
+        def __init__(self, db=None):
+            self.db = db
+
+        async def _recall_hydrate_memories(self, *args, **kwargs):
+            return {marked_note.id: marked_note, fact.id: fact}
+
+        async def _apply_supersede_shadowing(self, *args, **kwargs):
+            return {}, {}
+
+        async def _apply_supersede_fold(self, *args, **kwargs):
+            return None
+
+    lane_db = MagicMock()
+    lane_db.commit = AsyncMock()
+    lane_db.rollback = AsyncMock()
+
+    class _Session:
+        async def __aenter__(self):
+            return lane_db
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def binding(_db, _hits, memories, *, user_id):
+        return memories
+
+    authors = AsyncMock(return_value=["u-1"])
+    allowed = AsyncMock(return_value=True)
+    with (
+        patch.object(user_facts_lane, "isolated_session", return_value=_Session()),
+        patch("services.user_fact_mark.mark_enabled", return_value=True),
+        patch(
+            "config.settings.get_settings",
+            return_value=SimpleNamespace(user_fact_mark_require_plan=gated),
+        ),
+        patch.object(user_facts_lane, "_mark_arm_allowed", allowed),
+        patch.object(user_facts_lane, "_binding_filter", binding),
+        patch.object(user_facts_lane, "_row", lambda hit, memory, *a, **kw: memory.id),
+        patch("services.search_service.own_author_ids", authors),
+    ):
+        rows = await user_facts_lane._search(
+            _Service(MagicMock()),
+            exclude=set(),
+            main_facts=0,
+            page_rows=4,
+            request=RecallRequest(query="q", full=0),
+            user_id="u-1",
+            context_id=uuid4(),
+            workspace_id=uuid4(),
+            is_shared_context_read=False,
+            content_trusted_only=True,
+            stamp_delivery=False,
+            context_mark_off=True,
+        )
+    kwargs = search.await_args.kwargs
+    assert kwargs["filters"] == {"type": "fact"}
+    assert kwargs["k"] == USER_FACTS_ROWS + 0 + 10
+    allowed.assert_not_awaited()
+    authors.assert_not_awaited()
+    assert rows == [fact.id]
+    # The stored mark is kept: nothing touched the row.
+    assert marked_note.user_fact is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", [False, True])
+async def test_attach_passes_the_setting_through(flag):
+    search = AsyncMock(return_value=[])
+    with patch.object(user_facts_lane, "_search", search):
+        await attach_user_facts(
+            _service(),
+            _response(),
+            request=RecallRequest(query="q"),
+            user_id="u-1",
+            context_id=uuid4(),
+            workspace_id=uuid4(),
+            is_shared_context_read=False,
+            content_trusted_only=True,
+            context_mark_off=flag,
+        )
+    assert search.await_args.kwargs["context_mark_off"] is flag
+
+
+def test_attach_defaults_to_the_mark_running():
+    import inspect
+
+    assert inspect.signature(attach_user_facts).parameters["context_mark_off"].default is False
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        (SimpleNamespace(user_facts_lane=True, user_fact_mark="off"), True),
+        (SimpleNamespace(user_facts_lane=True, user_fact_mark="auto"), False),
+        (SimpleNamespace(user_facts_lane=True), False),
+    ],
+    ids=["off", "auto", "no-attribute"],
+)
+def test_the_recall_passes_the_stored_setting(config, expected):
+    """The recall reads the setting from the search config it loaded at its
+    start (no statement of its own) and hands it to the lane: the call in
+    ``MemoryService.recall`` passes ``context_mark_off`` computed by
+    ``stored_mark_setting(search_config) == MARK_SETTING_OFF``, checked here
+    for each kind of config. The DB-backed run is in
+    tests/integration/test_3095_user_fact_mark_setting_db.py."""
+    from services import user_fact_mark_policy
+
+    source = (SRC / "services" / "memory_service.py").read_text()
+    tree = ast.parse(source)
+    closure = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "with_user_facts"
+    )
+    (call,) = [
+        node
+        for node in ast.walk(closure)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "attach_user_facts"
+    ]
+    (keyword,) = [kw for kw in call.keywords if kw.arg == "context_mark_off"]
+    assert isinstance(keyword.value, ast.Name)
+    (assign,) = [
+        node
+        for node in ast.walk(closure)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == keyword.value.id for t in node.targets)
+    ]
+    assert ast.unparse(assign.value) == (
+        "user_fact_mark_policy.stored_mark_setting(search_config) "
+        "== user_fact_mark_policy.MARK_SETTING_OFF"
+    )
+    # The pinned expression, for each kind of config.
+    assert (
+        user_fact_mark_policy.stored_mark_setting(config) == user_fact_mark_policy.MARK_SETTING_OFF
+    ) is expected

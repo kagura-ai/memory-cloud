@@ -28,11 +28,13 @@ from services.permission_service import (
     check_content_chunks_change,
     check_user_facts_lane_change,
     gate_content_chunks_change,
+    gate_user_fact_mark_change,
     gate_user_facts_lane_change,
+    log_user_fact_mark_change,
     user_facts_lane_owner_only,
 )
 from services.search_service import resolve_fusion
-from services.user_fact_mark_policy import reported_mark_state
+from services.user_fact_mark_policy import reported_mark_state, stored_mark_setting
 from utils.exceptions import AuthorizationError, MemoryCloudException
 from utils.logger import get_logger
 
@@ -109,7 +111,10 @@ async def build_search_config_response(
             "content_chunks_in_use": chunks.in_use or 0,
             "content_chunks_disabled_reason": reason,
             # #3076: in a savepoint; a failed plan read answers null.
-            "user_fact_mark_state": await reported_mark_state(repo.db, context_id),
+            # #3095: the context's own setting comes after availability.
+            "user_fact_mark_state": await reported_mark_state(
+                repo.db, context_id, setting=stored_mark_setting(config)
+            ),
         }
     )
 
@@ -195,7 +200,9 @@ async def update_context_search_config(
     to the embedding and rerank providers (#2015). While
     the deployment's user-fact mark is on, ``user_facts_lane`` follows the same
     rule (#3068): the lane switch then sends the context's memory text to the
-    judge model. Sending the stored value is not a change and is allowed.
+    judge model. Changing ``user_fact_mark`` (#3095) takes the context owner
+    or a workspace owner/admin in every deployment state (403 ``AUTH-101``
+    for an editor). Sending the stored value is not a change and is allowed.
 
     Args:
         context_id: Context UUID
@@ -255,6 +262,15 @@ async def update_context_search_config(
             update_data,
             current_enabled=getattr(current, "user_facts_lane", False) is True,
         )
+        # #3095: changing user_fact_mark takes the context owner. Before the chunk
+        # gate: it takes no lock, so an editor's 403 never reaches the cap lock.
+        update_data = await gate_user_fact_mark_change(
+            perm_service,
+            user_id,
+            context_id,
+            update_data,
+            current=stored_mark_setting(current),
+        )
         # Fail closed: a missing row is the default (off), so the gate always
         # runs before any write path is reached.
         current_enabled = current is not None and current.content_chunks_enabled is True
@@ -266,6 +282,9 @@ async def update_context_search_config(
             current_enabled=current_enabled,
         )
         config = await repo.update(context_id, update_data)
+        # #3095: written and committed; nothing is logged when a gate above or
+        # the write raised.
+        log_user_fact_mark_change(update_data, user_id=user_id, context_id=context_id)
 
         logger.info(
             "update_search_config_success",
@@ -323,6 +342,7 @@ async def reset_context_search_config(
     - user_facts_lane: false (#3014) — while the deployment's user-fact mark
       is on and the lane is on, that is a change and takes the context owner
       or a workspace owner/admin (#3068)
+    - user_fact_mark: kept as stored (#3095)
 
     Args:
         context_id: Context UUID

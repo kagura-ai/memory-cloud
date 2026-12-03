@@ -38,7 +38,7 @@ from sqlalchemy import Select, Text, and_, func, literal, or_, select, tuple_
 from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.memory import Memory
+from models.memory import Memory, not_turn_row_predicate
 from utils.datetime import to_utc_iso
 from utils.logger import get_logger
 
@@ -120,6 +120,8 @@ def _row_filter(
         Memory.embedding_suppressed_at.is_(None),
         Memory.resource_id.is_(None),
         Memory.embedding_status == "success",
+        # #3091: a stored conversation turn gets no supersede suggestion.
+        not_turn_row_predicate(),
         _candidate_predicate(include_unverified),
     ]
     if before is not None:

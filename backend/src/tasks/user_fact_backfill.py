@@ -7,9 +7,10 @@ until its next embed. This pass hands such memories of one context to
 ``user_fact_mark.mark_memory(..., lane="bulk")``, one at a time, newest first.
 
 The pass only reads. Every write (the row, the vector payload, the ledger
-row, the cap count) and every rule (the switches, the plan gate, the row
-rules, the digest fence, the retries) is ``mark_memory``'s. The bulk lane
-counts on the workspace's bulk daily cap
+row, the cap count) and every rule (the switches: the context's
+``user_facts_lane`` on and its ``user_fact_mark`` not ``off``, #3095; the
+plan gate, the row rules, the digest fence, the retries) is ``mark_memory``'s.
+The bulk lane counts on the workspace's bulk daily cap
 (``USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY``), apart from the write-time cap.
 
 Which memories: the context's live, embedded memories without the
@@ -65,6 +66,7 @@ MAX_PAYLOAD_FAILURES = 3
 
 BLOCKED_MARK_OFF = "mark_off"
 BLOCKED_LANE_OFF = "lane_off"
+BLOCKED_CONTEXT_OFF = "context_off"
 BLOCKED_PLAN = "plan"
 
 BLOCKED_TEXT: dict[str, str] = {
@@ -73,6 +75,8 @@ BLOCKED_TEXT: dict[str, str] = {
         "or the vector store is not Qdrant)"
     ),
     BLOCKED_LANE_OFF: "user_facts_lane is off for this context",
+    # #3095: "setting": the plan line below names the plan FEATURE user_fact_mark.
+    BLOCKED_CONTEXT_OFF: "this context's user_fact_mark setting is off",
     BLOCKED_PLAN: (
         "the plan of this context's workspace does not include the user_fact_mark feature "
         "(USER_FACT_MARK_REQUIRE_PLAN is on)"
@@ -83,6 +87,7 @@ STOPPED_CAP = "cap"
 STOPPED_NO_PROVIDER = "no_provider"
 STOPPED_MARK_OFF = "mark_off"
 STOPPED_LANE_OFF = "lane_off"
+STOPPED_CONTEXT_OFF = "context_off"
 STOPPED_PLAN = "plan"
 STOPPED_JUDGE_FAILING = "judge_failing"
 STOPPED_VECTOR_STORE = "vector_store"
@@ -95,6 +100,7 @@ STOPPED_TEXT: dict[str, str] = {
     STOPPED_NO_PROVIDER: "no judge provider is configured for this deployment",
     STOPPED_MARK_OFF: BLOCKED_TEXT[BLOCKED_MARK_OFF],
     STOPPED_LANE_OFF: "user_facts_lane was turned off for this context",
+    STOPPED_CONTEXT_OFF: "this context's user_fact_mark setting was turned off",
     STOPPED_PLAN: BLOCKED_TEXT[BLOCKED_PLAN],
     STOPPED_JUDGE_FAILING: (
         f"{MAX_CONSECUTIVE_FAILURES} judge calls in a row got no answer "
@@ -126,6 +132,7 @@ RUN_STOPS: dict[str, str] = {
     "capped": STOPPED_CAP,
     "no_provider": STOPPED_NO_PROVIDER,
     "lane_off": STOPPED_LANE_OFF,
+    "context_off": STOPPED_CONTEXT_OFF,
     "plan": STOPPED_PLAN,
     "off": STOPPED_MARK_OFF,
 }
@@ -300,8 +307,9 @@ async def _blocked(db: AsyncSession, context_id: UUID) -> str | None:
     judgement checks it, or ``None``. A failed plan read raises."""
     if not user_fact_mark.mark_enabled():
         return BLOCKED_MARK_OFF
-    if not await user_fact_mark._lane_on(db, context_id):
-        return BLOCKED_LANE_OFF
+    block = await user_fact_mark.context_block(db, context_id)
+    if block is not None:
+        return block  # "lane_off" | "context_off": the BLOCKED_* values
     if not await user_fact_mark_policy.mark_runs_for_context(db, context_id):
         return BLOCKED_PLAN
     return None

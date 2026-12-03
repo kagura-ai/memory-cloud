@@ -217,6 +217,9 @@ export interface ContextSearchConfig {
   // fact memories only, no text goes to the judge model); null when the
   // server could not tell. Optional — a backend predating it omits it.
   user_fact_mark_state?: UserFactMarkState | null;
+  // #3095: the context's stored user-fact mark setting. Optional — a backend
+  // predating it omits it, and the checkbox is then not shown.
+  user_fact_mark?: ContextUserFactMark;
   created_at: string;
   updated_at: string;
 }
@@ -226,8 +229,12 @@ export type ContentChunksDisabledReason =
   "permission" | "unsupported" | "plan" | "cap";
 
 /** #3076: whether the deployment runs the user-fact mark for a context's
- * workspace (off / on / plan). */
-export type UserFactMarkState = "off" | "on" | "plan";
+ * workspace (off / on / plan). #3095: `context_off` — the mark is available
+ * and this context's setting is off. */
+export type UserFactMarkState = "off" | "on" | "plan" | "context_off";
+
+/** #3095: a context's user-fact mark setting. */
+export type ContextUserFactMark = "auto" | "off";
 
 /** #2980: a context's fusion setting. */
 export type ContextFusion = "auto" | "rrf" | "weighted";
@@ -248,6 +255,8 @@ export interface ContextSearchConfigUpdate {
   fusion?: ContextFusion;
   /** #3014: sent only when the user changed it (optional on the server). */
   user_facts_lane?: boolean;
+  /** #3095: sent only when the user changed it (optional on the server). */
+  user_fact_mark?: ContextUserFactMark;
 }
 
 /**

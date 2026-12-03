@@ -35,7 +35,12 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.qdrant import search_memories_qdrant
-from models.memory import EDGE_ORIGIN_SEMANTIC, Memory, NeuralMemoryEdge
+from models.memory import (
+    EDGE_ORIGIN_SEMANTIC,
+    Memory,
+    NeuralMemoryEdge,
+    not_turn_row_predicate,
+)
 from repositories.neural_edge import (
     EDGE_DISCOVERY_SOURCE,
     TAG_COOCCURRENCE_SEED_MAX_WEIGHT,
@@ -722,6 +727,9 @@ class EdgeDiscoveryPhase(EmbeddingSpendTracker):
                 Memory.user_id == user_id,
                 Memory.deleted_at.is_(None),
                 Memory.embedding_status == "success",
+                # #3091: a stored conversation turn would spend the judge
+                # budget, and the edges it got would not keep it.
+                not_turn_row_predicate(),
             )
             .order_by(func.random())
             .limit(sample_size)

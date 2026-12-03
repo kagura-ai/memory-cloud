@@ -25,7 +25,7 @@ from config.constants import (
 )
 from db.base import get_db
 from db.graph_learning_lock import lock_graph_learning
-from models.memory import GraphMemory
+from models.memory import TURN_SOURCE, GraphMemory
 from neural.config import NeuralMemoryConfig
 from neural.decay import DecayManager
 from repositories.graph import GraphRepository
@@ -235,6 +235,10 @@ async def consolidation_task() -> JobResult:
                         # of it).
                         if resource_owned:
                             total_resource_skipped += 1
+                            continue
+                        # #3091: a stored conversation turn keeps its scope;
+                        # its own retention decides its lifecycle.
+                        if memory.source == TURN_SOURCE:
                             continue
                         age_days = (utcnow() - memory.created_at).days
 

@@ -392,6 +392,7 @@ class ContextSearchConfigRepository:
         # #3014: the user facts lane off, passed explicitly like the reinforce
         # knobs below; #3068: only when asked, on the chunk flag's rule.
         lane_reset: dict[str, bool] = {"user_facts_lane": False} if reset_user_facts_lane else {}
+        # #3095: user_fact_mark is not reset (see the route).
         defaults = ContextSearchConfigUpdate(
             semantic_weight=DEFAULT_SEMANTIC_WEIGHT,
             bm25_weight=DEFAULT_BM25_WEIGHT,

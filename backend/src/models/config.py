@@ -43,6 +43,9 @@ DEFAULT_BM25_WEIGHT = 0.4
 # Issue #2980: the stored values of ``ContextSearchConfig.fusion``.
 CONTEXT_FUSION_VALUES = ("auto", "rrf", "weighted")
 
+# Issue #3095: the stored values of ContextSearchConfig.user_fact_mark.
+CONTEXT_USER_FACT_MARK_VALUES = ("auto", "off")
+
 
 class ConfigOverride(Base):
     """Runtime configuration override.
@@ -86,6 +89,8 @@ class ContextSearchConfig(Base):
         fusion: How a hybrid search fuses its two legs: 'auto' (default),
             'rrf' or 'weighted' (Issue #2980)
         user_facts_lane: Whether recall adds the user facts lane (Issue #3014)
+        user_fact_mark: The context's user-fact mark setting, 'auto' (default)
+            or 'off' (Issue #3095)
         created_at: Creation timestamp
         updated_at: Last update timestamp
     """
@@ -202,15 +207,21 @@ class ContextSearchConfig(Base):
         UUID(as_uuid=True), nullable=True
     )
 
-    # #3077: `llm_selector_enabled` and `llm_selector_enabled_at` are still columns of
-    # the table until the release after v0.192.0 drops them; not mapped, never read or written.
-
     # Issue #3014: the user facts lane. When true, a recall of this context
     # also runs one fixed search over its 'fact' memories and returns up to
     # two of them under ``user_facts`` (services.user_facts_lane). Off by
     # default.
     user_facts_lane: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default="false", default=False
+    )
+
+    # Issue #3095: the user-fact mark for this context. 'auto' (default): the
+    # mark runs while user_facts_lane is on, where the deployment and the plan
+    # run it. 'off': no memory of this context is sent to the judge model for
+    # the mark and the lane reads 'fact' rows only; stored marks are kept and
+    # not read (services.user_fact_mark_policy).
+    user_fact_mark: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="auto", default="auto"
     )
 
     # Issue #2098: when the embedding route last changed through the migration
@@ -258,6 +269,10 @@ class ContextSearchConfig(Base):
         CheckConstraint(
             "fusion IN ('auto', 'rrf', 'weighted')",
             name="fusion_check",
+        ),
+        CheckConstraint(
+            "user_fact_mark IN ('auto', 'off')",
+            name="user_fact_mark_check",
         ),
         # Issue #2107: the reconciler reads only the contexts with a gap.
         Index(

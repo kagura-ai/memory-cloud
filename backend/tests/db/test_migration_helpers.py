@@ -370,3 +370,44 @@ def test_the_f70_floor_matches_f70_itself() -> None:
 def test_env_py_keeps_the_starting_heads() -> None:
     text = ENV_PY.read_text(encoding="utf-8")
     assert "config.attributes[STARTING_HEADS_ATTRIBUTE] = context.get_context()" in text
+
+
+def test_every_downgrade_above_f72_checks_the_floors_first() -> None:
+    """The module rule: the downgrade of every revision above f72 calls
+    ``check_downgrade_floors()`` as its first statement, so a command that
+    would reach a refusal further down refuses before any revision above it
+    changes anything, whatever commits a later revision adds."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    script = ScriptDirectory.from_config(Config(str(ALEMBIC_INI)))
+    above = []
+    for rev in script.walk_revisions("base", "heads"):
+        if rev.revision == F72:
+            break
+        above.append(rev)
+    assert above, "no revision above f72"
+
+    missing = []
+    for rev in above:
+        assert rev.path is not None
+        tree = ast.parse(Path(rev.path).read_text(encoding="utf-8"))
+        (downgrade,) = (
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "downgrade"
+        )
+        body = [
+            stmt
+            for stmt in downgrade.body
+            if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+        ]
+        first = body[0] if body else None
+        if not (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Call)
+            and isinstance(first.value.func, ast.Name)
+            and first.value.func.id == "check_downgrade_floors"
+        ):
+            missing.append(rev.revision)
+    assert missing == []
