@@ -37,14 +37,16 @@ depends_on: str | None = None
 
 _TABLE = "contexts"
 # Byte-identical to the CheckConstraints of models.auth.Context (pinned by the model test).
+_RETENTION_CHECK = (
+    "turn_retention_days IS NULL OR (turn_retention_days >= 1 AND turn_retention_days <= 365)"
+)
+_PRIVATE_CHECK = (
+    "NOT store_turns OR (is_private AND NOT is_public AND resource_id IS NULL "
+    "AND trust_tier = 'trusted')"
+)
 _CHECKS = {
-    "ck_contexts_turn_retention_days": (
-        "turn_retention_days IS NULL OR (turn_retention_days >= 1 AND turn_retention_days <= 365)"
-    ),
-    "ck_contexts_store_turns_private": (
-        "NOT store_turns OR (is_private AND NOT is_public AND resource_id IS NULL "
-        "AND trust_tier = 'trusted')"
-    ),
+    "ck_contexts_turn_retention_days": _RETENTION_CHECK,
+    "ck_contexts_store_turns_private": _PRIVATE_CHECK,
 }
 
 
@@ -67,19 +69,24 @@ def upgrade() -> None:
     op.add_column(
         _TABLE, sa.Column("turn_retention_days", sa.Integer(), nullable=True), if_not_exists=True
     )
-    for name, expression in _CHECKS.items():
-        op.execute(sa.text(f"ALTER TABLE {_TABLE} DROP CONSTRAINT IF EXISTS {name}"))
-        op.execute(
-            sa.text(f"ALTER TABLE {_TABLE} ADD CONSTRAINT {name} CHECK ({expression}) NOT VALID")
-        )
-    for name in _CHECKS:
-        validate_constraint(_TABLE, name)
+    op.execute("ALTER TABLE contexts DROP CONSTRAINT IF EXISTS ck_contexts_turn_retention_days")
+    op.execute(
+        "ALTER TABLE contexts ADD CONSTRAINT ck_contexts_turn_retention_days "
+        f"CHECK ({_RETENTION_CHECK}) NOT VALID"
+    )
+    op.execute("ALTER TABLE contexts DROP CONSTRAINT IF EXISTS ck_contexts_store_turns_private")
+    op.execute(
+        "ALTER TABLE contexts ADD CONSTRAINT ck_contexts_store_turns_private "
+        f"CHECK ({_PRIVATE_CHECK}) NOT VALID"
+    )
+    validate_constraint(_TABLE, "ck_contexts_turn_retention_days")
+    validate_constraint(_TABLE, "ck_contexts_store_turns_private")
 
 
 def downgrade() -> None:
     check_downgrade_floors()
-    for name in _CHECKS:
-        op.execute(sa.text(f"ALTER TABLE {_TABLE} DROP CONSTRAINT IF EXISTS {name}"))
+    op.execute("ALTER TABLE contexts DROP CONSTRAINT IF EXISTS ck_contexts_turn_retention_days")
+    op.execute("ALTER TABLE contexts DROP CONSTRAINT IF EXISTS ck_contexts_store_turns_private")
     for column in (
         "turn_retention_days",
         "store_turns_changed_by",
