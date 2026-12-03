@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, timedelta
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
@@ -192,6 +192,25 @@ async def test_old_turns_go_and_young_ones_stay(world: TurnWorld, points) -> Non
     assert await _live(world, [young]) == {young}
 
 
+async def test_each_chunk_is_stamped_when_it_runs_not_at_the_run_start(
+    world: TurnWorld, points
+) -> None:
+    """A chunk committed late in a run must not carry a deleted_at older than
+    an ``until`` a client already got from ``changes_since``."""
+    _owner, _ws, ctx = await _setup(world)
+    turns = [await _turn(world, ctx, OLD + timedelta(minutes=i)) for i in range(3)]
+    run_start = utcnow() - timedelta(minutes=10)
+    before = utcnow()
+    with patch.object(turn_retention, "CHUNK", 2):
+        async with world.maker() as db:
+            await run_turn_retention(db, now=run_start)
+    assert await _removed(world, turns) == set(turns)
+    for mid in turns:
+        assert (await _row(world, mid)).deleted_at >= before
+    events = await _events(world, ctx)
+    assert events and all(e.occurred_at >= before.replace(tzinfo=UTC) for e in events)
+
+
 async def test_the_context_period_and_the_default(world: TurnWorld, points) -> None:
     _owner, _ws, short = await _setup(world, turn_retention_days=2)
     _owner2, _ws2, default = await _setup(world)
@@ -315,7 +334,7 @@ def test_the_outer_where_repeats_the_predicate() -> None:
     from sqlalchemy.dialects import postgresql
 
     stmt = turn_retention.expire_chunk_stmt(
-        workspace_id=uuid4(), context_id=uuid4(), cutoff=utcnow(), now=utcnow()
+        workspace_id=uuid4(), context_id=uuid4(), cutoff=utcnow(), deleted_at=utcnow()
     )
     sql = str(stmt.compile(dialect=postgresql.dialect()))
     assert sql.count("memories.user_fact IS NOT true") == 2

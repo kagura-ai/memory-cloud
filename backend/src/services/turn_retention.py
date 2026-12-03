@@ -50,7 +50,7 @@ from models.memory import (
     not_tool_triggered_predicate,
     turn_row_predicate,
 )
-from utils.datetime import to_utc_iso
+from utils.datetime import to_utc_iso, utcnow
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -116,7 +116,7 @@ def removable_predicate() -> ColumnElement[bool]:
 
 
 def expire_chunk_stmt(
-    *, workspace_id: UUID, context_id: UUID, cutoff: datetime, now: datetime
+    *, workspace_id: UUID, context_id: UUID, cutoff: datetime, deleted_at: datetime
 ) -> Any:
     """The UPDATE that removes one chunk, oldest first.
 
@@ -127,6 +127,10 @@ def expire_chunk_stmt(
     ``SKIP LOCKED ... LIMIT`` returns other rows. The UPDATE's WHERE evaluates
     :func:`removable_predicate` again on the locked row, so a row marked or
     pinned in between survives. ``updated_at`` is not touched.
+
+    ``deleted_at`` is the chunk's own time, not the run's start: a run commits
+    chunks for minutes, and a removal stamped earlier than its commit could
+    fall before an ``until`` that ``changes_since`` already handed out.
     """
     candidates = (
         select(Memory.id)
@@ -145,7 +149,7 @@ def expire_chunk_stmt(
     return (
         update(Memory)
         .where(Memory.id == candidates.c.id, removable_predicate())
-        .values(deleted_at=now, deleted_by=DELETED_BY_TURN_RETENTION)
+        .values(deleted_at=deleted_at, deleted_by=DELETED_BY_TURN_RETENTION)
         .returning(Memory.id, Memory.summary_embedding_id, Memory.user_fact)
         .execution_options(synchronize_session=False)
     )
@@ -161,7 +165,8 @@ async def run_turn_retention(
 
     Args:
         db: The session the run commits in (one transaction per chunk).
-        now: The run's start (naive UTC); the cutoffs and ``deleted_at``.
+        now: The run's start (naive UTC); the cutoffs and the event keys.
+            Each chunk stamps ``deleted_at`` and its event with its own time.
         deadline: ``time.monotonic()`` value after which no chunk starts
             (default: :data:`RUN_BUDGET_SECONDS` from now). Tests pin it.
 
@@ -251,10 +256,14 @@ async def _expire_context(
     service = MemoryService(db)
     while True:
         chunk_number += 1
+        stamp = utcnow()
         removed = (
             await db.execute(
                 expire_chunk_stmt(
-                    workspace_id=workspace_id, context_id=context_id, cutoff=cutoff, now=now
+                    workspace_id=workspace_id,
+                    context_id=context_id,
+                    cutoff=cutoff,
+                    deleted_at=stamp,
                 )
             )
         ).all()
@@ -275,7 +284,7 @@ async def _expire_context(
                 workspace_id=workspace_id,
                 context_id=context_id,
                 count=len(removed),
-                at=now,
+                at=stamp,
                 event_key=f"turn-retention:{context_id}:{run_key}:{chunk_number}",
             )
         await db.commit()
