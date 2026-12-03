@@ -166,10 +166,9 @@ def test_f75_round_trip_defaults_auto_without_locking_other_tables() -> None:
 
 def test_a_refused_downgrade_below_f72_from_f75_changes_nothing() -> None:
     """#3060's floor: a downgrade below f72 with a usage epoch above 0 is
-    refused by f74 / f73 before they change anything. From f75 the command
-    runs f75's downgrade first; it has no commit point, so the refusal rolls
-    it back with the rest: the stamp stays at f75 with the column and the
-    CHECK in place."""
+    refused before anything changes. From f75 the command runs f75's
+    downgrade first, and it checks the floors first: the stamp stays at f75
+    with the column and the CHECK in place."""
     _reset_alembic_state()
     engine = _sync_engine()
     try:

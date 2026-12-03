@@ -30,18 +30,18 @@ the daily cap like a first call and first reads the row again, so an edit, a
 change that makes the row ineligible or another judgement in between ends the
 retries. No database connection and no judgement slot is held while waiting.
 An answer, usable or not, is never retried. Only a live row of a context whose
-``user_facts_lane`` is on and whose ``user_fact_mark`` is ``auto`` (#3095)
-(and, where the deployment gates the mark by plan,
-``USER_FACT_MARK_REQUIRE_PLAN`` #3076, whose workspace's plan has the
-``user_fact_mark`` feature), not typed ``fact`` or ``time``, not a tool
-guardrail, not written by a connector, not a resource-indexer row and not a
-row carrying the erased-author marker, whose text was not judged already, and
-while the workspace's daily counter (``USER_FACT_MARK_MAX_CALLS_PER_DAY``,
-fail-closed) allows it. The writer's ``type`` is never changed and never sent
-to the model; the memory text goes only between the untrusted-content markers.
-The marks stored for a context whose ``user_fact_mark`` is set to ``off`` are
-kept and not read (the lane reads its ``fact`` rows only), and nothing of it
-is judged until the setting is ``auto`` again.
+``user_facts_lane`` is on and whose ``user_fact_mark`` is ``auto`` (#3095) (and,
+where the deployment gates the mark by plan, ``USER_FACT_MARK_REQUIRE_PLAN``
+#3076, whose workspace's plan has the ``user_fact_mark`` feature), not typed
+``fact`` or ``time``, not a tool guardrail, not written by a connector, not a
+resource-indexer row and not a row carrying the erased-author marker, whose
+text was not judged already, and while the workspace's daily counter
+(``USER_FACT_MARK_MAX_CALLS_PER_DAY``, fail-closed) allows it. The writer's
+``type`` is never changed and never sent to the model; the memory text goes
+only between the untrusted-content markers. The marks stored for a context
+whose ``user_fact_mark`` is set to ``off`` are kept and not read (the lane
+reads its ``fact`` rows only), and nothing of it is judged until the setting
+is ``auto`` again.
 
 Write order: every payload write of the mark happens inside one short
 transaction that holds the row ``FOR NO KEY UPDATE``, after the locked read and

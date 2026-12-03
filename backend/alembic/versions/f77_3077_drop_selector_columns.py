@@ -18,7 +18,9 @@ Re-runnable (``IF EXISTS`` / ``IF NOT EXISTS``).
 
 Downgrade adds both back as f06 created them (``BOOLEAN NOT NULL DEFAULT
 false``, a nullable ``TIMESTAMPTZ``); every row then reads off, the values
-stored before the upgrade are not restored.
+stored before the upgrade are not restored. When the command goes below a
+revision whose downgrade would refuse, it refuses first, before changing
+anything (``db.migration_helpers.check_downgrade_floors``).
 
 Revision ID: f77_3077_drop_selector_columns
 Revises: f76_3091_turn_rows_index
@@ -27,6 +29,7 @@ Revises: f76_3091_turn_rows_index
 import sqlalchemy as sa
 
 from alembic import op
+from db.migration_helpers import check_downgrade_floors
 
 revision: str = "f77_3077_drop_selector_columns"
 down_revision: str | None = "f76_3091_turn_rows_index"
@@ -42,6 +45,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    check_downgrade_floors()
     op.add_column(
         _TABLE,
         sa.Column(
