@@ -53,7 +53,7 @@ from db.qdrant import (
     get_qdrant_client,
 )
 from models.config import ContextSearchConfig
-from models.memory import Memory
+from models.memory import Memory, not_turn_row_predicate
 from utils.exceptions import ValidationError
 from utils.logger import get_logger
 
@@ -185,6 +185,8 @@ async def pull_memories_with_vectors(
         Memory.context_id == context_id,
         Memory.deleted_at.is_(None),
         Memory.embedding_status == "success",
+        # #3091: stored conversation turns never go to the analysis model.
+        not_turn_row_predicate(),
     ]
     if from_dt is not None:
         conditions.append(Memory.created_at >= from_dt)

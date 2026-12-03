@@ -471,6 +471,29 @@ class TestPullFilters:
         )
         assert [r.summary for r in result.memories] == ["live"]
 
+    async def test_stored_turns_excluded(self, db_session, workspace_id, context_id, patch_qdrant):
+        """#3091: a stored conversation turn is never sampled for the model."""
+        from models.memory import TURN_SOURCE
+
+        note = await _make_memory(
+            db_session, workspace_id=workspace_id, context_id=context_id, summary="note"
+        )
+        turn = await _make_memory(
+            db_session,
+            workspace_id=workspace_id,
+            context_id=context_id,
+            summary="turn",
+            mem_type="conversation",
+        )
+        turn.source = TURN_SOURCE
+        await db_session.flush()
+        patch_qdrant({str(note.id): [1.0], str(turn.id): [2.0]})
+
+        result = await pull_memories_with_vectors(
+            db_session, workspace_id=workspace_id, context_id=context_id
+        )
+        assert [r.summary for r in result.memories] == ["note"]
+
     async def test_from_dt_and_to_dt_window(
         self, db_session, workspace_id, context_id, patch_qdrant
     ):
