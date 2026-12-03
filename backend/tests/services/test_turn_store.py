@@ -1,7 +1,7 @@
 """The ``store_turns`` setting's pure rules (#3091), no database.
 
-1. The deployment switch cannot take effect while the retention job is not
-   in the code (``RETENTION_SWEEP_IN_CODE`` is False in this release).
+1. The deployment switch takes effect only with the retention job on
+   (``STORE_TURNS_ENABLED`` and ``TURN_RETENTION_SWEEP_ENABLED``).
 2. ``context_turn_state``: off / paused (deployment, plan) / on.
 3. ``item_turn_kind``: only the exact type ``conversation`` is a turn.
 4. ``check_turn_write``: no pin, guardrail, supersede or link on a turn.
@@ -79,28 +79,26 @@ class _Switches:
 
 
 class TestTheDeploymentSwitch:
-    def test_the_constant_is_false_in_this_release(self) -> None:
-        assert turn_store.RETENTION_SWEEP_IN_CODE is False
-
-    def test_the_switch_alone_does_not_take_effect(self) -> None:
-        settings = SimpleNamespace(store_turns_enabled=True)
+    @pytest.mark.parametrize(
+        ("store", "sweep", "expected"),
+        [(True, True, True), (True, False, False), (False, True, False), (False, False, False)],
+    )
+    def test_both_settings_are_needed(self, store, sweep, expected) -> None:
+        settings = SimpleNamespace(store_turns_enabled=store, turn_retention_sweep_enabled=sweep)
         with patch("config.settings.get_settings", return_value=settings):
-            assert turn_store.deployment_enabled() is False
+            assert turn_store.deployment_enabled() is expected
 
-    def test_both_on_take_effect(self) -> None:
-        settings = SimpleNamespace(store_turns_enabled=True)
-        with (
-            patch("config.settings.get_settings", return_value=settings),
-            patch.object(turn_store, "RETENTION_SWEEP_IN_CODE", True),
-        ):
-            assert turn_store.deployment_enabled() is True
+    def test_the_constant_is_gone(self) -> None:
+        assert not hasattr(turn_store, "RETENTION_SWEEP_IN_CODE")
 
     def test_the_startup_warning(self) -> None:
         with patch.object(turn_store.logger, "warning") as warning:
-            turn_store.warn_if_switch_ignored(SimpleNamespace(store_turns_enabled=True))
-            turn_store.warn_if_switch_ignored(SimpleNamespace(store_turns_enabled=False))
+            for store, sweep in ((True, False), (True, True), (False, False)):
+                turn_store.warn_if_paused_without_retention(
+                    SimpleNamespace(store_turns_enabled=store, turn_retention_sweep_enabled=sweep)
+                )
         assert warning.call_count == 1
-        assert warning.call_args.args[0] == "store_turns_switch_ignored"
+        assert warning.call_args.args[0] == "store_turns_paused_no_retention"
 
 
 # ------------------------------------------------------------------ 2

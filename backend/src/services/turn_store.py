@@ -50,10 +50,6 @@ logger = get_logger(__name__)
 TURN_NOTICE_VERSION = "1"
 #: The longest retention period a context can set (days).
 TURN_RETENTION_MAX_DAYS = 365
-#: Whether the retention job that removes old turns is part of this code.
-#: Until it is, the deployment switch cannot take effect (the setting cannot
-#: be turned on and no row is ever stamped). Removed when the job ships.
-RETENTION_SWEEP_IN_CODE = False
 
 #: ``details.reason`` of the 409 refusals.
 REASON_PRIVATE_ONLY = "store_turns_private_only"
@@ -88,19 +84,25 @@ EnableBlocker = Literal["deployment", "not_private", "share_key", "plan", "mark_
 
 def deployment_enabled() -> bool:
     """Whether this deployment stores conversation turns: the switch
-    ``STORE_TURNS_ENABLED`` and the retention job both present."""
+    ``STORE_TURNS_ENABLED`` and the retention job
+    (``TURN_RETENTION_SWEEP_ENABLED``) both on. A deployment that stops the
+    retention job pauses turn storage with it."""
     from config.settings import get_settings
 
-    return bool(get_settings().store_turns_enabled) and RETENTION_SWEEP_IN_CODE
+    settings = get_settings()
+    return bool(settings.store_turns_enabled) and bool(settings.turn_retention_sweep_enabled)
 
 
-def warn_if_switch_ignored(settings: Any) -> None:
-    """One startup warning when ``STORE_TURNS_ENABLED`` is set but cannot take
-    effect yet (called where the settings are first built)."""
-    if getattr(settings, "store_turns_enabled", False) and not RETENTION_SWEEP_IN_CODE:
+def warn_if_paused_without_retention(settings: Any) -> None:
+    """One startup warning when ``STORE_TURNS_ENABLED`` is set but the
+    retention job is off, so turn storage is paused (called where the
+    settings are first built)."""
+    if getattr(settings, "store_turns_enabled", False) and not getattr(
+        settings, "turn_retention_sweep_enabled", True
+    ):
         logger.warning(
-            "store_turns_switch_ignored",
-            reason="the retention job for stored turns is not part of this release",
+            "store_turns_paused_no_retention",
+            reason="TURN_RETENTION_SWEEP_ENABLED is off",
         )
 
 

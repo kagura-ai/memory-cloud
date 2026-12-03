@@ -14,8 +14,7 @@
     picked successor turn the setting off (a dry run changes nothing); a
     context that never had it keeps its stamps NULL.
 
-The deployment switch cannot take effect in this release, so the tests turn
-it on by patching ``turn_store.deployment_enabled`` (and the mark's switch).
+The tests turn the deployment switch on by patching ``turn_store.deployment_enabled`` (and the mark's switch).
 Every row is committed through sessions of the test's own and deleted by id.
 Not executed in the local unit run — needs the DB container.
 """

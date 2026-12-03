@@ -18,9 +18,8 @@
     refuses the write (``store_turns_changed``), no row.
 42. A guard waits for a turn write in flight and then counts its row.
 
-The deployment switch cannot take effect in this release: the tests turn it
-on by patching ``turn_store.deployment_enabled`` and the mark's switch. Rows
-are committed and deleted by id; the day counters live in the private Redis.
+The tests turn the deployment switch on by patching
+``turn_store.deployment_enabled`` and the mark's switch. Rows are committed and deleted by id; the day counters live in the private Redis.
 Not executed in the local unit run — needs the DB container and Redis.
 """
 

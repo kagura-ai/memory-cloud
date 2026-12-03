@@ -36,10 +36,10 @@ from models.auth import (
     Context,
     Workspace,
 )
+from services import turn_store
 from services.memory_counts import count_live_memories, count_live_turns
 from services.permission_service import PermissionService
 from services.plan_suspension import suspended_features
-from services.turn_store import deployment_enabled
 from utils.logger import get_logger
 from utils.plan_resolver import tier_owned_workspace_cap
 
@@ -260,7 +260,7 @@ async def get_workspace_plan(
         can_downgrade=current_index > 0,
         suspended=await suspended_features(db, workspace),
         turn_memory_count=turn_memory_count,
-        store_turns_available=deployment_enabled(),
+        store_turns_available=turn_store.deployment_enabled(),
     )
 
 

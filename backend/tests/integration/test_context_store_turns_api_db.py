@@ -15,8 +15,10 @@
     same three states for ``POST /config/share-keys``.
 22. ``merge_contexts`` with it as source or target.
 
-The deployment switch cannot take effect in this release: the tests turn it
-on by patching ``turn_store.deployment_enabled`` and the mark's switch.
+Most tests turn the deployment switch on by patching
+``turn_store.deployment_enabled`` and the mark's switch; the two slice C
+tests at the end set the real settings (``STORE_TURNS_ENABLED`` and
+``TURN_RETENTION_SWEEP_ENABLED``).
 Not executed in the local unit run — needs the DB container.
 """
 
@@ -368,3 +370,66 @@ async def test_a_connector_target_is_refused(world: TurnWorld, available) -> Non
         await db.rollback()
     async with world.maker() as db:
         assert (await db.get(Context, ctx)).store_turns is True
+
+
+# ---------------------------------------------------------------- C.16
+
+
+@contextlib.contextmanager
+def _deployment(*, sweep: bool):
+    """The real switches (no patch of ``deployment_enabled``): the store-turns
+    switch on, the retention job as given, the mark running."""
+    from config.settings import get_settings
+
+    settings = get_settings()
+    with (
+        patch.object(settings, "store_turns_enabled", True),
+        patch.object(settings, "turn_retention_sweep_enabled", sweep),
+        patch("services.user_fact_mark.mark_enabled", return_value=True),
+        patch("services.memory_service.process_pending_embedding", new=AsyncMock()),
+    ):
+        yield
+
+
+async def _write_turn(world: TurnWorld, user: str, ctx: UUID):
+    from models.schemas import RememberRequest
+    from services.memory_service import MemoryService
+
+    async with world.maker() as db:
+        return await MemoryService(db).remember(
+            RememberRequest(
+                summary="The user asked about trains.", content="t", type="conversation"
+            ),
+            user,
+            current_context_id=ctx,
+        )
+
+
+async def test_the_switch_takes_effect_with_the_retention_job(world: TurnWorld) -> None:
+    """#3091 slice C: both settings on, the setting turns on and a
+    ``conversation`` write is a stored turn."""
+    from models.memory import TURN_SOURCE
+
+    owner, _ws, ctx = await _setup(world)
+    with _deployment(sweep=True):
+        await _turn_on(world, owner, ctx)
+        response = await _write_turn(world, owner, ctx)
+    async with world.maker() as db:
+        row = await db.get(Memory, response.memory_id)
+    assert row is not None and row.source == TURN_SOURCE
+
+
+async def test_the_retention_job_off_pauses_turn_storage(world: TurnWorld) -> None:
+    from utils.exceptions import FeatureNotAvailableError
+
+    owner, _ws, ctx = await _setup(world)
+    with _deployment(sweep=False):
+        r = await _put(world, owner, ctx, {"enabled": True, "ack": "1"})
+        assert r.status_code == 403
+        assert "FEAT-001" in r.text and "deployment" in r.text
+    other_owner, _ws2, on_ctx = await _setup(world)
+    with _deployment(sweep=True):
+        await _turn_on(world, other_owner, on_ctx)
+    with _deployment(sweep=False), pytest.raises(FeatureNotAvailableError) as exc:
+        await _write_turn(world, other_owner, on_ctx)
+    assert exc.value.details["store_turns_paused"] == "deployment"

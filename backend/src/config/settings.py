@@ -2076,8 +2076,9 @@ class Settings(BaseSettings):
     )
 
     # #3091: stored conversation turns (services.turn_store). The switch takes
-    # effect only together with the retention job; until that ships it is
-    # ignored with a startup warning (``store_turns_switch_ignored``).
+    # effect only together with the retention job (turn_retention_sweep_enabled);
+    # with the job off turn storage is paused, with a startup warning
+    # (``store_turns_paused_no_retention``).
     store_turns_enabled: bool = Field(
         default=False,
         description=(
@@ -3595,11 +3596,11 @@ def get_settings() -> Settings:
 
         ensure_settings_overrides(settings)
         _settings = settings
-        # #3091: the switch cannot take effect before the retention job ships.
+        # #3091: the switch takes effect only with the retention job on.
         # turn_store is imported only when the switch is set.
         if settings.store_turns_enabled:
-            from services.turn_store import warn_if_switch_ignored
+            from services.turn_store import warn_if_paused_without_retention
 
-            warn_if_switch_ignored(settings)
+            warn_if_paused_without_retention(settings)
 
     return _settings
