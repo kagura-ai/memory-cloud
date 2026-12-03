@@ -64,10 +64,34 @@ describe("(authenticated)/error.tsx", () => {
   it("renders the boundary when a child throws", () => {
     renderBoundary();
     expect(screen.queryByText("page content")).toBeNull();
+    expect(
+      screen.getByRole("heading", { level: 1, name: en.errors.boundary.title }),
+    ).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(
-      en.errors.boundary.title,
+      en.errors.boundary.description,
     );
-    expect(screen.getByText(en.errors.boundary.description)).toBeInTheDocument();
+  });
+
+  it("moves the keyboard focus to the heading", () => {
+    renderBoundary();
+    expect(
+      screen.getByRole("heading", { level: 1, name: en.errors.boundary.title }),
+    ).toHaveFocus();
+  });
+
+  it("try again uses retry (refetch, then reset) when the framework passes it", () => {
+    const retry = vi.fn();
+    const reset = vi.fn();
+    render(
+      <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
+        <AuthenticatedError error={new Error(SECRET)} reset={reset} retry={retry} />
+      </NextIntlClientProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: en.errors.boundary.retry }),
+    );
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(reset).not.toHaveBeenCalled();
   });
 
   it("retry calls reset and renders the child again", () => {

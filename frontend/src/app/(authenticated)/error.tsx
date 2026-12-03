@@ -16,15 +16,18 @@ import { ClientErrorFallback } from "@/components/common/ClientErrorFallback";
 export default function AuthenticatedError({
   error,
   reset,
+  retry,
 }: {
   error: unknown;
   reset: () => void;
+  /** Refetches the segment, then resets (absent in older framework versions). */
+  retry?: () => void;
 }) {
   const t = useTranslations("errors.boundary");
   return (
     <ClientErrorFallback
       error={error}
-      reset={reset}
+      reset={retry ?? reset}
       boundary="segment"
       copy={{
         title: t("title"),

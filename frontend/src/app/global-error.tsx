@@ -34,9 +34,12 @@ function storedLocale(): Locale {
 export default function GlobalError({
   error,
   reset,
+  retry,
 }: {
   error: unknown;
   reset: () => void;
+  /** Refreshes the router, then resets (absent in older framework versions). */
+  retry?: () => void;
 }) {
   // The server render and the first client render use the default locale;
   // the stored one follows without a hydration mismatch.
@@ -57,7 +60,7 @@ export default function GlobalError({
         <title>{t("title")}</title>
         <ClientErrorFallback
           error={error}
-          reset={reset}
+          reset={retry ?? reset}
           boundary="global"
           copy={{
             title: t("title"),

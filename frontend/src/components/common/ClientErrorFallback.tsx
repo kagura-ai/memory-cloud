@@ -5,14 +5,16 @@
  *
  * It records the error once (see `recordClientError`), offers a retry, and
  * shows the error's digest when there is one so a user can quote it in a
- * report. The thrown value's message and stack are never rendered: they go to
- * the browser console only.
+ * report. Its title is the page's heading and takes the keyboard focus, since
+ * the page that held the focus (and its own heading) is gone. The thrown
+ * value's message and stack are never rendered: they go to the browser
+ * console only.
  *
  * It takes its copy as props because `global-error.tsx` renders outside the
  * i18n provider and resolves its strings on its own.
  */
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { RotateCcw } from "lucide-react";
 import { ErrorBanner } from "@/components/common/ErrorBanner";
 import { Button } from "@/components/ui/button";
@@ -46,18 +48,25 @@ export function ClientErrorFallback({
   copy,
   extraAction,
 }: ClientErrorFallbackProps) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
   useEffect(() => {
     recordClientError(error, boundary);
+    headingRef.current?.focus();
   }, [error, boundary]);
 
   const digest = errorDigest(error);
 
   return (
     <div className="mx-auto max-w-2xl py-6" data-testid="client-error-fallback">
-      <ErrorBanner error={copy.title} className="mb-4" />
-      <p className="text-sm text-gray-700 dark:text-gray-300">
-        {copy.description}
-      </p>
+      <h1
+        ref={headingRef}
+        tabIndex={-1}
+        className="mb-4 text-xl font-semibold text-gray-900 outline-none dark:text-gray-100"
+      >
+        {copy.title}
+      </h1>
+      <ErrorBanner error={copy.description} />
       {digest && (
         <p
           className="mt-3 text-xs text-gray-600 dark:text-gray-400"

@@ -58,9 +58,9 @@ describe("global-error.tsx", () => {
   it("renders the boundary in English by default", () => {
     renderBoundary();
     expect(screen.queryByText("app content")).toBeNull();
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      en.errors.boundary.title,
-    );
+    expect(
+      screen.getByRole("heading", { level: 1, name: en.errors.boundary.title }),
+    ).toHaveFocus();
     expect(
       screen.getByRole("link", { name: en.errors.boundary.home }),
     ).toHaveAttribute("href", "/");
@@ -69,9 +69,9 @@ describe("global-error.tsx", () => {
   it("uses the locale stored in this browser", () => {
     localStorage.setItem("kagura_locale", "ja");
     renderBoundary();
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      ja.errors.boundary.title,
-    );
+    expect(
+      screen.getByRole("heading", { level: 1, name: ja.errors.boundary.title }),
+    ).toBeInTheDocument();
   });
 
   it("falls back to English when storage cannot be read", () => {
@@ -79,9 +79,20 @@ describe("global-error.tsx", () => {
       throw new Error("blocked");
     });
     renderBoundary();
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      en.errors.boundary.title,
+    expect(
+      screen.getByRole("heading", { level: 1, name: en.errors.boundary.title }),
+    ).toHaveFocus();
+  });
+
+  it("try again uses retry (refresh, then reset) when the framework passes it", () => {
+    const retry = vi.fn();
+    const reset = vi.fn();
+    render(<GlobalError error={new Error(SECRET)} reset={reset} retry={retry} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: en.errors.boundary.retry }),
     );
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(reset).not.toHaveBeenCalled();
   });
 
   it("retry calls reset and renders the child again", () => {
