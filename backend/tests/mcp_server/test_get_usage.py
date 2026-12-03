@@ -10,6 +10,14 @@ from mcp_server.tools.usage import handle_get_usage
 
 
 @pytest.fixture(autouse=True)
+def _no_stored_turns():
+    """#3091: the stored-turn count reads the database; these mocked sessions
+    script the four queries get_usage made before it."""
+    with patch("services.memory_counts.count_live_turns", AsyncMock(return_value=0)):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def workspace_member():
     """The caller is a member of the session workspace (#2928).
 
@@ -76,6 +84,7 @@ class TestGetUsage:
             "mcp_calls_per_day": mcp_calls,
             "max_contexts": max_contexts,
             "max_members": max_members,
+            "turn_memory_limit": memory_limit,  # #3091
         }
 
     @pytest.mark.asyncio
@@ -261,6 +270,7 @@ class TestGetUsageCapacityLock:
             "mcp_calls_per_day": 100,
             "max_contexts": 3,
             "max_members": 1,
+            "turn_memory_limit": 1000,  # #3091
         }
         with (
             patch("db.base.get_db", new=mock_get_db),

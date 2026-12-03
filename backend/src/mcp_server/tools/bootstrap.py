@@ -199,6 +199,12 @@ async def handle_bootstrap(
         return _error_response("validation_error", e.message, received=e.received)
     except ValueError as e:
         return _error_response("validation_error", str(e))
+    # #3091: the changes component leaves stored conversation turns out unless asked.
+    include_turns = args.get("include_turns")
+    if include_turns is None:
+        include_turns = False
+    if not isinstance(include_turns, bool):
+        return _error_response("validation_error", "include_turns must be a boolean.")
     try:
         reply_format = resolve_format(requested_format, max_chars)
     except ValueError as e:
@@ -259,6 +265,7 @@ async def handle_bootstrap(
                     max_chars=budget,
                     guardrails_provider=partial(_guardrails_field, db, user_id, context),
                     format=reply_format,
+                    include_turns=include_turns,
                 ),
                 operation_name="bootstrap",
             )

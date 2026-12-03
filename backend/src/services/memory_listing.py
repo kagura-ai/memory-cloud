@@ -39,10 +39,12 @@ from db.qdrant import _MAX_FILTER_TAGS, any_tag_spellings, widened_tag_groups
 from models.auth import CONTEXT_TRUST_TIER_TRUSTED, Context
 from models.memory import (
     EDGE_TYPE_SUPERSEDES,
+    MEMORY_TYPE_CONVERSATION,
     SOURCE_TYPE_CONNECTOR,
     Memory,
     MemoryRevision,
     NeuralMemoryEdge,
+    not_turn_row_predicate,
 )
 from services.agent_binding_service import binding_memory_sql_predicate
 from services.identity_link_service import owned_by
@@ -495,11 +497,22 @@ def recall_trust_predicates(filters: Mapping[str, Any] | None) -> list[ColumnEle
     return []
 
 
+def names_turn_type(value: Any) -> bool:
+    """Whether a ``type`` filter names the stored-turn type (#3091): the string
+    ``conversation`` or a list that contains it."""
+    if isinstance(value, str):
+        return value == MEMORY_TYPE_CONVERSATION
+    if isinstance(value, (list, tuple)):
+        return MEMORY_TYPE_CONVERSATION in value
+    return False
+
+
 def listing_scope(
     *,
     context_id: UUID,
     owner_user_id: str | None,
     binding: ColumnElement[bool] | None,
+    include_turns: bool = False,
 ) -> list[ColumnElement[bool]]:
     """The rows a list of one context may show, before any filter (#3022).
 
@@ -508,11 +521,14 @@ def listing_scope(
     when the caller is bound (the caller awaits
     ``binding_memory_sql_predicate`` and passes the result). The MCP list, the
     REST list of one context and the never-delivered count all scope with it.
+    Stored conversation turns are left out unless ``include_turns`` (#3091).
     """
     where: list[ColumnElement[bool]] = [
         Memory.deleted_at.is_(None),
         Memory.context_id == context_id,
     ]
+    if not include_turns:
+        where.append(not_turn_row_predicate())
     if owner_user_id is not None:
         where.append(owned_by(Memory.user_id, owner_user_id))
     if binding is not None:
@@ -562,6 +578,7 @@ async def list_memories(
     offset: int = 0,
     limit: int = DEFAULT_LIMIT,
     viewer_user_id: str | None = None,
+    include_turns: bool = False,
 ) -> ListPage:
     """Every live memory of ``context_id`` matching ``filters``, ordered and paged.
 
@@ -578,7 +595,10 @@ async def list_memories(
         raise ValueError("direction must be 'asc' or 'desc'")
     binding = await binding_memory_sql_predicate(db)
     where: list[Any] = listing_scope(
-        context_id=context_id, owner_user_id=owner_user_id, binding=binding
+        context_id=context_id,
+        owner_user_id=owner_user_id,
+        binding=binding,
+        include_turns=include_turns,
     )
     # The handler compiles before it opens a session, so a bad filter costs no
     # database round trip; other callers may still pass the raw dict.
@@ -675,6 +695,7 @@ async def changes_since(
     cursor: str | None = None,
     limit: int = DEFAULT_LIMIT,
     trusted_only: bool = False,
+    include_turns: bool = False,
 ) -> ChangePage:
     """The context's memory-level change log in ``[since, until)``, oldest first.
 
@@ -708,6 +729,9 @@ async def changes_since(
     if until is not None and until <= since:
         raise ValueError("until must be later than since")
     common: list[Any] = [Memory.context_id == context_id]
+    if not include_turns:
+        # #3091: stored conversation turns are left out unless asked for.
+        common.append(not_turn_row_predicate())
     if owner_user_id is not None:
         common.append(owned_by(Memory.user_id, owner_user_id))
     if trusted_only:
@@ -817,6 +841,7 @@ async def changes_in_session(
     kinds: tuple[str, ...] = SESSION_KINDS,
     cursor: str | None = None,
     limit: int = DEFAULT_LIMIT,
+    include_turns: bool = False,
 ) -> ChangePage:
     """One session's write events in the context in ``[since, until)``, oldest first (#2044).
 
@@ -861,6 +886,8 @@ async def changes_in_session(
         where.append(
             principal_predicate(MemoryRevision.actor_user_id, MemoryRevision.agent_id, principal)
         )
+    if not include_turns:
+        where.append(not_turn_row_predicate())  # #3091
     if owner_user_id is not None:
         where.append(owned_by(Memory.user_id, owner_user_id))
     binding = await binding_memory_sql_predicate(db)

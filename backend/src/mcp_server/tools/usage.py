@@ -17,6 +17,15 @@ from mcp_server.tools._helpers import (
 )
 
 
+def _turn_memories(used: int, limit: int, available: bool) -> dict[str, Any]:
+    """#3091: the stored-turn pool, when the deployment stores turns or the
+    workspace holds some."""
+    if not available and used == 0:
+        return {}
+    pct = round(used / limit * 100, 1) if limit > 0 else 0
+    return {"turn_memories": {"used": used, "limit": limit, "percentage": pct}}
+
+
 async def handle_get_usage(
     args: dict[str, Any], user_id: str, workspace_id: UUID | None
 ) -> list[TextContent]:
@@ -33,8 +42,9 @@ async def handle_get_usage(
     from models.auth import Context, Workspace, WorkspaceMember
     from services.capacity_lock import capacity_lock_state
     from services.effective_quota_service import EffectiveQuotaService
-    from services.memory_counts import count_live_memories
+    from services.memory_counts import count_live_memories, count_live_turns
     from services.quota_service import QuotaService
+    from services.turn_store import deployment_enabled
 
     start_time = time.time()
 
@@ -57,6 +67,7 @@ async def handle_get_usage(
                 return _error_response("workspace_not_found", f"Workspace {workspace_id} not found")
 
             memory_count = await count_live_memories(db, workspace_id)
+            turn_count = await count_live_turns(db, workspace_id)  # #3091
 
             ctx_result = await db.execute(
                 select(func.count(Context.id)).where(
@@ -110,6 +121,7 @@ async def handle_get_usage(
                     "limit": quotas["mcp_calls_per_day"],
                 },
                 capacity_lock=capacity_lock,
+                **_turn_memories(turn_count, quotas["turn_memory_limit"], deployment_enabled()),
             )
 
         except Exception as e:

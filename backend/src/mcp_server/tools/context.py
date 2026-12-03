@@ -197,6 +197,12 @@ async def handle_get_context_info(
                         **({"user_fact_mark_state": mark_state} if mark_state is not None else {}),
                     },
                 }
+                # #3091: present only while the context stores turns.
+                from services.turn_store import store_turns_block
+
+                turns_block = await store_turns_block(db, current_context)
+                if turns_block is not None:
+                    context_data["store_turns"] = turns_block
 
             workspace_data = None
             if workspace:
@@ -211,6 +217,16 @@ async def handle_get_context_info(
                 "working_memories": result.working_count,
                 "persistent_memories": result.persistent_count,
             }
+            if current_context:
+                # #3091: the context's live stored turns (in total_memories
+                # too), when there are any.
+                from services.memory_counts import count_live_turns_in_context
+
+                turn_count = await count_live_turns_in_context(
+                    db, current_context.workspace_id, current_context.id
+                )
+                if turn_count > 0:
+                    stats_data["turn_memories"] = turn_count
             if include_details:
                 by_type, by_type_truncated, total_types = _cap_by_type(result.by_type)
                 details: dict[str, Any] = {

@@ -38,6 +38,7 @@ from services.memory_listing import (
     compile_memory_filters,
     encode_change_cursor,
     list_memories,
+    names_turn_type,
 )
 from utils.datetime import parse_iso8601_to_aware, to_naive_utc, to_utc_iso
 from utils.event_dates import event_dates_from_details, event_fields
@@ -133,11 +134,22 @@ async def handle_list(
         max_chars = parse_max_chars(args.get("max_chars"))
     except BudgetArgumentError as e:
         return _error_response("validation_error", e.message, received=e.received)
+    # #3091: filters.include_turns (a boolean) lists stored conversation
+    # turns too; so does a type filter that names their type.
+    filters = args.get("filters")
+    include_turns = False
+    if isinstance(filters, dict) and "include_turns" in filters:
+        filters = dict(filters)
+        include_turns = filters.pop("include_turns")
+        if not isinstance(include_turns, bool):
+            return _error_response("validation_error", "filters.include_turns must be a boolean.")
     try:
         # Pure: a bad filter is refused before any database round trip.
-        predicates = compile_memory_filters(args.get("filters"), viewer_user_id=user_id)
+        predicates = compile_memory_filters(filters, viewer_user_id=user_id)
     except ValueError as e:
         return _error_response("validation_error", str(e))
+    if isinstance(filters, dict):
+        include_turns = include_turns or names_turn_type(filters.get("type"))
     start = time.time()
     async for db in get_db():
         context_id: UUID | None = None
@@ -155,6 +167,7 @@ async def handle_list(
                     direction=direction,
                     offset=offset,
                     limit=limit,
+                    include_turns=include_turns,
                 ),
                 operation_name="list",
             )
@@ -259,6 +272,12 @@ async def handle_changes_since(
         by_me = False
     if not isinstance(by_me, bool):
         return _error_response("validation_error", "by_me must be a boolean.")
+    # #3091: stored conversation turns are left out unless asked for.
+    include_turns = args.get("include_turns")
+    if include_turns is None:
+        include_turns = False
+    if not isinstance(include_turns, bool):
+        return _error_response("validation_error", "include_turns must be a boolean.")
     kinds_or_error = _parse_kinds(args.get("kinds"), session=session_id is not None or by_me)
     if not isinstance(kinds_or_error, tuple):
         return kinds_or_error
@@ -312,6 +331,7 @@ async def handle_changes_since(
                     kinds=kinds,
                     cursor=cursor or None,
                     limit=limit,
+                    include_turns=include_turns,
                 )
             else:
                 lane = changes_since(
@@ -323,6 +343,7 @@ async def handle_changes_since(
                     kinds=kinds,
                     cursor=cursor or None,
                     limit=limit,
+                    include_turns=include_turns,
                 )
             page = await execute_with_timeout(lane, operation_name="changes_since")
             await _log_tool_usage(

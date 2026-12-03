@@ -17269,11 +17269,19 @@
           "quotas": {
             "$ref": "#/components/schemas/WorkspacePlanQuotas"
           },
+          "store_turns_available": {
+            "default": false,
+            "type": "boolean"
+          },
           "suspended": {
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "turn_memory_count": {
+            "default": 0,
+            "type": "integer"
           },
           "usage": {
             "additionalProperties": true,
@@ -17322,6 +17330,14 @@
             "type": "integer"
           },
           "rest_calls_per_day": {
+            "type": "integer"
+          },
+          "turn_memory_limit": {
+            "default": 0,
+            "type": "integer"
+          },
+          "turns_per_day": {
+            "default": 0,
             "type": "integer"
           }
         },
@@ -31514,6 +31530,15 @@
           {
             "in": "query",
             "name": "never_delivered",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_turns",
             "required": false,
             "schema": {
               "default": false,

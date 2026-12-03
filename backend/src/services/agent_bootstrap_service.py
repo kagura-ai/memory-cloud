@@ -244,6 +244,14 @@ async def context_and_instructions(db: AsyncSession, context: Any) -> tuple[dict
         if config
         else settings.embedding_dimensions,
     }
+    # #3091: the stored-turn block, only while the context's setting is on
+    # (a missing key means "do not send"). Read here, before any lane can
+    # roll the session back.
+    from services.turn_store import store_turns_block
+
+    block = await store_turns_block(db, context)
+    if block is not None:
+        context_block["store_turns"] = block
     # #1682: ``instructions`` is the static quick reference only — the same
     # string get_context_info returns. The owner-written usage_guide is data
     # and stays in context_block["usage_guide"]; it used to be prefixed here,
