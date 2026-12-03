@@ -32,6 +32,7 @@ from sqlalchemy import (
     and_,
     event,
     func,
+    literal,
     not_,
     text,
 )
@@ -90,6 +91,13 @@ DELIVERY_MODE_ON_TRIGGER = "on_trigger"
 # ``delivery_mode='on_trigger'``, so the lane is keyed on ``type`` alone — every
 # reader and every automated-deleter exemption (#1524) must use this constant.
 MEMORY_TYPE_TIME = "time"
+
+# #3091: a stored conversation turn. The client asks with the type; the row belongs to the
+# turn class by ``source`` alone, which only the server sets (MemoryService._prepare_remember).
+MEMORY_TYPE_CONVERSATION = "conversation"
+TURN_SOURCE = "conversation_turn"
+# Predicate of idx_memories_turns_live; copied byte for byte into the migration.
+TURN_ROWS_LIVE_SQL = "deleted_at IS NULL AND source = 'conversation_turn'"
 
 # ``deleted_by`` provenance for rows Sleep maintenance tombstones (#1209/#1520).
 # Merge losers and consolidation archives (made by versions before #3021;
@@ -687,6 +695,19 @@ class Memory(Base):
             "context_id",
             postgresql_where=text("deleted_at IS NULL"),
         ),
+        # #3091 partial B-tree over live stored conversation turns. It serves
+        # the workspace's turn count and a context's turn count
+        # (services/memory_counts.py) and the retention scan. Created
+        # CONCURRENTLY in migration f76_3091_turn_rows_index; the predicate text
+        # must stay byte-identical (TURN_ROWS_LIVE_SQL). ``user_fact`` is
+        # deliberately not in it: the mark's verdict write stays a HOT update.
+        Index(
+            "idx_memories_turns_live",
+            "workspace_id",
+            "context_id",
+            "created_at",
+            postgresql_where=text(TURN_ROWS_LIVE_SQL),
+        ),
         # Issue #1869: partial B-tree for the shared-point check that runs once
         # per forgotten row (MemoryService._point_to_delete): "does another
         # live row name this point?" filters by summary_embedding_id alone,
@@ -1099,6 +1120,28 @@ def not_resource_owned_predicate() -> ColumnElement[bool]:
     exact complement.
     """
     return not_(resource_owned_predicate())
+
+
+def turn_row_predicate() -> ColumnElement[bool]:
+    """The one SQL definition of "a stored conversation turn" (#3091).
+
+    ``source = 'conversation_turn'``, with the value rendered as a SQL literal
+    (``literal_execute``), not a bind parameter: the planner can then prove the
+    predicate of ``idx_memories_turns_live`` even for a cached generic plan.
+
+    The automated passes leave such a row alone with
+    ``not_turn_row_predicate()`` (or the same test on a loaded row): Sleep
+    dedup merge (``dedup_eligible``, which also covers supersede apply),
+    importance re-evaluation, consolidation, the legacy consolidation task, the
+    supersede catch-up, edge discovery, the two seed-edge writers and the
+    write-time supersede and duplicate suggestions.
+    """
+    return Memory.source == literal(TURN_SOURCE, literal_execute=True)
+
+
+def not_turn_row_predicate() -> ColumnElement[bool]:
+    """Exclusion side. ``source`` is NOT NULL, so the inequality is the exact complement."""
+    return Memory.source != literal(TURN_SOURCE, literal_execute=True)
 
 
 # The ``idx_memories_summary_trgm`` GIN index (#818) uses the ``gin_trgm_ops``
