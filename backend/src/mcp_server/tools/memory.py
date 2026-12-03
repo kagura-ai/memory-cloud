@@ -58,7 +58,9 @@ from utils.datetime import to_utc_iso, utcnow
 from utils.event_dates import event_fields, event_write_fields
 from utils.exceptions import (
     AuthorizationError,
+    ConflictError,
     ContentSizeExceededError,
+    FeatureNotAvailableError,
     NotFoundException,
     QuotaExceededError,
     SupersedeEdgeConflictError,
@@ -88,6 +90,14 @@ from utils.response_budget import (
 logger = logging.getLogger(__name__)
 # Key-value events (structlog), for the #2959 id hint.
 _struct_logger = get_logger(__name__)
+
+
+def is_stored_turn_refusal(exc: BaseException) -> bool:
+    """#3091: a refusal of a conversation write (``store_turns_paused``, or
+    the conflict of a write a turn-off overtook)."""
+    details = getattr(exc, "details", None) or {}
+    return "store_turns_paused" in details or details.get("reason") == "store_turns_changed"
+
 
 # #1743: recall_upcoming / recall_nearby with include_details=true. Items keep
 # their order; from the last one backwards, details is replaced by
@@ -506,6 +516,22 @@ async def handle_remember(
             if e.reason == VIEWER_READ_ONLY_REASON:
                 return _viewer_read_only_response("create memories")
             return _guardrail_author_denied("mark a memory as a tool guardrail")
+        except (FeatureNotAvailableError, ConflictError) as e:
+            # #3091: a conversation write to a context whose stored turns are
+            # paused, or one a concurrent turn-off overtook. Others re-raise.
+            await db.rollback()
+            if not is_stored_turn_refusal(e):
+                raise
+            await _log_tool_usage(
+                db,
+                user_id,
+                "remember",
+                start_time,
+                e.status_code,
+                args.get("context_id"),
+                workspace_id,
+            )
+            return _tool_exception_response("remember", e)
         except Exception:
             await db.rollback()
             await _log_tool_usage(
@@ -766,6 +792,21 @@ async def handle_update_memory(
             )
             if is_memory_cap(e):
                 return await memory_cap_response(db, e, user_id=user_id)
+            return _tool_exception_response("update_memory", e)
+        except (FeatureNotAvailableError, ConflictError) as e:
+            # #3091: the create half of an external_id upsert is a remember.
+            await db.rollback()
+            if not is_stored_turn_refusal(e):
+                raise
+            await _log_tool_usage(
+                db,
+                user_id,
+                "update_memory",
+                start_time,
+                e.status_code,
+                args.get("context_id"),
+                workspace_id,
+            )
             return _tool_exception_response("update_memory", e)
         except Exception:
             await db.rollback()

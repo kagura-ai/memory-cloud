@@ -1779,6 +1779,16 @@ MCP_ROUTES: dict[str, tuple[McpRoute, ...]] = {
         McpRoute(_mcp_remember, _QUOTA),
         McpRoute(_mcp_update_memory_upsert, _QUOTA),
     ),
+    # #3091: a conversation write to a paused context, on remember and on
+    # update_memory's create half.
+    "deployment/store_turns-paused": (
+        McpRoute(_mcp_remember, _FEAT),
+        McpRoute(_mcp_update_memory_upsert, _FEAT),
+    ),
+    "plan/store_turns-paused": (
+        McpRoute(_mcp_remember, _FEAT),
+        McpRoute(_mcp_update_memory_upsert, _FEAT),
+    ),
     "quota/storage_bytes": (McpRoute(_mcp_files, _QUOTA),),
     "quota/agents": (McpRoute(_mcp_register_agent, _QUOTA),),
     # #2103: update_search_config's tool-exception mapper forwards the details.
@@ -1789,8 +1799,6 @@ MCP_ROUTES: dict[str, tuple[McpRoute, ...]] = {
 # Every other refusal, and why no MCP tool sees it. A new refusal must land
 # in exactly one of the two tables (``test_every_refusal_is_routed_or_excused``).
 NOT_ON_MCP = {
-    "deployment/store_turns-paused": "routed on remember with the write path",
-    "plan/store_turns-paused": "routed on remember with the write path",
     "deployment/store_turns": "the REST store-turns route; MCP update_context in its own commit",
     "plan/store_turns-user_fact_mark": (
         "the REST store-turns route; MCP update_context in its own commit"

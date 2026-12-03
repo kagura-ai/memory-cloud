@@ -41,6 +41,7 @@ from models.memory import (
     EDGE_ORIGIN_HEBBIAN,
     EDGE_ORIGIN_SEMANTIC,
     EDGE_TYPE_NEURAL_ASSOCIATION,
+    MEMORY_TYPE_CONVERSATION,
     MEMORY_TYPE_TIME,
     REVISION_KIND_CREATED,
     REVISION_KIND_FORGOTTEN,
@@ -620,6 +621,9 @@ class _PreparedRemember:
     context_id_str: str
     tag_hints: list[WriteLintHint]
     embedding_scheduled: bool = False
+    # #3091: services.turn_store.item_turn_kind of the write ("ordinary",
+    # "off" or "turn"; "paused" is refused in preparation).
+    turn_kind: str = "ordinary"
 
 
 def _recall_audit_metadata(
@@ -1500,6 +1504,7 @@ class MemoryService:
         isolation: tuple[Any, str | None, str | None] | None = None,
         tag_canonical: dict[str, list[tuple[str, int]]] | None = None,
         replacing: Collection[UUID] = (),
+        turn_state: Any = None,
     ) -> _PreparedRemember:
         """Everything ``remember`` does before the row is committed (#1853).
 
@@ -1508,6 +1513,16 @@ class MemoryService:
         context (``remember_many``); ``tag_canonical`` the per-call fold map
         for ``tags_normalize``, shared so later items see earlier spellings.
         ``replacing`` the rows this one replaces (see ``remember``).
+        ``turn_state`` the context's ``turn_store.ContextTurnState`` when the
+        caller computed it once for a batch (#3091).
+
+        Stored conversation turns (#3091): a request of type exactly
+        ``conversation`` takes the context's turn state. ``paused`` is refused
+        here (after the checks every write passes, before the duplicate check
+        and every quota); ``turn`` skips the duplicate check, takes the turn
+        pool's gates instead of the memory ones, reads the setting again
+        under the workspace row lock that gate took, and is stamped
+        ``source='conversation_turn'``.
 
         Context resolution and the write gate, the optional duplicate check,
         quotas, size, the details transforms and the row itself — but no
@@ -1559,10 +1574,25 @@ class MemoryService:
                 user_id, workspace_id=workspace_id_str, write_context_id=context_id_str
             )
 
+        # #3091: a conversation turn. The state of the context decides the
+        # path; only the exact type takes it (no query otherwise).
+        from services import turn_store
+
+        turn_kind = "ordinary"
+        if request.type == MEMORY_TYPE_CONVERSATION:
+            if turn_state is None:
+                turn_state = await turn_store.context_turn_state(self.db, context)
+            turn_kind = turn_store.item_turn_kind(turn_state, request.type)
+            if turn_kind == "paused":
+                await turn_store.raise_paused(self.db, context, turn_state.reason)
+            if turn_kind == "turn":
+                turn_store.check_turn_write(request)
+
         # #1853: dedupe="check" asks BEFORE the quota is charged and the row
         # exists — a candidate above the suggestion threshold comes back to
         # the caller as a decision (DuplicateCandidateError), nothing is stored.
-        if dedupe == DEDUPE_CHECK:
+        # Not for a stored turn (#3091).
+        if dedupe == DEDUPE_CHECK and turn_kind != "turn":
             await self._refuse_duplicate(
                 request,
                 user_id=user_id,
@@ -1577,12 +1607,29 @@ class MemoryService:
         target_workspace_id = UUID(workspace_id_str)
         quota_service = QuotaService(self.db)
 
+        if turn_kind == "turn":
+            # #3091: the turn pool, under the same workspace row lock as the
+            # memory cap (held to the commit). Then the setting as committed
+            # now: a turn-off that committed before the lock was granted
+            # refuses the write before the day counter is touched.
+            await quota_service.check_turn_quota(
+                target_workspace_id, raise_on_exceeded=True, replacing=replacing
+            )
+            if not await turn_store.still_on(self.db, context.id):
+                from utils.exceptions import ConflictError
+
+                raise ConflictError(turn_store.CHANGED_MESSAGE, reason=turn_store.REASON_CHANGED)
+            if not _skip_daily_quota:
+                await quota_service.check_turns_per_day(
+                    target_workspace_id, count=1, raise_on_exceeded=True
+                )
         # Check memory quota (count-based only) — against the workspace the row
         # lands in; the resolution above is shared with the daily gate.
         try:
-            can_create, error = await quota_service.check_memory_quota(
-                target_workspace_id, raise_on_exceeded=True, replacing=replacing
-            )
+            if turn_kind != "turn":
+                can_create, error = await quota_service.check_memory_quota(
+                    target_workspace_id, raise_on_exceeded=True, replacing=replacing
+                )
         except QuotaExceededError as e:
             # #3022: the surface that answers the refusal counts the caller's
             # never-delivered memories in this context; read the context now,
@@ -1603,7 +1650,7 @@ class MemoryService:
         # This is THE charge point for user-visible memory creation — MCP
         # remember, REST remember and the create half of the external_id
         # upsert all arrive here (see check_memories_per_day's docstring).
-        if not _skip_daily_quota:
+        if not _skip_daily_quota and turn_kind != "turn":
             await quota_service.check_memories_per_day(
                 target_workspace_id, count=1, raise_on_exceeded=True
             )
@@ -1727,7 +1774,9 @@ class MemoryService:
             # #1853 dedupe="off": no suggestion later either — the wildcard
             # tombstone tells the post-embed detection this write was declared
             # a non-duplicate (is_dismissed reads it as "still rejected").
-            supersede_candidate=unconditional_tombstone() if dedupe == DEDUPE_OFF else None,
+            supersede_candidate=(
+                unconditional_tombstone() if dedupe == DEDUPE_OFF or turn_kind == "turn" else None
+            ),
             # #2043: explicit, so the version is known before the INSERT applies
             # the column default (the created revision and the response read it).
             version=1,
@@ -1736,6 +1785,9 @@ class MemoryService:
             # round-trips unchanged.
             created_at=utcnow(),
         )
+        if turn_kind == "turn":
+            # #3091: the turn class, stamped by the server only.
+            memory.source = TURN_SOURCE
         # #2044: the writer's agent / session go into the INSERT itself (the
         # created revision reads the same values and leaves the row clean).
         stamp_writer(memory, current_provenance())
@@ -1750,6 +1802,7 @@ class MemoryService:
             workspace_id_str=workspace_id_str,
             context_id_str=context_id_str,
             tag_hints=tag_hints,
+            turn_kind=turn_kind,
         )
 
     async def _finish_remember(self, prepared: _PreparedRemember) -> RememberResponse:
@@ -1824,6 +1877,7 @@ class MemoryService:
                 content=request.content,
                 details=memory.details,  # #2752: event_date_mismatch
                 memory_type=request.type,  # #3068: user_fact_type
+                turn_kind=prepared.turn_kind,  # #3091
             ),
         )
 
@@ -1882,6 +1936,19 @@ class MemoryService:
         await self._ensure_capacity(
             user_id, workspace_id=workspace_id_str, write_context_id=context_id_str
         )
+        # #3091: the context's turn state, once for the batch (only when an
+        # item is a conversation write); each item's kind follows from it.
+        from services import turn_store
+
+        turn_state = (
+            await turn_store.context_turn_state(self.db, _context)
+            if any(r.type == MEMORY_TYPE_CONVERSATION for r in requests)
+            else None
+        )
+        kinds = [
+            turn_store.item_turn_kind(turn_state, r.type) if turn_state is not None else "ordinary"
+            for r in requests
+        ]
         tag_canonical = (
             await self.tag_canonical_map(
                 workspace_id=UUID(workspace_id_str),
@@ -1898,6 +1965,8 @@ class MemoryService:
             # one batch are not compared with each other (none is in the
             # vector store yet).
             for index, request in enumerate(requests):
+                if kinds[index] == "turn":
+                    continue  # #3091: a stored turn takes no duplicate check
                 try:
                     await self._refuse_duplicate(
                         request,
@@ -1916,9 +1985,21 @@ class MemoryService:
         # when the counter was unreachable): a rollback releases that and
         # nothing else.
         quota_service = QuotaService(self.db)
+        # #3091: stored turns reserve on their own day counter. A paused item
+        # is refused by its prepare below; the rollback releases both.
+        n_turn = sum(1 for kind in kinds if kind == "turn")
         reservation = await quota_service.reserve_memories_per_day(
-            UUID(workspace_id_str), len(requests)
+            UUID(workspace_id_str), len(requests) - n_turn
         )
+        try:
+            turn_reservation = (
+                await quota_service.reserve_turns_per_day(UUID(workspace_id_str), n_turn)
+                if n_turn
+                else None
+            )
+        except BaseException:
+            await self._release_daily_reservation(quota_service, reservation)
+            raise
 
         prepared: list[_PreparedRemember] = []
         try:
@@ -1936,6 +2017,7 @@ class MemoryService:
                         dedupe=dedupe,
                         isolation=isolation,
                         tag_canonical=tag_canonical,
+                        turn_state=turn_state,
                     )
                     await self.memory_repo.create(item.memory)
                     record_revision(  # #2043: in the batch's one transaction
@@ -1952,6 +2034,7 @@ class MemoryService:
         except BaseException:  # a timeout's CancelledError must roll back too
             await self.db.rollback()
             await self._release_daily_reservation(quota_service, reservation)
+            await self._release_daily_reservation(quota_service, turn_reservation)
             raise
         responses: list[RememberResponse] = []
         for item in prepared:
@@ -2034,8 +2117,19 @@ class MemoryService:
                 pinned=memory.is_pinned,
                 tool_triggered=self._carries_tool_trigger(memory.details),
             ),
-            lint=list(prepared.tag_hints),
+            lint=self._bare_lint(prepared),
         )
+
+    @staticmethod
+    def _bare_lint(prepared: _PreparedRemember) -> list[WriteLintHint]:
+        """The lint a bare response still carries: the tag mapping and, for a
+        conversation write to a context with store_turns off, ``store_turns_off``
+        (#3091; it needs no session)."""
+        if prepared.turn_kind == "off":
+            from services.write_lint import store_turns_off_hint
+
+            return [store_turns_off_hint(), *prepared.tag_hints]
+        return list(prepared.tag_hints)
 
     async def _refuse_duplicate(
         self,
@@ -7064,6 +7158,7 @@ class MemoryService:
         content: str | None = None,
         details: Any = None,
         memory_type: str | None = None,
+        turn_kind: str = "ordinary",
     ) -> list[WriteLintHint]:
         """#1502: advisory recall-ability hints for a completed write.
 
@@ -7095,6 +7190,7 @@ class MemoryService:
                 content=content,
                 details=details,
                 memory_type=memory_type,
+                turn_kind=turn_kind,
             )
         except Exception as e:  # noqa: BLE001 — advisory; never fail a committed write
             logger.warning("write_lint_unavailable", error=str(e))
