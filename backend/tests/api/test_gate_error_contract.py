@@ -466,6 +466,45 @@ REFUSALS: list[Refusal] = [
         site_literal="memories",
     ),
     Refusal(
+        # #3091: the stored-turn pool, typed by the memory cap's rule.
+        id="quota/turn_memories",
+        site="services.quota_service:QuotaService.check_turn_quota._refuse",
+        exc=QuotaExceededError(
+            "Turn storage is full (1000/1000). Nothing was stored.",
+            **quota_gate_details(
+                _FREE,
+                "turn_memories",
+                current=1000,
+                limit=1000,
+                required_plan=lowest_tier_with_limit(
+                    "turn_memory_limit", PLAN_TIERS[_FREE].turn_memory_limit
+                ),
+            ),
+            remedies=["cleanup", "upgrade"],
+        ),
+        site_literal="turn_memories",
+    ),
+    Refusal(
+        # #3091: the stored-turn day counter, shaped like memories_per_day.
+        id="quota/turns_per_day",
+        site="services.quota_service:QuotaService.check_turns_per_day._refuse",
+        exc=QuotaExceededError(
+            "Daily quota for stored turns exceeded.",
+            **quota_gate_details(
+                _FREE,
+                "turns_per_day",
+                current=50,
+                limit=50,
+                required_plan=lowest_tier_with_limit("turns_per_day", 50),
+                resets_at="2026-01-01T00:00:00+00:00",
+            ),
+            used_today=50,
+            requested=1,
+        ),
+        site_literal="turns_per_day",
+        legacy=frozenset({"used_today", "requested", "limit", "resets_at"}),
+    ),
+    Refusal(
         id="quota/workspace_limit_reached",
         site="services.quota_service:QuotaService.check_workspace_creation_allowed",
         exc=QuotaExceededError(
@@ -666,7 +705,10 @@ NOT_GATE_REFUSALS: frozenset[str] = frozenset(
         # "Workspace {id} not found" raised as a quota error: a server-side
         # anomaly wearing a quota type. Out of scope for #1644 — giving it a
         # code of its own is a separate change.
-        "services.quota_service:QuotaService.check_memories_per_day",
+        # Raised by the day counter both daily gates share (#3091).
+        "services.quota_service:QuotaService._reserve_daily",
+        # The same not-found anomaly, in the stored-turn pool gate (#3091).
+        "services.quota_service:QuotaService.check_turn_quota",
         # The same not-found anomaly. The TOTAL memory cap it also refuses is
         # typed since #3022 (``quota_type: "memories"``) and raised from its
         # nested ``_refuse`` (``quota/memories`` above).
@@ -1150,6 +1192,20 @@ async def _memories_per_day_workspace_missing() -> QuotaExceededError:
     )
 
 
+async def _turns_per_day_workspace_missing() -> QuotaExceededError:
+    from services.quota_service import QuotaService
+
+    db = _execute_returning(_workspace_result(None))
+    return await _raised_by(QuotaService(db).check_turns_per_day(uuid4(), raise_on_exceeded=True))
+
+
+async def _turn_quota_workspace_missing() -> QuotaExceededError:
+    from services.quota_service import QuotaService
+
+    db = _execute_returning(_workspace_result(None))
+    return await _raised_by(QuotaService(db).check_turn_quota(uuid4(), raise_on_exceeded=True))
+
+
 async def _memory_quota_workspace_missing() -> QuotaExceededError:
     from services.quota_service import QuotaService
 
@@ -1164,9 +1220,11 @@ NON_GATE_DRIVERS = {
     "services.memory_service:MemoryService._prepare_remember": [_remember_size_guard],
     "services.memory_service:MemoryService._update_guard_size": [_update_size_guard],
     "services.memory_service:MemoryService._patch_guard_size": [_patch_size_guard],
-    "services.quota_service:QuotaService.check_memories_per_day": [
-        _memories_per_day_workspace_missing
+    "services.quota_service:QuotaService._reserve_daily": [
+        _memories_per_day_workspace_missing,
+        _turns_per_day_workspace_missing,
     ],
+    "services.quota_service:QuotaService.check_turn_quota": [_turn_quota_workspace_missing],
     "services.quota_service:QuotaService.check_memory_quota": [_memory_quota_workspace_missing],
 }
 _NON_GATE_CASES = [
@@ -1661,6 +1719,19 @@ MCP_ROUTES: dict[str, tuple[McpRoute, ...]] = {
     # #3022: the total cap on remember and on update_memory's create half
     # (before, the latter reached the dispatcher's mapper untyped).
     "quota/memories": (
+        McpRoute(_mcp_remember, _QUOTA),
+        McpRoute(_mcp_update_memory_upsert, _QUOTA),
+    ),
+    # #3091: the stored-turn pool and its day counter, on remember and on
+    # update_memory's create half, like the two memory quotas above.
+    "quota/turns_per_day": (
+        McpRoute(
+            _mcp_remember,
+            _QUOTA,
+            frozenset({"quota_type", "limit", "used_today", "requested", "resets_at"}),
+        ),
+    ),
+    "quota/turn_memories": (
         McpRoute(_mcp_remember, _QUOTA),
         McpRoute(_mcp_update_memory_upsert, _QUOTA),
     ),

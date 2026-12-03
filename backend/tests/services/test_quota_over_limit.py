@@ -230,8 +230,11 @@ class TestQuotaStatusOverLimit:
         ws = _make_workspace(
             workspace_id, effective_memory_limit=LIMIT, effective_memories_per_day=50
         )
-        # Call order: select(Workspace) → workspace-scoped count(Memory) (#1946).
-        mock_db.execute.side_effect = [_returning(ws), _counting(OVER)]
+        ws.effective_turn_memory_limit = LIMIT
+        ws.effective_turns_per_day = 50
+        # Call order: select(Workspace) → workspace-scoped count(Memory) (#1946)
+        # → the stored-turn count (#3091).
+        mock_db.execute.side_effect = [_returning(ws), _counting(OVER), _counting(0)]
 
         status = await service.get_quota_status(workspace_id)
 

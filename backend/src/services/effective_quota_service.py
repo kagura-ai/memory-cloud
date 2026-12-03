@@ -60,7 +60,9 @@ class EffectiveQuotaService:
                 "storage_bytes_limit": int,  # Issue #485
                 "sleep_enabled_contexts_limit": int,  # Issue #560
                 "max_resource_tokens": int,  # Issue #663 (tier-fixed, no addon)
-                "memories_per_day": int  # Issue #1549; + extra_memories_per_day addon (#1975)
+                "memories_per_day": int,  # Issue #1549; + extra_memories_per_day addon (#1975)
+                "turn_memory_limit": int,  # Issue #3091: live stored turns (tier-fixed)
+                "turns_per_day": int  # Issue #3091: stored turns created per UTC day
             }
 
         Raises:
@@ -96,6 +98,8 @@ class EffectiveQuotaService:
             "sleep_enabled_contexts_limit": workspace.effective_sleep_enabled_contexts_limit,
             "max_resource_tokens": workspace.effective_max_resource_tokens,
             "memories_per_day": workspace.effective_memories_per_day,
+            "turn_memory_limit": workspace.effective_turn_memory_limit,
+            "turns_per_day": workspace.effective_turns_per_day,
         }
 
         logger.debug(

@@ -2221,6 +2221,18 @@ class Workspace(Base):
         return _zero_floor(self._plan_tier.memories_per_day, self.addon_memories_per_day_bonus)
 
     @property
+    def effective_turn_memory_limit(self) -> int:
+        """Live stored conversation turns allowed (#3091): the plan tier's
+        ``turn_memory_limit``. No add-on and no referral bonus."""
+        return _zero_floor(self._plan_tier.turn_memory_limit, 0)
+
+    @property
+    def effective_turns_per_day(self) -> int:
+        """Stored conversation turns that may be created per UTC day (#3091):
+        the plan tier's ``turns_per_day``. No add-on."""
+        return _zero_floor(self._plan_tier.turns_per_day, 0)
+
+    @property
     def effective_history_retention_days(self) -> int:
         """Operation history retention in days (#2739): the 90-day base plus the
         ``extra_history_retention_days`` add-on, capped (``config.retention``).

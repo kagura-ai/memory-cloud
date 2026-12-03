@@ -54,6 +54,9 @@ logger = get_logger(__name__)
 MEMORIES = "memories"
 MEMORIES_PER_DAY = "memories_per_day"
 MCP_CALLS_PER_DAY = "mcp_calls_per_day"
+# #3091: the stored-turn pool. Its refusal carries remedies built by the rule of
+# the memory cap; it has no headroom notice, so it is not in DIMENSIONS.
+TURN_MEMORIES = "turn_memories"
 # Wire order of the entries.
 DIMENSIONS = (MEMORIES, MEMORIES_PER_DAY, MCP_CALLS_PER_DAY)
 # The ``PlanTier`` field each dimension's effective limit is built on.
@@ -61,6 +64,7 @@ _TIER_LIMIT = {
     MEMORIES: "memory_limit",
     MEMORIES_PER_DAY: "memories_per_day",
     MCP_CALLS_PER_DAY: "mcp_calls_per_day",
+    TURN_MEMORIES: "turn_memory_limit",
 }
 
 WARNING = "warning"
@@ -256,7 +260,7 @@ def _upgrade_raises(dimension: str, plan: str | None) -> bool:
 
 
 def _remedies(dimension: str, plan: str | None, *, billing: bool) -> list[str]:
-    remedies = [_CLEANUP if dimension == MEMORIES else _WAIT]
+    remedies = [_CLEANUP if dimension in (MEMORIES, TURN_MEMORIES) else _WAIT]
     if not billing:
         remedies.append(_ADMIN)
     elif _upgrade_raises(dimension, plan):
@@ -321,6 +325,12 @@ _NEUTRAL_REVIEW_TEXT = (
 def memory_cap_remedies(plan: str | None) -> list[str]:
     """The remedies of a total-cap refusal: ``cleanup``, then ``upgrade`` / ``admin`` / none."""
     return _remedies(MEMORIES, plan, billing=billing_configured())
+
+
+def turn_cap_remedies(plan: str | None) -> list[str]:
+    """The remedies of a full stored-turn pool (#3091): the memory cap's rule
+    on ``turn_memory_limit``. Never ``wait`` (that token is the daily reset)."""
+    return _remedies(TURN_MEMORIES, plan, billing=billing_configured())
 
 
 def never_delivered_sentence(count: int) -> str:

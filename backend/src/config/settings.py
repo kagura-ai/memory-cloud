@@ -2075,6 +2075,37 @@ class Settings(BaseSettings):
         ),
     )
 
+    # #3091: stored conversation turns (services.turn_store). The switch takes
+    # effect only together with the retention job; until that ships it is
+    # ignored with a startup warning (``store_turns_switch_ignored``).
+    store_turns_enabled: bool = Field(
+        default=False,
+        description=(
+            "Let context owners turn on store_turns (#3091): a connected client then "
+            "stores whole conversation turns (type 'conversation') in that context, in a "
+            "pool of their own, removed after their retention period. Needs "
+            "USER_FACT_MARK_MODE=llm. Default False"
+        ),
+    )
+    turn_retention_days: int = Field(
+        default=30,
+        ge=1,
+        le=365,
+        description=(
+            "Days a stored conversation turn is kept unless it is marked, pinned or "
+            "linked (#3091); a context can set its own period (1..365). Default 30"
+        ),
+    )
+    turn_tombstone_grace_days: int = Field(
+        default=7,
+        ge=0,
+        le=30,
+        description=(
+            "Days a stored turn removed by its retention period stays restorable "
+            "before it is erased (#3091). Default 7"
+        ),
+    )
+
     @field_validator("user_fact_mark_mode", mode="before")
     @classmethod
     def _validate_user_fact_mark_mode(cls, v: object) -> object:
@@ -2927,6 +2958,50 @@ class Settings(BaseSettings):
         default=None,
         description="Override PROMAX plan memories created/day (Issue #1549; default 10000)",
     )
+    # Issue #3091: the stored-turn pool per tier. ``None`` = follow the tier's
+    # memory value (its override when set, else the code default).
+    plan_free_turn_memory_limit: int | None = Field(
+        default=None,
+        ge=0,
+        description="Override FREE plan live stored turns (Issue #3091; default: the memory limit)",
+    )
+    plan_basic_turn_memory_limit: int | None = Field(
+        default=None,
+        ge=0,
+        description="Override BASIC plan live stored turns (Issue #3091; default: the memory limit)",
+    )
+    plan_pro_turn_memory_limit: int | None = Field(
+        default=None,
+        ge=0,
+        description="Override PRO plan live stored turns (Issue #3091; default: the memory limit)",
+    )
+    plan_promax_turn_memory_limit: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Override PROMAX plan live stored turns (Issue #3091; default: the memory limit)"
+        ),
+    )
+    plan_free_turns_per_day: int | None = Field(
+        default=None,
+        ge=0,
+        description="Override FREE plan stored turns/day (Issue #3091; default: memories/day)",
+    )
+    plan_basic_turns_per_day: int | None = Field(
+        default=None,
+        ge=0,
+        description="Override BASIC plan stored turns/day (Issue #3091; default: memories/day)",
+    )
+    plan_pro_turns_per_day: int | None = Field(
+        default=None,
+        ge=0,
+        description="Override PRO plan stored turns/day (Issue #3091; default: memories/day)",
+    )
+    plan_promax_turns_per_day: int | None = Field(
+        default=None,
+        ge=0,
+        description="Override PROMAX plan stored turns/day (Issue #3091; default: memories/day)",
+    )
     # Issue #661's ``plan_*_max_owned_workspaces`` env overrides were removed
     # in #675 — the cap is per-user (``users.workspace_slot_bonus``). #1550
     # lets the tier GRANT extra slots instead (``PLAN_<KEY>_OWNED_WORKSPACE_GRANT``);
@@ -3511,5 +3586,11 @@ def get_settings() -> Settings:
 
         ensure_settings_overrides(settings)
         _settings = settings
+        # #3091: the switch cannot take effect before the retention job ships.
+        # turn_store is imported only when the switch is set.
+        if settings.store_turns_enabled:
+            from services.turn_store import warn_if_switch_ignored
+
+            warn_if_switch_ignored(settings)
 
     return _settings
