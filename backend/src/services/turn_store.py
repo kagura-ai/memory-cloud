@@ -33,7 +33,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, NoReturn
 from uuid import UUID
 
-from sqlalchemy import exists, select, update
+from sqlalchemy import ColumnElement, and_, exists, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.constants import GATE_DEPLOYMENT
@@ -225,6 +225,39 @@ async def _is_private_target(db: AsyncSession, context: Context) -> bool:
     ):
         return False
     return context.id not in await connector_write_targets_among(db, [context.id])
+
+
+def turn_restore_allowed_clause(context_id: Any) -> ColumnElement[bool]:
+    """SQL twin of :func:`_is_private_target` plus "no live share key": a
+    forgotten stored turn may become live again in ``context_id`` (a column
+    or a bound value) only while this holds. ``rollback_session`` plans with
+    it and its un-forget statement repeats it, under the workspace row lock
+    the guards take."""
+    from models.auth import CONTEXT_TRUST_TIER_TRUSTED
+    from models.resource import WorkspaceConnector, WorkspaceConnectorChannelRoute
+
+    return and_(
+        exists().where(
+            Context.id == context_id,
+            Context.is_private.is_(True),
+            Context.is_public.is_not(True),
+            Context.resource_id.is_(None),
+            Context.trust_tier == CONTEXT_TRUST_TIER_TRUSTED,
+        ),
+        ~exists().where(
+            ShareKey.context_id == context_id,
+            ShareKey.revoked_at.is_(None),
+            ShareKey.expires_at > utcnow(),
+        ),
+        ~exists().where(WorkspaceConnector.context_id == context_id),
+        ~exists().where(WorkspaceConnectorChannelRoute.context_id == context_id),
+    )
+
+
+async def turn_restore_allowed(db: AsyncSession, context_id: UUID) -> bool:
+    """Whether a forgotten stored turn may become live again in the context
+    (:func:`turn_restore_allowed_clause`)."""
+    return bool(await db.scalar(select(turn_restore_allowed_clause(context_id))))
 
 
 async def enable_blocker(db: AsyncSession, context: Context) -> EnableBlocker | None:

@@ -1117,3 +1117,52 @@ async def test_addressable_principal_widens_to_the_link_set_but_not_for_an_owner
         finally:
             set_agent_scope(None)
     assert owner_agent == _linked(agent=agent)
+
+
+# #3091: a stored turn is un-forgotten only into a context that still
+# passes the stored-turn private-target rule.
+@pytest.mark.parametrize(
+    ("events", "st", "action", "cause"),
+    [
+        (
+            [ev(1, "forgotten", 4)],
+            state(version=4, deleted=True, deleted_by=ME, turn_row=True, turn_private=False),
+            ACTION_SKIP,
+            "turn_not_private",
+        ),
+        (
+            [ev(1, "updated", 4, {"summary": "x"}), ev(2, "forgotten", 4)],
+            state(version=4, deleted=True, deleted_by=ME, turn_row=True, turn_private=False),
+            ACTION_SKIP,
+            "turn_not_private",
+        ),
+        (
+            [ev(1, "forgotten", 4)],
+            state(version=4, deleted=True, deleted_by=ME, turn_row=True, turn_private=True),
+            ACTION_UNFORGET,
+            None,
+        ),
+        (
+            # an ordinary row of a context that is no longer private: as before
+            [ev(1, "forgotten", 4)],
+            state(version=4, deleted=True, deleted_by=ME, turn_private=False),
+            ACTION_UNFORGET,
+            None,
+        ),
+        (
+            # a live turn row: only values are put back, nothing becomes live
+            [ev(1, "updated", 4, {"summary": "x"})],
+            state(version=4, turn_row=True, turn_private=False),
+            ACTION_RESTORE,
+            None,
+        ),
+    ],
+)
+def test_plan_memory_turn_rows(events, st, action, cause):
+    item = plan_memory(events, st)
+    assert (item.action, item.cause) == (action, cause)
+    assert cause is None or cause in sr.SKIP_CAUSES
+
+
+def test_turn_pool_full_is_a_skip_cause():
+    assert "turn_pool_full" in sr.SKIP_CAUSES

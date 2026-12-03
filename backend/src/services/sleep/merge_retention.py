@@ -37,7 +37,12 @@ if TYPE_CHECKING:
     from services.sleep.reporter import SleepBudget, SleepReporter
 
 from models.auth import Context
-from models.memory import AUTOMATED_TOMBSTONE_DELETED_BY, SLEEP_TOMBSTONE_DELETED_BY, Memory
+from models.memory import (
+    AUTOMATED_TOMBSTONE_DELETED_BY,
+    SLEEP_TOMBSTONE_DELETED_BY,
+    Memory,
+    not_turn_row_predicate,
+)
 from services.sleep.reporter import PhaseResult, phase_outcome
 from utils.datetime import utcnow
 from utils.logger import get_logger
@@ -120,8 +125,13 @@ def restore_forget_tombstone_stmt(
     on ``deleted_by`` rather than the creator: in a shared context a member
     may forget another member's memory. Same embedding clock rule (#2063) and
     the same ``updated_at`` rule — an un-forget changes no content. The
-    rollback caller becomes the row's last writer.
+    rollback caller becomes the row's last writer. A stored conversation
+    turn (#3091) comes back only into a context that still passes the
+    stored-turn private-target rule with no live share key
+    (``turn_store.turn_restore_allowed_clause``).
     """
+    from services.turn_store import turn_restore_allowed_clause
+
     return (
         update(Memory)
         .where(
@@ -130,6 +140,7 @@ def restore_forget_tombstone_stmt(
             Memory.deleted_at.is_not(None),
             Memory.deleted_by == deleted_by,
             _live_context(),
+            or_(not_turn_row_predicate(), turn_restore_allowed_clause(Memory.context_id)),
         )
         .values(**_untombstone_values(), agent_id=agent_id, session_id=session_id)
     )
