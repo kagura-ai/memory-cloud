@@ -90,3 +90,18 @@ class TestCountStatementShape:
         stmt = live_memory_count_stmt(uuid4())
         assert isinstance(stmt, Select)
         assert len(stmt.selected_columns) == 1
+
+    def test_the_turn_count_is_one_column(self):
+        from services.memory_counts import live_turn_count_stmt
+
+        stmt = live_turn_count_stmt(uuid4())
+        assert isinstance(stmt, Select)
+        assert len(stmt.selected_columns) == 1
+
+    def test_the_turn_count_names_the_index_predicate(self):
+        """``deleted_at IS NULL`` and the source literal, so the partial index applies."""
+        from services.memory_counts import live_turn_count_stmt
+
+        sql, _params = _compiled(live_turn_count_stmt(uuid4()))
+        assert "memories.deleted_at IS NULL" in sql
+        assert "memories.source = 'conversation_turn'" in sql

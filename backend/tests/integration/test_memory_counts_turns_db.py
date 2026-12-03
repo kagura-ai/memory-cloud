@@ -128,3 +128,173 @@ class TestPlansUseTheIndex:
             .limit(100)
         )
         assert _INDEX in await _plan(db_session, stmt)
+
+    async def test_the_count_module_statements(self, db_session: AsyncSession):
+        from services.memory_counts import _live_turns_in_context_stmt, live_turn_count_stmt
+
+        ws, ctx = await _seed_for_plans(db_session)
+        assert _INDEX in await _plan(db_session, live_turn_count_stmt(ws))
+        assert _INDEX in await _plan(db_session, _live_turns_in_context_stmt(ws, ctx))
+
+
+async def _old_definition(db: AsyncSession, workspace_id: UUID) -> int:
+    """The count before #3091, written out: live rows of the workspace."""
+    return int(
+        await db.scalar(
+            select(func.count(Memory.id)).where(
+                Memory.workspace_id == workspace_id, Memory.deleted_at.is_(None)
+            )
+        )
+        or 0
+    )
+
+
+class TestCuratedCount:
+    @pytest.mark.parametrize(
+        ("curated", "turns", "deleted_curated", "deleted_turns"),
+        [(0, 0, 0, 0), (3, 0, 0, 0), (0, 4, 0, 0), (3, 4, 0, 0), (3, 4, 2, 5)],
+    )
+    async def test_curated_is_total_minus_turns(
+        self,
+        db_session: AsyncSession,
+        curated: int,
+        turns: int,
+        deleted_curated: int,
+        deleted_turns: int,
+    ):
+        from services.memory_counts import count_live_memories, count_live_turns
+
+        workspace = await _workspace(db_session)
+        context = await _context(db_session, workspace)
+        other = await _context(db_session, await _workspace(db_session))
+        db_session.add_all(
+            [_memory(context) for _ in range(curated)]
+            + [_memory(context, turn=True) for _ in range(turns)]
+            + [_memory(context, deleted=True) for _ in range(deleted_curated)]
+            + [_memory(context, turn=True, deleted=True) for _ in range(deleted_turns)]
+            # Another workspace's rows are in neither number.
+            + [_memory(other), _memory(other, turn=True)]
+        )
+        await db_session.flush()
+
+        assert await count_live_memories(db_session, workspace.id) == curated
+        assert await count_live_turns(db_session, workspace.id) == turns
+
+    async def test_without_turn_rows_the_count_is_the_old_definition(
+        self, db_session: AsyncSession
+    ):
+        """(pin) No row carries the turn source: nothing changes."""
+        from services.memory_counts import count_live_memories
+
+        workspace = await _workspace(db_session)
+        context = await _context(db_session, workspace)
+        db_session.add_all(
+            [_memory(context) for _ in range(4)]
+            + [_memory(context, source="resource_ingest")]
+            + [_memory(context, deleted=True)]
+        )
+        await db_session.flush()
+
+        old = await _old_definition(db_session, workspace.id)
+        assert old == 5
+        assert await count_live_memories(db_session, workspace.id) == old
+
+    async def test_the_statements_read_as_an_int(self, db_session: AsyncSession):
+        """(pin for the curated count) Two callers run the statement with ``db.scalar``."""
+        from services.memory_counts import live_memory_count_stmt, live_turn_count_stmt
+
+        workspace = await _workspace(db_session)
+        context = await _context(db_session, workspace)
+        db_session.add_all([_memory(context), _memory(context), _memory(context, turn=True)])
+        await db_session.flush()
+
+        curated = await db_session.scalar(live_memory_count_stmt(workspace.id))
+        turns = await db_session.scalar(live_turn_count_stmt(workspace.id))
+        assert (curated, turns) == (2, 1)
+        assert isinstance(curated, int) and isinstance(turns, int)
+
+
+class TestCountsAmong:
+    async def _seed(self, db: AsyncSession):
+        workspace = await _workspace(db)
+        context = await _context(db, workspace)
+        other = await _context(db, await _workspace(db))
+        rows = {
+            "curated": _memory(context),
+            "curated 2": _memory(context),
+            "turn": _memory(context, turn=True),
+            "turn 2": _memory(context, turn=True),
+            "deleted curated": _memory(context, deleted=True),
+            "deleted turn": _memory(context, turn=True, deleted=True),
+            "foreign curated": _memory(other),
+            "foreign turn": _memory(other, turn=True),
+        }
+        db.add_all(rows.values())
+        await db.flush()
+        return workspace.id, {name: row.id for name, row in rows.items()}
+
+    async def test_curated_among(self, db_session: AsyncSession):
+        from services.memory_counts import count_live_memories_among
+
+        ws, ids = await self._seed(db_session)
+        assert await count_live_memories_among(db_session, ws, list(ids.values())) == (2, 1 + 1)
+        assert await count_live_memories_among(
+            db_session, ws, [ids["turn"], ids["deleted curated"], ids["foreign curated"]]
+        ) == (2, 0)
+        assert await count_live_memories_among(db_session, ws, []) == (2, 0)
+
+    async def test_turns_among(self, db_session: AsyncSession):
+        from services.memory_counts import count_live_turns_among
+
+        ws, ids = await self._seed(db_session)
+        assert await count_live_turns_among(db_session, ws, list(ids.values())) == (2, 2)
+        assert await count_live_turns_among(
+            db_session, ws, [ids["curated"], ids["deleted turn"], ids["foreign turn"]]
+        ) == (2, 0)
+        assert await count_live_turns_among(db_session, ws, []) == (2, 0)
+
+
+class TestCountsByWorkspace:
+    async def test_turns_only_mixed_and_empty(self, db_session: AsyncSession):
+        from services.memory_counts import live_memory_counts_by_workspace
+
+        turns_only = await _context(db_session, await _workspace(db_session))
+        mixed = await _context(db_session, await _workspace(db_session))
+        db_session.add_all(
+            [_memory(turns_only, turn=True), _memory(turns_only, turn=True)]
+            + [_memory(mixed), _memory(mixed, turn=True), _memory(mixed, deleted=True)]
+        )
+        await db_session.flush()
+
+        counts = await live_memory_counts_by_workspace(
+            db_session, [turns_only.workspace_id, mixed.workspace_id]
+        )
+        assert counts == {turns_only.workspace_id: 0, mixed.workspace_id: 1}
+
+    async def test_an_empty_list_issues_no_query(self):
+        from unittest.mock import AsyncMock
+
+        from services.memory_counts import live_memory_counts_by_workspace
+
+        db = AsyncMock()
+        assert await live_memory_counts_by_workspace(db, []) == {}
+        db.execute.assert_not_called()
+
+
+class TestTurnsInContext:
+    async def test_counts_the_contexts_live_turns(self, db_session: AsyncSession):
+        from services.memory_counts import count_live_turns_in_context
+
+        workspace = await _workspace(db_session)
+        first = await _context(db_session, workspace)
+        second = await _context(db_session, workspace)
+        db_session.add_all(
+            [_memory(first, turn=True) for _ in range(3)]
+            + [_memory(first), _memory(first, turn=True, deleted=True)]
+            + [_memory(second, turn=True)]
+        )
+        await db_session.flush()
+
+        assert await count_live_turns_in_context(db_session, workspace.id, first.id) == 3
+        assert await count_live_turns_in_context(db_session, workspace.id, second.id) == 1
+        assert await count_live_turns_in_context(db_session, uuid4(), first.id) == 0
