@@ -104,3 +104,11 @@ def test_the_scope_with_a_binding_only():
     preds = listing_scope(context_id=_CTX, owner_user_id=None, binding=Memory.type.in_(["x"]))
     assert len(preds) == 4  # #3091: the turn exclusion
     assert "memories.user_id" not in _sql(preds)
+
+
+def test_the_never_delivered_filter_leaves_turns_out_when_turns_are_listed():
+    """#3091: the filter has no override; ``include_turns`` widens the list only."""
+    preds = listing_scope(
+        context_id=_CTX, owner_user_id=None, binding=None, include_turns=True
+    ) + never_delivered_predicates("u", now=_frozen_now(), exempt=frozenset())
+    assert "memories.source != 'conversation_turn'" in _sql(preds)

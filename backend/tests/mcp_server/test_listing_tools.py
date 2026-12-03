@@ -83,6 +83,16 @@ async def test_list_rejects_bad_arguments_before_touching_the_database(args, err
             "validation_error",
             "cursor",
         ),
+        (
+            {"context_id": CTX, "since": "2026-10-01T00:00:00Z", "include_turns": "yes"},
+            "validation_error",
+            "include_turns",
+        ),
+        (
+            {"context_id": CTX, "since": "2026-10-01T00:00:00Z", "include_turns": 0},
+            "validation_error",
+            "include_turns",
+        ),
     ],
 )
 async def test_changes_since_rejects_bad_arguments_before_touching_the_database(

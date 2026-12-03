@@ -11,7 +11,8 @@
 32. Another type in an on context: the state is never read.
 35. A turn moves only the turn day counter.
 36. ``remember_many``: a mixed batch reserves both counters; a paused item
-    fails the batch with its index and releases both.
+    fails the batch with its index before the duplicate checks and before
+    either counter is reserved.
 37. ``update_memory(external_id=...)`` replacing a turn row with a turn row
     at a full turn pool succeeds and charges no day unit.
 41. The second read: a turn-off that committed before the write's gate
@@ -42,7 +43,7 @@ from services import turn_store
 from services.memory_service import BatchItemError, MemoryService
 from services.quota_service import QuotaService
 from tests.integration._turn_world import TurnWorld, backend_pid, wait_blocked
-from utils.exceptions import ConflictError, FeatureNotAvailableError
+from utils.exceptions import ConflictError, FeatureNotAvailableError, QuotaExceededError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -243,6 +244,35 @@ async def test_a_paused_item_fails_the_batch_and_releases_both(world: TurnWorld)
     assert isinstance(exc.value.cause, FeatureNotAvailableError)
     assert await _rows(world, ctx) == []
     assert await _counters(world, ws) == (0, 0)
+
+
+async def test_a_paused_item_is_refused_before_the_checks_and_the_counters(
+    world: TurnWorld,
+) -> None:
+    """A full memory day counter does not answer for a paused batch: the
+    paused refusal comes before the duplicate checks and both reservations."""
+    owner, _ws, ctx = await _setup(world, on=True)
+    full = QuotaExceededError("Daily quota exceeded", "memories_per_day")
+    with (
+        patch.object(
+            QuotaService, "reserve_memories_per_day", new=AsyncMock(side_effect=full)
+        ) as reserve,
+        patch.object(MemoryService, "_refuse_duplicate", new=AsyncMock()) as duplicate,
+    ):
+        async with world.maker() as db:
+            with pytest.raises(BatchItemError) as exc:
+                await MemoryService(db).remember_many(
+                    [_turn(type="note"), _turn()],
+                    user_id=owner,
+                    current_context_id=ctx,
+                    dedupe="check",
+                )
+    assert exc.value.index == 1
+    assert isinstance(exc.value.cause, FeatureNotAvailableError)
+    assert exc.value.cause.details["store_turns_paused"] == "deployment"
+    reserve.assert_not_awaited()
+    duplicate.assert_not_awaited()
+    assert await _rows(world, ctx) == []
 
 
 # ---------------------------------------------------------------- 37

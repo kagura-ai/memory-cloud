@@ -1949,6 +1949,14 @@ class MemoryService:
             turn_store.item_turn_kind(turn_state, r.type) if turn_state is not None else "ordinary"
             for r in requests
         ]
+        if turn_state is not None and "paused" in kinds:
+            # A paused item is refused before the duplicate checks and both
+            # day counters: nothing is reserved or charged for the batch.
+            index = kinds.index("paused")
+            try:
+                await turn_store.raise_paused(self.db, _context, turn_state.reason)
+            except Exception as exc:
+                raise BatchItemError(index, exc) from exc
         tag_canonical = (
             await self.tag_canonical_map(
                 workspace_id=UUID(workspace_id_str),
@@ -1985,8 +1993,8 @@ class MemoryService:
         # when the counter was unreachable): a rollback releases that and
         # nothing else.
         quota_service = QuotaService(self.db)
-        # #3091: stored turns reserve on their own day counter. A paused item
-        # is refused by its prepare below; the rollback releases both.
+        # #3091: stored turns reserve on their own day counter (no item is
+        # paused here: that refused the batch above); the rollback releases both.
         n_turn = sum(1 for kind in kinds if kind == "turn")
         reservation = await quota_service.reserve_memories_per_day(
             UUID(workspace_id_str), len(requests) - n_turn

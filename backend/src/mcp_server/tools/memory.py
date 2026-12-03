@@ -520,17 +520,17 @@ async def handle_remember(
             # #3091: a conversation write to a context whose stored turns are
             # paused, or one a concurrent turn-off overtook. Others re-raise.
             await db.rollback()
-            if not is_stored_turn_refusal(e):
-                raise
             await _log_tool_usage(
                 db,
                 user_id,
                 "remember",
                 start_time,
-                e.status_code,
+                e.status_code if is_stored_turn_refusal(e) else 500,
                 args.get("context_id"),
                 workspace_id,
             )
+            if not is_stored_turn_refusal(e):
+                raise
             return _tool_exception_response("remember", e)
         except Exception:
             await db.rollback()
@@ -796,17 +796,17 @@ async def handle_update_memory(
         except (FeatureNotAvailableError, ConflictError) as e:
             # #3091: the create half of an external_id upsert is a remember.
             await db.rollback()
-            if not is_stored_turn_refusal(e):
-                raise
             await _log_tool_usage(
                 db,
                 user_id,
                 "update_memory",
                 start_time,
-                e.status_code,
+                e.status_code if is_stored_turn_refusal(e) else 500,
                 args.get("context_id"),
                 workspace_id,
             )
+            if not is_stored_turn_refusal(e):
+                raise
             return _tool_exception_response("update_memory", e)
         except Exception:
             await db.rollback()
