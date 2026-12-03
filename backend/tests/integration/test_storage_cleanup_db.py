@@ -91,6 +91,10 @@ async def storage(request):
 
 @pytest_asyncio.fixture
 async def world(db_session):
+    # The assertions below read the queue without a filter, so a row another
+    # test file left behind in the same database must not be there.
+    await db_session.execute(delete(StorageObjectDeletion))
+    await db_session.commit()
     user = make_user()
     ws = make_workspace(owner_user_id=user.user_id)
     ctx = make_context(workspace_id=ws.id, created_by=user.user_id)
