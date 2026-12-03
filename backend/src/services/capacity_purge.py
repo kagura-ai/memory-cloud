@@ -43,7 +43,7 @@ from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.auth import AuditLog, Context, User, Workspace
-from models.memory import Memory
+from models.memory import DELETED_BY_TURN_RETENTION, Memory
 from services.capacity_lock import (
     CapacityLock,
     capacity_lock_state,
@@ -689,8 +689,11 @@ async def _owner_cleaned_up(db: AsyncSession, ws_id: UUID, *, since: datetime) -
     One query, two ``EXISTS``: both lead on ``workspace_id``
     (``ix_memories_workspace_id`` / ``ix_contexts_workspace_id``), and a
     workspace over the Free cap holds little. ``deleted_by`` NULL counts as
-    not the purge. ``file_objects`` has no ``deleted_by``, so a file deleted
-    by the owner alone does not stop the purge.
+    not the purge. A stored turn the retention job removed
+    (``DELETED_BY_TURN_RETENTION``, #3091) is not the owner cleaning up
+    either: that job runs on its own schedule, also during a purge run.
+    ``file_objects`` has no ``deleted_by``, so a file deleted by the owner
+    alone does not stop the purge.
     """
 
     def not_by_purge(column: Any) -> Any:
@@ -701,7 +704,10 @@ async def _owner_cleaned_up(db: AsyncSession, ws_id: UUID, *, since: datetime) -
         .where(
             Memory.workspace_id == ws_id,
             Memory.deleted_at >= since,
-            not_by_purge(Memory.deleted_by),
+            or_(
+                Memory.deleted_by.is_(None),
+                Memory.deleted_by.not_in([CAPACITY_PURGE_ACTOR, DELETED_BY_TURN_RETENTION]),
+            ),
         )
         .exists()
     )

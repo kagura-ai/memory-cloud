@@ -77,6 +77,13 @@ def state(**kw: Any) -> MemoryState:
             ACTION_SKIP,
             "merged_by_sleep",
         ),
+        # #3091: a stored turn the retention job removed is not the session's to restore
+        (
+            [ev(1, "created", 1)],
+            state(version=1, deleted=True, deleted_by="system:turn-retention"),
+            ACTION_SKIP,
+            "deleted_by_other",
+        ),
         # a version moved by someone else, or another writer's later event
         ([ev(1, "created", 1)], state(version=2), ACTION_SKIP, "modified_since"),
         (

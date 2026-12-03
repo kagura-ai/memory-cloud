@@ -71,9 +71,11 @@ class ForgetRetentionPhase:
         # them). With the live-context guard below, every remaining
         # non-merge tombstone is a forget() row whose point and edges were
         # already deleted at soft-delete time.
-        # #1520: derived from SLEEP_TOMBSTONE_DELETED_BY (merge losers AND
-        # consolidation archives) so a new sleep tombstone class cannot land
-        # in this window by omission.
+        # #1520: derived from the automated tombstone set (merge losers,
+        # consolidation archives and, since #3091, stored turns the retention
+        # job removed, which the daily cleanup erases after their own grace)
+        # so a new automated tombstone class cannot land in this window by
+        # omission.
         not_sleep_tombstone = user_tombstone_predicate()
         # Context soft-delete (#84 recovery design) tombstones its memories
         # with deleted_by=<user sub> too — but deliberately KEEPS their

@@ -28,7 +28,7 @@ from models.auth import (
     WorkspaceRole,
 )
 from models.file_objects import FileObject
-from models.memory import Memory
+from models.memory import DELETED_BY_TURN_RETENTION, Memory
 from services import capacity_purge
 from services.capacity_lock import capacity_lock_state
 from services.capacity_purge import purge_expired_workspaces, stamp_capacity_locks
@@ -807,6 +807,33 @@ async def test_owner_cleaned_up_ignores_the_purge_and_older_deletes(db_session, 
     other = make_context(workspace_id=ws.id, created_by=owner.user_id)
     other.deleted_at, other.deleted_by = since + timedelta(seconds=1), None
     db_session.add(other)
+    await db_session.flush()
+    assert await capacity_purge._owner_cleaned_up(db_session, ws.id, since=since) is True
+
+
+@pytest.mark.asyncio
+async def test_owner_cleaned_up_ignores_the_turn_retention_lane(db_session, free_ws) -> None:
+    """#3091: a stored turn the retention job removed during a purge run is
+    not the owner cleaning up; a user's forget and a NULL ``deleted_by`` still
+    are (pins)."""
+    ws, ctx, owner = free_ws
+    since = utcnow()
+    turn = _memory(ws, ctx, owner.user_id)
+    turn.deleted_at, turn.deleted_by = since + timedelta(seconds=1), DELETED_BY_TURN_RETENTION
+    db_session.add(turn)
+    await db_session.flush()
+    assert await capacity_purge._owner_cleaned_up(db_session, ws.id, since=since) is False
+
+    forgotten = _memory(ws, ctx, owner.user_id)
+    forgotten.deleted_at, forgotten.deleted_by = since + timedelta(seconds=1), owner.user_id
+    db_session.add(forgotten)
+    await db_session.flush()
+    assert await capacity_purge._owner_cleaned_up(db_session, ws.id, since=since) is True
+
+    forgotten.deleted_at = forgotten.deleted_by = None
+    legacy = _memory(ws, ctx, owner.user_id)
+    legacy.deleted_at, legacy.deleted_by = since + timedelta(seconds=1), None
+    db_session.add(legacy)
     await db_session.flush()
     assert await capacity_purge._owner_cleaned_up(db_session, ws.id, since=since) is True
 

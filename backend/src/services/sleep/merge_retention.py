@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from services.sleep.reporter import SleepBudget, SleepReporter
 
 from models.auth import Context
-from models.memory import SLEEP_TOMBSTONE_DELETED_BY, Memory
+from models.memory import AUTOMATED_TOMBSTONE_DELETED_BY, SLEEP_TOMBSTONE_DELETED_BY, Memory
 from services.sleep.reporter import PhaseResult, phase_outcome
 from utils.datetime import utcnow
 from utils.logger import get_logger
@@ -48,17 +48,20 @@ logger = get_logger(__name__)
 def sleep_tombstone_predicate() -> ColumnElement[bool]:
     """Rows Sleep maintenance tombstoned: merge losers AND consolidation archives
     (#1520). Both are restorable via ``rollback_sleep_run`` and both are purged
-    by ``sleep_merge_retention_days``."""
+    by ``sleep_merge_retention_days``. Stored turns the retention job removed
+    (``DELETED_BY_TURN_RETENTION``, #3091) are not in this lane either."""
     return Memory.deleted_by.in_(sorted(SLEEP_TOMBSTONE_DELETED_BY))
 
 
 def user_tombstone_predicate() -> ColumnElement[bool]:
-    """The complement: forget() rows (``deleted_by`` = actor sub) and legacy
-    NULL rows that predate the column. Derived from the same set so a new sleep
-    tombstone class can never fall into the user-forget window by omission."""
+    """forget() rows (``deleted_by`` = actor sub) and legacy NULL rows that
+    predate the column: every tombstone outside the automated lanes. Derived
+    from ``AUTOMATED_TOMBSTONE_DELETED_BY`` (the Sleep set plus the stored-turn
+    retention lane, #3091) so a new automated tombstone class can never fall
+    into the user-forget window by omission."""
     return or_(
         Memory.deleted_by.is_(None),
-        Memory.deleted_by.not_in(sorted(SLEEP_TOMBSTONE_DELETED_BY)),
+        Memory.deleted_by.not_in(sorted(AUTOMATED_TOMBSTONE_DELETED_BY)),
     )
 
 
