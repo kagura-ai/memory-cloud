@@ -1266,6 +1266,7 @@ export default function ContextsPage() {
                             {healthStatus && (
                               <Link
                                 href={`/workspace/contexts/${context.id}?tab=health`}
+                                prefetch={false}
                                 data-testid={`health-badge-${context.id}`}
                                 aria-label={tHealth("badgeLabel", {
                                   status: tHealth(`status.${healthStatus}`),
@@ -1370,6 +1371,7 @@ export default function ContextsPage() {
                       ) : (
                         <Link
                           href={`/workspace/contexts/${context.id}?tab=members`}
+                          prefetch={false}
                           data-testid={`visibility-link-${context.id}`}
                           aria-label={t("visibilityMembersLink", {
                             visibility: t(
