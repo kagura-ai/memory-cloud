@@ -8,9 +8,9 @@ until its next embed. This pass hands such memories of one context to
 
 The pass only reads. Every write (the row, the vector payload, the ledger
 row, the cap count) and every rule (the switches: the context's
-``user_facts_lane`` on and its ``user_fact_mark`` not ``off``, #3095; the plan gate, the row
-rules, the digest fence, the retries) is ``mark_memory``'s. The bulk lane
-counts on the workspace's bulk daily cap
+``user_facts_lane`` on and its ``user_fact_mark`` not ``off``, #3095; the
+plan gate, the row rules, the digest fence, the retries) is ``mark_memory``'s.
+The bulk lane counts on the workspace's bulk daily cap
 (``USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY``), apart from the write-time cap.
 
 Which memories: the context's live, embedded memories without the
