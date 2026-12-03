@@ -2103,7 +2103,9 @@ class Settings(BaseSettings):
         le=30,
         description=(
             "Days a stored turn removed by its retention period stays restorable "
-            "before it is erased (#3091). Default 7"
+            "before it is erased (#3091); a shorter "
+            "CLEANUP_DELETED_MEMORIES_RETENTION_DAYS above 0 erases it earlier. "
+            "Default 7"
         ),
     )
     turn_retention_sweep_enabled: bool = Field(

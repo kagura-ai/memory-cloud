@@ -346,7 +346,8 @@ async def cleanup_deleted_memories_task() -> JobResult:
     #3091: stored turns the retention job removed (``deleted_by =
     DELETED_BY_TURN_RETENTION``) are erased after ``TURN_TOMBSTONE_GRACE_DAYS``
     (0: at the next run), in the same statement, so the table is read once a
-    day. That arm runs also when the general window is 0. ``memory_revisions``
+    day; the general window, when shorter and above 0, erases them first.
+    That arm runs also when the general window is 0. ``memory_revisions``
     rows go with their memory (``ON DELETE CASCADE``).
     """
     logger.info("cleanup_deleted_memories_task_started")

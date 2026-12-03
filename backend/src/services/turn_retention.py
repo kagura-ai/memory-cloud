@@ -17,8 +17,8 @@ one and counted apart (``expired_unjudged``).
 
 Removal is a soft delete with ``deleted_by = DELETED_BY_TURN_RETENTION``: a
 lane of its own, erased by the daily tombstone cleanup after
-``TURN_TOMBSTONE_GRACE_DAYS`` (``tasks.neural_tasks``), in neither Sleep purge
-window. In the same transaction the rows' edges are deleted and their points
+``TURN_TOMBSTONE_GRACE_DAYS`` or the shorter general window
+(``tasks.neural_tasks``), in neither Sleep purge window. In the same transaction the rows' edges are deleted and their points
 queued for deletion; after the commit the points are deleted the way
 ``forget`` deletes them. One operation history event per committed chunk.
 
