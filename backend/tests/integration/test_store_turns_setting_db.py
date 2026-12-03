@@ -73,7 +73,7 @@ async def _setup(world: TurnWorld, **context_fields) -> tuple[str, UUID, UUID]:
 async def _enable(world: TurnWorld, ctx: UUID, user: str, ack: str | None = "1"):
     async with world.maker() as db:
         result = await turn_store.set_store_turns(
-            db, ctx, user_id=user, enabled=True, ack=ack, via="web"
+            db, ctx, user_id=user, enabled=True, ack=ack, via="web", authorised_creator=user
         )
         await db.commit()
     return result
@@ -194,7 +194,13 @@ async def test_the_stored_value_is_not_a_change(world: TurnWorld) -> None:
     assert len(await _audits(world, ctx)) == 1
     async with world.maker() as db:
         off = await turn_store.set_store_turns(
-            db, (await _setup(world))[2], user_id=owner, enabled=False, ack=None, via="web"
+            db,
+            (await _setup(world))[2],
+            user_id=owner,
+            enabled=False,
+            ack=None,
+            via="web",
+            authorised_creator=owner,
         )
         await db.commit()
     assert off.changed is False
@@ -206,7 +212,7 @@ async def test_turning_off_keeps_the_lane_and_the_rows(world: TurnWorld) -> None
     turn = await world.memory(ctx, turn=True)
     async with world.maker() as db:
         result = await turn_store.set_store_turns(
-            db, ctx, user_id=owner, enabled=False, ack=None, via="api"
+            db, ctx, user_id=owner, enabled=False, ack=None, via="api", authorised_creator=owner
         )
         await db.commit()
     assert result.changed is True
@@ -304,7 +310,13 @@ async def test_enable_against_a_lane_off_update(world: TurnWorld, enable_first: 
     async with world.maker() as first, world.maker() as second:
         if enable_first:
             await turn_store.set_store_turns(
-                first, ctx, user_id=owner, enabled=True, ack="1", via="web"
+                first,
+                ctx,
+                user_id=owner,
+                enabled=True,
+                ack="1",
+                via="web",
+                authorised_creator=owner,
             )
             pid = await backend_pid(second)
             waiting = asyncio.ensure_future(
@@ -320,7 +332,13 @@ async def test_enable_against_a_lane_off_update(world: TurnWorld, enable_first: 
             await ContextSearchConfigRepository(first).update(ctx, lane_off)
             await first.commit()
             await turn_store.set_store_turns(
-                second, ctx, user_id=owner, enabled=True, ack="1", via="web"
+                second,
+                ctx,
+                user_id=owner,
+                enabled=True,
+                ack="1",
+                via="web",
+                authorised_creator=owner,
             )
             await second.commit()
     on = (await _row(world, ctx)).store_turns
@@ -349,7 +367,13 @@ async def test_enable_against_a_share_key_mint(world: TurnWorld, enable_first: b
     async with world.maker() as first, world.maker() as second:
         if enable_first:
             await turn_store.set_store_turns(
-                first, ctx, user_id=owner, enabled=True, ack="1", via="web"
+                first,
+                ctx,
+                user_id=owner,
+                enabled=True,
+                ack="1",
+                via="web",
+                authorised_creator=owner,
             )
             pid = await backend_pid(second)
             waiting = asyncio.ensure_future(mint(second))
@@ -364,7 +388,13 @@ async def test_enable_against_a_share_key_mint(world: TurnWorld, enable_first: b
             pid = await backend_pid(second)
             waiting = asyncio.ensure_future(
                 turn_store.set_store_turns(
-                    second, ctx, user_id=owner, enabled=True, ack="1", via="web"
+                    second,
+                    ctx,
+                    user_id=owner,
+                    enabled=True,
+                    ack="1",
+                    via="web",
+                    authorised_creator=owner,
                 )
             )
             await wait_blocked(world.maker, pid)
@@ -470,6 +500,60 @@ async def test_an_admin_deletion_with_a_successor_turns_it_off(world: TurnWorld)
     assert (row.store_turns, row.store_turns_changed_by, row.created_by) == (False, None, owner)
     untouched = await _row(world, never)
     assert (untouched.store_turns_changed_at, untouched.created_by) == (None, owner)
+
+
+async def test_a_hand_over_reads_the_setting_as_committed_now(world: TurnWorld) -> None:
+    """The site loaded the context while the setting was off; an enable
+    commits before the hand-over writes: the hand-over still turns it off."""
+    owner, ws, ctx = await _setup(world)
+    other = await world.user("to")
+    await world.member(ws, other, "admin")
+    async with world.maker() as db:
+        context = await db.get(Context, ctx)
+        assert context is not None and context.store_turns is False
+        await _enable(world, ctx, owner)
+        context.created_by = other
+        assert await turn_store.turn_off_for_handover(db, context) is True
+        assert context.store_turns is False
+        await db.commit()
+    row = await _row(world, ctx)
+    assert (row.store_turns, row.store_turns_changed_by, row.created_by) == (False, None, other)
+    events = [e for e in await _events(world, ctx) if e.surface == "system"]
+    assert [e.changed_fields for e in events] == [["store_turns"]]
+
+
+async def test_an_enable_queued_behind_a_hand_over_is_refused(world: TurnWorld) -> None:
+    """The enable passed its owner check before the hand-over; under the
+    locks it meets the new creator and changes nothing."""
+    owner, ws, ctx = await _setup(world)
+    other = await world.user("to")
+    await world.member(ws, other, "admin")
+    async with world.maker() as first, world.maker() as second:
+        context = await first.get(Context, ctx)
+        assert context is not None
+        context.created_by = other
+        assert await turn_store.turn_off_for_handover(first, context) is False
+        pid = await backend_pid(second)
+        waiting = asyncio.ensure_future(
+            turn_store.set_store_turns(
+                second,
+                ctx,
+                user_id=owner,
+                enabled=True,
+                ack="1",
+                via="web",
+                authorised_creator=owner,
+            )
+        )
+        await wait_blocked(world.maker, pid)
+        await first.commit()
+        with pytest.raises(ConflictError) as exc:
+            await waiting
+        assert exc.value.details["reason"] == "store_turns_changed"
+        await second.rollback()
+    row = await _row(world, ctx)
+    assert (row.store_turns, row.created_by) == (False, other)
+    assert await _audits(world, ctx) == []
 
 
 async def test_counts_live_turns_in_the_guard(world: TurnWorld) -> None:

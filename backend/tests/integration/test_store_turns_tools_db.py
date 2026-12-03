@@ -6,7 +6,9 @@
     alone or with ``display_name`` only: ``validation_error``, never
     ``no_changes``; the google view and an agent credential are refused;
     ``is_public=true`` on an "on" context is a conflict with ``store_turns_on``
-    and the ``display_name`` of the same call is not applied.
+    and the ``display_name`` of the same call is not applied; turning it on in
+    the call that sets ``is_public`` or a ``resource_id`` is a conflict with
+    ``store_turns_private_only`` and nothing of the call is applied.
 26. The google view leaves the block out of a reply.
 
 Not executed in the local unit run — needs the DB container.
@@ -147,6 +149,32 @@ async def test_public_on_an_on_context_is_a_conflict(world: TurnWorld) -> None:
     assert reply["reason"] == "store_turns_on"
     row = await _row(world, ctx)
     assert (row.is_public, row.display_name) == (False, "Before")
+
+
+@pytest.mark.parametrize(
+    "extra", [{"is_public": True}, {"resource_id": "turns-slug"}], ids=["public", "resource"]
+)
+async def test_turning_on_with_public_or_a_resource_id_in_one_call(world: TurnWorld, extra) -> None:
+    owner, ws, ctx = await _setup(world)
+    reply = await _update(
+        world,
+        owner,
+        ws,
+        context_id=str(ctx),
+        store_turns=True,
+        store_turns_ack="1",
+        display_name="After",
+        **extra,
+    )
+    assert reply["error"] == "conflict", reply
+    assert reply["reason"] == "store_turns_private_only"
+    row = await _row(world, ctx)
+    assert (row.store_turns, row.is_public, row.resource_id, row.display_name) == (
+        False,
+        False,
+        None,
+        "Before",
+    )
 
 
 async def test_the_google_view_drops_the_block() -> None:
