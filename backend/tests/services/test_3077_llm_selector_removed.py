@@ -11,7 +11,7 @@ stay:
 - ``recall_selector`` in the operations lane literal (the migrated CHECK still
   allows it until the constraint is narrowed);
 - three admin answer keys with fixed values (the admin console reads them
-  strictly), removed with the columns in the following release;
+  strictly), removed in a later release;
 - an environment written for an earlier release still boots.
 """
 
@@ -35,7 +35,6 @@ _ALLOWED = {
     "api/routes/admin_plans.py": "three admin console keys kept as fixed values",
     "config/plan_tiers.py": "RETIRED_FEATURES accepts the old feature name in an env value",
     "mcp_server/tools/_arg_coercion.py": "the retired-argument note of update_search_config",
-    "models/config.py": "the note on the two columns the model no longer maps",
 }
 _NEEDLES = ("llm_selector", "llm-selector", "recall_selector", "selector_system")
 

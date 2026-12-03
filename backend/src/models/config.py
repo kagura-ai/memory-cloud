@@ -207,9 +207,6 @@ class ContextSearchConfig(Base):
         UUID(as_uuid=True), nullable=True
     )
 
-    # #3077: `llm_selector_enabled` and `llm_selector_enabled_at` are still columns of
-    # the table until the release after v0.192.0 drops them; not mapped, never read or written.
-
     # Issue #3014: the user facts lane. When true, a recall of this context
     # also runs one fixed search over its 'fact' memories and returns up to
     # two of them under ``user_facts`` (services.user_facts_lane). Off by
