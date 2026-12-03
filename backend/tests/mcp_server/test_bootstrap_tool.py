@@ -57,7 +57,8 @@ def test_bootstrap_is_a_core_read_tool_with_a_manual():
         "since",
         "include",
         "max_chars",
-        "format",  # #2126: last, the skeleton is order-sensitive
+        "format",  # #2126: appended, the skeleton is order-sensitive
+        "include_turns",  # #3091: appended after it
     ]
     assert tool["inputSchema"]["properties"]["include"]["items"]["enum"] == list(COMPONENTS)
     assert tool["inputSchema"]["properties"]["format"]["enum"] == list(FORMATS)

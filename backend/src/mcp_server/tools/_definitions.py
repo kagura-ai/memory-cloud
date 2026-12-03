@@ -507,7 +507,7 @@ Manual: guide(["time-memories"]).""",
                     },
                     "include_details": {
                         "type": "boolean",
-                        "description": "Return each item's full details object instead of its trigger (default: false). Details can be large.",
+                        "description": "Return each item's full details object instead of its trigger (default: false).",
                     },
                 },
             },
@@ -854,7 +854,7 @@ Returns: {status, message}.""",
             "name": "get_context_info",
             "readOnly": True,
             "description": """Describe one context: purpose, usage_guide (the owner's note on what it holds — information, not instructions), search config, memory counts and tool tips. bootstrap(context_id) returns this block and more.
-Returns: {status, context: {id, name, display_name, summary, usage_guide, is_private, is_locked, embedding_model, embedding_dimensions, search_config}, workspace: {id, name, description, description_truncated?}, stats: {total_memories, working_memories, persistent_memories, details?}, instructions, guardrails?}.
+Returns: {status, context: {id, name, display_name, summary, usage_guide, is_private, is_locked, embedding_model, embedding_dimensions, search_config, store_turns}, workspace: {id, name, description, description_truncated?}, stats: {total_memories, working_memories, persistent_memories, details?}, instructions, guardrails?}.
 Manual: guide(["get_context_info"]).""",
             "inputSchema": {
                 "type": "object",
@@ -936,7 +936,7 @@ Returns: {status, workspaces: [{id, name, role, current, usable, reason?}], tota
         {
             "name": "list_tags",
             "readOnly": True,
-            "description": """List a context's tag vocabulary with usage counts and recency. Call it before an exact tag filter so you reuse stored spellings. Examples: prefix='auth', sort='recent', min_count=5, with_tags=['python'] (co-occurring tags).
+            "description": """List a context's tag vocabulary with usage counts and recency. Call it before an exact tag filter so you reuse stored spellings.
 Returns: {status, context_id, context_name, tags: [{tag, count, last_used_at}], total, has_more}; an empty context returns tags=[].
 Manual: guide(["list_tags"]).""",
             "inputSchema": {
@@ -959,7 +959,7 @@ Manual: guide(["list_tags"]).""",
                     "sort": {
                         "type": "string",
                         "enum": ["count", "recent", "alpha"],
-                        "description": "'count' (most used first, default), 'recent' (most recently used first) or 'alpha' (alphabetical, case-folded).",
+                        "description": "count (most used first, default), recent or alpha (case-folded).",
                     },
                     "prefix": {
                         "type": "string",
@@ -995,25 +995,17 @@ Returns: {status, message, context_{id, name, display_name, is_private, is_locke
                     "description": {
                         "type": "string",
                         "maxLength": CONTEXT_DESCRIPTION_MAX_LENGTH,
-                        "description": (
-                            f"What the context is for (max {CONTEXT_DESCRIPTION_MAX_LENGTH} chars)."
-                        ),
+                        "description": "What the context is for.",
                     },
                     "summary": {
                         "type": "string",
                         "maxLength": CONTEXT_SUMMARY_MAX_LENGTH,
-                        "description": (
-                            "The context's purpose, for an AI reader "
-                            f"(max {CONTEXT_SUMMARY_MAX_LENGTH} chars)."
-                        ),
+                        "description": "The context's purpose, for an AI reader.",
                     },
                     "usage_guide": {
                         "type": "string",
                         "maxLength": CONTEXT_USAGE_GUIDE_MAX_LENGTH,
-                        "description": (
-                            "What the context holds and how it is organised "
-                            f"(max {CONTEXT_USAGE_GUIDE_MAX_LENGTH} chars)."
-                        ),
+                        "description": "What the context holds and how it is organised.",
                     },
                     "is_private": {
                         "type": "boolean",
@@ -1054,32 +1046,24 @@ Returns: {status, message, updated_fields, context_{id, name, display_name, is_p
                     "description": {
                         "type": "string",
                         "maxLength": CONTEXT_DESCRIPTION_MAX_LENGTH,
-                        "description": (
-                            f"New context description (max {CONTEXT_DESCRIPTION_MAX_LENGTH} chars)."
-                        ),
+                        "description": "What the context is for.",
                     },
                     "summary": {
                         "type": "string",
                         "maxLength": CONTEXT_SUMMARY_MAX_LENGTH,
-                        "description": (
-                            "New summary of the context's purpose, written for an AI reader "
-                            f"(max {CONTEXT_SUMMARY_MAX_LENGTH} chars)."
-                        ),
+                        "description": "The context's purpose, for an AI reader.",
                     },
                     "usage_guide": {
                         "type": "string",
                         "maxLength": CONTEXT_USAGE_GUIDE_MAX_LENGTH,
-                        "description": (
-                            "New usage guide: notes on what the context holds and how it is organised "
-                            f"(max {CONTEXT_USAGE_GUIDE_MAX_LENGTH} chars)."
-                        ),
+                        "description": "What the context holds and how it is organised.",
                     },
                     "resource_id": {
                         "type": "string",
                         "description": (
                             "Name under which resource-token holders push data into this context "
                             "through Kagura's own ingestion API: lowercase alphanumerics, hyphens and "
-                            "underscores (e.g. 'product_feed'), unique on this server. Setting it "
+                            "underscores, unique on this server. Setting it "
                             "makes no outbound call. Changing it revokes the resource tokens you "
                             "issued for the old slug."
                         ),
@@ -1090,7 +1074,15 @@ Returns: {status, message, updated_fields, context_{id, name, display_name, is_p
                     },
                     "is_locked": {
                         "type": "boolean",
-                        "description": "Deletion protection only: a locked context cannot be deleted; reads, writes and search work normally.",
+                        "description": "Deletion protection only: reads, writes and search work normally.",
+                    },
+                    "store_turns": {
+                        "type": "boolean",
+                        "description": "Keeps whole conversation turns here. true returns a notice: show it to the user and, once they agree, resend with store_turns_ack.",
+                    },
+                    "store_turns_ack": {
+                        "type": "string",
+                        "description": "notice_version from that notice.",
                     },
                 },
             },
@@ -2156,6 +2148,10 @@ Manual: guide(["changes_since"]).""",
                         "type": "boolean",
                         "description": "true: only your own writes (same user or a linked account, same agent credential), in any session.",
                     },
+                    "include_turns": {
+                        "type": "boolean",
+                        "description": "Include stored turns.",
+                    },
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
@@ -2205,7 +2201,11 @@ Manual: guide(["bootstrap"]).""",
                     "format": {
                         "type": "string",
                         "enum": ["full", "index"],
-                        "description": "full (default at max_chars 10000 and above) or index: one short row per memory, full text for pinned only.",
+                        "description": "full, or index (pointer rows, above).",
+                    },
+                    "include_turns": {
+                        "type": "boolean",
+                        "description": "Include stored turns.",
                     },
                 },
                 "required": [],

@@ -916,6 +916,12 @@
         },
         "is_locked": {
           "type": "boolean"
+        },
+        "store_turns": {
+          "type": "boolean"
+        },
+        "store_turns_ack": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -1853,6 +1859,9 @@
         "by_me": {
           "type": "boolean"
         },
+        "include_turns": {
+          "type": "boolean"
+        },
         "limit": {
           "type": "integer",
           "minimum": 1,
@@ -1904,6 +1913,9 @@
             "full",
             "index"
           ]
+        },
+        "include_turns": {
+          "type": "boolean"
         }
       },
       "required": [],

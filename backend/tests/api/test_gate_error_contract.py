@@ -1631,6 +1631,29 @@ async def _mcp_public_flag(exc: MemoryCloudException) -> dict:
     return _mcp_payload(error)
 
 
+async def _mcp_update_context_store_turns(exc: MemoryCloudException) -> dict:
+    """``update_context(store_turns=true)`` refused by an enable check (#3091)."""
+    from mcp_server.tools.context import handle_update_context
+
+    get_db, _ = _db_yielding()
+    context = SimpleNamespace(id=uuid4(), is_public=False, is_private=True, resource_id=None)
+    perms = MagicMock(check_context_owner=AsyncMock(return_value=context))
+    with (
+        patch("db.base.get_db", new=get_db),
+        patch("services.permission_service.PermissionService", return_value=perms),
+        patch("services.turn_store.require_user_credential"),
+        patch("services.turn_store.set_store_turns", new=AsyncMock(side_effect=exc)),
+        patch("mcp_server.tools._google_profile.google_mode_active", return_value=False),
+    ):
+        return _mcp_payload(
+            await handle_update_context(
+                {"context_id": str(context.id), "store_turns": True, "store_turns_ack": "1"},
+                "u",
+                uuid4(),
+            )
+        )
+
+
 async def _mcp_update_search_config(exc: MemoryCloudException) -> dict:
     """``update_search_config`` turning content chunks on, refused by plan or cap (#2103)."""
     from mcp_server.tools.search_config import handle_update_search_config
@@ -1779,6 +1802,9 @@ MCP_ROUTES: dict[str, tuple[McpRoute, ...]] = {
         McpRoute(_mcp_remember, _QUOTA),
         McpRoute(_mcp_update_memory_upsert, _QUOTA),
     ),
+    # #3091: turning store_turns on, refused by the deployment or the plan.
+    "deployment/store_turns": (McpRoute(_mcp_update_context_store_turns, _FEAT),),
+    "plan/store_turns-user_fact_mark": (McpRoute(_mcp_update_context_store_turns, _FEAT),),
     # #3091: a conversation write to a paused context, on remember and on
     # update_memory's create half.
     "deployment/store_turns-paused": (
@@ -1799,10 +1825,6 @@ MCP_ROUTES: dict[str, tuple[McpRoute, ...]] = {
 # Every other refusal, and why no MCP tool sees it. A new refusal must land
 # in exactly one of the two tables (``test_every_refusal_is_routed_or_excused``).
 NOT_ON_MCP = {
-    "deployment/store_turns": "the REST store-turns route; MCP update_context in its own commit",
-    "plan/store_turns-user_fact_mark": (
-        "the REST store-turns route; MCP update_context in its own commit"
-    ),
     "plan/resources-sync-target": "OIDC/internal REST controls only; no MCP tool provisions a target",
     "plan/team_invitations": "REST route only; no MCP tool invites members",
     "plan/team_invitations-direct-add": "REST route only; no MCP tool adds members",

@@ -55,6 +55,8 @@ from mcp_server.tools._profiles import (
 # #3020 (recall: what superseded_by on a row means; changes_since and two recall
 # parameters reworded to match, paid for by tightening recall's order='date' text):
 # 41,891.
+# #3091 (the store_turns arguments, include_turns, store_turns in get_context_info's
+# Returns line, paid for by trimming context-field and list_tags text): 41,895.
 CORE_CHAR_BUDGET = 42_000  # (#3013, #3015) 21 core tools
 
 REGISTRY = [tool["name"] for tool in get_tool_definitions()]
