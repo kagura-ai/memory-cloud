@@ -7,7 +7,10 @@ Adds ``store_turns`` (BOOLEAN NOT NULL DEFAULT false), ``store_turns_changed_at`
 (a context with the setting on is private, not public, has no ``resource_id`` and is trusted).
 No backfill: every existing row reads false / NULL and satisfies both.
 
-Locks: the ``ADD COLUMN``s (a constant default: catalog only, no rewrite, no scan) and the
+Locks: a commit point first releases the locks of the revisions before it in the same upgrade
+(f77 holds ``ACCESS EXCLUSIVE`` on ``context_search_configs``; a request that read ``contexts``
+and then reads ``context_search_configs`` would otherwise deadlock with this revision). Then the
+``ADD COLUMN``s (a constant default: catalog only, no rewrite, no scan) and the
 ``NOT VALID`` constraints take a brief ``ACCESS EXCLUSIVE`` lock on ``contexts`` under the
 migration ``lock_timeout``; a lock wait past it fails the upgrade, to be run again. Each
 ``VALIDATE`` runs in a transaction of its own under ``SHARE UPDATE EXCLUSIVE``
@@ -28,7 +31,7 @@ Revises: f77_3077_drop_selector_columns
 import sqlalchemy as sa
 
 from alembic import op
-from db.migration_helpers import check_downgrade_floors, validate_constraint
+from db.migration_helpers import check_downgrade_floors, commit_point, validate_constraint
 
 revision: str = "f78_3091_store_turns"
 down_revision: str | None = "f77_3077_drop_selector_columns"
@@ -51,6 +54,8 @@ _CHECKS = {
 
 
 def upgrade() -> None:
+    # Release the earlier revisions' locks before the lock on contexts.
+    commit_point()
     op.add_column(
         _TABLE,
         sa.Column("store_turns", sa.Boolean(), nullable=False, server_default=sa.text("false")),
