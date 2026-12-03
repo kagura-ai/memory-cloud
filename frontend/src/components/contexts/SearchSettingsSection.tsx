@@ -4,8 +4,7 @@
  * Self-contained section for search/reranker settings within the Settings tab.
  * Contains hybrid search weights, reranker config, content chunk vectors
  * (#2104), embedding info, and an in-flow sticky save bar for the numeric
- * fields. The content chunk switch saves on its own (#2159). The recall LLM
- * selector card (#2148) left with #3077: the server no longer runs it.
+ * fields. The content chunk switch saves on its own (#2159).
  * Extracted from contexts/[id]/search-settings/page.tsx (#232).
  */
 
@@ -294,8 +293,7 @@ export function SearchSettingsSection({
       setError(null);
 
       // The six required fields: the content chunk flag is optional on the
-      // server and saved by its own switch (#2159); llm_selector_enabled is
-      // never sent (#3077).
+      // server and saved by its own switch (#2159).
       // #2980: the fusion only when it changed (a backend that predates it
       // never reports one, so nothing is sent there).
       const updateData: ContextSearchConfigUpdate = {

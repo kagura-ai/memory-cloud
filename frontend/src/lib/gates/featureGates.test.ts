@@ -58,7 +58,6 @@ const SERVER_QUOTA_TYPES = [
   "resource_tokens",
   "connectors",
   "content_chunk_contexts",
-  "llm_selector_contexts",
   "embedding_spend_daily",
   "embedding_spend_monthly",
   "api_mcp_daily",
@@ -485,7 +484,7 @@ describe("normalizeGate — fields", () => {
 
 describe("GATE_KEYS / QUOTA_TYPE_TO_GATE_KEY", () => {
   it("lists every gate key exactly once", () => {
-    expect(GATE_KEYS).toHaveLength(26);
+    expect(GATE_KEYS).toHaveLength(25);
     expect(new Set(GATE_KEYS).size).toBe(GATE_KEYS.length);
   });
 
@@ -1597,7 +1596,6 @@ describe("GATE_SPECS key space (#1645)", () => {
     "connectors",
     "secret_store",
     "content_chunks",
-    "llm_selector",
     "operation_history",
     "user_fact_mark",
   ];
@@ -1639,7 +1637,6 @@ describe("GATE_SPECS key space (#1645)", () => {
         "embedding_spend",
         "api_calls",
         "content_chunks",
-        "llm_selector",
     "operation_history",
       ].sort(),
     );

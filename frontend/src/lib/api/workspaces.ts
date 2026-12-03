@@ -483,10 +483,6 @@ export interface PlanTierFeature {
   // #2103: contexts that may have content chunk vectors active (0 without
   // `content_chunks`). Optional: an API predating #2103 omits both fields.
   max_content_chunk_contexts?: number;
-  // #2144 / #3077: still sent by the server; limits nothing since the recall
-  // LLM selector was switched off. Optional: an API predating #2144 omits
-  // both fields.
-  max_llm_selector_contexts?: number;
   analysis_runs_per_day: number;
   sleep_enabled_contexts_limit: number;
   reranking: boolean;
@@ -507,9 +503,6 @@ export interface PlanTierFeature {
   // CONTENT_CHUNKS_REQUIRE_PLAN (`feature_enforcement.content_chunks` is
   // "conditional"), so no control hard-disables on this column alone.
   content_chunks?: boolean;
-  // #2144 / #3077: still sent by the server; limits nothing since the recall
-  // LLM selector was switched off.
-  llm_selector?: boolean;
   // #3076: the user-fact mark. Applied only where the deployment sets
   // USER_FACT_MARK_REQUIRE_PLAN ("conditional"); nothing is refused.
   user_fact_mark?: boolean;
