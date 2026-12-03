@@ -7298,6 +7298,7 @@ class MemoryService:
 
         async def with_user_facts(response: RecallResponse) -> RecallResponse:
             """#3014: ``response`` with the user facts lane, where it applies."""
+            from services import user_fact_mark_policy
             from services.user_facts_lane import attach_user_facts, lane_applies
 
             if not user_facts_lane or not lane_applies(
@@ -7308,6 +7309,12 @@ class MemoryService:
                 response=response,
             ):
                 return response
+            # #3095: the context's user_fact_mark, from the row the recall
+            # loaded at its start (attach_user_facts commits; read it first).
+            context_mark_off = (
+                user_fact_mark_policy.stored_mark_setting(search_config)
+                == user_fact_mark_policy.MARK_SETTING_OFF
+            )
             return await attach_user_facts(
                 self,
                 response,
@@ -7318,6 +7325,7 @@ class MemoryService:
                 is_shared_context_read=is_shared_context_read,
                 content_trusted_only=content_trusted_only,
                 stamp_delivery=stamp_delivery,
+                context_mark_off=context_mark_off,
             )
 
         # Issue #496: pre-resolve the ``analysis_cluster`` filter. A non-None

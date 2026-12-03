@@ -30,7 +30,8 @@ the daily cap like a first call and first reads the row again, so an edit, a
 change that makes the row ineligible or another judgement in between ends the
 retries. No database connection and no judgement slot is held while waiting.
 An answer, usable or not, is never retried. Only a live row of a context whose
-``user_facts_lane`` is on (and, where the deployment gates the mark by plan,
+``user_facts_lane`` is on and whose ``user_fact_mark`` is ``auto`` (#3095)
+(and, where the deployment gates the mark by plan,
 ``USER_FACT_MARK_REQUIRE_PLAN`` #3076, whose workspace's plan has the
 ``user_fact_mark`` feature), not typed ``fact`` or ``time``, not a tool
 guardrail, not written by a connector, not a resource-indexer row and not a
@@ -38,6 +39,9 @@ row carrying the erased-author marker, whose text was not judged already, and
 while the workspace's daily counter (``USER_FACT_MARK_MAX_CALLS_PER_DAY``,
 fail-closed) allows it. The writer's ``type`` is never changed and never sent
 to the model; the memory text goes only between the untrusted-content markers.
+The marks stored for a context whose ``user_fact_mark`` is set to ``off`` are
+kept and not read (the lane reads its ``fact`` rows only), and nothing of it
+is judged until the setting is ``auto`` again.
 
 Write order: every payload write of the mark happens inside one short
 transaction that holds the row ``FOR NO KEY UPDATE``, after the locked read and
@@ -143,6 +147,8 @@ Outcome = Literal[
     "off",
     "gone",
     "lane_off",
+    # #3095: the context's user_fact_mark is off. Not a failure: no retry, no log.
+    "context_off",
     # #3076: the deployment gates the mark by plan and the plan of the
     # context's workspace lacks the feature. Not a failure: no retry, no log.
     "plan",
@@ -398,18 +404,32 @@ def spawn_user_fact_mark(memory_id: UUID) -> asyncio.Task[Any] | None:
 # -------------------------------------------------------------- the judgement
 
 
-async def _lane_on(db: AsyncSession, context_id: Any) -> bool:
-    """The context's ``user_facts_lane`` switch (one primary-key read)."""
+async def context_block(
+    db: AsyncSession, context_id: Any
+) -> Literal["lane_off", "context_off"] | None:
+    """Why the mark judges nothing in this context, or ``None`` (one primary-key read).
+
+    ``lane_off``: no search-config row, or ``user_facts_lane`` is not on.
+    ``context_off`` (#3095): the lane is on and ``user_fact_mark`` is not
+    ``auto``. Both switches come from one statement, so a judgement never
+    acts on a lane value and a setting read at different times.
+    """
     from sqlalchemy import select
 
     from models.config import ContextSearchConfig
 
-    value = await db.scalar(
-        select(ContextSearchConfig.user_facts_lane).where(
-            ContextSearchConfig.context_id == context_id
+    row = (
+        await db.execute(
+            select(ContextSearchConfig.user_facts_lane, ContextSearchConfig.user_fact_mark).where(
+                ContextSearchConfig.context_id == context_id
+            )
         )
-    )
-    return value is True
+    ).first()
+    if row is None or row.user_facts_lane is not True:
+        return "lane_off"
+    if row.user_fact_mark != user_fact_mark_policy.MARK_SETTING_AUTO:
+        return "context_off"
+    return None
 
 
 @dataclass(frozen=True)
@@ -485,6 +505,11 @@ async def _write_verdict(
     then the payload ``false`` when the row was TRUE. A judgement of the same
     row in another task waits for the lock, so its payload write lands after
     this one and matches the row it commits.
+
+    The context's ``user_fact_mark`` (#3095) is not read again here: it was
+    read at the start of the attempt, a judgement already under way finishes,
+    and its stored verdict saves a second call when the setting is ``auto``
+    again (the lane does not read it while the setting is ``off``).
     """
     from sqlalchemy import update
 
@@ -808,8 +833,11 @@ async def _mark_attempt(
             ).scalar_one_or_none()
             if memory is None or memory.deleted_at is not None:
                 return _Attempt("gone")
-            if not await _lane_on(db, memory.context_id):
-                return _Attempt("lane_off")
+            # The lane switch and the context's user_fact_mark (#3095), one
+            # read at every attempt, so a change ends the retries.
+            block = await context_block(db, memory.context_id)
+            if block is not None:
+                return _Attempt(block)
             # #3076: where gated by plan, the plan of the context's workspace
             # (read at every attempt, so a downgrade ends the retries). Before
             # the re-assert, the provider read, the cap and the call. A failed

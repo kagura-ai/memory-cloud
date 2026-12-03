@@ -49,7 +49,7 @@ async def handle_update_search_config(
             )
             from services.reranker_service import default_reranker_model_for
             from services.search_service import resolve_fusion, stored_fusion
-            from services.user_fact_mark_policy import reported_mark_state
+            from services.user_fact_mark_policy import reported_mark_state, stored_mark_setting
             from utils.exceptions import (
                 AuthorizationError,
                 FeatureNotAvailableError,
@@ -229,7 +229,11 @@ async def handle_update_search_config(
             )
             # #3076: whether the mark runs for the context's workspace; the
             # key is left out when the plan read failed.
-            mark_state = await reported_mark_state(db, ctx_uuid)
+            # #3095: config is the updated row, so the state follows its
+            # user_fact_mark.
+            mark_state = await reported_mark_state(
+                db, ctx_uuid, setting=stored_mark_setting(config)
+            )
 
             return [
                 TextContent(

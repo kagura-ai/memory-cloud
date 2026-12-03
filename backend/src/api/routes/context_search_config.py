@@ -32,7 +32,7 @@ from services.permission_service import (
     user_facts_lane_owner_only,
 )
 from services.search_service import resolve_fusion
-from services.user_fact_mark_policy import reported_mark_state
+from services.user_fact_mark_policy import reported_mark_state, stored_mark_setting
 from utils.exceptions import AuthorizationError, MemoryCloudException
 from utils.logger import get_logger
 
@@ -109,7 +109,10 @@ async def build_search_config_response(
             "content_chunks_in_use": chunks.in_use or 0,
             "content_chunks_disabled_reason": reason,
             # #3076: in a savepoint; a failed plan read answers null.
-            "user_fact_mark_state": await reported_mark_state(repo.db, context_id),
+            # #3095: the context's own setting comes after availability.
+            "user_fact_mark_state": await reported_mark_state(
+                repo.db, context_id, setting=stored_mark_setting(config)
+            ),
         }
     )
 

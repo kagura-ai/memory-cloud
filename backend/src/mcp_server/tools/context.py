@@ -149,9 +149,14 @@ async def handle_get_context_info(
 
                 # #3076: whether the user-fact mark runs for the context's
                 # workspace; the key is left out when the plan read failed.
-                from services.user_fact_mark_policy import reported_mark_state
+                from services.user_fact_mark_policy import (
+                    reported_mark_state,
+                    stored_mark_setting,
+                )
 
-                mark_state = await reported_mark_state(db, current_context.id)
+                mark_state = await reported_mark_state(
+                    db, current_context.id, setting=stored_mark_setting(search_config)
+                )
 
                 context_data = {
                     "id": str(current_context.id),

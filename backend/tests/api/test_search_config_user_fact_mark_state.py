@@ -26,7 +26,7 @@ def _perms(*, owner: bool) -> MagicMock:
     return perms
 
 
-def _row():
+def _row(**kw):
     from datetime import UTC, datetime
 
     now = datetime(2026, 10, 19, tzinfo=UTC)
@@ -47,6 +47,7 @@ def _row():
         content_chunks_enabled=False,
         created_at=now,
         updated_at=now,
+        **kw,
     )
 
 
@@ -67,7 +68,7 @@ async def _get(row, *, owner: bool):
         return await get_context_search_config(uuid4(), {"user_id": "u-1"}, db=AsyncMock())
 
 
-async def _state(*, mark: bool, gated: bool, plan: object = "free"):
+async def _state(*, mark: bool, gated: bool, plan: object = "free", setting: str | None = None):
     plan_read = (
         AsyncMock(side_effect=plan)
         if isinstance(plan, BaseException)
@@ -79,7 +80,8 @@ async def _state(*, mark: bool, gated: bool, plan: object = "free"):
         patch(f"{_POLICY}.context_plan_name", plan_read),
         patch(f"{_POLICY}.logger") as log,
     ):
-        response = await _get(_row(), owner=True)
+        row = _row() if setting is None else _row(user_fact_mark=setting)
+        response = await _get(row, owner=True)
     return response, plan_read, log
 
 
@@ -146,3 +148,59 @@ def test_the_field_defaults_to_null():
 
     field = ContextSearchConfigResponse.model_fields["user_fact_mark_state"]
     assert field.default is None
+
+
+# ------------------------------------------- #3095: the context setting
+
+
+def _served(response):
+    """What the route serves: ``build_search_config_response`` ends in
+    ``model_copy(update=...)``, which does not validate."""
+    from models.schemas import ContextSearchConfigResponse
+
+    return ContextSearchConfigResponse.model_validate(response.model_dump())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mark", "gated", "plan", "setting", "state", "reads"),
+    [
+        # Availability first: off, then plan, whatever the setting.
+        (False, True, "pro", "off", "off", 0),
+        (True, True, "free", "off", "plan", 1),
+        (True, True, "free", "auto", "plan", 1),
+        # Available: the context's setting.
+        (True, False, "free", "off", "context_off", 0),
+        (True, False, "free", "auto", "on", 0),
+        (True, True, "pro", "off", "context_off", 1),
+        (True, True, "pro", "auto", "on", 1),
+    ],
+)
+async def test_the_state_follows_availability_then_the_setting(
+    mark, gated, plan, setting, state, reads
+):
+    response, plan_read, _ = await _state(mark=mark, gated=gated, plan=plan, setting=setting)
+    assert response.user_fact_mark_state == state
+    assert plan_read.await_count == reads
+    assert _served(response).user_fact_mark_state == state
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_is_null_whatever_the_setting():
+    response, _, _ = await _state(
+        mark=True, gated=True, plan=ConnectionError("down"), setting="off"
+    )
+    assert response.user_fact_mark_state is None
+    assert _served(response).user_fact_mark_state is None
+
+
+def test_the_state_field_accepts_context_off_and_refuses_an_unknown_value():
+    from pydantic import TypeAdapter, ValidationError
+
+    from models.schemas import ContextSearchConfigResponse
+
+    annotation = ContextSearchConfigResponse.model_fields["user_fact_mark_state"].annotation
+    adapter = TypeAdapter(annotation)
+    assert adapter.validate_python("context_off") == "context_off"
+    with pytest.raises(ValidationError):
+        adapter.validate_python("context")

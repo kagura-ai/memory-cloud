@@ -26,6 +26,12 @@ the context's workspace has the ``user_fact_mark`` feature
 the lane reads ``type='fact'`` only, and marks stored earlier are kept and not
 read.
 
+#3095: where the context's ``user_fact_mark`` setting is ``off``, the lane
+reads ``type='fact'`` only, and marks stored earlier are kept and not read.
+The recall passes the setting from the search config it loaded at its start
+(``context_mark_off``): no statement of its own, no plan read and no author
+read.
+
 The lane writes one thing only: the delivery stamp (#3022) of the rows it
 returns with content, and only for a caller that ships the response as it is
 (``stamp_delivery=True``, the REST route). The MCP tool fits its reply to
@@ -192,6 +198,7 @@ async def attach_user_facts(
     is_shared_context_read: bool,
     content_trusted_only: bool,
     stamp_delivery: bool = True,
+    context_mark_off: bool = False,
 ) -> RecallResponse:
     """``response`` with ``user_facts`` set, or unchanged when the lane failed.
 
@@ -217,6 +224,7 @@ async def attach_user_facts(
                 is_shared_context_read=is_shared_context_read,
                 content_trusted_only=content_trusted_only,
                 stamp_delivery=stamp_delivery,
+                context_mark_off=context_mark_off,
             ),
             timeout=USER_FACTS_TIMEOUT_SECONDS,
         )
@@ -281,13 +289,17 @@ async def _search(
     is_shared_context_read: bool,
     content_trusted_only: bool,
     stamp_delivery: bool = True,
+    context_mark_off: bool = False,
 ) -> list[MemoryResponse]:
-    """The lane's search, hydration and rows, in a session of its own."""
+    """The lane's search, hydration and rows, in a session of its own.
+
+    ``context_mark_off`` (#3095): the context's ``user_fact_mark`` is off, so
+    the marked arm is not read (no plan read, no author read)."""
     from services.user_fact_mark import mark_enabled
 
     async with isolated_session(service.db) as lane_db:
         mark_authors: list[str] | None = None
-        if mark_enabled() and await _mark_arm_allowed(lane_db, context_id):
+        if mark_enabled() and not context_mark_off and await _mark_arm_allowed(lane_db, context_id):
             from services.search_service import own_author_ids
 
             mark_authors = await own_author_ids(

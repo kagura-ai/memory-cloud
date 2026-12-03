@@ -143,6 +143,23 @@ def test_a_blocked_apply_judges_nothing_and_exits_1(capsys):
     assert captured.err.strip() == f"error: nothing was judged: {BLOCKED_TEXT['plan']}"
 
 
+@pytest.mark.parametrize("blocked", ["lane_off", "context_off"])
+def test_a_blocked_context_says_why(blocked, capsys):
+    task = AsyncMock(return_value=_plan(blocked=blocked))
+    assert _run(["--context", _CTX], task) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == f"blocked: {BLOCKED_TEXT[blocked]}"
+
+
+def test_a_context_set_to_off_blocks_an_apply_with_exit_1(capsys):
+    task = AsyncMock(return_value=_plan(blocked="context_off", complete=False, planned=0, due=0))
+    assert _run(["--context", _CTX, "--apply", "--yes"], task) == 1
+    captured = capsys.readouterr()
+    assert "blocked: this context's user_fact_mark setting is off" in captured.out
+    assert captured.err.strip() == (
+        "error: nothing was judged: this context's user_fact_mark setting is off"
+    )
+
+
 def test_blocked_in_the_apply_pass_exits_1(capsys):
     task = AsyncMock(
         side_effect=[_plan(), _applied(blocked="mark_off", processed=0, marked=0, unmarked=0)]
@@ -155,7 +172,7 @@ def test_blocked_in_the_apply_pass_exits_1(capsys):
 
 @pytest.mark.parametrize(
     "stopped",
-    ["no_provider", "mark_off", "lane_off", "plan", "judge_failing", "vector_store"],
+    ["no_provider", "mark_off", "lane_off", "context_off", "plan", "judge_failing", "vector_store"],
 )
 def test_a_run_that_stopped_for_a_cause_to_fix_exits_1(stopped, capsys):
     task = AsyncMock(side_effect=[_plan(), _applied(stopped=stopped)])
