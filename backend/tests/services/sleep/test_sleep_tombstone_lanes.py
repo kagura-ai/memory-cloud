@@ -206,3 +206,57 @@ class TestArchiveRollbackRealDB:
         assert summary["archives_restored"] == 1
         assert len(summary["errors"]) == 2
         reembed.assert_not_awaited()
+
+
+class TestTurnRetentionLane:
+    """#3091: stored turns the retention job removed have a lane of their own.
+
+    Neither Sleep purge window selects them (the daily cleanup erases them
+    after ``TURN_TOMBSTONE_GRACE_DAYS``), and the automated set names them
+    beside the Sleep sentinels."""
+
+    def test_the_automated_set_is_the_sleep_set_and_the_turn_lane(self):
+        from models.memory import (
+            AUTOMATED_TOMBSTONE_DELETED_BY,
+            DELETED_BY_TURN_RETENTION,
+            SLEEP_TOMBSTONE_DELETED_BY,
+        )
+
+        assert DELETED_BY_TURN_RETENTION == "system:turn-retention"
+        assert AUTOMATED_TOMBSTONE_DELETED_BY == SLEEP_TOMBSTONE_DELETED_BY | {
+            DELETED_BY_TURN_RETENTION
+        }
+        assert DELETED_BY_TURN_RETENTION not in SLEEP_TOMBSTONE_DELETED_BY
+
+    def test_the_user_lane_excludes_the_turn_lane(self):
+        sql = str(user_tombstone_predicate().compile(compile_kwargs={"literal_binds": True}))
+        assert "system:turn-retention" in sql
+        assert "IS NULL" in sql
+
+    def test_the_sleep_lane_does_not_name_the_turn_lane(self):
+        sql = str(sleep_tombstone_predicate().compile(compile_kwargs={"literal_binds": True}))
+        assert "system:turn-retention" not in sql
+
+    async def test_neither_sleep_window_selects_a_turn_retention_tombstone(self, db_session):
+        user = f"lane-user-{uuid4()}"
+        turn = _tombstone(user, "system:turn-retention", age_days=10)
+        forgotten = _tombstone(user, "some-user-sub", age_days=10)
+        legacy = _tombstone(user, None, age_days=10)
+        merged = _tombstone(user, "sleep_maintenance", age_days=10)
+        db_session.add_all([turn, forgotten, legacy, merged])
+        await db_session.flush()
+
+        async def ids(predicate):
+            rows = await db_session.execute(
+                select(Memory.id).where(Memory.user_id == user, predicate)
+            )
+            return set(rows.scalars().all())
+
+        assert await ids(user_tombstone_predicate()) == {forgotten.id, legacy.id}
+        assert await ids(sleep_tombstone_predicate()) == {merged.id}
+
+        result = await MergeRetentionPhase(db_session).execute(
+            _config(7), user, None, None, _budget()
+        )
+        assert result.details["purged"] == 1
+        assert turn.id in await ids(Memory.deleted_at.is_not(None))

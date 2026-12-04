@@ -1979,7 +1979,58 @@
     "deleteContextUnlocked": "This will permanently delete \"{name}\" and all memories in this context. This action cannot be undone.",
     "searchPurposeHint": "Sets the context's search weights and fusion. You can change them later in the context's search settings.",
     "searchPurposeNotApplied": "The context was created, but its search purpose was not applied. You can change it in the context's search settings.",
-    "searchPurposeNotAppliedReason": "The context was created, but its search purpose was not applied ({reason}). You can change it in the context's search settings."
+    "searchPurposeNotAppliedReason": "The context was created, but its search purpose was not applied ({reason}). You can change it in the context's search settings.",
+    "storeTurns": {
+      "title": "Store conversation turns",
+      "description": "Connected clients can send whole conversation turns to this context. They are stored unchanged and removed after the retention period unless marked, pinned or linked.",
+      "switchLabel": "Store conversation turns in this context",
+      "notice": {
+        "title": "Before you turn this on",
+        "p1": "Turning this on stores every conversation turn a connected client sends to this context: your message and the assistant's reply, unchanged. That includes whatever is said, such as health, family, work and details about other people.",
+        "p2": "Each stored turn is sent to this deployment's judge model, which decides whether it states something about you.",
+        "p3": "Turns that are not marked that way, pinned or linked are removed {retentionDays} days after they were stored and erased {graceDays} days later. Marked turns are kept until you delete them.",
+        "p4": "The context has to stay private, without share keys, while it holds stored turns.",
+        "p5": "You can turn this off at any time. Turning it off deletes nothing; stored turns can be deleted from the memory list."
+      },
+      "confirmCheckbox": "I have read this and want turns stored in this context.",
+      "confirm": "Turn on",
+      "turnOffTitle": "Stop storing conversation turns?",
+      "turnOffConfirm": "No new turns will be stored. Stored turns stay until their retention period ends or you delete them.",
+      "turnOff": "Turn off",
+      "retentionLabel": "Retention (days)",
+      "retentionHelp": "1 to 365. Empty uses the default of {days} days. A shorter period removes more turns at the next daily run.",
+      "retentionInvalid": "Enter a whole number from 1 to 365, or leave the field empty.",
+      "retentionSave": "Save retention",
+      "lastChanged": "Last changed {date}",
+      "turnCount": "Stored turns in this context: {count}",
+      "disabled": {
+        "deployment": "This deployment does not store conversation turns.",
+        "plan": "Storing turns needs the user-fact mark, which this plan does not include.",
+        "mark_off": "This context has the user-fact mark turned off.",
+        "not_private": "Only a private context that is not public and not a connector target can store turns.",
+        "share_key": "Revoke this context's share keys first.",
+        "permission": "Only the context owner can change this."
+      },
+      "paused": "Turned on, but paused: {reason}. No turns are stored now.",
+      "pausedReason": {
+        "deployment": "turn storage is switched off on this deployment",
+        "plan": "the workspace's plan no longer includes the user-fact mark"
+      },
+      "enabledToast": "Conversation turns are stored in this context.",
+      "alsoChangedLane": "The user facts lane was turned on as well.",
+      "disabledToast": "No new turns will be stored in this context.",
+      "retentionSavedToast": "Retention period saved.",
+      "saveFailed": "Could not change the setting",
+      "loadFailed": "Could not load the conversation turn setting.",
+      "laneLocked": "Turn off 'Store conversation turns' first.",
+      "privacyRefused": {
+        "store_turns_on": "This context stores conversation turns. Turn off 'Store conversation turns' first.",
+        "stored_turns_remain": "This context still holds stored conversation turns. Delete them or wait for their retention period."
+      },
+      "showTurns": "Show stored turns",
+      "planMeter": "Stored turns",
+      "planPerDay": "Stored turns / day"
+    }
   },
   "memories": {
     "title": "Memories",
@@ -5237,6 +5288,11 @@
         "label": "Operation history",
         "plural": "Operation history",
         "singular": "Operation history"
+      },
+      "stored_turns": {
+        "label": "Stored turns",
+        "plural": "stored turns",
+        "singular": "stored turn"
       }
     },
     "workspace_slot": {

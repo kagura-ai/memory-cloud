@@ -368,7 +368,10 @@ export function CreateResourceTokenDialog({
           <DialogTitle>{t("createDialog.title")}</DialogTitle>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit}>
+        {/* min-w-0: the dialog is a grid, and a long selected value (a context
+            name with its resource id, not wrapped) must not widen the form
+            past the dialog. */}
+        <form onSubmit={handleSubmit} className="min-w-0">
           <div className="space-y-4 py-4">
             {error && (
               <Alert variant="destructive">

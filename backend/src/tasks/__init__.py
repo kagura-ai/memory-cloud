@@ -10,6 +10,7 @@ Implements scheduled tasks for:
 - Expired device code cleanup (hourly) — Issue #1656
 - Security notice digests (every minute) — Issue #1752
 - Used/expired email action token cleanup (hourly) — Issue #1738
+- Retention of stored conversation turns (daily 03:30 UTC) — Issue #3091
 - Capacity-over purge sweep (daily 04:00 UTC) — Issue #1969
 - Pending referral grant sweep (every 5 minutes) — Issue #2563
 - Public MCP usage event retention (daily 04:50 UTC) — Issue #2678
@@ -64,6 +65,7 @@ from .scheduler import get_scheduler, shutdown_scheduler, start_scheduler
 from .security_notification_tasks import schedule_security_notification_tasks
 from .semantic_edge_reverify import schedule_semantic_edge_reverify_tasks
 from .sleep_tasks import schedule_sleep_tasks
+from .turn_retention_tasks import schedule_turn_retention_tasks
 from .workspace_slot_tasks import schedule_workspace_slot_tasks
 
 
@@ -96,6 +98,7 @@ def register_scheduled_jobs(scheduler: AsyncIOScheduler) -> None:
     schedule_operation_history_tasks(scheduler)
     schedule_operations_probe_tasks(scheduler)
     schedule_public_mcp_domain_tasks(scheduler)
+    schedule_turn_retention_tasks(scheduler)
     # Keep last: the recorder snapshots every job registered above (#2768).
     attach_job_run_recorder(scheduler)
 
@@ -126,4 +129,5 @@ __all__ = [
     "schedule_operation_history_tasks",
     "schedule_operations_probe_tasks",
     "schedule_public_mcp_domain_tasks",
+    "schedule_turn_retention_tasks",
 ]

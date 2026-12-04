@@ -6,7 +6,8 @@ V's own (V or an account linked to V), was created more than
 signal (``access_count = 0``, ``reference_count = 0``, ``last_used_at`` unset:
 rows written before delivery recording began count as delivered when they were
 used), and is not served by a lane that records no delivery or owned by
-another process: not pinned, not a time memory, not resource-owned, without an
+another process: not pinned, not a time memory, not a stored conversation turn
+(#3091), not resource-owned, without an
 exempt tag, not a tool guardrail, not in a public context, and not the newer
 side of a ``supersedes`` edge.
 
@@ -34,6 +35,7 @@ from models.memory import (
     not_pinned_predicate,
     not_resource_owned_predicate,
     not_tool_triggered_predicate,
+    not_turn_row_predicate,
 )
 from services.exempt_tags import exempt_tags, not_exempt_tagged_predicate
 from services.identity_link_service import owned_by
@@ -78,6 +80,9 @@ def never_delivered_predicates(
         ),
         not_pinned_predicate(),
         Memory.type != MEMORY_TYPE_TIME,
+        # #3091: a stored conversation turn is never in the set, whatever
+        # list option asked for turn rows.
+        not_turn_row_predicate(),
         not_resource_owned_predicate(),
     ]
     if exempt:

@@ -84,6 +84,9 @@ class TestEffectiveQuotaService:
         ws.effective_max_resource_tokens = tier.max_resource_tokens
         # Issue #1549: tier-fixed (no addon column yet). Mirrors the model property.
         ws.effective_memories_per_day = tier.memories_per_day
+        # Issue #3091: the stored-turn pool, tier-fixed.
+        ws.effective_turn_memory_limit = tier.turn_memory_limit
+        ws.effective_turns_per_day = tier.turns_per_day
         return ws
 
     @pytest.mark.asyncio
@@ -163,6 +166,8 @@ class TestEffectiveQuotaService:
             "sleep_enabled_contexts_limit",
             "max_resource_tokens",
             "memories_per_day",  # Issue #1549
+            "turn_memory_limit",  # Issue #3091
+            "turns_per_day",  # Issue #3091
         }
         assert set(quotas.keys()) == expected_keys
         for key, value in quotas.items():

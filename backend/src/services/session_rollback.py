@@ -27,7 +27,10 @@ first event (``modified_since``), Sleep merged or archived it
 (``merged_by_sleep``), someone else forgot it (``deleted_by_other``), the
 resource indexer owns it (``resource_row``), the caller may not write it —
 under its live type or the type the rollback would put back
-(``not_permitted``) — an earlier value was erased (``prior_erased``), or there
+(``not_permitted``) — a stored conversation turn's context no longer passes
+the stored-turn private-target rule (``turn_not_private``) or the turn pool
+is full (``turn_pool_full``, #3091), an earlier value was erased
+(``prior_erased``), or there
 is nothing left to undo (``already_forgotten`` / ``already_restored``).
 
 Execution holds a per-(context, session id) advisory lock — per (context,
@@ -83,10 +86,12 @@ from models.memory import (
     SESSION_ROLLBACK_IN_PROGRESS,
     SESSION_ROLLBACK_PARTIAL,
     SLEEP_TOMBSTONE_DELETED_BY,
+    TURN_SOURCE,
     VERSIONED_FIELDS,
     Memory,
     MemoryRevision,
     MemorySessionRollback,
+    turn_row_predicate,
 )
 from services.deferred_point_deletes import PointDelete
 from services.memory_versions import (
@@ -148,6 +153,12 @@ CAUSE_RESOURCE_ROW = "resource_row"
 CAUSE_PURGED = "purged"
 CAUSE_PRIOR_ERASED = "prior_erased"
 CAUSE_NOT_PERMITTED = "not_permitted"
+# #3091: a stored conversation turn the session forgot stays deleted when its
+# context no longer passes the stored-turn private-target rule (shared,
+# public, a resource or connector context, or a live share key), or when the
+# workspace's turn pool has no room for it.
+CAUSE_TURN_NOT_PRIVATE = "turn_not_private"
+CAUSE_TURN_POOL_FULL = "turn_pool_full"
 SKIP_CAUSES: tuple[str, ...] = (
     CAUSE_MODIFIED_SINCE,
     CAUSE_MERGED_BY_SLEEP,
@@ -158,6 +169,8 @@ SKIP_CAUSES: tuple[str, ...] = (
     CAUSE_PURGED,
     CAUSE_PRIOR_ERASED,
     CAUSE_NOT_PERMITTED,
+    CAUSE_TURN_NOT_PRIVATE,
+    CAUSE_TURN_POOL_FULL,
 )
 
 _TEXT_FIELDS = frozenset({"summary", "context_summary", "content"})
@@ -430,6 +443,10 @@ class MemoryState:
     # Another writer's event after the session's first event on this memory.
     foreign_after: bool = False
     permitted: bool = True
+    # #3091: a stored conversation turn (``source = TURN_SOURCE``), and whether
+    # its context may hold live stored turns now (``turn_restore_allowed``).
+    turn_row: bool = False
+    turn_private: bool = True
     # The versioned fields as stored (``versioned_snapshot``).
     current: dict[str, Any] = field(default_factory=dict)
 
@@ -539,6 +556,8 @@ def plan_memory(events: list[SessionEvent], state: MemoryState) -> PlanItem:
         if state.deleted:
             return skip(CAUSE_ALREADY_FORGOTTEN)
         return PlanItem(first.memory_id, kind, ACTION_FORGET, event_ids=ids)
+    if state.deleted and state.turn_row and not state.turn_private:
+        return skip(CAUSE_TURN_NOT_PRIVATE)
     updates = [e for e in events if e.kind == REVISION_KIND_UPDATED]
     values, erased = combined_prior(updates)
     if erased:
@@ -659,6 +678,18 @@ async def _read_batch(
     if not chosen:
         return _Batch(items=[], memories={}, events=0, remaining=await _unhandled_count(db, scope))
 
+    # #3091: an un-forget of a stored turn holds the workspace row lock, the
+    # one the sharing guards and the turn pool gate take, from before the
+    # memory rows (that order is the turn write's) to the commit: a guard
+    # then counts the turn this call makes live, and the private-target and
+    # pool reads below stay true until the commit. A turn row forgotten
+    # between this read and the row lock is left for the next call.
+    turn_locked = False
+    if lock and await _has_forgotten_turn(db, chosen):
+        from services.workspace_locks import lock_workspace_for_update
+
+        await lock_workspace_for_update(db, workspace_id)
+        turn_locked = True
     stmt = select(Memory).where(Memory.id.in_(chosen)).order_by(Memory.id)
     if lock:
         # Id order, like every multi-row lock here (backend rules, #1985).
@@ -702,6 +733,14 @@ async def _read_batch(
         memory_id: await check(memory, memory.type) for memory_id, memory in memories.items()
     }
 
+    turn_private = True
+    turn_room: int | None = None
+    if any(_is_forgotten_turn(m) for m in memories.values()):
+        from services.turn_store import turn_restore_allowed
+
+        turn_private = await turn_restore_allowed(db, scope.context_id)
+        turn_room = await _turn_room(db, workspace_id)
+
     items: list[PlanItem] = []
     for memory_id in chosen:
         session_events = events.get(memory_id)
@@ -720,9 +759,20 @@ async def _read_batch(
                 resource_row=memory.resource_id is not None,
                 foreign_after=foreign is not None and foreign > session_events[0].id,
                 permitted=permitted.get(memory_id, False),
+                turn_row=memory.source == TURN_SOURCE,
+                turn_private=turn_private,
                 current=versioned_snapshot(memory),
             )
-        items.append(await _judge_restored_type(plan_memory(session_events, state), memory, check))
+        item = await _judge_restored_type(plan_memory(session_events, state), memory, check)
+        if item.unforget and memory is not None and memory.source == TURN_SOURCE:
+            if lock and not turn_locked:
+                continue  # its events stay unhandled: the next call locks first
+            if turn_room is not None:
+                if turn_room <= 0:
+                    item = _skipped(item, CAUSE_TURN_POOL_FULL)
+                else:
+                    turn_room -= 1
+        items.append(item)
     items = _defer_extra_unforgets(items)
     events_taken = sum(len(item.event_ids) for item in items)
     return _Batch(
@@ -731,6 +781,39 @@ async def _read_batch(
         events=events_taken,
         remaining=max(total - events_taken, 0),
     )
+
+
+def _is_forgotten_turn(memory: Any) -> bool:
+    return memory.source == TURN_SOURCE and memory.deleted_at is not None
+
+
+async def _has_forgotten_turn(db: AsyncSession, memory_ids: list[UUID]) -> bool:
+    """Whether any of ``memory_ids`` is a forgotten stored turn (no lock)."""
+    return bool(
+        await db.scalar(
+            select(
+                exists().where(
+                    Memory.id.in_(memory_ids),
+                    turn_row_predicate(),
+                    Memory.deleted_at.is_not(None),
+                )
+            )
+        )
+    )
+
+
+async def _turn_room(db: AsyncSession, workspace_id: UUID) -> int:
+    """How many more live stored turns the workspace's pool takes now
+    (``QuotaService.check_turn_quota``'s count and limit)."""
+    from services.effective_quota_service import EffectiveQuotaService
+    from services.memory_counts import count_live_turns
+
+    quotas = await EffectiveQuotaService(db).get_effective_quotas(workspace_id)
+    return int(quotas["turn_memory_limit"]) - await count_live_turns(db, workspace_id)
+
+
+def _skipped(item: PlanItem, cause: str) -> PlanItem:
+    return PlanItem(item.memory_id, item.kind, ACTION_SKIP, cause=cause, event_ids=item.event_ids)
 
 
 def _defer_extra_unforgets(items: list[PlanItem]) -> list[PlanItem]:

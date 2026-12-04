@@ -78,6 +78,8 @@ Copilot asks before every tool whose `readOnlyHint` is `false`. On this view tho
 
 - `remember`, `remember_batch`, `update_memory`, `forget`, `create_edge`, `create_context`, `update_context`, `delete_context`, `feedback`
 
+On this view `update_context` cannot change a context's `store_turns` setting ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091); `validation_error`), and `get_context_info` / `bootstrap` do not serve its `store_turns` block, as on the [Google view](google-connected-apps.md).
+
 These run without a prompt and are what the Researcher agent can use: `recall`, `reference`, `recall_upcoming`, `load_pinned`, `get_context_info`, `list_contexts`, `list_tags`, `list`, `changes_since`, `bootstrap`.
 
 Every listed tool has a `title` and explicit `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint` annotations; `backend/tests/mcp_server/test_microsoft_profile.py` pins this list.

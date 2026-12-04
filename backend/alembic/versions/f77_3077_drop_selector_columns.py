@@ -8,7 +8,9 @@ v0.192.0. Each is dropped with ``DROP COLUMN IF EXISTS``: a database built by
 Locks: ``DROP COLUMN`` is a catalog change (no table rewrite) and takes a brief
 ``ACCESS EXCLUSIVE`` lock on ``context_search_configs`` only, under the
 migration ``lock_timeout``. No other table is locked (the foreign key to
-``contexts`` is not touched).
+``contexts`` is not touched). The downgrade commits after its floor check, so
+f78's downgrade no longer holds ``contexts`` while this one waits on
+``context_search_configs``.
 
 Order: migration before the new code. v0.192.0 never names either column, so
 it keeps working against the migrated schema. A release older than v0.192.0
@@ -29,7 +31,7 @@ Revises: f76_3091_turn_rows_index
 import sqlalchemy as sa
 
 from alembic import op
-from db.migration_helpers import check_downgrade_floors
+from db.migration_helpers import check_downgrade_floors, commit_point
 
 revision: str = "f77_3077_drop_selector_columns"
 down_revision: str | None = "f76_3091_turn_rows_index"
@@ -46,6 +48,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     check_downgrade_floors()
+    # Release the later revisions' locks (f78 holds contexts) first.
+    commit_point()
     op.add_column(
         _TABLE,
         sa.Column(

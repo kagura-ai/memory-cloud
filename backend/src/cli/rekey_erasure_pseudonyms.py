@@ -240,6 +240,8 @@ logger = get_logger(__name__)
 # erasure's source.
 SUB_COLUMNS: tuple[InstrumentedAttribute[Any], ...] = (
     Context.created_by,
+    # #3091: who last changed store_turns.
+    Context.store_turns_changed_by,
     Memory.user_id,
     MemoryRevision.actor_user_id,
     MemorySessionRollback.principal_user_id,

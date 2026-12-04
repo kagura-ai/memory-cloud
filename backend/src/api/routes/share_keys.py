@@ -187,6 +187,13 @@ async def create_share_key(
     await perm.check_context_access(
         user_id, data.context_id, required_role=ContextRole.OWNER, capacity=CapacityPolicy.ALLOWED
     )
+    # #3091: no share key for a context that stores conversation turns or
+    # still holds stored turns. The key row is inserted and committed under
+    # the workspace row lock this guard takes, so a concurrent turn-on either
+    # sees the key or committed before this read.
+    from services.turn_store import refuse_if_turns
+
+    await refuse_if_turns(db, data.context_id)
 
     try:
         share_key, created = await manager.create_key(

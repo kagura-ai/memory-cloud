@@ -151,6 +151,9 @@ SAFE_FIELDS = frozenset(
         "delivery_mode",
         "redirect_uris",
         "token_endpoint_auth_method",
+        # #3091: the stored-turn setting and its retention period (names only).
+        "store_turns",
+        "turn_retention_days",
     }
 )
 

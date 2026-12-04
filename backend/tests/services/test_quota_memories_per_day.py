@@ -227,7 +227,10 @@ class TestQuotaStatusMemoriesToday:
         count_result = MagicMock()
         count_result.scalar.return_value = 0  # workspace-scoped live count (#1946)
         db = MagicMock()
-        db.execute = AsyncMock(side_effect=[workspace_result, count_result])
+        ws.effective_turn_memory_limit = 1000
+        ws.effective_turns_per_day = 50
+        # #3091: the stored-turn count follows the memory count.
+        db.execute = AsyncMock(side_effect=[workspace_result, count_result, count_result])
         service = QuotaService(db)
 
         with patch("services.quota_service.get_cache", new_callable=AsyncMock, return_value="40"):

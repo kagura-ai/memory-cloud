@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from auth.dependencies import APIKeyOrSessionUser
 from config.constants import NEVER_DELIVERED_AGE_DAYS
 from db.base import get_db
-from models.memory import Memory
+from models.memory import MEMORY_TYPE_CONVERSATION, Memory, not_turn_row_predicate
 from models.schemas import (
     ExploreRequest,
     ExploreResponse,
@@ -1274,6 +1274,7 @@ async def list_memories(
         "exempt tag, every memory of a public context and a memory that superseded "
         "another. Needs context_id. ANDs with the other filters; `total` is the count.",
     ),
+    include_turns: bool = Query(False, description="Also list stored conversation turns."),
 ):
     """List memories for the authenticated user.
 
@@ -1300,6 +1301,8 @@ async def list_memories(
         never_delivered: #3022 review filter (``services.never_delivered``);
             needs ``context_id``. Tested with ``is True``: a direct call that
             omits it passes the truthy ``Query`` default object.
+        include_turns: #3091: stored conversation turns are left out unless
+            this is true or ``type`` is ``conversation``.
 
     Returns:
         Paginated list of memories
@@ -1357,16 +1360,23 @@ async def list_memories(
         # Soft-deleted rows are excluded: POST /forget sets ``deleted_at``
         # rather than removing the row, and the list must not surface tombstones.
         filters: list[Any]
+        # #3091: tested with ``is True`` like never_delivered.
+        with_turns = include_turns is True or type == MEMORY_TYPE_CONVERSATION
         if context_id is not None:
             # #3022: the scope of a one-context list, shared with the MCP list
             # and the never-delivered count. #1784: inside a private context
             # the caller may read, the caller's own includes what a linked
             # account wrote there.
             filters = listing_scope(
-                context_id=context_id, owner_user_id=owner_filter, binding=binding_predicate
+                context_id=context_id,
+                owner_user_id=owner_filter,
+                binding=binding_predicate,
+                include_turns=with_turns,
             )
         else:
             filters = [Memory.deleted_at.is_(None)]
+            if not with_turns:
+                filters.append(not_turn_row_predicate())
             if binding_predicate is not None:
                 filters.append(binding_predicate)
             if owner_filter is not None:

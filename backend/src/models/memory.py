@@ -110,6 +110,13 @@ DELETED_BY_SLEEP_ARCHIVE = "sleep_consolidation"
 SLEEP_TOMBSTONE_DELETED_BY: frozenset[str] = frozenset(
     {DELETED_BY_SLEEP_MERGE, DELETED_BY_SLEEP_ARCHIVE}
 )
+# #3091: ``deleted_by`` of a stored turn the retention job removed. Not a user id and not a
+# Sleep tombstone: its own lane, purged by the daily cleanup after its own grace.
+DELETED_BY_TURN_RETENTION = "system:turn-retention"
+# Every non-user tombstone class that has a lane of its own.
+AUTOMATED_TOMBSTONE_DELETED_BY: frozenset[str] = SLEEP_TOMBSTONE_DELETED_BY | {
+    DELETED_BY_TURN_RETENTION
+}
 
 _ALL_DELIVERY_MODES: tuple[str, ...] = (
     DELIVERY_MODE_ALWAYS,

@@ -169,6 +169,8 @@ async def test_rest_route_saves_a_hyphenated_slug() -> None:
     with (
         patch("services.permission_service.PermissionService", return_value=perm),
         patch.object(service, "get_context", AsyncMock(return_value=context)),
+        # #3091: the store_turns guard reads the database (its own DB tests).
+        patch("services.turn_store.refuse_if_turns", new_callable=AsyncMock),
     ):
         response = await update_context(
             context.id,

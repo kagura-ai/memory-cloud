@@ -19,7 +19,7 @@ import pytest
 from sqlalchemy import delete, text
 from sqlalchemy.orm import Session
 
-from models.auth import Context, User, Workspace
+from models.auth import User, Workspace
 from models.resource import Resource, ResourceSchema
 from models.sync_feed import SyncFeed
 from models.sync_feed_schemas import SCHEMA_V1, SCHEMA_V2
@@ -59,15 +59,14 @@ def _installation(db: Session) -> dict:
     )
     db.flush()
     db.add(Resource(id=rid, workspace_id=wid, resource_id=slug))
-    db.add(
-        Context(
-            id=cid,
-            workspace_id=wid,
-            name=slug,
-            resource_id=slug,
-            is_public=True,
-            is_private=False,
-        )
+    # Raw SQL: the tests run this at older revisions, before columns the ORM
+    # model has today (#3091's store_turns) exist.
+    db.execute(
+        text(
+            "INSERT INTO contexts (id, workspace_id, name, resource_id, is_public, is_private) "
+            "VALUES (:id, :ws, :name, :slug, true, false)"
+        ),
+        {"id": cid, "ws": wid, "name": slug, "slug": slug},
     )
     db.flush()
     db.add(

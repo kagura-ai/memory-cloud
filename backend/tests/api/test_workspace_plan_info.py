@@ -41,6 +41,9 @@ FRONTEND_QUOTA_KEYS = {
     "mcp_calls_per_week",
     "rest_calls_per_day",
     "public_calls_per_day",
+    # #3091: the stored-turn pool.
+    "turn_memory_limit",
+    "turns_per_day",
 }
 
 
@@ -57,6 +60,8 @@ def _workspace(plan_name: str) -> SimpleNamespace:
         effective_mcp_calls_per_week=tier.mcp_calls_per_week,
         effective_rest_calls_per_day=tier.rest_calls_per_day,
         effective_public_calls_per_day=tier.public_calls_per_day,
+        effective_turn_memory_limit=tier.turn_memory_limit,
+        effective_turns_per_day=tier.turns_per_day,
     )
 
 
@@ -89,6 +94,12 @@ def make_client() -> Iterator[Callable[..., PlanClient]]:
         "api.routes.workspace_plan.suspended_features", new=AsyncMock(return_value=[])
     )
     suspended = suspended_patcher.start()
+    # #3091: the stored-turn count reads the database; the stub scripts the
+    # queries the route made before it.
+    turns_patcher = patch(
+        "api.routes.workspace_plan.count_live_turns", new=AsyncMock(return_value=0)
+    )
+    turns_patcher.start()
 
     def _make(plan_name: str, *, memories: int = 0) -> PlanClient:
         db = MagicMock()
@@ -111,6 +122,7 @@ def make_client() -> Iterator[Callable[..., PlanClient]]:
 
     _make.suspended = suspended  # type: ignore[attr-defined]
     yield _make
+    turns_patcher.stop()
     suspended_patcher.stop()
     perm_patcher.stop()
     app.dependency_overrides.clear()

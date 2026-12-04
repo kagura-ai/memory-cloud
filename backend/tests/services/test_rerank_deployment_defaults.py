@@ -187,6 +187,14 @@ class TestCreateOrGet:
         db.add.assert_not_called()
 
 
+@pytest.fixture(autouse=True)
+def _no_stored_turns():
+    """#3091: a reset reads whether the context stores turns (a DB read the
+    mocked sessions here do not script)."""
+    with patch("services.turn_store.still_on", AsyncMock(return_value=False)):
+        yield
+
+
 class TestResetToDefault:
     async def test_reset_converges_to_the_deployment_default(self, monkeypatch):
         monkeypatch.setattr(

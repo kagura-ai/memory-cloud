@@ -610,3 +610,47 @@ describe("SettingsTabPanel — FEAT-001 refusal names the control (#1583)", () =
     );
   });
 });
+
+// ---------- #3091: stored turns keep a context private -----------------------
+
+describe("SettingsTabPanel — store_turns refusal is the privacy field's error (#3091)", () => {
+  function refuse(reason: string, message: string) {
+    mockUpdateContext.mockRejectedValue(
+      new ApiError({
+        error: "RES-002",
+        message,
+        status: 409,
+        details: { reason },
+      }),
+    );
+  }
+
+  it.each(["store_turns_on", "stored_turns_remain"])(
+    "%s is shown next to the privacy control, not as a toast",
+    async (reason) => {
+      mockPlanFeatures = { shared_contexts: true };
+      refuse(reason, "server text");
+      renderPanel(makeContext({ is_private: true }));
+
+      fireEvent.click(screen.getByRole("button", { name: "makeShared" }));
+      fireEvent.click(await screen.findByRole("button", { name: /saveChanges/ }));
+
+      expect(
+        await screen.findByText(`privacyRefused.${reason}`),
+      ).toBeInTheDocument();
+      expect(mockToast).not.toHaveBeenCalled();
+    },
+  );
+
+  it("another conflict keeps the toast", async () => {
+    mockPlanFeatures = { shared_contexts: true };
+    refuse("something_else", "Other conflict.");
+    renderPanel(makeContext({ is_private: true }));
+
+    fireEvent.click(screen.getByRole("button", { name: "makeShared" }));
+    fireEvent.click(await screen.findByRole("button", { name: /saveChanges/ }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/privacyRefused/)).toBeNull();
+  });
+});

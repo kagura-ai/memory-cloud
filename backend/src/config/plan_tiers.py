@@ -86,6 +86,14 @@ class PlanTier:
             cannot create memories at all — it never means "unlimited".
             Self-hosters who want no cap set a huge value via
             ``PLAN_<KEY>_MEMORIES_PER_DAY``.
+        turn_memory_limit: Live stored conversation turns per workspace, a
+            pool of its own beside ``memory_limit`` (Issue #3091,
+            ``QuotaService.check_turn_quota``). Defaults to the tier's
+            ``memory_limit``; ``PLAN_<KEY>_TURN_MEMORY_LIMIT`` overrides it, and
+            when unset it follows an override of ``PLAN_<KEY>_MEMORY_LIMIT``.
+        turns_per_day: Stored conversation turns that may be created per
+            workspace per UTC day (Issue #3091). Defaults to the tier's
+            ``memories_per_day``, with the same override rule.
         daily_api_limit: Maximum API calls per day (legacy, kept for backward compatibility)
         weekly_api_limit: Maximum API calls per week (legacy, kept for backward compatibility)
         mcp_calls_per_day: MCP API calls per day (Issue #238)
@@ -129,6 +137,8 @@ class PlanTier:
     storage_limit_bytes: int = 0  # Issue #485: File-storage hard cap per workspace
     sleep_enabled_contexts_limit: int = 0  # Issue #560: Sleep-mode contexts cap (PRO-only)
     memories_per_day: int = 0  # Issue #1549: memories created per UTC day (0 = none, not unlimited)
+    turn_memory_limit: int = 0  # Issue #3091: live stored turns per workspace
+    turns_per_day: int = 0  # Issue #3091: stored turns created per UTC day
     # Issue #709: Per-workspace BYOK embedding spend cap (USD). ``None`` means
     # "no tier-default cap" — uncapped unless an admin sets a per-workspace
     # override. ``Workspace.embedding_*_cap_usd`` (when set) takes precedence
@@ -156,6 +166,8 @@ PLAN_FREE = PlanTier(
     max_content_chunk_contexts=0,  # Issue #2103: no content chunks on Free
     memory_limit=1000,
     memories_per_day=50,  # Issue #1549 (#1547 matrix)
+    turn_memory_limit=1000,  # Issue #3091: the tier's memory_limit
+    turns_per_day=50,  # Issue #3091: the tier's memories_per_day
     daily_api_limit=100,  # Legacy (backward compatibility)
     weekly_api_limit=500,  # Legacy (backward compatibility)
     # Issue #238: Separated API quotas
@@ -188,6 +200,8 @@ PLAN_BASIC = PlanTier(
     allows_shared_contexts=False,  # Issue #271: Private contexts only (like Free)
     memory_limit=10000,
     memories_per_day=300,  # Issue #1549 (#1547 matrix)
+    turn_memory_limit=10000,  # Issue #3091: the tier's memory_limit
+    turns_per_day=300,  # Issue #3091: the tier's memories_per_day
     daily_api_limit=2000,  # Legacy (backward compatibility)
     weekly_api_limit=10000,  # Legacy (backward compatibility)
     # Issue #238: Separated API quotas
@@ -232,6 +246,8 @@ PLAN_PRO = PlanTier(
     allows_shared_contexts=True,  # Issue #271: Shared contexts enabled
     memory_limit=100000,
     memories_per_day=2000,  # Issue #1549 (#1547 matrix)
+    turn_memory_limit=100000,  # Issue #3091: the tier's memory_limit
+    turns_per_day=2000,  # Issue #3091: the tier's memories_per_day
     daily_api_limit=10000,  # Legacy (backward compatibility)
     weekly_api_limit=50000,  # Legacy (backward compatibility)
     # Issue #238: Separated API quotas
@@ -283,6 +299,8 @@ PLAN_PROMAX = PlanTier(
     allows_shared_contexts=True,
     memory_limit=100000,  # Issue #1547 matrix
     memories_per_day=10000,  # Issue #1549 (#1547 matrix)
+    turn_memory_limit=100000,  # Issue #3091: the tier's memory_limit
+    turns_per_day=10000,  # Issue #3091: the tier's memories_per_day
     daily_api_limit=50000,  # Legacy (backward compatibility)
     weekly_api_limit=250000,  # Legacy (backward compatibility)
     mcp_calls_per_day=250000,
@@ -628,6 +646,13 @@ def _apply_settings_overrides(
             "storage_limit_bytes": settings.plan_free_storage_limit_bytes,
             "sleep_enabled_contexts_limit": settings.plan_free_sleep_enabled_contexts_limit,
             "memories_per_day": settings.plan_free_memories_per_day,
+            # #3091: an unset turn value follows the (overridden) memory value.
+            "turn_memory_limit": _turn_override(
+                settings.plan_free_turn_memory_limit, settings.plan_free_memory_limit
+            ),
+            "turns_per_day": _turn_override(
+                settings.plan_free_turns_per_day, settings.plan_free_memories_per_day
+            ),
             "embedding_daily_cap_usd": settings.plan_free_embedding_daily_cap_usd,
             "embedding_monthly_cap_usd": settings.plan_free_embedding_monthly_cap_usd,
             "owned_workspace_grant": settings.plan_free_owned_workspace_grant,
@@ -641,6 +666,13 @@ def _apply_settings_overrides(
             "storage_limit_bytes": settings.plan_basic_storage_limit_bytes,
             "sleep_enabled_contexts_limit": settings.plan_basic_sleep_enabled_contexts_limit,
             "memories_per_day": settings.plan_basic_memories_per_day,
+            # #3091: an unset turn value follows the (overridden) memory value.
+            "turn_memory_limit": _turn_override(
+                settings.plan_basic_turn_memory_limit, settings.plan_basic_memory_limit
+            ),
+            "turns_per_day": _turn_override(
+                settings.plan_basic_turns_per_day, settings.plan_basic_memories_per_day
+            ),
             "embedding_daily_cap_usd": settings.plan_basic_embedding_daily_cap_usd,
             "embedding_monthly_cap_usd": settings.plan_basic_embedding_monthly_cap_usd,
             "owned_workspace_grant": settings.plan_basic_owned_workspace_grant,
@@ -654,6 +686,13 @@ def _apply_settings_overrides(
             "storage_limit_bytes": settings.plan_pro_storage_limit_bytes,
             "sleep_enabled_contexts_limit": settings.plan_pro_sleep_enabled_contexts_limit,
             "memories_per_day": settings.plan_pro_memories_per_day,
+            # #3091: an unset turn value follows the (overridden) memory value.
+            "turn_memory_limit": _turn_override(
+                settings.plan_pro_turn_memory_limit, settings.plan_pro_memory_limit
+            ),
+            "turns_per_day": _turn_override(
+                settings.plan_pro_turns_per_day, settings.plan_pro_memories_per_day
+            ),
             "embedding_daily_cap_usd": settings.plan_pro_embedding_daily_cap_usd,
             "embedding_monthly_cap_usd": settings.plan_pro_embedding_monthly_cap_usd,
             "owned_workspace_grant": settings.plan_pro_owned_workspace_grant,
@@ -667,6 +706,13 @@ def _apply_settings_overrides(
             "storage_limit_bytes": settings.plan_promax_storage_limit_bytes,
             "sleep_enabled_contexts_limit": settings.plan_promax_sleep_enabled_contexts_limit,
             "memories_per_day": settings.plan_promax_memories_per_day,
+            # #3091: an unset turn value follows the (overridden) memory value.
+            "turn_memory_limit": _turn_override(
+                settings.plan_promax_turn_memory_limit, settings.plan_promax_memory_limit
+            ),
+            "turns_per_day": _turn_override(
+                settings.plan_promax_turns_per_day, settings.plan_promax_memories_per_day
+            ),
             "embedding_daily_cap_usd": settings.plan_promax_embedding_daily_cap_usd,
             "embedding_monthly_cap_usd": settings.plan_promax_embedding_monthly_cap_usd,
             "owned_workspace_grant": settings.plan_promax_owned_workspace_grant,
@@ -712,6 +758,12 @@ def _apply_settings_overrides(
         overridden=sorted(features_by_plan, key=plan_rank),
         **{plan_name: sorted(tiers[plan_name].features) for plan_name in PLAN_ORDER},
     )
+
+
+def _turn_override(turn_value: int | None, memory_value: int | None) -> int | None:
+    """#3091: a tier's turn-pool override. The turn setting when set, else the
+    memory setting it follows, else ``None`` (the code default stays)."""
+    return turn_value if turn_value is not None else memory_value
 
 
 # The registries ``ensure_settings_overrides`` rewrites: bound here so a test

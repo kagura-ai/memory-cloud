@@ -1424,6 +1424,11 @@ async def handle_setup_connector(
                     exc.message,
                     **exc.details,
                 )
+            from services.turn_store import is_guard_refusal
+
+            if is_guard_refusal(exc):
+                # #3091: a destination that stores turns: conflict with its reason.
+                return _tool_exception_response("setup_connector", exc)
             return _error_response(
                 exc.error_code,
                 exc.message,

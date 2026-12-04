@@ -220,3 +220,11 @@ describe("CreateResourceTokenDialog — quota bounds from the plan API (#1560)",
     ).toBeNull();
   });
 });
+
+describe("CreateResourceTokenDialog — layout", () => {
+  it("lets the form shrink to the dialog so a long resource id cannot widen it", () => {
+    renderDialog(300000);
+    const form = quotaInput().closest("form") as HTMLFormElement;
+    expect(form.className).toContain("min-w-0");
+  });
+});

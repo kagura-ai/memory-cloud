@@ -347,6 +347,8 @@ QUOTA_TYPES: frozenset[str] = frozenset(
         "workspace_limit_reached",
         "memories",  # #3022: the workspace's total (live) memory cap
         "memories_per_day",
+        "turn_memories",  # #3091: the workspace's live stored conversation turns
+        "turns_per_day",  # #3091: stored turns created per UTC day
         "memory_analysis",
         "sleep_enabled_contexts",
         "storage_bytes",

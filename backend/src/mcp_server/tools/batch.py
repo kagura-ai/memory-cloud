@@ -26,7 +26,7 @@ from mcp_server.tools._arg_coercion import (
     _shown_name,
     coerce_mcp_arguments,
 )
-from mcp_server.tools._errors import is_caller_value_error
+from mcp_server.tools._errors import describe_tool_exception, is_caller_value_error
 from mcp_server.tools._helpers import (
     _context_response_fields,
     _ContextNotFoundError,
@@ -65,7 +65,9 @@ from services.plan_headroom import MEMORIES, drop_quota_reading, memory_cap_help
 from utils.event_dates import event_write_fields
 from utils.exceptions import (
     AuthorizationError,
+    ConflictError,
     ContentSizeExceededError,
+    FeatureNotAvailableError,
     NotFoundException,
     QuotaExceededError,
 )
@@ -248,6 +250,10 @@ def _request_from_item(
         return {"error": "validation_error", "message": _format_validation_error(e)}
 
 
+#: The quota types of the stored-turn pool and day counter (#3091).
+_TURN_QUOTA_TYPES = frozenset({"turn_memories", "turns_per_day"})
+
+
 def item_error(exc: BaseException) -> dict[str, Any]:
     """Map a write failure onto the per-item ``{error, message}`` the batch reports."""
     if isinstance(exc, DuplicateCandidateError):
@@ -263,7 +269,17 @@ def item_error(exc: BaseException) -> dict[str, Any]:
             "help": PAYLOAD_HELP,
         }
     if isinstance(exc, QuotaExceededError):
+        # #3091: a turn quota names itself (a client stops sending turns on
+        # it); every other quota item keeps its {error, message} (#3022).
+        quota_type = exc.details.get("quota_type")
+        if quota_type in _TURN_QUOTA_TYPES:
+            return {"error": "quota_exceeded", "message": str(exc), "quota_type": quota_type}
         return {"error": "quota_exceeded", "message": str(exc)}
+    if isinstance(exc, (FeatureNotAvailableError, ConflictError)):
+        # #3091: a paused stored turn (``store_turns_paused``, ``gate``) or a
+        # conflict (``reason``): the payload a single remember answers.
+        failure = describe_tool_exception("remember_batch", exc)
+        return {"error": failure.error, "message": failure.message, **failure.fields}
     if isinstance(exc, AuthorizationError):
         if exc.reason == VIEWER_READ_ONLY_REASON:
             return {"error": "forbidden", "message": "viewers have read-only access"}
@@ -373,8 +389,10 @@ def usage_status(results: list[dict[str, Any]]) -> int:
         return 422
     if errors and all(e == "dedupe_unavailable" for e in errors):
         return 503  # as remember's (#1873)
-    if errors and all(e in ("forbidden", "not_found") for e in errors):
+    if errors and all(e in ("forbidden", "not_found", "feature_not_available") for e in errors):
         return 403
+    if errors and all(e == "conflict" for e in errors):
+        return 409
     return 500
 
 

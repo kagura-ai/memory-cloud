@@ -18,6 +18,7 @@ from mcp_server.tools._helpers import (
     get_mcp_key_workspace_scope,
     mcp_capacity_policy,
 )
+from utils.exceptions import ConflictError
 
 
 async def handle_update_search_config(
@@ -313,6 +314,11 @@ async def handle_update_search_config(
                     ),
                 )
             ]
+        except ConflictError as e:
+            # #3091: turning the lane off or the mark off on a context that
+            # stores turns: conflict with its reason, as update_context.
+            await db.rollback()
+            return _tool_exception_response("update_search_config", e)
         except Exception as e:
             await db.rollback()
             return _tool_exception_response(

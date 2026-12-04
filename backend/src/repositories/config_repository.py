@@ -219,6 +219,11 @@ class ContextSearchConfigRepository:
         await assert_context_mutable(self.db, context_id)
         backfill_queued: int | None = None
         update_dict = update_data.model_dump(exclude_unset=True)
+        # #3091: the lane off or the mark off is refused while the context
+        # stores conversation turns (every search-config surface passes here).
+        from services.turn_store import refuse_lane_or_mark_off
+
+        await refuse_lane_or_mark_off(self.db, context_id, update_dict)
         # The flags as committed, under the row lock: the caller loaded this
         # row before it took the cap's lock, and the identity map would keep
         # that stale value. A second enable of the same context (a double
@@ -391,7 +396,13 @@ class ContextSearchConfigRepository:
         )
         # #3014: the user facts lane off, passed explicitly like the reinforce
         # knobs below; #3068: only when asked, on the chunk flag's rule.
-        lane_reset: dict[str, bool] = {"user_facts_lane": False} if reset_user_facts_lane else {}
+        # #3091: a context that stores conversation turns keeps its lane.
+        from services.turn_store import still_on
+
+        stores_turns = await still_on(self.db, context_id)
+        lane_reset: dict[str, bool] = (
+            {"user_facts_lane": False} if reset_user_facts_lane and not stores_turns else {}
+        )
         # #3095: user_fact_mark is not reset (see the route).
         defaults = ContextSearchConfigUpdate(
             semantic_weight=DEFAULT_SEMANTIC_WEIGHT,

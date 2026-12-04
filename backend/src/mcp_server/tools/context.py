@@ -33,7 +33,7 @@ from mcp_server.tools._helpers import (
     mcp_capacity_policy,
 )
 from mcp_server.tools._workspace_binding import connection_is_unbound
-from utils.exceptions import FeatureNotAvailableError, QuotaExceededError
+from utils.exceptions import ConflictError, FeatureNotAvailableError, QuotaExceededError
 from utils.response_budget import DEFAULT_MAX_CHARS, MAX_CHARS_LIMIT, fit_items
 
 logger = logging.getLogger(__name__)
@@ -197,6 +197,12 @@ async def handle_get_context_info(
                         **({"user_fact_mark_state": mark_state} if mark_state is not None else {}),
                     },
                 }
+                # #3091: present only while the context stores turns.
+                from services.turn_store import store_turns_block
+
+                turns_block = await store_turns_block(db, current_context)
+                if turns_block is not None:
+                    context_data["store_turns"] = turns_block
 
             workspace_data = None
             if workspace:
@@ -211,6 +217,16 @@ async def handle_get_context_info(
                 "working_memories": result.working_count,
                 "persistent_memories": result.persistent_count,
             }
+            if current_context:
+                # #3091: the context's live stored turns (in total_memories
+                # too), when there are any.
+                from services.memory_counts import count_live_turns_in_context
+
+                turn_count = await count_live_turns_in_context(
+                    db, current_context.workspace_id, current_context.id
+                )
+                if turn_count > 0:
+                    stats_data["turn_memories"] = turn_count
             if include_details:
                 by_type, by_type_truncated, total_types = _cap_by_type(result.by_type)
                 details: dict[str, Any] = {
@@ -669,9 +685,15 @@ _UPDATABLE_CONTEXT_FIELDS = (
     "resource_id",
     "is_public",
     "is_locked",
+    "store_turns",  # #3091
 )
 _OWNER_ONLY_CONTEXT_FIELDS = frozenset(
-    {"summary", "usage_guide", "resource_id", "is_public", "is_locked"}
+    {"summary", "usage_guide", "resource_id", "is_public", "is_locked", "store_turns"}
+)
+# #3091: the success message of a store_turns=false call.
+_STORE_TURNS_OFF_MESSAGE = (
+    " No new turns are stored. Stored turns stay until their retention period ends or "
+    "you delete them."
 )
 
 
@@ -820,12 +842,20 @@ async def handle_update_context(
             ctx_uuid = _UUID(args["context_id"])
 
             perm_service = PermissionService(db)
+            # #3091: before the no_changes test, so an ack sent alone or with
+            # other fields answers the same.
+            if "store_turns" in args and not isinstance(args["store_turns"], bool):
+                return _error_response("validation_error", "store_turns must be a boolean.")
+            if "store_turns_ack" in args and args.get("store_turns") is not True:
+                return _error_response(
+                    "validation_error", "store_turns_ack is sent together with store_turns=true."
+                )
             requested_fields = {k for k in _UPDATABLE_CONTEXT_FIELDS if k in args}
 
             if not requested_fields:
                 return _error_response(
                     "no_changes",
-                    "No fields to update. Provide at least one of: summary, usage_guide, display_name, description, resource_id, is_public, is_locked.",
+                    "No fields to update. Provide at least one of: summary, usage_guide, display_name, description, resource_id, is_public, is_locked, store_turns.",
                 )
 
             # Mirrors handle_delete_context. Uses exc.message (not str(exc))
@@ -861,11 +891,74 @@ async def handle_update_context(
                 return _error_response(
                     "permission_denied",
                     perm_err.message,
-                    help="You need owner access for summary/usage_guide/resource_id/is_public/is_locked, or editor access for display_name/description.",
+                    help="You need owner access for summary/usage_guide/resource_id/is_public/is_locked/store_turns, or editor access for display_name/description.",
                 )
 
-            previous = {name: getattr(context, name) for name in requested_fields}
+            from services import turn_store
+
+            # #3091: the creator the owner check saw (the change is refused
+            # under its locks when the context was handed over since).
+            authorised_creator = context.created_by
+            # Turning it on in the same call that makes the context public or
+            # gives it a resource_id: refused before anything is applied.
+            if args.get("store_turns") is True and (
+                args.get("is_public") is True or args.get("resource_id")
+            ):
+                raise ConflictError(
+                    turn_store.PRIVATE_ONLY_MESSAGE, reason=turn_store.REASON_PRIVATE_ONLY
+                )
+            # #3091: a context that stores turns (or still holds them) is not
+            # made public or given a resource_id. Here, before any attribute
+            # is written: the guard's workspace row lock comes first.
+            if (args.get("is_public") is True and not context.is_public) or (
+                args.get("resource_id") and args.get("resource_id") != context.resource_id
+            ):
+                await turn_store.refuse_if_turns(db, context.id)
+            previous = {
+                name: getattr(context, name) for name in requested_fields if name != "store_turns"
+            }
             private_before = context.is_private
+            store_turns_result: turn_store.SetResult | None = None
+            if "store_turns" in args:
+                from mcp_server.tools._google_profile import google_mode_active
+
+                if google_mode_active():
+                    await db.rollback()
+                    return _error_response(
+                        "validation_error", "store_turns cannot be changed on this connection."
+                    )
+                turn_store.require_user_credential()
+                store_turns_result = await turn_store.set_store_turns(
+                    db,
+                    context.id,
+                    user_id=user_id,
+                    enabled=args["store_turns"],
+                    ack=args.get("store_turns_ack"),
+                    via="mcp",
+                    authorised_creator=authorised_creator,
+                )
+                if store_turns_result.notice_required:
+                    # Nothing in the call is applied.
+                    await db.rollback()
+                    await db.refresh(context)
+                    return [
+                        TextContent(
+                            type="text",
+                            text=_dumps(
+                                {
+                                    "status": "notice",
+                                    "notice_version": turn_store.TURN_NOTICE_VERSION,
+                                    "notice": turn_store.notice_for(context),
+                                    "message": (
+                                        "Nothing changed. Show the notice to the user. When "
+                                        "they agree, call update_context again with "
+                                        "store_turns=true and store_turns_ack="
+                                        f'"{turn_store.TURN_NOTICE_VERSION}".'
+                                    ),
+                                }
+                            ),
+                        )
+                    ]
             error = await _apply_context_updates(db, context, args, user_id)
             if error:
                 return error
@@ -911,14 +1004,26 @@ async def handle_update_context(
                 workspace_id,
             )
 
+            message = f"Context '{context.name}' updated successfully."
+            turns_fields: dict[str, Any] = {}
+            if "store_turns" in args:
+                # #3091: the block while on; what turning off leaves.
+                if args["store_turns"] is False:
+                    message += _STORE_TURNS_OFF_MESSAGE
+                block = await turn_store.store_turns_block(db, context)
+                if block is not None:
+                    turns_fields["store_turns"] = block
+                if store_turns_result is not None and store_turns_result.lane_turned_on:
+                    turns_fields["also_changed"] = ["user_facts_lane"]
             return [
                 TextContent(
                     type="text",
                     text=_dumps(
                         {
                             "status": "success",
-                            "message": f"Context '{context.name}' updated successfully.",
+                            "message": message,
                             "updated_fields": list(requested_fields),
+                            **turns_fields,
                             **_context_response_fields(context),
                         }
                     ),
@@ -935,6 +1040,12 @@ async def handle_update_context(
                 f"Invalid context_id format: {args['context_id']}",
                 help="Context ID must be a valid UUID.",
             )
+        except (ConflictError, FeatureNotAvailableError, AuthorizationError) as e:
+            # #3091: the store_turns refusals and the guard of a context that
+            # stores turns: conflict (with its reason), feature_not_available,
+            # permission_denied (an agent credential).
+            await db.rollback()
+            return _tool_exception_response("update_context", e)
         except Exception as e:
             await db.rollback()
             return _tool_exception_response("update_context", e, error="update_context_error")
@@ -1787,6 +1898,11 @@ async def handle_merge_contexts(
                 source_raw,
                 workspace_id,
             )
+            from services.turn_store import is_guard_refusal
+
+            if is_guard_refusal(e):
+                # #3091: a party that stores turns: conflict with its reason.
+                return _tool_exception_response("merge_contexts", e)
             return _tool_exception_response("merge_contexts", e, error="merge_contexts_error")
 
     return _error_response("internal_error", "Database session unavailable")

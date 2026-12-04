@@ -87,6 +87,20 @@ const REFUSAL_SCOPE: Readonly<Partial<Record<GateKey, FeatureGateScope>>> = {
 };
 
 const SHARING_NOTICE_ID = "context-sharing-upgrade-notice";
+const PRIVACY_REFUSAL_ID = "context-privacy-store-turns-refusal";
+
+// #3091: a context that stores conversation turns, or still holds some, stays
+// private and unpublished; the server answers 409 with one of these reasons.
+const STORE_TURNS_REFUSALS = ["store_turns_on", "stored_turns_remain"] as const;
+type StoreTurnsRefusal = (typeof STORE_TURNS_REFUSALS)[number];
+
+function storeTurnsRefusal(err: unknown): StoreTurnsRefusal | null {
+  if (!(err instanceof ApiError) || err.status !== 409) return null;
+  const reason = (err.details as { reason?: unknown } | undefined)?.reason;
+  return (STORE_TURNS_REFUSALS as readonly unknown[]).includes(reason)
+    ? (reason as StoreTurnsRefusal)
+    : null;
+}
 const SLEEP_GATE_HINT_ID = "context-sleep-gate-hint";
 
 interface SettingsTabPanelProps {
@@ -106,6 +120,7 @@ export function SettingsTabPanel({
   const t = useTranslations("contextSettings");
   const tCommon = useTranslations("common");
   const tGate = useTranslations("gate");
+  const tStoreTurns = useTranslations("contexts.storeTurns");
   const locale = useLocale();
   // #1645: every gate this form reads, from one set of subscriptions.
   // #1551: making a context public is XL-only. A context that is already
@@ -140,6 +155,9 @@ export function SettingsTabPanel({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // #3091: the privacy control's own error (store_turns keeps it private).
+  const [privacyRefusal, setPrivacyRefusal] =
+    useState<StoreTurnsRefusal | null>(null);
 
   // Form state — initialised from context prop to avoid isDirty flash
   const [displayName, setDisplayName] = useState(context.display_name || "");
@@ -218,6 +236,7 @@ export function SettingsTabPanel({
     try {
       setSaving(true);
       setError(null);
+      setPrivacyRefusal(null);
 
       let resource_id: string | undefined = undefined;
       if (isPublic && !context.is_public) {
@@ -276,6 +295,13 @@ export function SettingsTabPanel({
     } catch (err: unknown) {
       // #1193: surface WHICH field failed validation — "Request validation
       // failed" alone is undiagnosable from the toast.
+      // #3091: the privacy change is refused while the context stores
+      // conversation turns or holds some — said next to the control.
+      const refusal = storeTurnsRefusal(err);
+      if (refusal) {
+        setPrivacyRefusal(refusal);
+        return;
+      }
       let description =
         err instanceof Error ? err.message : t("saveFailedDesc");
       if (err instanceof ApiError) {
@@ -339,6 +365,7 @@ export function SettingsTabPanel({
   };
 
   const handlePrivacyToggle = (newIsPrivate: boolean) => {
+    setPrivacyRefusal(null);
     if (!storedIsPrivate && newIsPrivate) {
       setPendingPrivacyChange(newIsPrivate);
       setPrivacyDialogOpen(true);
@@ -666,13 +693,27 @@ export function SettingsTabPanel({
                 // waits too, without the upsell.
                 disabled={sharingLocked}
                 aria-describedby={
-                  sharingRefused ? SHARING_NOTICE_ID : undefined
+                  sharingRefused
+                    ? SHARING_NOTICE_ID
+                    : privacyRefusal
+                      ? PRIVACY_REFUSAL_ID
+                      : undefined
                 }
                 onClick={() => handlePrivacyToggle(!isPrivate)}
               >
                 {isPrivate ? t("makeShared") : t("makePrivate")}
               </Button>
             </div>
+
+            {privacyRefusal && (
+              <p
+                id={PRIVACY_REFUSAL_ID}
+                role="alert"
+                className="text-sm text-red-600 dark:text-red-400"
+              >
+                {tStoreTurns(`privacyRefused.${privacyRefusal}`)}
+              </p>
+            )}
 
             {sharingRefused && (
               <FeatureGateNotice

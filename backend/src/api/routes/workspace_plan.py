@@ -36,7 +36,8 @@ from models.auth import (
     Context,
     Workspace,
 )
-from services.memory_counts import count_live_memories
+from services import turn_store
+from services.memory_counts import count_live_memories, count_live_turns
 from services.permission_service import PermissionService
 from services.plan_suspension import suspended_features
 from utils.logger import get_logger
@@ -73,6 +74,9 @@ class WorkspacePlanQuotas(BaseModel):
     mcp_calls_per_week: int
     rest_calls_per_day: int
     public_calls_per_day: int
+    # Issue #3091: the stored-turn pool (live turns, turns created per UTC day).
+    turn_memory_limit: int = 0
+    turns_per_day: int = 0
 
 
 class WorkspacePlanInfo(BaseModel):
@@ -91,6 +95,10 @@ class WorkspacePlanInfo(BaseModel):
     # drive — a subset of ``connectors`` / ``resources`` / ``sleep`` /
     # ``public``. Nothing was deleted; re-subscribing resumes them.
     suspended: list[str] = Field(default_factory=list)
+    # Issue #3091: live stored conversation turns (not in usage.memories) and
+    # whether this deployment stores turns at all.
+    turn_memory_count: int = 0
+    store_turns_available: bool = False
 
 
 class AvailablePlanInfo(BaseModel):
@@ -203,6 +211,7 @@ async def get_workspace_plan(
     # Memories: the same workspace-scoped live count the remember gate compares
     # against memory_limit (#1946), so the page and the gate agree.
     memory_count = await count_live_memories(db, workspace_uuid)
+    turn_memory_count = await count_live_turns(db, workspace_uuid)  # #3091
 
     # Count contexts
     context_count_result = await db.execute(
@@ -244,10 +253,14 @@ async def get_workspace_plan(
             mcp_calls_per_week=workspace.effective_mcp_calls_per_week,
             rest_calls_per_day=workspace.effective_rest_calls_per_day,
             public_calls_per_day=workspace.effective_public_calls_per_day,
+            turn_memory_limit=workspace.effective_turn_memory_limit,
+            turns_per_day=workspace.effective_turns_per_day,
         ),
         can_upgrade=current_index < len(PLAN_ORDER) - 1,
         can_downgrade=current_index > 0,
         suspended=await suspended_features(db, workspace),
+        turn_memory_count=turn_memory_count,
+        store_turns_available=turn_store.deployment_enabled(),
     )
 
 

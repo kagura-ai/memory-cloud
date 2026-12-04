@@ -394,6 +394,50 @@ REFUSALS: list[Refusal] = [
         site_literal="byok",
         carries_counts=False,
     ),
+    # ---- #3091: stored conversation turns ---------------------------------
+    Refusal(
+        id="deployment/store_turns",
+        site="services.turn_store:validate_target",
+        exc=FeatureNotAvailableError.for_deployment(
+            "This deployment does not store conversation turns.", "store_turns"
+        ),
+        site_literal="store_turns",
+        carries_counts=False,
+    ),
+    Refusal(
+        # Turning store_turns on needs the user-fact mark, which this plan lacks.
+        id="plan/store_turns-user_fact_mark",
+        site="services.turn_store:validate_target",
+        exc=FeatureNotAvailableError(
+            "store_turns needs the user-fact mark, which this workspace's plan does not include.",
+            **feature_gate_details(_FREE, "user_fact_mark"),
+        ),
+        site_literal=None,
+        carries_counts=False,
+    ),
+    Refusal(
+        id="deployment/store_turns-paused",
+        site="services.turn_store:raise_paused",
+        exc=FeatureNotAvailableError(
+            "turn storage is switched off on this deployment",
+            feature="store_turns",
+            gate=GATE_DEPLOYMENT,
+            store_turns_paused="deployment",
+        ),
+        site_literal="store_turns",
+        carries_counts=False,
+    ),
+    Refusal(
+        id="plan/store_turns-paused",
+        site="services.turn_store:raise_paused",
+        exc=FeatureNotAvailableError(
+            "the workspace's plan no longer includes the user-fact mark",
+            **feature_gate_details(_FREE, "user_fact_mark"),
+            store_turns_paused="plan",
+        ),
+        site_literal="plan",
+        carries_counts=False,
+    ),
     # ---- QUOTA-001 -------------------------------------------------------
     Refusal(
         id="quota/contexts",
@@ -464,6 +508,45 @@ REFUSALS: list[Refusal] = [
             remedies=["cleanup", "upgrade"],
         ),
         site_literal="memories",
+    ),
+    Refusal(
+        # #3091: the stored-turn pool, typed by the memory cap's rule.
+        id="quota/turn_memories",
+        site="services.quota_service:QuotaService.check_turn_quota._refuse",
+        exc=QuotaExceededError(
+            "Turn storage is full (1000/1000). Nothing was stored.",
+            **quota_gate_details(
+                _FREE,
+                "turn_memories",
+                current=1000,
+                limit=1000,
+                required_plan=lowest_tier_with_limit(
+                    "turn_memory_limit", PLAN_TIERS[_FREE].turn_memory_limit
+                ),
+            ),
+            remedies=["cleanup", "upgrade"],
+        ),
+        site_literal="turn_memories",
+    ),
+    Refusal(
+        # #3091: the stored-turn day counter, shaped like memories_per_day.
+        id="quota/turns_per_day",
+        site="services.quota_service:QuotaService.check_turns_per_day._refuse",
+        exc=QuotaExceededError(
+            "Daily quota for stored turns exceeded.",
+            **quota_gate_details(
+                _FREE,
+                "turns_per_day",
+                current=50,
+                limit=50,
+                required_plan=lowest_tier_with_limit("turns_per_day", 50),
+                resets_at="2026-01-01T00:00:00+00:00",
+            ),
+            used_today=50,
+            requested=1,
+        ),
+        site_literal="turns_per_day",
+        legacy=frozenset({"used_today", "requested", "limit", "resets_at"}),
     ),
     Refusal(
         id="quota/workspace_limit_reached",
@@ -666,7 +749,10 @@ NOT_GATE_REFUSALS: frozenset[str] = frozenset(
         # "Workspace {id} not found" raised as a quota error: a server-side
         # anomaly wearing a quota type. Out of scope for #1644 — giving it a
         # code of its own is a separate change.
-        "services.quota_service:QuotaService.check_memories_per_day",
+        # Raised by the day counter both daily gates share (#3091).
+        "services.quota_service:QuotaService._reserve_daily",
+        # The same not-found anomaly, in the stored-turn pool gate (#3091).
+        "services.quota_service:QuotaService.check_turn_quota",
         # The same not-found anomaly. The TOTAL memory cap it also refuses is
         # typed since #3022 (``quota_type: "memories"``) and raised from its
         # nested ``_refuse`` (``quota/memories`` above).
@@ -1150,6 +1236,20 @@ async def _memories_per_day_workspace_missing() -> QuotaExceededError:
     )
 
 
+async def _turns_per_day_workspace_missing() -> QuotaExceededError:
+    from services.quota_service import QuotaService
+
+    db = _execute_returning(_workspace_result(None))
+    return await _raised_by(QuotaService(db).check_turns_per_day(uuid4(), raise_on_exceeded=True))
+
+
+async def _turn_quota_workspace_missing() -> QuotaExceededError:
+    from services.quota_service import QuotaService
+
+    db = _execute_returning(_workspace_result(None))
+    return await _raised_by(QuotaService(db).check_turn_quota(uuid4(), raise_on_exceeded=True))
+
+
 async def _memory_quota_workspace_missing() -> QuotaExceededError:
     from services.quota_service import QuotaService
 
@@ -1164,9 +1264,11 @@ NON_GATE_DRIVERS = {
     "services.memory_service:MemoryService._prepare_remember": [_remember_size_guard],
     "services.memory_service:MemoryService._update_guard_size": [_update_size_guard],
     "services.memory_service:MemoryService._patch_guard_size": [_patch_size_guard],
-    "services.quota_service:QuotaService.check_memories_per_day": [
-        _memories_per_day_workspace_missing
+    "services.quota_service:QuotaService._reserve_daily": [
+        _memories_per_day_workspace_missing,
+        _turns_per_day_workspace_missing,
     ],
+    "services.quota_service:QuotaService.check_turn_quota": [_turn_quota_workspace_missing],
     "services.quota_service:QuotaService.check_memory_quota": [_memory_quota_workspace_missing],
 }
 _NON_GATE_CASES = [
@@ -1529,6 +1631,31 @@ async def _mcp_public_flag(exc: MemoryCloudException) -> dict:
     return _mcp_payload(error)
 
 
+async def _mcp_update_context_store_turns(exc: MemoryCloudException) -> dict:
+    """``update_context(store_turns=true)`` refused by an enable check (#3091)."""
+    from mcp_server.tools.context import handle_update_context
+
+    get_db, _ = _db_yielding()
+    context = SimpleNamespace(
+        id=uuid4(), is_public=False, is_private=True, resource_id=None, created_by="u"
+    )
+    perms = MagicMock(check_context_owner=AsyncMock(return_value=context))
+    with (
+        patch("db.base.get_db", new=get_db),
+        patch("services.permission_service.PermissionService", return_value=perms),
+        patch("services.turn_store.require_user_credential"),
+        patch("services.turn_store.set_store_turns", new=AsyncMock(side_effect=exc)),
+        patch("mcp_server.tools._google_profile.google_mode_active", return_value=False),
+    ):
+        return _mcp_payload(
+            await handle_update_context(
+                {"context_id": str(context.id), "store_turns": True, "store_turns_ack": "1"},
+                "u",
+                uuid4(),
+            )
+        )
+
+
 async def _mcp_update_search_config(exc: MemoryCloudException) -> dict:
     """``update_search_config`` turning content chunks on, refused by plan or cap (#2103)."""
     from mcp_server.tools.search_config import handle_update_search_config
@@ -1663,6 +1790,32 @@ MCP_ROUTES: dict[str, tuple[McpRoute, ...]] = {
     "quota/memories": (
         McpRoute(_mcp_remember, _QUOTA),
         McpRoute(_mcp_update_memory_upsert, _QUOTA),
+    ),
+    # #3091: the stored-turn pool and its day counter, on remember and on
+    # update_memory's create half, like the two memory quotas above.
+    "quota/turns_per_day": (
+        McpRoute(
+            _mcp_remember,
+            _QUOTA,
+            frozenset({"quota_type", "limit", "used_today", "requested", "resets_at"}),
+        ),
+    ),
+    "quota/turn_memories": (
+        McpRoute(_mcp_remember, _QUOTA),
+        McpRoute(_mcp_update_memory_upsert, _QUOTA),
+    ),
+    # #3091: turning store_turns on, refused by the deployment or the plan.
+    "deployment/store_turns": (McpRoute(_mcp_update_context_store_turns, _FEAT),),
+    "plan/store_turns-user_fact_mark": (McpRoute(_mcp_update_context_store_turns, _FEAT),),
+    # #3091: a conversation write to a paused context, on remember and on
+    # update_memory's create half.
+    "deployment/store_turns-paused": (
+        McpRoute(_mcp_remember, _FEAT),
+        McpRoute(_mcp_update_memory_upsert, _FEAT),
+    ),
+    "plan/store_turns-paused": (
+        McpRoute(_mcp_remember, _FEAT),
+        McpRoute(_mcp_update_memory_upsert, _FEAT),
     ),
     "quota/storage_bytes": (McpRoute(_mcp_files, _QUOTA),),
     "quota/agents": (McpRoute(_mcp_register_agent, _QUOTA),),

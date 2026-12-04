@@ -1579,6 +1579,47 @@ class NeuralEdgeRepository:
         )
         return deleted_count
 
+    async def delete_nodes_edges_any_user(
+        self,
+        *,
+        node_ids: list[UUID],
+        workspace_id: str,
+        context_id: str,
+    ) -> int:
+        """``delete_nodes_edges`` without the user condition (#3091, turn retention).
+
+        A removed row loses every edge at it, whoever's graph holds the edge:
+        a private context can hold rows of its creator and of a linked
+        account, and edges have no foreign key to ``memories``. Still scoped
+        to the workspace and the context. Empty ``node_ids`` issues no
+        statement.
+        """
+        self._validate_isolation_params(workspace_id, context_id)
+        if not node_ids:
+            return 0
+        result = cast(
+            CursorResult[Any],
+            await self.db.execute(
+                delete(NeuralMemoryEdge).where(
+                    NeuralMemoryEdge.workspace_id == UUID(workspace_id),
+                    NeuralMemoryEdge.context_id == UUID(context_id),
+                    or_(
+                        NeuralMemoryEdge.src_id.in_(node_ids),
+                        NeuralMemoryEdge.dst_id.in_(node_ids),
+                    ),
+                )
+            ),
+        )
+        deleted_count = result.rowcount or 0
+        logger.info(
+            "nodes_edges_deleted_any_user",
+            nodes=len(node_ids),
+            count=deleted_count,
+            workspace_id=workspace_id,
+            context_id=context_id,
+        )
+        return deleted_count
+
     async def delete_sleep_applied_edges(self, node_id: UUID, user_id: str) -> int:
         """Delete ``user_id``'s Sleep-applied ``supersedes`` edges at ``node_id`` (#3020).
 

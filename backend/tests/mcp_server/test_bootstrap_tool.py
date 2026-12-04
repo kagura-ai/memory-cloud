@@ -57,7 +57,8 @@ def test_bootstrap_is_a_core_read_tool_with_a_manual():
         "since",
         "include",
         "max_chars",
-        "format",  # #2126: last, the skeleton is order-sensitive
+        "format",  # #2126: appended, the skeleton is order-sensitive
+        "include_turns",  # #3091: appended after it
     ]
     assert tool["inputSchema"]["properties"]["include"]["items"]["enum"] == list(COMPONENTS)
     assert tool["inputSchema"]["properties"]["format"]["enum"] == list(FORMATS)
@@ -164,6 +165,8 @@ def test_include_rejects_unknown_components(raw):
         ({"context_id": CTX, "max_chars": 1_999}, "validation_error", "2000"),
         ({"context_id": CTX, "format": "compact"}, "validation_error", "full, index"),
         ({"context_id": CTX, "format": "full", "max_chars": 3_000}, "validation_error", "index"),
+        ({"context_id": CTX, "include_turns": "yes"}, "validation_error", "include_turns"),
+        ({"context_id": CTX, "include_turns": 1}, "validation_error", "include_turns"),
     ],
 )
 async def test_handler_rejects_bad_arguments_before_touching_the_database(args, error, needle):
@@ -717,3 +720,42 @@ async def test_handler_explicit_index_keeps_the_default_budget_minus_the_fields(
     kwargs, fields, _ = await _handler_build_kwargs({"format": "index"})
     assert kwargs["format"] == "index"
     assert kwargs["max_chars"] == 20_000 - json_chars(fields)
+
+
+# ------------------------------------------------- #3091: include_turns wiring
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [({}, False), ({"include_turns": None}, False), ({"include_turns": True}, True)],
+)
+async def test_handler_passes_include_turns_to_the_service(args, expected):
+    kwargs, _, _ = await _handler_build_kwargs(args)
+    assert kwargs["include_turns"] is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include_turns", [False, True])
+async def test_the_changes_component_lists_with_the_callers_include_turns(include_turns):
+    from services import session_bootstrap_service as module
+
+    listing = AsyncMock(return_value=SimpleNamespace(changes=[], next_cursor=None))
+    context = SimpleNamespace(id=uuid4(), is_private=True)
+    with (
+        patch.object(module, "context_and_instructions", new=AsyncMock(return_value=({}, None))),
+        patch("services.memory_listing.changes_since", new=listing),
+    ):
+        envelope = await module.SessionBootstrapService(AsyncMock()).build(
+            user_id="user-1",
+            workspace_id=None,
+            context=context,
+            since=SINCE,
+            include=("changes",),
+            max_chars=20_000,
+            include_turns=include_turns,
+        )
+    listing.assert_awaited_once()
+    assert listing.await_args.kwargs["include_turns"] is include_turns
+    assert listing.await_args.kwargs["context_id"] == context.id
+    assert envelope["status"] == "success"

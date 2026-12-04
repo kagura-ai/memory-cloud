@@ -2746,6 +2746,8 @@ class AccountErasureService:
             (RecipientPubkey, RecipientPubkey.identity_id),
             (SecretGrant, SecretGrant.granted_by),
             (Context, Context.created_by),
+            # #3091: who last changed store_turns, a user sub on a surviving context.
+            (Context, Context.store_turns_changed_by),
             # updated_by on keys OWNED BY OTHERS survives the user_id delete
             # above (code-review finder, #1365).
             (ExternalAPIKey, ExternalAPIKey.updated_by),

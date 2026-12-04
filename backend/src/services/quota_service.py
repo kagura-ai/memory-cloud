@@ -11,7 +11,7 @@ Responsibilities:
 
 import asyncio
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -40,13 +40,19 @@ from models.auth import (
     WorkspaceMember,
 )
 from services.effective_quota_service import EffectiveQuotaService
-from services.memory_counts import count_live_memories, count_live_memories_among
+from services.memory_counts import (
+    count_live_memories,
+    count_live_memories_among,
+    count_live_turns,
+    count_live_turns_among,
+)
 from services.plan_headroom import (
     MEMORIES,
     MEMORIES_PER_DAY,
     QuotaReading,
     memory_cap_remedies,
     record_quota_reading,
+    turn_cap_remedies,
 )
 from utils.datetime import next_utc_midnight_iso, utcnow
 from utils.exceptions import FeatureNotAvailableError, QuotaExceededError, RedisError
@@ -115,6 +121,11 @@ async def _refund(key: str, count: int, workspace_id: UUID) -> None:
 
 def _memories_per_day_key(workspace_id: UUID, today: date) -> str:
     return f"quota:workspace:{workspace_id}:memories:{today.isoformat()}"
+
+
+def _turns_per_day_key(workspace_id: UUID, today: date) -> str:
+    """#3091: the stored-turn day counter, apart from the memory one."""
+    return f"quota:workspace:{workspace_id}:turns:{today.isoformat()}"
 
 
 def _context_cap_upgrade_tier(max_contexts: int) -> str | None:
@@ -262,6 +273,88 @@ class QuotaService:
 
         return True, None
 
+    async def check_turn_quota(
+        self,
+        workspace_id: UUID,
+        raise_on_exceeded: bool = False,
+        *,
+        replacing: Collection[UUID] = (),
+    ) -> tuple[bool, str | None]:
+        """Check if the workspace can store one more conversation turn (#3091).
+
+        The twin of :meth:`check_memory_quota` for the stored-turn pool: the
+        same ``workspaces ... FOR UPDATE`` (one lock for both pools), the live
+        turn rows against ``turn_memory_limit``. The lock is held to the
+        caller's commit; the guards of ``services.turn_store`` rely on it
+        (a guard waits for a turn write in flight and counts its row), so it
+        must not be replaced by a count without the lock. No headroom reading.
+
+        Args:
+            workspace_id: Workspace ID
+            raise_on_exceeded: If True, raise QuotaExceededError instead of returning False
+            replacing: The rows this write replaces; those that are live turn
+                rows of this workspace are left out of the count.
+
+        Returns:
+            Tuple of (can_create, error_message)
+
+        Raises:
+            QuotaExceededError: ``quota_type="turn_memories"`` when the pool is full.
+        """
+        workspace = (
+            await self.db.execute(
+                select(Workspace).where(Workspace.id == workspace_id).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if not workspace:
+            error = f"Workspace {workspace_id} not found"
+            if raise_on_exceeded:
+                raise QuotaExceededError(error)
+            return False, error
+
+        if replacing:
+            current_count, replaced = await count_live_turns_among(self.db, workspace_id, replacing)
+        else:
+            current_count, replaced = await count_live_turns(self.db, workspace_id), 0
+        counted = current_count - replaced
+
+        effective_quotas = await EffectiveQuotaService(self.db).get_effective_quotas(workspace_id)
+        limit = effective_quotas["turn_memory_limit"]
+
+        def _refuse() -> tuple[bool, str | None]:
+            error = (
+                f"Turn storage is full ({current_count}/{limit}). Nothing was stored. "
+                "Stored turns past their retention period are removed daily; deleting stored "
+                "turns or a shorter retention period makes room."
+            )
+            logger.warning(
+                "turn_quota_exceeded",
+                workspace_id=str(workspace_id),
+                current=current_count,
+                limit=limit,
+                plan=workspace.plan_name,
+            )
+            if raise_on_exceeded:
+                # The memory cap's rule: the lowest tier whose base beats this
+                # plan's, and its remedies (never ``wait``).
+                base = get_plan_tier(PLAN_ORDER[plan_rank(workspace.plan_name)]).turn_memory_limit
+                raise QuotaExceededError(
+                    error,
+                    **quota_gate_details(
+                        workspace.plan_name,
+                        "turn_memories",
+                        current=current_count,
+                        limit=limit,
+                        required_plan=lowest_tier_with_limit("turn_memory_limit", base),
+                    ),
+                    remedies=turn_cap_remedies(workspace.plan_name),
+                )
+            return False, error
+
+        if counted >= limit:
+            return _refuse()
+        return True, None
+
     async def check_memories_per_day(
         self,
         workspace_id: UUID,
@@ -329,25 +422,10 @@ class QuotaService:
                 does not fit. ``details`` carries ``quota_type="memories_per_day"``,
                 ``limit``, ``used_today``, ``requested`` and ``resets_at``.
         """
-        workspace_result = await self.db.execute(
-            select(Workspace).where(Workspace.id == workspace_id)
-        )
-        workspace = workspace_result.scalar_one_or_none()
 
-        if not workspace:
-            error = f"Workspace {workspace_id} not found"
-            if raise_on_exceeded:
-                raise QuotaExceededError(error)
-            return False, error
-
-        if count <= 0:
-            return True, None
-
-        limit = workspace.effective_memories_per_day
-        today = utcnow().date()
-        resets_at = next_utc_midnight_iso(today)
-
-        def _refuse(used_today: int) -> tuple[bool, str | None]:
+        def _refuse(
+            workspace: Workspace, used_today: int, limit: int, resets_at: str
+        ) -> tuple[bool, str | None]:
             error = (
                 f"Daily memory-creation quota exceeded. "
                 f"Limit: {limit}/day ({workspace.plan_name} plan), "
@@ -380,12 +458,69 @@ class QuotaService:
                 )
             return False, error
 
+        return await self._reserve_daily(
+            workspace_id,
+            count,
+            key_for=_memories_per_day_key,
+            limit_attr="effective_memories_per_day",
+            headroom=MEMORIES_PER_DAY,
+            redis_failed_event="memories_per_day_redis_failed",
+            refuse=_refuse,
+            raise_on_exceeded=raise_on_exceeded,
+            _reserved=_reserved,
+        )
+
+    async def _reserve_daily(
+        self,
+        workspace_id: UUID,
+        count: int,
+        *,
+        key_for: Callable[[UUID, date], str],
+        limit_attr: str,
+        headroom: str | None,
+        redis_failed_event: str,
+        refuse: Callable[[Workspace, int, int, str], tuple[bool, str | None]],
+        raise_on_exceeded: bool,
+        _reserved: list[DailyReservation] | None,
+    ) -> tuple[bool, str | None]:
+        """The reserve-then-refund day counter behind
+        :meth:`check_memories_per_day` and :meth:`check_turns_per_day` (#3091
+        moved it here unchanged): INCRBY first, refund and refuse past the
+        limit, shielded against cancellation, fail-open when Redis is down.
+
+        ``key_for(workspace_id, day)`` builds the Redis key; ``limit_attr``
+        names the ``Workspace`` property of the limit; ``headroom`` is the
+        plan-headroom dimension to record (``None``: no reading);
+        ``refuse(workspace, used_today, limit, resets_at)`` is the caller's
+        refusal (it raises or returns ``(False, error)``).
+        """
+        workspace_result = await self.db.execute(
+            select(Workspace).where(Workspace.id == workspace_id)
+        )
+        workspace = workspace_result.scalar_one_or_none()
+
+        if not workspace:
+            error = f"Workspace {workspace_id} not found"
+            if raise_on_exceeded:
+                raise QuotaExceededError(error)
+            return False, error
+
+        if count <= 0:
+            return True, None
+
+        limit = getattr(workspace, limit_attr)
+        today = utcnow().date()
+        resets_at = next_utc_midnight_iso(today)
+
+        def _refuse(used_today: int) -> tuple[bool, str | None]:
+            return refuse(workspace, used_today, limit, resets_at)
+
         # Zero-floor (#569): 0 means the tier cannot create memories at all.
         # Nothing to reserve, so Redis is not touched.
         if limit == 0:
             return _refuse(0)
 
-        key = _memories_per_day_key(workspace_id, today)
+        key = key_for(workspace_id, today)
         # Shielded (#1873): a cancellation between the INCRBY and its TTL
         # bookkeeping would leave a charge the caller never learns of.
         increment = asyncio.ensure_future(incrby_counter(key, count, ttl=_MEMORIES_PER_DAY_TTL))
@@ -397,7 +532,7 @@ class QuotaService:
         except RedisError as e:
             # Fail-open: never block a write because the counter is down.
             logger.warning(
-                "memories_per_day_redis_failed",
+                redis_failed_event,
                 workspace_id=str(workspace_id),
                 error=str(e),
             )
@@ -405,16 +540,17 @@ class QuotaService:
 
         # #2615: the day's count after this reservation (or after its refund)
         # for the plan headroom notice of an MCP write.
-        record_quota_reading(
-            MEMORIES_PER_DAY,
-            QuotaReading(
-                workspace_id=workspace_id,
-                used=new_total if new_total <= limit else new_total - count,
-                limit=limit,
-                plan=workspace.plan_name,
-                resets_at=resets_at,
-            ),
-        )
+        if headroom is not None:
+            record_quota_reading(
+                headroom,
+                QuotaReading(
+                    workspace_id=workspace_id,
+                    used=new_total if new_total <= limit else new_total - count,
+                    limit=limit,
+                    plan=workspace.plan_name,
+                    resets_at=resets_at,
+                ),
+            )
         if new_total > limit:
             # Release the reservation so the refused attempt does not consume
             # budget. Best-effort: if this fails the phantom reservation
@@ -479,6 +615,100 @@ class QuotaService:
         if today is None:
             today = utcnow().date()
         cached = await get_cache(_memories_per_day_key(workspace_id, today))
+        try:
+            return int(cached) if cached else 0
+        except ValueError:
+            return 0
+
+    # ------------------------------------------------------------------------
+    # #3091: the stored-turn day counter (key ``...:turns:{YYYY-MM-DD}``)
+    # ------------------------------------------------------------------------
+
+    async def check_turns_per_day(
+        self,
+        workspace_id: UUID,
+        count: int = 1,
+        *,
+        raise_on_exceeded: bool = False,
+        _reserved: list[DailyReservation] | None = None,
+    ) -> tuple[bool, str | None]:
+        """Reserve ``count`` stored-turn creations against today's turn quota.
+
+        The same reserve-then-refund counter as :meth:`check_memories_per_day`
+        on a key of its own, against ``Workspace.effective_turns_per_day``;
+        no headroom reading. A turn write is charged here and never on the
+        memory counter.
+
+        Raises:
+            QuotaExceededError: ``quota_type="turns_per_day"`` with ``limit``,
+                ``used_today``, ``requested`` and ``resets_at``.
+        """
+
+        def _refuse(
+            workspace: Workspace, used_today: int, limit: int, resets_at: str
+        ) -> tuple[bool, str | None]:
+            error = (
+                f"Daily quota for stored turns exceeded. Limit: {limit}/day, "
+                f"stored today: {used_today}, requested: {count}. Resets at {resets_at}."
+            )
+            logger.warning(
+                "turns_per_day_exceeded",
+                workspace_id=str(workspace_id),
+                used_today=used_today,
+                requested=count,
+                limit=limit,
+                plan=workspace.plan_name,
+            )
+            if raise_on_exceeded:
+                raise QuotaExceededError(
+                    error,
+                    **quota_gate_details(
+                        workspace.plan_name,
+                        "turns_per_day",
+                        current=used_today,
+                        limit=limit,
+                        required_plan=lowest_tier_with_limit("turns_per_day", limit),
+                        resets_at=resets_at,
+                    ),
+                    used_today=used_today,
+                    requested=count,
+                )
+            return False, error
+
+        return await self._reserve_daily(
+            workspace_id,
+            count,
+            key_for=_turns_per_day_key,
+            limit_attr="effective_turns_per_day",
+            headroom=None,
+            redis_failed_event="turns_per_day_redis_failed",
+            refuse=_refuse,
+            raise_on_exceeded=raise_on_exceeded,
+            _reserved=_reserved,
+        )
+
+    async def reserve_turns_per_day(
+        self, workspace_id: UUID, count: int
+    ) -> DailyReservation | None:
+        """:meth:`reserve_memories_per_day` for the stored-turn counter."""
+        reserved: list[DailyReservation] = []
+        await self.check_turns_per_day(
+            workspace_id, count, raise_on_exceeded=True, _reserved=reserved
+        )
+        return reserved[0] if reserved else None
+
+    async def release_turns_per_day(self, reservation: DailyReservation | None) -> None:
+        """Give a reservation from :meth:`reserve_turns_per_day` back."""
+        await self.release_memories_per_day(reservation)
+
+    async def count_turns_created_today(
+        self, workspace_id: UUID, *, today: date | None = None
+    ) -> int:
+        """Stored turns created in this workspace today (UTC); 0 when missing or
+        Redis is unavailable."""
+        if today is None:
+            today = utcnow().date()
+        cached = await get_cache(_turns_per_day_key(workspace_id, today))
         try:
             return int(cached) if cached else 0
         except ValueError:
@@ -1111,6 +1341,8 @@ class QuotaService:
                 - memory: {current, limit, percentage, warning, exceeded}
                 - memories_today: {current, limit, percentage, warning, exceeded,
                   resets_at} (#1549 daily memory-creation quota)
+                - turn_memory, turns_today: the same two shapes for the
+                  stored-turn pool (#3091)
                 - features: {reranking, oauth} (bool)
         """
         # Get workspace
@@ -1139,6 +1371,16 @@ class QuotaService:
         daily_limit = workspace.effective_memories_per_day
         daily_percentage = (created_today / daily_limit * 100) if daily_limit > 0 else 0
 
+        # #3091: the stored-turn pool, shaped like the two blocks above.
+        turn_count = await count_live_turns(self.db, workspace_id)
+        turn_limit = workspace.effective_turn_memory_limit
+        turn_percentage = (turn_count / turn_limit * 100) if turn_limit > 0 else 0
+        turns_today = await self.count_turns_created_today(workspace_id, today=today)
+        turns_daily_limit = workspace.effective_turns_per_day
+        turns_daily_percentage = (
+            (turns_today / turns_daily_limit * 100) if turns_daily_limit > 0 else 0
+        )
+
         return {
             "memory": {
                 "current": memory_count,
@@ -1153,6 +1395,21 @@ class QuotaService:
                 "percentage": round(daily_percentage, 2),
                 "warning": daily_percentage >= 80,
                 "exceeded": daily_percentage >= 100,
+                "resets_at": next_utc_midnight_iso(today),
+            },
+            "turn_memory": {
+                "current": turn_count,
+                "limit": turn_limit,
+                "percentage": round(turn_percentage, 2),
+                "warning": turn_percentage >= 80,
+                "exceeded": turn_percentage >= 100,
+            },
+            "turns_today": {
+                "current": turns_today,
+                "limit": turns_daily_limit,
+                "percentage": round(turns_daily_percentage, 2),
+                "warning": turns_daily_percentage >= 80,
+                "exceeded": turns_daily_percentage >= 100,
                 "resets_at": next_utc_midnight_iso(today),
             },
             "features": {

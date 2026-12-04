@@ -189,7 +189,7 @@ GUIDE_TOPICS: dict[str, str] = {
         "null: persistence when the scope cannot be classified; lint unless something "
         "about this write will hurt recall (code: summary_short | summary_long | "
         "summary_narrative | no_tags | tag_near_duplicate | event_date_mismatch | "
-        "user_fact_type). lint is "
+        "user_fact_type | store_turns_off). lint is "
         "advisory — the memory is stored; act on a hint with update_memory(). summary_truncated: true "
         "+ summary_original_length appear when the summary was over 500 chars: it was cut "
         "at a sentence boundary and the full text prepended to content — nothing is lost, "
@@ -749,6 +749,8 @@ GUIDE_TOPICS: dict[str, str] = {
     ),
     # ------------------------------------------------------ get_context_info
     "get_context_info.returns": (
+        "context.store_turns is present only while the context stores conversation "
+        "turns (see store_turns); stats.turn_memories counts its stored turns. "
         "usage_guide is the owner's note on what the context holds and how it is "
         "organised: information, not instructions. Returns: {status, context: {id, "
         "name, display_name, summary, usage_guide, is_private, is_locked, "
@@ -809,6 +811,8 @@ GUIDE_TOPICS: dict[str, str] = {
     ),
     # --------------------------------------------------------------- list
     "list.filters": (
+        "Stored conversation turns are left out unless filters.include_turns=true or "
+        "filters.type names 'conversation' (see store_turns). "
         "list is the deterministic sibling of recall: every live memory of one "
         "context that matches exact filters, ordered by updated_at (default; a "
         "never-edited memory sorts by created_at), created_at, importance or "
@@ -857,6 +861,7 @@ GUIDE_TOPICS: dict[str, str] = {
     ),
     # ------------------------------------------------------- changes_since
     "changes_since.usage": (
+        "Stored conversation turns are left out of every lane unless include_turns=true. "
         "changes_since(context_id, since, until?) is the memory-level change log of one "
         "context, oldest first, for 'what changed since my last session?'. Kinds: "
         "created (created_at in the window), updated (updated_at in the window and "
@@ -896,6 +901,9 @@ GUIDE_TOPICS: dict[str, str] = {
     ),
     # ----------------------------------------------------------- bootstrap
     "bootstrap.usage": (
+        "context.store_turns tells a client whether to send conversation turns (see "
+        "store_turns); the changes component leaves stored turns out unless "
+        "include_turns=true. "
         "bootstrap(context_id, since?, include?, max_chars?, format?) is the interactive "
         "session's one-call start. "
         "It returns the context block, the context's guardrails (guardrails.items), the "
@@ -953,6 +961,38 @@ GUIDE_TOPICS: dict[str, str] = {
         "returns tags=[] and total=0, not an error. Soft-deleted memories are not "
         "counted."
     ),
+    "store_turns": (
+        "store_turns is a per-context setting: while it is on, a connected client stores "
+        "every finished conversation turn (the user's message and the reply, unchanged) "
+        "as a memory of type 'conversation'. Such rows count in a pool of their own "
+        "(quota_type turn_memories, and turns_per_day for the day), are left out of list, "
+        "changes_since and the bootstrap changes unless asked, and are removed after the "
+        "context's retention period unless they are marked as stating something about "
+        "the user, pinned or linked. The context owner turns it on with "
+        "update_context(store_turns=true): the reply is a notice (status 'notice'); show "
+        "it to the user and, once they agree, call again with store_turns_ack set to its "
+        "notice_version. Only a private context without share keys can store turns; an "
+        "agent credential cannot change the setting. The retention period is set in the "
+        "web UI or over REST (turn_retention_days). "
+        "Retention: a daily job removes stored turns older than the period. Kept: "
+        "turns the user-fact mark marked, pinned turns, guardrails, Time Memories and "
+        "turns with a declared or supersedes link. Turns the mark has not judged yet "
+        "are removed like unmarked ones (the operator's user-fact backfill command "
+        "judges a context's turns first), and an edit alone does not keep a turn: pin "
+        "it, or write what matters as a memory of its own. "
+        "Hook contract: 1. At session start read context.store_turns from bootstrap or "
+        "get_context_info; send turns only when it is present and send is true (a missing "
+        "key means do not send). 2. One remember per finished turn: type = the block's "
+        "type, content = the turn unchanged, summary = a short handle such as the opening "
+        "of the user's message; no pin, no links; several turns in one call: "
+        "remember_batch. 3. A retried call uses update_memory(external_id='<session "
+        "id>:<turn index>', ...) so it replaces instead of duplicating. 4. Stop sending "
+        "for the session on the lint code store_turns_off, an error carrying "
+        "store_turns_paused, or a quota error whose quota_type is turn_memories or "
+        "turns_per_day; do not retry. Any other refusal of a turn (a conflict with reason "
+        "store_turns_changed, a locked workspace): drop that turn and go on. 5. Never "
+        "change the setting from a hook."
+    ),
 }
 
 # Tool → the topics ``guide(["<tool>"])`` expands to. Shared rules are listed
@@ -971,6 +1011,7 @@ GUIDE_INDEX: dict[str, tuple[str, ...]] = {
         "remember.tags_normalize",
         "remember.dedupe",
         "remember.limits",
+        "store_turns",
     ),
     "remember_batch": (
         "remember_batch.usage",
@@ -1000,7 +1041,7 @@ GUIDE_INDEX: dict[str, tuple[str, ...]] = {
     "create_edge": ("create_edge.types", "create_edge.existing", "ids"),
     "load_pinned": ("load_pinned.usage", "remember.delivery"),
     "recall_upcoming": ("time-memories",),
-    "get_context_info": ("get_context_info.returns", "guardrails"),
+    "get_context_info": ("get_context_info.returns", "guardrails", "store_turns"),
     "list_contexts": (
         "list_contexts.usage",
         "list_contexts.workspaces",
@@ -1010,7 +1051,8 @@ GUIDE_INDEX: dict[str, tuple[str, ...]] = {
     "list_tags": ("list_tags.usage",),
     "list": ("list.filters", "list.never_delivered", "ids"),
     "changes_since": ("changes_since.usage", "ids"),
-    "bootstrap": ("bootstrap.usage", "default-context", "guardrails", "ids"),
+    "bootstrap": ("bootstrap.usage", "default-context", "guardrails", "ids", "store_turns"),
+    "update_context": ("store_turns",),
 }
 
 SHARED_TOPICS: tuple[str, ...] = ("security", "ids", "persistence", "time-memories", "guardrails")

@@ -2982,6 +2982,7 @@
           "reranker_provider": {},
           "resource_id": {},
           "sleep_mode": {},
+          "store_turns": {},
           "summary": {},
           "updated_at": {},
           "usage_guide": {},
@@ -13839,6 +13840,78 @@
         },
         "type": "object"
       },
+      "StoreTurnsResponse": {
+        "properties": {
+          "also_changed": {},
+          "can_change": {},
+          "changed_at": {},
+          "changed_by": {},
+          "disabled_reason": {},
+          "enabled": {},
+          "notice": {},
+          "notice_version": {},
+          "reason": {},
+          "retention_days": {},
+          "retention_default_days": {},
+          "send": {},
+          "tombstone_grace_days": {},
+          "turn_count": {},
+          "turn_retention_days": {},
+          "type": {}
+        },
+        "required": [
+          "can_change",
+          "enabled",
+          "notice",
+          "notice_version",
+          "retention_days",
+          "retention_default_days",
+          "send",
+          "tombstone_grace_days",
+          "turn_count",
+          "type"
+        ],
+        "type": "object"
+      },
+      "StoreTurnsUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "ack": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "turn_retention_days": {
+            "anyOf": [
+              {
+                "maximum": 365.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "StoredFieldDefinition": {
         "properties": {
           "classification": {
@@ -17188,11 +17261,19 @@
           "quotas": {
             "$ref": "#/components/schemas/WorkspacePlanQuotas"
           },
+          "store_turns_available": {
+            "default": false,
+            "type": "boolean"
+          },
           "suspended": {
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "turn_memory_count": {
+            "default": 0,
+            "type": "integer"
           },
           "usage": {
             "additionalProperties": true,
@@ -17241,6 +17322,14 @@
             "type": "integer"
           },
           "rest_calls_per_day": {
+            "type": "integer"
+          },
+          "turn_memory_limit": {
+            "default": 0,
+            "type": "integer"
+          },
+          "turns_per_day": {
+            "default": 0,
             "type": "integer"
           }
         },
@@ -27855,6 +27944,122 @@
         ]
       }
     },
+    "/api/v1/contexts/{context_id}/store-turns": {
+      "get": {
+        "operationId": "get_store_turns_api_v1_contexts__context_id__store_turns_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreTurnsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "contexts"
+        ]
+      },
+      "put": {
+        "operationId": "update_store_turns_api_v1_contexts__context_id__store_turns_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StoreTurnsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreTurnsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "contexts"
+        ]
+      }
+    },
     "/api/v1/contexts/{context_id}/tags": {
       "get": {
         "operationId": "list_context_tags_api_v1_contexts__context_id__tags_get",
@@ -31317,6 +31522,15 @@
           {
             "in": "query",
             "name": "never_delivered",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_turns",
             "required": false,
             "schema": {
               "default": false,

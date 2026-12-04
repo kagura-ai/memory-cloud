@@ -394,6 +394,8 @@ legacy names that keep shipping, per refusal:
 |---|---|---|
 | Analysis daily quota | `used_today`, `limit_today`, `addon_bonus`, `remaining_today`, `resets_at` | `current`, `limit` |
 | Memories per day | `limit`, `used_today`, `requested`, `resets_at` | `current` |
+| Stored turns per day (#3091, `turns_per_day`) | `limit`, `used_today`, `requested`, `resets_at` | `current` |
+| Stored turns (#3091, `turn_memories`) | none (new) | `current`, `limit`; also `remedies` (below) |
 | Total memories (#3022) | none (the refusal was untyped before) | `current`, `limit`; also `remedies` and, where the caller and the target context are known, `never_delivered_count` (below) |
 | Workspace cap | `owned_count`, `cap`, `tier`, `next_tier` | `current`, `limit` |
 | Storage bytes | `limit`, `current`, `requested` | already canonical |
@@ -436,6 +438,34 @@ is higher; `null` on the top tier). Two keys are its own:
 
 A client that classifies by `gate` (the SDKs do) now reads this refusal as a quota refusal
 instead of a generic error.
+
+### Stored conversation turns (#3091)
+
+A context with `store_turns` on stores memories of type `conversation` as stored turns, in a pool
+of their own per workspace. Its refusals:
+
+- `QUOTA-001` / 429 with `quota_type: "turn_memories"`: the workspace's live stored turns are at
+  `turn_memory_limit`. `current` / `limit`, `current_plan`, `required_plan` (the lowest tier with a
+  higher base turn limit) and `remedies` built by the rule of the total memory cap: `["cleanup"]`,
+  then `"upgrade"` where billing is configured and a higher tier raises the limit, else `"admin"`.
+  Never `"wait"` (that token is the daily reset; that retention makes room is said by the message).
+  No `never_delivered_count`.
+- `QUOTA-001` / 429 with `quota_type: "turns_per_day"`: stored turns created today are at
+  `turns_per_day`; the keys of the memories-per-day refusal, no `remedies`.
+- `FEAT-001` / 403, `gate: "deployment"` or `"plan"`, plus `store_turns_paused` (`deployment` or
+  `plan`): the context has the setting on, but the deployment stopped storing turns or running the
+  user-fact mark, or the workspace's plan no longer includes the mark (`feature: "user_fact_mark"`
+  with the plan keys). The deployment refusals of turning the setting on and of a paused write name
+  `feature: "store_turns"`. Nothing was stored.
+- `RES-002` / 409 with `details.reason`: `store_turns_changed` (a turn write met a concurrent
+  turn-off; nothing was stored); on `PUT /contexts/{id}/store-turns` `store_turns_private_only`,
+  `store_turns_share_key`, `store_turns_mark_off` and `store_turns_notice_required` (with `notice`
+  and `notice_version`); and `store_turns_on` / `stored_turns_remain` on the changes a context that
+  stores turns or still holds them may not make (sharing, publishing, a `resource_id`, a connector
+  destination, a merge, a share key; turning the user facts lane or the user-fact mark off).
+
+MCP carries the same values in its envelope (`quota_exceeded`, `feature_not_available`,
+`conflict` with `reason`).
 
 ### MCP envelopes carry the same block
 
@@ -576,7 +606,7 @@ instructions carry one notice line instead of the digest.
 ### `quota_type` vocabulary (frozen)
 
 `contexts`, `members`, `workspace_limit_reached`, `memories`, `memories_per_day`,
-`memory_analysis`, `sleep_enabled_contexts`, `storage_bytes`, `agents`, `resource_tokens`,
+`turn_memories`, `turns_per_day`, `memory_analysis`, `sleep_enabled_contexts`, `storage_bytes`, `agents`, `resource_tokens`,
 `connectors`, `content_chunk_contexts`, `embedding_spend_daily`,
 `embedding_spend_monthly`, `api_mcp_daily`, `api_rest_daily`, `api_public_daily`.
 

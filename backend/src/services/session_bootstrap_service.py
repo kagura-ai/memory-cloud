@@ -92,6 +92,7 @@ class SessionBootstrapService:
         max_chars: int,
         guardrails_provider: Callable[[], Awaitable[dict[str, Any]]] | None = None,
         format: str = FORMAT_FULL,
+        include_turns: bool = False,
     ) -> dict[str, Any]:
         """Return the bounded envelope.
 
@@ -103,7 +104,8 @@ class SessionBootstrapService:
 
         ``format`` is ``"full"`` (the default shape) or ``"index"`` (pointer
         rows, ``format: "index"`` in the reply, no ``instructions``); the
-        handler resolves it from the arguments.
+        handler resolves it from the arguments. ``include_turns`` (#3091) lets
+        the ``changes`` component list stored conversation turns too.
         """
         context_block, instructions = await context_and_instructions(self.db, context)
         # Scalars only from here on: a rollback (the guardrails read's fail-open
@@ -132,7 +134,11 @@ class SessionBootstrapService:
             )
         if "changes" in include:
             components["changes"] = await _component(
-                self.db, "changes", lambda: self._changes(user_id, context_id, is_private, since)
+                self.db,
+                "changes",
+                lambda: self._changes(
+                    user_id, context_id, is_private, since, include_turns=include_turns
+                ),
             )
             # Per-item continuation tokens, kept out of the envelope: a cut
             # page points its next_cursor at the last change it kept.
@@ -194,7 +200,13 @@ class SessionBootstrapService:
         return {"results": results, "from": q_from}
 
     async def _changes(
-        self, user_id: str, context_id: UUID, is_private: bool, since: datetime
+        self,
+        user_id: str,
+        context_id: UUID,
+        is_private: bool,
+        since: datetime,
+        *,
+        include_turns: bool = False,
     ) -> dict[str, Any]:
         from services.memory_listing import KINDS, change_item, changes_since, encode_change_cursor
 
@@ -207,6 +219,7 @@ class SessionBootstrapService:
             kinds=KINDS,
             limit=CHANGES_LIMIT,
             trusted_only=True,
+            include_turns=include_turns,
         )
         return {
             "changes": [change_item(c) for c in page.changes],

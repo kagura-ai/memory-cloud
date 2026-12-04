@@ -22,6 +22,14 @@ from utils.exceptions import (
 
 
 @pytest.fixture(autouse=True)
+def _no_stored_turns():
+    """#3091: the write-target store_turns guard reads the database; these
+    mocked sessions script none of it (the guard has its own DB tests)."""
+    with patch("services.turn_store.refuse_if_turns", new_callable=AsyncMock) as guard:
+        yield guard
+
+
+@pytest.fixture(autouse=True)
 def _no_channel_routes():
     """#1759: these mocked-DB tests script every ``execute`` result; the route
     reads (one per list / settings result) are DB-tested in

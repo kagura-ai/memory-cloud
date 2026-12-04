@@ -1793,6 +1793,11 @@ class Context(Base):
         deleted_at: Soft delete timestamp
         deleted_by: User ID who deleted this context
         is_locked: Lock flag (prevents deletion when TRUE)
+        store_turns: Whether connected clients' conversation turns are stored
+            here (Issue #3091, services.turn_store)
+        store_turns_changed_at / store_turns_changed_by: last change of it
+        turn_retention_days: the context's retention period for stored turns
+            (NULL = the deployment default)
 
     Privacy (Issue #165):
         - is_private = TRUE: Only creator can access (default)
@@ -1881,10 +1886,37 @@ class Context(Base):
     # 'skip' = no sleep maintenance (large-scale / externally managed; default)
     sleep_mode: Mapped[str] = mapped_column(String(20), nullable=False, server_default="skip")
 
+    # Issue #3091: stored conversation turns (services.turn_store). ``store_turns``
+    # is the owner's setting; the two stamps record the last change in either
+    # direction (``changed_by`` is a user sub, NULL after a hand-over turned it
+    # off); ``turn_retention_days`` NULL means the deployment default. The CHECKs
+    # below are byte-identical to migration f78_3091_store_turns.
+    store_turns: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
+    store_turns_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    store_turns_changed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    turn_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
     # Constraints
     __table_args__ = (
         # Note: Index idx_contexts_workspace_name is created in migration with WHERE deleted_at IS NULL
         CheckConstraint("name ~ '^[a-z0-9_-]+$'", name="valid_context_name"),
+        # Issue #3091: the retention period, NULL or 1..365 days.
+        CheckConstraint(
+            "turn_retention_days IS NULL OR (turn_retention_days >= 1 AND turn_retention_days <= 365)",
+            name="ck_contexts_turn_retention_days",
+        ),
+        # Issue #3091: a context with store_turns on is private, not public, has
+        # no resource_id and is trusted. A backstop: the guards in
+        # services.turn_store refuse first.
+        CheckConstraint(
+            "NOT store_turns OR (is_private AND NOT is_public AND resource_id IS NULL "
+            "AND trust_tier = 'trusted')",
+            name="ck_contexts_store_turns_private",
+        ),
         # Issue #887: CHECK derived from ``_ALL_CONTEXT_TRUST_TIERS`` (single
         # quotes), byte-identical to the alembic migration literal.
         CheckConstraint(
@@ -2187,6 +2219,18 @@ class Workspace(Base):
         ``addon_memories_per_day_bonus`` (mirrors ``effective_max_connectors``).
         """
         return _zero_floor(self._plan_tier.memories_per_day, self.addon_memories_per_day_bonus)
+
+    @property
+    def effective_turn_memory_limit(self) -> int:
+        """Live stored conversation turns allowed (#3091): the plan tier's
+        ``turn_memory_limit``. No add-on and no referral bonus."""
+        return _zero_floor(self._plan_tier.turn_memory_limit, 0)
+
+    @property
+    def effective_turns_per_day(self) -> int:
+        """Stored conversation turns that may be created per UTC day (#3091):
+        the plan tier's ``turns_per_day``. No add-on."""
+        return _zero_floor(self._plan_tier.turns_per_day, 0)
 
     @property
     def effective_history_retention_days(self) -> int:

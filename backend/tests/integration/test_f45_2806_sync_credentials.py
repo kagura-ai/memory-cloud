@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from alembic import command
 from auth.sync_service_jwt import key_fingerprint, public_key
-from models.auth import Context, User, Workspace
+from models.auth import User, Workspace
 from models.public_mcp import PublicMcpEndpoint
 from models.resource import Resource
 from models.sync_credential import (
@@ -21,6 +21,7 @@ from models.sync_credential import (
     SyncSigningKey,
 )
 from models.sync_installation import SYNC_OPERATIONS, SyncInstallation, SyncService
+from tests.integration._legacy_context import insert_context
 from tests.integration.test_alembic_migrations import (
     _alembic_at_test_db,
     _get_alembic_config,
@@ -61,15 +62,14 @@ def test_credential_migration_roundtrip_and_constraints_preserve_existing_target
             db.add(Workspace(id=wid, name="Preserved", owner_user_id=uid))
             db.flush()
             db.add(Resource(id=rid, workspace_id=wid, resource_id=slug))
-            db.add(
-                Context(
-                    id=cid,
-                    workspace_id=wid,
-                    name=slug,
-                    resource_id=slug,
-                    is_private=False,
-                    is_public=True,
-                )
+            insert_context(
+                db,
+                id=cid,
+                workspace_id=wid,
+                name=slug,
+                resource_id=slug,
+                is_private=False,
+                is_public=True,
             )
             db.add(
                 SyncService(service_id=sid, browser_client_id="browser", service_client_id=client)
@@ -179,7 +179,7 @@ def test_credential_migration_roundtrip_and_constraints_preserve_existing_target
             with Session(engine) as db:
                 assert db.get(SyncInstallation, iid).resource_pk == rid
                 assert db.get(Resource, rid) is not None
-                assert db.get(Context, cid) is not None
+                assert db.scalar(text("SELECT id FROM contexts WHERE id = :id"), {"id": cid})
                 assert db.get(PublicMcpEndpoint, eid) is not None
     finally:
         with _alembic_at_test_db():

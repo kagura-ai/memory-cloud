@@ -248,6 +248,8 @@ Update an existing context's settings (role-gated per field).
   - `resource_id` — string (lowercase alphanumeric/hyphen/underscore, max 255 chars, unique on the server — the same format as setup_resource/setup_connector and the REST context update, #2284)
   - `is_public` — boolean
   - `is_locked` — boolean
+  - `store_turns` — boolean ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091)): store whole conversation turns in this context. `true` without a matching `store_turns_ack` applies nothing in the call and answers `{status: "notice", notice_version, notice, message}`; owner only, user credential only, refused (`validation_error`) on the Google / Microsoft 365 view
+  - `store_turns_ack` — string: the `notice_version` of the notice shown; sent only together with `store_turns=true` (`validation_error` otherwise)
 
 ### delete_context
 
@@ -548,3 +550,6 @@ Additions after this inventory was frozen; each is optional and leaves every exi
 - `rollback_session(context_id, session_id, dry_run=true)` — a new tool (#2044); `dry_run` defaults to `true`.
 - `rollback_session.since` / `rollback_session.until` — strings, ISO 8601 ([#2121](https://github.com/kagura-ai/memory-cloud/issues/2121)): instead of `session_id` (which is no longer in `required`; exactly one of the two per call), roll back the caller's own writes in `[since, until)`, at most 7 days; an omitted `until`, or one later than now, becomes the caller's unfinished window's end for the same `since`, else now. A continued window's reply carries `until_from: "unfinished_rollback"`. New error code `no_writes_in_window`. Calls with `session_id` are unchanged.
 - `changes_since.by_me` — boolean, default `false` ([#2121](https://github.com/kagura-ai/memory-cloud/issues/2121)): only the caller's own write events (same user, same agent credential), any session; `restored` allowed, `superseded` refused. Omitted: unchanged.
+- `update_context.store_turns` / `update_context.store_turns_ack` — boolean / string ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091)): the context's stored-conversation-turns setting and the acknowledgement of its notice (see `update_context` above and [Stored conversation turns](../mcp-tools.md#stored-conversation-turns)).
+- `changes_since.include_turns` / `bootstrap.include_turns` — boolean, default `false` ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091)): include stored conversation turns, which the change log and the `bootstrap` changes component leave out by default. A non-boolean is `validation_error`.
+- `list.filters.include_turns` — boolean ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091)): list stored conversation turns too (left out by default); a `filters.type` naming `conversation` does the same. Not in the tool text, like `filters.never_delivered`.

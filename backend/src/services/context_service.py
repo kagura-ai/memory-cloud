@@ -1153,6 +1153,14 @@ class ContextService:
         """
         old_is_private = context.is_private
 
+        # #3091: private to shared is refused while the context stores
+        # conversation turns or still holds stored turns. The REST route has
+        # taken this lock already (a second take is free); other callers get it here.
+        if old_is_private and not new_is_private:
+            from services.turn_store import refuse_if_turns
+
+            await refuse_if_turns(self.db, context.id)
+
         # Shared → Private: Remove non-owner members
         if not old_is_private and new_is_private:
             from sqlalchemy import and_, delete
@@ -1246,6 +1254,12 @@ class ContextService:
         from services.erasure_write_guard import lock_merge_contexts
         from services.permission_service import PermissionService
 
+        # #3091: a context that stores conversation turns is never merged (and
+        # a source that still holds stored turns neither: the copy keeps their
+        # class). The workspace row first, before the context rows below.
+        from services.turn_store import refuse_merge_if_turns
+
+        await refuse_merge_if_turns(self.db, source_context_id, target_context_id)
         await lock_merge_contexts(self.db, [source_context_id, target_context_id])
         # Validate owner access to both contexts
         source = await self.get_context(user_id, source_context_id)
