@@ -219,14 +219,17 @@ async def handle_get_context_info(
             }
             if current_context:
                 # #3091: the context's live stored turns (in total_memories
-                # too), when there are any.
-                from services.memory_counts import count_live_turns_in_context
+                # too), when there are any; #3098: of those, the ones the
+                # user-fact mark has not judged yet, when there are any.
+                from services.memory_counts import count_turns_in_context
 
-                turn_count = await count_live_turns_in_context(
+                turn_count, unjudged_count = await count_turns_in_context(
                     db, current_context.workspace_id, current_context.id
                 )
                 if turn_count > 0:
                     stats_data["turn_memories"] = turn_count
+                if unjudged_count > 0:
+                    stats_data["turns_unjudged"] = unjudged_count
             if include_details:
                 by_type, by_type_truncated, total_types = _cap_by_type(result.by_type)
                 details: dict[str, Any] = {

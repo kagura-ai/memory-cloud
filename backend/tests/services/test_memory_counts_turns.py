@@ -105,3 +105,16 @@ class TestCountStatementShape:
         sql, _params = _compiled(live_turn_count_stmt(uuid4()))
         assert "memories.deleted_at IS NULL" in sql
         assert "memories.source = 'conversation_turn'" in sql
+
+
+def test_the_turns_and_unjudged_count_of_a_context_is_one_statement() -> None:
+    """#3098: ``(live, unjudged)`` in one statement on the turn index."""
+    from services.memory_counts import turns_in_context_stmt
+
+    sql, _params = _compiled(turns_in_context_stmt(uuid4(), uuid4()))
+    assert sql.count("SELECT") == 1
+    assert "count(*) FILTER (WHERE memories.user_fact IS NULL)" in sql
+    assert "memories.workspace_id = " in sql
+    assert "memories.context_id = " in sql
+    assert "memories.deleted_at IS NULL" in sql
+    assert "memories.source = 'conversation_turn'" in sql

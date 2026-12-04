@@ -28,6 +28,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from models.auth import Context
+from models.memory import TURN_SOURCE, Memory
 from models.schemas import RememberRequest
 from services import turn_store
 from services.memory_listing import changes_in_session, changes_since, list_memories
@@ -224,7 +225,17 @@ async def test_get_context_info(world: TurnWorld) -> None:
     owner, ws, ctx, _note, _turn = await _setup(world)
     body = await _mcp(handle_get_context_info, {"context_id": str(ctx)}, world, owner, ws)
     assert body["stats"]["turn_memories"] == 1
+    # #3098: the turn has no verdict yet.
+    assert body["stats"]["turns_unjudged"] == 1
     assert "store_turns" not in body["context"]
+    await world.execute(
+        update(Memory)
+        .where(Memory.context_id == ctx, Memory.source == TURN_SOURCE)
+        .values(user_fact=False)
+    )
+    body = await _mcp(handle_get_context_info, {"context_id": str(ctx)}, world, owner, ws)
+    assert body["stats"]["turn_memories"] == 1
+    assert "turns_unjudged" not in body["stats"]
     await world.execute(update(Context).where(Context.id == ctx).values(store_turns=True))
     body = await _mcp(handle_get_context_info, {"context_id": str(ctx)}, world, owner, ws)
     assert body["context"]["store_turns"] == {

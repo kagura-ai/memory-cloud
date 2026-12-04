@@ -47,7 +47,8 @@ from utils.logger import get_logger
 logger = get_logger(__name__)
 
 #: The version of the notice a caller acknowledges to turn the setting on.
-TURN_NOTICE_VERSION = "1"
+#: Version 2 (#3098) names the hold for turns the judge model has not judged.
+TURN_NOTICE_VERSION = "2"
 #: The longest retention period a context can set (days).
 TURN_RETENTION_MAX_DAYS = 365
 
@@ -129,14 +130,39 @@ def tombstone_grace_days() -> int:
     return int(get_settings().turn_tombstone_grace_days)
 
 
+def unjudged_hold_days() -> int:
+    """``TURN_UNJUDGED_HOLD_DAYS`` (#3098): days past the period an unjudged turn is kept."""
+    from config.settings import get_settings
+
+    return int(get_settings().turn_unjudged_hold_days)
+
+
 def effective_retention_days(context: Any) -> int:
     """The context's own retention period, else the deployment default."""
     own = getattr(context, "turn_retention_days", None)
     return int(own) if own is not None else retention_default_days()
 
 
-def turn_notice_text(retention_days: int, grace_days: int) -> str:
-    """The notice (version :data:`TURN_NOTICE_VERSION`), one paragraph per line."""
+def _removal_paragraph(retention_days: int, grace_days: int, hold_days: int) -> str:
+    if hold_days <= 0:
+        return (
+            "Turns that are not marked that way, pinned or linked are removed "
+            f"{retention_days} days after they were stored and erased {grace_days} days later. "
+            "Marked turns are kept until you delete them."
+        )
+    return (
+        "Turns that are not marked that way, pinned or linked are removed "
+        f"{retention_days} days after they were stored, or up to {hold_days} days later "
+        "while the judge model has not judged them yet, and erased "
+        f"{grace_days} days after removal. Marked turns are kept until you delete them."
+    )
+
+
+def turn_notice_text(retention_days: int, grace_days: int, hold_days: int = 0) -> str:
+    """The notice (version :data:`TURN_NOTICE_VERSION`), one paragraph per line.
+
+    With ``hold_days`` above 0 (``TURN_UNJUDGED_HOLD_DAYS``, #3098) the third
+    paragraph names the hold; with 0 it is the version 1 paragraph."""
     return "\n".join(
         (
             "Turning this on stores every conversation turn a connected client sends to this "
@@ -144,9 +170,7 @@ def turn_notice_text(retention_days: int, grace_days: int) -> str:
             "is said, such as health, family, work and details about other people.",
             "Each stored turn is sent to this deployment's judge model, which decides whether "
             "it states something about you.",
-            "Turns that are not marked that way, pinned or linked are removed "
-            f"{retention_days} days after they were stored and erased {grace_days} days later. "
-            "Marked turns are kept until you delete them.",
+            _removal_paragraph(retention_days, grace_days, hold_days),
             "The context has to stay private, without share keys, while it holds stored turns.",
             "You can turn this off at any time. Turning it off deletes nothing; stored turns can "
             "be deleted from the memory list.",
@@ -155,7 +179,9 @@ def turn_notice_text(retention_days: int, grace_days: int) -> str:
 
 
 def notice_for(context: Any) -> str:
-    return turn_notice_text(effective_retention_days(context), tombstone_grace_days())
+    return turn_notice_text(
+        effective_retention_days(context), tombstone_grace_days(), unjudged_hold_days()
+    )
 
 
 def _agent_scope() -> Any:
@@ -721,7 +747,7 @@ async def store_turns_status(
     db: AsyncSession, context: Context, *, can_change_role: bool
 ) -> dict[str, Any]:
     """The fields of ``StoreTurnsResponse`` (REST ``GET``/``PUT``)."""
-    from services.memory_counts import count_live_turns_in_context
+    from services.memory_counts import count_turns_in_context
 
     enabled = context.store_turns is True
     reason: str | None
@@ -735,6 +761,7 @@ async def store_turns_status(
         disabled_reason = "permission"
     else:
         disabled_reason = await enable_blocker(db, context)
+    turn_count, unjudged_count = await count_turns_in_context(db, context.workspace_id, context.id)
     return {
         "enabled": enabled,
         "send": send,
@@ -746,7 +773,11 @@ async def store_turns_status(
         "tombstone_grace_days": tombstone_grace_days(),
         "changed_at": context.store_turns_changed_at,
         "changed_by": context.store_turns_changed_by,
-        "turn_count": await count_live_turns_in_context(db, context.workspace_id, context.id),
+        "turn_count": turn_count,
+        # #3098: stored turns the user-fact mark has not judged yet, and how
+        # long past the period retention keeps them where the mark runs.
+        "unjudged_count": unjudged_count,
+        "unjudged_hold_days": unjudged_hold_days(),
         "can_change": disabled_reason is None,
         "disabled_reason": disabled_reason,
         "notice": notice_for(context),

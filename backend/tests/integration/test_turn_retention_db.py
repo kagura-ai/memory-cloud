@@ -14,14 +14,22 @@
    is committed with the tombstone and the post-commit delete gets the same
    entries; a failing vector delete keeps the queue row and the run goes on.
 7. One operation history event per committed chunk; a second run writes none.
-8. Scope: a context turned off again is swept; a soft-deleted context and a
-   context that never had the setting are not; the deployment switch does
-   not matter.
+8. Scope (#3098): every live context that holds live stored turns: a
+   context turned off again is swept, and so is one whose setting history is
+   lost (``store_turns_changed_at`` NULL); a soft-deleted context is not, nor
+   a context without turn rows; the deployment switch does not matter.
 9. Bounds: several chunks in one run; a deadline in the past stops after the
    first chunk with ``truncated``; a context that raises is rolled back and
    the next one runs.
 10. A context restore does not bring a removed turn back.
 12. ``changes_since(include_turns=true)`` lists the removal as ``forgotten``.
+13. The hold (#3098): where the mark is in effect, a turn with no verdict is
+    kept up to ``TURN_UNJUDGED_HOLD_DAYS`` past the period, then removed and
+    counted ``expired_unjudged``; a FALSE turn goes at the period. No hold
+    where the context's user_fact_mark or lane is off, where the plan lacks
+    the mark (gated), where the mark is off, or with a hold of 0.
+14. The chunk floor (#3098): kept older rows are not read again by the next
+    chunk, and a context with several chunks behind them drains in one run.
 
 Rows are committed through sessions of their own and deleted by id. The
 vector store is not reached: the post-commit point delete is replaced, or its
@@ -448,8 +456,9 @@ async def test_a_past_deadline_stops_after_the_first_chunk(world: TurnWorld, poi
 
 
 async def test_a_past_deadline_truncates_the_run(world: TurnWorld, points) -> None:
-    await _setup(world)
-    await _setup(world)  # two contexts in scope at least
+    for _ in range(2):  # two contexts in scope at least (they hold turns)
+        _o, _w, ctx = await _setup(world)
+        await _turn(world, ctx, YOUNG)
     result = await _run(world, deadline=time.monotonic() - 1)
     assert result.truncated == 1
     assert result.contexts == 1
@@ -486,15 +495,21 @@ async def test_the_scope(world: TurnWorld, points) -> None:
     off_turn = await _turn(world, turned_off)
     deleted_turn = await _turn(world, deleted)
     never_turn = await _turn(world, never)
+    _o4, _w4, empty = await _setup(world)  # the setting changed, no turn rows
     await world.execute(update(Context).where(Context.id == deleted).values(deleted_at=utcnow()))
 
     from config.settings import get_settings
 
     assert get_settings().store_turns_enabled is False  # the switch does not gate the run
+    async with world.maker() as db:
+        scope = {row.id for row in (await db.execute(turn_retention.turn_contexts_stmt())).all()}
+    assert {turned_off, never} <= scope
+    assert not {deleted, empty} & scope
     await _run(world)
 
-    assert await _removed(world, [off_turn]) == {off_turn}
-    assert await _live(world, [deleted_turn, never_turn]) == {deleted_turn, never_turn}
+    # #3098: turns whose setting history was lost are swept too.
+    assert await _removed(world, [off_turn, never_turn]) == {off_turn, never_turn}
+    assert await _live(world, [deleted_turn]) == {deleted_turn}
 
 
 # ---------------------------------------------------------------- 10
@@ -544,3 +559,152 @@ async def test_changes_since_lists_the_removal_only_with_turns(world: TurnWorld,
     assert len(removal) == 1
     assert removal[0].kind == "forgotten"
     assert removal[0].summary is None
+
+
+# ---------------------------------------------------------------- 13 (#3098)
+
+
+async def _mark_config(world: TurnWorld, ctx: UUID, *, lane: bool = True, mark: str = "auto"):
+    from config.settings import get_settings
+    from models.config import ContextSearchConfig
+    from repositories.config_repository import search_config_defaults
+
+    async with world.maker() as db:
+        db.add(
+            ContextSearchConfig(
+                context_id=ctx,
+                **search_config_defaults(get_settings()),
+                user_facts_lane=lane,
+                user_fact_mark=mark,
+            )
+        )
+        await db.commit()
+
+
+def _mark_on(*, gated: bool = False):
+    from contextlib import ExitStack
+
+    from services import user_fact_mark
+
+    stack = ExitStack()
+    stack.enter_context(patch.object(user_fact_mark, "mark_enabled", return_value=True))
+    stack.enter_context(patch("services.user_fact_mark_policy.mark_gated", return_value=gated))
+    return stack
+
+
+PERIOD = 10  # days, the context's own period in these tests
+
+
+async def test_the_hold_keeps_an_unjudged_turn_up_to_its_bound(world: TurnWorld, points) -> None:
+    from config.settings import get_settings
+
+    assert get_settings().turn_unjudged_hold_days == 7
+    _owner, _ws, ctx = await _setup(world, turn_retention_days=PERIOD)
+    await _mark_config(world, ctx)
+    held = await _turn(world, ctx, timedelta(days=PERIOD + 3), user_fact=None)
+    past = await _turn(world, ctx, timedelta(days=PERIOD + 8), user_fact=None)
+    unmarked = await _turn(world, ctx, timedelta(days=PERIOD + 1), user_fact=False)
+
+    with _mark_on(), patch.object(turn_retention, "logger") as log:
+        result = await _run(world)
+
+    assert await _live(world, [held]) == {held}
+    assert await _removed(world, [past, unmarked]) == {past, unmarked}
+    assert result.expired_unjudged >= 1
+    done = [
+        c
+        for c in log.info.call_args_list
+        if c.args == ("turn_retention_context_done",) and c.kwargs["context_id"] == str(ctx)
+    ]
+    assert len(done) == 1
+    assert done[0].kwargs["expired_unjudged"] == 1
+    assert done[0].kwargs["unjudged_hold_days"] == 7
+
+
+@pytest.mark.parametrize(
+    ("config", "gated", "mark_on"),
+    [
+        ({"mark": "off"}, False, True),
+        ({"lane": False}, False, True),
+        ({}, True, True),
+        ({}, False, False),
+    ],
+    ids=["context-off", "lane-off", "plan", "mark-off"],
+)
+async def test_no_hold_where_the_mark_is_not_in_effect(
+    world: TurnWorld, points, config, gated, mark_on
+) -> None:
+    from config.plan_tiers import has_feature
+
+    owner = await world.user()
+    plan = "free" if gated else _plan()
+    if gated:
+        assert not has_feature(plan, "user_fact_mark")
+    ws = await world.workspace(owner, plan=plan)
+    ctx = await world.context(
+        ws, owner, store_turns=True, store_turns_changed_at=utcnow(), turn_retention_days=PERIOD
+    )
+    await _mark_config(world, ctx, **config)
+    unjudged = await _turn(world, ctx, timedelta(days=PERIOD + 1), user_fact=None)
+
+    if mark_on:
+        with _mark_on(gated=gated):
+            await _run(world)
+    else:
+        await _run(world)
+
+    assert await _removed(world, [unjudged]) == {unjudged}
+
+
+async def test_a_hold_of_zero_is_the_previous_behaviour(world: TurnWorld, points) -> None:
+    from config.settings import get_settings
+
+    _owner, _ws, ctx = await _setup(world, turn_retention_days=PERIOD)
+    await _mark_config(world, ctx)
+    unjudged = await _turn(world, ctx, timedelta(days=PERIOD + 3), user_fact=None)
+
+    with _mark_on(), patch.object(get_settings(), "turn_unjudged_hold_days", 0):
+        await _run(world)
+
+    assert await _removed(world, [unjudged]) == {unjudged}
+
+
+async def test_a_failed_mark_read_removes_nothing_in_that_context(world: TurnWorld, points) -> None:
+    from services import user_fact_mark
+
+    _owner, _ws, ctx = await _setup(world, turn_retention_days=PERIOD)
+    unjudged = await _turn(world, ctx, timedelta(days=PERIOD + 20), user_fact=None)
+    with patch.object(
+        user_fact_mark, "mark_blocker_for_context", AsyncMock(side_effect=RuntimeError("down"))
+    ):
+        await _run(world)
+    assert await _live(world, [unjudged]) == {unjudged}
+
+
+# ---------------------------------------------------------------- 14 (#3098)
+
+
+async def test_the_next_chunk_starts_after_the_last_one(world: TurnWorld, points) -> None:
+    _owner, _ws, ctx = await _setup(world)
+    kept = [await _turn(world, ctx, OLD + timedelta(days=5, minutes=i), user_fact=True)
+            for i in range(3)]  # fmt: skip
+    removable = [await _turn(world, ctx, OLD + timedelta(minutes=i)) for i in range(5)]
+    floors: list = []
+    real = turn_retention.expire_chunk_stmt
+
+    def spy(**kw):
+        if kw["context_id"] == ctx:
+            floors.append(kw.get("floor"))
+        return real(**kw)
+
+    with (
+        patch.object(turn_retention, "CHUNK", 2),
+        patch.object(turn_retention, "expire_chunk_stmt", spy),
+    ):
+        await _run(world)
+
+    assert await _removed(world, removable) == set(removable)
+    assert await _live(world, kept) == set(kept)
+    assert floors[0] is None
+    assert len(floors) == 3 and all(f is not None for f in floors[1:])
+    assert floors[1] <= floors[2]

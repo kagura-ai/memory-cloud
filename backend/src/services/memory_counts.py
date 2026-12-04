@@ -140,6 +140,42 @@ async def count_live_turns_in_context(
     return int(result.scalar() or 0)
 
 
+def turns_in_context_stmt(workspace_id: UUID, context_id: UUID) -> Select[int, int]:
+    """``SELECT`` of a context's live stored turns and, of those, the ones the
+    user-fact mark has not judged (``user_fact IS NULL``, #3098), in one
+    statement on ``idx_memories_turns_live``."""
+    return (
+        select(
+            func.count(),
+            func.count().filter(Memory.user_fact.is_(None)),
+        )
+        .select_from(Memory)
+        .where(
+            Memory.workspace_id == workspace_id,
+            Memory.context_id == context_id,
+            Memory.deleted_at.is_(None),
+            turn_row_predicate(),
+        )
+    )
+
+
+async def count_turns_in_context(
+    db: AsyncSession, workspace_id: UUID, context_id: UUID
+) -> tuple[int, int]:
+    """A context's live stored turns and, of those, the ones without a verdict (#3098).
+
+    Args:
+        db: The request-scoped async session.
+        workspace_id: The context's workspace.
+        context_id: The context whose rows are counted.
+
+    Returns:
+        ``(live, unjudged)``; ``(0, 0)`` for an empty or unknown context.
+    """
+    row = (await db.execute(turns_in_context_stmt(workspace_id, context_id))).one()
+    return int(row[0] or 0), int(row[1] or 0)
+
+
 async def _count_among(
     db: AsyncSession, workspace_id: UUID, memory_ids: Collection[UUID], *, turns: bool
 ) -> tuple[int, int]:

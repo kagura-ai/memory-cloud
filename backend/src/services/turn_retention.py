@@ -5,15 +5,20 @@ A daily job (``tasks.turn_retention_tasks``) removes stored turns
 period: ``contexts.turn_retention_days``, else ``TURN_RETENTION_DAYS``. Age is
 ``created_at``.
 
-Scope: every live context whose ``store_turns`` setting was ever changed
-(``store_turns_changed_at IS NOT NULL``), whether it is on or off now and
-whatever the deployment switch says. Turn rows exist only in such contexts.
+Scope (:func:`turn_contexts_stmt`, #3098): every live context that holds live
+stored turns, whatever its ``store_turns`` setting says now, whether its
+setting history is known and whatever the deployment switch says.
 
 Kept (:func:`removable_predicate`): a row the user-fact mark marked
 (``user_fact IS TRUE``), a pinned row, a guardrail, a Time Memory, and a row
 with an edge, in either direction, that is declared or of type
-``supersedes``. A row the mark has not judged yet is removed like an unmarked
-one and counted apart (``expired_unjudged``).
+``supersedes``. A row the mark has not judged yet (``user_fact IS NULL``) is
+held up to ``TURN_UNJUDGED_HOLD_DAYS`` past the period where the mark is in
+effect for its context (``user_fact_mark.mark_blocker_for_context`` answers
+``None``, read once per context and run), so the daily catch-up
+(``tasks.turn_mark_catch_up_tasks``) judges it first (#3098); past that bound,
+or at the period where the mark is not in effect, it is removed like an
+unmarked one and counted apart (``expired_unjudged``).
 
 Removal is a soft delete with ``deleted_by = DELETED_BY_TURN_RETENTION``: a
 lane of its own, erased by the daily tombstone cleanup after
@@ -22,9 +27,10 @@ lane of its own, erased by the daily tombstone cleanup after
 queued for deletion; after the commit the points are deleted the way
 ``forget`` deletes them. One operation history event per committed chunk.
 
-Bounds: chunks of :data:`CHUNK` rows, one transaction each, oldest first; a
-wall-clock budget of :data:`RUN_BUDGET_SECONDS` for the whole run. What is left
-goes the next day.
+Bounds: chunks of :data:`CHUNK` rows, one transaction each, oldest first,
+each starting at the newest ``created_at`` the chunk before it removed (the
+kept rows before it are not read again); a wall-clock budget of
+:data:`RUN_BUDGET_SECONDS` for the whole run. What is left goes the next day.
 """
 
 from __future__ import annotations
@@ -35,7 +41,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, exists, not_, or_, select, update
+from sqlalchemy import ColumnElement, Select, and_, exists, not_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.auth import Context
@@ -115,8 +121,35 @@ def removable_predicate() -> ColumnElement[bool]:
     )
 
 
+def turn_contexts_stmt() -> Select[*tuple[Any, ...]]:
+    """The live contexts that hold live stored turns, by id (#3098).
+
+    One ``EXISTS`` probe of ``idx_memories_turns_live`` per live context, so
+    turn rows are found whatever the context's setting history says.
+    """
+    return (
+        select(Context.id, Context.workspace_id, Context.turn_retention_days)
+        .where(
+            Context.deleted_at.is_(None),
+            exists().where(
+                Memory.workspace_id == Context.workspace_id,
+                Memory.context_id == Context.id,
+                Memory.deleted_at.is_(None),
+                turn_row_predicate(),
+            ),
+        )
+        .order_by(Context.id)
+    )
+
+
 def expire_chunk_stmt(
-    *, workspace_id: UUID, context_id: UUID, cutoff: datetime, deleted_at: datetime
+    *,
+    workspace_id: UUID,
+    context_id: UUID,
+    cutoff: datetime,
+    deleted_at: datetime,
+    unjudged_cutoff: datetime | None = None,
+    floor: datetime | None = None,
 ) -> Any:
     """The UPDATE that removes one chunk, oldest first.
 
@@ -131,15 +164,26 @@ def expire_chunk_stmt(
     ``deleted_at`` is the chunk's own time, not the run's start: a run commits
     chunks for minutes, and a removal stamped earlier than its commit could
     fall before an ``until`` that ``changes_since`` already handed out.
+
+    ``unjudged_cutoff`` (#3098): a row with no verdict (``user_fact IS NULL``)
+    is a candidate only when created before it (the hold); ``None`` or a
+    value not before ``cutoff`` adds nothing. ``floor``: only rows created at
+    or after it (the newest ``created_at`` the previous chunk removed).
+    RETURNING carries ``created_at`` for that.
     """
+    clauses: list[Any] = [
+        Memory.workspace_id == workspace_id,
+        Memory.context_id == context_id,
+        Memory.created_at < cutoff,
+        removable_predicate(),
+    ]
+    if unjudged_cutoff is not None and unjudged_cutoff < cutoff:
+        clauses.append(or_(Memory.user_fact.is_not(None), Memory.created_at < unjudged_cutoff))
+    if floor is not None:
+        clauses.append(Memory.created_at >= floor)
     candidates = (
         select(Memory.id)
-        .where(
-            Memory.workspace_id == workspace_id,
-            Memory.context_id == context_id,
-            Memory.created_at < cutoff,
-            removable_predicate(),
-        )
+        .where(*clauses)
         .order_by(Memory.created_at)
         .limit(CHUNK)
         .with_for_update(skip_locked=True)
@@ -150,7 +194,7 @@ def expire_chunk_stmt(
         update(Memory)
         .where(Memory.id == candidates.c.id, removable_predicate())
         .values(deleted_at=deleted_at, deleted_by=DELETED_BY_TURN_RETENTION)
-        .returning(Memory.id, Memory.summary_embedding_id, Memory.user_fact)
+        .returning(Memory.id, Memory.summary_embedding_id, Memory.user_fact, Memory.created_at)
         .execution_options(synchronize_session=False)
     )
 
@@ -179,13 +223,8 @@ async def run_turn_retention(
         deadline = time.monotonic() + RUN_BUDGET_SECONDS
     result = TurnRetentionResult()
     default_days = turn_store.retention_default_days()
-    rows = (
-        await db.execute(
-            select(Context.id, Context.workspace_id, Context.turn_retention_days)
-            .where(Context.store_turns_changed_at.is_not(None), Context.deleted_at.is_(None))
-            .order_by(Context.id)
-        )
-    ).all()
+    hold_days = turn_store.unjudged_hold_days()
+    rows = (await db.execute(turn_contexts_stmt())).all()
     await db.commit()
     for row in rows:
         # The first context always gets one chunk, so a run makes progress.
@@ -203,6 +242,7 @@ async def run_turn_retention(
                 now=now,
                 deadline=deadline,
                 result=result,
+                hold_days=hold_days,
             )
         except Exception as exc:
             await db.rollback()
@@ -235,6 +275,7 @@ async def _expire_context(
     now: datetime,
     deadline: float,
     result: TurnRetentionResult,
+    hold_days: int = 0,
 ) -> bool:
     """Remove one context's expired turns, chunk by chunk.
 
@@ -242,13 +283,22 @@ async def _expire_context(
     be left). A chunk shorter than :data:`CHUNK` ends the context for this
     run, whatever made it short (``SKIP LOCKED`` does not say whether rows
     were skipped; a skipped row is taken by the next run).
+
+    ``hold_days`` (#3098): rows with no verdict are kept that much longer
+    while the mark is in effect for the context (read once, here; a failed
+    read raises into the caller's per-context handler, so the context
+    removes nothing this run).
     """
     from repositories.neural_edge import NeuralEdgeRepository
     from services.memory_service import MemoryService
     from services.operation_history_writer import record_operation
+    from services.user_fact_mark import mark_blocker_for_context
 
     started = time.monotonic()
     cutoff = now - timedelta(days=retention_days)
+    held = hold_days > 0 and await mark_blocker_for_context(db, context_id) is None
+    unjudged_cutoff = cutoff - timedelta(days=hold_days) if held else cutoff
+    floor = None
     run_key = to_utc_iso(now)
     expired = unjudged = 0
     chunk_number = 0
@@ -264,6 +314,8 @@ async def _expire_context(
                     context_id=context_id,
                     cutoff=cutoff,
                     deleted_at=stamp,
+                    unjudged_cutoff=unjudged_cutoff,
+                    floor=floor,
                 )
             )
         ).all()
@@ -298,6 +350,9 @@ async def _expire_context(
         result.expired_unjudged += chunk_unjudged
         if count < CHUNK:
             break
+        # The next chunk starts where this one ended: the kept rows before
+        # it are not read again (ties at the boundary are read again).
+        floor = max(r.created_at for r in removed)
         if time.monotonic() >= deadline:
             stopped_by_deadline = True
             break
@@ -309,6 +364,7 @@ async def _expire_context(
             expired=expired,
             expired_unjudged=unjudged,
             retention_days=retention_days,
+            unjudged_hold_days=hold_days if held else 0,
             duration_ms=int((time.monotonic() - started) * 1000),
         )
     return stopped_by_deadline

@@ -314,7 +314,36 @@ class TestMarkBlocker:
 
 class TestTheNotice:
     def test_version(self) -> None:
-        assert turn_store.TURN_NOTICE_VERSION == "1"
+        # #3098: version 2 names the hold for turns the mark has not judged.
+        assert turn_store.TURN_NOTICE_VERSION == "2"
+
+    def test_the_hold_is_named_when_above_zero(self) -> None:
+        text = turn_store.turn_notice_text(17, 4, 7)
+        lines = text.splitlines()
+        assert len(lines) == 5
+        assert lines[2] == (
+            "Turns that are not marked that way, pinned or linked are removed 17 days after "
+            "they were stored, or up to 7 days later while the judge model has not judged "
+            "them yet, and erased 4 days after removal. Marked turns are kept until you "
+            "delete them."
+        )
+
+    def test_without_a_hold_the_third_paragraph_is_the_version_1_one(self) -> None:
+        assert turn_store.turn_notice_text(17, 4, 0).splitlines()[2] == (
+            "Turns that are not marked that way, pinned or linked are removed 17 days after "
+            "they were stored and erased 4 days later. Marked turns are kept until you "
+            "delete them."
+        )
+        assert turn_store.turn_notice_text(17, 4) == turn_store.turn_notice_text(17, 4, 0)
+
+    def test_the_notice_of_a_context_reads_the_hold_setting(self) -> None:
+        settings = SimpleNamespace(
+            turn_retention_days=30, turn_tombstone_grace_days=7, turn_unjudged_hold_days=5
+        )
+        with patch("config.settings.get_settings", return_value=settings):
+            assert turn_store.unjudged_hold_days() == 5
+            text = turn_store.notice_for(_context(turn_retention_days=12))
+        assert "removed 12 days after they were stored, or up to 5 days later" in text
 
     def test_the_text_carries_both_numbers(self) -> None:
         text = turn_store.turn_notice_text(17, 4)

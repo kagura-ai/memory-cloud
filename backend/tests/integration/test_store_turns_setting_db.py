@@ -69,7 +69,9 @@ async def _setup(world: TurnWorld, **context_fields) -> tuple[str, UUID, UUID]:
     return owner, ws, ctx
 
 
-async def _enable(world: TurnWorld, ctx: UUID, user: str, ack: str | None = "1"):
+async def _enable(
+    world: TurnWorld, ctx: UUID, user: str, ack: str | None = turn_store.TURN_NOTICE_VERSION
+):
     async with world.maker() as db:
         result = await turn_store.set_store_turns(
             db, ctx, user_id=user, enabled=True, ack=ack, via="web", authorised_creator=user
@@ -161,7 +163,7 @@ async def test_turning_on(world: TurnWorld, config: str) -> None:
     assert [a.action for a in audits] == ["context.store_turns_enabled"]
     assert audits[0].user_metadata == {
         "via": "web",
-        "notice_version": "1",
+        "notice_version": turn_store.TURN_NOTICE_VERSION,
         "retention_days": turn_store.effective_retention_days(row),
         "lane_turned_on": config != "lane_on",
     }
@@ -171,7 +173,7 @@ async def test_turning_on(world: TurnWorld, config: str) -> None:
     ]
 
 
-@pytest.mark.parametrize("ack", [None, "0", "2"])
+@pytest.mark.parametrize("ack", [None, "0", "1", "3"])
 async def test_without_the_version_nothing_changes(world: TurnWorld, ack) -> None:
     owner, _ws, ctx = await _setup(world)
     await _config(world, ctx, lane=False)
@@ -313,7 +315,7 @@ async def test_enable_against_a_lane_off_update(world: TurnWorld, enable_first: 
                 ctx,
                 user_id=owner,
                 enabled=True,
-                ack="1",
+                ack=turn_store.TURN_NOTICE_VERSION,
                 via="web",
                 authorised_creator=owner,
             )
@@ -335,7 +337,7 @@ async def test_enable_against_a_lane_off_update(world: TurnWorld, enable_first: 
                 ctx,
                 user_id=owner,
                 enabled=True,
-                ack="1",
+                ack=turn_store.TURN_NOTICE_VERSION,
                 via="web",
                 authorised_creator=owner,
             )
@@ -370,7 +372,7 @@ async def test_enable_against_a_share_key_mint(world: TurnWorld, enable_first: b
                 ctx,
                 user_id=owner,
                 enabled=True,
-                ack="1",
+                ack=turn_store.TURN_NOTICE_VERSION,
                 via="web",
                 authorised_creator=owner,
             )
@@ -391,7 +393,7 @@ async def test_enable_against_a_share_key_mint(world: TurnWorld, enable_first: b
                     ctx,
                     user_id=owner,
                     enabled=True,
-                    ack="1",
+                    ack=turn_store.TURN_NOTICE_VERSION,
                     via="web",
                     authorised_creator=owner,
                 )
@@ -539,7 +541,7 @@ async def test_an_enable_queued_behind_a_hand_over_is_refused(world: TurnWorld) 
                 ctx,
                 user_id=owner,
                 enabled=True,
-                ack="1",
+                ack=turn_store.TURN_NOTICE_VERSION,
                 via="web",
                 authorised_creator=owner,
             )

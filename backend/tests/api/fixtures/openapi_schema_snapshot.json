@@ -13857,7 +13857,9 @@
           "tombstone_grace_days": {},
           "turn_count": {},
           "turn_retention_days": {},
-          "type": {}
+          "type": {},
+          "unjudged_count": {},
+          "unjudged_hold_days": {}
         },
         "required": [
           "can_change",
@@ -13869,7 +13871,9 @@
           "send",
           "tombstone_grace_days",
           "turn_count",
-          "type"
+          "type",
+          "unjudged_count",
+          "unjudged_hold_days"
         ],
         "type": "object"
       },
