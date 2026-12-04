@@ -601,8 +601,12 @@ async def test_the_hold_keeps_an_unjudged_turn_up_to_its_bound(world: TurnWorld,
     assert get_settings().turn_unjudged_hold_days == 7
     _owner, _ws, ctx = await _setup(world, turn_retention_days=PERIOD)
     await _mark_config(world, ctx)
-    held = await _turn(world, ctx, timedelta(days=PERIOD + 3), user_fact=None)
-    past = await _turn(world, ctx, timedelta(days=PERIOD + 8), user_fact=None)
+    held = await _turn(
+        world, ctx, timedelta(days=PERIOD + 3), user_fact=None, embedding_status="success"
+    )
+    past = await _turn(
+        world, ctx, timedelta(days=PERIOD + 8), user_fact=None, embedding_status="success"
+    )
     unmarked = await _turn(world, ctx, timedelta(days=PERIOD + 1), user_fact=False)
 
     with _mark_on(), patch.object(turn_retention, "logger") as log:
@@ -645,7 +649,9 @@ async def test_no_hold_where_the_mark_is_not_in_effect(
         ws, owner, store_turns=True, store_turns_changed_at=utcnow(), turn_retention_days=PERIOD
     )
     await _mark_config(world, ctx, **config)
-    unjudged = await _turn(world, ctx, timedelta(days=PERIOD + 1), user_fact=None)
+    unjudged = await _turn(
+        world, ctx, timedelta(days=PERIOD + 1), user_fact=None, embedding_status="success"
+    )
 
     if mark_on:
         with _mark_on(gated=gated):
@@ -661,7 +667,9 @@ async def test_a_hold_of_zero_is_the_previous_behaviour(world: TurnWorld, points
 
     _owner, _ws, ctx = await _setup(world, turn_retention_days=PERIOD)
     await _mark_config(world, ctx)
-    unjudged = await _turn(world, ctx, timedelta(days=PERIOD + 3), user_fact=None)
+    unjudged = await _turn(
+        world, ctx, timedelta(days=PERIOD + 3), user_fact=None, embedding_status="success"
+    )
 
     with _mark_on(), patch.object(get_settings(), "turn_unjudged_hold_days", 0):
         await _run(world)
@@ -679,6 +687,90 @@ async def test_a_failed_mark_read_removes_nothing_in_that_context(world: TurnWor
     ):
         await _run(world)
     assert await _live(world, [unjudged]) == {unjudged}
+
+
+async def test_a_deleted_workspace_is_swept_at_the_period_without_a_hold(
+    world: TurnWorld, points
+) -> None:
+    """#3098: the retention of a soft-deleted workspace's turns works as in
+    v0.193.0 (its contexts stay in scope); the mark never judges there, so no
+    hold applies."""
+    from models.auth import Workspace
+
+    _owner, ws, ctx = await _setup(world, turn_retention_days=PERIOD)
+    await _mark_config(world, ctx)
+    unjudged = await _turn(
+        world, ctx, timedelta(days=PERIOD + 1), user_fact=None, embedding_status="success"
+    )
+    young = await _turn(world, ctx, YOUNG, user_fact=None, embedding_status="success")
+    await world.execute(update(Workspace).where(Workspace.id == ws).values(deleted_at=utcnow()))
+
+    async with world.maker() as db:
+        scope = {row.id for row in (await db.execute(turn_retention.turn_contexts_stmt())).all()}
+    assert ctx in scope
+    with _mark_on():
+        await _run(world)
+
+    assert await _removed(world, [unjudged]) == {unjudged}
+    assert await _live(world, [young]) == {young}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"embedding_status": "failed"},
+        {"embedding_status": "pending"},
+        {"embedding_status": "success", "embedding_suppressed_at": "now"},
+    ],
+    ids=["embed-failed", "embed-pending", "erased-author"],
+)
+async def test_no_hold_for_a_turn_the_catch_up_cannot_judge(
+    world: TurnWorld, points, fields
+) -> None:
+    """#3098: the hold keeps only rows the catch-up could judge: embedded,
+    not suppressed. The others go at the period, like an unmarked row."""
+    _owner, _ws, ctx = await _setup(world, turn_retention_days=PERIOD)
+    await _mark_config(world, ctx)
+    values = dict(fields)
+    if values.get("embedding_suppressed_at") == "now":
+        values["embedding_suppressed_at"] = utcnow()
+    cannot = await _turn(world, ctx, timedelta(days=PERIOD + 3), user_fact=None, **values)
+    held = await _turn(
+        world, ctx, timedelta(days=PERIOD + 3), user_fact=None, embedding_status="success"
+    )
+
+    with _mark_on():
+        await _run(world)
+
+    assert await _removed(world, [cannot]) == {cannot}
+    assert await _live(world, [held]) == {held}
+
+
+async def test_no_hold_while_the_catch_up_is_off(world: TurnWorld, points) -> None:
+    """#3098: with TURN_MARK_CATCH_UP_ENABLED=false nothing would judge a held
+    turn, so none is held."""
+    from config.settings import get_settings
+
+    _owner, _ws, ctx = await _setup(world, turn_retention_days=PERIOD)
+    await _mark_config(world, ctx)
+    unjudged = await _turn(
+        world, ctx, timedelta(days=PERIOD + 3), user_fact=None, embedding_status="success"
+    )
+
+    with (
+        _mark_on(),
+        patch.object(get_settings(), "turn_mark_catch_up_enabled", False),
+        patch.object(turn_retention, "logger") as log,
+    ):
+        await _run(world)
+
+    assert await _removed(world, [unjudged]) == {unjudged}
+    done = [
+        c
+        for c in log.info.call_args_list
+        if c.args == ("turn_retention_context_done",) and c.kwargs["context_id"] == str(ctx)
+    ]
+    assert done[0].kwargs["unjudged_hold_days"] == 0
 
 
 # ---------------------------------------------------------------- 14 (#3098)

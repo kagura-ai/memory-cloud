@@ -12,13 +12,18 @@ setting history is known and whatever the deployment switch says.
 Kept (:func:`removable_predicate`): a row the user-fact mark marked
 (``user_fact IS TRUE``), a pinned row, a guardrail, a Time Memory, and a row
 with an edge, in either direction, that is declared or of type
-``supersedes``. A row the mark has not judged yet (``user_fact IS NULL``) is
-held up to ``TURN_UNJUDGED_HOLD_DAYS`` past the period where the mark is in
-effect for its context (``user_fact_mark.mark_blocker_for_context`` answers
-``None``, read once per context and run), so the daily catch-up
-(``tasks.turn_mark_catch_up_tasks``) judges it first (#3098); past that bound,
-or at the period where the mark is not in effect, it is removed like an
-unmarked one and counted apart (``expired_unjudged``).
+``supersedes``. A row the daily catch-up (``tasks.turn_mark_catch_up_tasks``)
+could judge (no verdict, ``user_fact IS NULL``; embedded; without the
+erased-author marker) is held up to ``TURN_UNJUDGED_HOLD_DAYS`` past the
+period where the mark is in effect for its context
+(``user_fact_mark.mark_blocker_for_context`` answers ``None``, read once per
+context and run; a deleted workspace is not) and the catch-up is on
+(``TURN_MARK_CATCH_UP_ENABLED``), so the catch-up judges it first (#3098);
+past that bound, or at the period otherwise, it is removed like an unmarked
+one. Rows removed without a verdict are counted apart (``expired_unjudged``).
+
+The contexts of a soft-deleted workspace stay in scope, as in v0.193.0: their
+turns are removed at the period, with no hold.
 
 Removal is a soft delete with ``deleted_by = DELETED_BY_TURN_RETENTION``: a
 lane of its own, erased by the daily tombstone cleanup after
@@ -165,9 +170,10 @@ def expire_chunk_stmt(
     chunks for minutes, and a removal stamped earlier than its commit could
     fall before an ``until`` that ``changes_since`` already handed out.
 
-    ``unjudged_cutoff`` (#3098): a row with no verdict (``user_fact IS NULL``)
-    is a candidate only when created before it (the hold); ``None`` or a
-    value not before ``cutoff`` adds nothing. ``floor``: only rows created at
+    ``unjudged_cutoff`` (#3098): a row the catch-up could judge (no verdict,
+    ``embedding_status = 'success'``, ``embedding_suppressed_at IS NULL``) is
+    a candidate only when created before it (the hold); ``None`` or a value
+    not before ``cutoff`` adds nothing. ``floor``: only rows created at
     or after it (the newest ``created_at`` the previous chunk removed).
     RETURNING carries ``created_at`` for that.
     """
@@ -178,7 +184,14 @@ def expire_chunk_stmt(
         removable_predicate(),
     ]
     if unjudged_cutoff is not None and unjudged_cutoff < cutoff:
-        clauses.append(or_(Memory.user_fact.is_not(None), Memory.created_at < unjudged_cutoff))
+        clauses.append(
+            or_(
+                Memory.user_fact.is_not(None),
+                Memory.embedding_status != "success",
+                Memory.embedding_suppressed_at.is_not(None),
+                Memory.created_at < unjudged_cutoff,
+            )
+        )
     if floor is not None:
         clauses.append(Memory.created_at >= floor)
     candidates = (
@@ -217,13 +230,15 @@ async def run_turn_retention(
     Returns:
         The run's counts.
     """
+    from config.settings import get_settings
     from services import turn_store
 
     if deadline is None:
         deadline = time.monotonic() + RUN_BUDGET_SECONDS
     result = TurnRetentionResult()
     default_days = turn_store.retention_default_days()
-    hold_days = turn_store.unjudged_hold_days()
+    # No hold while the catch-up is off: nothing would judge a held row.
+    hold_days = turn_store.unjudged_hold_days() if get_settings().turn_mark_catch_up_enabled else 0
     rows = (await db.execute(turn_contexts_stmt())).all()
     await db.commit()
     for row in rows:

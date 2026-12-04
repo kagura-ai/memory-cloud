@@ -2092,7 +2092,8 @@ class Settings(BaseSettings):
         description=(
             "Run the daily catch-up (02:30 UTC, #3098) that judges stored turns the "
             "user-fact mark has not judged yet, on the bulk cap. Does nothing while "
-            "USER_FACT_MARK_MODE is off. Default True"
+            "USER_FACT_MARK_MODE is off; while False, retention holds no unjudged "
+            "turn. Default True"
         ),
     )
 
@@ -2135,8 +2136,9 @@ class Settings(BaseSettings):
         le=30,
         description=(
             "Days past its retention period a stored turn the user-fact mark has not "
-            "judged yet is kept, where the mark runs for its context (#3098), so the "
-            "daily catch-up judges it first. 0 removes it at the period. Default 7"
+            "judged yet is kept, where the mark runs for its context and the daily "
+            "catch-up is on (#3098), so the catch-up judges it first. 0 removes it "
+            "at the period. Default 7"
         ),
     )
     turn_retention_sweep_enabled: bool = Field(

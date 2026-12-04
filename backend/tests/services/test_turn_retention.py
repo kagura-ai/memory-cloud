@@ -94,8 +94,9 @@ def test_the_hold_keeps_unjudged_rows_until_their_own_cutoff() -> None:
 
     cutoff = utcnow() - timedelta(days=30)
     sql = _stmt_sql(cutoff=cutoff, unjudged_cutoff=cutoff - timedelta(days=7))
-    # In the candidates only: a NULL verdict is removable past the later bound.
-    assert sql.count("memories.user_fact IS NOT NULL OR memories.created_at <") == 1
+    # In the candidates only: a row the catch-up could judge (no verdict,
+    # embedded, not suppressed) is removable past the later bound only.
+    assert sql.count("memories.user_fact IS NOT NULL OR memories.embedding_status !=") == 1
     # The outer re-check is the plain predicate.
     assert sql.count("memories.user_fact IS NOT true") == 2
 
@@ -107,6 +108,26 @@ def test_an_unjudged_cutoff_equal_to_the_cutoff_adds_no_clause() -> None:
 
     cutoff = utcnow() - timedelta(days=30)
     assert "memories.user_fact IS NOT NULL" not in _stmt_sql(cutoff=cutoff, unjudged_cutoff=cutoff)
+
+
+def test_the_hold_is_only_for_embedded_rows_not_suppressed() -> None:
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from services.turn_retention import expire_chunk_stmt
+    from utils.datetime import utcnow
+
+    cutoff = utcnow() - timedelta(days=30)
+    stmt = expire_chunk_stmt(
+        workspace_id=uuid4(),
+        context_id=uuid4(),
+        cutoff=cutoff,
+        deleted_at=utcnow(),
+        unjudged_cutoff=cutoff - timedelta(days=7),
+    )
+    sql = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "memories.embedding_status != 'success'" in sql
+    assert "memories.embedding_suppressed_at IS NOT NULL" in sql
 
 
 def test_a_floor_starts_the_chunk_where_the_last_one_ended() -> None:
