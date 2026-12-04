@@ -4286,6 +4286,30 @@
     "emptyDesc": "None of your memories in this context is past the age threshold without having been delivered. Remove the filter to see every memory.",
     "emptyAction": "Show every memory"
   },
+  "searchDiagnosis": {
+    "title": "Search diagnosis",
+    "description": "What this context holds, to help choose its search settings. Counts only: nothing here changes a setting.",
+    "show": "Show diagnosis",
+    "asOf": "As of {time}",
+    "total": "{count, plural, one {# memory} other {# memories}} in this context",
+    "originsTitle": "Where they came from",
+    "origins": {
+      "remembered": "Written by clients",
+      "resource": "Indexed from a connected source",
+      "turn": "Stored conversation turns"
+    },
+    "typesTitle": "Most common types",
+    "typesOther": "and {types, plural, one {# other type} other {# other types}} ({count, plural, one {# memory} other {# memories}})",
+    "notEmbedded": "{count} waiting for search indexing or failed to index (search does not find new ones yet; edited ones are found by their earlier text)",
+    "sampleTitle": "Sample: the {rows} most recent memories written by clients or stored as conversation turns",
+    "sampleCjk": "With kana or kanji",
+    "sampleCodeLike": "With code-like tokens such as model numbers or ids",
+    "notRecorded": "Recall confidence and which side of the search found a result are not recorded, so they are not shown here.",
+    "empty": "This context holds no memories yet.",
+    "error": "The diagnosis could not be computed. Try again.",
+    "retry": "Retry",
+    "share": "{count} ({percent})"
+  },
   "contextSettings": {
     "title": "{contextName} — Settings",
     "description": "Manage context settings and configurations",

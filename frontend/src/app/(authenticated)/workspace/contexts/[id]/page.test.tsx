@@ -99,6 +99,10 @@ vi.mock("@/components/contexts/ContextMembersTabPanel", () => ({
 vi.mock("@/components/contexts/ProtectionSection", () => ({
   ProtectionSection: () => <div />,
 }));
+// #3101: the card's own behaviour is covered in SearchDiagnosisCard.test.tsx.
+vi.mock("@/components/contexts/SearchDiagnosisCard", () => ({
+  SearchDiagnosisCard: () => <div data-testid="search-diagnosis" />,
+}));
 vi.mock("@/components/contexts/GraphTabPanel", () => ({
   GraphTabPanel: () => <div data-testid="graph-panel" />,
 }));
@@ -217,6 +221,15 @@ it.each(["feed", "stopping"])("explains %s management and disables context setti
   render(<ContextDetailPage />);
   expect(await screen.findByText("feedManaged.title")).toBeInTheDocument();
   expect(screen.getByText(mode === "stopping" ? "feedManaged.stopping" : "feedManaged.description")).toBeInTheDocument();
+  expect(screen.getByTestId("settings-panel").closest("fieldset")).toBeDisabled();
+});
+
+it("keeps the search diagnosis readable on a feed-managed context (#3101)", async () => {
+  setupWithRole("owner", "settings");
+  mockGetContext.mockResolvedValue({ ...makeContext(), feed_management_mode: "feed" });
+  render(<ContextDetailPage />);
+  const card = await screen.findByTestId("search-diagnosis");
+  expect(card.closest("fieldset")).toBeNull();
   expect(screen.getByTestId("settings-panel").closest("fieldset")).toBeDisabled();
 });
 
