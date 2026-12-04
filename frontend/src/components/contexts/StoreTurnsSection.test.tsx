@@ -8,6 +8,9 @@
  * once. The retention field takes 1 to 365 days, empty for the default.
  * Version 2 of the notice names the hold for turns the judge model has not
  * judged yet, and the section shows how many are not judged yet (#3098).
+ * Version 3 (#3104) links the privacy policy, its checkbox is consent, a 409
+ * `store_turns_notice_required` reads the status again and shows the new
+ * notice, and turning off stays open to whoever may withdraw (`can_turn_off`).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -34,10 +37,14 @@ vi.mock("@/hooks/use-toast", () => ({
 }));
 
 const mockUpdate = vi.fn();
+const mockGet = vi.fn();
 vi.mock("@/lib/api/contexts", () => ({
   updateStoreTurns: (...a: unknown[]) => mockUpdate(...a),
+  getStoreTurns: (...a: unknown[]) => mockGet(...a),
 }));
 
+import { ApiError } from "@/lib/api/base";
+import { PRIVACY_URL } from "@/components/auth/TermsAgreement";
 import { StoreTurnsSection, STORE_TURNS_NOTICE_VERSION } from "./StoreTurnsSection";
 
 function status(overrides: Partial<StoreTurns> = {}): StoreTurns {
@@ -57,8 +64,9 @@ function status(overrides: Partial<StoreTurns> = {}): StoreTurns {
     unjudged_hold_days: 7,
     can_change: true,
     disabled_reason: null,
+    can_turn_off: true,
     notice: "SERVER NOTICE TEXT",
-    notice_version: "2",
+    notice_version: "3",
     also_changed: [],
     ...overrides,
   };
@@ -79,6 +87,7 @@ function renderSection(s: StoreTurns | null, onChanged = vi.fn()) {
 
 beforeEach(() => {
   mockUpdate.mockReset();
+  mockGet.mockReset();
   mockToast.mockReset();
 });
 
@@ -87,8 +96,8 @@ afterEach(() => {
 });
 
 describe("StoreTurnsSection", () => {
-  it("ships the copy of notice version 2", () => {
-    expect(STORE_TURNS_NOTICE_VERSION).toBe("2");
+  it("ships the copy of notice version 3", () => {
+    expect(STORE_TURNS_NOTICE_VERSION).toBe("3");
   });
 
   it("is hidden when the deployment does not store turns and it is off", () => {
@@ -125,7 +134,7 @@ describe("StoreTurnsSection", () => {
     expect(screen.queryByText(/^paused/)).toBeNull();
   });
 
-  it.each(["permission", "plan", "mark_off", "not_private", "share_key"] as const)(
+  it.each(["permission", "plan", "mark_off", "not_private", "share_key", "web_session"] as const)(
     "disables the switch with the reason text for %s",
     (reason) => {
       renderSection(status({ can_change: false, disabled_reason: reason }));
@@ -134,11 +143,41 @@ describe("StoreTurnsSection", () => {
     },
   );
 
-  it("keeps the switch disabled while on for a caller without the role", () => {
+  it("keeps the switch disabled while on for a caller who may not turn it off", () => {
     renderSection(
-      status({ enabled: true, send: true, reason: null, can_change: false, disabled_reason: "permission" }),
+      status({
+        enabled: true,
+        send: true,
+        reason: null,
+        can_change: false,
+        disabled_reason: "permission",
+        can_turn_off: false,
+      }),
     );
     expect(screen.getByRole("switch")).toBeDisabled();
+    expect(screen.getByText("disabled.permission")).toBeInTheDocument();
+  });
+
+  it("lets the person whose context it is turn it off whatever their role (#3104)", async () => {
+    mockUpdate.mockResolvedValue(status({ can_change: false, disabled_reason: "permission" }));
+    renderSection(
+      status({
+        enabled: true,
+        send: true,
+        reason: null,
+        can_change: false,
+        disabled_reason: "permission",
+        can_turn_off: true,
+      }),
+    );
+    const toggle = screen.getByRole("switch");
+    expect(toggle).not.toBeDisabled();
+    expect(screen.queryByText("disabled.permission")).toBeNull();
+    fireEvent.click(toggle);
+    fireEvent.click(await screen.findByRole("button", { name: "turnOff" }));
+    await waitFor(() =>
+      expect(mockUpdate).toHaveBeenCalledWith("ctx-1", { enabled: false }),
+    );
   });
 
   it("opens the notice; confirm is disabled until the box is checked; sends the version", async () => {
@@ -148,12 +187,22 @@ describe("StoreTurnsSection", () => {
 
     fireEvent.click(screen.getByRole("switch"));
     expect(await screen.findByText("notice.title")).toBeInTheDocument();
-    // The translated copy of version 2, with the deployment's figures and
+    // The translated copy of version 3, with the deployment's figures and
     // the hold for turns the judge model has not judged yet (#3098).
     expect(
-      screen.getByText("notice.p3Hold(retentionDays=30,holdDays=7,graceDays=7)"),
+      screen.getByText("notice.p5Hold(retentionDays=30,holdDays=7,graceDays=7)"),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/^notice\.p3\(/)).toBeNull();
+    expect(screen.queryByText(/^notice\.p5\(/)).toBeNull();
+    for (const p of ["p1", "p2", "p3", "p4", "p6", "p7"]) {
+      expect(
+        screen.getByText(`notice.${p}(retentionDays=30,graceDays=7)`),
+      ).toBeInTheDocument();
+    }
+    // #3104: the privacy policy, at the deployment's existing link.
+    expect(screen.getByRole("link", { name: "notice.privacyLink" })).toHaveAttribute(
+      "href",
+      PRIVACY_URL,
+    );
     expect(screen.queryByText("SERVER NOTICE TEXT")).toBeNull();
 
     const confirm = screen.getByRole("button", { name: "confirm" });
@@ -163,7 +212,7 @@ describe("StoreTurnsSection", () => {
     fireEvent.click(confirm);
 
     await waitFor(() =>
-      expect(mockUpdate).toHaveBeenCalledWith("ctx-1", { enabled: true, ack: "2" }),
+      expect(mockUpdate).toHaveBeenCalledWith("ctx-1", { enabled: true, ack: "3" }),
     );
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(next));
     expect(mockToast).toHaveBeenCalledWith(
@@ -173,7 +222,7 @@ describe("StoreTurnsSection", () => {
 
   it("shows the server's notice and sends its version when it differs from this build's", async () => {
     mockUpdate.mockResolvedValue(status({ enabled: true, send: true, reason: null }));
-    renderSection(status({ notice_version: "3", notice: "Line one\nLine two" }));
+    renderSection(status({ notice_version: "4", notice: "Line one\nLine two" }));
 
     fireEvent.click(screen.getByRole("switch"));
     expect(await screen.findByText("Line one")).toBeInTheDocument();
@@ -183,7 +232,7 @@ describe("StoreTurnsSection", () => {
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "confirm" }));
     await waitFor(() =>
-      expect(mockUpdate).toHaveBeenCalledWith("ctx-1", { enabled: true, ack: "3" }),
+      expect(mockUpdate).toHaveBeenCalledWith("ctx-1", { enabled: true, ack: "4" }),
     );
   });
 
@@ -191,8 +240,8 @@ describe("StoreTurnsSection", () => {
     renderSection(status({ unjudged_hold_days: 0 }));
     fireEvent.click(screen.getByRole("switch"));
     await screen.findByText("notice.title");
-    expect(screen.getByText("notice.p3(retentionDays=30,graceDays=7)")).toBeInTheDocument();
-    expect(screen.queryByText(/^notice\.p3Hold/)).toBeNull();
+    expect(screen.getByText("notice.p5(retentionDays=30,graceDays=7)")).toBeInTheDocument();
+    expect(screen.queryByText(/^notice\.p5Hold/)).toBeNull();
   });
 
   it("cancelling the notice sends nothing", async () => {
@@ -214,6 +263,31 @@ describe("StoreTurnsSection", () => {
     expect(
       await screen.findByText("Revoke this context's share keys first."),
     ).toBeInTheDocument();
+  });
+
+  it("reads the status again when the notice changed meanwhile (#3104)", async () => {
+    mockUpdate.mockRejectedValue(
+      new ApiError({
+        message: "Show the notice to the user and send its version as ack.",
+        status: 409,
+        details: { reason: "store_turns_notice_required", notice_version: "4" },
+      }),
+    );
+    const fresh = status({ notice_version: "4", notice: "New line" });
+    mockGet.mockResolvedValue(fresh);
+    const onChanged = renderSection(status());
+    fireEvent.click(screen.getByRole("switch"));
+    await screen.findByText("notice.title");
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "confirm" }));
+
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith("ctx-1"));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(fresh));
+    expect(await screen.findByText("notice.changed")).toBeInTheDocument();
+    // No error string; the consent has to be given again.
+    expect(screen.queryByText(/send its version as ack/)).toBeNull();
+    expect(screen.getByRole("checkbox")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "confirm" })).toBeDisabled();
   });
 
   it("turning off asks once, says nothing is deleted, and sends enabled false", async () => {
@@ -244,6 +318,16 @@ describe("StoreTurnsSection", () => {
   it("shows the turns not judged yet when there are some (#3098)", () => {
     renderSection(status({ enabled: true, send: true, reason: null, turn_count: 12, unjudged_count: 3 }));
     expect(screen.getByText("unjudgedCount(count=3)")).toBeInTheDocument();
+  });
+
+  it("asks for consent in both languages (#3104)", () => {
+    expect(en.contexts.storeTurns.confirmCheckbox).toContain("I consent");
+    expect(ja.contexts.storeTurns.confirmCheckbox).toContain("同意します");
+    expect(Object.keys(ja.contexts.storeTurns.notice)).toEqual(
+      Object.keys(en.contexts.storeTurns.notice),
+    );
+    expect(en.contexts.storeTurns.turnOffConfirm).toContain("refused");
+    expect(en.contexts.storeTurns.disabled.mark_off).toContain("user facts lane first");
   });
 
   it("words the count without promising a judgement (#3098)", () => {

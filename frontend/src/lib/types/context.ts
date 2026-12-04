@@ -47,14 +47,19 @@ export interface Context {
 /** #3091: why `send` is false on a context's `store_turns` setting. */
 export type StoreTurnsReason = "off" | "deployment" | "plan";
 
-/** #3091: why the caller cannot turn `store_turns` on now (first failing check). */
+/**
+ * #3091: why the caller cannot turn `store_turns` on now (first failing check).
+ * #3104: `web_session` — the caller may, but only from a web session (an API
+ * key or an OAuth access token cannot turn it on).
+ */
 export type StoreTurnsDisabledReason =
   | "permission"
   | "deployment"
   | "not_private"
   | "share_key"
   | "plan"
-  | "mark_off";
+  | "mark_off"
+  | "web_session";
 
 /** #3091: `GET` / `PUT /api/v1/contexts/{id}/store-turns` (`StoreTurnsResponse`). */
 export interface StoreTurns {
@@ -75,6 +80,12 @@ export interface StoreTurns {
   unjudged_hold_days: number;
   can_change: boolean;
   disabled_reason: StoreTurnsDisabledReason | null;
+  /**
+   * #3104: whether the caller can turn it off (the person whose private
+   * context it is, whatever their workspace role). Optional: an older
+   * backend omits it.
+   */
+  can_turn_off?: boolean;
   notice: string;
   notice_version: string;
   also_changed: string[];

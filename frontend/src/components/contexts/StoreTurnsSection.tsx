@@ -7,12 +7,18 @@
  * memory list and the search settings read the same answer.
  *
  * - Hidden while the deployment does not store turns and the setting is off.
- * - Turning on shows the notice and an acknowledgement checkbox, then sends
+ * - Turning on shows the notice and a consent checkbox, then sends
  *   the notice version the server gave as `ack`. This build ships a translated
  *   copy of version `STORE_TURNS_NOTICE_VERSION`; a server with another version
  *   has its own text shown instead.
  * - Version 2 of the notice (#3098) names the hold for turns the judge model
  *   has not judged yet when the deployment keeps them (`unjudged_hold_days`).
+ * - Version 3 (#3104) says what is stored and kept exactly, links the privacy
+ *   policy, and its checkbox is the user's consent. A 409
+ *   `store_turns_notice_required` (the server's notice changed meanwhile)
+ *   reads the status again and shows the new notice, unchecked.
+ * - Turning off stays open to the person whose private context it is
+ *   (`can_turn_off`), whatever their workspace role.
  * - The number of stored turns not judged yet, when above 0.
  * - Turning off asks once and deletes nothing.
  * - The retention period: 1 to 365 days, empty for the deployment default.
@@ -59,14 +65,24 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { ErrorBanner } from "@/components/common/ErrorBanner";
 import { InlineSpinner, LoadingState } from "@/components/common/LoadingState";
+import { PRIVACY_URL } from "@/components/auth/TermsAgreement";
 import { useToast } from "@/hooks/use-toast";
-import { updateStoreTurns } from "@/lib/api/contexts";
+import { ApiError } from "@/lib/api/base";
+import { getStoreTurns, updateStoreTurns } from "@/lib/api/contexts";
 import type { StoreTurns, StoreTurnsUpdate } from "@/lib/types/context";
 
 /** The notice version this build carries a translated copy of. */
-export const STORE_TURNS_NOTICE_VERSION = "2";
+export const STORE_TURNS_NOTICE_VERSION = "3";
 
-const NOTICE_PARAGRAPHS = ["p1", "p2", "p3", "p4", "p5"] as const;
+const NOTICE_PARAGRAPHS = ["p1", "p2", "p3", "p4", "p5", "p6", "p7"] as const;
+const NOTICE_REQUIRED = "store_turns_notice_required";
+
+/** The server's notice changed since this page read it (#3104). */
+function isNoticeRequired(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.status !== 409) return false;
+  return (err.details as { reason?: unknown } | undefined)?.reason === NOTICE_REQUIRED;
+}
+
 const RETENTION_MIN = 1;
 const RETENTION_MAX = 365;
 
@@ -114,6 +130,7 @@ export function StoreTurnsSection({
   const [noticeOpen, setNoticeOpen] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [noticeError, setNoticeError] = useState<string | null>(null);
+  const [noticeChanged, setNoticeChanged] = useState(false);
   const [turnOffOpen, setTurnOffOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const storedRetention = status?.turn_retention_days ?? null;
@@ -142,10 +159,15 @@ export function StoreTurnsSection({
   if (!status || storeTurnsSectionHidden(status)) return null;
 
   const noPermission = status.disabled_reason === "permission";
+  // #3104: turning off stays open to whoever the server says may withdraw
+  // (an older backend without `can_turn_off`: the owner role, as before).
+  const canTurnOff = status.can_turn_off ?? !noPermission;
   const switchDisabled =
-    saving || noPermission || (!status.enabled && !status.can_change);
+    saving ||
+    (status.enabled ? !canTurnOff : noPermission || !status.can_change);
   const disabledText =
-    status.disabled_reason !== null && (noPermission || !status.enabled)
+    status.disabled_reason !== null &&
+    (!status.enabled || (noPermission && !canTurnOff))
       ? t(`disabled.${status.disabled_reason}`)
       : null;
   const paused =
@@ -180,6 +202,7 @@ export function StoreTurnsSection({
     if (checked) {
       setAcknowledged(false);
       setNoticeError(null);
+      setNoticeChanged(false);
       setNoticeOpen(true);
     } else {
       setTurnOffOpen(true);
@@ -198,6 +221,18 @@ export function StoreTurnsSection({
           : undefined,
       });
     } catch (err: unknown) {
+      if (isNoticeRequired(err)) {
+        // The notice changed since this page read it: read the status again
+        // and show the new notice, which has to be agreed to anew.
+        try {
+          onChanged(await getStoreTurns(contextId));
+          setAcknowledged(false);
+          setNoticeChanged(true);
+        } catch (readErr: unknown) {
+          setNoticeError(readErr instanceof Error ? readErr.message : t("saveFailed"));
+        }
+        return;
+      }
       setNoticeError(err instanceof Error ? err.message : t("saveFailed"));
     }
   };
@@ -225,8 +260,8 @@ export function StoreTurnsSection({
   const noticeLines =
     status.notice_version === STORE_TURNS_NOTICE_VERSION
       ? NOTICE_PARAGRAPHS.map((p) =>
-          p === "p3" && status.unjudged_hold_days > 0
-            ? t("notice.p3Hold", {
+          p === "p5" && status.unjudged_hold_days > 0
+            ? t("notice.p5Hold", {
                 retentionDays: status.retention_days,
                 holdDays: status.unjudged_hold_days,
                 graceDays: status.tombstone_grace_days,
@@ -343,10 +378,25 @@ export function StoreTurnsSection({
               {t("description")}
             </DialogDescription>
           </DialogHeader>
+          {noticeChanged && (
+            <Alert>
+              <AlertDescription>{t("notice.changed")}</AlertDescription>
+            </Alert>
+          )}
           <div className="space-y-3 text-sm">
             {noticeLines.map((line, i) => (
               <p key={i}>{line}</p>
             ))}
+            <p>
+              <a
+                href={PRIVACY_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-2"
+              >
+                {t("notice.privacyLink")}
+              </a>
+            </p>
           </div>
           <div className="flex items-start gap-3">
             <Checkbox

@@ -16,7 +16,8 @@
 import { useTranslations } from "next-intl";
 
 const TERMS_URL = "https://www.kagura-ai.com/terms";
-const PRIVACY_URL = "https://www.kagura-ai.com/privacy";
+/** The privacy policy; also linked from the stored-turns notice (#3104). */
+export const PRIVACY_URL = "https://www.kagura-ai.com/privacy";
 
 export function TermsAgreement({
   checked,
