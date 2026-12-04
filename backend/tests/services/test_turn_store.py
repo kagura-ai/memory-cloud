@@ -345,6 +345,28 @@ class TestTheNotice:
             text = turn_store.notice_for(_context(turn_retention_days=12))
         assert "removed 12 days after they were stored, or up to 5 days later" in text
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hold", [0, 5])
+    async def test_the_audit_row_records_the_hold_the_text_named(self, hold) -> None:
+        """#3098: the third paragraph a user acknowledges depends on the hold,
+        so the audit row records it next to the version."""
+        settings = SimpleNamespace(
+            turn_retention_days=30, turn_tombstone_grace_days=7, turn_unjudged_hold_days=hold
+        )
+        db = MagicMock()
+        db.scalar = AsyncMock(return_value="owner@example.com")
+        with patch("config.settings.get_settings", return_value=settings):
+            await turn_store._audit(
+                db,
+                _context(turn_retention_days=12),
+                user_id="owner",
+                action="context.store_turns_enabled",
+                via="web",
+            )
+        row = db.add.call_args.args[0]
+        assert row.user_metadata["notice_version"] == turn_store.TURN_NOTICE_VERSION
+        assert row.user_metadata["unjudged_hold_days"] == hold
+
     def test_the_text_carries_both_numbers(self) -> None:
         text = turn_store.turn_notice_text(17, 4)
         assert "removed 17 days after" in text

@@ -392,6 +392,10 @@ async def _audit(
                 "via": via,
                 "notice_version": TURN_NOTICE_VERSION,
                 "retention_days": effective_retention_days(context),
+                # #3098: the third paragraph of version 2 names the hold (0: the
+                # version 1 sentence), so the version alone does not say which
+                # text was acknowledged.
+                "unjudged_hold_days": unjudged_hold_days(),
                 "lane_turned_on": lane_turned_on,
             },
         )

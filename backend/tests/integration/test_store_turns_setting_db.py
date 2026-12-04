@@ -165,6 +165,7 @@ async def test_turning_on(world: TurnWorld, config: str) -> None:
         "via": "web",
         "notice_version": turn_store.TURN_NOTICE_VERSION,
         "retention_days": turn_store.effective_retention_days(row),
+        "unjudged_hold_days": turn_store.unjudged_hold_days(),
         "lane_turned_on": config != "lane_on",
     }
     events = await _events(world, ctx)
