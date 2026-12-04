@@ -4,6 +4,63 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.194.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.194.0) — 2026-12-04
+
+Stored conversation turns are judged on a lane of their own. The judgement of a stored turn by the user-fact mark counts on a daily cap that follows the plan's `turns_per_day`, so a day with many turns no longer uses up the judgements of the workspace's other memories. A new daily job judges the turns left without a verdict, and retention keeps such a turn a few days past its period, so that the job gets to it first. The store_turns notice is version 2. In the web UI, the mark checkbox of the search settings is hidden while the user facts lane is off. A new search diagnosis shows, as counts, what a context holds, to help choose its search settings. There is no migration. No setting has to change.
+
+### Added
+- **A lane of the user-fact mark for stored turns** ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098)). The judgement of a stored conversation turn after its embed counts on a cap of its own per workspace and UTC day. The cap is the plan's `turns_per_day` (the turns the workspace may store per day), at most `USER_FACT_MARK_MAX_TURN_CALLS_PER_DAY`, which is unset by default.
+  - `USER_FACT_MARK_MAX_CALLS_PER_DAY` now covers every other memory, and a day with many turns no longer uses up its judgements.
+  - `USER_FACT_MARK_MAX_TURN_CALLS_PER_DAY=0` judges no stored turn on write; the daily catch-up below judges them instead. There is no value that means "unlimited": to lift the cap, raise the plan's `turns_per_day`.
+  - `user_fact_mark_judged`, `user_fact_mark_cap_reached` and the `llm_call_log` rows of the mark carry `lane` `turn` for these calls.
+- **A daily catch-up for stored turns** ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098)): the scheduled job `turn_mark_catch_up` (02:30 UTC) judges stored turns that have no verdict yet. Such a turn was refused by the cap, or its call got no answer.
+  - It takes only turns at least an hour old, oldest first. It visits the contexts round-robin, 50 turns at a time, starting with the context whose waiting turn is oldest, within a 40-minute budget per run.
+  - Its calls count on the bulk cap, `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY`, shared with the backfill command on the same day. A workspace that reaches the cap is left for the next run.
+  - It skips the following, with nothing sent: contexts whose `user_fact_mark` or user facts lane is off, workspaces whose plan does not include the mark where the mark is a plan feature, and deleted workspaces. Each context is checked when the run starts and again before each of its steps, so a context turned off during the run gets no further call. It does nothing while the deployment does not run the mark.
+  - A reason every context would meet ends the whole run: no judge provider, or the mark turned off. The run logs `turn_mark_catch_up_stopped` with the `reason`.
+  - Five calls in a row without an answer, or three vector payload writes that failed, end only that context for the run, since the judge call can use the context's or the workspace's own stored key: one workspace with a revoked key does not keep the others from being judged. The run logs `turn_mark_catch_up_context_stopped` and takes the context's turns again the next day.
+  - Result counts: `contexts`, `blocked`, `waiting` (the turns waiting in the contexts not blocked when the run started, also those the run did not reach), `judged`, `marked`, `failed`, `capped_workspaces`, `judge_failing_contexts`, `vector_store_contexts`, `truncated`, and `stopped_no_provider`, `stopped_mark_off`.
+  - `TURN_MARK_CATCH_UP_ENABLED` (default `true`) turns it off alone.
+  - Log events: `turn_mark_catch_up_done` with the run's counts, `turn_mark_catch_up_skipped` (`reason` `disabled`, `mark_off` or `single_flight`), `turn_mark_catch_up_stopped`, `turn_mark_catch_up_context_stopped`, `turn_mark_catch_up_context_failed` and `turn_mark_catch_up_failed`. Each step also writes the backfill's `user_fact_backfill_completed` line.
+- **A hold for stored turns not judged yet** ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098)): `TURN_UNJUDGED_HOLD_DAYS` (default 7, 0 to 30). Retention keeps a stored turn that the mark has not judged yet, and that the catch-up can still judge (its embed succeeded, it is not an erased author's), up to this many days past its retention period, where the mark runs for its context and `TURN_MARK_CATCH_UP_ENABLED` is on. Past that bound, or at the period otherwise, the turn is removed like an unmarked one and counted in `expired_unjudged`. The turns of a deleted workspace are removed at the period, as before. `turn_retention_context_done` carries `unjudged_hold_days`.
+- **How many stored turns are not judged yet** ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098)):
+  - `GET`/`PUT /api/v1/contexts/{id}/store-turns` return `unjudged_count` and `unjudged_hold_days`.
+  - `get_context_info` carries `stats.turns_unjudged` when it is above 0.
+  - The stored-turns section of the context settings in the web UI shows the count when it is above 0 ("Turns not judged yet"). EN and JA.
+- **A search diagnosis for each context** ([#3101](https://github.com/kagura-ai/memory-cloud/issues/3101)): a card under a context's search settings (Settings tab, workspace owners and admins) shows what the context holds, to help choose its search settings:
+  - how many memories it holds, and how many were written by clients, indexed from a connected source or stored as conversation turns;
+  - the ten most common memory types;
+  - how many are not yet in the search index (waiting for indexing or failed to index);
+  - among the 200 most recent memories not indexed from a connected source, how many contain kana or kanji and how many contain code-like tokens such as model numbers or ids.
+
+  Counts and shares only: it suggests nothing and changes no setting. The card loads when its button is clicked. Recall confidence and which side of the search found a result are not recorded, so the card does not show them. REST: `GET /api/v1/contexts/{id}/search-config/diagnosis` (session only, context editor or above; in a private context it counts the caller's own memories; `503` `search_diagnosis_timeout` when a statement runs longer than 5 seconds). EN and JA.
+
+### Changed
+- **The store_turns notice is version 2** ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098)). When the hold is above 0, its third paragraph says that a turn the judge model has not judged yet can be kept up to `TURN_UNJUDGED_HOLD_DAYS` past the period. With the hold at 0 the paragraph is the one of version 1.
+  - Contexts turned on under version 1 stay on. The hold applies to their turns too; `TURN_UNJUDGED_HOLD_DAYS=0` keeps the removal time version 1 named.
+  - The audit row of a turn-on records `unjudged_hold_days` next to `notice_version` and `retention_days`, since the acknowledged text depends on it.
+  - A request that turns a context on with `ack` `1` gets the notice again: `409` `store_turns_notice_required` over REST, `status: "notice"` over MCP.
+  - The web UI carries the translated copy of version 2.
+- **Retention of stored turns finds its contexts by the stored turns they hold** ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098)). It used to find them by the history of their setting, so turns in a context whose setting history is not known are now removed too. Each batch of a run starts where the batch before it ended, so kept turns are not read again.
+- **Guide topics**: `get_context_info` names `stats.turns_unjudged`, and the Retention sentence of `store_turns` names the daily catch-up and the hold. No tool description changed.
+
+### Fixed
+- **Web UI: the user-fact mark checkbox in the search settings** ([#3100](https://github.com/kagura-ai/memory-cloud/issues/3100)) is shown only while the user facts lane is on in the form. Before, it was shown disabled with a hint while the lane was off. Nothing is judged or sent while the lane is off.
+
+### Upgrade notes
+- **No migration.** The schema is the one of v0.193.0, with the same single head.
+- **A new scheduled job**, `turn_mark_catch_up`, runs daily at 02:30 UTC, leader-only and single-flight. It does nothing where no stored turns wait for a verdict or where the mark is off. On a day it judges turns, the backfill command finds less of the bulk cap left.
+- **Settings.** No setting has to change. New and optional:
+  - `USER_FACT_MARK_MAX_TURN_CALLS_PER_DAY` (unset)
+  - `TURN_MARK_CATCH_UP_ENABLED` (`true`; `false` also gives no retention hold)
+  - `TURN_UNJUDGED_HOLD_DAYS` (`7`; `0` keeps the previous retention behaviour)
+
+  Judge calls now count on up to three caps per workspace per UTC day: after the embeds of memories, after the embeds of stored turns, and bulk.
+- **Before turning `STORE_TURNS_ENABLED` on**, read notice version 2 against the deployment's own privacy notice.
+- **Clients.** The changes are additive: `unjudged_count` and `unjudged_hold_days` on the store-turns route, and `stats.turns_unjudged`. A client that sends a fixed `ack` of `1` must send the version the notice gives. The OpenAPI schema changed.
+- **Upgrading with both versions serving.** Until the last instance of the previous release stops, its judgements of stored turns count on `USER_FACT_MARK_MAX_CALLS_PER_DAY`, and its retention run applies no hold. The web UI sends back the notice version the API gave it, so the API and the web UI can be switched in either order.
+- **Rollback.** Code only. v0.193.0 runs no catch-up and no hold: at its next retention run it removes turns that are past their period and still have no verdict. See "v0.194.0: judging stored turns" in `docs/deployment.md`.
+
 ## [v0.193.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.193.0) — 2026-12-04
 
 Three changes. A context can store whole conversation turns: a per-context setting `store_turns`, off by default, behind the deployment switch `STORE_TURNS_ENABLED` (default off), with a pool of its own on the plan and a daily retention job. The search config of a context gets `user_fact_mark` (`auto` / `off`), which keeps a context's memories away from the judge model of the user-fact mark without turning its user facts lane off. The last pieces of the recall LLM selector are removed: two columns and three admin answer keys. There are four migrations, and this release must replace v0.192.0, not anything older. No setting has to change. A deployment that leaves `STORE_TURNS_ENABLED` off stores no turn; what changes there is the lint of a write of type `conversation` (see Changed). Read the upgrade notes before turning it on.
