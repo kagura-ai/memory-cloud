@@ -89,7 +89,15 @@ async def test_the_run_returns_its_counts() -> None:
         "failed": 0,
         "capped_workspaces": 0,
         "truncated": 0,
+        "stopped_no_provider": 0,
+        "stopped_mark_off": 0,
+        "stopped_judge_failing": 0,
+        "stopped_vector_store": 0,
     }
+    # The job-run recorder publishes every key as it is.
+    from tasks.job_runs import sanitize_counts
+
+    assert sanitize_counts(counts) == counts
 
 
 @pytest.mark.asyncio
