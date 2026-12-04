@@ -14,12 +14,13 @@
 > Changed by #2918 (**experimental**, may change in a minor release): new `me_workspace_slots.py` models for `/api/v1/me/workspace-slots` (below; the routes 404 unless `WORKSPACE_SLOT_SUSPENSION=enforce`); `WorkspaceResponse` gains `slot_suspended` (filled by `GET /workspaces` on every row, false elsewhere and unless enforced); `/auth/me` gains `user.workspace_selection_required` and `/system/info` gains `features.workspace_slots` (plain dicts, outside this enumeration's scope). The refusals (`SLOT-001`..`SLOT-004`) are in `error-responses.md`.
 > Changed by #2950: `/system/info` gains `kagura_public_return_url` (the deployment's `KAGURA_PUBLIC_RETURN_URL`, or `null`; a plain dict, outside this enumeration's scope). No model changes.
 > Changed by #3038: `IndexerStatusResponse` gains the optional `pending_events` (the resource's events after the indexer's offset, `null` when unknown). The worker's run status (`GET /api/v1/sync/installations/{iid}/runs/{run}`, a plain dict, outside this enumeration's scope) gains `index_progress` (`{indexed, total}`). The member's run read (`GET /api/v1/workspaces/{wid}/sync-installations/{iid}/activity/runs/{run}`, `RunDetail` in `models/sync_activity_schemas.py`, outside this enumeration's scope) gains the same optional `index_progress` (`IndexProgress`); its `search.state` stays the signal that a run is done.
+> Changed by #3101: new `context_search_config.py` models (below) for `GET /api/v1/contexts/{context_id}/search-config/diagnosis`, what a context holds as counts: `SearchDiagnosisResponse`, `SearchDiagnosisOrigins`, `SearchDiagnosisTypeCount`, `SearchDiagnosisOtherTypes`, `SearchDiagnosisSample`.
 > Changed by #3022: new `NeverDeliveredCountResponse` (`contexts.py`, below) for `GET /api/v1/contexts/{context_id}/never-delivered-count`, how many of the caller's memories in the context were never delivered. The memory list's `never_delivered` filter is a query parameter (no model change).
 > Changed by #3019: `SleepReportSummary` gains the optional `budget_limited_phases` (`{phase: "skipped" | "cut"}`, derived from the stored phase results; `{}` for a report without such a phase), so the list and the detail (`SleepReportDetail` inherits it) carry it. The detail's `*_result` dicts (untyped pipeline internals) gain the per-phase keys `candidates_considered`, `no_action_reasons` and `budget_cut`, and `merge_retention_result` also holds the `forget_retention` and `measurement_retention` results.
 
 Notes:
 
-- 36 of the 46 route files at the enumeration commit define models (37 of 47 counting the later `share_keys.py` that the Scope line adds); the following 10 define none locally (they reuse models from other modules or return plain dicts): `__init__.py`, `attachments.py`, `connectors_slack.py`, `context_search_config.py`, `invitations.py`, `member_credentials.py`, `resource_ingest.py`, `system_admins.py`, `users.py`, `well_known.py`.
+- 36 of the 46 route files at the enumeration commit define models (37 of 47 counting the later `share_keys.py` that the Scope line adds); the following define none locally (they reuse models from other modules or return plain dicts; 10 at the enumeration commit, before `context_search_config.py` gained its models in #3101): `__init__.py`, `attachments.py`, `connectors_slack.py`, `invitations.py`, `member_credentials.py`, `resource_ingest.py`, `system_admins.py`, `users.py`, `well_known.py`.
 - Three route-file classes subclass an in-scope model rather than `BaseModel` directly and are therefore outside the 212-class grep, but are part of the response surface and noted inline for completeness: `Bm25DriftDetail(Bm25DriftSummary)` (bm25_drift.py L64, adds `context_deleted`, `top_divergent_terms`) and `SleepReportDetail(SleepReportSummary)` (sleep_reports.py L66, adds `context_deleted`, `embedding_calls_made`, `error_message`, and five `*_result: dict` fields), and `ShareKeyCreateResponse(ShareKeyResponse)` (share_keys.py L119, adds the one-time plaintext `share_key`).
 - Field convention: `field_name: type — required|optional (default ...)`. Required = no default in the model definition (Pydantic v2 semantics: `X | None` without a default is still required).
 - Request models are included for completeness and marked `(request model)`; the freeze priority per #622 is the response surface.
@@ -679,6 +680,45 @@ Notes:
 - `count: int` — required (never-delivered memories of the caller in this context)
 - `older_than_days: int` — required (the age threshold the count applied)
 - `exempt_tags: list[str]` — required (tags that keep a memory out of the count, exact match, sorted)
+
+## context_search_config.py
+
+[#3101](https://github.com/kagura-ai/memory-cloud/issues/3101): `GET /api/v1/contexts/{context_id}/search-config/diagnosis`. The search-config routes themselves use `ContextSearchConfigResponse` from `models/schemas.py`.
+
+### SearchDiagnosisResponse (TZAwareBaseModel)
+> What a context holds, as counts, to help choose its search settings.
+- `context_id: UUID` — required
+- `memories: int` — required
+- `origins: SearchDiagnosisOrigins` — required
+- `types: list[SearchDiagnosisTypeCount]` — required (at most 10, count descending, then type)
+- `other_types: SearchDiagnosisOtherTypes` — required
+- `not_embedded: int` — required
+- `text_sample: SearchDiagnosisSample` — required
+
+### SearchDiagnosisOrigins (TZAwareBaseModel)
+> Live memories of the context by where they came from.
+- `remembered: int` — required
+- `resource: int` — required
+- `turn: int` — required
+
+### SearchDiagnosisTypeCount (TZAwareBaseModel)
+> One memory type and its live memories.
+- `type: str` — required
+- `count: int` — required
+
+### SearchDiagnosisOtherTypes (TZAwareBaseModel)
+> The types past the listed ones: how many, and their memories.
+- `types: int` — required
+- `count: int` — required
+
+### SearchDiagnosisSample (TZAwareBaseModel)
+> The text sample: the newest memories not from a connected source.
+- `rows: int` — required
+- `limit: int` — required (200)
+- `content_chars: int` — required (500)
+- `cjk: int` — required
+- `code_like: int` — required
+
 
 ## context_store_turns.py
 

@@ -1000,6 +1000,43 @@ The count is computed on every request (nothing caches it) and is served while t
 
 **Programmatic equivalent:** `GET /api/v1/memory/list?context_id=<id>&never_delivered=true&limit=1` returns the same number as `total` (and the memories themselves without `limit=1`), and so does the MCP `list` tool with `filters={"never_delivered": true}`. `never_delivered=true` needs `context_id` (`422` `never_delivered needs context_id` without it) and ANDs with `q`, `tags`, `type` and `scope`; under it a shared context lists the caller's own memories only.
 
+### GET /api/v1/contexts/{context_id}/search-config/diagnosis
+
+What the context holds, as counts, to help choose its search settings ([#3101](https://github.com/kagura-ai/memory-cloud/issues/3101)). Read-only: it suggests nothing and changes no setting. This is the "Search diagnosis" card under the context's search settings in the web UI (Settings tab, shown to workspace owners and admins).
+
+**Response:**
+
+```json
+{
+  "context_id": "550e8400-e29b-41d4-a716-446655440000",
+  "memories": 1240,
+  "origins": {"remembered": 900, "resource": 300, "turn": 40},
+  "types": [{"type": "note", "count": 700}, {"type": "document", "count": 300}],
+  "other_types": {"types": 4, "count": 240},
+  "not_embedded": 3,
+  "text_sample": {"rows": 200, "limit": 200, "content_chars": 500, "cjk": 61, "code_like": 88}
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `memories` | Live memories of the context (stored conversation turns and memories not indexed yet included) |
+| `origins.turn` | Stored conversation turns (`source` `conversation_turn`) |
+| `origins.resource` | Memories indexed from a connected source: `source` `resource_ingest`, or `source_type` `connector` (a memory the indexer took over keeps its earlier `source`) |
+| `origins.remembered` | Every other memory: written by a client (`remember`, the REST API, imports and the like) |
+| `types` | The ten most common memory types, by count (descending), then by type name |
+| `other_types` | How many further types there are (`types`) and how many memories they hold (`count`) |
+| `not_embedded` | Memories whose embedding has not succeeded (waiting, in progress or failed). The search index holds a memory's dense and keyword vectors together, so search finds no new such memory yet; an edited one waiting for its new embedding is still found by its earlier text |
+| `text_sample.rows` | Memories sampled: the `limit` most recent memories not from a connected source (fewer when the context holds fewer) |
+| `text_sample.limit` | The sample size, 200 |
+| `text_sample.content_chars` | How much content is read per memory: its summary and the first 500 characters of its content |
+| `text_sample.cjk` | Sampled memories with kana or kanji: the text the keyword index splits with its Japanese morphological analyzer. Chinese text counts too |
+| `text_sample.code_like` | Sampled memories with at least one code-like token: an ASCII run of letters and digits, joined by `-`, `_`, `.` or `/`, at least 3 characters long, that mixes letters and digits (`RTX4090`, `gpt-4o`, `v0.193.0`) or holds an `_` (`user_id`). Dates and date-times (`2024-12-04`, `2024-12-04T10:00:00Z`) are not counted. A memory counts once however many such tokens it has |
+
+Memories from a connected source are left out of the sample: their content is the source's document as JSON and their summary is generated, so they would count as code-like by construction. Shares are the client's to compute (`count / memories`, `cjk / rows`). Recall confidence and which side of a hybrid search found a result are not recorded, so the diagnosis does not give them.
+
+Session only, context editor or above (workspace owners and admins included). In a private context it counts the caller's own memories (and those of accounts linked to the caller). The counts are computed on every request (nothing caches them), in two statements read a moment apart, so a write in flight can make them differ by one; the read is served while the workspace is over its capacity. Errors: `401` without a session; `403` for any bearer credential (API key, OAuth access token) and below context editor; the uniform `404` `Context not found` for a context the caller may not read; `503` `search_diagnosis_timeout` ("The search diagnosis took too long. Try again later.") when a statement runs longer than 5 seconds.
+
 ### Stored conversation turns
 
 A context's `store_turns` setting ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091), off by default) lets connected clients store whole conversation turns as memories of type `conversation`. What the setting does, the block clients read and the hook contract are in the [MCP tools reference](mcp-tools.md#stored-conversation-turns). Session or API key (an agent-bound key cannot change it), like the search-config routes.
