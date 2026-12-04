@@ -599,3 +599,26 @@ def test_time_memories_spell_out_the_trigger_the_server_requires(relative):
     assert '`details={"trigger": {"year": 2026, "month": 11, "day": 3}}`' in text
     assert "A plan with no date is a `fact`" in text
     normalize_trigger({"year": 2026, "month": 11, "day": 3})
+
+
+# #3108 review: rules the server text holds only behind the optional guide call
+# stay in both skill copies, so a writer that never calls guide() applies them.
+WRITER_RULES_KEPT_IN_SKILL = (
+    ("`source_uri`", "`source_type`", "vault", "`linked_source_uris`"),
+    ("reusable conclusion", "terms a later search would use"),
+    ("summary` as the safe alternative",),
+    ("`block` only when the call itself does the damage",),
+)
+
+
+@pytest.mark.parametrize("relative", [REMEMBER, CODEX])
+@pytest.mark.parametrize("phrases", WRITER_RULES_KEPT_IN_SKILL)
+def test_remember_keeps_rules_the_guide_alone_would_carry(relative, phrases):
+    text = _flat(relative).replace('`action: "block"`', "`block`")
+    for phrase in phrases:
+        assert phrase in text, phrase
+
+
+def test_remember_says_batch_dedupe_applies_to_every_item():
+    text = _flat(REMEMBER)
+    assert "On `remember_batch` it is a call argument that applies to every item" in text

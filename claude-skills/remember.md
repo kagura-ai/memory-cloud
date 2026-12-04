@@ -28,7 +28,7 @@ If only one context exists, use it. If multiple, pick the one whose name best ma
 
 ### 2. Parse the input
 
-- Extract a clear summary (first sentence or line, 10-500 chars)
+- Write a clear summary (10-500 chars; see **Summary length** below)
 - Determine the appropriate type. The `type` field is a free-form string, but standardize on this vocabulary so `recall(filters={"type": ...})` keeps working:
   - `decision`: Design decisions, architecture choices, rejected alternatives with WHY
   - `pattern`: Implementation patterns, reusable approaches, code examples
@@ -43,7 +43,7 @@ If only one context exists, use it. If multiple, pick the one whose name best ma
 - Importance: the default is 0.5. Set it on the schema's scale (critical 0.9-1.0, useful 0.6-0.8, reference 0.3-0.5): a core principle 1.0, a design decision 0.9.
 - Generate relevant tags (technology, domain, feature area, `issue:#N`), about 6 at most, and write with `tags_normalize=true` (step 3), which stores each tag under the context's established spelling and reports each mapping in `lint` as `tag_normalized`. Do not call `list_tags` before a write. When a `tag_near_duplicate` lint names a stored tag, apply it with `update_memory`, so no spelling variants of the same tag remain.
 
-**The rest is on the server.** The tool's schema and `guide(["remember"])` (one call, when you need it) carry the field formats, the relative-date rule set, how to write a summary for recall, splitting long material, tags, `supersedes`, source tracking and links, the lint codes, the reply and durability, and the tool-guardrail fields. The rules below are only in this skill.
+**The rest is on the server.** The tool's schema and `guide(["remember"])` (one call, when you need it) carry the field formats, the relative-date rule set, how to write a summary for recall, splitting long material, tags, `supersedes`, the source and link field formats, the lint codes, the reply and durability, and the tool-guardrail fields. The rules below are the ones to apply on every write.
 
 **One fact per memory, specifics verbatim.** When the material is a conversation, save first what the user said about themselves and their world — facts, preferences, events, plans, counts, amounts, prices, durations, names — each as its own memory, with every name, number, date, place and quantity exactly as stated (a per-item price and a total are two facts; keep both). Never merge several personal facts into one summary. Save the assistant's suggestions only when they are specific (a named product, a recipe, a place, a figure), not generic advice. A name or value inside a stated fact is the fact itself; contact details, home addresses, and account, card or ID numbers stay out, as do secrets and credentials. Write many items with one `remember_batch` call.
 
@@ -55,7 +55,7 @@ If only one context exists, use it. If multiple, pick the one whose name best ma
 
 **When the fact held.** If the material is dated (a session date, a document date, a meeting date), put that date in `details.observed_at` as a date only, `YYYY-MM-DD` (`"2024-03-07"`, no time or offset, so exact filters and sorting work). Leave it out when the material has no date.
 
-**Summary length.** Best at 100-250 characters; a single stated fact can be shorter (50 characters or more): name who or what it is about so it stands alone.
+**Summary length.** Write the reusable conclusion, not the process, with the terms a later search would use ("JWT expiry caused 401; fixed with refresh token rotation", not "Discussed auth errors in today's meeting"). Best at 100-250 characters; a single stated fact can be shorter (50 characters or more): name who or what it is about so it stands alone.
 
 <!-- SYNC: keep the named-speaker rules and worked example identical in the Remember section of plugins/kagura-memory/skills/kagura-memory/SKILL.md. -->
 
@@ -83,7 +83,8 @@ Use `remember` with the resolved context_id, parsed summary, content, and approp
 
 - `content` (required): only what the summary leaves out (the why, the evidence, numbers, the rejected option); never restate the summary — when the summary holds the whole fact, one short line naming the evidence or source (a PR, a file, a command).
 - `context_summary`: one sentence on when to recall it, not a second summary. Search reads it, so keep it rather than drop it.
-- `dedupe`: leave the default `suggest` (a later recall flags the older near-duplicate as `supersede_candidate`); pass `check` for the one memory you suspect is already stored, which writes nothing on a match and returns `duplicate_candidate` to decide on (guide topic `remember.dedupe`).
+- `source_uri` / `source_type`: when the knowledge comes from a specific file, URL or vault, set `source_uri` (`file:///path/to/note.md`, `vault://my-vault/note`, `https://example.com/page`) and `source_type` (`file` | `url` | `vault` | `api` | `manual`), so `recall(filters={"source_uri_prefix": ...})` finds it; `linked_source_uris` / `linked_memory_ids` link related memories at creation time.
+- `dedupe`: leave the default `suggest` (a later recall flags the older near-duplicate as `supersede_candidate`); pass `check` for the one memory you suspect is already stored, which writes nothing on a match and returns `duplicate_candidate` to decide on (guide topic `remember.dedupe`). On `remember_batch` it is a call argument that applies to every item, so save a suspected duplicate alone with `remember`.
 - `delivery_mode`: leave the default `on_recall`; `always` pins a standing note such as a goal or a standing decision, loaded every session, so pin sparingly (guide topic `remember.delivery`).
 
 ```
@@ -113,8 +114,8 @@ remember(
 )
 ```
 
-- One specific tool call per guardrail. `tool` is a full match on the tool name; `match` is an unanchored regex over the command, the file path, or the compact JSON of the arguments (`on: "result"` matches the tool's output or error instead).
-- `action: "block"` needs `on: "pre"` and a `match` naming at least one literal character; otherwise use `inform`.
+- One specific tool call per guardrail; write the `summary` as the safe alternative, stated as a fact. `tool` is a full match on the tool name; `match` is an unanchored regex over the command, the file path, or the compact JSON of the arguments (`on: "result"` matches the tool's output or error instead).
+- `action: "block"` only when the call itself does the damage; it needs `on: "pre"` and a `match` naming at least one literal character. Otherwise use `inform`.
 - Test the pattern against the command that actually failed before storing it; the server accepts a safe regex subset only and reports the offending construct as `invalid details.tool_trigger: <code>`.
 - `details` is replaced wholesale on `update_memory` — resend `tool_trigger` when you update details, or send `details_patch`, which merges into the stored details.
 
