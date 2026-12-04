@@ -1,6 +1,6 @@
 {
   "name": "kagura-memory",
-  "version": "0.192.0",
+  "version": "0.193.0",
   "description": "Kagura Memory Cloud plugin — restore session context, recall & save durable project knowledge, setup help, an MCP smoke test, and tool-guardrail hooks",
   "author": {
     "name": "Kagura AI, Inc.",
