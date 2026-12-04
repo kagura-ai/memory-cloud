@@ -278,11 +278,20 @@ async def authorize_turn_off(
         )
     except AuthorizationError as exc:
         raise AuthorizationError(OWNER_ONLY_MESSAGE, reason="store_turns_owner_only") from exc
-    # A private context answers its creator (or a linked account of the
-    # creator) only; anyone else got the not-found above.
-    if role != ContextRole.OWNER and context.is_private is not True:
-        raise AuthorizationError(OWNER_ONLY_MESSAGE, reason="store_turns_owner_only")
+    check_turn_off_role(context, role)
     return context
+
+
+def check_turn_off_role(context: Any, role: Any) -> None:
+    """The rule of :func:`authorize_turn_off` on a resolved context and role.
+
+    A private context answers its creator (or a linked account of the
+    creator) only, so whoever reached it may withdraw; elsewhere the owner
+    role is needed."""
+    from auth.workspace_roles import ContextRole
+
+    if role != ContextRole.OWNER and getattr(context, "is_private", None) is not True:
+        raise AuthorizationError(OWNER_ONLY_MESSAGE, reason="store_turns_owner_only")
 
 
 # ----------------------------------------------------------- the enable check

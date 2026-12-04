@@ -33,6 +33,25 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/api/v1/contexts", tags=["contexts"])
 
 
+async def _authorize_turn_off(perm: PermissionService, user: dict, context_id: UUID) -> Context:
+    """``turn_store.authorize_turn_off`` with the resolver call in this module
+    (the slot-suspension route table reads it here)."""
+    try:
+        context, role = await perm.check_context_access(
+            user["user_id"],
+            context_id,
+            required_role=ContextRole.VIEWER,
+            capacity=CapacityPolicy.ALLOWED,
+            key_workspace_id=user.get("api_key_workspace_id"),
+        )
+    except AuthorizationError as exc:
+        raise AuthorizationError(
+            turn_store.OWNER_ONLY_MESSAGE, reason="store_turns_owner_only"
+        ) from exc
+    turn_store.check_turn_off_role(context, role)
+    return context
+
+
 async def _may_change(perm: PermissionService, user: dict, context_id: UUID) -> bool:
     """Whether the caller has the role and the credential to turn it on
     (where it is a web session: ``disabled_reason`` ``web_session``)."""
@@ -53,9 +72,7 @@ async def _may_turn_off(perm: PermissionService, user: dict, context_id: UUID) -
     """Whether the caller has the role and the credential to turn it off (#3104)."""
     try:
         turn_store.require_user_credential()
-        await turn_store.authorize_turn_off(
-            perm, user["user_id"], context_id, key_workspace_id=user.get("api_key_workspace_id")
-        )
+        await _authorize_turn_off(perm, user, context_id)
     except AuthorizationError:
         return False
     return True
@@ -146,9 +163,7 @@ async def update_store_turns(
         "enabled" in fields and body.enabled is False and "turn_retention_days" not in fields
     )
     if turn_off_only:
-        authorised = await turn_store.authorize_turn_off(
-            perm, user_id, context_id, key_workspace_id=user.get("api_key_workspace_id")
-        )
+        authorised = await _authorize_turn_off(perm, user, context_id)
     else:
         try:
             authorised = await perm.check_context_owner(
