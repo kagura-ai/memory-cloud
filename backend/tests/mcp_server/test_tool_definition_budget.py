@@ -37,7 +37,7 @@ from typing import Any
 import pytest
 
 from mcp_server.tools import get_tool_definitions
-from mcp_server.tools._profiles import CORE_TOOLS
+from mcp_server.tools._profiles import CORE_TOOLS, WRITE_TOOLS
 
 SKELETON_PATH = Path(__file__).parent / "fixtures" / "tool_schema_skeleton.json"
 
@@ -106,6 +106,10 @@ FULL_LIST_BUDGET = 111_000  # (#2043, #2044) list_revisions + rollback_session j
 # #3104 removed store_turns_ack (turning store_turns on is web-only) and shortened
 # store_turns' text: the core list shrinks under an unchanged ceiling.
 CORE_LIST_BUDGET = 40_300  # (#3013, #3015) 21 core tools
+# #3107: the ``write`` profile (remember, remember_batch, update_memory, forget),
+# measured 12,199. Pinned so that the four tools a write-only agent pays for do
+# not grow unnoticed.
+WRITE_LIST_BUDGET = 12_400  # (#3107) 4 write tools
 # #2755 named the event fields in recall's Returns line (+49) and added the
 # within-row date rule (+141, already tightened); the rest of the text is pinned
 # or carries meaning, so recall is 4,174 and the core list stays under its
@@ -191,6 +195,12 @@ def test_core_list_stays_within_its_budget():
     core = [tool for tool in get_tool_definitions() if tool["name"] in CORE_TOOL_NAMES]
     assert {tool["name"] for tool in core} == CORE_TOOL_NAMES
     _assert_within(_size(core), CORE_LIST_BUDGET, "the core tools/list")
+
+
+def test_write_list_stays_within_its_budget():
+    write = [tool for tool in get_tool_definitions() if tool["name"] in WRITE_TOOLS]
+    assert {tool["name"] for tool in write} == set(WRITE_TOOLS)
+    _assert_within(_size(write), WRITE_LIST_BUDGET, "the write tools/list")
 
 
 @pytest.mark.parametrize(

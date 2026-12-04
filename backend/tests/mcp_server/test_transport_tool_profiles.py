@@ -451,7 +451,13 @@ async def test_add_tools_is_ignored_next_to_an_allowlist(drive):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "query",
-    [b"profile=core", b"tools=recall", b"profile=no-such-profile", b"add_tools=recall"],
+    [
+        b"profile=core",
+        b"tools=recall",
+        b"profile=no-such-profile",
+        b"add_tools=recall",
+        b"profile=write",  # #3107
+    ],
 )
 async def test_tools_call_ignores_the_profile(monkeypatch, drive, query):
     """A tool outside the listed set stays callable — the existing role checks

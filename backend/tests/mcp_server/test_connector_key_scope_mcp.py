@@ -376,6 +376,21 @@ async def test_a_connector_key_on_the_google_view_gets_its_base_text(scope_mode)
 
 
 @pytest.mark.asyncio
+async def test_a_connector_key_on_the_write_view_gets_its_base_text(scope_mode) -> None:
+    """#3107: the write view's base text, still with no I/O."""
+    from mcp_server.transport import WRITE_INSTRUCTIONS_BASE
+
+    with (
+        as_connector(),
+        patch("mcp_server.transport._read_digest", new=AsyncMock(side_effect=AssertionError)),
+    ):
+        answer = await build_instructions(
+            user_id="u1", query_string=b"profile=write", key_workspace_id=WS, era="stateless"
+        )
+    assert answer == (WRITE_INSTRUCTIONS_BASE, False)
+
+
+@pytest.mark.asyncio
 async def test_log_mode_keeps_the_instructions_reads(scope_mode) -> None:
     scope_mode("log")
     query = f"guardrails={CTX}".encode()

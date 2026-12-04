@@ -32,6 +32,11 @@ annotations of ``_google_profile``; ``add_tools`` cannot bring the two back.
 ``profile=microsoft`` (#2778) is the same view under a second name, for
 Microsoft 365 Copilot: everything that reads "the google view" (the list, the
 instructions, the replies, recall's learning switch) reads both names.
+
+``profile=write`` (#3107) lists the four tools an agent that only saves
+memories calls (``WRITE_TOOLS``), and the server instructions on it name only
+those (``transport.WRITE_INSTRUCTIONS_HOWTO``). Its descriptions and replies
+are the core ones; ``add_tools`` adds to it like to ``core``.
 """
 
 from urllib.parse import parse_qsl
@@ -87,12 +92,21 @@ GOOGLE_TOOLS: tuple[str, ...] = tuple(n for n in CORE_TOOLS if n not in GOOGLE_E
 MICROSOFT_PROFILE = "microsoft"
 GOOGLE_VIEW_PROFILES = frozenset({GOOGLE_PROFILE, MICROSOFT_PROFILE})
 
+# #3107: an agent whose only job is to save memories (an end-of-session writer,
+# a capture hook): the four write tools, about 30% of the core list. Registry
+# order; its size is pinned next to the core list's. The context comes from the
+# prompt, ``?context=`` or the credential's default, since ``list_contexts`` and
+# ``bootstrap`` are not listed (both stay callable: a view, not a boundary).
+WRITE_PROFILE = "write"
+WRITE_TOOLS: tuple[str, ...] = ("remember", "remember_batch", "update_memory", "forget")
+
 # ``None`` = no filter. Insertion order is the order error messages list them in.
 PROFILES: dict[str, tuple[str, ...] | None] = {
     "full": None,
     "core": CORE_TOOLS,
     GOOGLE_PROFILE: GOOGLE_TOOLS,
     MICROSOFT_PROFILE: GOOGLE_TOOLS,
+    WRITE_PROFILE: WRITE_TOOLS,
 }
 
 # What ``tools/list`` returns when the URL selects nothing (#1849). ``full``
@@ -171,6 +185,19 @@ def is_google_view(query_string: bytes | str | None) -> bool:
         return False
     params = _read_params(query_string)
     return "tools" not in params and params.get("profile", "").strip() in GOOGLE_VIEW_PROFILES
+
+
+def is_write_view(query_string: bytes | str | None) -> bool:
+    """Whether this URL's view is the ``write`` profile (#3107).
+
+    Read like ``is_google_view``: ``profile=write`` (trimmed) and no ``tools=``.
+    ``add_tools`` does not change the answer: the four write tools are still
+    listed, so instructions naming them stay true.
+    """
+    if query_string is None:
+        return False
+    params = _read_params(query_string)
+    return "tools" not in params and params.get("profile", "").strip() == WRITE_PROFILE
 
 
 def select_tool_definitions(query_string: bytes | str | None) -> list[dict]:
