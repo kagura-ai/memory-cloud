@@ -213,7 +213,8 @@ commit 後に、re-key した本人の memory の vector payload (`user_id`、su
 
 ## 3. バックアップ retention
 
-- **最大バックアップ齢**: 90 日 (Privacy Policy + 本 runbook で明記)
+- **最大バックアップ齢**: deployment のバックアップ設定 (バックアップの保持期間) で決まる。この repo は値を持たない。Privacy Policy に書く値は、その deployment の設定と一致させる
+- **保存した会話ターン (`store_turns`, #3091 / #3104)**: ターンは通常の `memories` 行 (`source = 'conversation_turn'`) なので、ほかの memory と同じくバックアップに含まれ、erasure や保持期間による削除の後も、バックアップの保持期間が過ぎるまでバックアップの中に残る。本人の会話 (アシスタントの返答を含む全文) がそのまま入っている点に注意する。復元した場合は下の re-apply に加え、保持期間を過ぎたターン (印・ピン留め・ガードレール・時間メモリ・宣言リンクや supersedes リンクのないもの) は次の日次 `turn_retention_sweep` で再び削除される
 - **`erasure_requests` のバックアップ含有**: 必須。`erasure_requests` 行 (pseudonymized) は backup から除外しない
 - **復元時 re-apply hook**: バックアップから DB を復元した場合、`erasure_requests.status='complete'` 行を起点に対応データ (Postgres 行 / Qdrant point / Redis key) を再削除する手順を運用に組み込む。具体的なスクリプトは v0.14.x で別 issue として実装予定 (現状: 復元 SOP の手動チェックリストに項目追加)
 

@@ -340,18 +340,6 @@ def _tag_hints(
     return hints
 
 
-STORE_TURNS_OFF_HINT = (
-    "type 'conversation' is the type of stored conversation turns. This context does "
-    "not store conversation turns, so this was stored as an ordinary memory."
-)
-
-
-def store_turns_off_hint() -> WriteLintHint:
-    """``store_turns_off`` (#3091): a ``conversation`` write to a context whose
-    ``store_turns`` is off was stored as an ordinary memory. Names no tool."""
-    return WriteLintHint(code="store_turns_off", hint=STORE_TURNS_OFF_HINT, subject="conversation")
-
-
 async def lint_write(
     db: AsyncSession,
     *,
@@ -390,8 +378,9 @@ async def lint_write(
             a create passes it; ``update_memory`` lints the row's current state
             and would repeat the hint on every tag edit.
         turn_kind: The write's stored-turn kind (#3091,
-            ``services.turn_store.item_turn_kind``): ``turn`` gets no hints;
-            ``off`` gets ``store_turns_off`` first and no ``user_fact_type``.
+            ``services.turn_store.item_turn_kind``): ``turn`` gets no hints.
+            A ``conversation`` write to a context that does not store turns
+            is refused, not linted (#3104).
 
     Returns:
         Up to ``MAX_HINTS`` hints, or an empty list when the write looks fine —
@@ -402,13 +391,9 @@ async def lint_write(
         # #3091: a stored conversation turn is not written for recall.
         return []
     try:
-        # #3091: first, so MAX_HINTS cannot cut it.
-        hints = [store_turns_off_hint()] if turn_kind == "off" else []
-        hints.extend(_summary_hints(summary))
-        # Ahead of the tag hints, so MAX_HINTS cannot cut it. Not for a
-        # conversation write (the type is the stored-turn type, #3091).
-        if turn_kind != "off":
-            hints.extend(_user_fact_type_hints(summary, memory_type, details))
+        hints = _summary_hints(summary)
+        # Ahead of the tag hints, so MAX_HINTS cannot cut it.
+        hints.extend(_user_fact_type_hints(summary, memory_type, details))
         hints.extend(_event_date_hints(summary, content, details))
 
         tag_list = [t for t in (tags or []) if isinstance(t, str) and t]

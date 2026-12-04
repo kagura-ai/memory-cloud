@@ -214,7 +214,7 @@ Store a new memory with 3-layer architecture (summary, context_summary, details)
 }
 ```
 
-**Type `conversation`** ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091)) is the type of stored conversation turns. It is matched exactly: `Conversation` or a padded spelling is an ordinary memory of an unknown type. In a context whose `store_turns` setting is off, a `conversation` write is an ordinary memory and the write lint carries `store_turns_off`. Where the setting is on, it is stored as a turn in the workspace's turn pool, or refused — see [Stored conversation turns](#stored-conversation-turns) for each answer (`403 FEAT-001` with `store_turns_paused`, `409 RES-002` with `reason: "store_turns_changed"`, `422` for a pin, guardrail, supersede or link on the write, `429 QUOTA-001` with `quota_type` `turn_memories` or `turns_per_day`).
+**Type `conversation`** ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091)) is the type of stored conversation turns. It is matched exactly: `Conversation` or a padded spelling is an ordinary memory of an unknown type. In a context whose `store_turns` setting is off (and in a shared, public, resource or connector context) a `conversation` write is refused: `409 RES-002` with `reason: "store_turns_off"`, nothing stored ([#3104](https://github.com/kagura-ai/memory-cloud/issues/3104); it was stored as an ordinary memory before). A `PATCH` that gives another memory the type `conversation` is refused the same way while the setting is off, and with `422` while it is on. Where the setting is on, it is stored as a turn in the workspace's turn pool, or refused — see [Stored conversation turns](#stored-conversation-turns) for each answer (`403 FEAT-001` with `store_turns_paused`, `409 RES-002` with `reason: "store_turns_changed"`, `422` for a pin, guardrail, supersede or link on the write, `429 QUOTA-001` with `quota_type` `turn_memories` or `turns_per_day`).
 
 **Refused at the workspace's memory limit** (`429 QUOTA-001`, [#3022](https://github.com/kagura-ai/memory-cloud/issues/3022)):
 
@@ -1039,7 +1039,7 @@ Session only, context editor or above (workspace owners and admins included). In
 
 ### Stored conversation turns
 
-A context's `store_turns` setting ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091), off by default) lets connected clients store whole conversation turns as memories of type `conversation`. What the setting does, the block clients read and the hook contract are in the [MCP tools reference](mcp-tools.md#stored-conversation-turns). Session or API key (an agent-bound key cannot change it), like the search-config routes.
+A context's `store_turns` setting ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091), off by default) lets connected clients store whole conversation turns as memories of type `conversation`. What the setting does, the block clients read and the hook contract are in the [MCP tools reference](mcp-tools.md#stored-conversation-turns). Session or API key (an agent-bound key cannot change it), like the search-config routes. Turning it on needs a web session ([#3104](https://github.com/kagura-ai/memory-cloud/issues/3104)): an API key or an OAuth access token can read it and turn it off, not on.
 
 #### GET /api/v1/contexts/{context_id}/store-turns
 
@@ -1062,8 +1062,9 @@ Read access to the context (viewer or above; the uniform `404` otherwise). Serve
   "unjudged_hold_days": 7,
   "can_change": true,
   "disabled_reason": null,
+  "can_turn_off": true,
   "notice": "Turning this on stores every conversation turn ...",
-  "notice_version": "2",
+  "notice_version": "3",
   "also_changed": []
 }
 ```
@@ -1080,17 +1081,18 @@ Read access to the context (viewer or above; the uniform `404` otherwise). Serve
 | `changed_at`, `changed_by` | The last change of the setting (either direction) and who made it; `changed_by` is `null` after a hand-over |
 | `turn_count` | Live stored turns in the context |
 | `unjudged_count` | Of those, turns the user-fact mark has not judged yet ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098)). A daily job judges such turns where the mark runs for the context; the count does not say that it will |
-| `unjudged_hold_days` | The deployment's `TURN_UNJUDGED_HOLD_DAYS`: days past the retention period a turn not judged yet is kept where the mark runs for the context; `0` = removed at the period. The notice (version `2`) names it |
-| `can_change` / `disabled_reason` | Whether this caller could turn it on now, and why not: `permission`, `deployment`, `not_private`, `share_key`, `plan` or `mark_off` (the first failing check; read without locks, the `PUT` decides again) |
-| `notice`, `notice_version` | The notice to show before turning it on, and the version to send back as `ack` |
+| `unjudged_hold_days` | The deployment's `TURN_UNJUDGED_HOLD_DAYS`: days past the retention period a turn not judged yet is kept where the mark runs for the context; `0` = removed at the period. The notice names it |
+| `can_change` / `disabled_reason` | Whether this caller could turn it on now, and why not: `permission`, `deployment`, `not_private`, `share_key`, `plan`, `mark_off` or `web_session` (the caller may, but only from a web session: an API key or an OAuth access token cannot turn it on) — the first failing check; read without locks, the `PUT` decides again |
+| `can_turn_off` | Whether this caller could turn it off: the owner role, or the person whose private context it is whatever their workspace role ([#3104](https://github.com/kagura-ai/memory-cloud/issues/3104)) |
+| `notice`, `notice_version` | The notice to show before turning it on, and the version to send back as `ack` (version `3` since [#3104](https://github.com/kagura-ai/memory-cloud/issues/3104)) |
 | `also_changed` | `PUT` only: other settings the call changed (`user_facts_lane` when turning on turned it on) |
 
 #### PUT /api/v1/contexts/{context_id}/store-turns
 
-Turn the setting on or off, or set the context's retention period. The context owner or a workspace owner/admin (for a private context, its creator or an account linked to the creator), with a user credential. Blocked while the workspace is over its capacity.
+Turn the setting on or off, or set the context's retention period. The context owner or a workspace owner/admin (for a private context, its creator or an account linked to the creator), with a user credential. Turning it on needs a web session. Blocked while the workspace is over its capacity, except a body that only turns it off (`{"enabled": false}`), which is served then too and is also accepted from the person whose private context it is when their workspace role is viewer.
 
 ```json
-{"enabled": true, "ack": "1"}
+{"enabled": true, "ack": "3"}
 ```
 
 | Field | Type | Description |
@@ -1107,6 +1109,7 @@ Refusals, in the order the checks run (nothing is written):
 |--------|------|-------------------------|------|
 | `404` | `RES-001` | — | The caller cannot reach the context |
 | `403` | `AUTH-101` | — | Not the context owner or a workspace owner/admin, or an agent credential |
+| `403` | `AUTH-101` | — | Turning it on with an API key or an OAuth access token: the message names the web setting |
 | `403` | `FEAT-001` | `gate: "deployment"`, `feature: "store_turns"` | The deployment does not store turns, or does not run the user-fact mark |
 | `409` | `RES-002` | `store_turns_private_only` | The context is shared or public, has a `resource_id`, is not of trust tier `trusted`, or is a connector's destination |
 | `409` | `RES-002` | `store_turns_share_key` | A live share key is bound to the context (revoke it first) |

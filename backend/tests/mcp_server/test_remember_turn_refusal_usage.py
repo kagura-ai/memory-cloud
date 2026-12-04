@@ -64,6 +64,18 @@ async def test_a_stored_turn_conflict_is_answered_and_logged_with_its_status():
 
 
 @pytest.mark.asyncio
+async def test_an_off_context_refusal_is_answered_and_logged_with_its_status():
+    """#3104: a conversation write to a context that does not store turns."""
+    usage, reply = await _remember(
+        ConflictError(turn_store.OFF_MESSAGE, reason=turn_store.REASON_OFF)
+    )
+    assert _status(usage) == 409
+    payload = json.loads(reply[0].text)  # type: ignore[index]
+    assert (payload["error"], payload["reason"]) == ("conflict", "store_turns_off")
+    assert "Nothing was stored" in payload["message"]
+
+
+@pytest.mark.asyncio
 async def test_another_conflict_re_raises_and_keeps_its_500_usage_row():
     usage, reply = await _remember(ConflictError("workspace changed", reason="workspace_changed"))
     assert isinstance(reply, ConflictError)

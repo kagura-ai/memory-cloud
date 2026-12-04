@@ -1,14 +1,13 @@
 """#3091: ``update_context(store_turns=...)`` and the block on MCP, on Postgres.
 
-25. ``store_turns=true`` without the version: the notice reply, nothing in the
-    call applied (also ``display_name``); with it: success, the block and
-    ``also_changed``; false: success with the off message; ``store_turns_ack``
-    alone or with ``display_name`` only: ``validation_error``, never
-    ``no_changes``; the google view and an agent credential are refused;
-    ``is_public=true`` on an "on" context is a conflict with ``store_turns_on``
-    and the ``display_name`` of the same call is not applied; turning it on in
-    the call that sets ``is_public`` or a ``resource_id`` is a conflict with
-    ``store_turns_private_only`` and nothing of the call is applied.
+25. #3104: ``store_turns=true`` is refused (``permission_denied`` naming the
+    web setting) and nothing of the call is applied (also ``display_name``,
+    ``is_public``, ``resource_id``); ``store_turns_ack`` is no argument of the
+    tool any more. ``false`` turns it off with the off message, also for the
+    creator whose workspace role is viewer; the google view and an agent
+    credential are refused; ``is_public=true`` on an "on" context is a
+    conflict with ``store_turns_on`` and the ``display_name`` of the same call
+    is not applied.
 26. The google view leaves the block out of a reply.
 
 Not executed in the local unit run — needs the DB container.
@@ -84,119 +83,24 @@ async def _row(world: TurnWorld, ctx: UUID) -> Context:
         return row
 
 
-async def test_the_notice_then_the_change(world: TurnWorld) -> None:
-    owner, ws, ctx = await _setup(world)
-    notice = await _update(
-        world, owner, ws, context_id=str(ctx), store_turns=True, display_name="After"
-    )
-    assert notice["status"] == "notice"
-    assert notice["notice_version"] == turn_store.TURN_NOTICE_VERSION == "2"
-    assert "Turning this on stores" in notice["notice"]
-    row = await _row(world, ctx)
-    assert (row.store_turns, row.display_name) == (False, "Before")
+async def _turn_on(world: TurnWorld, ctx: UUID) -> None:
+    """On, as a web session leaves it (the MCP tool cannot turn it on)."""
+    from sqlalchemy import update
 
-    done = await _update(
-        world,
-        owner,
-        ws,
-        context_id=str(ctx),
-        store_turns=True,
-        store_turns_ack=turn_store.TURN_NOTICE_VERSION,
-    )
-    assert done["status"] == "success", done
-    assert done["store_turns"]["enabled"] is True and done["store_turns"]["send"] is True
-    assert done["also_changed"] == ["user_facts_lane"]
-    assert (await _row(world, ctx)).store_turns is True
-
-    off = await _update(world, owner, ws, context_id=str(ctx), store_turns=False)
-    assert off["status"] == "success"
-    assert "Stored turns stay until their retention period ends" in off["message"]
-    assert "store_turns" not in off
-    assert (await _row(world, ctx)).store_turns is False
-
-
-@pytest.mark.parametrize("extra", [{}, {"display_name": "After"}])
-async def test_an_ack_alone_is_a_validation_error(world: TurnWorld, extra) -> None:
-    owner, ws, ctx = await _setup(world)
-    reply = await _update(
-        world,
-        owner,
-        ws,
-        context_id=str(ctx),
-        store_turns_ack=turn_store.TURN_NOTICE_VERSION,
-        **extra,
-    )
-    assert reply["error"] == "validation_error"
-    assert (await _row(world, ctx)).display_name == "Before"
-
-
-async def test_the_google_view_is_refused(world: TurnWorld) -> None:
-    owner, ws, ctx = await _setup(world)
-    with patch("mcp_server.tools._google_profile.google_mode_active", return_value=True):
-        reply = await _update(
-            world,
-            owner,
-            ws,
-            context_id=str(ctx),
-            store_turns=True,
-            store_turns_ack=turn_store.TURN_NOTICE_VERSION,
-        )
-    assert reply["error"] == "validation_error"
-    assert reply["message"] == "store_turns cannot be changed on this connection."
-    assert (await _row(world, ctx)).store_turns is False
-
-
-async def test_an_agent_credential_is_refused(world: TurnWorld) -> None:
-    owner, ws, ctx = await _setup(world)
-    with patch.object(turn_store, "_agent_scope", return_value=object()):
-        reply = await _update(
-            world,
-            owner,
-            ws,
-            context_id=str(ctx),
-            store_turns=True,
-            store_turns_ack=turn_store.TURN_NOTICE_VERSION,
-        )
-    assert reply["error"] == "permission_denied"
-    assert (await _row(world, ctx)).store_turns is False
-
-
-async def test_public_on_an_on_context_is_a_conflict(world: TurnWorld) -> None:
-    owner, ws, ctx = await _setup(world)
-    await _update(
-        world,
-        owner,
-        ws,
-        context_id=str(ctx),
-        store_turns=True,
-        store_turns_ack=turn_store.TURN_NOTICE_VERSION,
-    )
-    reply = await _update(
-        world, owner, ws, context_id=str(ctx), is_public=True, display_name="After"
-    )
-    assert reply["error"] == "conflict", reply
-    assert reply["reason"] == "store_turns_on"
-    row = await _row(world, ctx)
-    assert (row.is_public, row.display_name) == (False, "Before")
+    await world.execute(update(Context).where(Context.id == ctx).values(store_turns=True))
 
 
 @pytest.mark.parametrize(
-    "extra", [{"is_public": True}, {"resource_id": "turns-slug"}], ids=["public", "resource"]
+    "extra",
+    [{}, {"display_name": "After"}, {"is_public": True}, {"resource_id": "turns-slug"}],
+    ids=["alone", "display_name", "public", "resource"],
 )
-async def test_turning_on_with_public_or_a_resource_id_in_one_call(world: TurnWorld, extra) -> None:
+async def test_turning_on_is_refused(world: TurnWorld, extra) -> None:
     owner, ws, ctx = await _setup(world)
-    reply = await _update(
-        world,
-        owner,
-        ws,
-        context_id=str(ctx),
-        store_turns=True,
-        store_turns_ack=turn_store.TURN_NOTICE_VERSION,
-        display_name="After",
-        **extra,
-    )
-    assert reply["error"] == "conflict", reply
-    assert reply["reason"] == "store_turns_private_only"
+    reply = await _update(world, owner, ws, context_id=str(ctx), store_turns=True, **extra)
+    assert reply["error"] == "permission_denied", reply
+    assert "web UI" in reply["message"]
+    assert "turn it off" in reply["message"]
     row = await _row(world, ctx)
     assert (row.store_turns, row.is_public, row.resource_id, row.display_name) == (
         False,
@@ -204,6 +108,74 @@ async def test_turning_on_with_public_or_a_resource_id_in_one_call(world: TurnWo
         None,
         "Before",
     )
+
+
+async def test_the_ack_is_no_argument_any_more() -> None:
+    from mcp_server.tools._arg_coercion import find_unknown_arguments
+
+    unknown = find_unknown_arguments(
+        "update_context", {"context_id": "x", "store_turns": True, "store_turns_ack": "3"}
+    )
+    assert unknown is not None
+    assert unknown["unknown_arguments"] == ["store_turns_ack"]
+
+
+async def test_turning_off(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    await _turn_on(world, ctx)
+    off = await _update(world, owner, ws, context_id=str(ctx), store_turns=False)
+    assert off["status"] == "success", off
+    assert "New conversation turns are refused from now on" in off["message"]
+    assert "stay until you delete them" in off["message"]
+    assert "store_turns" not in off
+    assert (await _row(world, ctx)).store_turns is False
+
+
+async def test_a_viewer_creator_can_turn_it_off(world: TurnWorld) -> None:
+    """#3104: the person whose private context it is can always withdraw."""
+    owner = await world.user()
+    ws = await world.workspace(owner)
+    viewer = await world.user()
+    await world.member(ws, viewer, role="viewer")
+    ctx = await world.context(ws, viewer, display_name="Before")
+    await _turn_on(world, ctx)
+
+    refused = await _update(world, viewer, ws, context_id=str(ctx), display_name="After")
+    assert refused["error"] == "permission_denied"
+    off = await _update(world, viewer, ws, context_id=str(ctx), store_turns=False)
+    assert off["status"] == "success", off
+    assert (await _row(world, ctx)).store_turns is False
+
+
+async def test_the_google_view_is_refused(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    await _turn_on(world, ctx)
+    with patch("mcp_server.tools._google_profile.google_mode_active", return_value=True):
+        reply = await _update(world, owner, ws, context_id=str(ctx), store_turns=False)
+    assert reply["error"] == "validation_error"
+    assert reply["message"] == "store_turns cannot be changed on this connection."
+    assert (await _row(world, ctx)).store_turns is True
+
+
+async def test_an_agent_credential_is_refused(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    await _turn_on(world, ctx)
+    with patch.object(turn_store, "_agent_scope", return_value=object()):
+        reply = await _update(world, owner, ws, context_id=str(ctx), store_turns=False)
+    assert reply["error"] == "permission_denied"
+    assert (await _row(world, ctx)).store_turns is True
+
+
+async def test_public_on_an_on_context_is_a_conflict(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    await _turn_on(world, ctx)
+    reply = await _update(
+        world, owner, ws, context_id=str(ctx), is_public=True, display_name="After"
+    )
+    assert reply["error"] == "conflict", reply
+    assert reply["reason"] == "store_turns_on"
+    row = await _row(world, ctx)
+    assert (row.is_public, row.display_name) == (False, "Before")
 
 
 async def test_the_google_view_drops_the_block() -> None:

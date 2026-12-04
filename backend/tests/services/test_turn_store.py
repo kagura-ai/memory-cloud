@@ -159,6 +159,168 @@ class TestItemTurnKind:
             assert item_turn_kind(state, memory_type) == "ordinary"
 
 
+# ------------------------------------------------------------------ 3b
+
+
+class TestTheOffState:
+    """#3104: a ``conversation`` write while the setting is off is refused,
+    and an edit does not move a memory into or out of the turn class."""
+
+    def test_raise_off(self) -> None:
+        with pytest.raises(ConflictError) as exc:
+            turn_store.raise_off()
+        assert exc.value.details["reason"] == "store_turns_off"
+        assert "does not store conversation turns" in exc.value.message
+        assert "Nothing was stored" in exc.value.message
+        assert "web UI" in exc.value.message
+
+    @staticmethod
+    def _memory(**over) -> SimpleNamespace:
+        values = {"source": None, "type": "note", "context_id": uuid4()}
+        values.update(over)
+        return SimpleNamespace(**values)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("new_type", [None, "note", "fact", "time", "Conversation"])
+    async def test_other_types_read_nothing(self, new_type) -> None:
+        await turn_store.check_type_change(_no_query_db(), self._memory(), new_type)
+
+    @pytest.mark.asyncio
+    async def test_a_turn_row_may_take_any_type_and_back(self) -> None:
+        turn = self._memory(source="conversation_turn", type="time")
+        await turn_store.check_type_change(_no_query_db(), turn, "conversation")
+
+    @pytest.mark.asyncio
+    async def test_a_row_that_has_the_type_keeps_it(self) -> None:
+        # A row stored as an ordinary memory before #3104 keeps its type.
+        legacy = self._memory(type="conversation")
+        await turn_store.check_type_change(_no_query_db(), legacy, "conversation")
+
+    @pytest.mark.asyncio
+    async def test_to_conversation_while_off_is_store_turns_off(self) -> None:
+        with (
+            patch.object(turn_store, "still_on", AsyncMock(return_value=False)),
+            pytest.raises(ConflictError) as exc,
+        ):
+            await turn_store.check_type_change(MagicMock(), self._memory(), "conversation")
+        assert exc.value.details["reason"] == "store_turns_off"
+
+    @pytest.mark.asyncio
+    async def test_to_conversation_while_on_is_a_validation_error(self) -> None:
+        with (
+            patch.object(turn_store, "still_on", AsyncMock(return_value=True)),
+            pytest.raises(ValueError, match="only when it is written"),
+        ):
+            await turn_store.check_type_change(MagicMock(), self._memory(), "conversation")
+
+    def test_a_turn_is_replaced_by_a_turn_only(self) -> None:
+        turn = self._memory(source="conversation_turn", type="conversation")
+        ordinary = self._memory()
+        turn_store.check_turn_replacement([turn], "conversation")
+        turn_store.check_turn_replacement([ordinary], "note")
+        turn_store.check_turn_replacement([], "note")
+        with pytest.raises(ValueError, match="replacement is a turn too"):
+            turn_store.check_turn_replacement([ordinary, turn], "note")
+
+
+class TestTheWebSession:
+    """#3104: who counts as a web session (``auth.programmatic_workspace_auth``)."""
+
+    @pytest.mark.parametrize(
+        ("user", "expected"),
+        [
+            ({"user_id": "u", "sub": "u"}, True),
+            ({"user_id": "u", "api_key_workspace_id": None, "api_key_prefix": "k"}, False),
+            ({"user_id": "u", "oauth_scope": "memory:read memory:write"}, False),
+            ({"user_id": "u", "sub": "u", "api_key_workspace_id": None}, False),
+            ({"user_id": "u", "sub": "u", "oauth_scope": "memory:write"}, False),
+            ({"user_id": "u"}, False),
+        ],
+    )
+    def test_is_web_session(self, user, expected) -> None:
+        assert turn_store.is_web_session(user) is expected
+
+    def test_the_refusal_names_the_web_setting(self) -> None:
+        from utils.exceptions import AuthorizationError
+
+        with pytest.raises(AuthorizationError) as exc:
+            turn_store.refuse_enable_without_web_session()
+        assert exc.value.reason == "store_turns_web_session"
+        assert "web UI" in exc.value.message
+        assert "turn it off" in exc.value.message
+
+
+@pytest.mark.asyncio
+class TestAuthorizeTurnOff:
+    """#3104: withdrawal for the owner role and for the person whose private
+    context it is, whatever their workspace role; served under the capacity lock."""
+
+    @staticmethod
+    def _perm(role: str, *, is_private: bool) -> MagicMock:
+        perm = MagicMock()
+        perm.check_context_access = AsyncMock(return_value=(_context(is_private=is_private), role))
+        return perm
+
+    async def test_a_viewer_creator_of_a_private_context(self) -> None:
+        from auth.workspace_roles import ContextRole
+        from services.capacity_lock import CapacityPolicy
+
+        perm = self._perm(ContextRole.VIEWER, is_private=True)
+        await turn_store.authorize_turn_off(perm, "u", uuid4(), key_workspace_id=None)
+        kwargs = perm.check_context_access.call_args.kwargs
+        assert kwargs["required_role"] == ContextRole.VIEWER
+        assert kwargs["capacity"] == CapacityPolicy.ALLOWED
+
+    async def test_a_viewer_of_a_shared_context_is_refused(self) -> None:
+        from auth.workspace_roles import ContextRole
+        from utils.exceptions import AuthorizationError
+
+        perm = self._perm(ContextRole.VIEWER, is_private=False)
+        with pytest.raises(AuthorizationError) as exc:
+            await turn_store.authorize_turn_off(perm, "u", uuid4(), key_workspace_id=None)
+        assert exc.value.reason == "store_turns_owner_only"
+
+    async def test_the_owner_role(self) -> None:
+        from auth.workspace_roles import ContextRole
+
+        perm = self._perm(ContextRole.OWNER, is_private=False)
+        await turn_store.authorize_turn_off(perm, "u", uuid4(), key_workspace_id=None)
+
+
+@pytest.mark.asyncio
+class TestTheStatusReason:
+    async def _status(self, **kw) -> dict:
+        db = MagicMock()
+        settings = SimpleNamespace(
+            turn_retention_days=30, turn_tombstone_grace_days=7, turn_unjudged_hold_days=7
+        )
+        with (
+            patch.object(turn_store, "enable_blocker", AsyncMock(return_value=kw.pop("blocker"))),
+            patch("services.memory_counts.count_turns_in_context", AsyncMock(return_value=(0, 0))),
+            patch("config.settings.get_settings", return_value=settings),
+        ):
+            context = _context(
+                store_turns=False, store_turns_changed_at=None, store_turns_changed_by=None
+            )
+            return await turn_store.store_turns_status(db, context, **kw)
+
+    async def test_web_session_after_the_enable_checks(self) -> None:
+        status = await self._status(blocker=None, can_change_role=True, web_session=False)
+        assert status["can_change"] is False
+        assert status["disabled_reason"] == "web_session"
+
+    async def test_an_enable_check_comes_first(self) -> None:
+        status = await self._status(blocker="share_key", can_change_role=True, web_session=False)
+        assert status["disabled_reason"] == "share_key"
+
+    async def test_a_web_session(self) -> None:
+        status = await self._status(
+            blocker=None, can_change_role=True, web_session=True, can_turn_off=True
+        )
+        assert status["can_change"] is True and status["disabled_reason"] is None
+        assert status["can_turn_off"] is True
+
+
 # ------------------------------------------------------------------ 4
 
 
@@ -314,25 +476,23 @@ class TestMarkBlocker:
 
 class TestTheNotice:
     def test_version(self) -> None:
-        # #3098: version 2 names the hold for turns the mark has not judged.
-        assert turn_store.TURN_NOTICE_VERSION == "2"
+        # #3098: version 2 named the hold; #3104: version 3 names what is
+        # stored and what is kept exactly.
+        assert turn_store.TURN_NOTICE_VERSION == "3"
 
     def test_the_hold_is_named_when_above_zero(self) -> None:
         text = turn_store.turn_notice_text(17, 4, 7)
         lines = text.splitlines()
-        assert len(lines) == 5
-        assert lines[2] == (
-            "Turns that are not marked that way, pinned or linked are removed 17 days after "
-            "they were stored, or up to 7 days later while the judge model has not judged "
-            "them yet, and erased 4 days after removal. Marked turns are kept until you "
-            "delete them."
+        assert len(lines) == 7
+        assert lines[4] == (
+            "Other turns are deleted 17 days after they were stored. A turn the model has "
+            "not judged yet can stay up to 7 more days so that it is judged first. Deleted "
+            "turns are erased up to 4 days later."
         )
 
-    def test_without_a_hold_the_third_paragraph_is_the_version_1_one(self) -> None:
-        assert turn_store.turn_notice_text(17, 4, 0).splitlines()[2] == (
-            "Turns that are not marked that way, pinned or linked are removed 17 days after "
-            "they were stored and erased 4 days later. Marked turns are kept until you "
-            "delete them."
+    def test_without_a_hold_the_retention_paragraph_names_none(self) -> None:
+        assert turn_store.turn_notice_text(17, 4, 0).splitlines()[4] == (
+            "Other turns are deleted 17 days after they were stored and erased up to 4 days later."
         )
         assert turn_store.turn_notice_text(17, 4) == turn_store.turn_notice_text(17, 4, 0)
 
@@ -343,7 +503,68 @@ class TestTheNotice:
         with patch("config.settings.get_settings", return_value=settings):
             assert turn_store.unjudged_hold_days() == 5
             text = turn_store.notice_for(_context(turn_retention_days=12))
-        assert "removed 12 days after they were stored, or up to 5 days later" in text
+        assert "deleted 12 days after they were stored. A turn the model" in text
+        assert "up to 5 more days" in text
+
+    def test_both_sides_are_stored_as_sent(self) -> None:
+        first = turn_store.turn_notice_text(30, 7).splitlines()[0]
+        assert "the text of both your messages and the assistant's replies" in first
+        assert "exactly" not in first
+        assert "Nothing is masked" in first
+
+    def test_secrets_and_sensitive_information(self) -> None:
+        second = turn_store.turn_notice_text(30, 7).splitlines()[1]
+        assert "sensitive personal information" in second
+        assert "Do not put passwords or other secrets" in second
+
+    def test_the_judgement_is_turned_on_for_the_context(self) -> None:
+        third = turn_store.turn_notice_text(30, 7).splitlines()[2]
+        # #3104 review: no count (a daily job judges what the write did not;
+        # an edit is judged again); the whole context, not only its turns.
+        assert "once" not in third
+        assert "after it is stored (or by a daily job later" in third
+        assert "again when its text is edited" in third
+        assert "turns that judgement on for the whole context" in third
+        assert "its other memories are judged too" in third
+        assert "recall gains a group of facts about you" in third
+
+    def test_the_kept_turns_follow_the_retention_predicate(self) -> None:
+        """#3104: the kept list is the one ``removable_predicate`` keeps: the
+        mark, a pin, a guardrail, type ``time``, a declared or supersedes edge."""
+        import inspect
+
+        from services import turn_retention
+
+        source = inspect.getsource(turn_retention.removable_predicate)
+        for kept in (
+            "Memory.user_fact.is_not(True)",
+            "not_pinned_predicate()",
+            "not_tool_triggered_predicate()",
+            "Memory.type != MEMORY_TYPE_TIME",
+            "_keeping_edge(NeuralMemoryEdge.src_id)",
+            "_keeping_edge(NeuralMemoryEdge.dst_id)",
+        ):
+            assert kept in source
+        kept_line = turn_store.turn_notice_text(30, 7).splitlines()[3]
+        assert kept_line.startswith("Some turns are kept until you delete them: ")
+        for phrase in (
+            "turns judged to state a fact about you",
+            "pinned turns",
+            "guardrails",
+            "Time Memories",
+            "a declared link or a supersedes link",
+            "recall can return any of them",
+            "they are listed when a tool asks for them",
+            "also come back in recall's group of facts about you",
+        ):
+            assert phrase in kept_line
+
+    def test_turning_off_refuses_new_turns(self) -> None:
+        last = turn_store.turn_notice_text(30, 7).splitlines()[-1]
+        assert "new turns are refused from then on" in last
+        assert "deletes nothing" in last
+        assert "the kept turns listed above stay until you delete them" in last
+        assert "the other stored turns are deleted at the end of their retention period" in last
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("hold", [0, 5])
@@ -369,9 +590,9 @@ class TestTheNotice:
 
     def test_the_text_carries_both_numbers(self) -> None:
         text = turn_store.turn_notice_text(17, 4)
-        assert "removed 17 days after" in text
-        assert "erased 4 days later" in text
-        assert len(text.splitlines()) == 5
+        assert "deleted 17 days after" in text
+        assert "erased up to 4 days later" in text
+        assert len(text.splitlines()) == 7
 
 
 def test_require_user_credential() -> None:

@@ -92,11 +92,15 @@ logger = logging.getLogger(__name__)
 _struct_logger = get_logger(__name__)
 
 
+_TURN_WRITE_REASONS = frozenset({"store_turns_changed", "store_turns_off"})
+
+
 def is_stored_turn_refusal(exc: BaseException) -> bool:
-    """#3091: a refusal of a conversation write (``store_turns_paused``, or
-    the conflict of a write a turn-off overtook)."""
+    """#3091: a refusal of a conversation write (``store_turns_paused``, the
+    conflict of a write a turn-off overtook, or, #3104, a ``conversation``
+    write or type change to a context that does not store turns)."""
     details = getattr(exc, "details", None) or {}
-    return "store_turns_paused" in details or details.get("reason") == "store_turns_changed"
+    return "store_turns_paused" in details or details.get("reason") in _TURN_WRITE_REASONS
 
 
 # #1743: recall_upcoming / recall_nearby with include_details=true. Items keep

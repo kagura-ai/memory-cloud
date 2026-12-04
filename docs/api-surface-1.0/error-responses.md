@@ -458,7 +458,8 @@ of their own per workspace. Its refusals:
   with the plan keys). The deployment refusals of turning the setting on and of a paused write name
   `feature: "store_turns"`. Nothing was stored.
 - `RES-002` / 409 with `details.reason`: `store_turns_changed` (a turn write met a concurrent
-  turn-off; nothing was stored); on `PUT /contexts/{id}/store-turns` `store_turns_private_only`,
+  turn-off; nothing was stored); `store_turns_off` (#3104: a `conversation` write, or an edit
+  giving a memory that type, to a context that does not store turns; nothing was stored); on `PUT /contexts/{id}/store-turns` `store_turns_private_only`,
   `store_turns_share_key`, `store_turns_mark_off` and `store_turns_notice_required` (with `notice`
   and `notice_version`); and `store_turns_on` / `stored_turns_remain` on the changes a context that
   stores turns or still holds them may not make (sharing, publishing, a `resource_id`, a connector

@@ -2,10 +2,16 @@
 
 29. On (``turn``): ``source`` stamped, the tombstone set, the turn gates and
     not the memory gates, no duplicate check with ``dedupe="check"``, no lint.
-30. Off: an ordinary memory with ``store_turns_off`` first and no
-    ``user_fact_type``; the type ``Conversation`` in an on and an off context
-    is an ordinary unknown type (``user_fact_type`` fires, no
-    ``store_turns_off``).
+30. Off (#3104): refused with ``store_turns_off``, no row, neither day
+    counter moved; a shared context alike; in a batch the item fails the
+    batch with its index before either counter is reserved. The type
+    ``Conversation`` in an on and an off context is an ordinary unknown type
+    (``user_fact_type`` fires).
+30b. Edits (#3104): ``update_memory`` / PATCH giving an ordinary memory the
+    type ``conversation`` is refused (``store_turns_off`` while off, a
+    validation error while on); a stored turn stays a turn whatever type an
+    edit gives it; an ``external_id`` replacement of a turn by another type
+    is refused.
 31. Paused (deployment, plan): refused with ``store_turns_paused``, no row,
     neither day counter moved.
 32. Another type in an on context: the state is never read.
@@ -145,15 +151,33 @@ async def test_a_turn_is_stamped_and_takes_the_turn_gates(world: TurnWorld, avai
 # ---------------------------------------------------------------- 30
 
 
-async def test_off_is_an_ordinary_memory_with_the_lint(world: TurnWorld, available) -> None:
+@pytest.mark.parametrize("shared", [False, True])
+async def test_off_is_refused_and_stores_nothing(world: TurnWorld, available, shared) -> None:
     owner, ws, ctx = await _setup(world, on=False)
-    response = await _remember(world, owner, ctx, _turn(summary=_USER_FACT_SUMMARY))
-    row = await _row(world, response.memory_id)
-    assert row.source != TURN_SOURCE
-    codes = [h.code for h in response.lint]
-    assert codes[0] == "store_turns_off"
-    assert "user_fact_type" not in codes
-    assert await _counters(world, ws) == (1, 0)
+    if shared:
+        await world.execute(update(Context).where(Context.id == ctx).values(is_private=False))
+    with pytest.raises(ConflictError) as exc:
+        await _remember(world, owner, ctx, _turn(summary=_USER_FACT_SUMMARY))
+    assert exc.value.details["reason"] == "store_turns_off"
+    assert "Nothing was stored" in exc.value.message
+    assert await _rows(world, ctx) == []
+    assert await _counters(world, ws) == (0, 0)
+
+
+async def test_an_off_item_fails_the_batch_before_the_counters(world: TurnWorld, available) -> None:
+    owner, ws, ctx = await _setup(world, on=False)
+    with patch.object(QuotaService, "reserve_memories_per_day", new=AsyncMock()) as reserve:
+        async with world.maker() as db:
+            with pytest.raises(BatchItemError) as exc:
+                await MemoryService(db).remember_many(
+                    [_turn(type="note"), _turn()], user_id=owner, current_context_id=ctx
+                )
+    assert exc.value.index == 1
+    assert isinstance(exc.value.cause, ConflictError)
+    assert exc.value.cause.details["reason"] == "store_turns_off"
+    reserve.assert_not_awaited()
+    assert await _rows(world, ctx) == []
+    assert await _counters(world, ws) == (0, 0)
 
 
 @pytest.mark.parametrize("on", [True, False])
@@ -167,6 +191,107 @@ async def test_another_spelling_is_an_unknown_type(world: TurnWorld, available, 
     codes = [h.code for h in response.lint]
     assert "store_turns_off" not in codes
     assert "user_fact_type" in codes
+
+
+# ---------------------------------------------------------------- 30b
+
+
+async def _update(world: TurnWorld, user: str, ctx: UUID, **fields):
+    from models.schemas import UpdateMemoryRequest
+
+    async with world.maker() as db:
+        with patch.object(MemoryService, "_update_sync_qdrant_payload", new=AsyncMock()):
+            return await MemoryService(db).update_memory(
+                UpdateMemoryRequest(**fields), user, current_context_id=ctx
+            )
+
+
+async def _patch(world: TurnWorld, user: str, memory_id: UUID, **fields):
+    from models.schemas import PatchMemoryRequest
+
+    async with world.maker() as db:
+        with patch.object(MemoryService, "_patch_sync_qdrant_payload", new=AsyncMock()):
+            return await MemoryService(db).patch_memory(
+                memory_id, PatchMemoryRequest(**fields), user
+            )
+
+
+@pytest.mark.parametrize("via", ["update", "patch"])
+async def test_an_edit_to_conversation_while_off(world: TurnWorld, available, via) -> None:
+    owner, _ws, ctx = await _setup(world, on=False)
+    memory_id = await world.memory(ctx)
+    with pytest.raises(ConflictError) as exc:
+        if via == "update":
+            await _update(world, owner, ctx, memory_id=memory_id, type="conversation")
+        else:
+            await _patch(world, owner, memory_id, type="conversation")
+    assert exc.value.details["reason"] == "store_turns_off"
+    assert (await _row(world, memory_id)).type == "note"
+
+
+@pytest.mark.parametrize("via", ["update", "patch"])
+async def test_an_edit_to_conversation_while_on(world: TurnWorld, available, via) -> None:
+    owner, _ws, ctx = await _setup(world, on=True)
+    memory_id = await world.memory(ctx)
+    with pytest.raises(ValueError, match="only when it is written"):
+        if via == "update":
+            await _update(world, owner, ctx, memory_id=memory_id, type="conversation")
+        else:
+            await _patch(world, owner, memory_id, type="conversation")
+    row = await _row(world, memory_id)
+    assert row.type == "note" and row.source != TURN_SOURCE
+
+
+async def test_a_turn_stays_a_turn_whatever_its_type(world: TurnWorld, available) -> None:
+    owner, _ws, ctx = await _setup(world, on=True)
+    turn = await _remember(world, owner, ctx, _turn())
+    await _update(world, owner, ctx, memory_id=turn.memory_id, type="fact")
+    row = await _row(world, turn.memory_id)
+    assert (row.type, row.source) == ("fact", TURN_SOURCE)
+    # Back to conversation, also after the setting was turned off.
+    await world.execute(update(Context).where(Context.id == ctx).values(store_turns=False))
+    await _patch(world, owner, turn.memory_id, type="conversation")
+    row = await _row(world, turn.memory_id)
+    assert (row.type, row.source) == ("conversation", TURN_SOURCE)
+
+
+async def test_a_turn_is_not_replaced_by_another_type(world: TurnWorld, available) -> None:
+    owner, _ws, ctx = await _setup(world, on=True)
+    turn = await _remember(world, owner, ctx, _turn(details={"resource_id": "s1:3"}))
+    with pytest.raises(ValueError, match="replacement is a turn too"):
+        await _update(
+            world,
+            owner,
+            ctx,
+            external_id="s1:3",
+            summary="The user asked.",
+            content="x",
+            type="note",
+        )
+    rows = await _rows(world, ctx)
+    assert [(r.id, r.source, r.deleted_at) for r in rows] == [(turn.memory_id, TURN_SOURCE, None)]
+
+
+async def test_an_off_context_refuses_the_retry_of_a_turn(world: TurnWorld, available) -> None:
+    """A client that retries a turn by external_id after the setting was
+    turned off gets ``store_turns_off``; the stored turn is left as it is."""
+    owner, ws, ctx = await _setup(world, on=True)
+    turn = await _remember(world, owner, ctx, _turn(details={"resource_id": "s1:4"}))
+    await world.execute(update(Context).where(Context.id == ctx).values(store_turns=False))
+    with pytest.raises(ConflictError) as exc:
+        await _update(
+            world,
+            owner,
+            ctx,
+            external_id="s1:4",
+            summary="The user asked.",
+            content="x",
+            type="conversation",
+        )
+    assert exc.value.details["reason"] == "store_turns_off"
+    rows = await _rows(world, ctx)
+    assert [(r.id, r.deleted_at) for r in rows] == [(turn.memory_id, None)]
+    assert await _counters(world, ws) == (0, 1)
 
 
 # ---------------------------------------------------------------- 31

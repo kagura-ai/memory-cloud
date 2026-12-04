@@ -621,8 +621,8 @@ class _PreparedRemember:
     context_id_str: str
     tag_hints: list[WriteLintHint]
     embedding_scheduled: bool = False
-    # #3091: services.turn_store.item_turn_kind of the write ("ordinary",
-    # "off" or "turn"; "paused" is refused in preparation).
+    # #3091: services.turn_store.item_turn_kind of the write ("ordinary" or
+    # "turn"; "off" and "paused" are refused in preparation, #3104).
     turn_kind: str = "ordinary"
 
 
@@ -1517,8 +1517,8 @@ class MemoryService:
         caller computed it once for a batch (#3091).
 
         Stored conversation turns (#3091): a request of type exactly
-        ``conversation`` takes the context's turn state. ``paused`` is refused
-        here (after the checks every write passes, before the duplicate check
+        ``conversation`` takes the context's turn state. ``off`` (#3104) and
+        ``paused`` are refused here (after the checks every write passes, before the duplicate check
         and every quota); ``turn`` skips the duplicate check, takes the turn
         pool's gates instead of the memory ones, reads the setting again
         under the workspace row lock that gate took, and is stamped
@@ -1583,6 +1583,10 @@ class MemoryService:
             if turn_state is None:
                 turn_state = await turn_store.context_turn_state(self.db, context)
             turn_kind = turn_store.item_turn_kind(turn_state, request.type)
+            if turn_kind == "off":
+                # #3104: refused, nothing stored (it was an ordinary memory
+                # with the store_turns_off lint before).
+                turn_store.raise_off()
             if turn_kind == "paused":
                 await turn_store.raise_paused(self.db, context, turn_state.reason)
             if turn_kind == "turn":
@@ -1949,11 +1953,14 @@ class MemoryService:
             turn_store.item_turn_kind(turn_state, r.type) if turn_state is not None else "ordinary"
             for r in requests
         ]
-        if turn_state is not None and "paused" in kinds:
-            # A paused item is refused before the duplicate checks and both
-            # day counters: nothing is reserved or charged for the batch.
-            index = kinds.index("paused")
+        if turn_state is not None and ("off" in kinds or "paused" in kinds):
+            # An off (#3104) or paused item is refused before the duplicate
+            # checks and both day counters: nothing is reserved or charged
+            # for the batch, and nothing is stored.
+            index = next(i for i, kind in enumerate(kinds) if kind in ("off", "paused"))
             try:
+                if kinds[index] == "off":
+                    turn_store.raise_off()
                 await turn_store.raise_paused(self.db, _context, turn_state.reason)
             except Exception as exc:
                 raise BatchItemError(index, exc) from exc
@@ -2131,13 +2138,7 @@ class MemoryService:
 
     @staticmethod
     def _bare_lint(prepared: _PreparedRemember) -> list[WriteLintHint]:
-        """The lint a bare response still carries: the tag mapping and, for a
-        conversation write to a context with store_turns off, ``store_turns_off``
-        (#3091; it needs no session)."""
-        if prepared.turn_kind == "off":
-            from services.write_lint import store_turns_off_hint
-
-            return [store_turns_off_hint(), *prepared.tag_hints]
+        """The lint a bare response still carries: the tag mapping."""
         return list(prepared.tag_hints)
 
     async def _refuse_duplicate(
@@ -2438,6 +2439,10 @@ class MemoryService:
         # field is applied, so a refused edit writes nothing.
         memory = await self._lock_for_edit(memory.id)
         check_expected_version(memory, request.expected_version)
+        # #3104: a memory does not become a stored turn by an edit.
+        from services import turn_store
+
+        await turn_store.check_type_change(self.db, memory, request.type)
         # #2585: add_tags / remove_tags / details_patch are a tags / details
         # write from here on (the stored list, for the lint below).
         stored_tags = set(memory.tags or [])
@@ -3526,6 +3531,10 @@ class MemoryService:
         if memory.deleted_at is not None:
             raise MemoryGoneError("Memory", str(memory_id))
         check_expected_version(memory, request.expected_version)
+        # #3104: a memory does not become a stored turn by an edit.
+        from services import turn_store
+
+        await turn_store.check_type_change(self.db, memory, request.type)
 
         # `model_fields_set` is the set of field names the client EXPLICITLY
         # sent (including those set to None), so `{"details": null}` puts
@@ -3663,6 +3672,10 @@ class MemoryService:
             include_linked=await self._is_private_context(current_context_id),
         )
         existing = matches[0] if matches else None
+        # #3104: a stored turn is replaced by a turn only.
+        from services import turn_store
+
+        turn_store.check_turn_replacement(matches, request.type)
 
         # Build details with resource_id preserved (copy to avoid mutating request)
         details = {**(request.details or {}), "resource_id": request.external_id}

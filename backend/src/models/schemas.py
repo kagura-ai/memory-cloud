@@ -309,7 +309,7 @@ class WriteLintHint(BaseModel):
         description=(
             "Stable machine-readable hint id: summary_short, summary_long, "
             "summary_narrative, no_tags, tag_near_duplicate, tag_normalized, "
-            "event_date_mismatch, user_fact_type, store_turns_off."
+            "event_date_mismatch, user_fact_type."
         )
     )
     hint: str = Field(description="What to do differently, in a few sentences at most.")
@@ -2959,8 +2959,30 @@ class StoreTurnsResponse(TZAwareBaseModel):
     )
     can_change: bool = Field(description="Whether this caller could turn it on now.")
     disabled_reason: (
-        Literal["permission", "deployment", "not_private", "share_key", "plan", "mark_off"] | None
-    ) = Field(default=None, description="Why can_change is false.")
+        Literal[
+            "permission",
+            "deployment",
+            "not_private",
+            "share_key",
+            "plan",
+            "mark_off",
+            "web_session",
+        ]
+        | None
+    ) = Field(
+        default=None,
+        description=(
+            "Why can_change is false. web_session: this caller may, but only from a web "
+            "session (an API key or OAuth access token cannot turn it on)."
+        ),
+    )
+    can_turn_off: bool = Field(
+        default=False,
+        description=(
+            "Whether this caller could turn it off (always for the person whose private "
+            "context it is; also while the workspace is over its capacity)."
+        ),
+    )
     notice: str = Field(description="The notice to show before turning it on.")
     notice_version: str = Field(description="The version to send back as ack.")
     also_changed: list[str] = Field(
@@ -2979,7 +3001,10 @@ class StoreTurnsUpdate(BaseModel):
     ack: str | None = Field(
         default=None,
         max_length=16,
-        description="The notice_version of the notice shown (required to turn it on).",
+        description=(
+            "The notice_version of the notice shown (required to turn it on, which needs a "
+            "web session)."
+        ),
     )
     turn_retention_days: int | None = Field(
         default=None,

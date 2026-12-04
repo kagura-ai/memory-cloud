@@ -103,6 +103,8 @@ FULL_LIST_BUDGET = 111_000  # (#2043, #2044) list_revisions + rollback_session j
 # #3091 (update_context's store_turns / store_turns_ack, include_turns on
 # changes_since and bootstrap, store_turns in get_context_info's Returns line), paid
 # for by dropping the repeated maxLength notes and list_tags' examples: core list 40,275.
+# #3104 removed store_turns_ack (turning store_turns on is web-only) and shortened
+# store_turns' text: the core list shrinks under an unchanged ceiling.
 CORE_LIST_BUDGET = 40_300  # (#3013, #3015) 21 core tools
 # #2755 named the event fields in recall's Returns line (+49) and added the
 # within-row date rule (+141, already tightened); the rest of the text is pinned

@@ -359,9 +359,8 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
         ),
         _p("context_id"): ("a28d808187709c36", _CONTEXT_ID),
         # #3091: changing store_turns is refused on this view (the handler);
-        # the arguments stay in the schema with neutral text.
-        _p("store_turns"): ("ce7f5babb629f295", "Not available on this connection."),
-        _p("store_turns_ack"): ("16a8b6afcfdb419a", "Not used on this connection."),
+        # the argument stays in the schema with neutral text.
+        _p("store_turns"): ("f8f4166e5e19892c", "Not available on this connection."),
     },
     "delete_context": {
         _D: (

@@ -47,8 +47,9 @@ from utils.logger import get_logger
 logger = get_logger(__name__)
 
 #: The version of the notice a caller acknowledges to turn the setting on.
-#: Version 2 (#3098) names the hold for turns the judge model has not judged.
-TURN_NOTICE_VERSION = "2"
+#: Version 2 (#3098) names the hold for turns the judge model has not judged;
+#: version 3 (#3104) names what is kept and what is stored exactly.
+TURN_NOTICE_VERSION = "3"
 #: The longest retention period a context can set (days).
 TURN_RETENTION_MAX_DAYS = 365
 
@@ -60,6 +61,11 @@ REASON_NOTICE_REQUIRED = "store_turns_notice_required"
 REASON_ON = "store_turns_on"
 REASON_ROWS_REMAIN = "stored_turns_remain"
 REASON_CHANGED = "store_turns_changed"
+#: #3104: a ``conversation`` write (or a type change to it) to a context whose
+#: setting is off; nothing is stored.
+REASON_OFF = "store_turns_off"
+#: #3104: turning the setting on with an API key, an OAuth access token or MCP.
+REASON_WEB_SESSION = "store_turns_web_session"
 #: The refusals of a change a context that stores turns (or holds stored
 #: turns) does not take; every surface answers them as ``conflict``.
 GUARD_REASONS = frozenset({REASON_ON, REASON_ROWS_REMAIN})
@@ -81,6 +87,23 @@ CREATOR_CHANGED_MESSAGE = (
 PRIVATE_ONLY_MESSAGE = (
     "store_turns is for private contexts only: not shared, not public, "
     "not a resource or connector context."
+)
+OFF_MESSAGE = (
+    "This context does not store conversation turns, so a memory of type 'conversation' "
+    "is not accepted here. Nothing was stored. Where the deployment and the context allow "
+    "it, a person turns storing conversation turns on in the context's settings in the web UI."
+)
+WEB_SESSION_MESSAGE = (
+    "store_turns is turned on in the context's settings in the web UI, where its notice is "
+    "shown to a person. API keys, OAuth access tokens and MCP can read it and turn it off."
+)
+TYPE_CHANGE_MESSAGE = (
+    "A memory becomes a stored conversation turn only when it is written with type "
+    "'conversation'; an edit cannot change another memory's type to it."
+)
+REPLACE_TURN_MESSAGE = (
+    "This external_id names a stored conversation turn: its replacement is a turn too, so "
+    "send type 'conversation'."
 )
 TURN_WRITE_REFUSED_MESSAGE = (
     "A stored conversation turn cannot be pinned, be a guardrail, supersede or link "
@@ -146,34 +169,51 @@ def effective_retention_days(context: Any) -> int:
 def _removal_paragraph(retention_days: int, grace_days: int, hold_days: int) -> str:
     if hold_days <= 0:
         return (
-            "Turns that are not marked that way, pinned or linked are removed "
-            f"{retention_days} days after they were stored and erased {grace_days} days later. "
-            "Marked turns are kept until you delete them."
+            f"Other turns are deleted {retention_days} days after they were stored and erased "
+            f"up to {grace_days} days later."
         )
     return (
-        "Turns that are not marked that way, pinned or linked are removed "
-        f"{retention_days} days after they were stored, or up to {hold_days} days later "
-        "while the judge model has not judged them yet, and erased "
-        f"{grace_days} days after removal. Marked turns are kept until you delete them."
+        f"Other turns are deleted {retention_days} days after they were stored. A turn the "
+        f"model has not judged yet can stay up to {hold_days} more days so that it is judged "
+        f"first. Deleted turns are erased up to {grace_days} days later."
     )
 
 
 def turn_notice_text(retention_days: int, grace_days: int, hold_days: int = 0) -> str:
     """The notice (version :data:`TURN_NOTICE_VERSION`), one paragraph per line.
 
-    With ``hold_days`` above 0 (``TURN_UNJUDGED_HOLD_DAYS``, #3098) the third
-    paragraph names the hold; with 0 it is the version 1 paragraph."""
+    Version 3 (#3104) says that both sides are stored as sent, that the
+    judgement is turned on for the context, which turns are kept past the
+    period (``services.turn_retention.removable_predicate``) and that marked
+    turns can be returned on recall, and names secrets and sensitive personal
+    information. With ``hold_days`` above 0 (``TURN_UNJUDGED_HOLD_DAYS``,
+    #3098) the retention paragraph names the hold."""
     return "\n".join(
         (
-            "Turning this on stores every conversation turn a connected client sends to this "
-            "context: your message and the assistant's reply, unchanged. That includes whatever "
-            "is said, such as health, family, work and details about other people.",
-            "Each stored turn is sent to this deployment's judge model, which decides whether "
-            "it states something about you.",
+            "Turning this on stores every conversation turn a connected AI tool sends to this "
+            "context: the text of both your messages and the assistant's replies, as the tool "
+            "sends it. Nothing is masked or left out.",
+            "Conversations can contain sensitive personal information, such as about your "
+            "health, and details about other people. Do not put passwords or other secrets in "
+            "conversations that are stored.",
+            "Each turn is sent to this service's AI model after it is stored (or by a daily job "
+            "later, when that did not work) and again when its text is edited; the model judges "
+            "whether it states a fact about you. Turning this on turns that judgement on for "
+            "the whole context: its other memories are judged too, and recall gains a group of "
+            "facts about you.",
+            "Some turns are kept until you delete them: turns judged to state a fact about "
+            "you, pinned turns, guardrails, Time Memories, and turns with a declared link or a "
+            "supersedes link. A turn that stops being one of these, for example when you unpin "
+            "it, is deleted like the others. Your connected AI tools can read the stored turns: "
+            "recall can return any of them, they are listed when a tool asks for them, and "
+            "turns judged to state a fact about you also come back in recall's group of facts "
+            "about you.",
             _removal_paragraph(retention_days, grace_days, hold_days),
             "The context has to stay private, without share keys, while it holds stored turns.",
-            "You can turn this off at any time. Turning it off deletes nothing; stored turns can "
-            "be deleted from the memory list.",
+            "You can turn this off at any time; new turns are refused from then on. Turning it "
+            "off deletes nothing: the kept turns listed above stay until you delete them, and "
+            "the other stored turns are deleted at the end of their retention period. You can "
+            "delete any of them from the memory list.",
         )
     )
 
@@ -194,6 +234,69 @@ def require_user_credential() -> None:
     """Refuse a change made with an agent credential (403)."""
     if _agent_scope() is not None:
         raise AuthorizationError(AGENT_CREDENTIAL_MESSAGE, reason="store_turns_agent_credential")
+
+
+def is_web_session(user: dict[str, Any]) -> bool:
+    """Whether a REST principal is a browser session (#3104): it carries the
+    OIDC ``sub`` and neither an API key nor an OAuth access token marker
+    (``auth.programmatic_workspace_auth``). Anything else is not one."""
+    from auth.programmatic_workspace_auth import (
+        is_api_key_principal,
+        is_oauth_principal,
+        is_session_principal,
+    )
+
+    return (
+        is_session_principal(user)
+        and not is_api_key_principal(user)
+        and not is_oauth_principal(user)
+    )
+
+
+def refuse_enable_without_web_session() -> NoReturn:
+    """Refuse turning the setting on outside a web session (403, #3104)."""
+    raise AuthorizationError(WEB_SESSION_MESSAGE, reason=REASON_WEB_SESSION)
+
+
+async def authorize_turn_off(
+    perm: Any, user_id: str, context_id: UUID, *, key_workspace_id: UUID | None
+) -> Context:
+    """Who may turn the setting off (#3104): whoever may change it (the
+    context owner role), and the person whose private context it is even
+    where their workspace role is viewer, so the one who turned it on can
+    always withdraw. Served while the workspace is over its capacity.
+
+    Raises:
+        NotFoundException: the uniform not-found of the context resolver.
+        AuthorizationError: ``store_turns_owner_only``.
+    """
+    from auth.workspace_roles import ContextRole
+    from services.capacity_lock import CapacityPolicy
+
+    try:
+        context, role = await perm.check_context_access(
+            user_id,
+            context_id,
+            required_role=ContextRole.VIEWER,
+            capacity=CapacityPolicy.ALLOWED,
+            key_workspace_id=key_workspace_id,
+        )
+    except AuthorizationError as exc:
+        raise AuthorizationError(OWNER_ONLY_MESSAGE, reason="store_turns_owner_only") from exc
+    check_turn_off_role(context, role)
+    return context
+
+
+def check_turn_off_role(context: Any, role: Any) -> None:
+    """The rule of :func:`authorize_turn_off` on a resolved context and role.
+
+    A private context answers its creator (or a linked account of the
+    creator) only, so whoever reached it may withdraw; elsewhere the owner
+    role is needed."""
+    from auth.workspace_roles import ContextRole
+
+    if role != ContextRole.OWNER and getattr(context, "is_private", None) is not True:
+        raise AuthorizationError(OWNER_ONLY_MESSAGE, reason="store_turns_owner_only")
 
 
 # ----------------------------------------------------------- the enable check
@@ -392,9 +495,9 @@ async def _audit(
                 "via": via,
                 "notice_version": TURN_NOTICE_VERSION,
                 "retention_days": effective_retention_days(context),
-                # #3098: the third paragraph of version 2 names the hold (0: the
-                # version 1 sentence), so the version alone does not say which
-                # text was acknowledged.
+                # #3098: the retention paragraph names the hold only when it
+                # is above 0, so the version alone does not say which text was
+                # acknowledged.
                 "unjudged_hold_days": unjudged_hold_days(),
                 "lane_turned_on": lane_turned_on,
             },
@@ -452,9 +555,14 @@ async def set_store_turns(
     ack: str | None,
     via: Via,
     authorised_creator: str | None,
+    web_session: bool,
 ) -> SetResult:
     """Turn the setting on or off. No commit: the caller commits (or rolls
     back on ``notice_required``).
+
+    Turning it on needs a web session (``web_session``, #3104): the notice is
+    shown to a person there. Decided under the locks, so a caller without one
+    never turns it on, whatever changed since it read the context.
 
     The caller has checked the owner role and the credential, and passes the
     context's ``created_by`` as it read it then (``authorised_creator``).
@@ -465,6 +573,8 @@ async def set_store_turns(
 
     Raises:
         NotFoundException: the context is gone.
+        AuthorizationError: ``store_turns_web_session``, turning it on
+            without a web session.
         FeatureNotAvailableError / ConflictError: an enable check failed, or
             (``store_turns_changed``) the context was handed over to another
             person after the caller's check: the hand-over turned the setting
@@ -479,6 +589,8 @@ async def set_store_turns(
         return SetResult(changed=False)
     lane_turned_on = False
     if enabled:
+        if not web_session:
+            refuse_enable_without_web_session()
         if context.created_by != authorised_creator:
             raise ConflictError(CREATOR_CHANGED_MESSAGE, reason=REASON_CHANGED)
         await validate_target(db, context)
@@ -688,7 +800,8 @@ async def context_turn_state(db: AsyncSession, context: Any) -> ContextTurnState
 
 def item_turn_kind(state: ContextTurnState, memory_type: str | None) -> TurnKind:
     """``ordinary`` unless the type is exactly ``conversation``; else the
-    state's kind (``on`` gives ``turn``)."""
+    state's kind (``on`` gives ``turn``; ``off`` and ``paused`` are refused
+    by the write path)."""
     if memory_type != MEMORY_TYPE_CONVERSATION:
         return "ordinary"
     return "turn" if state.kind == "on" else state.kind
@@ -714,6 +827,43 @@ async def raise_paused(db: AsyncSession, context: Any, reason: str | None) -> No
         gate=GATE_DEPLOYMENT,
         store_turns_paused="deployment",
     )
+
+
+def raise_off() -> NoReturn:
+    """Refuse a ``conversation`` write to a context whose setting is off
+    (#3104): nothing is stored. Also every context that cannot store turns
+    (shared, public, a resource or connector context)."""
+    raise ConflictError(OFF_MESSAGE, reason=REASON_OFF)
+
+
+async def check_type_change(db: AsyncSession, memory: Any, new_type: str | None) -> None:
+    """Refuse an edit that gives a memory that is not a stored turn the type
+    ``conversation`` (#3104): ``store_turns_off`` while the context's setting
+    is off, else a ``ValueError``. A stored turn stays one whatever type an
+    edit gives it (the class is ``source``, set only by the write path); a
+    row that already has the type keeps it."""
+    from models.memory import TURN_SOURCE
+
+    if (
+        new_type != MEMORY_TYPE_CONVERSATION
+        or getattr(memory, "source", None) == TURN_SOURCE
+        or getattr(memory, "type", None) == MEMORY_TYPE_CONVERSATION
+    ):
+        return
+    if not await still_on(db, memory.context_id):
+        raise_off()
+    raise ValueError(TYPE_CHANGE_MESSAGE)
+
+
+def check_turn_replacement(matches: Any, new_type: str | None) -> None:
+    """Refuse an ``external_id`` replacement of a stored turn by a memory of
+    another type (#3104): the turn would leave its class and its retention."""
+    from models.memory import TURN_SOURCE
+
+    if new_type != MEMORY_TYPE_CONVERSATION and any(
+        getattr(match, "source", None) == TURN_SOURCE for match in matches
+    ):
+        raise ValueError(REPLACE_TURN_MESSAGE)
 
 
 def check_turn_write(request: Any) -> None:
@@ -748,9 +898,19 @@ async def store_turns_block(db: AsyncSession, context: Any) -> dict[str, Any] | 
 
 
 async def store_turns_status(
-    db: AsyncSession, context: Context, *, can_change_role: bool
+    db: AsyncSession,
+    context: Context,
+    *,
+    can_change_role: bool,
+    web_session: bool = True,
+    can_turn_off: bool = False,
 ) -> dict[str, Any]:
-    """The fields of ``StoreTurnsResponse`` (REST ``GET``/``PUT``)."""
+    """The fields of ``StoreTurnsResponse`` (REST ``GET``/``PUT``).
+
+    ``can_change`` / ``disabled_reason`` say whether this caller could turn
+    it on now: ``permission`` (role or credential), an enable check's reason,
+    then ``web_session`` (#3104: allowed, but only from a web session; an API
+    key or OAuth access token cannot)."""
     from services.memory_counts import count_turns_in_context
 
     enabled = context.store_turns is True
@@ -765,6 +925,8 @@ async def store_turns_status(
         disabled_reason = "permission"
     else:
         disabled_reason = await enable_blocker(db, context)
+        if disabled_reason is None and not web_session:
+            disabled_reason = "web_session"
     turn_count, unjudged_count = await count_turns_in_context(db, context.workspace_id, context.id)
     return {
         "enabled": enabled,
@@ -784,6 +946,7 @@ async def store_turns_status(
         "unjudged_hold_days": unjudged_hold_days(),
         "can_change": disabled_reason is None,
         "disabled_reason": disabled_reason,
+        "can_turn_off": can_turn_off,
         "notice": notice_for(context),
         "notice_version": TURN_NOTICE_VERSION,
     }
