@@ -966,6 +966,16 @@ def _changed() -> Exception:
     return ConflictError(turn_store.CHANGED_MESSAGE, reason=turn_store.REASON_CHANGED)
 
 
+def _off() -> Exception:
+    from services import turn_store
+
+    try:
+        turn_store.raise_off()
+    except Exception as exc:
+        return exc
+    raise AssertionError("raise_off did not raise")
+
+
 @pytest.mark.asyncio
 async def test_item_errors_carry_the_stored_turn_refusals():
     paused = item_error(await _paused())
@@ -974,6 +984,9 @@ async def test_item_errors_carry_the_stored_turn_refusals():
     assert paused["gate"] == "deployment"
     changed = item_error(_changed())
     assert (changed["error"], changed["reason"]) == ("conflict", "store_turns_changed")
+    off = item_error(_off())  # #3104
+    assert (off["error"], off["reason"]) == ("conflict", "store_turns_off")
+    assert "does not store conversation turns" in off["message"]
     pool = item_error(QuotaExceededError("Stored turn limit reached", "turn_memories"))
     assert (pool["error"], pool["quota_type"]) == ("quota_exceeded", "turn_memories")
     day = item_error(QuotaExceededError("Daily quota for stored turns exceeded", "turns_per_day"))
@@ -999,7 +1012,7 @@ _TURN_ITEM = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("atomic", [False, True])
-@pytest.mark.parametrize("kind", ["paused", "changed", "turn_pool"])
+@pytest.mark.parametrize("kind", ["paused", "changed", "off", "turn_pool"])
 async def test_a_stored_turn_refusal_is_that_items_error(atomic, kind):
     from services.memory_service import BatchItemError
 
@@ -1007,6 +1020,8 @@ async def test_a_stored_turn_refusal_is_that_items_error(atomic, kind):
         exc = await _paused()
     elif kind == "changed":
         exc = _changed()
+    elif kind == "off":
+        exc = _off()
     else:
         exc = QuotaExceededError("Stored turn limit reached", "turn_memories")
     service = _stubbed_service()
@@ -1031,6 +1046,8 @@ async def test_a_stored_turn_refusal_is_that_items_error(atomic, kind):
         )
     elif kind == "changed":
         assert (item["error"], item["reason"]) == ("conflict", "store_turns_changed")
+    elif kind == "off":
+        assert (item["error"], item["reason"]) == ("conflict", "store_turns_off")
     else:
         assert (item["error"], item["quota_type"]) == ("quota_exceeded", "turn_memories")
     assert payload["results"][0]["status"] == ("skipped" if atomic else "success")
