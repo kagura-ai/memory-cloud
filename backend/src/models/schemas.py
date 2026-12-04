@@ -2949,10 +2949,7 @@ class StoreTurnsResponse(TZAwareBaseModel):
     changed_by: str | None = Field(default=None, description="Who changed the setting last.")
     turn_count: int = Field(description="Live stored turns in the context.")
     unjudged_count: int = Field(
-        description=(
-            "Of those, stored turns the user-fact mark has not judged yet (they wait for "
-            "the daily catch-up)."
-        )
+        description="Of those, stored turns the user-fact mark has not judged yet."
     )
     unjudged_hold_days: int = Field(
         description=(

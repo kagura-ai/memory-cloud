@@ -1042,7 +1042,7 @@ Read access to the context (viewer or above; the uniform `404` otherwise). Serve
 | `retention_default_days`, `tombstone_grace_days` | The deployment's `TURN_RETENTION_DAYS` and `TURN_TOMBSTONE_GRACE_DAYS` |
 | `changed_at`, `changed_by` | The last change of the setting (either direction) and who made it; `changed_by` is `null` after a hand-over |
 | `turn_count` | Live stored turns in the context |
-| `unjudged_count` | Of those, turns the user-fact mark has not judged yet; a daily job judges them ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098)) |
+| `unjudged_count` | Of those, turns the user-fact mark has not judged yet ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098)). A daily job judges such turns where the mark runs for the context; the count does not say that it will |
 | `unjudged_hold_days` | The deployment's `TURN_UNJUDGED_HOLD_DAYS`: days past the retention period a turn not judged yet is kept where the mark runs for the context; `0` = removed at the period. The notice (version `2`) names it |
 | `can_change` / `disabled_reason` | Whether this caller could turn it on now, and why not: `permission`, `deployment`, `not_private`, `share_key`, `plan` or `mark_off` (the first failing check; read without locks, the `PUT` decides again) |
 | `notice`, `notice_version` | The notice to show before turning it on, and the version to send back as `ack` |

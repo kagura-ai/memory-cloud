@@ -2004,7 +2004,7 @@
       "retentionSave": "保持期間を保存",
       "lastChanged": "最終変更: {date}",
       "turnCount": "このコンテキストに保存したターン: {count}",
-      "unjudgedCount": "判定モデルの判定を待っているターン: {count}",
+      "unjudgedCount": "まだ判定されていないターン: {count}",
       "disabled": {
         "deployment": "このデプロイでは会話ターンを保存しません。",
         "plan": "ターンの保存にはユーザー事実の判定が必要ですが、このプランには含まれていません。",

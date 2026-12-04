@@ -13,7 +13,7 @@
  *   has its own text shown instead.
  * - Version 2 of the notice (#3098) names the hold for turns the judge model
  *   has not judged yet when the deployment keeps them (`unjudged_hold_days`).
- * - The number of stored turns waiting for the judge model, when above 0.
+ * - The number of stored turns not judged yet, when above 0.
  * - Turning off asks once and deletes nothing.
  * - The retention period: 1 to 365 days, empty for the deployment default.
  *

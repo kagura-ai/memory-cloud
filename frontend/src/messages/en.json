@@ -2004,7 +2004,7 @@
       "retentionSave": "Save retention",
       "lastChanged": "Last changed {date}",
       "turnCount": "Stored turns in this context: {count}",
-      "unjudgedCount": "Turns waiting for the judge model: {count}",
+      "unjudgedCount": "Turns not judged yet: {count}",
       "disabled": {
         "deployment": "This deployment does not store conversation turns.",
         "plan": "Storing turns needs the user-fact mark, which this plan does not include.",

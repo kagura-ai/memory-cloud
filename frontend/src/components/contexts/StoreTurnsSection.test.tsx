@@ -7,12 +7,14 @@
  * from the copy this build ships has its own text shown. Turning it off asks
  * once. The retention field takes 1 to 365 days, empty for the default.
  * Version 2 of the notice names the hold for turns the judge model has not
- * judged yet, and the section shows how many are waiting (#3098).
+ * judged yet, and the section shows how many are not judged yet (#3098).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { StoreTurns } from "@/lib/types/context";
+import en from "@/messages/en.json";
+import ja from "@/messages/ja.json";
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (k: string, values?: Record<string, unknown>) =>
@@ -239,12 +241,17 @@ describe("StoreTurnsSection", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows the turns waiting for the judge model when there are some (#3098)", () => {
+  it("shows the turns not judged yet when there are some (#3098)", () => {
     renderSection(status({ enabled: true, send: true, reason: null, turn_count: 12, unjudged_count: 3 }));
     expect(screen.getByText("unjudgedCount(count=3)")).toBeInTheDocument();
   });
 
-  it("shows no waiting line when every stored turn is judged (#3098)", () => {
+  it("words the count without promising a judgement (#3098)", () => {
+    expect(en.contexts.storeTurns.unjudgedCount).toBe("Turns not judged yet: {count}");
+    expect(ja.contexts.storeTurns.unjudgedCount).toBe("まだ判定されていないターン: {count}");
+  });
+
+  it("shows no line when every stored turn is judged (#3098)", () => {
     renderSection(status({ enabled: true, send: true, reason: null, turn_count: 12, unjudged_count: 0 }));
     expect(screen.queryByText(/^unjudgedCount/)).toBeNull();
   });
