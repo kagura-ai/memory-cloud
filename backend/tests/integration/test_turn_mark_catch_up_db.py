@@ -391,3 +391,51 @@ async def test_a_failing_context_is_rolled_back_and_the_next_runs(world: TurnWor
     assert "cu8 bad" not in judge.judged
     assert "cu8 good" in judge.judged
     assert await _verdict(world, good_turn) is False
+
+
+# ---------------------------------------------------------------- 9
+
+
+async def _delete_workspace(world: TurnWorld, ws: UUID) -> None:
+    """A soft delete as ``WorkspaceService.delete_workspace`` leaves it: the
+    workspace row stamped, its contexts, configs and rows untouched."""
+    from sqlalchemy import update
+
+    from models.auth import Workspace
+
+    await world.execute(update(Workspace).where(Workspace.id == ws).values(deleted_at=utcnow()))
+
+
+async def test_a_deleted_workspace_gets_no_call(world: TurnWorld) -> None:
+    """#3098: the stored turns of a soft-deleted workspace are never sent to the
+    judge, by the catch-up or by the backfill command (the shared predicate)."""
+    _owner, ws, ctx = await _scope(world)
+    waiting = await _turn(world, ctx, "cu9 deleted", hours=6)
+    _owner2, _ws2, live = await _scope(world)
+    await _turn(world, live, "cu9 live", hours=6)
+    await _delete_workspace(world, ws)
+
+    async with world.maker() as db:
+        listed = {
+            row.context_id
+            for row in (await db.execute(backfill.waiting_turn_contexts_stmt(utcnow()))).all()
+        }
+        await db.commit()
+    assert ctx not in listed and live in listed
+
+    judge = _Judge(world)
+    await judge.run()
+    assert "cu9 deleted" not in judge.judged
+    assert "cu9 live" in judge.judged
+    assert await _verdict(world, waiting) is None
+    assert judge.counter.lane(ws, "bulk") == 0
+
+    command = _Judge(world)
+    with command.patches():
+        async with world.maker() as db:
+            result = await backfill.run_user_fact_backfill(
+                db, ctx, dry_run=False, turns=backfill.TurnWalk(ws, utcnow())
+            )
+    assert result.blocked == "workspace_deleted"
+    assert command.judged == []
+    assert await _verdict(world, waiting) is None

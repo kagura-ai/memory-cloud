@@ -2479,12 +2479,13 @@ Each stored turn is judged by the user-fact mark after its embed, like any memor
 
 A daily job, `turn_mark_catch_up` (02:30 UTC, after the day's caps reset and before the 03:30 retention run), judges those turns:
 
-- **Which turns**: live stored turns without a verdict whose embed succeeded and that are at least an hour old (a fresh turn is still being judged after its write), in every live context that holds them, whatever its `store_turns` setting says now and whatever `STORE_TURNS_ENABLED` says.
+- **Which turns**: live stored turns without a verdict whose embed succeeded and that are at least an hour old (a fresh turn is still being judged after its write), in every live context of a live workspace that holds them, whatever its `store_turns` setting says now and whatever `STORE_TURNS_ENABLED` says. Nothing of a deleted workspace is sent to the judge model.
 - **Order**: oldest first inside a context. Contexts are visited in order of their oldest waiting turn, in steps of 50 turns per context, round-robin, so one large context does not hold up the others.
 - **Cap**: the calls count on the bulk cap, `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY`, shared with the [backfill command](#user-fact-mark-backfill--issue-3068) on the same UTC day. A workspace that reaches it is left for the next run; other workspaces go on.
-- **Skipped**, with nothing sent and no count on any cap: contexts whose `user_fact_mark` is `off` or whose user facts lane is off (possible only after `store_turns` was turned off), and, with `USER_FACT_MARK_REQUIRE_PLAN=true`, workspaces whose plan does not include the mark. The whole job does nothing while `USER_FACT_MARK_MODE` is off or the store is not Qdrant.
+- **Skipped**, with nothing sent and no count on any cap: contexts whose `user_fact_mark` is `off` or whose user facts lane is off (possible only after `store_turns` was turned off), and, with `USER_FACT_MARK_REQUIRE_PLAN=true`, workspaces whose plan does not include the mark. Each context is checked once when the run starts. The whole job does nothing while `USER_FACT_MARK_MODE` is off or the store is not Qdrant.
+- **Stopping the run**: a reason every other context would meet too ends the whole run, not only its context: no judge provider configured, the mark turned off during the run, five judge calls in a row without an answer, or three vector payload writes that failed. The run logs `turn_mark_catch_up_stopped` with the `reason` and sets the matching result count; the next day's run starts again.
 - **Bounds**: a 40-minute budget per run (`truncated: 1` in the result when it ends the run with work left); what is left goes the next day. A context that fails is rolled back and logged, and the run goes on.
-- **Result** (`scheduled_job_status`): `contexts` (visited), `blocked` (of those, skipped as above), `waiting` (turns waiting in the contexts not blocked when the run started), `judged`, `marked`, `failed`, `capped_workspaces`, `truncated`.
+- **Result** (`scheduled_job_status`): `contexts` (holding waiting turns when the run started), `blocked` (of those, skipped as above), `waiting` (turns waiting in the contexts not blocked when the run started, also those the run did not reach because of a cap, the budget or a stop), `judged`, `marked`, `failed`, `capped_workspaces`, `truncated`, and `stopped_no_provider`, `stopped_mark_off`, `stopped_judge_failing`, `stopped_vector_store` (`1` when that reason ended the run).
 - **Turning it off alone**: `TURN_MARK_CATCH_UP_ENABLED=false`. Turns left without a verdict are then judged only at their next embed or by the backfill command, and the retention hold below still applies.
 
 Leader-only and single-flight like the other scheduled jobs.
@@ -2510,7 +2511,8 @@ A daily job, `turn_retention_sweep` (03:30 UTC, before the 04:00 tombstone clean
 | `turn_retention_run_done` | INFO | one per run: `contexts`, `expired`, `expired_unjudged`, `truncated` |
 | `store_turns_changed` | INFO | a context's setting changed, with `context_id`, `workspace_id`, `enabled` and `via` (`web`, `api`, `mcp` or `handover`); no text |
 | `turn_retention_changed` | INFO | a context's retention period changed, with the effective `retention_days` and `via` |
-| `turn_mark_catch_up_done` | INFO | one per catch-up run, with the result counts (`contexts`, `blocked`, `waiting`, `judged`, `marked`, `failed`, `capped_workspaces`, `truncated`) |
+| `turn_mark_catch_up_done` | INFO | one per catch-up run, with the result counts (`contexts`, `blocked`, `waiting`, `judged`, `marked`, `failed`, `capped_workspaces`, `truncated`, `stopped_no_provider`, `stopped_mark_off`, `stopped_judge_failing`, `stopped_vector_store`) |
+| `turn_mark_catch_up_stopped` | WARNING | a reason every context would meet ended the catch-up run: `reason` `no_provider`, `mark_off`, `judge_failing` (see `user_fact_mark_failed`) or `vector_store` (see `user_fact_mark_payload_failed`) |
 | `turn_mark_catch_up_skipped` | INFO | the catch-up did not run: `reason` `disabled` (`TURN_MARK_CATCH_UP_ENABLED=false`), `mark_off` (the deployment does not run the mark) or `single_flight` (another process holds the run) |
 | `turn_mark_catch_up_context_failed` | WARNING | the catch-up failed on a context (`context_id`, `workspace_id`, `error_class`); that context is rolled back and the run goes on |
 | `turn_mark_catch_up_failed` | ERROR | the catch-up run failed as a whole (logged with the exception); the next day's run starts again |
@@ -3420,9 +3422,10 @@ python -m src.cli.user_fact_backfill --context <uuid> --apply --yes --reassert  
   erased-author marker, and that have no verdict for their current text (never judged, or judged
   for an earlier text). Newest first. A memory judged "not about the user" for its text, or holding
   a valid mark, is passed over.
-- **Pre-checks**, in the order the judgement checks them. The command says why it judges nothing:
+- **Pre-checks**, in this order. The command says why it judges nothing:
   - `blocked: the user-fact mark is off on this deployment (USER_FACT_MARK_MODE is not 'llm', or
     the vector store is not Qdrant)`
+  - `blocked: this context's workspace was deleted` ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098))
   - `blocked: user_facts_lane is off for this context`
   - `blocked: this context's user_fact_mark setting is off` ([#3095](https://github.com/kagura-ai/memory-cloud/issues/3095))
   - `blocked: the plan of this context's workspace does not include the user_fact_mark feature

@@ -75,6 +75,7 @@ MAX_CONSECUTIVE_FAILURES = 5
 MAX_PAYLOAD_FAILURES = 3
 
 BLOCKED_MARK_OFF = "mark_off"
+BLOCKED_WORKSPACE_DELETED = "workspace_deleted"
 BLOCKED_LANE_OFF = "lane_off"
 BLOCKED_CONTEXT_OFF = "context_off"
 BLOCKED_PLAN = "plan"
@@ -84,6 +85,7 @@ BLOCKED_TEXT: dict[str, str] = {
         "the user-fact mark is off on this deployment (USER_FACT_MARK_MODE is not 'llm', "
         "or the vector store is not Qdrant)"
     ),
+    BLOCKED_WORKSPACE_DELETED: "this context's workspace was deleted",
     BLOCKED_LANE_OFF: "user_facts_lane is off for this context",
     # #3095: "setting": the plan line below names the plan FEATURE user_fact_mark.
     BLOCKED_CONTEXT_OFF: "this context's user_fact_mark setting is off",
@@ -343,8 +345,8 @@ async def _context_exists(db: AsyncSession, context_id: UUID) -> bool:
 
 
 async def _blocked(db: AsyncSession, context_id: UUID) -> str | None:
-    """Why the mark judges nothing in this context, in the order the
-    judgement checks it, or ``None``. A failed plan read raises.
+    """Why the mark judges nothing in this context, or ``None``. A failed
+    read raises.
 
     ``user_fact_mark.mark_blocker_for_context``: its values are the
     ``BLOCKED_*`` strings."""
@@ -546,18 +548,25 @@ class TurnMarkCatchUp:
     """What one catch-up run did (integer counts, the job-run recorder's rule).
 
     Attributes:
-        contexts: Contexts the run visited (at least one step).
-        blocked: Of those, contexts where the mark does not judge (the
-            deployment, the lane, the context's ``user_fact_mark``, the plan):
-            nothing was sent.
+        contexts: Contexts that held waiting turns when the run started (each
+            is checked then, before any step).
+        blocked: Of those, contexts where the mark does not judge (the lane,
+            the context's ``user_fact_mark``, the plan, a deleted workspace),
+            when the run started or at a later step: nothing was sent there.
         waiting: Stored turns without a verdict, older than the age floor, in
-            the contexts that were not blocked, when the run started.
+            the contexts not blocked when the run started: the whole backlog,
+            also of contexts the run did not reach (a capped workspace, the
+            budget, a stop of the run).
         judged: Turns that got a verdict (marked + unmarked + unusable).
         marked: Of those, turns the judge said state something about the user.
         failed: Turns whose call got no answer; the next run takes them again.
         capped_workspaces: Workspaces whose bulk cap ended their turn for
             this run.
         truncated: 1 when the wall-clock budget ended the run with work left.
+        stopped_no_provider, stopped_mark_off, stopped_judge_failing,
+        stopped_vector_store: 1 when that deployment-wide reason ended the
+            whole run (:data:`CATCH_UP_RUN_STOPS`); the next day's run starts
+            again.
     """
 
     contexts: int = 0
@@ -568,16 +577,34 @@ class TurnMarkCatchUp:
     failed: int = 0
     capped_workspaces: int = 0
     truncated: int = 0
+    stopped_no_provider: int = 0
+    stopped_mark_off: int = 0
+    stopped_judge_failing: int = 0
+    stopped_vector_store: int = 0
+
+
+#: Stops of a step that every other context would meet too: they end the whole
+#: catch-up run (the result field each sets). The other stops (the lane, the
+#: context's setting, the plan) end only their context, the bulk cap only its
+#: workspace.
+CATCH_UP_RUN_STOPS: dict[str, str] = {
+    STOPPED_NO_PROVIDER: "stopped_no_provider",
+    STOPPED_MARK_OFF: "stopped_mark_off",
+    STOPPED_JUDGE_FAILING: "stopped_judge_failing",
+    STOPPED_VECTOR_STORE: "stopped_vector_store",
+}
 
 
 def waiting_turn_contexts_stmt(created_before: datetime) -> Select[*tuple[Any, ...]]:
-    """The live contexts that hold stored turns waiting for a verdict, by their
-    oldest waiting turn: ``workspace_id, context_id, waiting, oldest``.
+    """The live contexts of live workspaces that hold stored turns waiting for
+    a verdict, by their oldest waiting turn: ``workspace_id, context_id,
+    waiting, oldest``.
 
     The SQL half of the turns walk's filter (:func:`_base_filter`), on
-    ``idx_memories_turns_live``.
+    ``idx_memories_turns_live``. A soft-deleted workspace keeps its contexts
+    and rows, so it is excluded here by its own ``deleted_at``.
     """
-    from models.auth import Context
+    from models.auth import Context, Workspace
 
     oldest = func.min(Memory.created_at).label("oldest")
     return (
@@ -591,6 +618,7 @@ def waiting_turn_contexts_stmt(created_before: datetime) -> Select[*tuple[Any, .
             Context,
             (Context.id == Memory.context_id) & (Context.workspace_id == Memory.workspace_id),
         )
+        .join(Workspace, Workspace.id == Memory.workspace_id)
         .where(
             turn_row_predicate(),
             Memory.deleted_at.is_(None),
@@ -601,6 +629,7 @@ def waiting_turn_contexts_stmt(created_before: datetime) -> Select[*tuple[Any, .
             Memory.source_type != SOURCE_TYPE_CONNECTOR,
             Memory.created_at < created_before,
             Context.deleted_at.is_(None),
+            Workspace.deleted_at.is_(None),
         )
         .group_by(Memory.workspace_id, Memory.context_id)
         .order_by(oldest, Memory.context_id)
@@ -637,11 +666,15 @@ async def run_turn_mark_catch_up(
     :func:`run_user_fact_backfill` in turns mode, which hands each row to
     ``mark_memory`` on the bulk lane (every rule of the mark applies again).
 
-    A blocked context (the mark does not judge there) gets no call. A step
-    stopped on the bulk cap ends its workspace for the run; any other stop
-    ends its context. A context that raises is rolled back and the run goes
-    on. A row whose call failed is passed by the cursor and taken again by
-    the next run.
+    Every context is checked when the run starts
+    (``user_fact_mark.mark_blocker_for_context``): a blocked one gets no step
+    and no call, and its turns are not counted as ``waiting``; the others'
+    turns are, whether a step reaches them or not. A step stopped on the bulk
+    cap ends its workspace for the run; a deployment-wide stop
+    (:data:`CATCH_UP_RUN_STOPS`, or a context found ``mark_off``) ends the
+    run, logged as ``turn_mark_catch_up_stopped``; any other stop ends its
+    context. A context that raises is rolled back and the run goes on. A row
+    whose call failed is passed by the cursor and taken again by the next run.
 
     Args:
         db: The run's session; it only reads, and is committed after each read.
@@ -660,10 +693,10 @@ async def run_turn_mark_catch_up(
     result = TurnMarkCatchUp()
     rows = (await db.execute(waiting_turn_contexts_stmt(created_before))).all()
     await db.commit()
-    active = [_CatchUpContext(row.workspace_id, row.context_id, int(row.waiting)) for row in rows]
+    active, stop = await _catch_up_scope(db, rows, result)
     capped: set[UUID] = set()
     steps = 0
-    while active:
+    while active and stop is None:
         left: list[_CatchUpContext] = []
         for ctx in active:
             if ctx.workspace_id in capped:
@@ -672,13 +705,59 @@ async def run_turn_mark_catch_up(
                 result.truncated = 1
                 break
             steps += 1
-            if await _catch_up_step(db, ctx, result, capped, created_before, session_factory):
+            more, stop = await _catch_up_step(
+                db, ctx, result, capped, created_before, session_factory
+            )
+            if stop is not None:
+                break
+            if more:
                 left.append(ctx)
         if result.truncated:
             break
         active = left
+    if stop is not None:
+        setattr(result, CATCH_UP_RUN_STOPS[stop], 1)
+        logger.warning("turn_mark_catch_up_stopped", reason=stop)
     logger.info("turn_mark_catch_up_done", **asdict(result))
     return result
+
+
+async def _catch_up_scope(
+    db: AsyncSession, rows: list[Any], result: TurnMarkCatchUp
+) -> tuple[list[_CatchUpContext], str | None]:
+    """The run's contexts, each checked once before any step: the unblocked
+    ones (their turns counted as ``waiting``), and the run's stop when a
+    context is found ``mark_off`` (the deployment stopped running the mark).
+
+    A context whose check raises is rolled back, logged and left out."""
+    active: list[_CatchUpContext] = []
+    for row in rows:
+        result.contexts += 1
+        try:
+            blocker = await _blocked(db, row.context_id)
+        except Exception as exc:
+            await db.rollback()
+            _log_context_failed(row.context_id, row.workspace_id, exc)
+            continue
+        if blocker == BLOCKED_MARK_OFF:
+            await db.commit()
+            return [], STOPPED_MARK_OFF
+        if blocker is not None:
+            result.blocked += 1
+            continue
+        result.waiting += int(row.waiting)
+        active.append(_CatchUpContext(row.workspace_id, row.context_id, int(row.waiting)))
+    await db.commit()
+    return active, None
+
+
+def _log_context_failed(context_id: UUID, workspace_id: UUID, exc: BaseException) -> None:
+    logger.warning(
+        "turn_mark_catch_up_context_failed",
+        context_id=str(context_id),
+        workspace_id=str(workspace_id),
+        error_class=type(exc).__name__,
+    )
 
 
 async def _catch_up_step(
@@ -688,12 +767,11 @@ async def _catch_up_step(
     capped: set[UUID],
     created_before: datetime,
     session_factory: Callable[[], Any] | None,
-) -> bool:
-    """One step in one context; whether the context has work left for the next pass."""
+) -> tuple[bool, str | None]:
+    """One step in one context: whether the context has work left for the next
+    pass, and the stop of the whole run (:data:`CATCH_UP_RUN_STOPS`) or ``None``."""
     first = not ctx.stepped
     ctx.stepped = True
-    if first:
-        result.contexts += 1
     try:
         step = await run_user_fact_backfill(
             db,
@@ -706,19 +784,15 @@ async def _catch_up_step(
         )
     except Exception as exc:
         await db.rollback()
-        logger.warning(
-            "turn_mark_catch_up_context_failed",
-            context_id=str(ctx.context_id),
-            workspace_id=str(ctx.workspace_id),
-            error_class=type(exc).__name__,
-        )
-        return False
+        _log_context_failed(ctx.context_id, ctx.workspace_id, exc)
+        return False, None
     if step.blocked is not None:
+        # Blocked since the run started (it was counted as waiting then).
+        if step.blocked == BLOCKED_MARK_OFF:
+            return False, STOPPED_MARK_OFF
         if first:
             result.blocked += 1
-        return False
-    if first:
-        result.waiting += ctx.waiting
+        return False, None
     result.judged += step.marked + step.unmarked + step.unusable
     result.marked += step.marked
     result.failed += step.failed
@@ -727,5 +801,7 @@ async def _catch_up_step(
     if step.stopped == STOPPED_CAP:
         capped.add(ctx.workspace_id)
         result.capped_workspaces += 1
-        return False
-    return step.stopped is None and not step.complete
+        return False, None
+    if step.stopped in CATCH_UP_RUN_STOPS:
+        return False, step.stopped
+    return step.stopped is None and not step.complete, None

@@ -487,21 +487,46 @@ async def context_block(
 
 
 # Why the mark judges nothing in a context (:func:`mark_blocker_for_context`).
-ContextBlocker = Literal["mark_off", "lane_off", "context_off", "plan"]
+ContextBlocker = Literal["mark_off", "workspace_deleted", "lane_off", "context_off", "plan"]
+
+
+async def workspace_deleted(db: AsyncSession, context_id: Any) -> bool:
+    """Whether the context's workspace is soft-deleted (one primary-key join).
+
+    A workspace delete stamps only the workspace row; its contexts, their
+    settings and their memory rows stay until they are purged, so the
+    context's own ``deleted_at`` does not tell. ``False`` when there is no
+    such context. A failed read raises.
+    """
+    from sqlalchemy import select
+
+    from models.auth import Context, Workspace
+
+    deleted = await db.scalar(
+        select(Workspace.deleted_at.is_not(None))
+        .select_from(Context)
+        .join(Workspace, Workspace.id == Context.workspace_id)
+        .where(Context.id == context_id)
+    )
+    return deleted is True
 
 
 async def mark_blocker_for_context(db: AsyncSession, context_id: Any) -> ContextBlocker | None:
-    """Why the mark judges nothing in this context, in the order the judgement
-    checks it, or ``None`` (the mark is in effect for the context).
+    """Why the mark judges nothing in this context, or ``None`` (the mark is in
+    effect for the context).
 
     ``mark_off``: the deployment does not run the mark (:func:`mark_enabled`).
-    ``lane_off`` / ``context_off``: :func:`context_block`. ``plan``: the
-    deployment gates the mark by plan and the plan of the context's workspace
-    lacks it. Read by the backfill's pre-check, the catch-up of stored turns
-    and the retention's hold for unjudged turns (#3098). A failed read raises.
+    ``workspace_deleted`` (#3098): the context's workspace is soft-deleted, so
+    nothing of it is sent to the judge model. ``lane_off`` / ``context_off``:
+    :func:`context_block`. ``plan``: the deployment gates the mark by plan and
+    the plan of the context's workspace lacks it. Read by the backfill's
+    pre-check, the catch-up of stored turns and the retention's hold for
+    unjudged turns (#3098). A failed read raises.
     """
     if not mark_enabled():
         return "mark_off"
+    if await workspace_deleted(db, context_id):
+        return "workspace_deleted"
     block = await context_block(db, context_id)
     if block is not None:
         return block

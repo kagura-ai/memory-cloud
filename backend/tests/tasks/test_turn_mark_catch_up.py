@@ -101,10 +101,27 @@ class _Steps:
         return result
 
 
-async def _run(contexts, steps: _Steps, **kw) -> tuple[TurnMarkCatchUp, _Db]:
+async def _run(
+    contexts, steps: _Steps, *, at_start: dict[UUID, str] | None = None, **kw
+) -> tuple[TurnMarkCatchUp, _Db]:
+    """``at_start[context_id]``: what the check at the run's start answers
+    (a blocker, or ``"raise"``); ``None`` for every other context."""
     db = _Db(contexts)
-    with patch.object(backfill, "run_user_fact_backfill", steps):
+    checked: list[UUID] = []
+
+    async def blocked(_db, context_id):
+        checked.append(context_id)
+        answer = (at_start or {}).get(context_id)
+        if answer == "raise":
+            raise RuntimeError("check failed")
+        return answer
+
+    with (
+        patch.object(backfill, "run_user_fact_backfill", steps),
+        patch.object(backfill, "_blocked", blocked),
+    ):
         result = await run_turn_mark_catch_up(db, now=NOW, **kw)  # type: ignore[arg-type]
+    db.checked = checked  # type: ignore[attr-defined]
     return result, db
 
 
@@ -158,6 +175,9 @@ def test_the_contexts_statement():
     assert "memories.embedding_status = 'success'" in sql
     assert "memories.created_at < '2026-11-02 01:30:00'" in sql
     assert "contexts.deleted_at IS NULL" in sql
+    # #3098: a soft-deleted workspace keeps its contexts and rows.
+    assert "JOIN workspaces ON workspaces.id = memories.workspace_id" in sql
+    assert "workspaces.deleted_at IS NULL" in sql
     assert "GROUP BY memories.workspace_id, memories.context_id" in sql
     assert sql.rstrip().endswith("ORDER BY oldest, memories.context_id")
 
@@ -182,22 +202,126 @@ async def test_a_capped_workspace_is_done_for_the_run_and_another_goes_on():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["mark_off", "lane_off", "context_off", "plan"])
-async def test_a_blocked_context_costs_no_call_and_is_counted(reason):
+@pytest.mark.parametrize("reason", ["workspace_deleted", "lane_off", "context_off", "plan"])
+async def test_a_context_blocked_at_the_start_gets_no_step_and_is_counted(reason):
     blocked = _ctx(uuid4(), 7, 30)
     ok = _ctx(uuid4(), 2, 20)
-    steps = _Steps({ok.context_id: 2}, {blocked.context_id: [f"blocked:{reason}"]})
-    result, _db = await _run([blocked, ok], steps)
-    assert steps.order == [blocked.context_id, ok.context_id]
-    assert (result.blocked, result.waiting, result.judged) == (1, 2, 2)
+    steps = _Steps({ok.context_id: 2})
+    result, db = await _run([blocked, ok], steps, at_start={blocked.context_id: reason})
+    assert db.checked == [blocked.context_id, ok.context_id]
+    assert steps.order == [ok.context_id]
+    assert (result.contexts, result.blocked, result.waiting, result.judged) == (2, 1, 2, 2)
+
+
+@pytest.mark.asyncio
+async def test_a_context_blocked_after_the_start_is_counted_once():
+    """Its turns were waiting when the run started; its step sends nothing."""
+    later = _ctx(uuid4(), 7, 30)
+    ok = _ctx(uuid4(), 2, 20)
+    steps = _Steps({ok.context_id: 2}, {later.context_id: ["blocked:lane_off"]})
+    result, _db = await _run([later, ok], steps)
+    assert steps.order == [later.context_id, ok.context_id]
+    assert (result.contexts, result.blocked, result.waiting, result.judged) == (2, 1, 9, 2)
+
+
+@pytest.mark.asyncio
+async def test_a_failing_check_at_the_start_leaves_that_context_out():
+    bad = _ctx(uuid4(), 7, 30)
+    ok = _ctx(uuid4(), 2, 20)
+    steps = _Steps({ok.context_id: 2})
+    with patch.object(backfill, "logger") as log:
+        result, db = await _run([bad, ok], steps, at_start={bad.context_id: "raise"})
+    assert steps.order == [ok.context_id]
+    assert db.rollbacks == 1
+    assert (result.contexts, result.blocked, result.waiting) == (2, 0, 2)
+    failed = [
+        c for c in log.warning.call_args_list if c.args == ("turn_mark_catch_up_context_failed",)
+    ]
+    assert len(failed) == 1
+
+
+# ---------------------------------------------------------------- waiting
+
+
+@pytest.mark.asyncio
+async def test_waiting_counts_the_contexts_of_a_capped_workspace_the_run_skipped():
+    """#3098: the backlog, not only what the run stepped into."""
+    ws = uuid4()
+    a1 = _ctx(ws, 10, 30)
+    a2 = _ctx(ws, 1000, 25)
+    other = _ctx(uuid4(), 10, 20)
+    steps = _Steps(
+        {a1.context_id: 10, a2.context_id: 1000, other.context_id: 10},
+        {a1.context_id: [backfill.STOPPED_CAP]},
+    )
+    result, _db = await _run([a1, a2, other], steps)
+    assert a2.context_id not in steps.order
+    assert result.waiting == 1020
+    assert (result.contexts, result.capped_workspaces) == (3, 1)
+
+
+@pytest.mark.asyncio
+async def test_waiting_counts_the_contexts_the_budget_cut():
+    a = _ctx(uuid4(), 120, 30)
+    b = _ctx(uuid4(), 5000, 20)
+    steps = _Steps({a.context_id: 120, b.context_id: 5000})
+    result, _db = await _run([a, b], steps, deadline=time.monotonic() - 1)
+    assert steps.order == [a.context_id]
+    assert (result.waiting, result.truncated, result.contexts) == (5120, 1, 2)
+
+
+# ---------------------------------------------------------------- run stops
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stopped", "field"),
+    [
+        (backfill.STOPPED_NO_PROVIDER, "stopped_no_provider"),
+        (backfill.STOPPED_MARK_OFF, "stopped_mark_off"),
+        (backfill.STOPPED_JUDGE_FAILING, "stopped_judge_failing"),
+        (backfill.STOPPED_VECTOR_STORE, "stopped_vector_store"),
+    ],
+)
+async def test_a_deployment_wide_stop_ends_the_run(stopped, field):
+    a = _ctx(uuid4(), 100, 30)
+    b = _ctx(uuid4(), 100, 20)
+    steps = _Steps({a.context_id: 100, b.context_id: 100}, {a.context_id: [stopped]})
+    with patch.object(backfill, "logger") as log:
+        result, _db = await _run([a, b], steps)
+    assert steps.order == [a.context_id]
+    assert getattr(result, field) == 1
+    others = {f for f in backfill.CATCH_UP_RUN_STOPS.values() if f != field}
+    assert all(getattr(result, f) == 0 for f in others)
+    assert result.waiting == 200
+    stops = [c for c in log.warning.call_args_list if c.args == ("turn_mark_catch_up_stopped",)]
+    assert [c.kwargs for c in stops] == [{"reason": stopped}]
+
+
+@pytest.mark.asyncio
+async def test_mark_off_at_the_start_ends_the_run_before_any_step():
+    a = _ctx(uuid4(), 3, 30)
+    b = _ctx(uuid4(), 4, 20)
+    steps = _Steps({a.context_id: 3, b.context_id: 4})
+    result, _db = await _run([a, b], steps, at_start={a.context_id: "mark_off"})
+    assert steps.order == []
+    assert (result.stopped_mark_off, result.blocked, result.judged) == (1, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_mark_off_found_by_a_step_ends_the_run():
+    a = _ctx(uuid4(), 3, 30)
+    b = _ctx(uuid4(), 4, 20)
+    steps = _Steps({b.context_id: 4}, {a.context_id: ["blocked:mark_off"]})
+    result, _db = await _run([a, b], steps)
+    assert steps.order == [a.context_id]
+    assert (result.stopped_mark_off, result.blocked) == (1, 0)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "stopped",
     [
-        backfill.STOPPED_JUDGE_FAILING,
-        backfill.STOPPED_VECTOR_STORE,
         backfill.STOPPED_LANE_OFF,
         backfill.STOPPED_CONTEXT_OFF,
         backfill.STOPPED_PLAN,
@@ -272,6 +396,10 @@ def test_the_result_is_integer_counts_in_order():
         "failed",
         "capped_workspaces",
         "truncated",
+        "stopped_no_provider",
+        "stopped_mark_off",
+        "stopped_judge_failing",
+        "stopped_vector_store",
     ]
     assert all(isinstance(v, int) for v in asdict(TurnMarkCatchUp()).values())
 

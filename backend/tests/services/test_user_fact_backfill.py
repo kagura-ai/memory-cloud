@@ -159,6 +159,9 @@ def _patches(
         patch.object(backfill, "backfill_text_query", lambda context_id, ids: ("text", ids))
     )
     stack.enter_context(patch.object(user_fact_mark, "mark_enabled", return_value=enabled))
+    stack.enter_context(
+        patch.object(user_fact_mark, "workspace_deleted", AsyncMock(return_value=False))
+    )
     # #3095: context_block answers the lane switch and the context's setting.
     block = "lane_off" if not lane_on else (None if context_on else "context_off")
     stack.enter_context(
@@ -596,6 +599,14 @@ def test_the_context_block_values_are_the_blocked_reasons():
         "this context's user_fact_mark setting was turned off"
     )
     assert RUN_STOPS["context_off"] == backfill.STOPPED_CONTEXT_OFF == "context_off"
+
+
+def test_every_blocker_has_its_text():
+    """#3098: each value ``mark_blocker_for_context`` returns is a BLOCKED_* string
+    the CLI can print, the deleted workspace's included."""
+    assert set(get_args(user_fact_mark.ContextBlocker)) == set(backfill.BLOCKED_TEXT)
+    assert backfill.BLOCKED_WORKSPACE_DELETED == "workspace_deleted"
+    assert backfill.BLOCKED_TEXT["workspace_deleted"] == "this context's workspace was deleted"
 
 
 @pytest.mark.asyncio

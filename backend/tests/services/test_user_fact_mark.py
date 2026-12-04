@@ -1481,24 +1481,26 @@ async def test_the_lanes_spare_each_other():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("enabled", "block", "runs", "expected"),
+    ("enabled", "ws_deleted", "block", "runs", "expected"),
     [
-        (False, "lane_off", False, "mark_off"),
-        (True, "lane_off", False, "lane_off"),
-        (True, "context_off", False, "context_off"),
-        (True, None, False, "plan"),
-        (True, None, True, None),
+        (False, True, "lane_off", False, "mark_off"),
+        (True, True, None, True, "workspace_deleted"),
+        (True, False, "lane_off", False, "lane_off"),
+        (True, False, "context_off", False, "context_off"),
+        (True, False, None, False, "plan"),
+        (True, False, None, True, None),
     ],
-    ids=["mark-off", "lane-off", "context-off", "plan", "runs"],
+    ids=["mark-off", "workspace-deleted", "lane-off", "context-off", "plan", "runs"],
 )
 async def test_mark_blocker_for_context_in_the_order_the_judgement_checks(
-    enabled, block, runs, expected
+    enabled, ws_deleted, block, runs, expected
 ):
     from services import user_fact_mark_policy
     from tasks import user_fact_backfill
 
     with (
         patch.object(user_fact_mark, "mark_enabled", return_value=enabled),
+        patch.object(user_fact_mark, "workspace_deleted", AsyncMock(return_value=ws_deleted)),
         patch.object(user_fact_mark, "context_block", AsyncMock(return_value=block)),
         patch.object(user_fact_mark_policy, "mark_runs_for_context", AsyncMock(return_value=runs)),
     ):
