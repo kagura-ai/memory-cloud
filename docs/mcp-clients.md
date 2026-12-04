@@ -443,7 +443,7 @@ An agent whose only job is to save memories (an end-of-session writer, a capture
 
 - `?profile=write` lists `remember`, `remember_batch`, `update_memory` and `forget`: about 12k characters of JSON, against about 40k for the default list. `?tools=remember,remember_batch,update_memory,forget` lists the same four, but `add_tools` is ignored next to `tools=`; on the profile it works, e.g. `&add_tools=guide` (about 13k) so the agent can open the manual its tool descriptions point at.
 - `list_contexts` and `bootstrap` are not listed, so give the agent its context: a context id in its prompt, which it passes as `context_id`, or a default context, either `&context=<context_id>` on the URL or a default on the API key or the app's OAuth grant ([Which URL?](#which-url)). With a default, calls without `context_id` run in it.
-- The server instructions on `?profile=write` name only these four tools and keep the sentences on typing what the user says about themself. The `?tools=` form gets the default text, which also names `list_contexts`, `bootstrap`, `recall` and `changes_since`.
+- The how-to in the server instructions on `?profile=write` names only these four tools and keeps the sentences on typing what the user says about themself. The `?tools=` form gets the default text, which also names `list_contexts`, `bootstrap`, `recall` and `changes_since`.
 - `forget` asks for a `recall` before deleting; an agent that deletes adds `&add_tools=recall`.
 - It is a view, not a restriction: the credential can still call the other tools. Details: [MCP Tools › An agent that only writes](mcp-tools.md#an-agent-that-only-writes).
 
