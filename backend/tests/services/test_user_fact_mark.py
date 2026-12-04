@@ -214,6 +214,8 @@ def _settings(mode: str = "llm", backend: str = "qdrant", **kw: Any) -> SimpleNa
         user_fact_mark_max_calls_per_day=kw.get("live", 200),
         user_fact_mark_max_bulk_calls_per_day=kw.get("bulk", 500),
         user_fact_mark_require_plan=kw.get("gated", False),
+        # #3098: the ceiling of the turn lane (None: the plan's turns_per_day).
+        user_fact_mark_max_turn_calls_per_day=kw.get("turn"),
     )
 
 
@@ -408,6 +410,8 @@ class _Shared:
         # workspace (a list: one answer per read; an exception: the read fails).
         self.gated = kw.get("gated", False)
         self.plan = kw.get("plan", "free")
+        # #3098: USER_FACT_MARK_MAX_TURN_CALLS_PER_DAY.
+        self.turn_ceiling = kw.get("turn_ceiling")
         # Called with the delay of each wait before a retry.
         self.on_wait = kw.get("on_wait")
         self.payload: bool | None = None
@@ -478,7 +482,10 @@ class _Shared:
         stack.enter_context(patch.object(user_fact_mark, "_retry_wait", wait))
         stack.enter_context(patch("neural.config.NeuralMemoryConfig.from_db", self.from_db))
         stack.enter_context(
-            patch("config.settings.get_settings", return_value=_settings(gated=self.gated))
+            patch(
+                "config.settings.get_settings",
+                return_value=_settings(gated=self.gated, turn=self.turn_ceiling),
+            )
         )
         stack.enter_context(patch("services.user_fact_mark_policy.context_plan_name", plan_read))
         stack.enter_context(
@@ -1329,3 +1336,173 @@ def test_the_mark_columns_never_reach_an_export_schema():
 
     assert {"user_fact", "user_fact_digest"} <= DERIVED_ONLY_FIELD_NAMES
     assert not {"user_fact", "user_fact_digest"} & set(MemoryResponse.model_fields)
+
+
+# ------------------------------------------------- the turn lane (#3098)
+
+
+def _turn(**kw: Any) -> SimpleNamespace:
+    from models.memory import TURN_SOURCE
+
+    return _memory(source=TURN_SOURCE, type="conversation", **kw)
+
+
+def _turns_per_day(plan: str) -> int:
+    from config.plan_tiers import get_plan_tier
+
+    return get_plan_tier(plan).turns_per_day
+
+
+def test_the_turn_lane_counts_on_its_own_key():
+    live = user_fact_mark.counter_key("ws", "live")
+    assert user_fact_mark.counter_key("ws", "turn") == f"{live}:turn"
+    assert user_fact_mark.LANE_TURN == "turn"
+    from typing import get_args
+
+    assert set(get_args(user_fact_mark.MarkLane)) == {"live", "bulk", "turn"}
+
+
+@pytest.mark.asyncio
+async def test_a_stored_turn_judged_on_write_counts_on_the_turn_lane():
+    run = _Run(_turn(), plan="pro")
+    assert await run.run() == "marked"
+    # The cap of the lane is the plan's turns_per_day; the ledger and the log
+    # say "turn".
+    assert ("cap", _turns_per_day("pro"), "turn") in run.calls
+    assert ("judge", "turn") in run.calls
+    assert not [c for c in run.calls if c[0] == "cap" and c[2] == "live"]
+    judged = [c for c in run.log.info.call_args_list if c.args == ("user_fact_mark_judged",)]
+    assert [c.kwargs["lane"] for c in judged] == ["turn"]
+
+
+@pytest.mark.asyncio
+async def test_a_curated_row_keeps_the_live_lane_and_reads_no_plan():
+    run = _Run(_memory(), plan="pro")
+    assert await run.run() == "marked"
+    assert ("cap", 200, "live") in run.calls
+    assert ("judge", "live") in run.calls
+    assert "plan" not in run.kinds()
+
+
+@pytest.mark.asyncio
+async def test_a_stored_turn_handed_over_on_the_bulk_lane_stays_there():
+    run = _Run(_turn(), plan="pro")
+    assert await run.run(lane="bulk") == "marked"
+    assert ("cap", 500, "bulk") in run.calls
+    assert ("judge", "bulk") in run.calls
+    assert "plan" not in run.kinds()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("plan", "ceiling", "expected"),
+    [
+        ("free", None, "free"),
+        ("pro", None, "pro"),
+        ("pro", 10, 10),
+        ("free", 100000, "free"),
+        ("pro", 0, 0),
+    ],
+    ids=["free", "pro", "ceiling-below", "ceiling-above", "ceiling-zero"],
+)
+async def test_the_turn_lane_cap_is_the_plan_turns_per_day_under_the_ceiling(
+    plan, ceiling, expected
+):
+    cap = _turns_per_day(expected) if isinstance(expected, str) else expected
+    run = _Run(_turn(), plan=plan, turn_ceiling=ceiling)
+    await run.run()
+    assert [c for c in run.calls if c[0] == "cap"] == [("cap", cap, "turn")]
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_plan_gives_the_turn_lane_no_calls():
+    run = _Run(_turn(), plan="no-such-plan", under_cap=False)
+    assert await run.run() == "capped"
+    assert [c for c in run.calls if c[0] == "cap"] == [("cap", 0, "turn")]
+    assert "judge" not in run.kinds()
+
+
+@pytest.mark.asyncio
+async def test_a_gated_turn_reads_the_plan_once():
+    run = _Run(_turn(), gated=True, plan="pro")
+    assert await run.run() == "marked"
+    assert run.kinds().count("plan") == 1
+    assert ("cap", _turns_per_day("pro"), "turn") in run.calls
+
+
+@pytest.mark.asyncio
+async def test_the_turn_lane_at_its_cap_leaves_the_turn_unjudged():
+    run = _Run(_turn(), plan="pro", under_cap=False)
+    assert await run.run() == "capped"
+    assert "judge" not in run.kinds()
+    assert run.row.user_fact is None
+
+
+@pytest.mark.asyncio
+async def test_a_cap_of_zero_counts_nothing_and_calls_nothing():
+    user_fact_mark._CAP_REPORTED.clear()
+    incr = AsyncMock(return_value=1)
+    with (
+        patch("db.redis.incrby_counter", incr),
+        patch.object(user_fact_mark, "logger") as log,
+    ):
+        assert await user_fact_mark._under_daily_cap("ws-zero", 0, "turn") is False
+        assert await user_fact_mark._under_daily_cap("ws-zero", 0, "turn") is False
+    incr.assert_not_awaited()
+    assert [c.args for c in log.warning.call_args_list] == [("user_fact_mark_cap_reached",)]
+    assert log.warning.call_args.kwargs["lane"] == "turn"
+
+
+@pytest.mark.asyncio
+async def test_the_lanes_spare_each_other():
+    """The turn lane and the live lane count on separate keys: one at its cap
+    does not stop the other."""
+    counter: dict[str, int] = {}
+
+    async def incr(key, amount, ttl=None):
+        counter[key] = counter.get(key, 0) + amount
+        return counter[key]
+
+    user_fact_mark._CAP_REPORTED.clear()
+    with patch("db.redis.incrby_counter", incr):
+        # The turn lane at a cap of 1: the second turn call is refused.
+        assert await user_fact_mark._under_daily_cap("ws-a", 1, "turn") is True
+        assert await user_fact_mark._under_daily_cap("ws-a", 1, "turn") is False
+        # The live lane of the same workspace still has its calls.
+        assert await user_fact_mark._under_daily_cap("ws-a", 1, "live") is True
+        # And the reverse in another workspace.
+        assert await user_fact_mark._under_daily_cap("ws-b", 1, "live") is True
+        assert await user_fact_mark._under_daily_cap("ws-b", 1, "live") is False
+        assert await user_fact_mark._under_daily_cap("ws-b", 1, "turn") is True
+
+
+# ------------------------------------------- one blocker predicate (#3098)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "block", "runs", "expected"),
+    [
+        (False, "lane_off", False, "mark_off"),
+        (True, "lane_off", False, "lane_off"),
+        (True, "context_off", False, "context_off"),
+        (True, None, False, "plan"),
+        (True, None, True, None),
+    ],
+    ids=["mark-off", "lane-off", "context-off", "plan", "runs"],
+)
+async def test_mark_blocker_for_context_in_the_order_the_judgement_checks(
+    enabled, block, runs, expected
+):
+    from services import user_fact_mark_policy
+    from tasks import user_fact_backfill
+
+    with (
+        patch.object(user_fact_mark, "mark_enabled", return_value=enabled),
+        patch.object(user_fact_mark, "context_block", AsyncMock(return_value=block)),
+        patch.object(user_fact_mark_policy, "mark_runs_for_context", AsyncMock(return_value=runs)),
+    ):
+        ctx = uuid4()
+        assert await user_fact_mark.mark_blocker_for_context(MagicMock(), ctx) == expected
+        # The backfill's pre-check is the same predicate.
+        assert await user_fact_backfill._blocked(MagicMock(), ctx) == expected
