@@ -2179,6 +2179,19 @@ class PublicMcpUsageStatsUnavailableError(MemoryCloudException):
         self.response_headers = {"Retry-After": "60"}
 
 
+class SearchDiagnosisTimeoutError(MemoryCloudException):
+    """A statement of the search diagnosis hit its timeout (503, #3101)."""
+
+    log_level = "warning"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The search diagnosis took too long. Try again later.",
+            status_code=503,
+            error_code="search_diagnosis_timeout",
+        )
+
+
 class PublicationUsageStatsOwnerRequiredError(MemoryCloudException):
     """The installation-bound statistics are the canonical owner's (403, ``owner_required``).
 

@@ -252,6 +252,8 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/contexts/{context_id}/host-feedback"): BLOCKED,
     # search settings — MCP update_search_config; reading them is metadata
     ("GET", "/api/v1/contexts/{context_id}/search-config"): ALLOWED,
+    # #3101: the search diagnosis — counts of the context, read-only metadata
+    ("GET", "/api/v1/contexts/{context_id}/search-config/diagnosis"): ALLOWED,
     ("PUT", "/api/v1/contexts/{context_id}/search-config"): BLOCKED,
     ("POST", "/api/v1/contexts/{context_id}/search-config/reset"): BLOCKED,
     # #3091: the store_turns setting — reading it is metadata; changing it is

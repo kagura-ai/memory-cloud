@@ -21,6 +21,12 @@ logger = get_logger(__name__)
 # CJK Unicode ranges: Hiragana, Katakana, CJK Unified Ideographs
 _CJK_PATTERN = re.compile(r"[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9fff]")
 
+
+def contains_cjk(text: str) -> bool:
+    """Whether ``text`` takes the morphological path: it has kana or a CJK ideograph."""
+    return bool(_CJK_PATTERN.search(text))
+
+
 # Parts of speech to exclude (functional words with low search value)
 _STOP_POS = frozenset({"助詞", "助動詞", "補助記号", "空白"})
 
