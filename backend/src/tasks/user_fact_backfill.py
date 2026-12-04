@@ -562,11 +562,13 @@ class TurnMarkCatchUp:
         failed: Turns whose call got no answer; the next run takes them again.
         capped_workspaces: Workspaces whose bulk cap ended their turn for
             this run.
+        judge_failing_contexts, vector_store_contexts: Contexts whose step
+            ended on that reason (:data:`CATCH_UP_CONTEXT_STOPS`): they are
+            done for this run, the others go on.
         truncated: 1 when the wall-clock budget ended the run with work left.
-        stopped_no_provider, stopped_mark_off, stopped_judge_failing,
-        stopped_vector_store: 1 when that deployment-wide reason ended the
-            whole run (:data:`CATCH_UP_RUN_STOPS`); the next day's run starts
-            again.
+        stopped_no_provider, stopped_mark_off: 1 when that deployment-wide
+            reason ended the whole run (:data:`CATCH_UP_RUN_STOPS`); the next
+            day's run starts again.
     """
 
     contexts: int = 0
@@ -576,22 +578,35 @@ class TurnMarkCatchUp:
     marked: int = 0
     failed: int = 0
     capped_workspaces: int = 0
+    judge_failing_contexts: int = 0
+    vector_store_contexts: int = 0
     truncated: int = 0
     stopped_no_provider: int = 0
     stopped_mark_off: int = 0
-    stopped_judge_failing: int = 0
-    stopped_vector_store: int = 0
 
 
 #: Stops of a step that every other context would meet too: they end the whole
-#: catch-up run (the result field each sets). The other stops (the lane, the
-#: context's setting, the plan) end only their context, the bulk cap only its
-#: workspace.
+#: catch-up run (the result field each sets). Both are read from the
+#: deployment (the judge provider setting, ``USER_FACT_MARK_MODE`` and the
+#: store), not from the context.
 CATCH_UP_RUN_STOPS: dict[str, str] = {
     STOPPED_NO_PROVIDER: "stopped_no_provider",
     STOPPED_MARK_OFF: "stopped_mark_off",
-    STOPPED_JUDGE_FAILING: "stopped_judge_failing",
-    STOPPED_VECTOR_STORE: "stopped_vector_store",
+}
+
+#: Stops that end only their context, counted in the result field each names
+#: and logged as ``turn_mark_catch_up_context_stopped``. The judge call
+#: resolves the context's or the workspace's stored credential first and the
+#: payload goes to the context's collection, so a revoked key or a broken
+#: collection says nothing about other contexts. A context left without
+#: verdicts keeps the oldest waiting turns and comes first in every run: were
+#: these run stops, it would keep every other context from being judged. A
+#: deployment-wide outage costs each context one failed step, within the
+#: run's wall-clock budget. The other stops (the lane, the context's setting,
+#: the plan) end their context too, uncounted; the bulk cap ends its workspace.
+CATCH_UP_CONTEXT_STOPS: dict[str, str] = {
+    STOPPED_JUDGE_FAILING: "judge_failing_contexts",
+    STOPPED_VECTOR_STORE: "vector_store_contexts",
 }
 
 
@@ -673,7 +688,9 @@ async def run_turn_mark_catch_up(
     cap ends its workspace for the run; a deployment-wide stop
     (:data:`CATCH_UP_RUN_STOPS`, or a context found ``mark_off``) ends the
     run, logged as ``turn_mark_catch_up_stopped``; any other stop ends its
-    context. A context that raises is rolled back and the run goes on. A row
+    context (:data:`CATCH_UP_CONTEXT_STOPS` are counted and logged as
+    ``turn_mark_catch_up_context_stopped``). A context that raises is rolled
+    back and the run goes on. A row
     whose call failed is passed by the cursor and taken again by the next run.
 
     Args:
@@ -804,4 +821,13 @@ async def _catch_up_step(
         return False, None
     if step.stopped in CATCH_UP_RUN_STOPS:
         return False, step.stopped
+    if step.stopped in CATCH_UP_CONTEXT_STOPS:
+        field = CATCH_UP_CONTEXT_STOPS[step.stopped]
+        setattr(result, field, getattr(result, field) + 1)
+        logger.warning(
+            "turn_mark_catch_up_context_stopped",
+            context_id=str(ctx.context_id),
+            workspace_id=str(ctx.workspace_id),
+            reason=step.stopped,
+        )
     return step.stopped is None and not step.complete, None

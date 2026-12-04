@@ -279,8 +279,6 @@ async def test_waiting_counts_the_contexts_the_budget_cut():
     [
         (backfill.STOPPED_NO_PROVIDER, "stopped_no_provider"),
         (backfill.STOPPED_MARK_OFF, "stopped_mark_off"),
-        (backfill.STOPPED_JUDGE_FAILING, "stopped_judge_failing"),
-        (backfill.STOPPED_VECTOR_STORE, "stopped_vector_store"),
     ],
 )
 async def test_a_deployment_wide_stop_ends_the_run(stopped, field):
@@ -296,6 +294,67 @@ async def test_a_deployment_wide_stop_ends_the_run(stopped, field):
     assert result.waiting == 200
     stops = [c for c in log.warning.call_args_list if c.args == ("turn_mark_catch_up_stopped",)]
     assert [c.kwargs for c in stops] == [{"reason": stopped}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stopped", "field"),
+    [
+        (backfill.STOPPED_JUDGE_FAILING, "judge_failing_contexts"),
+        (backfill.STOPPED_VECTOR_STORE, "vector_store_contexts"),
+    ],
+)
+async def test_a_failing_judge_or_payload_write_ends_only_its_context(stopped, field):
+    """#3098: the judge call resolves the context's or workspace's stored key
+    first, and the payload goes to the context's collection, so neither reason
+    is deployment-wide. A context whose key was revoked keeps its turns without
+    a verdict and drifts to the front of every run: it must not keep the other
+    contexts, its workspace's included, from being judged."""
+    ws = uuid4()
+    broken = _ctx(ws, 100, 30)
+    sibling = _ctx(ws, 100, 25)
+    other = _ctx(uuid4(), 100, 20)
+    steps = _Steps(
+        {broken.context_id: 100, sibling.context_id: 100, other.context_id: 100},
+        {broken.context_id: [stopped]},
+    )
+    with patch.object(backfill, "logger") as log:
+        result, _db = await _run([broken, sibling, other], steps)
+    assert steps.order.count(broken.context_id) == 1
+    assert steps.order.count(sibling.context_id) == 2
+    assert steps.order.count(other.context_id) == 2
+    assert getattr(result, field) == 1
+    assert result.judged == 200
+    assert (result.stopped_no_provider, result.stopped_mark_off) == (0, 0)
+    assert not [c for c in log.warning.call_args_list if c.args == ("turn_mark_catch_up_stopped",)]
+    ended = [
+        c for c in log.warning.call_args_list if c.args == ("turn_mark_catch_up_context_stopped",)
+    ]
+    assert [c.kwargs for c in ended] == [
+        {
+            "context_id": str(broken.context_id),
+            "workspace_id": str(ws),
+            "reason": stopped,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_failing_contexts_are_counted_each():
+    a = _ctx(uuid4(), 10, 30)
+    b = _ctx(uuid4(), 10, 25)
+    c = _ctx(uuid4(), 10, 20)
+    steps = _Steps(
+        {c.context_id: 10},
+        {
+            a.context_id: [backfill.STOPPED_JUDGE_FAILING],
+            b.context_id: [backfill.STOPPED_JUDGE_FAILING],
+        },
+    )
+    result, _db = await _run([a, b, c], steps)
+    assert steps.order == [a.context_id, b.context_id, c.context_id]
+    assert (result.judge_failing_contexts, result.vector_store_contexts) == (2, 0)
+    assert result.judged == 10
 
 
 @pytest.mark.asyncio
@@ -395,11 +454,11 @@ def test_the_result_is_integer_counts_in_order():
         "marked",
         "failed",
         "capped_workspaces",
+        "judge_failing_contexts",
+        "vector_store_contexts",
         "truncated",
         "stopped_no_provider",
         "stopped_mark_off",
-        "stopped_judge_failing",
-        "stopped_vector_store",
     ]
     assert all(isinstance(v, int) for v in asdict(TurnMarkCatchUp()).values())
 

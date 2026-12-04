@@ -88,11 +88,11 @@ async def test_the_run_returns_its_counts() -> None:
         "marked": 3,
         "failed": 0,
         "capped_workspaces": 0,
+        "judge_failing_contexts": 0,
+        "vector_store_contexts": 0,
         "truncated": 0,
         "stopped_no_provider": 0,
         "stopped_mark_off": 0,
-        "stopped_judge_failing": 0,
-        "stopped_vector_store": 0,
     }
     # The job-run recorder publishes every key as it is.
     from tasks.job_runs import sanitize_counts
