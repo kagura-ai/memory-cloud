@@ -2714,7 +2714,6 @@
       "markNotInPlan": "This workspace's current plan does not include the user-fact mark. The lane returns fact memories only, and no memory text is sent to the judge model.",
       "markLabel": "Judge this context's memories for the user-fact mark",
       "markDescription": "When checked, the text of this context's memories is sent to the deployment's judge model, and the lane also returns your own memories it found to be about you. When unchecked, no memory text is sent for the mark and the lane returns fact memories only. Marks already stored are kept.",
-      "markNeedsLane": "Turn the user facts lane on to change this.",
       "markNotStored": "The user-fact mark setting was not stored. Reload the page and save it again."
     },
     "fusion": {
