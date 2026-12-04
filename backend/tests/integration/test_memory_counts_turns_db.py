@@ -77,10 +77,16 @@ async def _plan(db: AsyncSession, stmt) -> str:
 
 
 async def _seed_for_plans(db: AsyncSession) -> tuple[UUID, UUID]:
+    """A context with many ordinary rows and a few turns.
+
+    The ordinary rows are what makes the plan stable: with a handful of rows
+    the planner prices the turn index and the workspace index alike and picks
+    by statistics other tests left in the table.
+    """
     workspace = await _workspace(db)
     context = await _context(db, workspace)
     db.add_all(
-        [_memory(context) for _ in range(5)]
+        [_memory(context) for _ in range(400)]
         + [_memory(context, turn=True) for _ in range(3)]
         + [_memory(context, turn=True, deleted=True)]
     )
