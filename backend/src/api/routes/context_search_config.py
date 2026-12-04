@@ -7,13 +7,15 @@ Provides REST API endpoints for managing context-level hybrid search and reranke
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth.dependencies import APIKeyOrSessionUser
+from auth.dependencies import APIKeyOrSessionUser, SessionUser
 from config.constants import EMBEDDING_MODEL_REGISTRY
 from config.settings import get_settings
 from db.base import get_db
 from db.qdrant import chunk_points_supported
+from models.api_base import TZAwareBaseModel
 from models.config import ContextSearchConfig
 from models.schemas import ContextSearchConfigResponse, ContextSearchConfigUpdate
 from repositories.config_repository import ContextSearchConfigRepository
@@ -33,9 +35,14 @@ from services.permission_service import (
     log_user_fact_mark_change,
     user_facts_lane_owner_only,
 )
+from services.search_diagnosis import diagnose_context, is_query_cancel
 from services.search_service import resolve_fusion
 from services.user_fact_mark_policy import reported_mark_state, stored_mark_setting
-from utils.exceptions import AuthorizationError, MemoryCloudException
+from utils.exceptions import (
+    AuthorizationError,
+    MemoryCloudException,
+    SearchDiagnosisTimeoutError,
+)
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -180,6 +187,92 @@ async def get_context_search_config(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve search configuration",
         ) from e
+
+
+class SearchDiagnosisOrigins(TZAwareBaseModel):
+    """Live memories of the context by where they came from (#3101)."""
+
+    remembered: int
+    resource: int
+    turn: int
+
+
+class SearchDiagnosisTypeCount(TZAwareBaseModel):
+    """One memory type and its live memories."""
+
+    type: str
+    count: int
+
+
+class SearchDiagnosisOtherTypes(TZAwareBaseModel):
+    """The types past the listed ones: how many, and their memories."""
+
+    types: int
+    count: int
+
+
+class SearchDiagnosisSample(TZAwareBaseModel):
+    """The text sample: the newest memories not from a connected source."""
+
+    rows: int
+    limit: int
+    content_chars: int
+    cjk: int
+    code_like: int
+
+
+class SearchDiagnosisResponse(TZAwareBaseModel):
+    """What a context holds, as counts, to help choose its search settings (#3101)."""
+
+    context_id: UUID
+    memories: int
+    origins: SearchDiagnosisOrigins
+    types: list[SearchDiagnosisTypeCount]
+    other_types: SearchDiagnosisOtherTypes
+    not_embedded: int
+    text_sample: SearchDiagnosisSample
+
+
+@router.get(
+    "/{context_id}/search-config/diagnosis",
+    response_model=SearchDiagnosisResponse,
+)
+async def get_search_diagnosis(
+    context_id: UUID,
+    user: SessionUser,
+    db: AsyncSession = Depends(get_db),
+) -> SearchDiagnosisResponse:
+    """What the context holds, as counts (#3101).
+
+    The context's live memories by origin (written by clients, indexed from a
+    connected source, stored conversation turns), the ten most common types,
+    how many are not in the search index in their current form, and of the
+    200 newest memories not from a connected source, how many contain kana or
+    kanji and how many a code-like token. In a private context only the
+    caller's memories (and their linked accounts') are counted. Session only;
+    context editor or above; computed per request, never cached; served while
+    the workspace is capacity-locked (read-only metadata).
+
+    Raises:
+        NotFoundException: 404 for a context the caller cannot reach.
+        AuthorizationError: 403 below context editor.
+        SearchDiagnosisTimeoutError: 503 when a statement hit its timeout.
+    """
+    user_id = user["user_id"]
+    context = await PermissionService(db).check_context_write(
+        user_id,
+        context_id,
+        capacity=CapacityPolicy.ALLOWED,
+        key_workspace_id=user.get("api_key_workspace_id"),
+    )
+    try:
+        counts = await diagnose_context(db, context, user_id=user_id)
+    except DBAPIError as exc:
+        if not is_query_cancel(exc):
+            raise
+        await db.rollback()
+        raise SearchDiagnosisTimeoutError() from exc
+    return SearchDiagnosisResponse.model_validate({"context_id": context_id, **counts})
 
 
 @router.put("/{context_id}/search-config", response_model=ContextSearchConfigResponse)

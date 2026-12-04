@@ -2948,6 +2948,15 @@ class StoreTurnsResponse(TZAwareBaseModel):
     changed_at: datetime | None = Field(default=None, description="When the setting last changed.")
     changed_by: str | None = Field(default=None, description="Who changed the setting last.")
     turn_count: int = Field(description="Live stored turns in the context.")
+    unjudged_count: int = Field(
+        description="Of those, stored turns the user-fact mark has not judged yet."
+    )
+    unjudged_hold_days: int = Field(
+        description=(
+            "Days past the retention period a turn the mark has not judged yet is kept "
+            "where the mark runs for the context (0: removed at the period)."
+        )
+    )
     can_change: bool = Field(description="Whether this caller could turn it on now.")
     disabled_reason: (
         Literal["permission", "deployment", "not_private", "share_key", "plan", "mark_off"] | None

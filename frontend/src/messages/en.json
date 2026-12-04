@@ -1989,6 +1989,7 @@
         "p1": "Turning this on stores every conversation turn a connected client sends to this context: your message and the assistant's reply, unchanged. That includes whatever is said, such as health, family, work and details about other people.",
         "p2": "Each stored turn is sent to this deployment's judge model, which decides whether it states something about you.",
         "p3": "Turns that are not marked that way, pinned or linked are removed {retentionDays} days after they were stored and erased {graceDays} days later. Marked turns are kept until you delete them.",
+        "p3Hold": "Turns that are not marked that way, pinned or linked are removed {retentionDays} days after they were stored, or up to {holdDays} days later while the judge model has not judged them yet, and erased {graceDays} days after removal. Marked turns are kept until you delete them.",
         "p4": "The context has to stay private, without share keys, while it holds stored turns.",
         "p5": "You can turn this off at any time. Turning it off deletes nothing; stored turns can be deleted from the memory list."
       },
@@ -2003,6 +2004,7 @@
       "retentionSave": "Save retention",
       "lastChanged": "Last changed {date}",
       "turnCount": "Stored turns in this context: {count}",
+      "unjudgedCount": "Turns not judged yet: {count}",
       "disabled": {
         "deployment": "This deployment does not store conversation turns.",
         "plan": "Storing turns needs the user-fact mark, which this plan does not include.",
@@ -2714,7 +2716,6 @@
       "markNotInPlan": "This workspace's current plan does not include the user-fact mark. The lane returns fact memories only, and no memory text is sent to the judge model.",
       "markLabel": "Judge this context's memories for the user-fact mark",
       "markDescription": "When checked, the text of this context's memories is sent to the deployment's judge model, and the lane also returns your own memories it found to be about you. When unchecked, no memory text is sent for the mark and the lane returns fact memories only. Marks already stored are kept.",
-      "markNeedsLane": "Turn the user facts lane on to change this.",
       "markNotStored": "The user-fact mark setting was not stored. Reload the page and save it again."
     },
     "fusion": {
@@ -4284,6 +4285,30 @@
     "emptyTitle": "No never-delivered memories",
     "emptyDesc": "None of your memories in this context is past the age threshold without having been delivered. Remove the filter to see every memory.",
     "emptyAction": "Show every memory"
+  },
+  "searchDiagnosis": {
+    "title": "Search diagnosis",
+    "description": "What this context holds, to help choose its search settings. Counts only: nothing here changes a setting.",
+    "show": "Show diagnosis",
+    "asOf": "As of {time}",
+    "total": "{count, plural, one {# memory} other {# memories}} in this context",
+    "originsTitle": "Where they came from",
+    "origins": {
+      "remembered": "Written by clients",
+      "resource": "Indexed from a connected source",
+      "turn": "Stored conversation turns"
+    },
+    "typesTitle": "Most common types",
+    "typesOther": "and {types, plural, one {# other type} other {# other types}} ({count, plural, one {# memory} other {# memories}})",
+    "notEmbedded": "{count} waiting for search indexing or failed to index (search does not find new ones yet; edited ones are found by their earlier text)",
+    "sampleTitle": "Sample: the {rows} most recent memories written by clients or stored as conversation turns",
+    "sampleCjk": "With kana or kanji",
+    "sampleCodeLike": "With code-like tokens such as model numbers or ids",
+    "notRecorded": "Recall confidence and which side of the search found a result are not recorded, so they are not shown here.",
+    "empty": "This context holds no memories yet.",
+    "error": "The diagnosis could not be computed. Try again.",
+    "retry": "Retry",
+    "share": "{count} ({percent})"
   },
   "contextSettings": {
     "title": "{contextName} — Settings",

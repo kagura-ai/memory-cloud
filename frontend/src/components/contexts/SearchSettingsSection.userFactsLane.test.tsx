@@ -19,6 +19,8 @@ import {
   fireEvent,
 } from "@testing-library/react";
 import type { PlanTierFeature } from "@/lib/api/workspaces";
+import en from "@/messages/en.json";
+import ja from "@/messages/ja.json";
 
 vi.mock("next-intl", () => ({
   useTranslations: () => {
@@ -289,7 +291,6 @@ describe("user-fact mark plan note (#3076)", () => {
 
 describe("user-fact mark checkbox (#3095)", () => {
   const LABEL = "userFactsLane.markLabel";
-  const HINT = "userFactsLane.markNeedsLane";
 
   function markBox(): HTMLElement {
     return screen.getByRole("checkbox", { name: LABEL });
@@ -333,18 +334,46 @@ describe("user-fact mark checkbox (#3095)", () => {
     },
   );
 
-  it("is disabled with a hint while the lane is off, enabled once it is turned on", async () => {
-    await renderWith({
-      ...OFF,
-      user_fact_mark: "auto",
-      user_fact_mark_state: "on",
-    });
-    expect(markBox().hasAttribute("disabled")).toBe(true);
-    expect(screen.getByText(HINT)).toBeTruthy();
-    fireEvent.click(laneSwitch());
-    await waitFor(() => expect(markBox().hasAttribute("disabled")).toBe(false));
-    expect(screen.queryByText(HINT)).toBeNull();
-  });
+  // #3100: nothing is judged or sent while the lane is off, so a box there
+  // (checked, disabled) would read as in effect when it is not.
+  it.each([
+    ["auto", "on"],
+    ["off", "context_off"],
+  ])(
+    "is hidden while the lane is off (%s / %s); the lane description stays",
+    async (stored, state) => {
+      await renderWith({
+        ...OFF,
+        user_fact_mark: stored,
+        user_fact_mark_state: state,
+      });
+      expect(screen.queryByRole("checkbox", { name: LABEL })).toBeNull();
+      expect(screen.queryByText(LABEL)).toBeNull();
+      expect(screen.queryByText("userFactsLane.markDescription")).toBeNull();
+      expect(screen.getByText("userFactsLane.description")).toBeTruthy();
+    },
+  );
+
+  it.each([
+    ["auto", "on", "true"],
+    ["off", "context_off", "false"],
+  ])(
+    "turning the lane on in the form shows it (stored %s / %s, checked=%s), enabled",
+    async (stored, state, checked) => {
+      await renderWith({
+        ...OFF,
+        user_fact_mark: stored,
+        user_fact_mark_state: state,
+      });
+      fireEvent.click(laneSwitch());
+      expect(markBox().getAttribute("aria-checked")).toBe(checked);
+      expect(markBox().hasAttribute("disabled")).toBe(false);
+      // Hiding it again changes nothing that is sent.
+      fireEvent.click(laneSwitch());
+      expect(screen.queryByRole("checkbox", { name: LABEL })).toBeNull();
+      expect(saveBar()).toBeNull();
+    },
+  );
 
   it("turning the lane on and unchecking sends one PUT with both", async () => {
     mockUpdateConfig.mockResolvedValue({
@@ -358,7 +387,7 @@ describe("user-fact mark checkbox (#3095)", () => {
       user_fact_mark_state: "on",
     });
     fireEvent.click(laneSwitch());
-    await waitFor(() => expect(markBox().hasAttribute("disabled")).toBe(false));
+    expect(markBox().getAttribute("aria-checked")).toBe("true");
     fireEvent.click(markBox());
     expect(markBox().getAttribute("aria-checked")).toBe("false");
     expect(
@@ -404,15 +433,29 @@ describe("user-fact mark checkbox (#3095)", () => {
     fireEvent.click(markBox());
     expect(markBox().getAttribute("aria-checked")).toBe("false");
     fireEvent.click(laneSwitch());
-    await waitFor(() => expect(markBox().hasAttribute("disabled")).toBe(true));
-    // The stored value again.
-    expect(markBox().getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByRole("checkbox", { name: LABEL })).toBeNull();
+    expect(
+      await screen.findByText("unsavedFields(fields=unsavedFieldUserFacts)"),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "saveChanges" }));
     await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
     expect(mockUpdateConfig.mock.calls[0][1]).toEqual({
       ...STORED_FIELDS,
       user_facts_lane: false,
     });
+  });
+
+  it("hiding it keeps the stored value: turned on again it shows the stored value", async () => {
+    await renderWith({
+      ...ON,
+      user_fact_mark: "auto",
+      user_fact_mark_state: "on",
+    });
+    fireEvent.click(markBox());
+    fireEvent.click(laneSwitch());
+    fireEvent.click(laneSwitch());
+    expect(markBox().getAttribute("aria-checked")).toBe("true");
+    await waitFor(() => expect(saveBar()).toBeNull());
   });
 
   it.each([
@@ -479,6 +522,26 @@ describe("user-fact mark checkbox (#3095)", () => {
       title: "success",
       description: "configSaved",
     });
+  });
+});
+
+describe("user-fact mark catalog copy (#3100)", () => {
+  it.each([
+    ["en", en],
+    ["ja", ja],
+  ])("%s has no lane-off note for the checkbox", (_locale, catalog) => {
+    expect(catalog.searchSettings.userFactsLane).not.toHaveProperty(
+      "markNeedsLane",
+    );
+  });
+
+  it("the lane description says the memories go to the judge model", () => {
+    expect(en.searchSettings.userFactsLane.description).toContain(
+      "the text of this context's memories is sent to that model",
+    );
+    expect(ja.searchSettings.userFactsLane.description).toContain(
+      "このコンテキストのメモリの本文がそのモデルに送られます",
+    );
   });
 });
 

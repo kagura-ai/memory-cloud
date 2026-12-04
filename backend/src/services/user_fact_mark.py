@@ -35,8 +35,8 @@ where the deployment gates the mark by plan, ``USER_FACT_MARK_REQUIRE_PLAN``
 #3076, whose workspace's plan has the ``user_fact_mark`` feature), not typed
 ``fact`` or ``time``, not a tool guardrail, not written by a connector, not a
 resource-indexer row and not a row carrying the erased-author marker, whose
-text was not judged already, and while the workspace's daily counter
-(``USER_FACT_MARK_MAX_CALLS_PER_DAY``, fail-closed) allows it. The writer's
+text was not judged already, and while the workspace's daily counter of the
+call's lane (fail-closed) allows it. The writer's
 ``type`` is never changed and never sent to the model; the memory text goes
 only between the untrusted-content markers. The marks stored for a context
 whose ``user_fact_mark`` is set to ``off`` are kept and not read (the lane
@@ -60,7 +60,27 @@ embed or a backfill run (``python -m src.cli.user_fact_backfill``, #3068). The
 lock is never held across the model call.
 
 Every billed call writes one ``llm_call_log`` row (``caller='user_fact_mark'``)
-with the outcome, never the text.
+with the outcome and the lane, never the text.
+
+Daily caps, per workspace and UTC day, one Redis counter per lane
+(:func:`counter_key`), each fail-closed, every attempt (a retry too) counted:
+
+* ``live``: the judgement after an embed of any row but a stored turn,
+  ``USER_FACT_MARK_MAX_CALLS_PER_DAY``.
+* ``turn`` (#3098): the judgement after an embed of a stored conversation turn
+  (``source = TURN_SOURCE``), decided on the row the attempt reads. The cap is
+  the workspace plan's ``turns_per_day`` (the turns it may write per day), at
+  most ``USER_FACT_MARK_MAX_TURN_CALLS_PER_DAY`` when that is set (0: no
+  stored turn is judged on write). So a day with many turns does not use up
+  the judgements of the other memories, nor the reverse.
+* ``bulk``: rows handed over by the backfill command and by the daily
+  catch-up of stored turns (``tasks.user_fact_backfill``),
+  ``USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY``. A stored turn handed over there
+  stays on the bulk lane.
+
+A row a cap refused stays unjudged (``user_fact`` NULL) until its next embed,
+a backfill run, or, for a stored turn, the daily catch-up
+(``tasks.turn_mark_catch_up_tasks``).
 """
 
 from __future__ import annotations
@@ -75,7 +95,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from db.base import isolated_session
-from models.memory import SOURCE_TYPE_CONNECTOR, Memory
+from models.memory import SOURCE_TYPE_CONNECTOR, TURN_SOURCE, Memory
 from services import user_fact_mark_policy
 from services.llm_ledger import record_completion_call
 from services.sleep.judge_lane import judge_platform_only
@@ -115,12 +135,16 @@ PROMPT_REVISION = 1
 LEDGER_CALLER = "user_fact_mark"
 
 # Which daily cap a judge call counts on: "live" for the judgement after an
-# embed (USER_FACT_MARK_MAX_CALLS_PER_DAY), "bulk" for the backfill command's
-# pass over many rows (``tasks.user_fact_backfill``,
-# USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY).
-MarkLane = Literal["live", "bulk"]
+# embed (USER_FACT_MARK_MAX_CALLS_PER_DAY), "turn" for that judgement of a
+# stored conversation turn (#3098: the plan's turns_per_day, at most
+# USER_FACT_MARK_MAX_TURN_CALLS_PER_DAY), "bulk" for the backfill command's
+# pass over many rows and the daily catch-up of stored turns
+# (``tasks.user_fact_backfill``, USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY).
+# Callers pass "live" or "bulk"; the attempt switches "live" to "turn".
+MarkLane = Literal["live", "bulk", "turn"]
 LANE_LIVE: MarkLane = "live"
 LANE_BULK: MarkLane = "bulk"
+LANE_TURN: MarkLane = "turn"
 
 # Redis daily counter per workspace (UTC day); the key outlives the day by a
 # margin so a late write never recreates it without a TTL.
@@ -306,9 +330,14 @@ async def _under_daily_cap(workspace_id: str, max_calls: int, lane: MarkLane) ->
 
     Fail-closed: when the counter cannot be read no call is made and the row
     stays unjudged. The cap is reported once per workspace and lane per day.
+    A cap of 0 (the turn lane of a plan without turns, or a ceiling of 0)
+    counts nothing and allows nothing.
     """
     from db.redis import incrby_counter
 
+    if max_calls <= 0:
+        _report_cap(workspace_id, max_calls, lane)
+        return False
     try:
         count = await incrby_counter(counter_key(workspace_id, lane), 1, ttl=_COUNTER_TTL_SECONDS)
     except Exception as exc:  # noqa: BLE001 — never raises into the task
@@ -321,6 +350,12 @@ async def _under_daily_cap(workspace_id: str, max_calls: int, lane: MarkLane) ->
         return False
     if count <= max_calls:
         return True
+    _report_cap(workspace_id, max_calls, lane)
+    return False
+
+
+def _report_cap(workspace_id: str, max_calls: int, lane: MarkLane) -> None:
+    """Log ``user_fact_mark_cap_reached`` once per workspace, lane and UTC day."""
     global _CAP_REPORTED_DAY
     today = utcnow().strftime("%Y-%m-%d")
     if today != _CAP_REPORTED_DAY:
@@ -334,7 +369,26 @@ async def _under_daily_cap(workspace_id: str, max_calls: int, lane: MarkLane) ->
             lane=lane,
             max_calls_per_day=max_calls,
         )
-    return False
+
+
+def turn_lane_cap(plan_name: str | None) -> int:
+    """The daily cap of the turn lane (#3098) for a workspace on ``plan_name``.
+
+    The plan's ``turns_per_day`` (floored at 0, ``None`` reads as free, an
+    unknown name gives 0), at most ``USER_FACT_MARK_MAX_TURN_CALLS_PER_DAY``
+    when that is set. A plan field of its own is not needed: a judgement per
+    stored turn is the cost of storing turns, and the plan already sizes how
+    many a workspace may store per day.
+    """
+    from config.plan_tiers import PlanName, get_plan_tier
+    from config.settings import get_settings
+
+    try:
+        per_day = max(0, int(get_plan_tier(plan_name or PlanName.FREE).turns_per_day))
+    except ValueError:
+        per_day = 0
+    ceiling = get_settings().user_fact_mark_max_turn_calls_per_day
+    return per_day if ceiling is None else min(per_day, int(ceiling))
 
 
 # ------------------------------------------------------------------ tasks
@@ -429,6 +483,55 @@ async def context_block(
         return "lane_off"
     if row.user_fact_mark != user_fact_mark_policy.MARK_SETTING_AUTO:
         return "context_off"
+    return None
+
+
+# Why the mark judges nothing in a context (:func:`mark_blocker_for_context`).
+ContextBlocker = Literal["mark_off", "workspace_deleted", "lane_off", "context_off", "plan"]
+
+
+async def workspace_deleted(db: AsyncSession, context_id: Any) -> bool:
+    """Whether the context's workspace is soft-deleted (one primary-key join).
+
+    A workspace delete stamps only the workspace row; its contexts, their
+    settings and their memory rows stay until they are purged, so the
+    context's own ``deleted_at`` does not tell. ``False`` when there is no
+    such context. A failed read raises.
+    """
+    from sqlalchemy import select
+
+    from models.auth import Context, Workspace
+
+    deleted = await db.scalar(
+        select(Workspace.deleted_at.is_not(None))
+        .select_from(Context)
+        .join(Workspace, Workspace.id == Context.workspace_id)
+        .where(Context.id == context_id)
+    )
+    return deleted is True
+
+
+async def mark_blocker_for_context(db: AsyncSession, context_id: Any) -> ContextBlocker | None:
+    """Why the mark judges nothing in this context, or ``None`` (the mark is in
+    effect for the context).
+
+    ``mark_off``: the deployment does not run the mark (:func:`mark_enabled`).
+    ``workspace_deleted`` (#3098): the context's workspace is soft-deleted, so
+    nothing of it is sent to the judge model. ``lane_off`` / ``context_off``:
+    :func:`context_block`. ``plan``: the deployment gates the mark by plan and
+    the plan of the context's workspace lacks it. Read by the backfill's
+    pre-check, the catch-up of stored turns and the retention's hold for
+    unjudged turns (#3098). A failed read raises.
+    """
+    if not mark_enabled():
+        return "mark_off"
+    if await workspace_deleted(db, context_id):
+        return "workspace_deleted"
+    block = await context_block(db, context_id)
+    if block is not None:
+        return block
+    if not await user_fact_mark_policy.mark_runs_for_context(db, context_id):
+        return "plan"
     return None
 
 
@@ -842,10 +945,13 @@ async def _mark_attempt(
             # (read at every attempt, so a downgrade ends the retries). Before
             # the re-assert, the provider read, the cap and the call. A failed
             # read raises into mark_memory: no call, nothing counted.
-            if user_fact_mark_policy.mark_gated() and not user_fact_mark_policy.plan_allows_mark(
-                await user_fact_mark_policy.context_plan_name(db, memory.context_id)
-            ):
-                return _Attempt("plan")
+            plan_name: str | None = None
+            plan_read = False
+            if user_fact_mark_policy.mark_gated():
+                plan_name = await user_fact_mark_policy.context_plan_name(db, memory.context_id)
+                plan_read = True
+                if not user_fact_mark_policy.plan_allows_mark(plan_name):
+                    return _Attempt("plan")
             if not mark_eligible(memory):
                 return _Attempt("ineligible")
             digest = embedded_text_digest(memory.summary or "", memory.content or "")
@@ -871,11 +977,18 @@ async def _mark_attempt(
             from config.settings import get_settings
 
             settings = get_settings()
-            max_calls = (
-                settings.user_fact_mark_max_bulk_calls_per_day
-                if lane == LANE_BULK
-                else settings.user_fact_mark_max_calls_per_day
-            )
+            # #3098: the judgement after an embed of a stored turn counts on
+            # the turn lane, decided on the row this attempt read.
+            if lane == LANE_LIVE and getattr(memory, "source", None) == TURN_SOURCE:
+                lane = LANE_TURN
+            if lane == LANE_TURN:
+                if not plan_read:
+                    plan_name = await user_fact_mark_policy.context_plan_name(db, memory.context_id)
+                max_calls = turn_lane_cap(plan_name)
+            elif lane == LANE_BULK:
+                max_calls = settings.user_fact_mark_max_bulk_calls_per_day
+            else:
+                max_calls = settings.user_fact_mark_max_calls_per_day
             if not await _under_daily_cap(str(memory.workspace_id), max_calls, lane):
                 return _Attempt("capped")
             await db.commit()

@@ -314,7 +314,58 @@ class TestMarkBlocker:
 
 class TestTheNotice:
     def test_version(self) -> None:
-        assert turn_store.TURN_NOTICE_VERSION == "1"
+        # #3098: version 2 names the hold for turns the mark has not judged.
+        assert turn_store.TURN_NOTICE_VERSION == "2"
+
+    def test_the_hold_is_named_when_above_zero(self) -> None:
+        text = turn_store.turn_notice_text(17, 4, 7)
+        lines = text.splitlines()
+        assert len(lines) == 5
+        assert lines[2] == (
+            "Turns that are not marked that way, pinned or linked are removed 17 days after "
+            "they were stored, or up to 7 days later while the judge model has not judged "
+            "them yet, and erased 4 days after removal. Marked turns are kept until you "
+            "delete them."
+        )
+
+    def test_without_a_hold_the_third_paragraph_is_the_version_1_one(self) -> None:
+        assert turn_store.turn_notice_text(17, 4, 0).splitlines()[2] == (
+            "Turns that are not marked that way, pinned or linked are removed 17 days after "
+            "they were stored and erased 4 days later. Marked turns are kept until you "
+            "delete them."
+        )
+        assert turn_store.turn_notice_text(17, 4) == turn_store.turn_notice_text(17, 4, 0)
+
+    def test_the_notice_of_a_context_reads_the_hold_setting(self) -> None:
+        settings = SimpleNamespace(
+            turn_retention_days=30, turn_tombstone_grace_days=7, turn_unjudged_hold_days=5
+        )
+        with patch("config.settings.get_settings", return_value=settings):
+            assert turn_store.unjudged_hold_days() == 5
+            text = turn_store.notice_for(_context(turn_retention_days=12))
+        assert "removed 12 days after they were stored, or up to 5 days later" in text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hold", [0, 5])
+    async def test_the_audit_row_records_the_hold_the_text_named(self, hold) -> None:
+        """#3098: the third paragraph a user acknowledges depends on the hold,
+        so the audit row records it next to the version."""
+        settings = SimpleNamespace(
+            turn_retention_days=30, turn_tombstone_grace_days=7, turn_unjudged_hold_days=hold
+        )
+        db = MagicMock()
+        db.scalar = AsyncMock(return_value="owner@example.com")
+        with patch("config.settings.get_settings", return_value=settings):
+            await turn_store._audit(
+                db,
+                _context(turn_retention_days=12),
+                user_id="owner",
+                action="context.store_turns_enabled",
+                via="web",
+            )
+        row = db.add.call_args.args[0]
+        assert row.user_metadata["notice_version"] == turn_store.TURN_NOTICE_VERSION
+        assert row.user_metadata["unjudged_hold_days"] == hold
 
     def test_the_text_carries_both_numbers(self) -> None:
         text = turn_store.turn_notice_text(17, 4)

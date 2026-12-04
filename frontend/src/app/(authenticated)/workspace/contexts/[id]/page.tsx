@@ -39,6 +39,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { OverviewTabPanel } from "@/components/contexts/OverviewTabPanel";
+import { SearchDiagnosisCard } from "@/components/contexts/SearchDiagnosisCard";
 import { MemoriesTabPanel } from "@/components/contexts/MemoriesTabPanel";
 import { ConnectionsTabPanel } from "@/components/contexts/ConnectionsTabPanel";
 import { SettingsTabPanel } from "@/components/contexts/SettingsTabPanel";
@@ -419,6 +420,8 @@ function ScopedContextDetail() {
                 }
               />
               </fieldset>
+              <Separator className="my-8" />
+              <SearchDiagnosisCard contextId={contextId} />
               <Separator className="my-8" />
               <fieldset disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
               <ProtectionSection context={context} />

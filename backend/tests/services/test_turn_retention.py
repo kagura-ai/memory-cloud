@@ -57,3 +57,98 @@ def test_the_result_is_integer_counts() -> None:
 
 def test_the_bounds() -> None:
     assert (CHUNK, RUN_BUDGET_SECONDS) == (500, 900)
+
+
+# ------------------------------------------------------------ #3098
+
+
+def _stmt_sql(**kw) -> str:
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from services.turn_retention import expire_chunk_stmt
+    from utils.datetime import utcnow
+
+    now = utcnow()
+    base = {
+        "workspace_id": uuid4(),
+        "context_id": uuid4(),
+        "cutoff": now - timedelta(days=30),
+        "deleted_at": now,
+    }
+    base.update(kw)
+    return str(expire_chunk_stmt(**base).compile(dialect=postgresql.dialect()))
+
+
+def test_without_a_hold_or_a_floor_the_chunk_is_the_v0193_one() -> None:
+    sql = _stmt_sql()
+    assert "memories.user_fact IS NOT NULL" not in sql
+    assert "memories.created_at >=" not in sql
+    assert "RETURNING memories.id, memories.summary_embedding_id, memories.user_fact" in sql
+
+
+def test_the_hold_keeps_unjudged_rows_until_their_own_cutoff() -> None:
+    from datetime import timedelta
+
+    from utils.datetime import utcnow
+
+    cutoff = utcnow() - timedelta(days=30)
+    sql = _stmt_sql(cutoff=cutoff, unjudged_cutoff=cutoff - timedelta(days=7))
+    # In the candidates only: a row the catch-up could judge (no verdict,
+    # embedded, not suppressed) is removable past the later bound only.
+    assert sql.count("memories.user_fact IS NOT NULL OR memories.embedding_status !=") == 1
+    # The outer re-check is the plain predicate.
+    assert sql.count("memories.user_fact IS NOT true") == 2
+
+
+def test_an_unjudged_cutoff_equal_to_the_cutoff_adds_no_clause() -> None:
+    from datetime import timedelta
+
+    from utils.datetime import utcnow
+
+    cutoff = utcnow() - timedelta(days=30)
+    assert "memories.user_fact IS NOT NULL" not in _stmt_sql(cutoff=cutoff, unjudged_cutoff=cutoff)
+
+
+def test_the_hold_is_only_for_embedded_rows_not_suppressed() -> None:
+    from datetime import timedelta
+    from uuid import uuid4
+
+    from services.turn_retention import expire_chunk_stmt
+    from utils.datetime import utcnow
+
+    cutoff = utcnow() - timedelta(days=30)
+    stmt = expire_chunk_stmt(
+        workspace_id=uuid4(),
+        context_id=uuid4(),
+        cutoff=cutoff,
+        deleted_at=utcnow(),
+        unjudged_cutoff=cutoff - timedelta(days=7),
+    )
+    sql = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "memories.embedding_status != 'success'" in sql
+    assert "memories.embedding_suppressed_at IS NOT NULL" in sql
+
+
+def test_a_floor_starts_the_chunk_where_the_last_one_ended() -> None:
+    from utils.datetime import utcnow
+
+    sql = _stmt_sql(floor=utcnow())
+    assert sql.count("memories.created_at >=") == 1
+    assert "memories.created_at" in sql.split("RETURNING", 1)[1]
+
+
+def test_the_scope_is_the_contexts_that_hold_live_turns() -> None:
+    from services.turn_retention import turn_contexts_stmt
+
+    sql = str(
+        turn_contexts_stmt().compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "store_turns_changed_at" not in sql
+    assert "contexts.deleted_at IS NULL" in sql
+    assert "memories.source = 'conversation_turn'" in sql
+    assert "memories.deleted_at IS NULL" in sql
+    assert "memories.workspace_id = contexts.workspace_id" in sql
+    assert "memories.context_id = contexts.id" in sql

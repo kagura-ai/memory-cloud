@@ -2070,8 +2070,30 @@ class Settings(BaseSettings):
         ge=1,
         description=(
             "User-fact mark judge calls per workspace per UTC day for the backfill "
-            "command (python -m src.cli.user_fact_backfill, #3068), counted apart "
-            "from the write-time cap"
+            "command (python -m src.cli.user_fact_backfill, #3068) and the daily "
+            "catch-up of stored turns (#3098), counted apart from the write-time caps"
+        ),
+    )
+    # #3098: the turn lane. Its cap is the workspace plan's turns_per_day, at
+    # most this ceiling; None = no ceiling of its own.
+    user_fact_mark_max_turn_calls_per_day: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Ceiling of the user-fact mark judge calls per workspace per UTC day for "
+            "stored conversation turns on write (#3098). The turn lane's cap is the "
+            "plan's turns_per_day, at most this value; 0 judges no stored turn on "
+            "write (the daily catch-up judges them). Default unset = the plan's "
+            "turns_per_day"
+        ),
+    )
+    turn_mark_catch_up_enabled: bool = Field(
+        default=True,
+        description=(
+            "Run the daily catch-up (02:30 UTC, #3098) that judges stored turns the "
+            "user-fact mark has not judged yet, on the bulk cap. Does nothing while "
+            "USER_FACT_MARK_MODE is off; while False, retention holds no unjudged "
+            "turn. Default True"
         ),
     )
 
@@ -2108,6 +2130,17 @@ class Settings(BaseSettings):
             "Default 7"
         ),
     )
+    turn_unjudged_hold_days: int = Field(
+        default=7,
+        ge=0,
+        le=30,
+        description=(
+            "Days past its retention period a stored turn the user-fact mark has not "
+            "judged yet is kept, where the mark runs for its context and the daily "
+            "catch-up is on (#3098), so the catch-up judges it first. 0 removes it "
+            "at the period. Default 7"
+        ),
+    )
     turn_retention_sweep_enabled: bool = Field(
         default=True,
         description=(
@@ -2117,6 +2150,15 @@ class Settings(BaseSettings):
             "turns. Default True"
         ),
     )
+
+    @field_validator("user_fact_mark_max_turn_calls_per_day", mode="before")
+    @classmethod
+    def _blank_turn_ceiling_is_unset(cls, v: object) -> object:
+        """#3098: ``USER_FACT_MARK_MAX_TURN_CALLS_PER_DAY=`` (an empty line in an
+        env file) is the default, no ceiling."""
+        if isinstance(v, str) and not v.strip():
+            return None
+        return v
 
     @field_validator("user_fact_mark_mode", mode="before")
     @classmethod

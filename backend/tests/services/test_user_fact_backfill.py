@@ -159,6 +159,9 @@ def _patches(
         patch.object(backfill, "backfill_text_query", lambda context_id, ids: ("text", ids))
     )
     stack.enter_context(patch.object(user_fact_mark, "mark_enabled", return_value=enabled))
+    stack.enter_context(
+        patch.object(user_fact_mark, "workspace_deleted", AsyncMock(return_value=False))
+    )
     # #3095: context_block answers the lane switch and the context's setting.
     block = "lane_off" if not lane_on else (None if context_on else "context_off")
     stack.enter_context(
@@ -598,6 +601,14 @@ def test_the_context_block_values_are_the_blocked_reasons():
     assert RUN_STOPS["context_off"] == backfill.STOPPED_CONTEXT_OFF == "context_off"
 
 
+def test_every_blocker_has_its_text():
+    """#3098: each value ``mark_blocker_for_context`` returns is a BLOCKED_* string
+    the CLI can print, the deleted workspace's included."""
+    assert set(get_args(user_fact_mark.ContextBlocker)) == set(backfill.BLOCKED_TEXT)
+    assert backfill.BLOCKED_WORKSPACE_DELETED == "workspace_deleted"
+    assert backfill.BLOCKED_TEXT["workspace_deleted"] == "this context's workspace was deleted"
+
+
 @pytest.mark.asyncio
 async def test_a_context_set_to_off_reads_no_plan():
     plan_read = AsyncMock(return_value=True)
@@ -660,3 +671,98 @@ async def test_a_plan_emits_no_completed_event():
     with patch.object(backfill, "logger") as log:
         await _run(db, dry_run=True)
     assert log.info.call_args_list == []
+
+
+# ------------------------------------------------ the turns walk (#3098)
+
+
+def _turn_walk() -> backfill.TurnWalk:
+    return backfill.TurnWalk(workspace_id=uuid4(), created_before=datetime(2026, 11, 1, 11, 0))
+
+
+def test_the_turns_walk_reads_waiting_turns_oldest_first():
+    walk = _turn_walk()
+    resume = (datetime(2026, 11, 1, 10, 0), uuid4())
+    query = backfill_page_query(CONTEXT, resume=resume, page=500, turns=walk)
+    sql = str(query.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert f"memories.workspace_id = '{walk.workspace_id}'" in sql
+    assert "memories.source = 'conversation_turn'" in sql
+    assert "memories.user_fact IS NULL" in sql
+    assert "memories.created_at < '2026-11-01 11:00:00'" in sql
+    assert "(memories.created_at, memories.id) > (" in sql
+    assert "ORDER BY memories.created_at ASC, memories.id ASC" in sql
+    # The default filter is still there.
+    assert "memories.embedding_status = 'success'" in sql
+    assert "memories.embedding_suppressed_at IS NULL" in sql
+
+
+def test_the_turns_text_read_repeats_the_turns_filter():
+    walk = _turn_walk()
+    sql = _sql(backfill_text_query(CONTEXT, [uuid4()], turns=walk))
+    assert "memories.user_fact IS NULL" in sql
+    assert "memories.workspace_id = " in sql
+
+
+def test_the_default_walk_is_unchanged():
+    sql = _sql(backfill_page_query(CONTEXT, resume=(datetime(2026, 11, 1), uuid4())))
+    assert "memories.user_fact IS NULL" not in sql
+    assert "memories.source = " not in sql
+    assert "ORDER BY memories.created_at DESC, memories.id DESC" in sql
+
+
+class _TurnDb(_Db):
+    """The walk's session, oldest first, as the turns walk reads."""
+
+    def __init__(self, rows: list[Any]) -> None:
+        super().__init__(rows)
+        self.rows = sorted(rows, key=lambda r: (r.created_at, r.id))
+        self.turns_seen: list[Any] = []
+
+    async def execute(self, query: Any) -> _Result:
+        self.in_tx = True
+        kind = query[0]
+        if kind == "page":
+            _, resume, page, turns = query
+            self.turns_seen.append(turns)
+            self.page_reads.append((resume, page))
+            rows = [r for r in self.rows if resume is None or (r.created_at, r.id) > tuple(resume)]
+            return _Result(rows[:page])
+        _, ids, turns = query
+        self.turns_seen.append(turns)
+        return _Result([r for r in self.rows if r.id in ids])
+
+
+@pytest.mark.asyncio
+async def test_a_turns_run_hands_over_oldest_first_and_resumes_after_the_last():
+    walk = _turn_walk()
+    rows = [_row(age) for age in (1, 5, 3, 4, 2)]
+    db = _TurnDb(rows)
+    mark = _Mark(db)
+    with _patches(mark):
+        with (
+            patch.object(
+                backfill,
+                "backfill_page_query",
+                lambda context_id, *, resume, page=500, turns=None: ("page", resume, page, turns),
+            ),
+            patch.object(
+                backfill,
+                "backfill_text_query",
+                lambda context_id, ids, turns=None: ("text", ids, turns),
+            ),
+        ):
+            first = await run_user_fact_backfill(db, CONTEXT, dry_run=False, limit=2, turns=walk)
+            assert first.complete is False
+            second = await run_user_fact_backfill(
+                db,
+                CONTEXT,
+                dry_run=False,
+                limit=10,
+                turns=walk,
+                resume=(first.last_created_at, first.last_id),
+            )
+    oldest_first = [r.id for r in sorted(rows, key=lambda r: r.created_at)]
+    assert mark.calls == oldest_first
+    assert set(mark.lanes) == {"bulk"}
+    assert second.complete is True and second.processed == 3
+    assert set(db.turns_seen) == {walk}

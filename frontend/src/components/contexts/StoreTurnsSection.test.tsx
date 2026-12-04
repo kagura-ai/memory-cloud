@@ -6,11 +6,15 @@
  * the notice version the server gave; a server whose notice version differs
  * from the copy this build ships has its own text shown. Turning it off asks
  * once. The retention field takes 1 to 365 days, empty for the default.
+ * Version 2 of the notice names the hold for turns the judge model has not
+ * judged yet, and the section shows how many are not judged yet (#3098).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { StoreTurns } from "@/lib/types/context";
+import en from "@/messages/en.json";
+import ja from "@/messages/ja.json";
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (k: string, values?: Record<string, unknown>) =>
@@ -49,10 +53,12 @@ function status(overrides: Partial<StoreTurns> = {}): StoreTurns {
     changed_at: null,
     changed_by: null,
     turn_count: 0,
+    unjudged_count: 0,
+    unjudged_hold_days: 7,
     can_change: true,
     disabled_reason: null,
     notice: "SERVER NOTICE TEXT",
-    notice_version: "1",
+    notice_version: "2",
     also_changed: [],
     ...overrides,
   };
@@ -81,8 +87,8 @@ afterEach(() => {
 });
 
 describe("StoreTurnsSection", () => {
-  it("ships the copy of notice version 1", () => {
-    expect(STORE_TURNS_NOTICE_VERSION).toBe("1");
+  it("ships the copy of notice version 2", () => {
+    expect(STORE_TURNS_NOTICE_VERSION).toBe("2");
   });
 
   it("is hidden when the deployment does not store turns and it is off", () => {
@@ -142,8 +148,12 @@ describe("StoreTurnsSection", () => {
 
     fireEvent.click(screen.getByRole("switch"));
     expect(await screen.findByText("notice.title")).toBeInTheDocument();
-    // The translated copy of version 1, with the deployment's figures.
-    expect(screen.getByText("notice.p3(retentionDays=30,graceDays=7)")).toBeInTheDocument();
+    // The translated copy of version 2, with the deployment's figures and
+    // the hold for turns the judge model has not judged yet (#3098).
+    expect(
+      screen.getByText("notice.p3Hold(retentionDays=30,holdDays=7,graceDays=7)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/^notice\.p3\(/)).toBeNull();
     expect(screen.queryByText("SERVER NOTICE TEXT")).toBeNull();
 
     const confirm = screen.getByRole("button", { name: "confirm" });
@@ -153,7 +163,7 @@ describe("StoreTurnsSection", () => {
     fireEvent.click(confirm);
 
     await waitFor(() =>
-      expect(mockUpdate).toHaveBeenCalledWith("ctx-1", { enabled: true, ack: "1" }),
+      expect(mockUpdate).toHaveBeenCalledWith("ctx-1", { enabled: true, ack: "2" }),
     );
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(next));
     expect(mockToast).toHaveBeenCalledWith(
@@ -163,7 +173,7 @@ describe("StoreTurnsSection", () => {
 
   it("shows the server's notice and sends its version when it differs from this build's", async () => {
     mockUpdate.mockResolvedValue(status({ enabled: true, send: true, reason: null }));
-    renderSection(status({ notice_version: "2", notice: "Line one\nLine two" }));
+    renderSection(status({ notice_version: "3", notice: "Line one\nLine two" }));
 
     fireEvent.click(screen.getByRole("switch"));
     expect(await screen.findByText("Line one")).toBeInTheDocument();
@@ -173,8 +183,16 @@ describe("StoreTurnsSection", () => {
     fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "confirm" }));
     await waitFor(() =>
-      expect(mockUpdate).toHaveBeenCalledWith("ctx-1", { enabled: true, ack: "2" }),
+      expect(mockUpdate).toHaveBeenCalledWith("ctx-1", { enabled: true, ack: "3" }),
     );
+  });
+
+  it("names no hold in the notice where the deployment has none (#3098)", async () => {
+    renderSection(status({ unjudged_hold_days: 0 }));
+    fireEvent.click(screen.getByRole("switch"));
+    await screen.findByText("notice.title");
+    expect(screen.getByText("notice.p3(retentionDays=30,graceDays=7)")).toBeInTheDocument();
+    expect(screen.queryByText(/^notice\.p3Hold/)).toBeNull();
   });
 
   it("cancelling the notice sends nothing", async () => {
@@ -221,6 +239,21 @@ describe("StoreTurnsSection", () => {
     expect(
       screen.getByText("lastChanged(date=2026-12-01T10:00:00.000Z)"),
     ).toBeInTheDocument();
+  });
+
+  it("shows the turns not judged yet when there are some (#3098)", () => {
+    renderSection(status({ enabled: true, send: true, reason: null, turn_count: 12, unjudged_count: 3 }));
+    expect(screen.getByText("unjudgedCount(count=3)")).toBeInTheDocument();
+  });
+
+  it("words the count without promising a judgement (#3098)", () => {
+    expect(en.contexts.storeTurns.unjudgedCount).toBe("Turns not judged yet: {count}");
+    expect(ja.contexts.storeTurns.unjudgedCount).toBe("まだ判定されていないターン: {count}");
+  });
+
+  it("shows no line when every stored turn is judged (#3098)", () => {
+    renderSection(status({ enabled: true, send: true, reason: null, turn_count: 12, unjudged_count: 0 }));
+    expect(screen.queryByText(/^unjudgedCount/)).toBeNull();
   });
 
   describe("retention days", () => {

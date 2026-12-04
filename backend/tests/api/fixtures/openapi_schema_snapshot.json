@@ -12879,6 +12879,79 @@
         ],
         "type": "object"
       },
+      "SearchDiagnosisOrigins": {
+        "properties": {
+          "remembered": {},
+          "resource": {},
+          "turn": {}
+        },
+        "required": [
+          "remembered",
+          "resource",
+          "turn"
+        ],
+        "type": "object"
+      },
+      "SearchDiagnosisOtherTypes": {
+        "properties": {
+          "count": {},
+          "types": {}
+        },
+        "required": [
+          "count",
+          "types"
+        ],
+        "type": "object"
+      },
+      "SearchDiagnosisResponse": {
+        "properties": {
+          "context_id": {},
+          "memories": {},
+          "not_embedded": {},
+          "origins": {},
+          "other_types": {},
+          "text_sample": {},
+          "types": {}
+        },
+        "required": [
+          "context_id",
+          "memories",
+          "not_embedded",
+          "origins",
+          "other_types",
+          "text_sample",
+          "types"
+        ],
+        "type": "object"
+      },
+      "SearchDiagnosisSample": {
+        "properties": {
+          "cjk": {},
+          "code_like": {},
+          "content_chars": {},
+          "limit": {},
+          "rows": {}
+        },
+        "required": [
+          "cjk",
+          "code_like",
+          "content_chars",
+          "limit",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "SearchDiagnosisTypeCount": {
+        "properties": {
+          "count": {},
+          "type": {}
+        },
+        "required": [
+          "count",
+          "type"
+        ],
+        "type": "object"
+      },
       "SearchObservation": {
         "properties": {
           "reason": {},
@@ -13857,7 +13930,9 @@
           "tombstone_grace_days": {},
           "turn_count": {},
           "turn_retention_days": {},
-          "type": {}
+          "type": {},
+          "unjudged_count": {},
+          "unjudged_hold_days": {}
         },
         "required": [
           "can_change",
@@ -13869,7 +13944,9 @@
           "send",
           "tombstone_grace_days",
           "turn_count",
-          "type"
+          "type",
+          "unjudged_count",
+          "unjudged_hold_days"
         ],
         "type": "object"
       },
@@ -27565,6 +27642,60 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ContextSearchConfigResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "context-search-config"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/search-config/diagnosis": {
+      "get": {
+        "operationId": "get_search_diagnosis_api_v1_contexts__context_id__search_config_diagnosis_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchDiagnosisResponse"
                 }
               }
             }

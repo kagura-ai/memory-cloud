@@ -870,10 +870,13 @@ export function SearchSettingsSection({
                   />
                 </div>
                 {/* #3095: the context's user-fact mark setting, offered only
-                    where the mark is available and the server reports it. */}
+                    where the mark is available and the server reports it.
+                    #3100: and only while the lane is on in the form, since
+                    nothing is judged or sent while it is off. */}
                 {config.user_fact_mark !== undefined &&
                   (config.user_fact_mark_state === "on" ||
-                    config.user_fact_mark_state === "context_off") && (
+                    config.user_fact_mark_state === "context_off") &&
+                  getCurrentValue("user_facts_lane") === true && (
                     <div className="flex items-start gap-3 pl-4">
                       <Checkbox
                         id="user_fact_mark"
@@ -885,11 +888,7 @@ export function SearchSettingsSection({
                             user_fact_mark: checked === true ? "auto" : "off",
                           })
                         }
-                        disabled={
-                          saving ||
-                          storeTurnsEnabled ||
-                          getCurrentValue("user_facts_lane") !== true
-                        }
+                        disabled={saving || storeTurnsEnabled}
                       />
                       <div className="space-y-1">
                         <Label htmlFor="user_fact_mark">
@@ -898,11 +897,6 @@ export function SearchSettingsSection({
                         <p className="text-sm text-muted-foreground">
                           {t("userFactsLane.markDescription")}
                         </p>
-                        {getCurrentValue("user_facts_lane") !== true && (
-                          <p className="text-xs text-muted-foreground">
-                            {t("userFactsLane.markNeedsLane")}
-                          </p>
-                        )}
                       </div>
                     </div>
                   )}

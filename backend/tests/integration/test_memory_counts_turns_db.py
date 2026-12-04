@@ -304,3 +304,26 @@ class TestTurnsInContext:
         assert await count_live_turns_in_context(db_session, workspace.id, first.id) == 3
         assert await count_live_turns_in_context(db_session, workspace.id, second.id) == 1
         assert await count_live_turns_in_context(db_session, uuid4(), first.id) == 0
+
+    async def test_counts_the_contexts_live_and_unjudged_turns(self, db_session: AsyncSession):
+        """#3098: ``(live, unjudged)``; deleted and curated rows are not counted."""
+        from services.memory_counts import count_turns_in_context
+
+        workspace = await _workspace(db_session)
+        first = await _context(db_session, workspace)
+        second = await _context(db_session, workspace)
+        db_session.add_all(
+            [_memory(first, turn=True) for _ in range(2)]
+            + [
+                _memory(first, turn=True, user_fact=False),
+                _memory(first, turn=True, user_fact=True),
+                _memory(first, turn=True, deleted=True),
+                _memory(first),
+                _memory(second, turn=True),
+            ]
+        )
+        await db_session.flush()
+
+        assert await count_turns_in_context(db_session, workspace.id, first.id) == (4, 2)
+        assert await count_turns_in_context(db_session, workspace.id, second.id) == (1, 1)
+        assert await count_turns_in_context(db_session, uuid4(), first.id) == (0, 0)

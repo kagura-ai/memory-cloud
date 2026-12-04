@@ -2328,14 +2328,16 @@ ineligible, or the cap ends the retries. No database connection and no judgement
 waiting. An answer is never retried, usable or not; another error (a refused credential, a rejected
 request) is not retried either. Rows written before the switch, and rows skipped by the cap or left
 unjudged after the last attempt, are judged at their next embed, or by the
-[backfill command](#user-fact-mark-backfill--issue-3068). Not on the LanceDB store: there the lane reads `fact`
+[backfill command](#user-fact-mark-backfill--issue-3068); stored conversation turns also by a daily
+catch-up ([Judging stored turns](#judging-stored-turns)). Not on the LanceDB store: there the lane reads `fact`
 rows only and nothing is judged.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
 | `USER_FACT_MARK_MODE` | `off` | `off` or `llm`; empty is `off`, anything else refuses to boot. Turning it on applies to every context whose `user_facts_lane` is already on and whose `user_fact_mark` is not `off`: their memory text is sent to the judge model from then on. While it is on, changing `user_facts_lane` takes the context owner or a workspace owner/admin. |
-| `USER_FACT_MARK_MAX_CALLS_PER_DAY` | `200` | Judge calls per workspace per UTC day after embeds (Redis counter, fail-closed). Past it rows stay unjudged until their next embed or a [backfill run](#user-fact-mark-backfill--issue-3068). |
-| `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` | `500` | A separate daily cap for the [backfill command](#user-fact-mark-backfill--issue-3068), counted apart from the cap above (Redis counter, fail-closed). A backfill cannot take the judgements the day's writes need, and the day's writes cannot stop a backfill. At most the sum of the two caps (700 at the defaults) is called per workspace per UTC day. |
+| `USER_FACT_MARK_MAX_CALLS_PER_DAY` | `200` | Judge calls per workspace per UTC day after embeds of every memory but a stored conversation turn (Redis counter, fail-closed). Past it rows stay unjudged until their next embed or a [backfill run](#user-fact-mark-backfill--issue-3068). |
+| `USER_FACT_MARK_MAX_TURN_CALLS_PER_DAY` | unset | Ceiling of the judge calls per workspace per UTC day after embeds of stored conversation turns ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098)), counted apart from the cap above (Redis counter, fail-closed). The cap of this lane is the plan's `turns_per_day` (the turns a workspace may store per day, `PLAN_<KEY>_TURNS_PER_DAY`), at most this value. Unset (or empty): the plan's number alone. `0`: no stored turn is judged on write; the [daily catch-up](#judging-stored-turns) judges them. There is no "unlimited" value: to lift the lane's cap, raise the plan's `turns_per_day`. |
+| `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` | `500` | A separate daily cap for the [backfill command](#user-fact-mark-backfill--issue-3068) and the [daily catch-up of stored turns](#judging-stored-turns), counted apart from the two caps above (Redis counter, fail-closed). A backfill cannot take the judgements the day's writes need, and the day's writes cannot stop a backfill. At most the sum of the three caps is called per workspace per UTC day. |
 | `USER_FACT_MARK_REQUIRE_PLAN` | `false` | Makes the mark a plan feature ([#3076](https://github.com/kagura-ai/memory-cloud/issues/3076), below). Matters only with `USER_FACT_MARK_MODE=llm`. `false` judges every workspace with no plan query. `true`: only workspaces whose plan has the `user_fact_mark` feature are judged. Nothing is refused. Shown as `features.user_fact_mark_require_plan` in `/system/info`. |
 
 *As a plan feature* (`USER_FACT_MARK_REQUIRE_PLAN=true`). The mark then runs only for a context
@@ -2376,7 +2378,8 @@ their own settings.
   [`--reassert`](#user-fact-mark-backfill--issue-3068).
 - The daily cap stays one number for every plan (`USER_FACT_MARK_MAX_CALLS_PER_DAY`), below the
   `memories_per_day` of every paid tier in the default tiers: on a busy day memories past the cap
-  stay unjudged until their next embed.
+  stay unjudged until their next embed. Stored conversation turns have a cap of their own that
+  follows the plan's `turns_per_day` (`USER_FACT_MARK_MAX_TURN_CALLS_PER_DAY` above).
 - A `PLAN_<KEY>_FEATURES` override replaces the whole feature set, so a tier keeps the mark only
   if its list names `user_fact_mark`. Without it the tier's workspaces are silently not judged.
   The name is new in v0.190.0, and an earlier release refuses to start on a feature name it does
@@ -2391,12 +2394,12 @@ their own settings.
 
 Cost: one completion per eligible write (up to two more attempts only when a call got no answer),
 about 450 input tokens and at most 512 output tokens. An attempt that got no answer reports no usage
-and writes no ledger row. Each billed call is a `caller='user_fact_mark'` row in `llm_call_log` (outcome, verdict and `lane` in
-`call_metadata`, never text), shown as the `user_fact_mark` source of the cost page.
+and writes no ledger row. Each billed call is a `caller='user_fact_mark'` row in `llm_call_log` (outcome, verdict and `lane` —
+`live`, `turn` or `bulk` — in `call_metadata`, never text), shown as the `user_fact_mark` source of the cost page.
 
 | event | level | meaning |
 |---|---|---|
-| `user_fact_mark_judged` | INFO | one judge answer, with `about_user` and `lane` |
+| `user_fact_mark_judged` | INFO | one judge answer, with `about_user` and `lane` (`live`, `turn` for a stored turn after its embed, `bulk` for the backfill command and the daily catch-up) |
 | `user_fact_mark_unusable` | WARNING | the answer was not a JSON boolean, or the provider answered and the call still failed. Stored as "not about the user", so the text is not tried again |
 | `user_fact_mark_retrying` | INFO | an attempt got no answer (timeout, transport or connection error) and is tried again, with `error_type` and the number of the next `attempt` |
 | `user_fact_mark_failed` | WARNING | no answer after the last attempt (timeout, transport error) or an error that is not retried (credential, rejected request), with `attempts`. One line per memory; the row stays unjudged until its next embed or a backfill run |
@@ -2407,7 +2410,7 @@ and writes no ledger row. Each billed call is a `caller='user_fact_mark'` row in
 | `user_fact_mark_setting_change` | INFO | a change of a context's `user_fact_mark` was stored, with `context_id`, `user_id` and `value` ([#3095](https://github.com/kagura-ai/memory-cloud/issues/3095)). Written after the write committed; a refused or failed request writes none |
 | `user_fact_mark_no_provider` | WARNING | the judge provider resolves to empty (a `neural_config` row `sleep_llm_provider` set to `''`); no call is made. With `SLEEP_LLM_PROVIDER` unset the judge uses `MANAGED_LLM_*`, then the code default, and this line is not logged. Logged once per process |
 | `user_fact_mark_payload_failed` | WARNING | the vector point could not be updated. A row judged about the user is then not written; the next embed (or a backfill run) judges it again. A re-assert of a valid mark whose point could not be written logs it too; the mark on the row is unchanged |
-| `user_fact_backfill_completed` | INFO | the end of a backfill `--apply` run: `context_id`, `reassert`, `blocked`, the tallies, `complete`, `stopped` (`error` when the run ended in an exception) and the cursor (`last_created_at`, `last_id`). No text |
+| `user_fact_backfill_completed` | INFO | the end of a backfill `--apply` run, and of each step of the [daily catch-up of stored turns](#judging-stored-turns): `context_id`, `reassert`, `blocked`, the tallies, `complete`, `stopped` (`error` when the run ended in an exception) and the cursor (`last_created_at`, `last_id`). No text |
 | `user_fact_mark_spawn_failed` | WARNING | the judgement could not be started; the embed itself succeeded |
 | `user_fact_mark_ledger_failed` | WARNING | the `llm_call_log` row of a call could not be written. The verdict is still used |
 
@@ -2454,28 +2457,49 @@ The feature needs the user-fact mark (`USER_FACT_MARK_MODE=llm`, [above](#supers
 | `TURN_RETENTION_DAYS` | `30` | Days a stored turn is kept unless it is marked, pinned or linked, 1 to 365 (anything else refuses to boot). A context can set its own period (`turn_retention_days`, web UI or REST). |
 | `TURN_TOMBSTONE_GRACE_DAYS` | `7` | Days a stored turn removed by its retention period stays restorable before it is erased, 0 to 30. A shorter `CLEANUP_DELETED_MEMORIES_RETENTION_DAYS` above 0 erases it earlier. |
 | `TURN_RETENTION_SWEEP_ENABLED` | `true` | The daily retention job below. Turned off, turn storage is paused as well. |
+| `TURN_UNJUDGED_HOLD_DAYS` | `7` | Days past its retention period a stored turn the user-fact mark has not judged yet is kept, where the mark runs for its context ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098), [below](#retention-of-stored-turns)), 0 to 30 (anything else refuses to boot). `0` removes it at the period. The notice names it. |
+| `TURN_MARK_CATCH_UP_ENABLED` | `true` | The daily catch-up that judges stored turns the mark has not judged yet ([below](#judging-stored-turns)). Does nothing while `USER_FACT_MARK_MODE` is off. While `false`, retention holds no turn past its period. |
 | `PLAN_<KEY>_TURN_MEMORY_LIMIT` | unset | Live stored turns per workspace on the tier (`<KEY>` = `FREE`, `BASIC`, `PRO`, `PROMAX`). Unset follows the tier's memory limit, including a `PLAN_<KEY>_MEMORY_LIMIT` override. |
 | `PLAN_<KEY>_TURNS_PER_DAY` | unset | Stored turns created per workspace per UTC day on the tier. Unset follows the tier's `memories_per_day`, including its override. |
 
 The turn pool is separate from the memory limit: stored turns never count against the memory limit or the daily creation limit, and ordinary memories never count against the turn pool. A full pool refuses new turns only (`quota_type` `turn_memories` or `turns_per_day`). The pool never blocks a plan change and never starts the capacity lock; after a downgrade a full pool refuses new turns until retention makes room. The plan page shows the pool where the deployment stores turns or turns exist.
 
-**What to tell your users** before they turn it on (the notice the web UI and the MCP tool show says it, in version `1`): whole turns are stored as they were said, including whatever they contain about health, family, work or other people; each stored turn is sent to the deployment's judge model (the model the user-fact mark uses), which decides whether it states something about the user; turns that are not marked, pinned or linked are removed after the retention period and erased `TURN_TOMBSTONE_GRACE_DAYS` later, marked turns are kept until the user deletes them; the context has to stay private, without share keys, while it holds stored turns; turning the setting off deletes nothing.
+**What to tell your users** before they turn it on (the notice the web UI and the MCP tool show says it, in version `2`): whole turns are stored as they were said, including whatever they contain about health, family, work or other people; each stored turn is sent to the deployment's judge model (the model the user-fact mark uses), which decides whether it states something about the user; turns that are not marked, pinned or linked are removed after the retention period, or up to `TURN_UNJUDGED_HOLD_DAYS` later while the judge model has not judged them yet (with `0` the notice leaves this out), and erased `TURN_TOMBSTONE_GRACE_DAYS` after removal, marked turns are kept until the user deletes them; the context has to stay private, without share keys, while it holds stored turns; turning the setting off deletes nothing.
 
 Rules the server keeps:
 
-- Only the context owner or a workspace owner/admin changes the setting, with a user credential; turning it on needs the acknowledgement of the current notice version. Each change is an audit row (`context.store_turns_enabled`, `context.store_turns_disabled`, `context.turn_retention_changed`, with the surface in `user_metadata.via`) and an operation-history `context.updated` event; no memory text is written to either.
+- Only the context owner or a workspace owner/admin changes the setting, with a user credential; turning it on needs the acknowledgement of the current notice version. Each change is an audit row (`context.store_turns_enabled`, `context.store_turns_disabled`, `context.turn_retention_changed`, with the surface in `user_metadata.via`, and the `notice_version`, `retention_days` and `unjudged_hold_days` in force, which together say which notice text was acknowledged) and an operation-history `context.updated` event; no memory text is written to either.
 - A context that has the setting on, or still holds stored turns, cannot be made shared or public, given a resource id, chosen as a connector's destination, merged or given a share key. The database refuses a context row with the setting on that is shared, public or has a resource id (CHECK `ck_contexts_store_turns_private`).
 - When a context passes to another person — an administrator deletes its creator and names a successor, the CLI user deletion hands it to the workspace's surviving owner, or `transfer_context_creator` moves it (its plan names the contexts whose setting is turned off) — the setting is turned off and `store_turns_changed_by` is cleared. The stored turns stay, and the rule above keeps applying to them. A linked account of the same person taking a context over is not a hand-over.
 - The account erasure pseudonymises `contexts.store_turns_changed_by` like the other authorship columns.
 
+### Judging stored turns
+
+Each stored turn is judged by the user-fact mark after its embed, like any memory, but on a lane of its own ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098)): its calls count on the turn cap (the plan's `turns_per_day`, at most `USER_FACT_MARK_MAX_TURN_CALLS_PER_DAY`), so a day with many turns does not use up the judgements of the workspace's other memories, nor the reverse. A turn the cap refused, or whose call got no answer, stays without a verdict.
+
+A daily job, `turn_mark_catch_up` (02:30 UTC, after the day's caps reset and before the 03:30 retention run), judges those turns:
+
+- **Which turns**: live stored turns without a verdict whose embed succeeded and that are at least an hour old (a fresh turn is still being judged after its write), in every live context of a live workspace that holds them, whatever its `store_turns` setting says now and whatever `STORE_TURNS_ENABLED` says. Nothing of a deleted workspace is sent to the judge model.
+- **Order**: oldest first inside a context. Contexts are visited in order of their oldest waiting turn, in steps of 50 turns per context, round-robin, so one large context does not hold up the others.
+- **Cap**: the calls count on the bulk cap, `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY`, shared with the [backfill command](#user-fact-mark-backfill--issue-3068) on the same UTC day. A workspace that reaches it is left for the next run; other workspaces go on.
+- **Skipped**, with nothing sent and no count on any cap: contexts whose `user_fact_mark` is `off` or whose user facts lane is off (possible only after `store_turns` was turned off), and, with `USER_FACT_MARK_REQUIRE_PLAN=true`, workspaces whose plan does not include the mark. Each context is checked once when the run starts. The whole job does nothing while `USER_FACT_MARK_MODE` is off or the store is not Qdrant.
+- **Stopping the run**: a reason every other context would meet too ends the whole run, not only its context: no judge provider configured, or the mark turned off during the run. The run logs `turn_mark_catch_up_stopped` with the `reason` and sets the matching result count; the next day's run starts again.
+- **Stopping a context**: five judge calls in a row without an answer, or three vector payload writes that failed, end only that context for the run (the judge call uses the context's or the workspace's stored key first, and the payload goes to the context's collection), so a revoked key in one workspace does not keep the others from being judged. The run logs `turn_mark_catch_up_context_stopped` and counts the context; the next day's run takes its turns again. When the judge model fails for the whole deployment, each context ends after one failed step, within the run's budget.
+- **Bounds**: a 40-minute budget per run (`truncated: 1` in the result when it ends the run with work left); what is left goes the next day. A context that fails is rolled back and logged, and the run goes on.
+- **Result** (`scheduled_job_status`): `contexts` (holding waiting turns when the run started), `blocked` (of those, skipped as above), `waiting` (turns waiting in the contexts not blocked when the run started, also those the run did not reach because of a cap, the budget or a stop), `judged`, `marked`, `failed`, `capped_workspaces`, `judge_failing_contexts`, `vector_store_contexts` (contexts stopped as above), `truncated`, and `stopped_no_provider`, `stopped_mark_off` (`1` when that reason ended the run).
+- **Turning it off alone**: `TURN_MARK_CATCH_UP_ENABLED=false`. Turns left without a verdict are then judged only at their next embed or by the backfill command, and the retention below holds none of them (they are removed at the period).
+
+Leader-only and single-flight like the other scheduled jobs.
+
 ### Retention of stored turns
 
-A daily job, `turn_retention_sweep` (03:30 UTC, before the 04:00 tombstone cleanup and the 04:30 orphan vector sweep), removes stored turns older than their context's retention period (`turn_retention_days`, else `TURN_RETENTION_DAYS`; age is the creation time). It runs outside Sleep, so it also covers contexts Sleep never visits, and it visits every context whose setting was ever changed, also after the setting was turned off again and whatever `STORE_TURNS_ENABLED` says. It is leader-only and single-flight like the other scheduled jobs.
+A daily job, `turn_retention_sweep` (03:30 UTC, before the 04:00 tombstone cleanup and the 04:30 orphan vector sweep), removes stored turns older than their context's retention period (`turn_retention_days`, else `TURN_RETENTION_DAYS`; age is the creation time). It runs outside Sleep, so it also covers contexts Sleep never visits, and it visits every live context that holds stored turns, also after the setting was turned off again and whatever `STORE_TURNS_ENABLED` says. It is leader-only and single-flight like the other scheduled jobs.
 
-- **Kept**: turns the user-fact mark marked as stating something about the user, pinned turns, guardrails, Time Memories, and turns with a declared link or a `supersedes` link in either direction. Learned (Hebbian) and other semantic links do not keep a turn, nor does an edit. Turns the mark has not judged yet are removed like unmarked ones; the result counts them as `expired_unjudged`.
+- **Kept**: turns the user-fact mark marked as stating something about the user, pinned turns, guardrails, Time Memories, and turns with a declared link or a `supersedes` link in either direction. Learned (Hebbian) and other semantic links do not keep a turn, nor does an edit.
+- **Held**: a turn the mark has not judged yet, whose embed succeeded and that does not carry the erased-author marker (a turn the [daily catch-up](#judging-stored-turns) can judge), is kept up to `TURN_UNJUDGED_HOLD_DAYS` (default 7) past the period, so the catch-up judges it first, where the mark runs for its context (the deployment runs it, the workspace is not deleted, the context's user facts lane is on and its `user_fact_mark` is not `off`, and, with `USER_FACT_MARK_REQUIRE_PLAN=true`, the plan includes it) and `TURN_MARK_CATCH_UP_ENABLED` is on. Past that bound, or at the period otherwise, it is removed like an unmarked one; the result counts turns removed without a verdict as `expired_unjudged`. The turns of a deleted workspace are removed at the period, as before. A non-zero `expired_unjudged` where the mark runs means the caps are too small for the turns stored, or the judge model is failing. With `TURN_UNJUDGED_HOLD_DAYS=0` it is removed at the period.
 - **Removal** is a soft delete with `deleted_by = 'system:turn-retention'`: the turn leaves search and the lists at once, its links are deleted and its search point is deleted after the commit (a point that could not be deleted then is retried by the point-delete drain). One operation-history `memory.deleted` event per batch, from the `system` surface. No revision rows.
 - **Erasure**: the daily tombstone cleanup erases these tombstones after the shorter of `TURN_TOMBSTONE_GRACE_DAYS` and `CLEANUP_DELETED_MEMORIES_RETENTION_DAYS` (the general window counts only when above 0; a grace of `0` erases them at its next run), also when `CLEANUP_DELETED_MEMORIES_RETENTION_DAYS=0`. Neither Sleep retention window purges them, and a Sleep undo, a session rollback or a context restore does not bring them back.
-- **Bounds**: batches of 500 turns, one transaction each, oldest first, and a 15-minute budget per run; what is left goes the next day (`truncated: 1` in the result). A turn another transaction holds at that moment is left for the next run.
+- **Bounds**: batches of 500 turns, one transaction each, oldest first (each batch starts where the one before it ended, so kept turns are not read again), and a 15-minute budget per run; what is left goes the next day (`truncated: 1` in the result). A turn another transaction holds at that moment is left for the next run.
 - **Restoring a mistaken run** (a period set too short, for example) before the erasure above: `UPDATE memories SET deleted_at = NULL, deleted_by = NULL WHERE deleted_by = 'system:turn-retention' AND context_id = '<context id>' AND deleted_at >= '<run time>'`, then queue the rows for embedding again (`UPDATE memories SET embedding_status = 'pending' WHERE ...` on the same rows), since their search points were deleted. The links are not restored.
 
 **Admin context recovery** (`POST /api/v1/admin/contexts/recover`) rebuilds rows from the search store, which does not record that a row was a stored turn. Recovered turns come back as ordinary memories: they count against the memory limit and are not removed by retention. Delete them, or the recovered context, if that is not wanted. The recovered context has `store_turns` off.
@@ -2483,11 +2507,18 @@ A daily job, `turn_retention_sweep` (03:30 UTC, before the 04:00 tombstone clean
 | event | level | meaning |
 |---|---|---|
 | `store_turns_paused_no_retention` | WARNING | at startup: `STORE_TURNS_ENABLED=true` while `TURN_RETENTION_SWEEP_ENABLED=false`, so turn storage is paused |
-| `turn_retention_context_done` | INFO | the retention job removed turns in a context: `context_id`, `workspace_id`, `expired`, `expired_unjudged`, `retention_days`, `duration_ms`; no text |
+| `turn_retention_context_done` | INFO | the retention job removed turns in a context: `context_id`, `workspace_id`, `expired`, `expired_unjudged`, `retention_days`, `unjudged_hold_days` (`0` where no hold applied), `duration_ms`; no text |
 | `turn_retention_context_failed` | WARNING | the retention job failed on a context (`error_class`); that context's batch is rolled back and the run goes on |
 | `turn_retention_run_done` | INFO | one per run: `contexts`, `expired`, `expired_unjudged`, `truncated` |
 | `store_turns_changed` | INFO | a context's setting changed, with `context_id`, `workspace_id`, `enabled` and `via` (`web`, `api`, `mcp` or `handover`); no text |
 | `turn_retention_changed` | INFO | a context's retention period changed, with the effective `retention_days` and `via` |
+| `turn_mark_catch_up_done` | INFO | one per catch-up run, with the result counts (`contexts`, `blocked`, `waiting`, `judged`, `marked`, `failed`, `capped_workspaces`, `judge_failing_contexts`, `vector_store_contexts`, `truncated`, `stopped_no_provider`, `stopped_mark_off`) |
+| `turn_mark_catch_up_stopped` | WARNING | a reason every context would meet ended the catch-up run: `reason` `no_provider` or `mark_off` |
+| `turn_mark_catch_up_context_stopped` | WARNING | the catch-up ended a context for the run (`context_id`, `workspace_id`): `reason` `judge_failing` (see `user_fact_mark_failed`) or `vector_store` (see `user_fact_mark_payload_failed`); the other contexts go on |
+| `turn_mark_catch_up_skipped` | INFO | the catch-up did not run: `reason` `disabled` (`TURN_MARK_CATCH_UP_ENABLED=false`), `mark_off` (the deployment does not run the mark) or `single_flight` (another process holds the run) |
+| `turn_mark_catch_up_context_failed` | WARNING | the catch-up failed on a context (`context_id`, `workspace_id`, `error_class`); that context is rolled back and the run goes on |
+| `turn_mark_catch_up_failed` | ERROR | the catch-up run failed as a whole (logged with the exception); the next day's run starts again |
+| `scheduled_turn_mark_catch_up_tasks` | INFO | at startup: the catch-up job is registered with the scheduler (`cron_utc`) |
 
 ## Tag Co-Occurrence Cold-Start Seeding (Issue #223)
 
@@ -3393,9 +3424,10 @@ python -m src.cli.user_fact_backfill --context <uuid> --apply --yes --reassert  
   erased-author marker, and that have no verdict for their current text (never judged, or judged
   for an earlier text). Newest first. A memory judged "not about the user" for its text, or holding
   a valid mark, is passed over.
-- **Pre-checks**, in the order the judgement checks them. The command says why it judges nothing:
+- **Pre-checks**, in this order. The command says why it judges nothing:
   - `blocked: the user-fact mark is off on this deployment (USER_FACT_MARK_MODE is not 'llm', or
     the vector store is not Qdrant)`
+  - `blocked: this context's workspace was deleted` ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098))
   - `blocked: user_facts_lane is off for this context`
   - `blocked: this context's user_fact_mark setting is off` ([#3095](https://github.com/kagura-ai/memory-cloud/issues/3095))
   - `blocked: the plan of this context's workspace does not include the user_fact_mark feature
@@ -3407,7 +3439,8 @@ python -m src.cli.user_fact_backfill --context <uuid> --apply --yes --reassert  
   `no_provider` and the run stops.
 - **Bounds.** At most `--limit` memories handed over per run (default 200), one call at a time.
   Calls count on the workspace's bulk daily cap, `USER_FACT_MARK_MAX_BULK_CALLS_PER_DAY` (default
-  500), apart from the write-time cap; a run that reaches it stops (`stopped cap`), and a run that
+  500), apart from the write-time caps and shared with the
+  [daily catch-up of stored turns](#judging-stored-turns); a run that reaches it stops (`stopped cap`), and a run that
   cannot read the counter stops the same way (the `user_fact_mark_cap_reached` or
   `user_fact_mark_counter_failed` line on stderr says which). A memory whose call fails does not
   stop the ones after it, but 5 memories in a row whose call got no answer stop the run
@@ -5046,6 +5079,40 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    the revisions drops which contexts had the setting on.
 5. **Admin context recovery** restores stored turns as ordinary memories without retention (the
    search store does not record the class).
+
+### v0.194.0: judging stored turns (#3098)
+
+1. **No migration.** The schema is the one of v0.193.0; `alembic heads` prints the same head.
+2. **The turn lane.** The judgement of a stored turn after its embed counts on a cap of its own:
+   the plan's `turns_per_day`, at most `USER_FACT_MARK_MAX_TURN_CALLS_PER_DAY` (unset by default).
+   It no longer uses up `USER_FACT_MARK_MAX_CALLS_PER_DAY`, which now covers every other memory.
+   Up to three caps are called per workspace per UTC day: after embeds of memories, after embeds
+   of stored turns, and bulk (the backfill command and the catch-up). `user_fact_mark_cap_reached`
+   and the `llm_call_log` rows can carry `lane` `turn`.
+3. **A new scheduled job**, `turn_mark_catch_up` (02:30 UTC, leader-only, single-flight), judges
+   stored turns left without a verdict ([Judging stored turns](#judging-stored-turns)). It does
+   nothing where no stored turns wait or the mark is off. It counts on the bulk cap, so on a day it
+   judges turns the backfill command finds less of that cap left. `TURN_MARK_CATCH_UP_ENABLED=false`
+   turns it off alone.
+4. **Retention holds unjudged turns.** `TURN_UNJUDGED_HOLD_DAYS` (default 7, 0 to 30) keeps a stored
+   turn the mark has not judged yet (embedded, not erased) up to that many days past its period,
+   where the mark runs for its context and the catch-up is on; the turns of a deleted workspace are
+   removed at the period, as before. `TURN_UNJUDGED_HOLD_DAYS=0` keeps the v0.193.0 behaviour. Retention now finds its
+   contexts by the stored turns they hold, so turns are also removed in a context whose setting
+   history is not known.
+5. **Notice version 2.** The store_turns notice names the hold (when it is above 0). Contexts turned
+   on under version 1 stay on; a client that sends `ack` `1` to turn a context on gets the notice
+   again (`store_turns_notice_required` over REST, `status: "notice"` over MCP) and sends `2`. Read
+   the new wording against your own privacy notice before turning `STORE_TURNS_ENABLED` on.
+6. **Clients.** Additive: `unjudged_count` and `unjudged_hold_days` on
+   `GET`/`PUT /api/v1/contexts/{id}/store-turns`, `stats.turns_unjudged` on `get_context_info`
+   (only when above 0).
+7. **Upgrading with both versions serving.** Until the last v0.193.0 instance stops, its
+   judgements of stored turns count on `USER_FACT_MARK_MAX_CALLS_PER_DAY`, and if it runs the 03:30
+   retention it applies no hold. The web UI sends back the notice version the API gave it, so either
+   order of API and web UI works; a web UI of v0.193.0 shows the server's text of version 2.
+8. **Rollback.** v0.193.0 runs no catch-up and no hold: turns waiting for a verdict past their
+   period are removed at its next retention run. Nothing to clean up in the schema.
 
 ## Observability API — Issue #2679
 

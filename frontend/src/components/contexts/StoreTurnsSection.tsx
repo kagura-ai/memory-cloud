@@ -11,6 +11,9 @@
  *   the notice version the server gave as `ack`. This build ships a translated
  *   copy of version `STORE_TURNS_NOTICE_VERSION`; a server with another version
  *   has its own text shown instead.
+ * - Version 2 of the notice (#3098) names the hold for turns the judge model
+ *   has not judged yet when the deployment keeps them (`unjudged_hold_days`).
+ * - The number of stored turns not judged yet, when above 0.
  * - Turning off asks once and deletes nothing.
  * - The retention period: 1 to 365 days, empty for the deployment default.
  *
@@ -61,7 +64,7 @@ import { updateStoreTurns } from "@/lib/api/contexts";
 import type { StoreTurns, StoreTurnsUpdate } from "@/lib/types/context";
 
 /** The notice version this build carries a translated copy of. */
-export const STORE_TURNS_NOTICE_VERSION = "1";
+export const STORE_TURNS_NOTICE_VERSION = "2";
 
 const NOTICE_PARAGRAPHS = ["p1", "p2", "p3", "p4", "p5"] as const;
 const RETENTION_MIN = 1;
@@ -222,10 +225,16 @@ export function StoreTurnsSection({
   const noticeLines =
     status.notice_version === STORE_TURNS_NOTICE_VERSION
       ? NOTICE_PARAGRAPHS.map((p) =>
-          t(`notice.${p}`, {
-            retentionDays: status.retention_days,
-            graceDays: status.tombstone_grace_days,
-          }),
+          p === "p3" && status.unjudged_hold_days > 0
+            ? t("notice.p3Hold", {
+                retentionDays: status.retention_days,
+                holdDays: status.unjudged_hold_days,
+                graceDays: status.tombstone_grace_days,
+              })
+            : t(`notice.${p}`, {
+                retentionDays: status.retention_days,
+                graceDays: status.tombstone_grace_days,
+              }),
         )
       : status.notice.split("\n").filter((line) => line.trim() !== "");
 
@@ -265,6 +274,9 @@ export function StoreTurnsSection({
 
           <div className="space-y-1 text-sm text-muted-foreground">
             <p>{t("turnCount", { count: status.turn_count })}</p>
+            {status.unjudged_count > 0 && (
+              <p>{t("unjudgedCount", { count: status.unjudged_count })}</p>
+            )}
             {status.changed_at && (
               <p>
                 {t("lastChanged", {

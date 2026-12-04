@@ -123,7 +123,7 @@ async def _get(world, user, ctx, **extra):
 
 
 async def _turn_on(world, user, ctx):
-    r = await _put(world, user, ctx, {"enabled": True, "ack": "1"})
+    r = await _put(world, user, ctx, {"enabled": True, "ack": turn_store.TURN_NOTICE_VERSION})
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -161,7 +161,7 @@ async def test_a_viewer_who_created_it_gets_403(world: TurnWorld, available) -> 
     viewer = await world.user("viewer")
     await world.member(ws, viewer, "viewer")
     ctx = await world.context(ws, viewer)
-    r = await _put(world, viewer, ctx, {"enabled": True, "ack": "1"})
+    r = await _put(world, viewer, ctx, {"enabled": True, "ack": turn_store.TURN_NOTICE_VERSION})
     assert r.status_code == 403, r.text
     assert turn_store.OWNER_ONLY_MESSAGE in r.text
 
@@ -169,7 +169,7 @@ async def test_a_viewer_who_created_it_gets_403(world: TurnWorld, available) -> 
 async def test_an_agent_credential_gets_403(world: TurnWorld, available) -> None:
     owner, _ws, ctx = await _setup(world)
     with patch.object(turn_store, "_agent_scope", return_value=object()):
-        r = await _put(world, owner, ctx, {"enabled": True, "ack": "1"})
+        r = await _put(world, owner, ctx, {"enabled": True, "ack": turn_store.TURN_NOTICE_VERSION})
         got = await _get(world, owner, ctx)
     assert r.status_code == 403
     assert turn_store.AGENT_CREDENTIAL_MESSAGE in r.text
@@ -199,7 +199,7 @@ async def test_without_ack_the_409_carries_the_notice(world: TurnWorld, availabl
 
 async def test_the_deployment_refusal(world: TurnWorld) -> None:
     owner, _ws, ctx = await _setup(world)
-    r = await _put(world, owner, ctx, {"enabled": True, "ack": "1"})
+    r = await _put(world, owner, ctx, {"enabled": True, "ack": turn_store.TURN_NOTICE_VERSION})
     assert r.status_code == 403
     assert "FEAT-001" in r.text and "deployment" in r.text
 
@@ -229,7 +229,7 @@ async def test_the_conflicts(world: TurnWorld, available, fields, reason) -> Non
                 )
             )
             await db.commit()
-    r = await _put(world, owner, ctx, {"enabled": True, "ack": "1"})
+    r = await _put(world, owner, ctx, {"enabled": True, "ack": turn_store.TURN_NOTICE_VERSION})
     assert r.status_code == 409, r.text
     assert reason in r.text
 
@@ -239,7 +239,7 @@ async def test_a_share_key_refuses_until_revoked(world: TurnWorld, available) ->
     async with _client(world, _principal(owner)) as c:
         made = await c.post("/api/v1/config/share-keys", json={"name": "k", "context_id": str(ctx)})
     assert made.status_code == 201, made.text
-    r = await _put(world, owner, ctx, {"enabled": True, "ack": "1"})
+    r = await _put(world, owner, ctx, {"enabled": True, "ack": turn_store.TURN_NOTICE_VERSION})
     assert r.status_code == 409 and "store_turns_share_key" in r.text
     async with _client(world, _principal(owner)) as c:
         gone = await c.post(f"/api/v1/config/share-keys/{made.json()['id']}/revoke")
@@ -260,7 +260,9 @@ async def test_retention_days(world: TurnWorld, available) -> None:
     for bad in (0, 366):
         assert (await _put(world, owner, ctx, {"turn_retention_days": bad})).status_code == 422
     assert (await _put(world, owner, ctx, {})).status_code == 422
-    assert (await _put(world, owner, ctx, {"ack": "1"})).status_code == 422
+    assert (
+        await _put(world, owner, ctx, {"ack": turn_store.TURN_NOTICE_VERSION})
+    ).status_code == 422
 
 
 # ---------------------------------------------------------------- 20
@@ -271,13 +273,19 @@ async def test_the_get_fields(world: TurnWorld, available) -> None:
     body = (await _get(world, owner, ctx)).json()
     assert body["enabled"] is False and body["reason"] == "off"
     assert body["can_change"] is True and body["disabled_reason"] is None
-    assert body["notice_version"] == "1"
+    assert body["notice_version"] == turn_store.TURN_NOTICE_VERSION == "2"
     assert body["type"] == "conversation"
+    assert (body["unjudged_count"], body["unjudged_hold_days"]) == (0, 7)
     await _turn_on(world, owner, ctx)
     await world.memory(ctx, turn=True)
+    await world.memory(ctx, turn=True, user_fact=False)
     body = (await _get(world, owner, ctx)).json()
     assert (body["enabled"], body["send"], body["reason"]) == (True, True, None)
-    assert body["turn_count"] == 1
+    assert body["turn_count"] == 2
+    # #3098: one turn has no verdict yet; the hold is the deployment's.
+    assert body["unjudged_count"] == 1
+    assert body["unjudged_hold_days"] == 7
+    assert "up to 7 days later while the judge model has not judged them yet" in body["notice"]
 
 
 async def test_the_get_when_the_deployment_is_off(world: TurnWorld) -> None:
@@ -424,7 +432,7 @@ async def test_the_retention_job_off_pauses_turn_storage(world: TurnWorld) -> No
 
     owner, _ws, ctx = await _setup(world)
     with _deployment(sweep=False):
-        r = await _put(world, owner, ctx, {"enabled": True, "ack": "1"})
+        r = await _put(world, owner, ctx, {"enabled": True, "ack": turn_store.TURN_NOTICE_VERSION})
         assert r.status_code == 403
         assert "FEAT-001" in r.text and "deployment" in r.text
     other_owner, _ws2, on_ctx = await _setup(world)

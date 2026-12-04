@@ -69,6 +69,10 @@ export interface StoreTurns {
   changed_at: string | null;
   changed_by: string | null;
   turn_count: number;
+  /** #3098: live stored turns the user-fact mark has not judged yet. */
+  unjudged_count: number;
+  /** #3098: days past the period an unjudged turn may be kept (0 = no hold). */
+  unjudged_hold_days: number;
   can_change: boolean;
   disabled_reason: StoreTurnsDisabledReason | null;
   notice: string;
