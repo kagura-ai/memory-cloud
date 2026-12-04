@@ -697,6 +697,8 @@ Notes:
 - `changed_at: datetime | None` — optional
 - `changed_by: str | None` — optional
 - `turn_count: int` — required
+- `unjudged_count: int` — required
+- `unjudged_hold_days: int` — required
 - `can_change: bool` — required
 - `disabled_reason: Literal['permission', 'deployment', 'not_private', 'share_key', 'plan', 'mark_off'] | None` — optional
 - `notice: str` — required

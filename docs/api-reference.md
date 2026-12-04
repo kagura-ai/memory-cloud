@@ -1021,10 +1021,12 @@ Read access to the context (viewer or above; the uniform `404` otherwise). Serve
   "changed_at": null,
   "changed_by": null,
   "turn_count": 0,
+  "unjudged_count": 0,
+  "unjudged_hold_days": 7,
   "can_change": true,
   "disabled_reason": null,
   "notice": "Turning this on stores every conversation turn ...",
-  "notice_version": "1",
+  "notice_version": "2",
   "also_changed": []
 }
 ```
@@ -1040,6 +1042,8 @@ Read access to the context (viewer or above; the uniform `404` otherwise). Serve
 | `retention_default_days`, `tombstone_grace_days` | The deployment's `TURN_RETENTION_DAYS` and `TURN_TOMBSTONE_GRACE_DAYS` |
 | `changed_at`, `changed_by` | The last change of the setting (either direction) and who made it; `changed_by` is `null` after a hand-over |
 | `turn_count` | Live stored turns in the context |
+| `unjudged_count` | Of those, turns the user-fact mark has not judged yet; a daily job judges them ([#3098](https://github.com/kagura-ai/memory-cloud/issues/3098)) |
+| `unjudged_hold_days` | The deployment's `TURN_UNJUDGED_HOLD_DAYS`: days past the retention period a turn not judged yet is kept where the mark runs for the context; `0` = removed at the period. The notice (version `2`) names it |
 | `can_change` / `disabled_reason` | Whether this caller could turn it on now, and why not: `permission`, `deployment`, `not_private`, `share_key`, `plan` or `mark_off` (the first failing check; read without locks, the `PUT` decides again) |
 | `notice`, `notice_version` | The notice to show before turning it on, and the version to send back as `ack` |
 | `also_changed` | `PUT` only: other settings the call changed (`user_facts_lane` when turning on turned it on) |
