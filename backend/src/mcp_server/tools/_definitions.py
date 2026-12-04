@@ -1078,11 +1078,7 @@ Returns: {status, message, updated_fields, context_{id, name, display_name, is_p
                     },
                     "store_turns": {
                         "type": "boolean",
-                        "description": "Keeps whole conversation turns here. true returns a notice: show it to the user and, once they agree, resend with store_turns_ack.",
-                    },
-                    "store_turns_ack": {
-                        "type": "string",
-                        "description": "notice_version from that notice.",
+                        "description": "Stored conversation turns: false turns it off. A person turns it on in the web UI.",
                     },
                 },
             },

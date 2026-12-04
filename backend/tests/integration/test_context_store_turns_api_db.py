@@ -2,8 +2,12 @@
 
 17. Who can read and change it: the creator; a workspace admin who is not the
     creator of a private context (404); a workspace viewer who created it
-    (403); an agent credential (403 with its message); a workspace-scoped key
-    of another workspace (404).
+    (403 to turn it on, but #3104 may turn it off); an agent credential (403
+    with its message); a workspace-scoped key of another workspace (404).
+17b. #3104: an API key or an OAuth access token cannot turn it on (403
+    naming the web setting, ``disabled_reason`` ``web_session`` on the GET)
+    and can turn it off; turning it off works while the workspace is over
+    its capacity, turning it on and the retention period do not.
 18. Each refusal of the enable checks with its status, code and reason; the
     409 without ``ack`` carries the notice.
 19. ``turn_retention_days``: set, reset with null, bounds, alone; an empty
@@ -166,6 +170,122 @@ async def test_a_viewer_who_created_it_gets_403(world: TurnWorld, available) -> 
     assert turn_store.OWNER_ONLY_MESSAGE in r.text
 
 
+async def test_a_viewer_who_created_it_can_turn_it_off(world: TurnWorld, available) -> None:
+    owner = await world.user()
+    ws = await world.workspace(owner)
+    viewer = await world.user("viewer")
+    await world.member(ws, viewer, "viewer")
+    ctx = await world.context(ws, viewer)
+    await world.execute(update(Context).where(Context.id == ctx).values(store_turns=True))
+    got = (await _get(world, viewer, ctx)).json()
+    assert (got["can_change"], got["disabled_reason"], got["can_turn_off"]) == (
+        False,
+        "permission",
+        True,
+    )
+    r = await _put(world, viewer, ctx, {"enabled": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["enabled"] is False
+    # The retention period stays the owner role's.
+    r = await _put(world, viewer, ctx, {"turn_retention_days": 3})
+    assert r.status_code == 403
+
+
+_API_KEY = {"api_key_workspace_id": None, "api_key_prefix": "kagura_x"}
+_OAUTH = {"oauth_scope": "memory:read memory:write"}
+
+
+def _programmatic(user_id: str, extra: dict) -> dict:
+    return {"user_id": user_id, "email": f"{user_id}@api", "role": "user", **extra}
+
+
+@contextlib.asynccontextmanager
+async def _programmatic_client(world: TurnWorld, principal: dict):
+    """The route's user dependency answers ``principal`` (an API key or an
+    OAuth access token principal, as ``auth.dependencies`` builds them)."""
+    from auth.dependencies import get_user_from_api_key_or_session
+
+    async with _client(world, principal) as c:
+        from api.main import app
+
+        app.dependency_overrides[get_user_from_api_key_or_session] = lambda: principal
+        yield c
+
+
+@pytest.mark.parametrize("credential", [_API_KEY, _OAUTH], ids=["api_key", "oauth"])
+async def test_a_programmatic_credential_cannot_turn_it_on(
+    world: TurnWorld, available, credential
+) -> None:
+    owner, _ws, ctx = await _setup(world)
+    async with _programmatic_client(world, _programmatic(owner, credential)) as c:
+        got = (await c.get(f"/api/v1/contexts/{ctx}/store-turns")).json()
+        r = await c.put(
+            f"/api/v1/contexts/{ctx}/store-turns",
+            json={"enabled": True, "ack": turn_store.TURN_NOTICE_VERSION},
+        )
+    assert (got["can_change"], got["disabled_reason"]) == (False, "web_session")
+    assert got["can_turn_off"] is True
+    assert r.status_code == 403, r.text
+    assert turn_store.WEB_SESSION_MESSAGE in r.text
+    assert (await _get(world, owner, ctx)).json()["enabled"] is False
+
+
+@pytest.mark.parametrize("credential", [_API_KEY, _OAUTH], ids=["api_key", "oauth"])
+async def test_a_programmatic_credential_can_turn_it_off(
+    world: TurnWorld, available, credential
+) -> None:
+    owner, _ws, ctx = await _setup(world)
+    await _turn_on(world, owner, ctx)
+    async with _programmatic_client(world, _programmatic(owner, credential)) as c:
+        r = await c.put(f"/api/v1/contexts/{ctx}/store-turns", json={"enabled": False})
+    assert r.status_code == 200, r.text
+    assert r.json()["enabled"] is False
+    async with world.maker() as db:
+        from sqlalchemy import select
+
+        from models.auth import AuditLog
+
+        rows = (
+            await db.execute(
+                select(AuditLog.action, AuditLog.user_metadata).where(
+                    AuditLog.resource == f"context:{ctx}"
+                )
+            )
+        ).all()
+    assert [(a, m["via"]) for a, m in rows if a == "context.store_turns_disabled"] == [
+        ("context.store_turns_disabled", "api")
+    ]
+
+
+async def test_turning_off_works_under_the_capacity_lock(world: TurnWorld, available) -> None:
+    from utils.exceptions import CapacityLockedError
+
+    owner, _ws, ctx = await _setup(world)
+    await _turn_on(world, owner, ctx)
+    locked = CapacityLockedError(
+        memory_count=10,
+        memory_limit=5,
+        over_memories=5,
+        used_bytes=0,
+        storage_limit_bytes=1,
+        over_bytes=0,
+        cleanup_url="https://example.com/cleanup",
+    )
+    with patch(
+        "services.permission_service.ensure_not_capacity_locked",
+        new=AsyncMock(side_effect=locked),
+    ):
+        retention = await _put(world, owner, ctx, {"turn_retention_days": 3})
+        on_again = await _put(
+            world, owner, ctx, {"enabled": True, "ack": turn_store.TURN_NOTICE_VERSION}
+        )
+        off = await _put(world, owner, ctx, {"enabled": False})
+    assert retention.status_code == 403 and "CAPACITY-001" in retention.text
+    assert on_again.status_code == 403
+    assert off.status_code == 200, off.text
+    assert off.json()["enabled"] is False
+
+
 async def test_an_agent_credential_gets_403(world: TurnWorld, available) -> None:
     owner, _ws, ctx = await _setup(world)
     with patch.object(turn_store, "_agent_scope", return_value=object()):
@@ -273,7 +393,7 @@ async def test_the_get_fields(world: TurnWorld, available) -> None:
     body = (await _get(world, owner, ctx)).json()
     assert body["enabled"] is False and body["reason"] == "off"
     assert body["can_change"] is True and body["disabled_reason"] is None
-    assert body["notice_version"] == turn_store.TURN_NOTICE_VERSION == "2"
+    assert body["notice_version"] == turn_store.TURN_NOTICE_VERSION == "3"
     assert body["type"] == "conversation"
     assert (body["unjudged_count"], body["unjudged_hold_days"]) == (0, 7)
     await _turn_on(world, owner, ctx)
@@ -285,7 +405,7 @@ async def test_the_get_fields(world: TurnWorld, available) -> None:
     # #3098: one turn has no verdict yet; the hold is the deployment's.
     assert body["unjudged_count"] == 1
     assert body["unjudged_hold_days"] == 7
-    assert "up to 7 days later while the judge model has not judged them yet" in body["notice"]
+    assert "can stay up to 7 more days so that it is judged first" in body["notice"]
 
 
 async def test_the_get_when_the_deployment_is_off(world: TurnWorld) -> None:

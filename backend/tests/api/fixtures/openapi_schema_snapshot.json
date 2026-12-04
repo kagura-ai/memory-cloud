@@ -13917,6 +13917,7 @@
         "properties": {
           "also_changed": {},
           "can_change": {},
+          "can_turn_off": {},
           "changed_at": {},
           "changed_by": {},
           "disabled_reason": {},

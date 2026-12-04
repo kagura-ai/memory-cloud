@@ -1632,7 +1632,9 @@ async def _mcp_public_flag(exc: MemoryCloudException) -> dict:
 
 
 async def _mcp_update_context_store_turns(exc: MemoryCloudException) -> dict:
-    """``update_context(store_turns=true)`` refused by an enable check (#3091)."""
+    """``update_context(store_turns=true)`` refused by ``set_store_turns`` (#3091):
+    the handler forwards its gate refusal as it is (since #3104 that call is
+    refused for want of a web session before the enable checks run)."""
     from mcp_server.tools.context import handle_update_context
 
     get_db, _ = _db_yielding()
@@ -1649,7 +1651,7 @@ async def _mcp_update_context_store_turns(exc: MemoryCloudException) -> dict:
     ):
         return _mcp_payload(
             await handle_update_context(
-                {"context_id": str(context.id), "store_turns": True, "store_turns_ack": "1"},
+                {"context_id": str(context.id), "store_turns": True},
                 "u",
                 uuid4(),
             )

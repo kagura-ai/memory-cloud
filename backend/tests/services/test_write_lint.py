@@ -1181,23 +1181,10 @@ async def _turn_lint(turn_kind: str, *, summary=KNEE, memory_type="conversation"
     )
 
 
-class TestStoreTurnsOff:
-    """A ``conversation`` write to a context whose store_turns is off (#3091)."""
-
-    @pytest.mark.asyncio
-    async def test_off_leads_and_silences_user_fact_type(self):
-        hints = await _turn_lint("off")
-        assert hints[0].code == "store_turns_off"
-        assert "user_fact_type" not in _codes(hints)
-        assert hints[0].subject == "conversation"
-
-    @pytest.mark.asyncio
-    async def test_max_hints_cannot_cut_it(self):
-        from services.write_lint import MAX_HINTS
-
-        hints = await _turn_lint("off", summary="x")
-        assert len(hints) <= MAX_HINTS
-        assert hints[0].code == "store_turns_off"
+class TestConversationWrites:
+    """A ``conversation`` write (#3091): a stored turn is not linted; a write
+    to a context that does not store turns is refused before it is stored
+    (#3104), so the ``store_turns_off`` lint is gone."""
 
     @pytest.mark.asyncio
     async def test_a_turn_gets_no_hints(self):
@@ -1216,18 +1203,7 @@ class TestStoreTurnsOff:
             {"fact", "preference", "event", "time", "feedback", "decision", "needs-decision"}
         )
 
-    def test_the_hint_names_no_tool(self):
-        from services.write_lint import store_turns_off_hint
+    def test_the_lint_code_is_gone(self):
+        import services.write_lint as write_lint
 
-        hint = store_turns_off_hint().hint
-        assert "(" not in hint and "update_context" not in hint
-
-    def test_the_hint_is_true_where_the_deployment_stores_no_turns(self):
-        """Every deployment answers a conversation write with the entry, also
-        one where nobody can turn the setting on: the hint states only that
-        the context does not store turns."""
-        from services.write_lint import store_turns_off_hint
-
-        hint = store_turns_off_hint().hint
-        assert "has store_turns off" not in hint
-        assert "does not store conversation turns" in hint
+        assert not hasattr(write_lint, "store_turns_off_hint")

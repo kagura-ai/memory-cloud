@@ -919,9 +919,6 @@
         },
         "store_turns": {
           "type": "boolean"
-        },
-        "store_turns_ack": {
-          "type": "string"
         }
       },
       "additionalProperties": false

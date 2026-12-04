@@ -695,8 +695,8 @@ _OWNER_ONLY_CONTEXT_FIELDS = frozenset(
 )
 # #3091: the success message of a store_turns=false call.
 _STORE_TURNS_OFF_MESSAGE = (
-    " No new turns are stored. Stored turns stay until their retention period ends or "
-    "you delete them."
+    " New conversation turns are refused from now on. Stored turns are removed by their "
+    "retention period, or you can delete them."
 )
 
 
@@ -845,14 +845,9 @@ async def handle_update_context(
             ctx_uuid = _UUID(args["context_id"])
 
             perm_service = PermissionService(db)
-            # #3091: before the no_changes test, so an ack sent alone or with
-            # other fields answers the same.
+            # #3091: before the no_changes test.
             if "store_turns" in args and not isinstance(args["store_turns"], bool):
                 return _error_response("validation_error", "store_turns must be a boolean.")
-            if "store_turns_ack" in args and args.get("store_turns") is not True:
-                return _error_response(
-                    "validation_error", "store_turns_ack is sent together with store_turns=true."
-                )
             requested_fields = {k for k in _UPDATABLE_CONTEXT_FIELDS if k in args}
 
             if not requested_fields:
@@ -866,7 +861,15 @@ async def handle_update_context(
             try:
                 # #963: a workspace-scoped key stays in its own workspace.
                 key_workspace_id = get_mcp_key_workspace_scope()
-                if requested_fields & _OWNER_ONLY_CONTEXT_FIELDS:
+                if requested_fields == {"store_turns"} and args["store_turns"] is False:
+                    # #3104: withdrawal always works, for the person whose
+                    # private context it is whatever their workspace role.
+                    from services.turn_store import authorize_turn_off
+
+                    context = await authorize_turn_off(
+                        perm_service, user_id, ctx_uuid, key_workspace_id=key_workspace_id
+                    )
+                elif requested_fields & _OWNER_ONLY_CONTEXT_FIELDS:
                     # Owner-only fields → require context owner
                     context = await perm_service.check_context_owner(
                         user_id,
@@ -902,14 +905,6 @@ async def handle_update_context(
             # #3091: the creator the owner check saw (the change is refused
             # under its locks when the context was handed over since).
             authorised_creator = context.created_by
-            # Turning it on in the same call that makes the context public or
-            # gives it a resource_id: refused before anything is applied.
-            if args.get("store_turns") is True and (
-                args.get("is_public") is True or args.get("resource_id")
-            ):
-                raise ConflictError(
-                    turn_store.PRIVATE_ONLY_MESSAGE, reason=turn_store.REASON_PRIVATE_ONLY
-                )
             # #3091: a context that stores turns (or still holds them) is not
             # made public or given a resource_id. Here, before any attribute
             # is written: the guard's workspace row lock comes first.
@@ -921,7 +916,6 @@ async def handle_update_context(
                 name: getattr(context, name) for name in requested_fields if name != "store_turns"
             }
             private_before = context.is_private
-            store_turns_result: turn_store.SetResult | None = None
             if "store_turns" in args:
                 from mcp_server.tools._google_profile import google_mode_active
 
@@ -931,37 +925,18 @@ async def handle_update_context(
                         "validation_error", "store_turns cannot be changed on this connection."
                     )
                 turn_store.require_user_credential()
-                store_turns_result = await turn_store.set_store_turns(
+                # #3104: turning it on needs a web session (refused here with
+                # store_turns_web_session; nothing in the call is applied).
+                await turn_store.set_store_turns(
                     db,
                     context.id,
                     user_id=user_id,
                     enabled=args["store_turns"],
-                    ack=args.get("store_turns_ack"),
+                    ack=None,
                     via="mcp",
                     authorised_creator=authorised_creator,
+                    web_session=False,
                 )
-                if store_turns_result.notice_required:
-                    # Nothing in the call is applied.
-                    await db.rollback()
-                    await db.refresh(context)
-                    return [
-                        TextContent(
-                            type="text",
-                            text=_dumps(
-                                {
-                                    "status": "notice",
-                                    "notice_version": turn_store.TURN_NOTICE_VERSION,
-                                    "notice": turn_store.notice_for(context),
-                                    "message": (
-                                        "Nothing changed. Show the notice to the user. When "
-                                        "they agree, call update_context again with "
-                                        "store_turns=true and store_turns_ack="
-                                        f'"{turn_store.TURN_NOTICE_VERSION}".'
-                                    ),
-                                }
-                            ),
-                        )
-                    ]
             error = await _apply_context_updates(db, context, args, user_id)
             if error:
                 return error
@@ -1016,8 +991,6 @@ async def handle_update_context(
                 block = await turn_store.store_turns_block(db, context)
                 if block is not None:
                     turns_fields["store_turns"] = block
-                if store_turns_result is not None and store_turns_result.lane_turned_on:
-                    turns_fields["also_changed"] = ["user_facts_lane"]
             return [
                 TextContent(
                     type="text",
