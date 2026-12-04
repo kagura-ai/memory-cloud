@@ -170,12 +170,12 @@ def _removal_paragraph(retention_days: int, grace_days: int, hold_days: int) -> 
     if hold_days <= 0:
         return (
             f"Other turns are deleted {retention_days} days after they were stored and erased "
-            f"{grace_days} days later."
+            f"up to {grace_days} days later."
         )
     return (
         f"Other turns are deleted {retention_days} days after they were stored. A turn the "
         f"model has not judged yet can stay up to {hold_days} more days so that it is judged "
-        f"first. Deleted turns are erased {grace_days} days later."
+        f"first. Deleted turns are erased up to {grace_days} days later."
     )
 
 
@@ -191,24 +191,29 @@ def turn_notice_text(retention_days: int, grace_days: int, hold_days: int = 0) -
     return "\n".join(
         (
             "Turning this on stores every conversation turn a connected AI tool sends to this "
-            "context: both your messages and the assistant's replies, exactly as sent. Nothing "
-            "is masked or left out.",
+            "context: the text of both your messages and the assistant's replies, as the tool "
+            "sends it. Nothing is masked or left out.",
             "Conversations can contain sensitive personal information, such as about your "
             "health, and details about other people. Do not put passwords or other secrets in "
             "conversations that are stored.",
-            "Each turn is sent once to this service's AI model (again if its text is edited), "
-            "which judges whether it states a fact about you. Turning this on also turns that "
-            "judgement on for this context.",
+            "Each turn is sent to this service's AI model after it is stored (or by a daily job "
+            "later, when that did not work) and again when its text is edited; the model judges "
+            "whether it states a fact about you. Turning this on turns that judgement on for "
+            "the whole context: its other memories are judged too, and recall gains a group of "
+            "facts about you.",
             "Some turns are kept until you delete them: turns judged to state a fact about "
             "you, pinned turns, guardrails, Time Memories, and turns with a declared link or a "
             "supersedes link. A turn that stops being one of these, for example when you unpin "
-            "it, is deleted like the others. Turns judged to state a fact about you can be "
-            "returned to your connected AI tools when they recall from this context.",
+            "it, is deleted like the others. Your connected AI tools can read the stored turns: "
+            "recall can return any of them, they are listed when a tool asks for them, and "
+            "turns judged to state a fact about you also come back in recall's group of facts "
+            "about you.",
             _removal_paragraph(retention_days, grace_days, hold_days),
             "The context has to stay private, without share keys, while it holds stored turns.",
             "You can turn this off at any time; new turns are refused from then on. Turning it "
-            "off deletes nothing: stored turns are deleted at the end of their retention "
-            "period, or you can delete them from the memory list.",
+            "off deletes nothing: the kept turns listed above stay until you delete them, and "
+            "the other stored turns are deleted at the end of their retention period. You can "
+            "delete any of them from the memory list.",
         )
     )
 
@@ -490,9 +495,9 @@ async def _audit(
                 "via": via,
                 "notice_version": TURN_NOTICE_VERSION,
                 "retention_days": effective_retention_days(context),
-                # #3098: the third paragraph of version 2 names the hold (0: the
-                # version 1 sentence), so the version alone does not say which
-                # text was acknowledged.
+                # #3098: the retention paragraph names the hold only when it
+                # is above 0, so the version alone does not say which text was
+                # acknowledged.
                 "unjudged_hold_days": unjudged_hold_days(),
                 "lane_turned_on": lane_turned_on,
             },

@@ -126,6 +126,7 @@ async def test_turning_off(world: TurnWorld) -> None:
     off = await _update(world, owner, ws, context_id=str(ctx), store_turns=False)
     assert off["status"] == "success", off
     assert "New conversation turns are refused from now on" in off["message"]
+    assert "stay until you delete them" in off["message"]
     assert "store_turns" not in off
     assert (await _row(world, ctx)).store_turns is False
 

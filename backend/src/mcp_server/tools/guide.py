@@ -971,7 +971,7 @@ GUIDE_TOPICS: dict[str, str] = {
         "context's retention period unless they are marked as stating something about "
         "the user, pinned or linked. A person turns it on in the context's settings in "
         "the web UI, where its notice is shown; update_context(store_turns=true) is "
-        "refused (reason store_turns_web_session). update_context(store_turns=false) "
+        "refused (permission_denied, with a message that names the web UI). update_context(store_turns=false) "
         "turns it off. Only a private context without share keys can store turns; an "
         "agent credential cannot change the setting. While it is off, a remember of type "
         "'conversation' is refused (conflict, reason store_turns_off) and nothing is "

@@ -695,8 +695,10 @@ _OWNER_ONLY_CONTEXT_FIELDS = frozenset(
 )
 # #3091: the success message of a store_turns=false call.
 _STORE_TURNS_OFF_MESSAGE = (
-    " New conversation turns are refused from now on. Stored turns are removed by their "
-    "retention period, or you can delete them."
+    " New conversation turns are refused from now on. Stored turns that are kept (judged "
+    "to state a fact about the user, pinned, guardrails, Time Memories, declared or "
+    "supersedes links) stay until you delete them; the others are removed at the end of "
+    "their retention period. Any of them can be deleted."
 )
 
 

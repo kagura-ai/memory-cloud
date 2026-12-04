@@ -487,12 +487,12 @@ class TestTheNotice:
         assert lines[4] == (
             "Other turns are deleted 17 days after they were stored. A turn the model has "
             "not judged yet can stay up to 7 more days so that it is judged first. Deleted "
-            "turns are erased 4 days later."
+            "turns are erased up to 4 days later."
         )
 
     def test_without_a_hold_the_retention_paragraph_names_none(self) -> None:
         assert turn_store.turn_notice_text(17, 4, 0).splitlines()[4] == (
-            "Other turns are deleted 17 days after they were stored and erased 4 days later."
+            "Other turns are deleted 17 days after they were stored and erased up to 4 days later."
         )
         assert turn_store.turn_notice_text(17, 4) == turn_store.turn_notice_text(17, 4, 0)
 
@@ -508,7 +508,8 @@ class TestTheNotice:
 
     def test_both_sides_are_stored_as_sent(self) -> None:
         first = turn_store.turn_notice_text(30, 7).splitlines()[0]
-        assert "both your messages and the assistant's replies, exactly as sent" in first
+        assert "the text of both your messages and the assistant's replies" in first
+        assert "exactly" not in first
         assert "Nothing is masked" in first
 
     def test_secrets_and_sensitive_information(self) -> None:
@@ -518,8 +519,14 @@ class TestTheNotice:
 
     def test_the_judgement_is_turned_on_for_the_context(self) -> None:
         third = turn_store.turn_notice_text(30, 7).splitlines()[2]
-        assert "sent once to this service's AI model" in third
-        assert "also turns that judgement on for this context" in third
+        # #3104 review: no count (a daily job judges what the write did not;
+        # an edit is judged again); the whole context, not only its turns.
+        assert "once" not in third
+        assert "after it is stored (or by a daily job later" in third
+        assert "again when its text is edited" in third
+        assert "turns that judgement on for the whole context" in third
+        assert "its other memories are judged too" in third
+        assert "recall gains a group of facts about you" in third
 
     def test_the_kept_turns_follow_the_retention_predicate(self) -> None:
         """#3104: the kept list is the one ``removable_predicate`` keeps: the
@@ -546,7 +553,9 @@ class TestTheNotice:
             "guardrails",
             "Time Memories",
             "a declared link or a supersedes link",
-            "can be returned to your connected AI tools when they recall",
+            "recall can return any of them",
+            "they are listed when a tool asks for them",
+            "also come back in recall's group of facts about you",
         ):
             assert phrase in kept_line
 
@@ -554,6 +563,8 @@ class TestTheNotice:
         last = turn_store.turn_notice_text(30, 7).splitlines()[-1]
         assert "new turns are refused from then on" in last
         assert "deletes nothing" in last
+        assert "the kept turns listed above stay until you delete them" in last
+        assert "the other stored turns are deleted at the end of their retention period" in last
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("hold", [0, 5])
@@ -580,7 +591,7 @@ class TestTheNotice:
     def test_the_text_carries_both_numbers(self) -> None:
         text = turn_store.turn_notice_text(17, 4)
         assert "deleted 17 days after" in text
-        assert "erased 4 days later" in text
+        assert "erased up to 4 days later" in text
         assert len(text.splitlines()) == 7
 
 
