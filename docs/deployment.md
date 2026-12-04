@@ -2464,14 +2464,15 @@ The feature needs the user-fact mark (`USER_FACT_MARK_MODE=llm`, [above](#supers
 
 The turn pool is separate from the memory limit: stored turns never count against the memory limit or the daily creation limit, and ordinary memories never count against the turn pool. A full pool refuses new turns only (`quota_type` `turn_memories` or `turns_per_day`). The pool never blocks a plan change and never starts the capacity lock; after a downgrade a full pool refuses new turns until retention makes room. The plan page shows the pool where the deployment stores turns or turns exist.
 
-**What to tell your users** before they turn it on (the notice the web UI and the MCP tool show says it, in version `2`): whole turns are stored as they were said, including whatever they contain about health, family, work or other people; each stored turn is sent to the deployment's judge model (the model the user-fact mark uses), which decides whether it states something about the user; turns that are not marked, pinned or linked are removed after the retention period, or up to `TURN_UNJUDGED_HOLD_DAYS` later while the judge model has not judged them yet (with `0` the notice leaves this out), and erased `TURN_TOMBSTONE_GRACE_DAYS` after removal, marked turns are kept until the user deletes them; the context has to stay private, without share keys, while it holds stored turns; turning the setting off deletes nothing.
+**What to tell your users** before they turn it on. The notice the web UI shows says it (version `3` since [#3104](https://github.com/kagura-ai/memory-cloud/issues/3104)), and its checkbox is the user's consent to storing and judging the conversations, sensitive personal information in them included: both the user's messages and the assistant's replies are stored as sent, nothing is masked; conversations can contain sensitive personal information such as health, and passwords or other secrets do not belong in them; each turn is sent once (again after an edit) to the deployment's judge model (the model the user-fact mark uses), which judges whether it states a fact about the user, and turning the setting on turns that judgement on for the context; turns judged to state a fact about the user, pinned turns, guardrails, Time Memories and turns with a declared or `supersedes` link are kept until the user deletes them (a turn that stops being one of these is removed like the others), and the marked ones can be returned to the user's AI tools on recall; other turns are removed after the retention period, or up to `TURN_UNJUDGED_HOLD_DAYS` later while the judge model has not judged them yet (with `0` the notice leaves this out), and erased `TURN_TOMBSTONE_GRACE_DAYS` after removal; the context has to stay private, without share keys, while it holds stored turns; turning the setting off refuses new turns and deletes nothing. The notice links the privacy policy the web UI links elsewhere. Where your deployment's own privacy policy describes stored turns, keep it in step with this list.
 
 Rules the server keeps:
 
-- Only the context owner or a workspace owner/admin changes the setting, with a user credential; turning it on needs the acknowledgement of the current notice version. Each change is an audit row (`context.store_turns_enabled`, `context.store_turns_disabled`, `context.turn_retention_changed`, with the surface in `user_metadata.via`, and the `notice_version`, `retention_days` and `unjudged_hold_days` in force, which together say which notice text was acknowledged) and an operation-history `context.updated` event; no memory text is written to either.
+- Only the context owner or a workspace owner/admin changes the setting, with a user credential. Turning it on happens in the web UI only ([#3104](https://github.com/kagura-ai/memory-cloud/issues/3104)): it needs a browser session and the consent to the current notice version; the MCP tool and REST calls with an API key or an OAuth access token can read the setting and turn it off, not on. Turning it off always works: also while the workspace is over its capacity, and for the person whose private context it is whatever their workspace role. Each change is an audit row (`context.store_turns_enabled`, `context.store_turns_disabled`, `context.turn_retention_changed`, with the surface in `user_metadata.via`, and the `notice_version`, `retention_days` and `unjudged_hold_days` in force, which together say which notice text was acknowledged) and an operation-history `context.updated` event; no memory text is written to either.
 - A context that has the setting on, or still holds stored turns, cannot be made shared or public, given a resource id, chosen as a connector's destination, merged or given a share key. The database refuses a context row with the setting on that is shared, public or has a resource id (CHECK `ck_contexts_store_turns_private`).
 - When a context passes to another person — an administrator deletes its creator and names a successor, the CLI user deletion hands it to the workspace's surviving owner, or `transfer_context_creator` moves it (its plan names the contexts whose setting is turned off) — the setting is turned off and `store_turns_changed_by` is cleared. The stored turns stay, and the rule above keeps applying to them. A linked account of the same person taking a context over is not a hand-over.
 - The account erasure pseudonymises `contexts.store_turns_changed_by` like the other authorship columns.
+- A memory of type `conversation` sent to a context that does not store turns (the setting off, or a shared, public, resource or connector context) is refused with reason `store_turns_off`, and nothing is stored ([#3104](https://github.com/kagura-ai/memory-cloud/issues/3104); earlier releases stored it as an ordinary memory, and those rows stay as they are). An edit does not move a memory into or out of the stored turns.
 
 ### Judging stored turns
 
@@ -5113,6 +5114,35 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    order of API and web UI works; a web UI of v0.193.0 shows the server's text of version 2.
 8. **Rollback.** v0.193.0 runs no catch-up and no hold: turns waiting for a verdict past their
    period are removed at its next retention run. Nothing to clean up in the schema.
+
+### Stored conversation turns: refused off-state writes, web-only turn-on (#3104)
+
+1. **No migration.** The schema is unchanged.
+2. **Breaking for clients that send turns where they are not stored.** A memory of type
+   `conversation` written to a context that does not store turns (the setting off, or a shared,
+   public, resource or connector context) is refused with a 409 `RES-002` / MCP `conflict`, reason
+   `store_turns_off`, and nothing is stored. It used to be stored as an ordinary memory with the
+   lint entry `store_turns_off`; that lint entry is gone. Rows stored that way stay as they are.
+   An edit that gives another memory the type `conversation` is refused as well. With
+   `STORE_TURNS_ENABLED` off (the default) this is the one change that reaches every deployment.
+3. **Turning the setting on is web-only.** `update_context(store_turns=true)` and the REST `PUT`
+   with an API key or an OAuth access token are refused (403 `AUTH-101`, a message naming the web
+   setting); the `GET` reports `disabled_reason: "web_session"` to such callers and a new
+   `can_turn_off`. `store_turns_ack` left the MCP tool: a client that still sends it gets the
+   unknown-argument error. Turning the setting off works on every surface, while the workspace is
+   over its capacity too, and for the person whose private context it is whatever their workspace
+   role.
+4. **Notice version 3.** The web UI shows it and its checkbox is consent; it names the turns kept
+   past the period exactly, that both sides are stored as sent, that the judgement is turned on for
+   the context, and secrets and sensitive personal information. Contexts turned on under an earlier
+   version stay on. Read the wording against your own privacy notice before turning
+   `STORE_TURNS_ENABLED` on.
+5. **Upgrading with both versions serving.** A web UI of the previous release shows the server's
+   own text of version 3 and sends its version back, so either order of API and web UI works.
+   An instance of the previous release still accepts a `conversation` write to a context that does
+   not store turns (as an ordinary memory) until it stops.
+6. **Rollback.** The previous release stores such writes as ordinary memories again and accepts
+   turning the setting on over MCP and API keys. Nothing to clean up in the schema.
 
 ## Observability API — Issue #2679
 

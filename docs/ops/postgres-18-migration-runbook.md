@@ -370,9 +370,10 @@ Announce the window. Then:
       rollback depends on).
 - [ ] Re-enable the weekly prune cron disabled in §1:
       `sudo chmod +x /etc/cron.weekly/docker-prune`
-- [ ] Retire old dumps per the backup-retention policy — **max backup age
-      90 days** and erasure re-apply rules per `docs/ops/erasure-runbook.md`
-      §3; the final PG15 backup is subject to the same 90-day ceiling.
+- [ ] Retire old dumps per the backup-retention policy — the **max backup
+      age set by the deployment's backup configuration** and erasure re-apply
+      rules per `docs/ops/erasure-runbook.md` §3; the final PG15 backup is
+      subject to the same ceiling.
 - [ ] Close #1302 with links to the recorded evidence.
 
 ## Local development note

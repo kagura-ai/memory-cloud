@@ -740,7 +740,8 @@ Notes:
 - `unjudged_count: int` — required
 - `unjudged_hold_days: int` — required
 - `can_change: bool` — required
-- `disabled_reason: Literal['permission', 'deployment', 'not_private', 'share_key', 'plan', 'mark_off'] | None` — optional
+- `disabled_reason: Literal['permission', 'deployment', 'not_private', 'share_key', 'plan', 'mark_off', 'web_session'] | None` — optional (`web_session`, #3104: only a web session turns it on)
+- `can_turn_off: bool` — optional (default `false`, #3104)
 - `notice: str` — required
 - `notice_version: str` — required
 - `also_changed: list[str]` — optional (default `[]`; set on the `PUT` reply)
