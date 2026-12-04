@@ -165,10 +165,12 @@ function storeTurnsStatus(overrides: Record<string, unknown> = {}) {
     changed_at: null,
     changed_by: null,
     turn_count: 0,
+    unjudged_count: 0,
+    unjudged_hold_days: 7,
     can_change: true,
     disabled_reason: null,
     notice: "",
-    notice_version: "1",
+    notice_version: "2",
     also_changed: [],
     ...overrides,
   };

@@ -1989,6 +1989,7 @@
         "p1": "Turning this on stores every conversation turn a connected client sends to this context: your message and the assistant's reply, unchanged. That includes whatever is said, such as health, family, work and details about other people.",
         "p2": "Each stored turn is sent to this deployment's judge model, which decides whether it states something about you.",
         "p3": "Turns that are not marked that way, pinned or linked are removed {retentionDays} days after they were stored and erased {graceDays} days later. Marked turns are kept until you delete them.",
+        "p3Hold": "Turns that are not marked that way, pinned or linked are removed {retentionDays} days after they were stored, or up to {holdDays} days later while the judge model has not judged them yet, and erased {graceDays} days after removal. Marked turns are kept until you delete them.",
         "p4": "The context has to stay private, without share keys, while it holds stored turns.",
         "p5": "You can turn this off at any time. Turning it off deletes nothing; stored turns can be deleted from the memory list."
       },
@@ -2003,6 +2004,7 @@
       "retentionSave": "Save retention",
       "lastChanged": "Last changed {date}",
       "turnCount": "Stored turns in this context: {count}",
+      "unjudgedCount": "Turns waiting for the judge model: {count}",
       "disabled": {
         "deployment": "This deployment does not store conversation turns.",
         "plan": "Storing turns needs the user-fact mark, which this plan does not include.",
