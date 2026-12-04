@@ -33,22 +33,32 @@ reports the ``(created_at, id)`` of the last memory it finished with (the
 continues with the next older one.
 
 Run by hand (``python -m src.cli.user_fact_backfill``).
+
+Turns mode (#3098, ``turns=TurnWalk(...)``): only the context's live stored
+conversation turns (``models.memory.turn_row_predicate``) that have no verdict
+at all (``user_fact IS NULL``) and were created before ``created_before``,
+oldest first; the cursor then names the newest row finished and a resumed run
+continues with the next newer one. The scheduled catch-up
+(:func:`run_turn_mark_catch_up`, daily, ``tasks.turn_mark_catch_up_tasks``)
+runs it in steps of :data:`CATCH_UP_STEP` rows over every context that holds
+such turns, round-robin, on the bulk cap. The command has no turns mode.
 """
 
 from __future__ import annotations
 
 import contextlib
+import time
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, literal, select, tuple_
+from sqlalchemy import Select, func, literal, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.memory import SOURCE_TYPE_CONNECTOR, Memory
-from services import user_fact_mark, user_fact_mark_policy
+from models.memory import SOURCE_TYPE_CONNECTOR, Memory, turn_row_predicate
+from services import user_fact_mark
 from services.user_fact_mark import LANE_BULK, MarkStanding
 from utils.datetime import to_utc_iso
 from utils.logger import get_logger
@@ -169,6 +179,16 @@ class UserFactBackfill:
     last_id: UUID | None = None
 
 
+@dataclass(frozen=True)
+class TurnWalk:
+    """The turns mode of a run (#3098): the context's workspace (every query on
+    the turn rows names it, for ``idx_memories_turns_live``) and the age floor:
+    only rows created before ``created_before`` (naive UTC)."""
+
+    workspace_id: UUID
+    created_before: datetime
+
+
 # ------------------------------------------------------------------ reads
 
 # The columns ``user_fact_mark.mark_eligible`` reads (through
@@ -196,13 +216,14 @@ _TEXT_COLUMNS = (
 )
 
 
-def _base_filter(context_id: UUID) -> list[Any]:
+def _base_filter(context_id: UUID, turns: TurnWalk | None = None) -> list[Any]:
     """Rows the write-time mark could judge, as far as SQL tells.
 
     It drops only rows the Python rules drop too: the tool-guardrail and
-    resource-row rules and every digest comparison stay in Python.
+    resource-row rules and every digest comparison stay in Python. With
+    ``turns``, only stored turns with no verdict, older than its floor.
     """
-    return [
+    clauses = [
         Memory.context_id == context_id,
         Memory.deleted_at.is_(None),
         # The mark runs after a successful embed; a row not embedded yet is
@@ -213,6 +234,14 @@ def _base_filter(context_id: UUID) -> list[Any]:
         Memory.type.not_in(sorted(user_fact_mark.SKIPPED_TYPES)),
         Memory.source_type != SOURCE_TYPE_CONNECTOR,
     ]
+    if turns is not None:
+        clauses += [
+            Memory.workspace_id == turns.workspace_id,
+            turn_row_predicate(),
+            Memory.user_fact.is_(None),
+            Memory.created_at < turns.created_before,
+        ]
+    return clauses
 
 
 def backfill_page_query(
@@ -220,35 +249,38 @@ def backfill_page_query(
     *,
     resume: tuple[datetime, UUID] | None,
     page: int = PAGE_ROWS,
+    turns: TurnWalk | None = None,
 ) -> Select[*tuple[Any, ...]]:
-    """One page of the walk, newest first, without text.
+    """One page of the walk, newest first (turns mode: oldest first), without text.
 
     Args:
         context_id: The context to walk.
-        resume: Only rows older than this ``(created_at, id)`` (naive UTC),
-            in the walk's order.
+        resume: Only rows after this ``(created_at, id)`` (naive UTC) in the
+            walk's order: older ones, or newer ones in turns mode.
         page: At most this many rows.
+        turns: The turns mode (#3098), or ``None``.
     """
-    clauses = _base_filter(context_id)
+    clauses = _base_filter(context_id, turns)
+    key = tuple_(Memory.created_at, Memory.id)
     if resume is not None:
-        clauses.append(
-            tuple_(Memory.created_at, Memory.id)
-            < tuple_(
-                literal(resume[0], Memory.created_at.type),
-                literal(resume[1], Memory.id.type),
-            )
+        bound = tuple_(
+            literal(resume[0], Memory.created_at.type),
+            literal(resume[1], Memory.id.type),
         )
-    return (
-        select(*_PAGE_COLUMNS)
-        .where(*clauses)
-        .order_by(Memory.created_at.desc(), Memory.id.desc())
-        .limit(page)
+        clauses.append(key > bound if turns is not None else key < bound)
+    order = (
+        (Memory.created_at.asc(), Memory.id.asc())
+        if turns is not None
+        else (Memory.created_at.desc(), Memory.id.desc())
     )
+    return select(*_PAGE_COLUMNS).where(*clauses).order_by(*order).limit(page)
 
 
-def backfill_text_query(context_id: UUID, ids: list[UUID]) -> Select[*tuple[Any, ...]]:
+def backfill_text_query(
+    context_id: UUID, ids: list[UUID], turns: TurnWalk | None = None
+) -> Select[*tuple[Any, ...]]:
     """The text and the mark of ``ids``, still matching the walk's filter."""
-    return select(*_TEXT_COLUMNS).where(Memory.id.in_(ids), *_base_filter(context_id))
+    return select(*_TEXT_COLUMNS).where(Memory.id.in_(ids), *_base_filter(context_id, turns))
 
 
 async def _walk(
@@ -256,6 +288,7 @@ async def _walk(
     context_id: UUID,
     *,
     resume: tuple[datetime, UUID] | None,
+    turns: TurnWalk | None = None,
 ) -> AsyncIterator[tuple[Any, MarkStanding]]:
     """The rows in walk order with their standing.
 
@@ -263,10 +296,15 @@ async def _walk(
     since the page read), comes as ``ineligible`` without its text. The session
     is committed after each read, before any row of it is yielded.
     """
+    # The turns arguments are passed only in turns mode.
+    page_kw: dict[str, Any] = {"turns": turns} if turns is not None else {}
+    text_args: tuple[Any, ...] = (turns,) if turns is not None else ()
     cursor = resume
     while True:
         page = (
-            await db.execute(backfill_page_query(context_id, resume=cursor, page=PAGE_ROWS))
+            await db.execute(
+                backfill_page_query(context_id, resume=cursor, page=PAGE_ROWS, **page_kw)
+            )
         ).all()
         for start in range(0, len(page), TEXT_ROWS):
             chunk = page[start : start + TEXT_ROWS]
@@ -275,7 +313,9 @@ async def _walk(
             if ids:
                 texts = {
                     row.id: row
-                    for row in (await db.execute(backfill_text_query(context_id, ids))).all()
+                    for row in (
+                        await db.execute(backfill_text_query(context_id, ids, *text_args))
+                    ).all()
                 }
             # No transaction is held while a row is worked on.
             await db.commit()
@@ -304,15 +344,11 @@ async def _context_exists(db: AsyncSession, context_id: UUID) -> bool:
 
 async def _blocked(db: AsyncSession, context_id: UUID) -> str | None:
     """Why the mark judges nothing in this context, in the order the
-    judgement checks it, or ``None``. A failed plan read raises."""
-    if not user_fact_mark.mark_enabled():
-        return BLOCKED_MARK_OFF
-    block = await user_fact_mark.context_block(db, context_id)
-    if block is not None:
-        return block  # "lane_off" | "context_off": the BLOCKED_* values
-    if not await user_fact_mark_policy.mark_runs_for_context(db, context_id):
-        return BLOCKED_PLAN
-    return None
+    judgement checks it, or ``None``. A failed plan read raises.
+
+    ``user_fact_mark.mark_blocker_for_context``: its values are the
+    ``BLOCKED_*`` strings."""
+    return await user_fact_mark.mark_blocker_for_context(db, context_id)
 
 
 # ------------------------------------------------------------------- run
@@ -354,11 +390,12 @@ async def _apply(
     limit: int,
     resume: tuple[datetime, UUID] | None,
     session_factory: Callable[[], Any] | None,
+    turns: TurnWalk | None = None,
 ) -> None:
     work = _work_standing(result.reassert)
     consecutive_failures = 0
     payload_failures = 0
-    async with contextlib.aclosing(_walk(db, context_id, resume=resume)) as rows:
+    async with contextlib.aclosing(_walk(db, context_id, resume=resume, turns=turns)) as rows:
         async for row, standing in rows:
             result.examined += 1
             if standing != work:
@@ -421,6 +458,7 @@ async def run_user_fact_backfill(
     reassert: bool = False,
     whole_range: bool = True,
     session_factory: Callable[[], Any] | None = None,
+    turns: TurnWalk | None = None,
 ) -> UserFactBackfill:
     """Hand one context's memories without a verdict to the user-fact mark.
 
@@ -440,6 +478,9 @@ async def run_user_fact_backfill(
             ``False`` stops once ``limit`` work rows are found and reads
             nothing when the context is blocked.
         session_factory: Passed to ``mark_memory`` (tests).
+        turns: The turns mode (#3098, apply only): the context's stored turns
+            with no verdict, older than its floor, oldest first; ``resume``
+            then continues with the next newer row.
 
     Returns:
         The tally.
@@ -453,6 +494,8 @@ async def run_user_fact_backfill(
     result.blocked = await _blocked(db, context_id)
 
     if dry_run:
+        if turns is not None:
+            raise ValueError("the turns mode has no plan")
         if result.blocked is not None and not whole_range:
             await db.commit()
             return result
@@ -475,6 +518,7 @@ async def run_user_fact_backfill(
                 limit=limit,
                 resume=resume,
                 session_factory=session_factory,
+                turns=turns,
             )
         else:
             await db.commit()
@@ -484,3 +528,204 @@ async def run_user_fact_backfill(
     finally:
         _log_completed(context_id, result, error=error)
     return result
+
+
+# ------------------------------------------------- the catch-up of turns (#3098)
+
+#: Rows handed over per visit of a context (one ``run_user_fact_backfill`` step).
+CATCH_UP_STEP = 50
+#: Wall-clock budget of one catch-up run (seconds), checked between steps.
+CATCH_UP_RUN_BUDGET_SECONDS = 2400
+#: Only turns at least this old are picked: a fresh turn's own judgement after
+#: its embed may still be running, and must not be billed twice.
+CATCH_UP_MIN_AGE_SECONDS = 3600
+
+
+@dataclass
+class TurnMarkCatchUp:
+    """What one catch-up run did (integer counts, the job-run recorder's rule).
+
+    Attributes:
+        contexts: Contexts the run visited (at least one step).
+        blocked: Of those, contexts where the mark does not judge (the
+            deployment, the lane, the context's ``user_fact_mark``, the plan):
+            nothing was sent.
+        waiting: Stored turns without a verdict, older than the age floor, in
+            the contexts that were not blocked, when the run started.
+        judged: Turns that got a verdict (marked + unmarked + unusable).
+        marked: Of those, turns the judge said state something about the user.
+        failed: Turns whose call got no answer; the next run takes them again.
+        capped_workspaces: Workspaces whose bulk cap ended their turn for
+            this run.
+        truncated: 1 when the wall-clock budget ended the run with work left.
+    """
+
+    contexts: int = 0
+    blocked: int = 0
+    waiting: int = 0
+    judged: int = 0
+    marked: int = 0
+    failed: int = 0
+    capped_workspaces: int = 0
+    truncated: int = 0
+
+
+def waiting_turn_contexts_stmt(created_before: datetime) -> Select[*tuple[Any, ...]]:
+    """The live contexts that hold stored turns waiting for a verdict, by their
+    oldest waiting turn: ``workspace_id, context_id, waiting, oldest``.
+
+    The SQL half of the turns walk's filter (:func:`_base_filter`), on
+    ``idx_memories_turns_live``.
+    """
+    from models.auth import Context
+
+    oldest = func.min(Memory.created_at).label("oldest")
+    return (
+        select(
+            Memory.workspace_id,
+            Memory.context_id,
+            func.count().label("waiting"),
+            oldest,
+        )
+        .join(
+            Context,
+            (Context.id == Memory.context_id) & (Context.workspace_id == Memory.workspace_id),
+        )
+        .where(
+            turn_row_predicate(),
+            Memory.deleted_at.is_(None),
+            Memory.user_fact.is_(None),
+            Memory.embedding_status == "success",
+            Memory.embedding_suppressed_at.is_(None),
+            Memory.type.not_in(sorted(user_fact_mark.SKIPPED_TYPES)),
+            Memory.source_type != SOURCE_TYPE_CONNECTOR,
+            Memory.created_at < created_before,
+            Context.deleted_at.is_(None),
+        )
+        .group_by(Memory.workspace_id, Memory.context_id)
+        .order_by(oldest, Memory.context_id)
+    )
+
+
+@dataclass
+class _CatchUpContext:
+    """A context in a catch-up run: where its walk resumes, whether it had a step."""
+
+    workspace_id: UUID
+    context_id: UUID
+    waiting: int
+    resume: tuple[datetime, UUID] | None = None
+    stepped: bool = False
+
+
+async def run_turn_mark_catch_up(
+    db: AsyncSession,
+    *,
+    now: datetime,
+    deadline: float | None = None,
+    session_factory: Callable[[], Any] | None = None,
+) -> TurnMarkCatchUp:
+    """Judge the stored turns the mark left without a verdict, on the bulk cap.
+
+    Scope: every live context that holds live stored turns with no verdict
+    (``user_fact IS NULL``), embedded, older than
+    :data:`CATCH_UP_MIN_AGE_SECONDS`, whatever its ``store_turns`` setting
+    and ``STORE_TURNS_ENABLED`` say now. Contexts are visited round-robin, in
+    the order of their oldest waiting turn: one step of :data:`CATCH_UP_STEP`
+    rows, oldest first, per context per pass, and passes repeat until nothing
+    is left, the budget ends the run, or every context left is done. A step is
+    :func:`run_user_fact_backfill` in turns mode, which hands each row to
+    ``mark_memory`` on the bulk lane (every rule of the mark applies again).
+
+    A blocked context (the mark does not judge there) gets no call. A step
+    stopped on the bulk cap ends its workspace for the run; any other stop
+    ends its context. A context that raises is rolled back and the run goes
+    on. A row whose call failed is passed by the cursor and taken again by
+    the next run.
+
+    Args:
+        db: The run's session; it only reads, and is committed after each read.
+        now: The run's start (naive UTC); the age floor.
+        deadline: ``time.monotonic()`` value after which no step starts
+            (default: :data:`CATCH_UP_RUN_BUDGET_SECONDS` from now). The first
+            step always runs.
+        session_factory: Passed to ``mark_memory`` (tests).
+
+    Returns:
+        The run's counts.
+    """
+    if deadline is None:
+        deadline = time.monotonic() + CATCH_UP_RUN_BUDGET_SECONDS
+    created_before = now - timedelta(seconds=CATCH_UP_MIN_AGE_SECONDS)
+    result = TurnMarkCatchUp()
+    rows = (await db.execute(waiting_turn_contexts_stmt(created_before))).all()
+    await db.commit()
+    active = [_CatchUpContext(row.workspace_id, row.context_id, int(row.waiting)) for row in rows]
+    capped: set[UUID] = set()
+    steps = 0
+    while active:
+        left: list[_CatchUpContext] = []
+        for ctx in active:
+            if ctx.workspace_id in capped:
+                continue
+            if steps and time.monotonic() >= deadline:
+                result.truncated = 1
+                break
+            steps += 1
+            if await _catch_up_step(db, ctx, result, capped, created_before, session_factory):
+                left.append(ctx)
+        if result.truncated:
+            break
+        active = left
+    logger.info("turn_mark_catch_up_done", **asdict(result))
+    return result
+
+
+async def _catch_up_step(
+    db: AsyncSession,
+    ctx: _CatchUpContext,
+    result: TurnMarkCatchUp,
+    capped: set[UUID],
+    created_before: datetime,
+    session_factory: Callable[[], Any] | None,
+) -> bool:
+    """One step in one context; whether the context has work left for the next pass."""
+    first = not ctx.stepped
+    ctx.stepped = True
+    if first:
+        result.contexts += 1
+    try:
+        step = await run_user_fact_backfill(
+            db,
+            ctx.context_id,
+            dry_run=False,
+            limit=CATCH_UP_STEP,
+            resume=ctx.resume,
+            turns=TurnWalk(workspace_id=ctx.workspace_id, created_before=created_before),
+            session_factory=session_factory,
+        )
+    except Exception as exc:
+        await db.rollback()
+        logger.warning(
+            "turn_mark_catch_up_context_failed",
+            context_id=str(ctx.context_id),
+            workspace_id=str(ctx.workspace_id),
+            error_class=type(exc).__name__,
+        )
+        return False
+    if step.blocked is not None:
+        if first:
+            result.blocked += 1
+        return False
+    if first:
+        result.waiting += ctx.waiting
+    result.judged += step.marked + step.unmarked + step.unusable
+    result.marked += step.marked
+    result.failed += step.failed
+    if step.last_created_at is not None and step.last_id is not None:
+        ctx.resume = (step.last_created_at, step.last_id)
+    if step.stopped == STOPPED_CAP:
+        capped.add(ctx.workspace_id)
+        result.capped_workspaces += 1
+        return False
+    return step.stopped is None and not step.complete
