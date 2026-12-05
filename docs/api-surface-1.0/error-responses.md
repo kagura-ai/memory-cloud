@@ -541,8 +541,8 @@ small, bounded safety rails, and blocking one door while the others serve the sa
 protect nothing. The storage figure (`used_bytes`) is the one `services/storage_counts.py`
 defines and the downgrade-eligibility read shares ([#1961](https://github.com/kagura-ai/memory-cloud/issues/1961)):
 uploaded, not soft-deleted files that are workspace-scoped or bound to a live context —
-every live context, another member's private one included (the owner reaches those by
-removing the member, which hands the context over). Files of a soft-deleted context stay
+every live context, another member's private one included (the owner frees those by
+removing the member, which deletes the member's private contexts with their files). Files of a soft-deleted context stay
 in the upload-quota counter (the context can be restored, and uploads keep honouring that
 counter) but are not counted toward the lock or eligibility: no listing shows them, so no
 one could delete them to lift a lock. `GET /api/v1/workspace/usage/current`
