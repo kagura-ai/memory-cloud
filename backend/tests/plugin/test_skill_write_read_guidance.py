@@ -10,6 +10,10 @@ set, sorted by the date the fact held, newest value current.
 #2690: the skills also accept the SessionStart hook's default-context line,
 load their tools with one ``ToolSearch`` call and write with
 ``tags_normalize=true`` instead of calling ``list_tags`` first.
+#3108: the remember skill agrees with the tool schema (importance default,
+``dedupe``, ``delivery_mode``) and the server instructions (a changed fact is a
+new memory), and leaves what the server text already says to
+``guide(["remember"])``; the tests for those dropped passages pin the server text.
 
 Each rule is pinned in the Claude command and in the Codex skill (SYNC pair).
 """
@@ -184,7 +188,127 @@ def test_remember_searches_before_an_update_and_supersedes(relative):
     assert 'recall(context_id=..., query="<the subject>", k=3, full=0)' in text
     assert "(no `context_id` on a default context)" in text
     assert "`supersedes=<that memory_id>`" in text
-    assert "Never store the new value next to the old one without either." in text
+    assert "Never store the new value next to the old one without `supersedes`." in text
+
+
+@pytest.mark.parametrize("relative", [REMEMBER, CODEX])
+def test_a_changed_fact_is_a_new_memory_as_the_server_instructions_say(relative):
+    """#3108: the skill no longer offers ``update_memory`` for a value that changed."""
+    from mcp_server.transport import SERVER_INSTRUCTIONS_BASE
+
+    assert (
+        "When something about the user changes, store it as a new memory; "
+        "do not rewrite the old one."
+    ) in SERVER_INSTRUCTIONS_BASE
+    text = _remember_rules(relative)
+    assert "store the new value as a new memory with `supersedes=<that memory_id>`" in text
+    assert "do not rewrite the old row" in text
+    # update_memory stays for correcting the same fact, as its description says.
+    assert "`update_memory` is for the same fact stored wrongly" in text
+    assert "not for a value that changed" in text
+    assert "or edit that row with `update_memory`" not in text
+    assert "(or `update_memory`)" not in text
+    tools = {tool["name"]: tool for tool in get_tool_definitions()}
+    assert (
+        "replace an outdated fact with supersedes=<old_memory_id>"
+        in (tools["remember"]["description"])
+    )
+
+
+@pytest.mark.parametrize("relative", [REMEMBER, CODEX])
+def test_importance_default_matches_the_schema(relative):
+    """#3108: the skill said 0.8 while the schema says 0.5."""
+    tools = {tool["name"]: tool for tool in get_tool_definitions()}
+    schema = tools["remember"]["inputSchema"]["properties"]["importance"]["description"]
+    assert "(default 0.5)" in schema
+    assert "Critical 0.9-1.0, useful 0.6-0.8, reference 0.3-0.5" in schema
+    text = _flat(relative)
+    assert "default: 0.8" not in text
+    rules = _remember_rules(relative) if relative == CODEX else _write_rules(relative)
+    if relative == REMEMBER:
+        assert "the default is 0.5" in rules
+    else:
+        assert "omitted, it is 0.5" in rules
+    assert "critical 0.9-1.0, useful 0.6-0.8, reference 0.3-0.5" in rules
+
+
+@pytest.mark.parametrize("relative", [REMEMBER, CODEX])
+def test_dedupe_line_matches_the_schema(relative):
+    """#3108: one line for ``dedupe``, its values and default as the schema has them."""
+    tools = {tool["name"]: tool for tool in get_tool_definitions()}
+    dedupe = tools["remember"]["inputSchema"]["properties"]["dedupe"]
+    assert {"suggest", "check"} <= set(dedupe["enum"])
+    assert dedupe["description"].startswith("suggest (default)")
+    text = _write_rules(relative)
+    assert "default `suggest`" in text
+    assert "`supersede_candidate`" in text and "`duplicate_candidate`" in text
+    assert "guide topic `remember.dedupe`" in text
+
+
+def test_delivery_mode_line_matches_the_schema():
+    """#3108: one line for ``delivery_mode`` (the Codex skill already has its pin step)."""
+    tools = {tool["name"]: tool for tool in get_tool_definitions()}
+    mode = tools["remember"]["inputSchema"]["properties"]["delivery_mode"]
+    assert {"on_recall", "always"} <= set(mode["enum"])
+    assert "'on_recall' (default)" in mode["description"]
+    text = _write_rules(REMEMBER)
+    assert "`delivery_mode`: leave the default `on_recall`; `always` pins" in text
+    assert "guide topic `remember.delivery`" in text
+    assert 'Pin a memory with `delivery_mode="always"` ONLY' in _codex("Remember")
+
+
+def test_remember_skill_points_at_the_guide_topics_it_names():
+    """#3108: every guide topic the skill names comes back from ``guide(["remember"])``."""
+    import re
+
+    from mcp_server.tools.guide import GUIDE_INDEX, GUIDE_TOPICS
+
+    text = _flat(REMEMBER)
+    assert text.count('`guide(["remember"])`') == 2  # the pointer and the guardrails line
+    assert "**The rest is on the server.**" in text
+    named = set(re.findall(r"(?:guide )?topic `([a-z_.]+)`", text))
+    assert named == {"remember.observed_at", "remember.dedupe", "remember.delivery", "guardrails"}
+    for topic in named:
+        assert topic in GUIDE_INDEX["remember"] and topic in GUIDE_TOPICS
+
+
+def test_dropped_skill_passages_are_in_the_server_text():
+    """#3108: what the skill no longer repeats, the description, schema or guide still says."""
+    from mcp_server.tools.guide import GUIDE_INDEX, GUIDE_TOPICS
+
+    tools = {tool["name"]: tool for tool in get_tool_definitions()}
+    remember = tools["remember"]
+    props = remember["inputSchema"]["properties"]
+    guide = " ".join(GUIDE_TOPICS[t] for t in GUIDE_INDEX["remember"])
+    # Write for recall, the Good / Bad pair, long material, tags.
+    for phrase in (
+        "Write the summary as the reusable conclusion, not the process, with the terms "
+        "a future search would use.",
+        'Good: "JWT expiry caused 401. Fixed with refresh token rotation and clock skew handling."',
+        'Bad: "Discussed auth errors in today\'s meeting."',
+        "Long material (>2000 chars): store several memories, one per topic, linked by "
+        "shared tags — never 'part 1/3'.",
+        "Write with tags_normalize=true to reuse the stored tag spellings",
+        # supersedes, the confirm step, the lifecycle.
+        "Updating a fact: pass supersedes=<old_memory_id>.",
+        "lint is advisory — the memory is stored; act on a hint with update_memory().",
+        "scope is its consolidation lifecycle, not whether it was saved",
+        # Guardrails: the safe-alternative summary, block, the author and the cap.
+        "Write the summary as the safe alternative, stated as a fact.",
+        "'block' only when the call itself does the damage.",
+        "Authoring needs the context editor role and a user credential; keep a context "
+        "at 20 or fewer.",
+    ):
+        assert phrase in guide, phrase
+    assert "best 100-250" in props["summary"]["description"]
+    assert "never store secrets, credentials or PII" in remember["description"]
+    assert "coordinates go only in details.location" in remember["description"]
+    assert "never the write time" in props["observed_at"]["description"]
+    assert set(props["source_type"]["enum"]) == {"file", "url", "vault", "api", "manual"}
+    assert "max 2048" in props["source_uri"]["description"]
+    assert "declared_link" in props["linked_memory_ids"]["description"]
+    assert "unresolved skipped" in props["linked_source_uris"]["description"]
+    assert 'Manual: guide(["remember"])' in remember["description"]
 
 
 @pytest.mark.parametrize("relative", [REMEMBER, CODEX])
@@ -346,31 +470,17 @@ def test_remember_batch_guidance_splits_and_falls_back(relative):
     assert "one `remember` per item" in text
 
 
+# What the skills say about relative dates themselves: how to write the summary
+# around the server's answer (#2752). The rule set is the guide's (below).
 RELATIVE_DATE_RULES = (
     "Relative dates.",
-    "pass the phrase as stated in `details.event_phrase`",
+    "Pass the phrase as stated in `details.event_phrase`",
+    "the material's date in `observed_at`",
     "do not compute the dates yourself",
-    # #2751: the rules added to the set.
-    "tonight, this morning, this afternoon and this evening (the material date)",
-    "last night (the day before), the day after tomorrow and the day before yesterday",
-    "N days, weeks, months or years ago",
-    "this <weekday> (that day in the material date's Monday–Sunday week)",
-    "next <weekday> (that day in the week after it)",
-    # #2752: the direction of a bare weekday, the batch rule and the lint.
-    '`details.event_direction: "future"`',
-    "the first such day on or after the material date",
+    "topic `remember.observed_at`",
     "In a `remember_batch` the summaries are written before any response exists: "
     "keep the phrase as stated and add no date; the row carries the resolved days.",
-    "`event_date_mismatch` lint",
-    '"last weekend" is the Saturday–Sunday just before the material date',
-    "on a Saturday or Sunday, the weekend before the current one",
-    "returns `event_start`, `event_end` and `event_weekday`",
     'written "last weekend (2024-03-09–10)"',
-    '`event_unresolved: "unknown_phrase"`',
-    '`event_unresolved: "no_observed_at"`',
-    "`observed_at` stays the material's date",
-    "With no material date, leave the phrase as stated",
-    "the server never counts from the time you write",
 )
 
 
@@ -382,6 +492,47 @@ def test_remember_passes_relative_dates_as_event_phrase(relative, rule):
         _remember_rules(relative), "Relative dates.", "Store what the material states"
     )
     assert rule in section
+
+
+# #3108: the rule set the skills used to repeat lives in the guide topic that
+# guide(["remember"]) returns (#2751 / #2752 rules included).
+GUIDE_RELATIVE_DATE_RULES = (
+    "put the phrase as stated ('last weekend', 'the last week of August', 'two weeks ago') "
+    "in details.event_phrase with observed_at the material's date, and do not compute "
+    "dates yourself",
+    "tonight, this morning / afternoon / evening, last night, the day after tomorrow / "
+    "before yesterday, N days / weeks / months / years ago",
+    "this <weekday> (in observed_at's week), next <weekday> (in the week after)",
+    "week Mon-Sun, weekend Sat-Sun, counted from observed_at's weekday",
+    "into details.event_start / event_end (YYYY-MM-DD, a single day has equal ends) "
+    "and returns them with event_weekday",
+    "details.event_direction='future' makes it the first one on or after it",
+    "draws lint event_date_mismatch (stored as written)",
+    "event_unresolved: unknown_phrase",
+    "without observed_at nothing resolves (event_unresolved: no_observed_at) — never from "
+    "the write time",
+)
+
+
+@pytest.mark.parametrize("rule", GUIDE_RELATIVE_DATE_RULES)
+def test_the_relative_date_rule_set_is_in_the_remember_guide(rule):
+    from mcp_server.tools.guide import GUIDE_INDEX, GUIDE_TOPICS
+
+    assert "remember.observed_at" in GUIDE_INDEX["remember"]
+    assert rule in GUIDE_TOPICS["remember.observed_at"]
+
+
+def test_last_weekend_on_a_weekend_is_the_one_before():
+    """The skills dropped the sentence; the resolver keeps the behaviour."""
+    from datetime import date
+
+    from utils.event_dates import resolve_event_phrase
+
+    assert date(2024, 3, 9).weekday() == 5  # a Saturday
+    assert resolve_event_phrase("last weekend", date(2024, 3, 9)) == (
+        date(2024, 3, 2),
+        date(2024, 3, 3),
+    )
 
 
 @pytest.mark.parametrize("relative", [REMEMBER, CODEX])
@@ -448,3 +599,26 @@ def test_time_memories_spell_out_the_trigger_the_server_requires(relative):
     assert '`details={"trigger": {"year": 2026, "month": 11, "day": 3}}`' in text
     assert "A plan with no date is a `fact`" in text
     normalize_trigger({"year": 2026, "month": 11, "day": 3})
+
+
+# #3108 review: rules the server text holds only behind the optional guide call
+# stay in both skill copies, so a writer that never calls guide() applies them.
+WRITER_RULES_KEPT_IN_SKILL = (
+    ("`source_uri`", "`source_type`", "vault", "`linked_source_uris`"),
+    ("reusable conclusion", "terms a later search would use"),
+    ("summary` as the safe alternative",),
+    ("`block` only when the call itself does the damage",),
+)
+
+
+@pytest.mark.parametrize("relative", [REMEMBER, CODEX])
+@pytest.mark.parametrize("phrases", WRITER_RULES_KEPT_IN_SKILL)
+def test_remember_keeps_rules_the_guide_alone_would_carry(relative, phrases):
+    text = _flat(relative).replace('`action: "block"`', "`block`")
+    for phrase in phrases:
+        assert phrase in text, phrase
+
+
+def test_remember_says_batch_dedupe_applies_to_every_item():
+    text = _flat(REMEMBER)
+    assert "On `remember_batch` it is a call argument that applies to every item" in text

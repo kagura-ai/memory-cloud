@@ -397,14 +397,15 @@ Which revision a client negotiates is the client's choice; a quick check is the 
 
 ## List fewer tools
 
-By default `tools/list` returns the 21 core tools (≈ 40k characters of JSON); the whole registry is 73 tools (≈ 108k). A client that puts every schema into the model's context when a session starts pays for the list in each session, so the default is the small one; `describe_tools` names the rest from inside a session, and `?profile=full` lists them for a client that needs them. To change what is listed, add a query parameter to the endpoint URL your client already stores:
+By default `tools/list` returns the 21 core tools (≈ 40k characters of JSON); the whole registry is 73 tools (≈ 110k). A client that puts every schema into the model's context when a session starts pays for the list in each session, so the default is the small one; `describe_tools` names the rest from inside a session, and `?profile=full` lists them for a client that needs them. To change what is listed, add a query parameter to the endpoint URL your client already stores:
 
 | URL suffix | `tools/list` returns |
 |---|---|
 | *(none)* or `?profile=core` | The 21 core memory and context tools (incl. `create_edge`, `create_context`, `update_context`, `delete_context`, `guide`, `describe_tools`, `list`, `changes_since`, `bootstrap`; `explore` is opt-in) — the default, ≈ 40k characters |
-| `?profile=full` | Everything — 73 tools, ≈ 108k characters |
+| `?profile=full` | Everything — 73 tools, ≈ 110k characters |
 | `?profile=google` | For Google's connected apps: the core tools without `describe_tools` and `guide`, descriptions that name no other tool, a read-only `recall` (no learning writes) and server instructions without a guardrail digest — see [Google Connected Apps](google-connected-apps.md) |
 | `?profile=microsoft` | For Microsoft 365 Copilot: an alias of `?profile=google` (the same list, text and read-only `recall`) — see [Microsoft 365 Copilot](microsoft-365-copilot.md) |
+| `?profile=write` | The four write tools (`remember`, `remember_batch`, `update_memory`, `forget`), ≈ 12k characters — for an agent that only saves memories ([below](#an-agent-that-only-writes)) |
 | `?tools=remember,recall,reference` | Exactly the named tools (an allowlist; wins over `profile`) |
 | `?add_tools=list_edges,merge_contexts` | The default core tools plus the named ones (`?profile=core&add_tools=…` is the same; `?add_tools=explore` turns on the graph walk); ignored next to `?tools=` |
 
@@ -431,6 +432,20 @@ Restart or reconnect the client afterwards so it lists tools again. A typo in `p
 > This changes what is **listed**, not what can be **called** — it is not an access control. See [MCP Tools Reference › Tool Profiles](mcp-tools.md#tool-profiles) for the exact rules and the core tool set.
 >
 > Clients that defer tool loading — fetching a tool's schema only when it is about to be used, as Claude Code's tool search does — gain little: they never paid for the whole list in the first place.
+
+### An agent that only writes
+
+An agent whose only job is to save memories (an end-of-session writer, a capture hook) can list just the write tools:
+
+```
+…/mcp?profile=write&context=<context_id>
+```
+
+- `?profile=write` lists `remember`, `remember_batch`, `update_memory` and `forget`: about 12k characters of JSON, against about 40k for the default list. `?tools=remember,remember_batch,update_memory,forget` lists the same four, but `add_tools` is ignored next to `tools=`; on the profile it works, e.g. `&add_tools=guide` (about 13k) so the agent can open the manual its tool descriptions point at.
+- `list_contexts` and `bootstrap` are not listed, so give the agent its context: a context id in its prompt, which it passes as `context_id`, or a default context, either `&context=<context_id>` on the URL or a default on the API key or the app's OAuth grant ([Which URL?](#which-url)). With a default, calls without `context_id` run in it.
+- The how-to in the server instructions on `?profile=write` names only these four tools and keeps the sentences on typing what the user says about themself. The `?tools=` form gets the default text, which also names `list_contexts`, `bootstrap`, `recall` and `changes_since`.
+- `forget` asks for a `recall` before deleting; an agent that deletes adds `&add_tools=recall`.
+- It is a view, not a restriction: the credential can still call the other tools. Details: [MCP Tools › An agent that only writes](mcp-tools.md#an-agent-that-only-writes).
 
 ## Public read-only endpoint (no sign-in)
 

@@ -21,6 +21,7 @@ from mcp_server.tools._profiles import (
     CORE_TOOLS,
     MAX_TOOL_NAMES,
     PROFILES,
+    WRITE_TOOLS,
     ToolProfileError,
     not_listed_reason,
     select_tool_definitions,
@@ -58,6 +59,9 @@ from mcp_server.tools._profiles import (
 # #3091 (the store_turns arguments, include_turns, store_turns in get_context_info's
 # Returns line, paid for by trimming context-field and list_tags text): 41,895.
 CORE_CHAR_BUDGET = 42_000  # (#3013, #3015) 21 core tools
+# #3107: the ``write`` profile (remember, remember_batch, update_memory, forget)
+# measured 12,624 on the wire; the budget is that plus a little headroom.
+WRITE_CHAR_BUDGET = 13_000  # (#3107) 4 write tools
 
 REGISTRY = [tool["name"] for tool in get_tool_definitions()]
 
@@ -194,10 +198,49 @@ def test_load_guardrails_stays_out_of_core():
     assert "load_guardrails" not in CORE_TOOLS
 
 
-def test_profiles_are_full_core_google_and_microsoft():
+def test_profiles_are_full_core_google_microsoft_and_write():
     # #2773: google is pinned in test_google_profile; #2778: microsoft, its
-    # alias, in test_microsoft_profile.
-    assert list(PROFILES) == ["full", "core", "google", "microsoft"]
+    # alias, in test_microsoft_profile; #3107: write, in test_write_profile.
+    assert list(PROFILES) == ["full", "core", "google", "microsoft", "write"]
+
+
+def test_an_unknown_profile_error_names_the_write_profile():
+    with pytest.raises(ToolProfileError) as e:
+        select_tool_definitions(b"profile=writer")
+    assert "Valid profiles: full, core, google, microsoft, write." in e.value.message
+
+
+def test_write_list_stays_under_its_character_budget():
+    size = len(json.dumps(select_tool_definitions("profile=write")))
+    assert size < WRITE_CHAR_BUDGET, (
+        f"write tools/list is {size} characters (budget {WRITE_CHAR_BUDGET}). "
+        "Trim the descriptions — do not just raise the budget."
+    )
+
+
+def test_write_profile_lists_the_four_write_tools_in_registry_order():
+    """#3107: the profile, and the same list as the ``tools=`` form it names."""
+    assert WRITE_TOOLS == ("remember", "remember_batch", "update_memory", "forget")
+    assert _names(b"profile=write") == ["remember", "remember_batch", "update_memory", "forget"]
+    assert select_tool_definitions(b"profile=write") == select_tool_definitions(
+        b"tools=remember,remember_batch,update_memory,forget"
+    )
+    assert set(WRITE_TOOLS) < set(CORE_TOOLS)
+
+
+def test_add_tools_adds_to_the_write_profile():
+    """#3107: unlike the ``tools=`` form, the profile takes ``add_tools``."""
+    wanted = set(WRITE_TOOLS) | {"guide", "list_contexts"}
+    assert _names(b"profile=write&add_tools=guide,list_contexts") == [
+        name for name in REGISTRY if name in wanted
+    ]
+    assert _names(b"profile=write&add_tools=guide") == [*WRITE_TOOLS, "guide"]
+
+
+def test_a_tool_left_out_of_the_write_profile_says_how_to_list_it():
+    reason = not_listed_reason("recall", b"profile=write")
+    assert reason is not None and "add_tools=recall" in reason
+    assert not_listed_reason("remember", b"profile=write") is None
 
 
 def test_core_list_stays_under_its_character_budget():

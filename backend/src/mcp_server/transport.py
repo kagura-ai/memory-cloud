@@ -408,6 +408,25 @@ _DEFAULT_CONTEXT_INSTRUCTIONS = (
 )
 
 
+# #3107: the heads on the write view (``?profile=write`` without ``tools=``,
+# ``_profiles.is_write_view``). That view lists remember, remember_batch,
+# update_memory and forget, so its heads name those four and no other tool
+# (``list_contexts``, ``bootstrap``, ``recall`` and ``changes_since`` are not
+# listed there). Same 240-character budget as the how-to; the typing sentences
+# (``USER_FACTS_TYPING``) follow as on every view but the google one, since a
+# writer is the one that needs them. Pinned in ``tests/mcp_server/test_write_profile.py``.
+WRITE_INSTRUCTIONS_HOWTO = (
+    "Kagura Memory Cloud: persistent memory for AI agents. remember stores a memory, "
+    "remember_batch several; update_memory changes one, forget deletes one. Pass the "
+    "context_id you were given."
+)
+WRITE_INSTRUCTIONS_BASE = f"{WRITE_INSTRUCTIONS_HOWTO} {USER_FACTS_TYPING}"
+_WRITE_DEFAULT_CONTEXT_INSTRUCTIONS = (
+    "Kagura Memory Cloud. Default context: {name}; omit context_id. remember stores a "
+    "memory, remember_batch several; update_memory changes one, forget deletes one."
+)
+
+
 def default_context_instructions(name: str) -> str:
     """The head naming the connection's default context (#2125).
 
@@ -420,6 +439,31 @@ def default_context_instructions(name: str) -> str:
     if not shown:
         return SERVER_INSTRUCTIONS_HOWTO
     return _DEFAULT_CONTEXT_INSTRUCTIONS.format(name=shown)
+
+
+def write_default_context_instructions(name: str) -> str:
+    """The write view's head naming the connection's default context (#3107).
+
+    Falls back to ``WRITE_INSTRUCTIONS_HOWTO`` when nothing printable is left
+    of the name; ``build_instructions`` adds ``USER_FACTS_TYPING``.
+    """
+    from services.guardrail_digest import cut_summary, flatten_summary
+
+    shown = cut_summary(flatten_summary(name), DEFAULT_CONTEXT_NAME_CAP)
+    if not shown:
+        return WRITE_INSTRUCTIONS_HOWTO
+    return _WRITE_DEFAULT_CONTEXT_INSTRUCTIONS.format(name=shown)
+
+
+def instructions_howto(query_string: bytes | str | None) -> str:
+    """The how-to (head) for a URL's view, outside the google view (#3107).
+
+    ``WRITE_INSTRUCTIONS_HOWTO`` on the write view, else ``SERVER_INSTRUCTIONS_HOWTO``.
+    The google view's texts live in ``_google_profile``; callers decide it first.
+    """
+    from mcp_server.tools._profiles import is_write_view
+
+    return WRITE_INSTRUCTIONS_HOWTO if is_write_view(query_string) else SERVER_INSTRUCTIONS_HOWTO
 
 
 def _discover_result(
@@ -576,6 +620,7 @@ async def _instructions_base(
     era: Literal["legacy", "stateless"],
     deadline: float,
     google: bool = False,
+    write: bool = False,
 ) -> tuple[str, bool]:
     """The head for this connection and whether it varies by caller (#2125).
 
@@ -596,6 +641,7 @@ async def _instructions_base(
     ``mcp_guardrail_digest_timeout_ms`` for both reads together.
 
     #2773: ``google`` swaps in the google view's texts, which name no tool.
+    #3107: ``write`` swaps in the write view's texts, which name only its tools.
     """
     from mcp_server.tools._default_context import select_default_context
     from mcp_server.tools._google_profile import (
@@ -604,8 +650,12 @@ async def _instructions_base(
     )
     from mcp_server.tools._helpers import get_mcp_credential_default_context
 
-    base_text = GOOGLE_INSTRUCTIONS_HOWTO if google else SERVER_INSTRUCTIONS_HOWTO
-    named = google_default_context_instructions if google else default_context_instructions
+    if google:
+        base_text, named = GOOGLE_INSTRUCTIONS_HOWTO, google_default_context_instructions
+    elif write:
+        base_text, named = WRITE_INSTRUCTIONS_HOWTO, write_default_context_instructions
+    else:
+        base_text, named = SERVER_INSTRUCTIONS_HOWTO, default_context_instructions
     selection = select_default_context(query_string)
     if selection.mode == "none":
         credential_default = get_mcp_credential_default_context()
@@ -704,6 +754,10 @@ async def build_instructions(
     default context is named). A digest is built on the head and fitted as
     before; ``USER_FACTS_TYPING`` follows it only when the whole string still
     fits, else ``USER_FACTS_TYPING_SENTENCE`` alone (#3088).
+
+    #3107: on the write view (``?profile=write`` without ``tools=``) the head is
+    ``WRITE_INSTRUCTIONS_HOWTO`` (or its default-context variant), which names
+    only the four tools that view lists; the rest is as on the core view.
     """
     from auth.agent_scope import get_agent_scope
     from mcp_server.auth import get_mcp_connector_credential
@@ -711,7 +765,7 @@ async def build_instructions(
     from mcp_server.tools._default_context import select_default_context
     from mcp_server.tools._google_profile import GOOGLE_INSTRUCTIONS_BASE
     from mcp_server.tools._helpers import get_mcp_credential_default_context
-    from mcp_server.tools._profiles import is_google_view
+    from mcp_server.tools._profiles import is_google_view, is_write_view
     from services.guardrail_digest import (
         GuardrailSelection,
         render_instructions,
@@ -726,9 +780,11 @@ async def build_instructions(
             select_guardrail_context(query_string).mode != "binding"
             or select_default_context(query_string).mode != "none"
         )
-        return (
-            GOOGLE_INSTRUCTIONS_BASE if is_google_view(query_string) else SERVER_INSTRUCTIONS_BASE
-        ), selects
+        if is_google_view(query_string):
+            return GOOGLE_INSTRUCTIONS_BASE, selects
+        if is_write_view(query_string):
+            return WRITE_INSTRUCTIONS_BASE, selects
+        return SERVER_INSTRUCTIONS_BASE, selects
 
     settings = get_settings()
     # One budget for the default-context name and the digest together.
@@ -741,6 +797,7 @@ async def build_instructions(
         era=era,
         deadline=deadline,
         google=google,
+        write=is_write_view(query_string),
     )
     if google:
         # #3088: the google view keeps the typing sentence alone.

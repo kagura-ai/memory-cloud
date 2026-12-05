@@ -1016,6 +1016,7 @@ GUIDE_INDEX: dict[str, tuple[str, ...]] = {
         "remember.tags_normalize",
         "remember.dedupe",
         "remember.limits",
+        "guardrails",
         "store_turns",
     ),
     "remember_batch": (

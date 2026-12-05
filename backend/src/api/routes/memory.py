@@ -494,7 +494,7 @@ async def guardrail_digest(
     ),
     profile: str | None = Query(
         None,
-        description="target=instructions only: the MCP URL's profile value (full | core | google | microsoft)",
+        description="target=instructions only: the MCP URL's profile value (full | core | google | microsoft | write)",
     ),
     tools: str | None = Query(
         None, description="target=instructions only: the MCP URL's tools allowlist"
@@ -533,10 +533,9 @@ async def guardrail_digest(
     from mcp_server.tools._google_profile import GOOGLE_INSTRUCTIONS_BASE
     from mcp_server.tools._profiles import is_google_view
     from mcp_server.transport import (
-        SERVER_INSTRUCTIONS_BASE,
-        SERVER_INSTRUCTIONS_HOWTO,
         USER_FACTS_TYPING,
         USER_FACTS_TYPING_SENTENCE,
+        instructions_howto,
     )
     from services.guardrail_digest import (
         EXPORT_CAPS,
@@ -588,6 +587,8 @@ async def guardrail_digest(
                 if v
             }
         )
+        # #3107: the write view's head names only its four tools.
+        howto = instructions_howto(query)
         if is_google_view(query):
             # #2773: the google view serves its base text and never a digest,
             # whether lane (a) is on or off (``build_instructions`` decides the
@@ -597,16 +598,16 @@ async def guardrail_digest(
             # Lane (a) is switched off: ``build_instructions`` serves the base
             # text to every caller, so the preview is that text — the read
             # above still decides the uniform 404 and the version header.
-            body = SERVER_INSTRUCTIONS_BASE
+            body = f"{howto} {USER_FACTS_TYPING}"
         else:
             # #3068: the digest is built on the how-to and the typing text
             # follows it when it fits (#3088: else the typing sentence alone),
             # as ``build_instructions`` serves it.
             body = render_instructions(
-                SERVER_INSTRUCTIONS_BASE,
+                f"{howto} {USER_FACTS_TYPING}",
                 entries,
                 tool_names=tool_view_names(query),
-                head=SERVER_INSTRUCTIONS_HOWTO,
+                head=howto,
                 tail=USER_FACTS_TYPING,
                 short_tail=USER_FACTS_TYPING_SENTENCE,
             )
