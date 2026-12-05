@@ -329,6 +329,12 @@ export interface FeatureGateFacts {
   readonly quotaType?: string;
   /** Registry plan key that lifts the refusal. */
   readonly requiredPlan?: string;
+  /**
+   * #3111: a quota refusal whose `required_plan` was an explicit `null`: the
+   * server found no tier that holds the request, so nothing may guess one.
+   * Only ever set when state === "quota".
+   */
+  readonly noUpgradeTier?: true;
   /** The server's `required_plan_display`. FALLBACK LABEL ONLY — see `resolvedPlanLabel`. */
   readonly requiredPlanLabel?: string;
   /** The workspace's plan key, when the server reported it. */
@@ -550,6 +556,9 @@ export function normalizeGate(
       asString(d.quota_type) ??
       (errorCode === "CONNECTOR-001" ? "connectors" : undefined);
     if (quotaType) facts.quotaType = quotaType;
+    if (hasOwn(d, "required_plan") && d.required_plan === null) {
+      facts.noUpgradeTier = true;
+    }
 
     const legacy =
       quotaType && hasOwn(LEGACY_COUNT_FIELDS, quotaType)
@@ -663,7 +672,8 @@ function matrixPredicate(
 /**
  * The matrix column holding each quota's cap, for "which tier raises it?",
  * keyed by `quota_type`. Exactly the caps the server itself derives an
- * upgrade tier for (`lowest_tier_with_limit`, #1644). `storage_bytes` and
+ * upgrade tier for (`lowest_tier_with_limit` / `upgrade_tier_holding`,
+ * #1644, #3111). `storage_bytes` and
  * `agents` are absent on purpose — neither has an upgrade path (P-6) — so a
  * quota gate on them never carries `requiredPlan`, and therefore never a CTA.
  *
@@ -712,16 +722,36 @@ function capField(
   return fields.size === 1 ? [...fields][0] : undefined;
 }
 
-/** The lowest served tier whose cap for `key` / `quotaType` is above `limit`. */
+/**
+ * The tier that holds one more than `current` for `key` / `quotaType`: the
+ * server's rule (`upgrade_tier_holding`, #3111). An add-on is independent of
+ * the plan and stays on a change between paid plans, so the bonus the
+ * workspace holds now (`limit` minus its own tier's base) sits on top of each
+ * higher tier's base; a tier whose base is 0 holds nothing (zero-floor).
+ * Without the workspace's tier in the matrix: the lowest served tier whose
+ * cap is above `limit`, as before.
+ */
 function tierRaisingCap(
   key: GateKey,
   quotaType: string | undefined,
   limit: number,
   tiers: readonly PlanTierFeature[] | null | undefined,
+  current?: number,
+  currentPlan?: string,
 ): string | undefined {
   const field = capField(key, quotaType);
   if (!field || !tiers) return undefined;
-  return requiredTierFor(tiers, (t) => (t[field] ?? 0) > limit)?.name;
+  const own = currentPlan ? tiers.findIndex((t) => t.name === currentPlan) : -1;
+  if (own < 0) {
+    return requiredTierFor(tiers, (t) => (t[field] ?? 0) > limit)?.name;
+  }
+  const ownBase = tiers[own][field] ?? 0;
+  const bonus = ownBase > 0 ? Math.max(0, limit - ownBase) : 0;
+  const needed = Math.max(current ?? limit, limit) + 1;
+  return requiredTierFor(tiers.slice(own + 1), (t) => {
+    const base = t[field] ?? 0;
+    return base > 0 && base + bonus >= needed;
+  })?.name;
 }
 
 /** The lowest served tier whose row passes `key`'s plan test. */
@@ -822,10 +852,19 @@ export function gateFromFacts(
   if (state === "plan") {
     requiredPlan = facts.requiredPlan ?? tierWithFeature(feature, tiers);
   } else if (state === "quota") {
+    // An explicit `required_plan: null` is the server's answer (#3111): no
+    // tier holds the request, so the matrix is not asked for a guess.
     requiredPlan =
       facts.requiredPlan ??
-      (facts.limit !== undefined
-        ? tierRaisingCap(feature, facts.quotaType, facts.limit, tiers)
+      (facts.limit !== undefined && !facts.noUpgradeTier
+        ? tierRaisingCap(
+            feature,
+            facts.quotaType,
+            facts.limit,
+            tiers,
+            facts.current,
+            facts.currentPlan,
+          )
         : undefined);
   }
   const currentPlan =
@@ -918,6 +957,8 @@ function quotaDescriptor(args: {
     args.quotaType,
     args.limit,
     args.tiers,
+    args.current,
+    args.planName || undefined,
   );
   return {
     state: "quota",
