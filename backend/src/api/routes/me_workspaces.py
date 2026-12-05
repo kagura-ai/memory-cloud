@@ -11,14 +11,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
-from sqlalchemy import ColumnElement, exists, select
+from sqlalchemy import ColumnElement, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.oidc_bearer import OIDCPrincipal, identity_principal
 from auth.workspace_roles import ContextRole, WorkspaceRole
 from config.plan_tiers import PlanName
 from db.base import get_db
-from models.auth import Workspace, WorkspaceMember
+from models.auth import ENTITLEMENT_SOURCE_EXTERNAL_BILLING, Workspace, WorkspaceMember
 from services.capacity_lock import CapacityPolicy, capacity_lock_state
 from services.permission_service import PermissionService
 from services.plan_seats import context_writes_suspended
@@ -146,7 +146,9 @@ EligibleFor = Literal["kagura-public"]
 
 _ELIGIBLE_RULE = (
     "`kagura-public` selects the workspaces the subject owns as canonical owner "
-    "with an owner membership, on the Max plan now."
+    "with an owner membership, on the Max plan now, where that plan comes from "
+    "billing or, when an administrator granted it, a system administrator has "
+    "permitted the workspace."
 )
 
 
@@ -156,9 +158,12 @@ def _eligibility(user_id: str, eligible_for: EligibleFor | None) -> list[ColumnE
     ``kagura-public``: the subject is the workspace's canonical owner, holds
     the owner role in its membership row, and the workspace is on the Max plan
     now (``plan_name`` is the current plan; Max is the highest tier; the
-    billing access window and integration licenses are not consulted). Applied
-    in SQL next to the membership join, so it filters before the page is cut.
-    No value adds nothing.
+    billing access window and integration licenses are not consulted), and
+    (#3114) either the plan comes from billing (``entitlement_source`` is
+    ``external_billing``) or a system administrator has permitted the
+    workspace (``eligible_on_grant``; not consulted while the plan comes from
+    billing). Applied in SQL next to the membership join, so it filters before
+    the page is cut. No value adds nothing.
     """
     if eligible_for is None:
         return []
@@ -166,6 +171,10 @@ def _eligibility(user_id: str, eligible_for: EligibleFor | None) -> list[ColumnE
         Workspace.plan_name == PlanName.PROMAX,
         Workspace.owner_user_id == user_id,
         WorkspaceMember.role == WorkspaceRole.OWNER,
+        or_(
+            Workspace.entitlement_source == ENTITLEMENT_SOURCE_EXTERNAL_BILLING,
+            Workspace.eligible_on_grant.is_(True),
+        ),
     ]
 
 

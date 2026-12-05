@@ -81,6 +81,9 @@ class AdminWorkspacePlanInfo(BaseModel):
     mcp_calls_per_week: int
     # #2829: who owns the plan, ``admin_grant`` or ``external_billing``.
     entitlement_source: str
+    # #3114: whether a granted Max plan counts for ``eligible_for=kagura-public``
+    # (not consulted while the plan comes from billing).
+    eligible_on_grant: bool
 
 
 class AdminWorkspaceListResponse(BaseModel):
@@ -115,6 +118,21 @@ class AdminUpdatePlanRequest(BaseModel):
         if value not in PLAN_TIERS:
             raise ValueError(f"plan_name must be one of: {', '.join(PLAN_ORDER)}")
         return value
+
+
+class AdminUpdateEligibleOnGrantRequest(BaseModel):
+    """Set or clear a workspace's ``eligible_on_grant`` permission (#3114)."""
+
+    eligible_on_grant: bool
+    reason: str | None = Field(None, pattern=NO_NUL_PATTERN)
+
+
+class AdminEligibleOnGrantResponse(BaseModel):
+    """The permission after the write (#3114)."""
+
+    message: str
+    eligible_on_grant: bool
+    changed: bool
 
 
 class QuotaBreakdown(BaseModel):
@@ -234,6 +252,9 @@ class WorkspaceQuotaDetail(BaseModel):
     plan_name: str
     # #2829: who owns the plan, ``admin_grant`` or ``external_billing``.
     entitlement_source: str
+    # #3114: whether a granted Max plan counts for ``eligible_for=kagura-public``
+    # (not consulted while the plan comes from billing).
+    eligible_on_grant: bool
     base: QuotaBreakdown
     addon: AddonValues
     effective: QuotaBreakdown
@@ -321,6 +342,10 @@ class PlanChangeAuditEntry(BaseModel):
     changed_by_email: str | None = None
     changed_at: str
     reason: str | None
+    # #3114: set on a change of ``eligible_on_grant`` (the plan stays the
+    # same); null on a plan change.
+    old_eligible_on_grant: bool | None = None
+    new_eligible_on_grant: bool | None = None
 
 
 class AddonCacheDriftEntry(BaseModel):
@@ -438,6 +463,7 @@ async def _workspace_plan_rows(
                 mcp_calls_per_day=workspace.effective_mcp_calls_per_day,
                 mcp_calls_per_week=workspace.effective_mcp_calls_per_week,
                 entitlement_source=workspace.entitlement_source,
+                eligible_on_grant=workspace.eligible_on_grant,
             )
         )
     return rows
@@ -783,6 +809,90 @@ async def update_workspace_plan(
         }
 
 
+@router.put(
+    "/workspaces/{workspace_id}/eligible-on-grant",
+    response_model=AdminEligibleOnGrantResponse,
+)
+async def update_workspace_eligible_on_grant(
+    workspace_id: UUID,
+    request: AdminUpdateEligibleOnGrantRequest,
+    admin_user: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> AdminEligibleOnGrantResponse:
+    """Set or clear whether a granted Max plan counts for ``eligible_for`` (#3114).
+
+    Admin-only endpoint. ``eligible_for=kagura-public`` counts a workspace on
+    the Max plan when the plan comes from billing, or when an administrator
+    granted it and this permission is set. The value is stored whatever the
+    current plan and source, kept when they change, and not consulted while
+    the plan comes from billing. Clearing it makes a granted Max workspace
+    answer like one off Max: not listed, and the access check answers 404.
+
+    A change is written to the plan change audit log (``GET /audit``) as a row
+    whose plan stays the same, with ``old_eligible_on_grant`` /
+    ``new_eligible_on_grant``. Setting the value it already has changes
+    nothing and writes no row (``changed`` false).
+
+    Raises:
+        404: Unknown or soft-deleted workspace.
+    """
+    async with db_transaction(
+        db, "update_workspace_eligible_on_grant", "Failed to update the permission"
+    ):
+        # Row locked like the plan change, so the audit row's old value is the
+        # one this write replaces.
+        workspace = (
+            await db.execute(
+                select(Workspace)
+                .where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None))
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if workspace is None:
+            raise WorkspaceNotFoundError
+
+        plan_name = workspace.plan_name
+        entitlement_source = workspace.entitlement_source
+        old_value = workspace.eligible_on_grant
+        new_value = request.eligible_on_grant
+        if old_value == new_value:
+            await db.rollback()
+            return AdminEligibleOnGrantResponse(
+                message="Permission unchanged", eligible_on_grant=new_value, changed=False
+            )
+
+        workspace.eligible_on_grant = new_value
+        db.add(
+            PlanChange(
+                workspace_id=workspace.id,
+                old_plan=plan_name,
+                new_plan=plan_name,
+                changed_by=admin_user["user_id"],
+                changed_at=utcnow(),
+                reason=request.reason,
+                old_eligible_on_grant=old_value,
+                new_eligible_on_grant=new_value,
+            )
+        )
+        await db.commit()
+
+        logger.info(
+            "admin_eligible_on_grant_changed",
+            admin_user=admin_user["user_id"],
+            workspace_id=str(workspace_id),
+            plan=plan_name,
+            entitlement_source=entitlement_source,
+            old_value=old_value,
+            new_value=new_value,
+        )
+        return AdminEligibleOnGrantResponse(
+            message="Permission " + ("set" if new_value else "cleared"),
+            eligible_on_grant=new_value,
+            changed=True,
+        )
+
+
 @router.get("/audit", response_model=list[PlanChangeAuditEntry])
 async def get_plan_change_audit(
     admin_user: dict = Depends(require_admin),
@@ -841,6 +951,8 @@ async def get_plan_change_audit(
                     changed_by_email=user_email,
                     changed_at=to_utc_iso(audit.changed_at) or "",
                     reason=audit.reason,
+                    old_eligible_on_grant=audit.old_eligible_on_grant,
+                    new_eligible_on_grant=audit.new_eligible_on_grant,
                 )
             )
 
@@ -1057,6 +1169,7 @@ async def get_workspace_quotas(
             workspace_name=workspace.name,
             plan_name=workspace.plan_name,
             entitlement_source=workspace.entitlement_source,
+            eligible_on_grant=workspace.eligible_on_grant,
             base=QuotaBreakdown(
                 # #801: read the plan tier, not the per-workspace cache column.
                 # Every sibling field below reads plan_tier.*; memory_limit was the

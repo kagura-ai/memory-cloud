@@ -104,6 +104,7 @@ ADMIN_SURFACE = frozenset(
         ("POST", "/api/v1/admin/workspaces/{workspace_id}/force-transfer-ownership"),
         ("POST", "/api/v1/config/batch"),
         ("PUT", "/api/v1/admin/neural-config/{key}"),
+        ("PUT", "/api/v1/admin/plans/workspaces/{workspace_id}/eligible-on-grant"),
         ("PUT", "/api/v1/admin/plans/workspaces/{workspace_id}/plan"),
         ("PUT", "/api/v1/admin/plans/workspaces/{workspace_id}/quotas"),
         ("PUT", "/api/v1/admin/plans/workspaces/{workspace_id}/spend-cap"),
