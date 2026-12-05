@@ -339,6 +339,58 @@ class PostgresErasure:
     counts: dict[str, int]
     restore: RestoreReport
     memory_scrub_at: datetime
+    #: (workspace_id, context_id) of the subject's private contexts deleted in
+    #: surviving workspaces, whose points go after the commit, and the storage
+    #: bytes their files release per workspace.
+    deleted_contexts: tuple[tuple[UUID, UUID], ...] = ()
+    released_bytes: tuple[tuple[UUID, int], ...] = ()
+
+
+@dataclass(frozen=True)
+class _DeletedPrivateContexts:
+    """What ``_delete_private_contexts`` removed."""
+
+    contexts: tuple[tuple[UUID, UUID], ...] = ()
+    memories: int = 0
+    bound_api_keys: int = 0
+    resource_tokens: int = 0
+    released_bytes: tuple[tuple[UUID, int], ...] = ()
+
+
+async def _finish_private_context_deletes(erased: PostgresErasure) -> dict[str, int]:
+    """After the Postgres commit: release the deleted private contexts' file
+    bytes and delete their points (other authors' too; the subject's went in
+    step 1). Best effort, as ``finish_user_deletion``: no reader reaches the
+    points (hits are hydrated from live rows) and ``sweep_orphan_vectors``
+    removes what a failed call leaves."""
+    from db.qdrant import delete_context_points_everywhere
+    from services import storage_quota_service
+
+    for workspace_id, size_bytes in erased.released_bytes:
+        if size_bytes > 0:
+            try:
+                await storage_quota_service.release_storage_bytes(
+                    workspace_id=workspace_id, size_bytes=size_bytes
+                )
+            except Exception as exc:  # noqa: BLE001 - the DB sweep corrects the counter
+                logger.warning(
+                    "erasure_private_context_storage_release_failed",
+                    workspace_id=str(workspace_id),
+                    error_class=type(exc).__name__,
+                )
+    failed = 0
+    for workspace_id, context_id in erased.deleted_contexts:
+        try:
+            await delete_context_points_everywhere(str(workspace_id), str(context_id))
+        except Exception as exc:  # noqa: BLE001 - the orphan sweep removes what is left
+            failed += 1
+            logger.warning(
+                "erasure_private_context_points_failed",
+                workspace_id=str(workspace_id),
+                context_id=str(context_id),
+                error_class=type(exc).__name__,
+            )
+    return {"private_context_points_failed": failed}
 
 
 def _trigger_only_details() -> Any:
@@ -1761,6 +1813,9 @@ class AccountErasureService:
             # removed by cascade. The hourly sweep also rechecks retained
             # completed scopes to catch a writer that crashed after upsert.
             summary.update(await self._delete_late_points(target.user_id, request_id))
+            # The private contexts deleted in surviving workspaces: their
+            # points and file bytes (best effort, the sweeps catch up).
+            postgres.update(await _finish_private_context_deletes(erased))
 
             # Step 3b (#2266): the restored memories' vector payloads, after
             # the commit — no vector-store call while the subject's memories
@@ -2727,6 +2782,38 @@ class AccountErasureService:
         # leaves it, and the sweep below would put it under the pseudonym, so
         # it goes to the workspace's owner first, as the connector's key did.
         counts["connector_contexts_reowned"] = await reown_connector_contexts(self.db, user_id)
+        # Every other private context the subject created goes with the
+        # subject, in every workspace, with every memory in it: nobody else
+        # could read it, and its text must not outlive the account under the
+        # pseudonym the authorship sweep below writes.
+        from services.connector_contexts import connector_write_target_ids
+
+        private = await self._delete_private_contexts(user_id)
+        counts["private_contexts_deleted"] = len(private.contexts)
+        counts["private_context_memories_deleted"] = private.memories
+        counts["private_context_bound_api_keys_deleted"] = private.bound_api_keys
+        counts["private_context_resource_tokens_revoked"] = private.resource_tokens
+        # The subject's rows in a private context someone else created (written
+        # while it was shared, or through a link): that creator never read
+        # them, and they must not outlive the account with their text.
+        counts["memories_in_others_private_contexts_deleted"] = await self._count_and_delete(
+            Memory,
+            Memory.id.in_(
+                locked_ids(
+                    Memory,
+                    lambda m: (
+                        m.user_id == user_id,
+                        m.context_id.in_(
+                            select(Context.id).where(
+                                Context.is_private.is_(True),
+                                Context.created_by != user_id,
+                                Context.id.not_in(connector_write_target_ids()),
+                            )
+                        ),
+                    ),
+                )
+            ),
+        )
 
         authorship_sweeps: tuple[tuple[Any, Any], ...] = (
             (WorkspaceConnector, WorkspaceConnector.created_by),
@@ -2926,7 +3013,99 @@ class AccountErasureService:
         await self.db.delete(target)
         await self.db.commit()
 
-        return PostgresErasure(counts, restore, memory_scrub_at)
+        return PostgresErasure(
+            counts,
+            restore,
+            memory_scrub_at,
+            deleted_contexts=private.contexts,
+            released_bytes=private.released_bytes,
+        )
+
+    async def _delete_private_contexts(self, user_id: str) -> _DeletedPrivateContexts:
+        """Hard-delete every private context ``user_id`` created, with its memories.
+
+        Runs after the identity-link hand-over (a context a linked account of
+        the same person takes over is no longer the subject's) and the
+        connector re-own (a connector's write target is the workspace's), so
+        what is left created by the subject and private is the subject's own,
+        live or soft-deleted, in whichever workspace. Sole-owned workspaces
+        went with the cascade before. Rows other accounts wrote in such a
+        context go too: none of them could read it (a private context opens
+        for its creator and the creator's linked accounts only).
+
+        The memories cascade with the context (their revisions with them).
+        The keys public-bound to a deleted context are deleted first (their
+        foreign key would only SET NULL), then its files are soft-deleted
+        (``purge_files_for_contexts``, so they never widen to workspace
+        scope), as ``delete_user_rows`` does. Locks: the contexts are held
+        since the erasure's context phase and their memories since the memory
+        phase (``affected_contexts`` covers every context the subject
+        created); the keys and files are child rows taken after them. Does not
+        commit; the points and storage bytes are handled after the commit.
+        """
+        from services.connector_contexts import connector_write_target_ids
+        from services.file_storage_service import FileStorageService
+
+        ids = list(
+            (
+                await self.db.execute(
+                    locked_ids(
+                        Context,
+                        lambda c: (
+                            c.created_by == user_id,
+                            c.is_private.is_(True),
+                            c.id.not_in(connector_write_target_ids()),
+                        ),
+                    )
+                )
+            ).scalars()
+        )
+        if not ids:
+            return _DeletedPrivateContexts()
+        contexts = tuple(
+            (row.workspace_id, row.id)
+            for row in (
+                await self.db.execute(
+                    select(Context.workspace_id, Context.id)
+                    .where(Context.id.in_(ids))
+                    .order_by(Context.id)
+                )
+            ).all()
+        )
+        memories = (
+            await self.db.scalar(select(func.count(Memory.id)).where(Memory.context_id.in_(ids)))
+        ) or 0
+        # The REST delete revokes a context's resource tokens: a later context
+        # taking the freed slug must not accept them. Before the row goes (the
+        # revoke reads the context for its history row).
+        from auth.resource_tokens import ResourceTokenManager
+
+        tokens = 0
+        for workspace_id, resource_id in (
+            await self.db.execute(
+                select(Context.workspace_id, Context.resource_id)
+                .where(Context.id.in_(ids), Context.resource_id.is_not(None))
+                .order_by(Context.id)
+            )
+        ).all():
+            tokens += await ResourceTokenManager(self.db).revoke_tokens_for_resource(
+                workspace_id, resource_id
+            )
+        bound = await self._count_and_delete(
+            APIKey,
+            APIKey.id.in_(locked_ids(APIKey, lambda k: (k.bound_context_id.in_(ids),))),
+        )
+        released = await FileStorageService(self.db).purge_files_for_contexts(ids)
+        await self.db.execute(
+            delete(Context).where(Context.id.in_(ids)).execution_options(synchronize_session=False)
+        )
+        return _DeletedPrivateContexts(
+            contexts=contexts,
+            memories=memories,
+            bound_api_keys=bound,
+            resource_tokens=tokens,
+            released_bytes=tuple(sorted(released.items())),
+        )
 
     def _pseudonym(self, value: str) -> str:
         """Salted-SHA256 pseudonym: shorthand for ``erasure_pseudonym``.

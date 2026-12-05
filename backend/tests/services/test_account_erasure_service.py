@@ -1435,10 +1435,14 @@ class TestRestoreEditorDetailsWiring:
                 order.append("link_lock")
             if sql.startswith("SELECT contexts_1.id FROM contexts AS contexts_1"):
                 assert sql.endswith("ORDER BY contexts_1.id FOR UPDATE")
+                assert statement.compile().params["created_by_1"] == "raw-sub"
+                if "contexts_1.is_private" in sql:
+                    # the subject's private contexts, deleted after the hand-over
+                    order.append("private_contexts")
+                    return MagicMock()
                 assert "contexts_1.created_by" in sql and "contexts_1.deleted_by" in sql
                 if "workspaces.owner_user_id" in sql:
                     assert statement.compile().params["owner_user_id_1"] == "raw-sub"
-                assert statement.compile().params["created_by_1"] == "raw-sub"
                 order.append("contexts_lock")
             return MagicMock()
 
@@ -1471,6 +1475,7 @@ class TestRestoreEditorDetailsWiring:
             "link_lock",
             "contexts_lock",
             "hand_over",
+            "private_contexts",
             "lock",
             "tombstones",
             "restore",

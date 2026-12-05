@@ -172,7 +172,14 @@ async def subject(db_session: AsyncSession) -> AsyncIterator[dict[str, Any]]:
             WorkspaceMember(workspace_id=workspace.id, user_id=other, role=WorkspaceRole.ADMIN),
         ]
     )
-    context = Context(id=uuid4(), workspace_id=workspace.id, name=f"ctx-{tag}", created_by=sub)
+    # Shared: a private context of the subject is deleted with the subject.
+    context = Context(
+        id=uuid4(),
+        workspace_id=workspace.id,
+        name=f"ctx-{tag}",
+        created_by=sub,
+        is_private=False,
+    )
     db_session.add(context)
     await db_session.flush()
 

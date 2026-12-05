@@ -1128,7 +1128,12 @@ class TestTimeMemories:
         other_trigger = normalize_trigger({"year": 2028, "month": 2})
         location = {"lat": 35.0, "lon": 139.0}
         context = Context(
-            id=uuid4(), workspace_id=ws_id, name=f"ctx-{uuid4().hex[:8]}", created_by=other
+            id=uuid4(),
+            workspace_id=ws_id,
+            name=f"ctx-{uuid4().hex[:8]}",
+            created_by=other,
+            # shared: the subject's rows in another's private context are deleted
+            is_private=False,
         )
         db_session.add(context)
         await db_session.flush()
@@ -3976,7 +3981,12 @@ async def queued_survivors(db_session: AsyncSession, erasure_scenario, bystander
     other = erasure_scenario["other_user_id"]
     workspace_id = erasure_scenario["workspace_id"]
     context = Context(
-        id=uuid4(), workspace_id=workspace_id, name=f"ctx-{uuid4().hex[:8]}", created_by=other
+        id=uuid4(),
+        workspace_id=workspace_id,
+        name=f"ctx-{uuid4().hex[:8]}",
+        created_by=other,
+        # shared: the subject's rows in another's private context are deleted
+        is_private=False,
     )
     owner = bystanders["user_id"]
     elsewhere_ws = Workspace(

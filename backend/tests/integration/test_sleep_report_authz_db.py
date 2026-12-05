@@ -342,7 +342,29 @@ async def test_removed_creator_of_a_private_context_gets_not_found(
     assert data["status"] == "success"
     await WorkspaceService(db_session).remove_member(world.w, world.bob)
     await db_session.commit()
-    await _assert_hidden(world, world.p, None)
+    # The removal deletes Bob's private context (it never passes to the
+    # owner), so the report answers like a missing one and nothing in it is
+    # rolled back: its memories are tombstoned by the deletion, not restored.
+    for tool in ("get_sleep_report", "rollback_sleep_run"):
+        expected = await _not_found_reply(world, tool)
+        assert json.loads(expected)["error"] == "report_not_found"
+        for ws in (world.p, None):
+            assert await _call(world, tool, ws) == expected, (tool, ws)
+    world.db.expunge_all()
+    context = await world.db.get(Context, world.context_id)
+    assert context is not None and context.deleted_at is not None
+    assert context.created_by == world.bob
+    rows = {
+        m.id: m
+        for m in (
+            await world.db.execute(
+                select(Memory).where(Memory.id.in_([world.rescored_id, world.archived_id]))
+            )
+        ).scalars()
+    }
+    assert all(m.deleted_at is not None and m.user_id == world.bob for m in rows.values())
+    # Not rolled back: the rescore stands (as ``_untouched`` checks elsewhere).
+    assert rows[world.rescored_id].importance == pytest.approx(0.9)
 
 
 async def test_member_whose_context_access_was_withdrawn_gets_not_found(

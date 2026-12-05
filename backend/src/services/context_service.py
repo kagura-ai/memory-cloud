@@ -74,6 +74,12 @@ TagSortMode = Literal["count", "recent", "alpha"]
 #: ``deleted_by`` written by the capacity-over purge (#1969): not a user id, so an
 #: audit reader can tell policy deletions from the owner's own.
 CAPACITY_PURGE_ACTOR = "system:capacity-purge"
+#: ``deleted_by`` written when a removed member's private contexts are deleted
+#: (``WorkspaceService.remove_member``): not a user id either.
+MEMBER_REMOVAL_ACTOR = "system:member-removal"
+#: The ``deleted_by`` values of deletions no user made; their history rows
+#: name the system surface instead of an actor.
+SYSTEM_DELETE_ACTORS = frozenset({CAPACITY_PURGE_ACTOR, MEMBER_REMOVAL_ACTOR})
 #: Memories tombstoned per bulk UPDATE (and commit) by the capacity purge (#1969):
 #: a former paid workspace can hold 100k memories, and the purge runs in the API
 #: process — no ORM load of a whole context, no transaction across all of it.
@@ -277,6 +283,9 @@ class ContextService:
         #: Redis bytes a ``delete_context`` purged, released after the commit
         #: that made the purge durable (#1960, ``_release_pending_storage``).
         self._storage_release_pending: dict[UUID, int] = {}
+        #: (workspace_id, context_id) of the contexts ``delete_context_as_system``
+        #: deleted, whose points ``finish_system_deletes`` removes after the commit.
+        self._system_deleted: list[tuple[str, str]] = []
 
     # ========================================================================
     # Collection Name Utilities
@@ -1742,6 +1751,57 @@ class ContextService:
 
         return context
 
+    async def delete_context_as_system(self, context: Context, *, actor: str) -> int:
+        """Delete ``context`` as :meth:`delete_context` does, for a deletion no user makes.
+
+        A removed member's private context (``WorkspaceService.remove_member``)
+        is deleted by policy: no access, default-name, lock or sync check (the
+        acting owner cannot open the context at all). Same steps otherwise: its
+        live memories, stored conversation turns included, are tombstoned with
+        the context's timestamp, its files soft-deleted and its edges removed,
+        then the row is detached and stamped deleted. The tombstone sweep
+        erases the rows on its usual schedule. ``actor`` (one of
+        :data:`SYSTEM_DELETE_ACTORS`) is written as ``deleted_by``.
+
+        A context with a ``resource_id`` has its resource tokens revoked first,
+        as the REST delete does: a later context that takes the freed slug
+        must not accept them.
+
+        Does not commit. After the caller's commit, :meth:`finish_system_deletes`
+        removes the points and releases the storage bytes.
+
+        Returns:
+            How many memories were tombstoned.
+        """
+        if context.resource_id:
+            from auth.resource_tokens import ResourceTokenManager
+
+            await ResourceTokenManager(self.db).revoke_tokens_for_resource(
+                context.workspace_id, context.resource_id
+            )
+        deleted_at = utcnow()
+        tombstoned = await self._tombstone_memories_orm(context, actor=actor, deleted_at=deleted_at)
+        await self._purge_context_files_and_edges(context, deleted_at=deleted_at)
+        await self._detach_context(context, actor=actor, deleted_at=deleted_at)
+        self._system_deleted.append((str(context.workspace_id), str(context.id)))
+        logger.info(
+            "context_soft_deleted",
+            user_id=actor,
+            workspace_id=str(context.workspace_id),
+            context_id=str(context.id),
+            memories_deleted=tombstoned,
+        )
+        return tombstoned
+
+    async def finish_system_deletes(self) -> None:
+        """After the commit of :meth:`delete_context_as_system`: remove the
+        deleted contexts' points and release their files' storage bytes.
+        Never raises for the vector store (``_remove_context_points``)."""
+        deleted, self._system_deleted = self._system_deleted, []
+        for workspace_id, context_id in deleted:
+            await self._remove_context_points(workspace_id, context_id)
+        await self._release_pending_storage()
+
     async def _tombstone_memories_orm(
         self, context: Context, *, actor: str, deleted_at: datetime
     ) -> int:
@@ -1904,8 +1964,8 @@ class ContextService:
         record_operation(
             self.db,
             operation="context.deleted",
-            actor_user_id=None if actor == CAPACITY_PURGE_ACTOR else actor,
-            surface="system" if actor == CAPACITY_PURGE_ACTOR else None,
+            actor_user_id=None if actor in SYSTEM_DELETE_ACTORS else actor,
+            surface="system" if actor in SYSTEM_DELETE_ACTORS else None,
             context=context,
             target_id=context.id,
             at=deleted_at,
