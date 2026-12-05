@@ -118,3 +118,38 @@ async def test_aggregate_excludes_files_of_deleted_contexts(db_session):
     await db_session.commit()
 
     assert await storage_quota_service._aggregate_from_db(ws.id, db_session) == 130
+
+
+@pytest.mark.asyncio
+async def test_a_zero_limit_refuses_with_the_stored_bytes_and_no_counter(db_session):
+    """#3112: a storage limit of 0 means no file storage. The refusal is the
+    ordinary quota error, carrying the live stored bytes from the rows, and
+    the Redis counter is neither read nor seeded."""
+    from unittest.mock import AsyncMock, patch
+
+    from utils.exceptions import QuotaExceededError
+
+    ws_id = await _seed_workspace(db_session)
+    db_session.add_all(
+        [
+            _file(ws_id, size_bytes=40, status="uploaded"),
+            _file(ws_id, size_bytes=999, status="failed"),
+        ]
+    )
+    await db_session.commit()
+
+    with (
+        patch.object(storage_quota_service, "get_cache", AsyncMock()) as get_cache,
+        patch.object(storage_quota_service, "set_cache", AsyncMock()) as set_cache,
+        patch.object(storage_quota_service, "_atomic_check_and_incr", AsyncMock()) as atomic,
+        pytest.raises(QuotaExceededError) as exc_info,
+    ):
+        await storage_quota_service.reserve_storage_bytes(
+            workspace_id=ws_id, size_bytes=1, quota_bytes=0, db=db_session
+        )
+    get_cache.assert_not_awaited()
+    set_cache.assert_not_awaited()
+    atomic.assert_not_awaited()
+    assert exc_info.value.details["limit"] == 0
+    assert exc_info.value.details["current"] == 40
+    assert exc_info.value.details["requested"] == 1

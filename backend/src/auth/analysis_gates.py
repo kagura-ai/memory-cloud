@@ -61,8 +61,8 @@ from auth.analysis_allowlist import check_workspace_in_allowlist  # noqa: F401
 from auth.dependencies import get_user_from_api_key_or_session
 from config.plan_tiers import (
     feature_gate_details,
-    lowest_tier_with_limit,
     quota_gate_details,
+    upgrade_tier_holding,
 )
 from db.base import get_db
 from models.auth import User
@@ -214,10 +214,16 @@ async def check_memory_analysis_quota(
                 "memory_analysis",
                 current=used_today,
                 limit=limit_today,
-                # The effective limit already includes the addon bonus, so the
-                # upgrade offered is the first tier that beats what this
-                # workspace can already run — ``None`` when none does.
-                required_plan=lowest_tier_with_limit("analysis_runs_per_day", limit_today),
+                # #3111: an add-on is independent of the plan and stays on a
+                # change between paid plans, so the upgrade offered is the
+                # first higher tier whose base plus the kept bonus holds one
+                # more run today; ``None`` when none does.
+                required_plan=upgrade_tier_holding(
+                    "analysis_runs_per_day",
+                    workspace_row.plan_name,
+                    used_today + 1,
+                    bonus=addon_bonus,
+                ),
                 feature="memory_analysis",
                 resets_at=resets_at,
             ),

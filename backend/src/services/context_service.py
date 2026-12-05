@@ -32,6 +32,7 @@ from config.plan_tiers import (
     lowest_tier_with_limit,
     plan_display_name,
     quota_gate_details,
+    upgrade_tier_holding,
 )
 from config.settings import get_settings
 from models.auth import Context, ContextMember, User, Workspace, WorkspaceMember
@@ -1137,11 +1138,15 @@ class ContextService:
                     "sleep_enabled_contexts",
                     current=current,
                     limit=limit,
-                    # #1644 S8: an addon-only cap. The over-cap path is reached
-                    # only on a tier that already HAS the feature, and the
-                    # headroom is bought as an addon, not as a tier — so there
-                    # is no upgrade to advertise.
-                    required_plan=None,
+                    # #3111: the first higher tier whose base plus the kept
+                    # add-on holds one more sleep-enabled context (Max raises
+                    # Pro's base); ``None`` on the top tier or when none holds it.
+                    required_plan=upgrade_tier_holding(
+                        "sleep_enabled_contexts_limit",
+                        workspace.plan_name,
+                        current + 1,
+                        bonus=addon_bonus,
+                    ),
                     feature="sleep_mode",
                 ),
                 addon_bonus=addon_bonus,

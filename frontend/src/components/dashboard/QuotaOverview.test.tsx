@@ -79,6 +79,19 @@ describe("quota dashboard", () => {
     show(<QuotaNotice meters={[meter({scope:"account"}), meter({unit:"usd"})]} />);
     expect(screen.queryByRole("alert")).toBeNull();
   });
+  // #3112: the usage API reports a storage limit of 0 as 0 (no file storage),
+  // never null; stored bytes against it are over, an empty store is not.
+  it.each([
+    [0, false],
+    [1, true],
+    [5 * 1024 ** 2, true],
+  ])("shows a storage limit of 0 with %s bytes stored as not included", (used, reached) => {
+    show(<QuotaOverview meters={[meter({id: "storage", unit: "bytes", used, limit: 0})]} />);
+    expect(screen.getAllByText(new RegExp(ja.usageStats.quotaNotIncluded)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/上限なし/)).toBeNull();
+    expect(Boolean(screen.queryByText(ja.usageStats.quotaReached))).toBe(reached);
+    expect(document.body.textContent).not.toMatch(/NaN|Infinity/);
+  });
   it("separates account and key limits and renders zero and uncapped meters", () => {
     show(<QuotaOverview meters={[
       meter({limit:0,used:0}), meter({id:"content_chunks",limit:null}),

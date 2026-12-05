@@ -2123,6 +2123,13 @@ class Workspace(Base):
     entitlement_source: Mapped[str] = mapped_column(
         String(32), nullable=False, server_default=ENTITLEMENT_SOURCE_ADMIN_GRANT
     )
+    # #3114: whether a Max plan an administrator granted counts for
+    # ``eligible_for=kagura-public`` (``api.routes.me_workspaces._eligibility``).
+    # Set and cleared by a system administrator only; kept when the plan's
+    # source changes and not consulted while the plan comes from billing.
+    eligible_on_grant: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
 
     # #1969: when the daily capacity sweep first saw this Free, billing-managed
     # workspace over the Free capacity (naive UTC). Cleared by the same sweep
@@ -2320,11 +2327,12 @@ class Workspace(Base):
         ``ADDON_UNIT_VALUES["extra_storage"]`` unit; the conversion to bytes
         happens here so callers always see a single unit at the boundary.
 
-        Defense-in-depth: addon bytes are computed first, then passed through
-        ``_zero_floor`` (#569). If a future tier sets ``storage_limit_bytes == 0``
-        — and ``api/routes/files.py:reserve_upload`` does not currently have a
-        tier-feature gate ahead of the limit check — the zero-floor here is
-        what stops a stray ``WorkspaceAddon`` row from granting storage access.
+        Addon bytes are computed first, then passed through ``_zero_floor``
+        (#569): a tier with ``storage_limit_bytes == 0`` has no file storage
+        and no storage add-on lifts it. ``0`` is a real limit everywhere it is
+        read (#3112): the upload reservation refuses every upload, the usage
+        API reports 0, and the capacity lock and downgrade eligibility count
+        any stored byte as over. There is no "unlimited" value.
         """
         addon_bytes = (self.addon_storage_bonus_mb or 0) * 1024 * 1024
         return _zero_floor(self._plan_tier.storage_limit_bytes, addon_bytes)
@@ -2805,6 +2813,11 @@ class PlanChange(Base):
     new_memory_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     new_daily_api_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
     new_weekly_api_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # #3114: a change of ``Workspace.eligible_on_grant`` (plan unchanged);
+    # NULL on a plan change row.
+    old_eligible_on_grant: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    new_eligible_on_grant: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     __table_args__ = (
         Index("idx_plan_changes_workspace", "workspace_id"),

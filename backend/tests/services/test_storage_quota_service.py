@@ -130,16 +130,20 @@ class TestReserveStorageBytes:
             assert "10300 / 10000" in str(exc_info.value)
 
     @pytest.mark.asyncio
-    async def test_quota_zero_disables_check(self, workspace_id):
-        """quota_bytes <= 0 → skip the Redis round-trip entirely."""
+    async def test_quota_zero_refuses_before_any_counter(self, workspace_id):
+        """quota_bytes == 0 means no file storage (#3112): the ordinary quota
+        error, with the stored bytes read from the rows, and no Redis call."""
         db = MagicMock()
         with (
             patch.object(storage_quota_service, "get_cache", AsyncMock()) as get_cache,
+            patch.object(storage_quota_service, "set_cache", AsyncMock()) as set_cache,
             patch.object(
                 storage_quota_service,
                 "_atomic_check_and_incr",
                 AsyncMock(),
             ) as atomic,
+            patch.object(storage_quota_service, "_aggregate_from_db", AsyncMock(return_value=7)),
+            pytest.raises(QuotaExceededError) as exc_info,
         ):
             await storage_quota_service.reserve_storage_bytes(
                 workspace_id=workspace_id,
@@ -147,8 +151,15 @@ class TestReserveStorageBytes:
                 quota_bytes=0,
                 db=db,
             )
-            get_cache.assert_not_awaited()
-            atomic.assert_not_awaited()
+        get_cache.assert_not_awaited()
+        set_cache.assert_not_awaited()
+        atomic.assert_not_awaited()
+        err = exc_info.value
+        assert err.details["quota_type"] == "storage_bytes"
+        assert err.details["limit"] == 0
+        assert err.details["current"] == 7
+        assert err.details["requested"] == 1024
+        assert "1031 / 0" in str(err)
 
     @pytest.mark.asyncio
     async def test_negative_size_raises_value_error(self, workspace_id):

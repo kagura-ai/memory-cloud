@@ -36,6 +36,7 @@ ROW_KEYS = {
     "mcp_calls_per_day",
     "mcp_calls_per_week",
     "entitlement_source",
+    "eligible_on_grant",
 }
 
 
@@ -293,6 +294,7 @@ async def test_one_workspace_read_answers_the_list_item(db_session: AsyncSession
     assert item["owner_email"] == owner.email
     assert item["plan_name"] == "basic"
     assert item["entitlement_source"] == "admin_grant"
+    assert item["eligible_on_grant"] is False
     assert item["total_memories"] == 1
 
 

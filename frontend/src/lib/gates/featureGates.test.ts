@@ -1342,7 +1342,14 @@ describe("quotaGate (#1645)", () => {
   });
 
   it("no tier raises the cap: no requiredPlan, so no CTA", () => {
-    const gate = quotaGate({ ...args, current: 1000, limit: 1000 });
+    // #3111: on the top tier. (A free workspace at 1000 holds a bonus of 999,
+    // which basic keeps, so it is pointed at basic.)
+    const gate = quotaGate({
+      ...args,
+      planName: "promax",
+      current: 1000,
+      limit: 1000,
+    });
     expect(gate.state).toBe("quota");
     expect(gate).not.toHaveProperty("requiredPlan");
     expect(gate.canUpgrade).toBe(false);
@@ -1883,5 +1890,108 @@ describe("normalizeGate — the suspended workspace (#2918, gate kind workspace_
     const member = gateFromFacts({ state: "workspace_slot" }, ctx);
     expect(member?.manageUrl).toBeUndefined();
     expect(member?.canUpgrade).toBe(false);
+  });
+});
+
+describe("the upgrade hint counts the kept add-on (#3111)", () => {
+  // 50 / 300 / 2000 / 10000 memories a day, as the default tiers.
+  const tiers: readonly PlanTierFeature[] = [
+    tierRow("free", { memories_per_day: 50, max_contexts: 1 }),
+    tierRow("basic", { memories_per_day: 300, max_contexts: 3 }),
+    tierRow("pro", { memories_per_day: 2000, max_contexts: 20 }),
+    tierRow("promax", { memories_per_day: 10000, max_contexts: 1000 }),
+  ];
+  const ctx = {
+    fallbackKey: "memories" as const,
+    canUpgrade: true,
+    locale: "en",
+    tiers,
+  };
+
+  it("free + 250 at 300 of 300 is pointed at basic, not pro", () => {
+    expect(
+      gateFromFacts(
+        {
+          state: "quota",
+          quotaType: "memories_per_day",
+          current: 300,
+          limit: 300,
+          currentPlan: "free",
+        },
+        ctx,
+      ),
+    ).toMatchObject({ requiredPlan: "basic", canUpgrade: true });
+  });
+
+  it("the pre-check agrees for a context cap raised by a bonus", () => {
+    const gate = quotaGate({
+      key: "contexts",
+      current: 3,
+      limit: 3,
+      planName: "free",
+      tiers,
+      canUpgrade: true,
+      locale: "en",
+    });
+    expect(gate).toMatchObject({ requiredPlan: "basic", canUpgrade: true });
+  });
+
+  it("without a bonus the hint is unchanged", () => {
+    expect(
+      gateFromFacts(
+        {
+          state: "quota",
+          quotaType: "memories_per_day",
+          current: 50,
+          limit: 50,
+          currentPlan: "free",
+        },
+        ctx,
+      )?.requiredPlan,
+    ).toBe("basic");
+  });
+
+  it("never names the workspace's own or a lower tier", () => {
+    const gate = gateFromFacts(
+      {
+        state: "quota",
+        quotaType: "memories_per_day",
+        current: 300,
+        limit: 300,
+        currentPlan: "promax",
+      },
+      ctx,
+    );
+    expect(gate).not.toHaveProperty("requiredPlan");
+    expect(gate?.canUpgrade).toBe(false);
+  });
+
+  it("an explicit required_plan: null is the answer: no guess, no upgrade action", () => {
+    const facts = normalizeGate(429, "QUOTA-001", {
+      gate: "quota",
+      quota_type: "memories_per_day",
+      current: 300,
+      limit: 300,
+      required_plan: null,
+      required_plan_display: null,
+      current_plan: "free",
+    });
+    expect(facts?.noUpgradeTier).toBe(true);
+    const gate = gateFromFacts(facts, ctx);
+    expect(gate?.state).toBe("quota");
+    expect(gate).not.toHaveProperty("requiredPlan");
+    expect(gate?.canUpgrade).toBe(false);
+  });
+
+  it("an older server without the key still falls back to the matrix", () => {
+    const facts = normalizeGate(429, "QUOTA-001", {
+      gate: "quota",
+      quota_type: "memories_per_day",
+      current: 50,
+      limit: 50,
+      current_plan: "free",
+    });
+    expect(facts?.noUpgradeTier).toBeUndefined();
+    expect(gateFromFacts(facts, ctx)?.requiredPlan).toBe("basic");
   });
 });

@@ -27,6 +27,8 @@ ENTRY_KEYS = {
     "changed_by_email",
     "changed_at",
     "reason",
+    "old_eligible_on_grant",
+    "new_eligible_on_grant",
 }
 
 

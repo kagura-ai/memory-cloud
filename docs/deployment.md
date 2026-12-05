@@ -5200,6 +5200,52 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    again. What this release deleted stays deleted (a soft-deleted context can still be restored
    as above). Nothing to clean up in the schema.
 
+### v0.196.0: a storage limit of 0 means no file storage; negative plan limits refuse startup (#3112)
+
+1. **No migration.** The schema is unchanged.
+2. **`PLAN_<KEY>_STORAGE_LIMIT_BYTES=0` now means no file storage**, the zero-floor rule every
+   other quota follows. Before this release the upload reservation and the usage dashboard read
+   0 as "no limit" while the capacity lock, downgrade eligibility and the plan comparison table
+   read it as "none". Now every upload on such a tier is refused with the ordinary storage quota
+   error (`429`, `QUOTA-001`, `quota_type` `storage_bytes`, `limit` 0), the usage API reports the
+   storage `limit` as `0` (the dashboard shows "not included") instead of `null`, and a storage
+   add-on does not lift a base of 0. Files already stored stay readable and can be deleted.
+   **Breaking:** a deployment that set a storage limit to 0 to mean "unlimited" must set a large
+   value instead (for example `PLAN_PRO_STORAGE_LIMIT_BYTES=1099511627776`, 1 TiB) before it
+   upgrades. The four default tiers have positive limits and behave as before.
+3. **Negative plan limit overrides refuse startup.** Every numeric `PLAN_<KEY>_*` override
+   (contexts, memories, memories/day, MCP calls/day, storage, sleep-enabled contexts, stored
+   turns, turns/day, owned-workspace grant, embedding spend caps) must be 0 or more; a negative
+   value stops the process with `PLAN_<KEY>_<NAME> must be 0 or more (got <value>)`. Check the
+   environment for negative values before upgrading.
+4. **Rollback.** The previous release reads a storage limit of 0 as "no limit" again and accepts
+   negative overrides. Nothing to clean up.
+
+### v0.196.0: a permission for `eligible_for` on a granted Max plan (#3114)
+
+1. **Migration `f79_3114_eligible_on_grant`, before the new code.** It adds
+   `workspaces.eligible_on_grant` (boolean, default false) and two nullable columns to
+   `plan_changes`, and sets the permission for every workspace on the Max plan whose plan is not
+   from billing (`entitlement_source` `admin_grant`, soft-deleted workspaces included). It takes a
+   brief `ACCESS EXCLUSIVE` lock on `plan_changes` and commits it, then one on `workspaces`
+   (catalog-only column add, then an `UPDATE` of the Max rows), each under the migration
+   `lock_timeout`; no table is rewritten, and no lock on one table is held while waiting for the
+   other. The previous release never names the columns, so it keeps working against the migrated
+   schema.
+2. **`eligible_for=kagura-public` on a granted Max plan** now needs the permission
+   ([OIDC workspace access](ops/oidc-workspace-access.md#kagura-public-eligibility)). The
+   migration keeps every workspace granted Max before it ran eligible; a workspace granted Max
+   after it starts without the permission, including one the previous release granted while the
+   new code rolls out: after the rollout, check the Max grants made since the migration and set
+   the permission where it is wanted. A system administrator sets or clears it in the admin
+   UI next to the plan change, or with
+   `PUT /api/v1/admin/plans/workspaces/{workspace_id}/eligible-on-grant`; each change is in the
+   plan change audit log. A Max plan from billing is not affected.
+3. **Rollback.** `alembic downgrade f78_3091_store_turns` drops the three columns (and with them
+   which workspaces were permitted); the previous release then counts every granted Max again.
+   A later re-upgrade runs the backfill again on the state at that time: every workspace then on
+   a granted Max plan is permitted again, including one an administrator had cleared.
+
 ## Observability API — Issue #2679
 
 An internal, read-only API under `/api/v1/observability/*` for a self-hosted dashboard ([Observability API](observability-api.md)). It is read only with a scoped **observation credential** (`kagura_obs_…`) that the workspace owner issues at `/api/v1/observation-credentials`; sessions and owner API keys are refused there, and the credential is refused everywhere else.
@@ -5628,7 +5674,11 @@ does **not** charge in-place updates (`update_memory` by id, `PATCH`), an
 consolidation. If Redis is
 down the check fails open. `0` follows the zero-floor rule used by every quota
 field: the tier cannot create memories at all — it never means "unlimited".
-Self-hosters who want no cap set a very large value.
+Self-hosters who want no cap set a very large value. The same holds for
+`PLAN_<KEY>_STORAGE_LIMIT_BYTES` (since v0.196.0, #3112): `0` means the tier has
+no file storage (every upload is refused, a storage add-on does not lift it).
+Every numeric `PLAN_<KEY>_*` override must be 0 or more; a negative value
+refuses startup.
 
 "Owned workspaces" is a *per-user* cap, not a per-workspace one:
 `cap = 1 + users.workspace_slot_bonus + owned_workspace_grant`, where the

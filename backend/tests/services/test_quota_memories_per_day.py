@@ -249,3 +249,93 @@ class TestQuotaStatusMemoriesToday:
         # One clock read for both the counter key and resets_at, so a midnight
         # crossing cannot pair yesterday's count with tomorrow's reset.
         assert frozen_clock.call_count == 1
+
+
+class TestUpgradeHintKeepsTheAddon:
+    """#3111: an add-on stays on a change between paid plans, so the hint is
+    the first higher tier whose base plus the kept bonus holds the request."""
+
+    @staticmethod
+    def _real_workspace(plan_name: str, bonus: int):
+        from models.auth import Workspace
+
+        return Workspace(id=uuid4(), plan_name=plan_name, addon_memories_per_day_bonus=bonus)
+
+    @staticmethod
+    def _bases() -> tuple[int, int]:
+        from config.plan_tiers import get_plan_tier
+
+        return get_plan_tier("free").memories_per_day, get_plan_tier("basic").memories_per_day
+
+    async def test_free_with_bonus_at_its_limit_is_pointed_at_basic(self, incrby):
+        free, basic = self._bases()
+        bonus = basic - free  # free + bonus == basic's base (50 + 250 = 300)
+        ws = self._real_workspace("free", bonus)
+        assert ws.effective_memories_per_day == basic
+        incrby.return_value = basic + 1
+        service = QuotaService(_db_returning(ws))
+
+        with pytest.raises(QuotaExceededError) as excinfo:
+            await service.check_memories_per_day(ws.id, raise_on_exceeded=True)
+
+        assert excinfo.value.details["required_plan"] == "basic"
+
+    async def test_on_basic_the_same_bonus_holds_until_base_plus_bonus(self, incrby):
+        free, basic = self._bases()
+        bonus = basic - free
+        ws = self._real_workspace("basic", bonus)
+        service = QuotaService(_db_returning(ws))
+
+        incrby.return_value = basic + bonus  # the 550th of the day
+        assert (await service.check_memories_per_day(ws.id)) == (True, None)
+
+        incrby.return_value = basic + bonus + 1  # the 551st
+        allowed, _ = await service.check_memories_per_day(ws.id)
+        assert allowed is False
+
+    async def test_no_bonus_keeps_the_old_hint(self, incrby):
+        free, _ = self._bases()
+        ws = self._real_workspace("free", 0)
+        incrby.return_value = free + 1
+        service = QuotaService(_db_returning(ws))
+
+        with pytest.raises(QuotaExceededError) as excinfo:
+            await service.check_memories_per_day(ws.id, raise_on_exceeded=True)
+
+        assert excinfo.value.details["required_plan"] == "basic"
+
+    async def test_a_batch_is_pointed_at_a_tier_holding_all_of_it(self, incrby):
+        from config.plan_tiers import get_plan_tier
+
+        free, basic = self._bases()
+        pro = get_plan_tier("pro").memories_per_day
+        ws = self._real_workspace("free", 0)
+        count = basic + 1  # more than basic holds even from 0, at most pro
+        assert count <= pro
+        incrby.return_value = count
+        service = QuotaService(_db_returning(ws))
+
+        with pytest.raises(QuotaExceededError) as excinfo:
+            await service.check_memories_per_day(ws.id, count=count, raise_on_exceeded=True)
+
+        assert excinfo.value.details["required_plan"] == "pro"
+
+    async def test_top_tier_or_a_request_no_tier_holds_has_no_hint(self, incrby):
+        from config.plan_tiers import PLAN_ORDER, get_plan_tier
+
+        top = PLAN_ORDER[-1]
+        ws = self._real_workspace(top, 0)
+        incrby.return_value = get_plan_tier(top).memories_per_day + 1
+        service = QuotaService(_db_returning(ws))
+        with pytest.raises(QuotaExceededError) as excinfo:
+            await service.check_memories_per_day(ws.id, raise_on_exceeded=True)
+        assert excinfo.value.details["required_plan"] is None
+        assert excinfo.value.details["required_plan_display"] is None
+
+        ws = self._real_workspace("free", 0)
+        count = get_plan_tier(top).memories_per_day + 1
+        incrby.return_value = count
+        service = QuotaService(_db_returning(ws))
+        with pytest.raises(QuotaExceededError) as excinfo:
+            await service.check_memories_per_day(ws.id, count=count, raise_on_exceeded=True)
+        assert excinfo.value.details["required_plan"] is None

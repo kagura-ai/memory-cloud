@@ -21,7 +21,7 @@ from models.sync_credential import (
     SyncSigningKey,
 )
 from models.sync_installation import SYNC_OPERATIONS, SyncInstallation, SyncService
-from tests.integration._legacy_context import insert_context
+from tests.integration._legacy_context import insert_context, insert_workspace
 from tests.integration.test_alembic_migrations import (
     _alembic_at_test_db,
     _get_alembic_config,
@@ -59,7 +59,7 @@ def test_credential_migration_roundtrip_and_constraints_preserve_existing_target
                 ),
                 {"email": uid + "@example.test", "uid": uid},
             )
-            db.add(Workspace(id=wid, name="Preserved", owner_user_id=uid))
+            insert_workspace(db, id=wid, name="Preserved", owner_user_id=uid)
             db.flush()
             db.add(Resource(id=rid, workspace_id=wid, resource_id=slug))
             insert_context(

@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import pytest
 
+from config.plan_tiers import get_plan_tier, upgrade_tier_holding
 from services.context_service import ContextService
 from utils.exceptions import FeatureNotAvailableError, QuotaExceededError
 
@@ -153,9 +154,9 @@ class TestAssertSleepQuotaOrRaise:
         assert details["required_plan_display"] == get_plan_tier(expected).display_name
 
     @pytest.mark.asyncio
-    async def test_sleep_quota_refusal_is_a_quota_gate_with_no_upgrade(self, service):
-        """#1644 S8: over the cap on a tier that HAS the feature — the headroom
-        is an addon, not a tier, so no upgrade may be advertised."""
+    async def test_sleep_quota_refusal_names_the_tier_holding_one_more(self, service):
+        """#3111: over the cap on a tier that HAS the feature, the hint is the
+        first higher tier whose base plus the kept add-on holds one more."""
         ws = _make_workspace(limit=5, addon_bonus=2, plan_name="pro")
         _patch_workspace_and_count(service, workspace=ws, count=5)
 
@@ -168,11 +169,27 @@ class TestAssertSleepQuotaOrRaise:
         assert details["feature"] == "sleep_mode"
         assert (details["current"], details["limit"]) == (5, 5)
         assert details["current_plan"] == "pro"
-        assert details["required_plan"] is None
-        assert details["required_plan_display"] is None
+        assert details["required_plan"] == upgrade_tier_holding(
+            "sleep_enabled_contexts_limit", "pro", 6, bonus=2
+        )
+        assert details["required_plan"] == "promax"
+        assert details["required_plan_display"] == get_plan_tier("promax").display_name
         # The legacy per-site names an older client reads stay put.
         assert details["addon_bonus"] == 2
         assert details["requested"] == 6
+
+    @pytest.mark.asyncio
+    async def test_sleep_quota_refusal_on_the_top_tier_has_no_upgrade(self, service):
+        """#3111: no tier above Max, so the refusal carries no hint."""
+        ws = _make_workspace(limit=15, addon_bonus=0, plan_name="promax")
+        _patch_workspace_and_count(service, workspace=ws, count=15)
+
+        with pytest.raises(QuotaExceededError) as exc_info:
+            await service._assert_sleep_quota_or_raise(workspace_id=uuid4())
+
+        details = exc_info.value.details
+        assert details["required_plan"] is None
+        assert details["required_plan_display"] is None
 
 
 # ---------------------------------------------------------------------------

@@ -3100,7 +3100,9 @@
         "change": "Change",
         "changedBy": "Changed By",
         "reason": "Reason",
-        "emptyDescription": "Tier changes made from a user's page are listed here."
+        "emptyDescription": "Tier changes made from a user's page are listed here.",
+        "permissionSet": "kagura-public permission set (tier unchanged)",
+        "permissionCleared": "kagura-public permission cleared (tier unchanged)"
       },
       "changePlanDialog": {
         "title": "Change Tier",
@@ -3120,6 +3122,16 @@
         "spendCapUpdateError": "Failed to update spend cap",
         "quotaRefreshError": "Failed to refresh quota details",
         "addonUpdateError": "Failed to update addons"
+      },
+      "eligibleOnGrant": {
+        "label": "Granted Max counts for kagura-public",
+        "description": "When an administrator grants the Max tier, the workspace counts for eligible_for=kagura-public only while this is on. A Max tier from billing always counts. The value is kept when the tier changes.",
+        "billingNote": "This workspace's tier comes from billing: the value is kept but not used.",
+        "loading": "Loading the permission…",
+        "loadError": "Could not load the permission.",
+        "changeError": "Could not change the permission.",
+        "setSuccess": "Permission set for {name}",
+        "clearSuccess": "Permission cleared for {name}"
       }
     },
     "users": {

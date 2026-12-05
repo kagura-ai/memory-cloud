@@ -87,7 +87,11 @@ class TestConnectorProvisioningService:
         # #1551: the tier has the feature (XL) but an env override left the
         # seat cap at 0 — the numeric cap is the second gate.
         mock_db.execute.side_effect = [
-            _result(one=SimpleNamespace(plan_name="promax", effective_max_connectors=0)),
+            _result(
+                one=SimpleNamespace(
+                    plan_name="promax", effective_max_connectors=0, addon_connector_bonus=0
+                )
+            ),
         ]
 
         with patch("services.connector_provisioning.upsert_resource", new=AsyncMock()) as upsert:
@@ -116,7 +120,11 @@ class TestConnectorProvisioningService:
 
         cap = get_plan_tier("pro").max_connectors
         mock_db.execute.side_effect = [
-            _result(one=SimpleNamespace(plan_name="promax", effective_max_connectors=cap)),
+            _result(
+                one=SimpleNamespace(
+                    plan_name="promax", effective_max_connectors=cap, addon_connector_bonus=0
+                )
+            ),
             *_lock_results(),
             _result(scalar=cap),
         ]
@@ -139,7 +147,9 @@ class TestConnectorProvisioningService:
         assert (details["current"], details["limit"]) == (cap, cap)
         assert details["feature"] == "connectors"
         assert details["current_plan"] == "promax"
-        assert details["required_plan"] == "promax"
+        # #3111: the hint names a tier ABOVE the workspace's; it used to name
+        # the workspace's own tier here (its base beat the reduced cap).
+        assert details["required_plan"] is None
         # The legacy names an older client reads stay beside the canonical ones.
         assert details["max_connectors"] == cap
         assert details["active_connectors"] == cap
@@ -154,7 +164,11 @@ class TestConnectorProvisioningService:
         mock_db.execute.side_effect = [
             # M/L keep their seat caps (3 / 10) for existing connectors; the
             # feature gate refuses regardless of headroom.
-            _result(one=SimpleNamespace(plan_name=plan_name, effective_max_connectors=10)),
+            _result(
+                one=SimpleNamespace(
+                    plan_name=plan_name, effective_max_connectors=10, addon_connector_bonus=0
+                )
+            ),
         ]
 
         with patch("services.connector_provisioning.upsert_resource", new=AsyncMock()) as upsert:
@@ -180,7 +194,11 @@ class TestConnectorProvisioningService:
         """AC2: cap=1 and active=1 must reject; >= cannot regress to >."""
         workspace_id = uuid4()
         mock_db.execute.side_effect = [
-            _result(one=SimpleNamespace(plan_name="promax", effective_max_connectors=1)),
+            _result(
+                one=SimpleNamespace(
+                    plan_name="promax", effective_max_connectors=1, addon_connector_bonus=0
+                )
+            ),
             *_lock_results(),
             _result(scalar=1),
         ]
@@ -206,7 +224,11 @@ class TestConnectorProvisioningService:
         resource_pk = uuid4()
         token = SimpleNamespace(id=123, quota_events_per_hour=1000)
         mock_db.execute.side_effect = [
-            _result(one=SimpleNamespace(plan_name="promax", effective_max_connectors=1)),
+            _result(
+                one=SimpleNamespace(
+                    plan_name="promax", effective_max_connectors=1, addon_connector_bonus=0
+                )
+            ),
             *_lock_results(),
             _result(scalar=0),
             _result(one=None),
@@ -296,7 +318,11 @@ class TestConnectorProvisioningService:
 
         lock_timeout = DBAPIError("SELECT pg_advisory_xact_lock(...)", {}, _Orig())
         mock_db.execute.side_effect = [
-            _result(one=SimpleNamespace(plan_name="promax", effective_max_connectors=1)),
+            _result(
+                one=SimpleNamespace(
+                    plan_name="promax", effective_max_connectors=1, addon_connector_bonus=0
+                )
+            ),
             _result(),  # SET LOCAL lock_timeout = '5s'
             lock_timeout,  # pg_advisory_xact_lock raises
         ]
@@ -322,7 +348,11 @@ class TestConnectorProvisioningService:
         resource_pk = uuid4()
         connector_id = uuid4()
         mock_db.execute.side_effect = [
-            _result(one=SimpleNamespace(plan_name="promax", effective_max_connectors=5)),
+            _result(
+                one=SimpleNamespace(
+                    plan_name="promax", effective_max_connectors=5, addon_connector_bonus=0
+                )
+            ),
             *_lock_results(),
             _result(scalar=0),
             _result(one=SimpleNamespace(id=connector_id)),
@@ -357,7 +387,11 @@ class TestConnectorProvisioningService:
         workspace_id = uuid4()
         resource_pk = uuid4()
         mock_db.execute.side_effect = [
-            _result(one=SimpleNamespace(plan_name="promax", effective_max_connectors=5)),
+            _result(
+                one=SimpleNamespace(
+                    plan_name="promax", effective_max_connectors=5, addon_connector_bonus=0
+                )
+            ),
             *_lock_results(),
             _result(scalar=0),
             _result(one=None),
@@ -1616,3 +1650,35 @@ async def test_update_settings_pii_config_counts_as_a_provided_field():
             workspace_id=uuid4(), connector_id=uuid4(), user_id="admin-1"
         )
     assert "pii_guardrail_config" in str(exc.value)
+
+
+class TestSeatCapUpgradeHint:
+    """#3111: the seat-cap hint counts the kept ``addon_connector_bonus``."""
+
+    def test_hint_is_the_first_tier_whose_seats_plus_bonus_hold_one_more(self) -> None:
+        from config.plan_tiers import get_plan_tier
+
+        basic = get_plan_tier("basic").max_connectors
+        pro = get_plan_tier("pro").max_connectors
+        bonus = pro - basic  # basic + bonus == pro's base (3 + 7 = 10)
+
+        with pytest.raises(MemoryCloudException) as exc:
+            ConnectorProvisioningService._raise_seat_cap(
+                basic + bonus, basic + bonus, "basic", bonus=bonus
+            )
+
+        assert exc.value.details["required_plan"] == "pro"
+
+    def test_no_bonus_keeps_the_old_hint_and_the_top_tier_has_none(self) -> None:
+        from config.plan_tiers import PLAN_ORDER, get_plan_tier
+
+        basic = get_plan_tier("basic").max_connectors
+        with pytest.raises(MemoryCloudException) as exc:
+            ConnectorProvisioningService._raise_seat_cap(basic, basic, "basic")
+        assert exc.value.details["required_plan"] == "pro"
+
+        top = PLAN_ORDER[-1]
+        cap = get_plan_tier(top).max_connectors
+        with pytest.raises(MemoryCloudException) as exc:
+            ConnectorProvisioningService._raise_seat_cap(cap, cap, top, bonus=5)
+        assert exc.value.details["required_plan"] is None

@@ -729,3 +729,62 @@ class TestQuotaGateDetails:
         assert details["feature"] == "team_invitations"
         assert details["current_plan"] == "pro"
         assert details["required_plan"] == "promax"
+
+    # #3111: an add-on stays on a change between paid plans, so the hint is
+    # the first higher tier whose base plus the kept bonus holds one more.
+
+    @pytest.mark.asyncio
+    async def test_context_cap_hint_counts_the_kept_bonus(self, service, mock_db, workspace_id):
+        from config.plan_tiers import get_plan_tier
+
+        free = get_plan_tier("free").max_contexts_per_workspace
+        basic = get_plan_tier("basic").max_contexts_per_workspace
+        bonus = basic - free  # free + bonus == basic's base (1 + 2 = 3)
+        side_effects = self._context_side_effects(
+            "free", context_count=free + bonus, addon_bonus=bonus
+        )
+        side_effects[0].scalar_one_or_none.return_value.addon_context_bonus = bonus
+        mock_db.execute.side_effect = side_effects
+
+        with pytest.raises(QuotaExceededError) as exc_info:
+            await service.check_context_creation_allowed(workspace_id, raise_on_denied=True)
+
+        assert exc_info.value.details["required_plan"] == "basic"
+        # The message names the same tier as the details.
+        assert f"Upgrade to {get_plan_tier('basic').display_name} plan" in exc_info.value.message
+
+    @pytest.mark.asyncio
+    async def test_context_cap_hint_and_sentence_drop_when_no_tier_holds_it(
+        self, service, mock_db, workspace_id
+    ):
+        """Over the cap by more than any tier holds (a downgrade left many):
+        no tier, no sentence."""
+        from config.plan_tiers import PLAN_ORDER, get_plan_tier
+
+        top_cap = max(get_plan_tier(p).max_contexts_per_workspace for p in PLAN_ORDER)
+        side_effects = self._context_side_effects("free", context_count=top_cap + 5)
+        side_effects[0].scalar_one_or_none.return_value.addon_context_bonus = 0
+        mock_db.execute.side_effect = side_effects
+
+        with pytest.raises(QuotaExceededError) as exc_info:
+            await service.check_context_creation_allowed(workspace_id, raise_on_denied=True)
+
+        assert exc_info.value.details["required_plan"] is None
+        assert "Upgrade to" not in exc_info.value.message
+
+    @pytest.mark.asyncio
+    async def test_member_cap_hint_counts_the_kept_bonus(self, service, mock_db, workspace_id):
+        from config.plan_tiers import get_plan_tier
+
+        helper = TestQuotaServiceMemberQuota()
+        basic = get_plan_tier("basic").max_members_per_workspace
+        pro = get_plan_tier("pro").max_members_per_workspace
+        bonus = pro - basic  # basic + bonus == pro's base (1 + 9 = 10)
+        workspace = helper._make_workspace(workspace_id, "basic", addon_member_bonus=bonus)
+        workspace.effective_max_members = basic + bonus
+        mock_db.execute.side_effect = helper._make_side_effects(workspace, basic + bonus, 0)
+
+        with pytest.raises(QuotaExceededError) as exc_info:
+            await service.check_member_quota(workspace_id, raise_on_exceeded=True)
+
+        assert exc_info.value.details["required_plan"] == "pro"

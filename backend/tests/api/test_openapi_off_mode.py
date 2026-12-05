@@ -48,8 +48,8 @@ def test_off_document_has_no_admin_operation(mode):
     # #2838 the target-user Sleep run and merge undo; #2834, #2835, #2837 two
     # erasure-request reads, the audit log, the environment; #2833, #2832,
     # #2846 the deleted-contexts, failed-embeddings and
-    # force-transfer-requests lists
-    assert len(ADMIN_OPERATIONS) == 70
+    # force-transfer-requests lists; #3114 the eligible-on-grant permission
+    assert len(ADMIN_OPERATIONS) == 71
     assert not ADMIN_OPERATIONS & _operations(schema)
     assert "/api/v1/admin/users" not in schema["paths"]
     # Everything else stays.

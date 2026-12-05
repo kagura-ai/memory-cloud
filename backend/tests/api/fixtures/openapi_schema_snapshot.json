@@ -459,6 +459,25 @@
         },
         "type": "object"
       },
+      "AdminEligibleOnGrantResponse": {
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          },
+          "eligible_on_grant": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "changed",
+          "eligible_on_grant",
+          "message"
+        ],
+        "type": "object"
+      },
       "AdminErasureRequestBody": {
         "properties": {
           "reason_code": {
@@ -541,6 +560,28 @@
         ],
         "type": "object"
       },
+      "AdminUpdateEligibleOnGrantRequest": {
+        "properties": {
+          "eligible_on_grant": {
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "pattern": "^[^\\x00]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "eligible_on_grant"
+        ],
+        "type": "object"
+      },
       "AdminUpdatePlanRequest": {
         "properties": {
           "plan_name": {
@@ -591,6 +632,9 @@
       },
       "AdminWorkspacePlanInfo": {
         "properties": {
+          "eligible_on_grant": {
+            "type": "boolean"
+          },
           "entitlement_source": {
             "type": "string"
           },
@@ -640,6 +684,7 @@
           }
         },
         "required": [
+          "eligible_on_grant",
           "entitlement_source",
           "id",
           "mcp_calls_per_day",
@@ -9651,8 +9696,28 @@
           "id": {
             "type": "integer"
           },
+          "new_eligible_on_grant": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "new_plan": {
             "type": "string"
+          },
+          "old_eligible_on_grant": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "old_plan": {
             "anyOf": [
@@ -17440,6 +17505,9 @@
           "effective": {
             "$ref": "#/components/schemas/QuotaBreakdown"
           },
+          "eligible_on_grant": {
+            "type": "boolean"
+          },
           "entitlement_source": {
             "type": "string"
           },
@@ -17470,6 +17538,7 @@
           "addon",
           "base",
           "effective",
+          "eligible_on_grant",
           "entitlement_source",
           "plan_name",
           "usage",
@@ -19792,6 +19861,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminWorkspacePlanInfo"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "admin-plans"
+        ]
+      }
+    },
+    "/api/v1/admin/plans/workspaces/{workspace_id}/eligible-on-grant": {
+      "put": {
+        "operationId": "update_workspace_eligible_on_grant_api_v1_admin_plans_workspaces__workspace_id__eligible_on_grant_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminUpdateEligibleOnGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminEligibleOnGrantResponse"
                 }
               }
             }

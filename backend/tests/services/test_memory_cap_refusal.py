@@ -38,13 +38,24 @@ def _workspace_result(workspace: object) -> MagicMock:
     return result
 
 
-async def _total_cap(plan: str = PlanName.FREE, *, billing: bool = True) -> QuotaExceededError:
+async def _total_cap(
+    plan: str = PlanName.FREE,
+    *,
+    billing: bool = True,
+    used: int = 1000,
+    limit: int = 1000,
+    addon: int = 0,
+    referral: int = 0,
+) -> QuotaExceededError:
     from services.quota_service import QuotaService
 
     count = MagicMock()
-    count.scalar.return_value = 1000
-    db = _execute_returning(_workspace_result(SimpleNamespace(plan_name=plan)), count)
-    effective = MagicMock(get_effective_quotas=AsyncMock(return_value={"memory_limit": 1000}))
+    count.scalar.return_value = used
+    workspace = SimpleNamespace(
+        plan_name=plan, addon_memory_bonus=addon, referral_memory_bonus=referral
+    )
+    db = _execute_returning(_workspace_result(workspace), count)
+    effective = MagicMock(get_effective_quotas=AsyncMock(return_value={"memory_limit": limit}))
     with (
         patch("services.quota_service.EffectiveQuotaService", return_value=effective),
         patch("services.plan_headroom.billing_configured", return_value=billing),
@@ -89,6 +100,28 @@ class TestTypedTotalCap:
         exc = await _total_cap(TOP)
         assert exc.details["remedies"] == ["cleanup"]
         assert exc.details["required_plan"] is None
+
+    @pytest.mark.asyncio
+    async def test_the_hint_counts_the_kept_addon_and_referral_bonus(self) -> None:
+        """#3111: free + a bonus reaching basic's base is pointed at basic, not
+        the tier above: the bonus stays on top of basic's base."""
+        free = get_plan_tier(PlanName.FREE).memory_limit
+        basic = get_plan_tier("basic").memory_limit
+        bonus = basic - free
+        exc = await _total_cap(
+            used=basic, limit=basic, addon=bonus - bonus // 2, referral=bonus // 2
+        )
+        assert exc.details["required_plan"] == "basic"
+        assert exc.details["remedies"] == ["cleanup", "upgrade"]
+
+    @pytest.mark.asyncio
+    async def test_no_hint_and_no_upgrade_remedy_when_no_tier_holds_the_count(self) -> None:
+        """Over the cap by more than any tier holds (a downgrade left many):
+        ``required_plan`` and the ``upgrade`` remedy are absent together."""
+        beyond = max(get_plan_tier(p).memory_limit for p in PLAN_ORDER) + 10
+        exc = await _total_cap(used=beyond)
+        assert exc.details["required_plan"] is None
+        assert exc.details["remedies"] == ["cleanup"]
 
     @pytest.mark.asyncio
     async def test_a_missing_workspace_stays_untyped(self) -> None:
@@ -343,7 +376,10 @@ async def _check_replacing(live: int, replaced: int, *, limit: int = 1000):
     from services.quota_service import QuotaService
 
     db = _execute_returning(
-        _workspace_result(SimpleNamespace(plan_name=PlanName.FREE)), _counts(live, replaced)
+        _workspace_result(
+            SimpleNamespace(plan_name=PlanName.FREE, addon_memory_bonus=0, referral_memory_bonus=0)
+        ),
+        _counts(live, replaced),
     )
     effective = MagicMock(get_effective_quotas=AsyncMock(return_value={"memory_limit": limit}))
     with (

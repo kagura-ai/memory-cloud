@@ -22,6 +22,7 @@ from config.plan_tiers import (
     get_plan_tier,
     lowest_tier_with_limit,
     quota_gate_details,
+    upgrade_tier_holding,
 )
 from config.settings import Settings
 
@@ -127,3 +128,71 @@ def test_lowest_tier_with_limit_ignores_a_zero_floor_tier() -> None:
     zero_floor = [p for p in PLAN_ORDER if get_plan_tier(p).sleep_enabled_contexts_limit == 0]
     assert zero_floor, "the fixture needs at least one zero-floor tier to be meaningful"
     assert upgrade not in zero_floor
+
+
+# ---------------------------------------------------------------------------
+# #3111: the upgrade hint of a cap a bonus can raise
+# ---------------------------------------------------------------------------
+
+
+def _daily(plan: str) -> int:
+    return get_plan_tier(plan).memories_per_day
+
+
+def test_upgrade_tier_holding_counts_the_kept_bonus() -> None:
+    """Free + a bonus that brings it to basic's base: basic plus the same
+    bonus holds one more, so the hint is basic, not the tier above."""
+    bonus = _daily("basic") - _daily("free")
+    needed = _daily("free") + bonus + 1
+
+    assert upgrade_tier_holding("memories_per_day", "free", needed, bonus=bonus) == "basic"
+    # The old comparison of the effective limit with bare bases skips basic.
+    assert lowest_tier_with_limit("memories_per_day", needed - 1) != "basic"
+
+
+def test_upgrade_tier_holding_without_bonus_matches_the_base_rule() -> None:
+    for plan in PLAN_ORDER:
+        base = _daily(plan)
+        expected = lowest_tier_with_limit("memories_per_day", base)
+        assert upgrade_tier_holding("memories_per_day", plan, base + 1, bonus=0) == expected
+
+
+def test_upgrade_tier_holding_names_a_tier_for_the_whole_batch() -> None:
+    """A batch past the next tier's room is pointed at the tier that holds it all."""
+    free, basic, pro = _daily("free"), _daily("basic"), _daily("pro")
+    needed = basic + 1  # more than basic holds, less than pro
+
+    assert needed <= pro
+    assert upgrade_tier_holding("memories_per_day", "free", needed, bonus=0) == "pro"
+    assert free < needed
+
+
+def test_upgrade_tier_holding_is_none_at_the_top_or_beyond_every_tier() -> None:
+    top = PLAN_ORDER[-1]
+    assert upgrade_tier_holding("memories_per_day", top, _daily(top) + 1, bonus=0) is None
+    beyond = max(_daily(p) for p in PLAN_ORDER) + 10**6
+    assert upgrade_tier_holding("memories_per_day", "free", beyond, bonus=0) is None
+
+
+def test_upgrade_tier_holding_never_names_the_current_or_a_lower_tier() -> None:
+    assert (
+        upgrade_tier_holding("memories_per_day", "pro", 1, bonus=0)
+        == PLAN_ORDER[PLAN_ORDER.index("pro") + 1]
+    )
+
+
+def test_upgrade_tier_holding_keeps_the_zero_floor() -> None:
+    """A tier whose base is 0 holds nothing, whatever the bonus (#569)."""
+    zero_tiers = [p for p in PLAN_ORDER if get_plan_tier(p).analysis_runs_per_day == 0]
+    assert zero_tiers, "a tier without analysis runs is assumed"
+    hint = upgrade_tier_holding("analysis_runs_per_day", "free", 1, bonus=10**6)
+    assert hint is not None
+    assert get_plan_tier(hint).analysis_runs_per_day > 0
+
+
+@pytest.mark.parametrize("bonus", [None, True, -5, "7", 1.5])
+def test_upgrade_tier_holding_reads_an_unusable_bonus_as_zero(bonus: object) -> None:
+    needed = _daily("free") + 1
+    assert upgrade_tier_holding("memories_per_day", "free", needed, bonus=bonus) == (
+        upgrade_tier_holding("memories_per_day", "free", needed, bonus=0)
+    )

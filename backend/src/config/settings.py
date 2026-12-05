@@ -70,6 +70,28 @@ _DEFAULT_BASIC_MEMORY_LIMIT = 10000
 _DEFAULT_OWNED_WORKSPACE_GRANTS: dict[str, int] = {"free": 0, "basic": 0, "pro": 2, "promax": 19}
 REFERRAL_TOTAL_PAYOUT_BUDGET_MEMORIES = _DEFAULT_BASIC_MEMORY_LIMIT - _DEFAULT_FREE_MEMORY_LIMIT
 
+# #3112: every numeric ``PLAN_<KEY>_*`` override must be 0 or more. 0 keeps its
+# zero-floor meaning (the tier does not have it, never "unlimited"); a negative
+# value refuses startup, naming the variable. Pinned against the model fields
+# by ``tests/config/test_plan_override_validation.py``.
+_PLAN_OVERRIDE_TIERS = ("free", "basic", "pro", "promax")
+_PLAN_OVERRIDE_LIMITS = (
+    "max_contexts",
+    "memory_limit",
+    "mcp_calls_per_day",
+    "storage_limit_bytes",
+    "sleep_enabled_contexts_limit",
+    "embedding_daily_cap_usd",
+    "embedding_monthly_cap_usd",
+    "memories_per_day",
+    "turn_memory_limit",
+    "turns_per_day",
+    "owned_workspace_grant",
+)
+PLAN_LIMIT_OVERRIDE_FIELDS: tuple[str, ...] = tuple(
+    f"plan_{tier}_{limit}" for tier in _PLAN_OVERRIDE_TIERS for limit in _PLAN_OVERRIDE_LIMITS
+)
+
 # Issue #1569: the platform credential each API-key provider of the managed
 # LLM lane bills. Mirrors the env map ``LLMService._get_user_api_key`` reads
 # from, so the boot check and the runtime resolution look at the same variable.
@@ -3016,44 +3038,36 @@ class Settings(BaseSettings):
     # memory value (its override when set, else the code default).
     plan_free_turn_memory_limit: int | None = Field(
         default=None,
-        ge=0,
         description="Override FREE plan live stored turns (Issue #3091; default: the memory limit)",
     )
     plan_basic_turn_memory_limit: int | None = Field(
         default=None,
-        ge=0,
         description="Override BASIC plan live stored turns (Issue #3091; default: the memory limit)",
     )
     plan_pro_turn_memory_limit: int | None = Field(
         default=None,
-        ge=0,
         description="Override PRO plan live stored turns (Issue #3091; default: the memory limit)",
     )
     plan_promax_turn_memory_limit: int | None = Field(
         default=None,
-        ge=0,
         description=(
             "Override PROMAX plan live stored turns (Issue #3091; default: the memory limit)"
         ),
     )
     plan_free_turns_per_day: int | None = Field(
         default=None,
-        ge=0,
         description="Override FREE plan stored turns/day (Issue #3091; default: memories/day)",
     )
     plan_basic_turns_per_day: int | None = Field(
         default=None,
-        ge=0,
         description="Override BASIC plan stored turns/day (Issue #3091; default: memories/day)",
     )
     plan_pro_turns_per_day: int | None = Field(
         default=None,
-        ge=0,
         description="Override PRO plan stored turns/day (Issue #3091; default: memories/day)",
     )
     plan_promax_turns_per_day: int | None = Field(
         default=None,
-        ge=0,
         description="Override PROMAX plan stored turns/day (Issue #3091; default: memories/day)",
     )
     # Issue #661's ``plan_*_max_owned_workspaces`` env overrides were removed
@@ -3063,24 +3077,39 @@ class Settings(BaseSettings):
     # dataclass default (free 0 / basic 0 / pro 2 / promax 19 → caps 1/1/3/20).
     plan_free_owned_workspace_grant: int | None = Field(
         default=None,
-        ge=0,
         description="Override FREE plan owned-workspace slot grant (Issue #1550; default 0)",
     )
     plan_basic_owned_workspace_grant: int | None = Field(
         default=None,
-        ge=0,
         description="Override BASIC plan owned-workspace slot grant (Issue #1550; default 0)",
     )
     plan_pro_owned_workspace_grant: int | None = Field(
         default=None,
-        ge=0,
         description="Override PRO plan owned-workspace slot grant (Issue #1550; default 2)",
     )
     plan_promax_owned_workspace_grant: int | None = Field(
         default=None,
-        ge=0,
         description="Override PROMAX plan owned-workspace slot grant (Issue #1550; default 19)",
     )
+
+    @field_validator(*PLAN_LIMIT_OVERRIDE_FIELDS)
+    @classmethod
+    def _plan_limit_override_not_negative(
+        cls, v: float | None, info: ValidationInfo
+    ) -> float | None:
+        """Refuse a negative plan limit override at startup (#3112).
+
+        ``0`` keeps its zero-floor meaning (the tier does not have it); there
+        is no "unlimited" value, an operator sets a large one instead.
+        """
+        if v is not None and v < 0:
+            name = (info.field_name or "").upper()
+            raise ValueError(
+                f"{name} must be 0 or more (got {v}). 0 means the tier does not have it; "
+                "for no practical cap set a large value."
+            )
+        return v
+
     enforce_workspace_cap: bool = Field(
         default=False,
         description=(

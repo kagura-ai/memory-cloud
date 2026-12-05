@@ -977,6 +977,43 @@ def lowest_tier_with_limit(attr: str, above: int) -> str | None:
     return None
 
 
+def upgrade_tier_holding(
+    attr: str, plan_name: str | None, needed: int, *, bonus: Any
+) -> str | None:
+    """First tier above ``plan_name`` whose base plus the kept bonus holds ``needed`` (#3111).
+
+    The upgrade hint of a cap a bonus can raise. An add-on is independent of
+    the plan: it stays when the workspace moves to another paid plan, and an
+    upgrade always lands on a paid plan, so the bonus the workspace holds
+    today (an administrator may grant one even on free) sits on top of every
+    higher tier's base. The #569 zero-floor applies per tier: a tier whose
+    base is 0 holds nothing, whatever the bonus.
+
+    Comparing the effective limit with each tier's bare base (what
+    :func:`lowest_tier_with_limit` does) names a tier one step too high, or
+    none at all, as soon as there is a bonus; that helper stays for caps no
+    bonus raises.
+
+    Args:
+        attr: ``PlanTier`` field holding the cap's base, e.g. ``"memories_per_day"``.
+        plan_name: The workspace's plan key (unknown or ``None`` ranks lowest).
+        needed: What the refused request needs in total: the amount in use
+            plus the amount requested (a batch names a tier holding all of it).
+        bonus: The workspace's bonus on this cap. Anything but an ``int``
+            (an unflushed ``None``) reads as 0.
+
+    Returns:
+        The tier key, or ``None`` when no higher tier holds ``needed``: the
+        refusal then carries no upgrade hint.
+    """
+    kept = bonus if isinstance(bonus, int) and not isinstance(bonus, bool) and bonus > 0 else 0
+    for name in PLAN_ORDER[plan_rank(plan_name) + 1 :]:
+        base = int(getattr(PLAN_TIERS[name], attr, 0) or 0)
+        if base > 0 and base + kept >= needed:
+            return name
+    return None
+
+
 def feature_gate_details(plan_name: str | None, feature: str) -> dict[str, Any]:
     """The ``details`` block for a ``FEAT-001`` plan refusal (#1644).
 

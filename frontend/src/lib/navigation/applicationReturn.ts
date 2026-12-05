@@ -15,7 +15,7 @@ export const PLAN_PAGE_PATH = "/workspace/settings/plan";
 
 /**
  * The plan the notice reports, compared exactly with the workspace's plan
- * name: the server's rule for `eligible_for=kagura-public`, not "the highest
+ * name: the plan part of the server's rule for `eligible_for=kagura-public`, not "the highest
  * tier there is".
  */
 export const APPLICATION_RETURN_TOP_PLAN = "promax";

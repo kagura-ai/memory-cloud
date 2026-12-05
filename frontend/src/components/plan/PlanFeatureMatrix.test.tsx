@@ -213,6 +213,32 @@ describe("PlanFeatureMatrix (#1138)", () => {
     ).toBeInTheDocument();
   });
 
+  // #3112: one meaning of a storage limit — 0 is "not included" (never
+  // "unlimited"), 1 byte and an ordinary value are shown as sizes. The
+  // backend side of the same table is tests/services/test_storage_zero_limit_table.py.
+  it.each([
+    [0, null],
+    [1, "1 B"],
+    [100 * 1024 * 1024, "100 MiB"],
+  ])("renders a Free storage limit of %s bytes", async (bytes, shown) => {
+    mockGetMatrix.mockResolvedValue([
+      { ...TIERS[0], storage_limit_bytes: bytes },
+      ...TIERS.slice(1),
+    ]);
+    render(<PlanFeatureMatrix currentTier="free" />);
+    await screen.findByText("planMatrix.row_storage");
+    const cells = within(
+      screen.getByText("planMatrix.row_storage").closest("tr") as HTMLElement,
+    ).getAllByRole("cell");
+    const free = cells[1];
+    if (shown === null) {
+      expect(within(free).getByLabelText("planMatrix.notIncluded")).toHaveTextContent("✗");
+    } else {
+      expect(free).toHaveTextContent(shown);
+      expect(within(free).queryByText("✗")).toBeNull();
+    }
+  });
+
   it("renders the memories-per-day row (#1549) as a stable numeric row", async () => {
     render(<PlanFeatureMatrix currentTier="basic" />);
     await screen.findByText("planMatrix.row_memoriesPerDay");

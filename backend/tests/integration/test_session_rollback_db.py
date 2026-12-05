@@ -1402,9 +1402,11 @@ def test_f05_round_trip() -> None:
             ).scalar_one()
             assert "UNIQUE" in definition and "WHERE (window_since IS NOT NULL)" in definition
         with engine.begin() as conn:
-            # Through the workspace model table, so its Python-side defaults apply.
+            # Raw SQL: the workspace model has a column added after f05
+            # (#3114's eligible_on_grant, with a Python-side default).
             conn.execute(
-                Workspace.__table__.insert().values(id=ws_id, name=marker, owner_user_id=marker)
+                text("INSERT INTO workspaces (id, name, owner_user_id) VALUES (:id, :name, :by)"),
+                {"id": ws_id, "name": marker, "by": marker},
             )
             # Raw SQL for the context: its model has columns added after f05
             # (#3091's store_turns, with a Python-side default).

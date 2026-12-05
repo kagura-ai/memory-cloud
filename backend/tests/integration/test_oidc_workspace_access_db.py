@@ -71,9 +71,15 @@ async def store(async_engine, monkeypatch):
                     owner_user_id=users["owner"],
                     plan_name="promax",
                     addon_member_bonus=20,
+                    # #3114: a granted Max counts only with the permission.
+                    eligible_on_grant=True,
                 ),
                 Workspace(
-                    id=other_wid, name="Other", owner_user_id=users["owner"], plan_name="promax"
+                    id=other_wid,
+                    name="Other",
+                    owner_user_id=users["owner"],
+                    plan_name="promax",
+                    eligible_on_grant=True,
                 ),
                 OIDCClient(
                     client_id=prefix,
@@ -277,7 +283,11 @@ async def test_public_eligibility_pages_are_full_and_the_cursor_walks_only_eligi
         db.add_all(
             [
                 Workspace(
-                    id=wid, name=f"Extra {i}", owner_user_id=store.users["owner"], plan_name=plan
+                    id=wid,
+                    name=f"Extra {i}",
+                    owner_user_id=store.users["owner"],
+                    plan_name=plan,
+                    eligible_on_grant=True,
                 )
                 for i, (wid, plan) in enumerate(zip(extra, plans, strict=True))
             ]
@@ -368,6 +378,50 @@ async def test_public_eligibility_requires_max_plan_canonical_owner_and_owner_me
     await change(store, Workspace, store.wid, deleted_at=utcnow())
     assert await listed() == []
     assert_private(await request(store, path=access), 404)
+
+
+@pytest.mark.parametrize("plan", ["promax", "pro"])
+@pytest.mark.parametrize("source", ["admin_grant", "external_billing"])
+@pytest.mark.parametrize("permitted", [True, False])
+async def test_public_eligibility_matrix_of_plan_source_and_permission(
+    store, plan, source, permitted
+):
+    """#3114: Max counts when billed, or when granted with the permission set.
+
+    A billed Max answers the same whatever the permission; below Max nothing
+    counts. The listing and the access check give the same answer.
+    """
+    await change(
+        store,
+        Workspace,
+        store.wid,
+        plan_name=plan,
+        entitlement_source=source,
+        eligible_on_grant=permitted,
+    )
+    expected = plan == "promax" and (source == "external_billing" or permitted)
+    listing = (await request(store, path="/api/v1/me/workspaces?" + PUBLIC)).json()
+    assert (str(store.wid) in [item["workspace_id"] for item in listing["workspaces"]]) is expected
+    access = await request(store, path=f"/api/v1/me/workspaces/{store.wid}/access?" + PUBLIC)
+    assert_private(access, 200 if expected else 404)
+    # Without the filter the permission changes nothing.
+    assert_private(await request(store, path=f"/api/v1/me/workspaces/{store.wid}/access"), 200)
+
+
+async def test_cleared_permission_answers_like_a_workspace_off_max(store):
+    """#3114: no new response shape; the answer is byte-equal to leaving Max."""
+    access = f"/api/v1/me/workspaces/{store.wid}/access?" + PUBLIC
+
+    async def answer():
+        response = await request(store, path=access)
+        headers = {k: v for k, v in response.headers.items() if k != "date"}
+        return response.status_code, response.content, headers
+
+    await change(store, Workspace, store.wid, eligible_on_grant=False)
+    cleared = await answer()
+    await change(store, Workspace, store.wid, eligible_on_grant=True, plan_name="pro")
+    assert cleared == await answer()
+    assert cleared[0] == 404 and cleared[1] == b'{"error":"not_found"}'
 
 
 async def test_ineligible_workspace_answers_exactly_like_an_unknown_one(store):

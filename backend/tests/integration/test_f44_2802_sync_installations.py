@@ -18,7 +18,7 @@ from models.sync_installation import (
     SyncInstallation,
     SyncService,
 )
-from tests.integration._legacy_context import insert_context
+from tests.integration._legacy_context import insert_context, insert_workspace
 from tests.integration.test_alembic_migrations import (
     _alembic_at_test_db,
     _get_alembic_config,
@@ -51,7 +51,7 @@ def test_sync_migration_round_trip_preserves_targets_and_enforces_authority_cons
                 ),
                 {"email": uid + "@example.test", "uid": uid},
             )
-            db.add(Workspace(id=wid, name="Keep workspace", owner_user_id=uid))
+            insert_workspace(db, id=wid, name="Keep workspace", owner_user_id=uid)
             db.flush()
             db.add(Resource(id=rid, workspace_id=wid, resource_id=slug))
             insert_context(

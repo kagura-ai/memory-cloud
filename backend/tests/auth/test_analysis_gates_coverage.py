@@ -373,6 +373,39 @@ class TestCheckMemoryAnalysisQuota:
         assert details["required_plan"] == "promax"
         assert details["required_plan_display"] == get_plan_tier("promax").display_name
 
+    async def test_quota_hint_counts_the_kept_addon_bonus(
+        self, db_session, pro_workspace, pricing, context_in
+    ):
+        """#3111: an add-on stays on a change between paid plans, so a PRO
+        workspace whose bonus already reaches the XL base is still pointed at
+        XL (XL base + the same bonus holds one more run); it used to get no
+        hint at all."""
+        pro = get_plan_tier("pro").analysis_runs_per_day
+        promax = get_plan_tier("promax").analysis_runs_per_day
+        bonus = promax - pro
+        pro_workspace.addon_analysis_bonus = bonus
+        await db_session.flush()
+        ctx = await context_in(pro_workspace.id)
+        day_start, _ = day_window_utc("UTC")
+        for _ in range(pro + bonus):
+            await _make_run(
+                db_session,
+                workspace_id=pro_workspace.id,
+                context_id=ctx,
+                pricing_row=pricing,
+                status="succeeded",
+                started_at=day_start + timedelta(hours=2),
+            )
+
+        with pytest.raises(QuotaExceededError) as exc:
+            await check_memory_analysis_quota(
+                db_session, workspace_id=pro_workspace.id, user_timezone="UTC"
+            )
+        details = exc.value.details
+        assert (details["current"], details["limit"]) == (promax, promax)
+        assert details["addon_bonus"] == bonus
+        assert details["required_plan"] == "promax"
+
     async def test_cancelled_rows_count_toward_quota(
         self, db_session, pro_workspace, pricing, context_in
     ):
