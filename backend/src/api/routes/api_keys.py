@@ -276,6 +276,14 @@ class APIKeyResponse(TZAwareBaseModel):
             "an ordinary key. Classify connector keys by this, not by the name (#2299)."
         ),
     )
+    issued_by_other: bool = Field(
+        False,
+        description=(
+            "The key was issued by an account other than its holder (a workspace owner "
+            "provisioned it). It acts as the holder but never reaches the holder's "
+            "private contexts."
+        ),
+    )
 
     model_config = {"from_attributes": True}
 
@@ -342,6 +350,7 @@ def _format_key_response(key: APIKey, default_context_name: str | None = None) -
         default_context_id=key.default_context_id,
         default_context_name=default_context_name,
         connector_id=key.connector_id,
+        issued_by_other=getattr(key, "issued_by_user_id", None) is not None,
     )
 
 

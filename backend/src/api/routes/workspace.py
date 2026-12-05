@@ -175,6 +175,13 @@ async def get_workspace_stats(
             .order_by(Context.created_at)
         )
         contexts_list = contexts_result.scalars().all()
+        from auth.credential_delegation import credential_is_delegated
+
+        delegated = credential_is_delegated()
+        if delegated:
+            # A key issued by someone other than its holder sees no private
+            # context, not even as a count.
+            contexts_list = [c for c in contexts_list if not c.is_private]
 
         if not contexts_list:
             return WorkspaceStatsResponse(
@@ -185,7 +192,7 @@ async def get_workspace_stats(
             )
 
         # Issue #165: Check if user is workspace owner
-        is_workspace_owner = workspace.owner_user_id == user_id
+        is_workspace_owner = workspace.owner_user_id == user_id and not delegated
 
         # #2325: the member context access list decides which contexts are
         # listed by name, as on every context path; the others aggregate
@@ -889,10 +896,18 @@ async def get_embedding_status(
     owner_result = await db.execute(
         select(Workspace.owner_user_id).where(Workspace.id == workspace_id)
     )
-    if owner_result.scalar_one_or_none() != user_id:
+    from auth.credential_delegation import credential_is_delegated
+
+    # A key issued by someone other than its holder gets the member rule even
+    # for an owner, and no private context at all (``private_context_visible``
+    # without links: this path never widened to them).
+    delegated = credential_is_delegated()
+    if delegated or owner_result.scalar_one_or_none() != user_id:
         accessible = select(Context.id).where(
             Context.workspace_id == workspace_id,
-            or_(Context.is_private.is_(False), Context.created_by == user_id),
+            Context.is_private.is_(False)
+            if delegated
+            else or_(Context.is_private.is_(False), Context.created_by == user_id),
         )
         conditions.append(Memory.context_id.in_(accessible))
 

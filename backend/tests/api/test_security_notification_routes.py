@@ -233,19 +233,25 @@ class TestMemberCredentialRoutes:
         monkeypatch.setattr(mc, "_require_path_workspace_member", AsyncMock())
 
     @pytest.mark.asyncio
-    async def test_admin_regenerate_names_the_admin(self, monkeypatch) -> None:
+    async def test_admin_regenerate_revokes_and_names_the_admin(self, monkeypatch) -> None:
+        """Another member's key is revoked, nothing is minted, the member is
+        told it was revoked and by whom."""
         monkeypatch.setattr(mc, "check_permission", AsyncMock())
         monkeypatch.setattr(mc, "MemberCredentialsService", MagicMock())
         old = SimpleNamespace(
             id=7,
             public_id="akey_" + "7" * 22,
             name="ws-key",
+            key_prefix="kagura_abc",
             revoked_at=None,
             default_context_id=None,
             bound_context_id=None,
             agent_id=None,
             expires_at=None,
             connector_id=None,
+            hidden_at=None,
+            visibility_expires_at=None,
+            plaintext_encrypted=b"at-rest",
         )
         db = MagicMock()
         db.execute = AsyncMock(
@@ -257,10 +263,18 @@ class TestMemberCredentialRoutes:
         monkeypatch.setattr(mc, "APIKeyManager", lambda db: manager)
         tasks = BackgroundTasks()
 
-        await mc.regenerate_api_key(WS, "member-1", _request(), tasks, {"user_id": "admin-1"}, db)
+        result = await mc.regenerate_api_key(
+            WS, "member-1", _request(), tasks, {"user_id": "admin-1"}, db
+        )
 
+        manager.create_key.assert_not_awaited()
+        assert result.status == "revoked"
+        assert result.key is None
+        assert result.key_id == old.public_id
+        assert old.revoked_at is not None
+        assert old.plaintext_encrypted is None
         ((args, kwargs),) = _notices(tasks)
-        assert args == ("member-1", "api_key_regenerated")  # the OWNER is told
+        assert args == ("member-1", "api_key_revoked")  # the OWNER is told
         assert kwargs["actor_user_id"] == "admin-1"
         assert kwargs["key_name"] == "ws-key"
         # #1879: the request is the admin's; its IP / user agent stay out.
@@ -352,7 +366,42 @@ class TestMemberCredentialRoutes:
         assert kwargs["ip"] is None and kwargs["user_agent"] is None
 
     @pytest.mark.asyncio
-    async def test_admin_oauth_secret_regenerate(self, monkeypatch, encryptor) -> None:
+    async def test_admin_oauth_secret_regenerate_revokes(self, monkeypatch, encryptor) -> None:
+        service = MagicMock()
+        service.check_can_manage = AsyncMock(return_value=True)
+        monkeypatch.setattr(mc, "MemberCredentialsService", lambda db: service)
+        app = SimpleNamespace(
+            client_id="cid-1",
+            client_name="Team Bot",
+            client_secret_hash="old-hash",
+            hidden_at=None,
+            visibility_expires_at=None,
+            plaintext_secret_encrypted="at-rest",
+        )
+        db = MagicMock()
+        db.execute = AsyncMock(
+            return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=app))
+        )
+        db.commit = AsyncMock()
+        tasks = BackgroundTasks()
+
+        result = await mc.regenerate_oauth_secret(
+            WS, "member-1", _request(), tasks, {"user_id": "admin-1"}, db
+        )
+
+        assert result.status == "revoked"
+        assert result.client_secret is None
+        assert app.client_secret_hash != "old-hash"
+        assert app.plaintext_secret_encrypted is None
+        assert app.hidden_at is not None
+        ((args, kwargs),) = _notices(tasks)
+        assert args == ("member-1", "oauth_secret_revoked")
+        assert kwargs["client_name"] == "Team Bot"
+        assert kwargs["actor_user_id"] == "admin-1"
+        assert kwargs["ip"] is None and kwargs["user_agent"] is None
+
+    @pytest.mark.asyncio
+    async def test_self_oauth_secret_regenerate(self, monkeypatch, encryptor) -> None:
         service = MagicMock()
         service.check_can_manage = AsyncMock(return_value=True)
         monkeypatch.setattr(mc, "MemberCredentialsService", lambda db: service)
@@ -365,14 +414,14 @@ class TestMemberCredentialRoutes:
         tasks = BackgroundTasks()
 
         result = await mc.regenerate_oauth_secret(
-            WS, "member-1", _request(), tasks, {"user_id": "admin-1"}, db
+            WS, "member-1", _request(), tasks, {"user_id": "member-1"}, db
         )
 
+        assert result.status == "regenerated"
+        assert result.client_secret
         ((args, kwargs),) = _notices(tasks)
         assert args == ("member-1", "oauth_secret_regenerated")
-        assert kwargs["client_name"] == "Team Bot"
-        assert kwargs["actor_user_id"] == "admin-1"
-        assert kwargs["ip"] is None and kwargs["user_agent"] is None
+        assert kwargs["actor_user_id"] is None
         assert result.client_secret not in repr(kwargs)
 
 

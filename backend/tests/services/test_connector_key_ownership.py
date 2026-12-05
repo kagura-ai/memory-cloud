@@ -230,7 +230,10 @@ class TestSettleDepartingCredentials:
             [(ws_1, "owner-1", mid)],  # agents re-owned
             # agents suspended, out of id order (RETURNING has none)
             [(ws_1, "owner-1", high), (ws_2, "owner-2", mid), (ws_1, "owner-1", low)],
-            [(ws_1, "owner-1")],  # connector keys re-owned
+            [],  # the connector lock (no connector row loaded here)
+            # connector keys re-owned: (workspace, owner, key id, connector, old hash)
+            [(ws_1, "owner-1", 7, "pub7", uuid4(), "old-hash")],
+            [],  # the moved key's new secret
             [(ws_1, "owner-1", 2), (ws_2, "owner-2", 1)],  # agent keys to delete
             [("owner-1", "one@example.com")],  # the owners' emails
         )
@@ -248,11 +251,22 @@ class TestSettleDepartingCredentials:
             ["SELECT", "agents_1.id"],
             ["UPDATE", "agents"],
             ["UPDATE", "agents"],
+            ["SELECT", "workspace_connectors.id,"],
+            ["UPDATE", "api_keys"],
             ["UPDATE", "api_keys"],
             ["SELECT", "api_keys.workspace_id,"],
             ["SELECT", "users.user_id,"],
         ]
-        assert _sql(captured[3]).endswith("RETURNING api_keys.workspace_id, api_keys.user_id")
+        assert _sql(captured[3]).endswith("FOR NO KEY UPDATE OF workspace_connectors")
+        assert _sql(captured[4]).endswith(
+            "RETURNING api_keys.workspace_id, api_keys.user_id, api_keys.id, "
+            "api_keys.public_id, api_keys.connector_id, api_keys.key_hash"
+        )
+        # the moved row gets a new secret and loses its readable copy
+        rekey = captured[5].compile()
+        assert rekey.params["id_1"] == 7
+        assert rekey.params["key_hash"] not in ("old-hash", None)
+        assert rekey.params["plaintext_encrypted"] is None
 
         (rows,) = db.add_all.call_args.args
         departing = hmac_sha256_hex("raw-sub", get_settings().audit_hmac_key)
@@ -298,7 +312,7 @@ class TestSettleDepartingCredentials:
         ]
         assert all(isinstance(r, AuditLog) for r in rows)
         assert all("raw-sub" not in repr(r.user_metadata) for r in rows)
-        db.flush.assert_awaited_once()
+        assert db.flush.await_count == 2  # the re-key, then the audit rows
 
     @pytest.mark.asyncio
     async def test_member_removal_narrows_every_statement_to_the_workspace(self):
@@ -307,7 +321,7 @@ class TestSettleDepartingCredentials:
 
         await settle_departing_credentials(db, "raw-sub", path="member_removal", workspace_id=ws)
 
-        assert len(captured) == 5
+        assert len(captured) == 6
         for stmt in captured:
             assert ws in stmt.compile().params.values(), _sql(stmt)
 
@@ -318,6 +332,71 @@ class TestSettleDepartingCredentials:
         settled = await settle_departing_credentials(db, "raw-sub", path="erasure")
 
         assert settled == SettledCredentials()
-        assert len(captured) == 5  # no owner lookup
+        assert len(captured) == 6  # no owner lookup, no re-key
         db.add_all.assert_not_called()
         db.flush.assert_not_awaited()
+
+
+class TestRekeyMovedConnectorKeys:
+    """A departure replaces the secret of every connector key it moves (the
+    provisioning admin was shown the old one) and hands the new one to the
+    connector when it stored the moved key."""
+
+    @staticmethod
+    def _connector(ws, stored: str | None):
+        from types import SimpleNamespace
+
+        holder = {"key": stored}
+        return SimpleNamespace(
+            id=uuid4(),
+            workspace_id=ws,
+            context_id=None,
+            config_version=4,
+            get_kmc_api_key=lambda: holder["key"],
+            set_kmc_api_key=lambda value: holder.__setitem__("key", value),
+            holder=holder,
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_connector_gets_the_new_secret_and_a_new_version(self):
+        from services.connector_key_ownership import _rekey_moved_connector_keys
+        from utils.hashing import sha256_hex
+
+        ws = uuid4()
+        connector = self._connector(ws, "kagura_old")
+        db, captured = _results()
+
+        await _rekey_moved_connector_keys(
+            db,
+            [(ws, "owner", 7, "pub7", connector.id, sha256_hex("kagura_old"))],
+            {connector.id: connector},
+        )
+
+        new = connector.holder["key"]
+        assert new != "kagura_old" and new.startswith("kagura_")
+        assert connector.config_version == 5
+        (stmt,) = captured
+        params = stmt.compile().params
+        assert params["key_hash"] == sha256_hex(new)
+        assert params["key_prefix"] == new[:16]
+        db.flush.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stored", ["kagura_other", None])
+    async def test_a_connector_holding_another_key_is_left_alone(self, stored):
+        from services.connector_key_ownership import _rekey_moved_connector_keys
+        from utils.hashing import sha256_hex
+
+        ws = uuid4()
+        connector = self._connector(ws, stored)
+        db, captured = _results()
+
+        await _rekey_moved_connector_keys(
+            db,
+            [(ws, "owner", 7, "pub7", connector.id, sha256_hex("kagura_old"))],
+            {connector.id: connector},
+        )
+
+        assert connector.holder["key"] == stored
+        assert connector.config_version == 4
+        assert len(captured) == 1  # the row's secret is replaced all the same

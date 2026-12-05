@@ -247,5 +247,58 @@ async def _live_connector_key(db_session: AsyncSession, connector_id) -> APIKey:
     ).scalar_one()
 
 
+# A departure moves the row to the owner under a NEW secret: these columns
+# change with it, everything else of the row stays.
+_REKEYED_COLUMNS = frozenset(
+    {
+        "user_id",
+        "key_hash",
+        "key_prefix",
+        "plaintext_encrypted",
+        "hidden_at",
+        "visibility_expires_at",
+    }
+)
+
+
 def _without_owner(row: dict) -> dict:
-    return {k: v for k, v in row.items() if k != "user_id"}
+    """The row without its owner and secret columns (a departure replaces both)."""
+    return {k: v for k, v in row.items() if k not in _REKEYED_COLUMNS}
+
+
+async def connector_version(db_session: AsyncSession, connector_id) -> int:
+    from models.resource import WorkspaceConnector
+
+    return await db_session.scalar(
+        select(WorkspaceConnector.config_version).where(WorkspaceConnector.id == connector_id)
+    )
+
+
+async def assert_rekeyed_for_owner(
+    db_session: AsyncSession, connector_id, old_plaintext: str, owner: str, before_version: int
+) -> None:
+    """The departed user's copy of the connector key is dead; the connector
+    holds a new one that verifies as ``owner``, under a bumped config_version,
+    and its row keeps no readable copy."""
+    from auth.api_keys import APIKeyManager
+    from models.resource import WorkspaceConnector
+
+    manager = APIKeyManager(db_session)
+    assert await manager.verify_key(old_plaintext) is None
+    connector = (
+        await db_session.execute(
+            select(WorkspaceConnector)
+            .where(WorkspaceConnector.id == connector_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert connector.config_version == before_version + 1
+    stored = connector.get_kmc_api_key()
+    assert stored and stored != old_plaintext
+    verified = await manager.verify_key(stored)
+    assert verified is not None
+    assert verified.user_id == owner
+    assert verified.is_connector_key is True
+    row = await _live_connector_key(db_session, connector_id)
+    assert row.key_hash == sha256_hex(stored)
+    assert row.plaintext_encrypted is None and row.hidden_at is not None

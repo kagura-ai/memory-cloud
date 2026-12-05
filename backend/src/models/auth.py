@@ -678,6 +678,14 @@ class APIKey(Base):
         nullable=True,
     )
 
+    # The account that issued this key when it is not the key's holder (a key
+    # a workspace owner provisioned for a member, migration f80). NULL: the
+    # holder issued it (or nothing recorded otherwise). A key with an issuer
+    # acts as its holder everywhere except the holder's private contexts,
+    # which it never reaches (``auth.credential_delegation``). Not a foreign
+    # key: the issuer may leave or be erased; the marker must stay.
+    issued_by_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()

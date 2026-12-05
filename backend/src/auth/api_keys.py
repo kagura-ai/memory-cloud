@@ -77,6 +77,10 @@ class VerifiedKey(NamedTuple):
             to a connector, or it carries the reserved ``connector:`` name
             without a link. ``is_connector_key`` means "linked", for the
             readers that need the connector row.
+        issued_by_user_id: The account that issued the key when it is not
+            its holder (``api_keys.issued_by_user_id``), or ``None``. Such a
+            key never reaches the holder's private contexts
+            (``auth.credential_delegation``).
     """
 
     id: int
@@ -91,6 +95,7 @@ class VerifiedKey(NamedTuple):
     public_id: str | None = None
     connector_id: UUID | None = None
     connector_scoped: bool = False
+    issued_by_user_id: str | None = None
 
 
 async def lock_key_rotation(db: AsyncSession, *, key_owner: str, workspace_id: UUID | None) -> bool:
@@ -322,6 +327,7 @@ class APIKeyManager:
         agent_id: UUID | None = None,
         default_context_id: UUID | None = None,
         connector_id: UUID | None = None,
+        issued_by_user_id: str | None = None,
     ) -> tuple[str, APIKey]:
         """Create a new API key.
 
@@ -363,6 +369,11 @@ class APIKeyManager:
                 cross-table CHECK) and re-asserted at verify. Mutually
                 exclusive with ``bound_context_id``, ``agent_id`` and
                 ``default_context_id``.
+            issued_by_user_id: The account that issues the key for
+                ``user_id`` and receives its secret, when that is not
+                ``user_id`` (owner provisioning). The key then never reaches
+                the holder's private contexts. ``None`` for a key the holder
+                issues; a value equal to ``user_id`` is stored as ``None``.
 
         Returns:
             ``(plaintext_key, new_api_key_row)`` — the plaintext is only ever
@@ -370,6 +381,8 @@ class APIKeyManager:
             the row carries the assigned ``id`` and ``created_at``.
 
         Raises:
+            AuthorizationError: The request authenticated with a key issued
+                by someone other than its holder.
             ValueError: If name already exists for user, if both scoping
                 params are supplied, if the bound context is not public, or
                 if the agent binding is malformed (missing/mismatched
@@ -377,6 +390,18 @@ class APIKeyManager:
                 connector binding is malformed (missing/mismatched workspace,
                 unknown connector, or combined with another binding).
         """
+        # A request authenticated with a key issued by someone other than its
+        # holder mints no key at all: a new key would be its holder's own
+        # (``issued_by_user_id`` NULL) while the secret goes to whoever holds
+        # the request's key. Every caller reaches this through an owner/admin
+        # gate that already refuses such a key; this is the backstop.
+        from auth.credential_delegation import credential_is_delegated
+
+        if credential_is_delegated():
+            from utils.exceptions import AuthorizationError
+
+            raise AuthorizationError(reason="delegated_credential")
+
         if workspace_id is not None and bound_context_id is not None:
             raise ValueError(
                 "workspace_id and bound_context_id are mutually exclusive — "
@@ -527,6 +552,7 @@ class APIKeyManager:
             agent_id=agent_id,  # Issue #1275
             default_context_id=default_context_id,  # Issue #2129
             connector_id=connector_id,  # Issue #1952
+            issued_by_user_id=(issued_by_user_id if issued_by_user_id != user_id else None),
             expires_at=expires_at,
             visibility_expires_at=visibility_expires_at,  # Migration 034
             plaintext_encrypted=plaintext_encrypted,  # Migration 035
@@ -737,6 +763,8 @@ class APIKeyManager:
             connector_scoped=(
                 connector_id is not None or key_record.name.startswith(CONNECTOR_KEY_PREFIX)
             ),
+            # getattr: verify-path unit doubles predate the column.
+            issued_by_user_id=getattr(key_record, "issued_by_user_id", None),
         )
 
     async def list_keys(

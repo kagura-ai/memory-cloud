@@ -12,6 +12,7 @@ from sqlalchemy import and_, false, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
 
+from auth.credential_delegation import credential_is_delegated
 from auth.workspace_roles import (
     ACCESS_READ,
     ACCESS_WRITE,
@@ -32,7 +33,11 @@ from models.auth import Context, ContextMember, Workspace, WorkspaceMember
 from models.memory import Memory
 from models.schemas import ContextSearchConfigUpdate
 from services.capacity_lock import CapacityPolicy, ensure_not_capacity_locked
-from services.identity_link_service import is_same_owner, owned_by
+from services.identity_link_service import (
+    is_same_owner,
+    opens_private_context,
+    private_context_visible,
+)
 from services.plan_seats import (
     ensure_context_writable,
     ensure_member_seated,
@@ -143,7 +148,15 @@ async def reachable_memory_filter(
             )
     if open_workspaces:
         clauses.append(Memory.workspace_id.in_(open_workspaces))
-    return or_(*clauses) if clauses else false()
+    if not clauses:
+        return false()
+    reach = or_(*clauses)
+    if credential_is_delegated():
+        # A key issued by someone other than its holder reaches no private
+        # context, the holder's own memories there included.
+        private_ids = select(Context.id).where(Context.is_private.is_(True))
+        return and_(reach, or_(Memory.context_id.is_(None), Memory.context_id.not_in(private_ids)))
+    return reach
 
 
 def _reach_denied_reason(member: WorkspaceMember) -> str:
@@ -290,6 +303,17 @@ class PermissionService:
             raise AuthorizationError(
                 "Insufficient permissions",
                 reason="role_too_low",
+            )
+
+        # A key issued by someone other than its holder (owner provisioning)
+        # never administers the workspace, whatever role its holder has been
+        # given since: it cannot mint keys, manage members or settings.
+        if required_weight > ORG_ROLE_WEIGHTS.get(WorkspaceRole.MEMBER, 0) and (
+            credential_is_delegated()
+        ):
+            raise AuthorizationError(
+                "Insufficient permissions",
+                reason="delegated_credential",
             )
 
         # #2918: a slot-suspended workspace serves nobody — after membership
@@ -507,7 +531,11 @@ class PermissionService:
         # (private → only the creator sees anything) instead of returning an
         # empty 200 that leaks "a private context with this ID exists in
         # this workspace, and you're not its owner".
-        if context.is_private and not await is_same_owner(self.db, user_id, context.created_by):
+        # A delegated API key (issued by someone other than its holder) opens
+        # no private context (``opens_private_context``).
+        if context.is_private and not await opens_private_context(
+            self.db, user_id, context.created_by
+        ):
             logger.warning(
                 "context_read_denied",
                 reason="private_non_creator",
@@ -795,7 +823,9 @@ class PermissionService:
             Tuple of (Context, effective_role). The effective_role is always a
             ``ContextRole``: workspace owner/admin map to ``ContextRole.OWNER``,
             workspace viewer maps to ``ContextRole.VIEWER``, and an explicit
-            ContextMember row keeps its own role.
+            ContextMember row keeps its own role. Under a key issued by
+            someone other than its holder the role is capped at
+            ``ContextRole.EDITOR``.
 
         Raises:
             NotFoundException: 404 if the context does not exist, the caller
@@ -884,7 +914,46 @@ class PermissionService:
         *,
         key_workspace_id: UUID | None = None,
     ) -> tuple[Context, ContextRole]:
-        """The RBAC decision core of ``check_context_access``.
+        """The RBAC decision core of ``check_context_access``, with the cap of
+        a key issued by someone other than its holder.
+
+        Such a key acts as a member at most in every context it reaches: the
+        role its holder has there (workspace owner/admin, an owner context
+        membership) is capped at ``EDITOR`` on every path, and a lower role
+        (viewer) stays as it is. A requirement above the capped role is a 403
+        with ``reason="delegated_credential"``. Reach is the holder's
+        (private contexts are closed to such a key in the core below).
+        """
+        context, role = await self._context_role_uncapped(
+            user_id, context_id, required_role, key_workspace_id=key_workspace_id
+        )
+        if not credential_is_delegated():
+            return context, role
+        if CONTEXT_ROLE_WEIGHTS.get(role, 0) > CONTEXT_ROLE_WEIGHTS[ContextRole.EDITOR]:
+            role = ContextRole.EDITOR
+        required = (
+            required_role if isinstance(required_role, ContextRole) else ContextRole(required_role)
+        )
+        if CONTEXT_ROLE_WEIGHTS.get(role, 0) < CONTEXT_ROLE_WEIGHTS.get(required, 0):
+            logger.warning(
+                "context_access_denied",
+                reason="delegated_credential",
+                context_id=str(context_id),
+                user_id=user_id,
+            )
+            raise AuthorizationError("Insufficient permissions", reason="delegated_credential")
+        return context, role
+
+    async def _context_role_uncapped(
+        self,
+        user_id: str,
+        context_id: UUID,
+        required_role: ContextRole | str = ContextRole.VIEWER,
+        *,
+        key_workspace_id: UUID | None = None,
+    ) -> tuple[Context, ContextRole]:
+        """The role decision of ``_check_context_access_rbac`` before the cap
+        of a delegated key (call that, not this).
 
         ``check_context_access`` wraps it with the agent-binding intersection
         (#1275) and adds nothing else, so a caller without ``agent_id`` gets
@@ -940,6 +1009,10 @@ class PermissionService:
 
         linked_owner = False
         if context.is_private:
+            # A key issued by someone other than its holder opens no private
+            # context, its holder's included (``opens_private_context``).
+            if credential_is_delegated():
+                raise _not_found("private_delegated_credential")
             if context.created_by == user_id:
                 # The creator of a private context owns it — once they are a
                 # seated member (#1957) whose context access list reaches it
@@ -983,7 +1056,7 @@ class PermissionService:
             # #1784: an account linked to the creator is the same person. The
             # link widens ownership only: the caller still passes the
             # membership, context access and role rules below as itself.
-            if not await is_same_owner(self.db, user_id, context.created_by):
+            if not await opens_private_context(self.db, user_id, context.created_by):
                 raise _not_found("private_non_creator")
             linked_owner = True
 
@@ -996,7 +1069,7 @@ class PermissionService:
 
         # Workspace owner/admin → every context (the list is ignored).
         if workspace_member.role in (WorkspaceRole.OWNER, WorkspaceRole.ADMIN):
-            # Treat as context owner
+            # Treat as context owner (a delegated key: editor, by the caller's cap)
             return context, ContextRole.OWNER
 
         # Member / viewer: the context access list decides whether the context
@@ -1207,7 +1280,9 @@ class PermissionService:
         # listing to non-private contexts plus the caller's own private ones
         # so the list shape matches the per-context access check.
         # #1784: the caller's own includes those of an account linked to it.
-        privacy_filter = (Context.is_private.is_(False)) | owned_by(Context.created_by, user_id)
+        # A delegated API key lists no private context
+        # (``private_context_visible``).
+        privacy_filter = private_context_visible(user_id)
 
         # The context access list (``reach_filter``, Migration 042):
         # owner/admin see every context, a viewer with no list every shared
@@ -1493,6 +1568,24 @@ class PermissionService:
             )
             return False
 
+        from services.context_service import ContextService
+
+        # A key issued by someone other than its holder reaches no memory of
+        # a private context, the holder's own included (one extra read, only
+        # for such a key).
+        if credential_is_delegated() and not await ContextService(self.db).is_context_shared(
+            context_id
+        ):
+            logger.info(
+                "memory_access_denied",
+                reason="private_delegated_credential",
+                memory_id=str(memory_id) if memory_id is not None else None,
+                context_id=str(context_id),
+                user_id=str(user_id),
+            )
+            await _emit_rbac_denied()
+            return False
+
         # The author of a memory reaches it wherever its context is reachable
         # (no context membership needed); the binding still subtracts.
         if user_id == memory_user_id:
@@ -1513,10 +1606,7 @@ class PermissionService:
             return await _binding_ok()
 
         # Check if context is shared
-        from services.context_service import ContextService
-
-        context_service = ContextService(self.db)
-        is_shared = await context_service.is_context_shared(context_id)
+        is_shared = await ContextService(self.db).is_context_shared(context_id)
 
         if not is_shared:
             # Private context: only its creator, and — #1784 — a memory written

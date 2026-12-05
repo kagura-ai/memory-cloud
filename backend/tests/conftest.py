@@ -341,6 +341,8 @@ def no_identity_links():
         patch("services.search_service.linked_user_ids", only_self),
         patch("services.tag_resolution.linked_user_ids", only_self),
         patch("services.permission_service.is_same_owner", not_linked),
+        # The private-context gates ask through ``opens_private_context``.
+        patch("services.identity_link_service.is_same_owner", not_linked),
     ):
         yield
 

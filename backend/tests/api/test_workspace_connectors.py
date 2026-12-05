@@ -713,18 +713,54 @@ async def test_rotate_kmc_key_returns_new_key_on_success():
                 plaintext_kmc_api_key="kmc-new-plaintext",
                 expires_at=expires,
                 config_version=3,
+                key_owner_user_id="user-1",
             )
         )
         resp = await rotate_connector_kmc_key(conn_id, _HTTP, BackgroundTasks(), admin, db)
 
     assert resp.connector_id == conn_id
     assert resp.kmc_api_key == "kmc-new-plaintext"
+    assert resp.kmc_api_key_returned is True
     assert resp.kmc_api_key_expires_at == expires
     assert resp.config_version == 3
     db.commit.assert_awaited_once()
     service_cls.return_value.rotate_kmc_key.assert_awaited_once_with(
         workspace_id=ws_id, connector_id=conn_id, user_id="user-1"
     )
+
+
+@pytest.mark.parametrize("key_owner", ["other-admin", "workspace-owner"])
+@pytest.mark.asyncio
+async def test_rotate_kmc_key_of_another_member_returns_no_key(key_owner):
+    """The key acts as its owner: a rotation by anyone else still replaces it
+    (the worker fetches it with its configuration) but returns no secret."""
+    from api.routes.workspace_connectors import rotate_connector_kmc_key
+    from services.connector_provisioning import KmcKeyRotationResult
+
+    db = MagicMock()
+    db.commit = AsyncMock()
+    db.rollback = AsyncMock()
+    ws_id = uuid4()
+    conn_id = uuid4()
+    admin = {"user_id": "user-1", "current_workspace_id": ws_id}
+
+    with patch("api.routes.workspace_connectors.ConnectorProvisioningService") as service_cls:
+        service_cls.return_value.rotate_kmc_key = AsyncMock(
+            return_value=KmcKeyRotationResult(
+                plaintext_kmc_api_key="kmc-new-plaintext",
+                expires_at=datetime(2099, 1, 1),
+                config_version=4,
+                key_owner_user_id=key_owner,
+                key_name="connector:c1",
+            )
+        )
+        resp = await rotate_connector_kmc_key(conn_id, _HTTP, BackgroundTasks(), admin, db)
+
+    assert resp.kmc_api_key is None
+    assert resp.kmc_api_key_returned is False
+    assert resp.config_version == 4
+    assert "kmc-new-plaintext" not in resp.model_dump_json()
+    db.commit.assert_awaited_once()
 
 
 @pytest.mark.asyncio

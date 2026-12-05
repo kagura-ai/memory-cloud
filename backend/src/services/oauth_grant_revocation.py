@@ -161,3 +161,65 @@ def _revoked(results: Sequence[Result[Any]]) -> RevokedGrants:
 
 def _rowcount(result: object) -> int:
     return int(getattr(result, "rowcount", 0) or 0)
+
+
+async def revoke_client_grants(db: AsyncSession, client_id: str) -> RevokedGrants:
+    """End every grant of one OAuth app: its pending authorization and device
+    codes are deleted and its issued access and refresh tokens revoked (the
+    rows stay, as in a reset).
+
+    Same lock order as :func:`revoke_oauth_grants`: the ``users`` rows of every
+    account holding a code or a token of the app, ``FOR UPDATE`` in user id
+    order, then the codes, the device codes and the tokens. A refresh grant
+    or a consent in flight holds its user ``FOR KEY SHARE``, so the user lock
+    waits for it and the token statement that follows sees what it wrote.
+    Runs in the caller's transaction (nothing commits here), so it is atomic
+    with whatever the caller changes on the app (its secret).
+
+    Returns:
+        The rows deleted (codes) and revoked (tokens), per table.
+    """
+    holders = (
+        select(OAuth2AuthorizationCode.user_id)
+        .where(OAuth2AuthorizationCode.client_id == client_id)
+        .union(
+            select(OAuth2DeviceCode.user_id).where(
+                OAuth2DeviceCode.client_id == client_id, OAuth2DeviceCode.user_id.is_not(None)
+            ),
+            select(OAuth2Token.user_id).where(OAuth2Token.client_id == client_id),
+        )
+        .subquery()
+    )
+    await db.execute(
+        select(User.user_id)
+        .where(User.user_id.in_(select(holders.c.user_id)))
+        .order_by(User.user_id)
+        .with_for_update()
+    )
+    codes = await db.execute(
+        delete(OAuth2AuthorizationCode).where(OAuth2AuthorizationCode.client_id == client_id)
+    )
+    devices = await db.execute(
+        delete(OAuth2DeviceCode).where(OAuth2DeviceCode.client_id == client_id)
+    )
+    now = utcnow()
+    tokens = await db.execute(
+        update(OAuth2Token)
+        .where(
+            OAuth2Token.client_id == client_id,
+            or_(
+                OAuth2Token.access_token_revoked_at.is_(None),
+                OAuth2Token.refresh_token_revoked_at.is_(None),
+            ),
+        )
+        .values(
+            revoked=True,
+            access_token_revoked_at=func.coalesce(OAuth2Token.access_token_revoked_at, now),
+            refresh_token_revoked_at=func.coalesce(OAuth2Token.refresh_token_revoked_at, now),
+        )
+    )
+    return RevokedGrants(
+        authorization_codes=_rowcount(codes),
+        device_codes=_rowcount(devices),
+        tokens=_rowcount(tokens),
+    )

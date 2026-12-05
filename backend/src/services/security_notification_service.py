@@ -198,6 +198,10 @@ class SecurityEvent(StrEnum):
     API_KEY_CREATED = "api_key_created"
     API_KEY_REGENERATED = "api_key_regenerated"
     OAUTH_SECRET_REGENERATED = "oauth_secret_regenerated"  # noqa: S105 — not a credential
+    # An administrator revoked the member's key or secret; nothing was issued
+    # in its place (the member issues the replacement themselves).
+    API_KEY_REVOKED = "api_key_revoked"
+    OAUTH_SECRET_REVOKED = "oauth_secret_revoked"  # noqa: S105 — not a credential
     SIGN_IN_METHOD_REMOVED = "sign_in_method_removed"
     SIGN_IN_METHOD_ADDED = "sign_in_method_added"
     # #1734: a Google sign-in with the account's address was connected to an
@@ -302,6 +306,18 @@ _EVENT_TEXT: dict[SecurityEvent, tuple[str, str]] = {
     SecurityEvent.OAUTH_SECRET_REGENERATED: (
         "An OAuth client secret of your Kagura account was regenerated",
         "An OAuth client secret was regenerated (the old secret stopped working).",
+    ),
+    SecurityEvent.API_KEY_REVOKED: (
+        "An API key of your Kagura account was revoked",
+        "An API key was revoked (it stopped working). No new key was issued:"
+        " create one yourself if you still need it.",
+    ),
+    SecurityEvent.OAUTH_SECRET_REVOKED: (
+        "An OAuth client secret of your Kagura account was revoked",
+        "An OAuth client secret was revoked (it stopped working), and every sign-in"
+        " the app had been granted ended with it: clients connected through the app"
+        " must connect again. No new secret was issued: generate one yourself if you"
+        " still need the app.",
     ),
     SecurityEvent.SIGN_IN_METHOD_REMOVED: (
         "A sign-in method was removed from your Kagura account",

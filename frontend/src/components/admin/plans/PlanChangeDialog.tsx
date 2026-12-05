@@ -154,6 +154,7 @@ export function PlanChangeDialog({
           <EligibleOnGrantControl
             workspaceId={workspace.id}
             workspaceName={workspace.name}
+            planLabel={planLabelFromEnv("promax", locale)}
           />
         </div>
 

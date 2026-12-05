@@ -270,6 +270,23 @@ describe("APIKeysTabPanel — role badge + provenance (key clarity Phase 1)", ()
     ).not.toBeInTheDocument();
   });
 
+  it("marks a key issued by another account, and only that key", async () => {
+    mockGetMemberCredentials.mockResolvedValue({
+      api_keys: [
+        makeKey({ issued_by_other: true }),
+        makeKey({ id: "akey_0000000000000000000002", name: "own-key" }),
+      ],
+      target_user_role: "member",
+    });
+
+    render(<APIKeysTabPanel />);
+
+    const table = await screen.findByRole("table");
+    const badges = within(table).getAllByText("issuedByOtherBadge");
+    expect(badges).toHaveLength(1);
+    expect(badges[0]).toHaveAttribute("title", "issuedByOtherBadgeTitle");
+  });
+
   it("marks the admin-cli key with the setup provenance hint", async () => {
     mockGetMemberCredentials.mockResolvedValue({
       api_keys: [makeKey({ name: "admin-cli" })],

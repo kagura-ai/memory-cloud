@@ -48,8 +48,17 @@ _agent_scope: ContextVar[AgentScope | None] = ContextVar("agent_scope", default=
 
 
 def set_agent_scope(scope: AgentScope | None) -> None:
-    """Set (or clear) the current request's agent scope."""
+    """Set (or clear) the current request's agent scope.
+
+    Clearing it also clears the delegated-credential flag
+    (``auth.credential_delegation``): every adapter that resets the agent
+    scope for a new principal resets both.
+    """
     _agent_scope.set(scope)
+    if scope is None:
+        from auth.credential_delegation import set_credential_delegated
+
+        set_credential_delegated(False)
 
 
 def get_agent_scope() -> AgentScope | None:
@@ -65,11 +74,16 @@ def set_agent_scope_from_verified(verified: Any) -> None:
     keeps test doubles cheap). A verified key without an agent binding clears
     the scope.
     """
+    from auth.credential_delegation import set_credential_delegated_from_verified
+
     agent_id = getattr(verified, "agent_id", None)
     mode = getattr(verified, "agent_enforcement_mode", None)
     if verified is None or agent_id is None:
         # Not an agent-bound credential — clear any stale scope.
         set_agent_scope(None)
+        # A delegated key (issued by someone other than its holder) is
+        # recorded from the same verified key, plain or agent-bound.
+        set_credential_delegated_from_verified(verified)
         return
     if mode is None:
         # An agent-bound key (agent_id set) with no enforcement_mode is an
@@ -88,3 +102,4 @@ def set_agent_scope_from_verified(verified: Any) -> None:
             workspace_id=getattr(verified, "workspace_id", None),
         )
     )
+    set_credential_delegated_from_verified(verified)

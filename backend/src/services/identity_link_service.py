@@ -34,6 +34,11 @@ The lookups here are the single place the rule is spelled:
 * the vector filter needs the ids themselves: :func:`linked_user_ids` — and
   a private READ widens to them only where the caller's own membership opens
   the context: :func:`opens_contexts_as_self`.
+
+Whether a private context opens at all for the current principal is
+:func:`opens_private_context` (Python) / :func:`private_context_visible`
+(SQL): they add the one rule a link does not decide — an API key issued by
+someone other than its holder opens no private context.
 """
 
 from __future__ import annotations
@@ -196,6 +201,37 @@ async def is_same_owner(db: AsyncSession, user_id: str, other_user_id: str | Non
         .limit(1)
     )
     return row.scalar_one_or_none() == other_user_id
+
+
+async def opens_private_context(db: AsyncSession, user_id: str, created_by: str | None) -> bool:
+    """Whether the current principal ``user_id`` may open a private context
+    created by ``created_by``: its creator or an account linked to it
+    (:func:`is_same_owner`), and never under a delegated API key — a key
+    issued by someone other than its holder (``auth.credential_delegation``)
+    reaches no private context, its holder's included.
+
+    The one Python form of the private-context rule; membership, the context
+    access list and the role are decided by the caller as before.
+    """
+    from auth.credential_delegation import credential_is_delegated
+
+    if credential_is_delegated():
+        return False
+    return await is_same_owner(db, user_id, created_by)
+
+
+def private_context_visible(user_id: str, context: Any = None) -> ColumnElement[bool]:
+    """SQL form of :func:`opens_private_context` over a ``contexts`` row
+    (``context`` is ``Context`` or an alias of it): a shared context, or a
+    private one the caller (or an account linked to it) created — shared only
+    under a delegated API key."""
+    from auth.credential_delegation import credential_is_delegated
+    from models.auth import Context
+
+    ctx = Context if context is None else context
+    if credential_is_delegated():
+        return ctx.is_private.is_(False)
+    return ctx.is_private.is_(False) | owned_by(ctx.created_by, user_id)
 
 
 @dataclass(frozen=True)
