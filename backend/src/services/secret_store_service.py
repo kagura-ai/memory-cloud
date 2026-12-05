@@ -319,7 +319,20 @@ class SecretStoreService:
         ``identity_id`` is bound to the authenticated caller — a member cannot
         register a key claiming to be someone else. An owner must ``approve`` it
         (TOFU attestation) before it can be a grant target.
+
+        A key issued by someone other than its holder registers nothing: its
+        secret was held by the issuer, so a recipient key it registers would
+        not be the holder's own.
+
+        Raises:
+            AuthorizationError: 403 for a key issued by someone other than its holder.
+            ValueError: an invalid or already registered pubkey.
         """
+        from auth.credential_delegation import credential_is_delegated
+        from utils.exceptions import AuthorizationError
+
+        if credential_is_delegated():
+            raise AuthorizationError("Insufficient permissions", reason="delegated_credential")
         self._validate_pubkey(pubkey)
         fp = fingerprint_pubkey(pubkey)
 

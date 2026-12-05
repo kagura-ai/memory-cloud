@@ -31,7 +31,13 @@ from services.workspace_ownership_service import OWNERSHIP_TRANSFER_ACTION
 from tests.conftest import TEST_DATABASE_URL
 from utils.datetime import utcnow
 
-from ._connector_world import _key_rows, _live_connector_key, _without_owner
+from ._connector_world import (
+    _key_rows,
+    _live_connector_key,
+    _without_owner,
+    assert_rekeyed_for_owner,
+    connector_version,
+)
 
 
 @pytest_asyncio.fixture
@@ -183,7 +189,6 @@ async def _memberships(db_session: AsyncSession, user_id: str) -> dict:
 async def test_cli_hands_the_admins_workspace_and_connector_keys_over(
     db_session: AsyncSession, connector_world, sole_password_admin, transfer_audits, capsys
 ) -> None:
-    from auth.api_keys import APIKeyManager
 
     world = connector_world
     admin_id = await _password_admin(db_session, world)
@@ -218,6 +223,8 @@ async def test_cli_hands_the_admins_workspace_and_connector_keys_over(
     ]
     before = await _key_rows(db_session, [moved_id, own_connector_key, *bystanders])
     assert len(before) == 5
+    moved_connector_id = provisioned.connector.id
+    version = await connector_version(db_session, moved_connector_id)
 
     assert await _run(db_session, owner) == 0
 
@@ -254,10 +261,9 @@ async def test_cli_hands_the_admins_workspace_and_connector_keys_over(
     assert await _key_rows(db_session, [own_personal, personal]) == {}
     assert await _owner(db_session, ws_id) == owner
 
-    verified = await APIKeyManager(db_session).verify_key(provisioned.plaintext_kmc_api_key)
-    assert verified is not None
-    assert verified.user_id == owner
-    assert verified.is_connector_key is True
+    await assert_rekeyed_for_owner(
+        db_session, moved_connector_id, provisioned.plaintext_kmc_api_key, owner, version
+    )
 
 
 @pytest.mark.asyncio

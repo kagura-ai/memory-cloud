@@ -6,8 +6,13 @@ removal, the admin user delete and ``cli.delete_admin`` — runs
 before that delete. In each workspace someone else owns:
 
 - the user's live connector write keys move to the workspace's owner (#2305,
-  #2352): the worker holds the plaintext, and deleting the row would silently
-  stop the connector;
+  #2352) under a NEW secret: deleting the row would silently stop the
+  connector, and keeping the old secret would let anyone who kept a copy of
+  it (the provisioning admin is shown it once) act as the owner from then on.
+  The moved row gets a fresh key (hash and prefix replaced, at-rest copy
+  dropped), the connector stores it and its ``config_version`` is bumped, so
+  the worker picks it up on its next config poll; the old secret stops
+  verifying at once;
 - the user's agent-bound keys are deleted with the rest, never moved (#2373):
   an agent key is minted for a member/viewer service identity only
   (``_require_downgrade_target`` in ``api/routes/member_credentials.py``), and
@@ -27,8 +32,10 @@ owned workspace before reaching this helper. Each workspace owner gets one
 ``departed_member_credentials`` audit row per workspace in which anything
 happened.
 
-Lock order: the agents (id order, ``FOR NO KEY UPDATE``), then the user's keys
-(id order) — the order ``verify_key`` takes (the agent's ``last_seen_at``, then
+Lock order: the agents (id order, ``FOR NO KEY UPDATE``), then the connectors
+whose keys move (id order, ``FOR NO KEY UPDATE``; ``delete_connector`` reaches
+the connector row before its key through the resource cascade), then the
+user's keys (id order) — the order ``verify_key`` takes (the agent's ``last_seen_at``, then
 the key's ``last_used_at``) and an agent delete's ``api_keys.agent_id``
 cascade. ``NO KEY``: a member-key rotation holds its old key row while it
 inserts the new one, whose foreign key share-locks the agent; under a plain
@@ -52,6 +59,7 @@ from sqlalchemy.orm import aliased
 from config.settings import get_settings
 from models.agent import AGENT_STATUS_ACTIVE, AGENT_STATUS_SUSPENDED, Agent
 from models.auth import APIKey, AuditLog, User, Workspace
+from models.resource import WorkspaceConnector
 from services.erasure_details import locked_ids
 from utils.datetime import utcnow
 from utils.hashing import hmac_sha256_hex
@@ -83,11 +91,12 @@ def reown_connector_keys_stmt(user_id: str, *, workspace_id: UUID | None = None)
     workspace owner; ``workspace_id`` narrows it to one workspace (member
     removal leaves the user's keys in other workspaces alone).
 
-    Only ``user_id`` changes — hash, prefix, name, ``connector_id``,
-    ``workspace_id``, expiry, ``hidden_at`` / ``plaintext_encrypted`` stay — so
-    the worker's stored plaintext keeps verifying, and ``verify_key`` /
-    ``rotate_kmc_key`` / ``delete_connector`` need no change (they key on
-    ``key_hash`` / ``connector_id``); the next rotation mints under the owner.
+    Only ``user_id`` changes here — name, ``connector_id``, ``workspace_id``
+    and expiry stay; :func:`settle_departing_credentials` then replaces each
+    moved row's secret (:func:`_rekey_moved_connector_keys`), so a copy of
+    the old one never acts as the owner. ``rotate_kmc_key`` /
+    ``delete_connector`` need no change (they key on the connector's stored
+    key / ``connector_id``); the next rotation mints under the owner.
 
     Scope: the user's rows with ``connector_id`` set and ``revoked_at IS NULL``
     (an expired, unrevoked key is still rotatable, so it moves too); revoked
@@ -249,6 +258,108 @@ def count_agent_keys_stmt(
     )
 
 
+def lock_connectors_stmt(user_id: str, *, workspace_id: UUID | None = None) -> Select[Any]:
+    """Lock, in id order, the connectors whose key :func:`reown_connector_keys_stmt`
+    moves, before any key row (``FOR NO KEY UPDATE``): the re-key writes the
+    connector's stored key and ``config_version``, and ``delete_connector``
+    locks the connector (resource cascade) before its key. The key sub-select
+    takes no lock; the keys are locked by the UPDATE that follows."""
+    k = aliased(APIKey)
+    return (
+        select(WorkspaceConnector)
+        .where(
+            WorkspaceConnector.id.in_(
+                select(k.connector_id).where(
+                    *_scoped(
+                        (k.user_id == user_id, k.connector_id.is_not(None), k.revoked_at.is_(None)),
+                        k,
+                        workspace_id,
+                    )
+                )
+            )
+        )
+        .order_by(WorkspaceConnector.id)
+        .with_for_update(key_share=True, of=WorkspaceConnector)
+        .execution_options(populate_existing=True)
+    )
+
+
+async def _rekey_moved_connector_keys(
+    db: AsyncSession,
+    moved: list[Any],
+    connectors: dict[UUID, WorkspaceConnector],
+) -> None:
+    """Give each moved connector key a new secret and hand it to its connector.
+
+    ``moved`` rows are ``(workspace_id, owner, key id, public_id, connector_id,
+    old key_hash)``. The row keeps its id, name, owner (now the workspace's
+    owner) and expiry; its hash and prefix are replaced and its at-rest copy
+    is dropped, so the old secret stops verifying and nobody can read the new
+    one back. The connector stores the new secret (Fernet) and bumps
+    ``config_version`` when the key it stored is the moved one; a connector
+    whose stored key is another one (drift) is left as it was, which a
+    rotation already reports as needing a re-register.
+    """
+    from auth.api_keys import APIKeyManager
+    from services.operation_history_writer import record_operation
+    from utils.hashing import sha256_hex
+
+    now = utcnow()
+    for ws_id, owner, key_id, public_id, connector_id, old_hash in moved:
+        plaintext = APIKeyManager._generate_key()
+        await db.execute(
+            update(APIKey)
+            .where(APIKey.id == key_id)
+            .values(
+                key_hash=sha256_hex(plaintext),
+                key_prefix=plaintext[:16],
+                plaintext_encrypted=None,
+                hidden_at=func.coalesce(APIKey.hidden_at, now),
+                visibility_expires_at=None,
+                # Nobody else holds the new secret: the key is its new
+                # holder's own, whoever had been shown the old one.
+                issued_by_user_id=None,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        # The new secret's issue, by nobody (the departure): the listing of
+        # secrets handed to someone else (``cli.delegated_credentials``) sees
+        # this row was issued afresh to its holder.
+        record_operation(
+            db,
+            operation="credential.issued",
+            actor_user_id=None,
+            subject_user_id=owner,
+            workspace_id=ws_id,
+            target_id=public_id,
+            changed_fields=["credential"],
+            event_key=f"api-key:{public_id}:credential.issued:rekey:{sha256_hex(plaintext)[:16]}",
+        )
+        connector = connectors.get(connector_id)
+        if connector is None or connector.workspace_id != ws_id:
+            continue
+        try:
+            stored = connector.get_kmc_api_key()
+        except Exception:  # noqa: BLE001 - an undecryptable copy is drift too
+            stored = None
+        if not stored or sha256_hex(stored) != old_hash:
+            continue
+        connector.set_kmc_api_key(plaintext)
+        connector.config_version = connector.config_version + 1
+        record_operation(
+            db,
+            operation="integration.updated",
+            actor_user_id=None,
+            workspace_id=ws_id,
+            context_id=connector.context_id,
+            target_id=connector.id,
+            changed_fields=["credential"],
+            event_key=f"connector-update:{connector.id}:{connector.config_version}",
+        )
+    if moved:
+        await db.flush()
+
+
 async def reown_connector_keys(
     db: AsyncSession, user_id: str, *, workspace_id: UUID | None = None
 ) -> int:
@@ -330,16 +441,28 @@ async def settle_departing_credentials(
         "agents_suspended",
         "suspended_agent_ids",
     )
-    connector_keys = add(
+    connectors = {
+        c.id: c
+        for c in (
+            await db.execute(lock_connectors_stmt(user_id, workspace_id=workspace_id))
+        ).scalars()
+    }
+    moved = list(
         (
             await db.execute(
                 reown_connector_keys_stmt(user_id, workspace_id=workspace_id).returning(
-                    APIKey.workspace_id, APIKey.user_id
+                    APIKey.workspace_id,
+                    APIKey.user_id,
+                    APIKey.id,
+                    APIKey.public_id,
+                    APIKey.connector_id,
+                    APIKey.key_hash,
                 )
             )
-        ).all(),
-        "connector_api_keys_reowned",
+        ).all()
     )
+    connector_keys = add(((row[0], row[1]) for row in moved), "connector_api_keys_reowned")
+    await _rekey_moved_connector_keys(db, moved, connectors)
     agent_keys = add(
         (await db.execute(count_agent_keys_stmt(user_id, workspace_id=workspace_id))).all(),
         "agent_api_keys_deleted",

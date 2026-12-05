@@ -1010,4 +1010,7 @@ class MemberCredentialsService:
             "agent_id": str(api_key.agent_id) if api_key.agent_id else None,
             # #2299: the connector link classifies connector keys, not the name.
             "connector_id": str(api_key.connector_id) if api_key.connector_id else None,
+            # Issued by someone other than its holder: never reaches the
+            # holder's private contexts.
+            "issued_by_other": getattr(api_key, "issued_by_user_id", None) is not None,
         }

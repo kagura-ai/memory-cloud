@@ -2633,6 +2633,10 @@ class MemberAPIKeyResponse(BaseModel):
     # (``api_keys.connector_id``, #1952). The UI classifies connector keys by
     # this link, not by the ``connector:`` display name.
     connector_id: str | None = None
+    # The key was issued by an account other than its holder (a workspace
+    # owner provisioned it): it acts as the holder but never reaches the
+    # holder's private contexts. The holder can still revoke it.
+    issued_by_other: bool = False
 
 
 class MemberOAuthAppResponse(BaseModel):
@@ -2710,10 +2714,21 @@ class CreateAPIKeyRequest(BaseModel):
 class RegenerateAPIKeyResponse(BaseModel):
     """Response for API key regeneration.
 
-    Migration 034: Returns new plaintext key (shown once).
+    Migration 034: the key's owner gets the new plaintext key (shown once).
+    A workspace owner or admin acting on another member's key revokes it and
+    gets no key: ``status`` is ``revoked``, ``key`` is null, and ``key_id`` /
+    ``key_prefix`` name the revoked key. The member issues a new key.
     """
 
-    key: str
+    status: Literal["regenerated", "revoked"] = Field(
+        "regenerated",
+        description=(
+            "regenerated: the caller's own key was replaced and `key` holds the new "
+            "secret. revoked: another member's key was revoked; no key is returned "
+            "and the member issues a new one."
+        ),
+    )
+    key: str | None = Field(None, description="The new key (shown once); null when revoked")
     key_prefix: str
     key_id: str = Field(..., pattern=public_id_pattern(PublicIdPrefix.API_KEY))  # #1008: akey_...
 
@@ -2721,10 +2736,23 @@ class RegenerateAPIKeyResponse(BaseModel):
 class RegenerateOAuthSecretResponse(BaseModel):
     """Response for OAuth client secret regeneration.
 
-    Migration 034: Returns new plaintext secret (shown once).
+    Migration 034: the app's owner gets the new plaintext secret (shown once).
+    A workspace owner or admin acting on another member's app revokes its
+    secret and gets none: ``status`` is ``revoked`` and ``client_secret`` is
+    null. The member issues a new secret.
     """
 
-    client_secret: str
+    status: Literal["regenerated", "revoked"] = Field(
+        "regenerated",
+        description=(
+            "regenerated: the caller's own secret was replaced and `client_secret` "
+            "holds it. revoked: another member's secret stopped working; no secret "
+            "is returned and the member issues a new one."
+        ),
+    )
+    client_secret: str | None = Field(
+        None, description="The new secret (shown once); null when revoked"
+    )
     client_id: str
 
 

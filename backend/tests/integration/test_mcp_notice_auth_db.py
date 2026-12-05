@@ -122,3 +122,26 @@ async def test_the_flag_does_not_survive_into_the_next_request(db_session, conne
     assert get_mcp_notice_eligible() is True
     await _authenticate(db_session, bound)
     assert get_mcp_notice_eligible() is False
+
+
+@pytest.mark.asyncio
+async def test_a_key_issued_by_someone_else_is_never_eligible(db_session, connector_world) -> None:
+    from auth.agent_scope import set_agent_scope
+    from auth.api_keys import APIKeyManager
+
+    world = connector_world
+    owner = await world.user("owner")
+    member = await world.user("member")
+    ws = await world.workspace(owner, **{member: "member"})
+    plaintext, _ = await APIKeyManager(db_session).create_key(
+        name="service", user_id=member, workspace_id=ws.id, issued_by_user_id=owner
+    )
+    await db_session.commit()
+
+    try:
+        user_id = await _authenticate(db_session, plaintext)
+        assert user_id == member
+        assert get_mcp_notice_eligible() is False
+        assert notice_delivery_allowed(user_id) is False
+    finally:
+        set_agent_scope(None)

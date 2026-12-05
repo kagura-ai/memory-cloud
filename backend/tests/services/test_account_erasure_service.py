@@ -1557,13 +1557,14 @@ class TestErasureResiduals1365:
 
     @pytest.mark.asyncio
     async def test_sweep_pseudonymizes_all_authorship_columns(self):
-        """All 18 surviving-row authorship columns are swept, and the
+        """All 19 surviving-row authorship columns are swept, and the
         count is their sum (distinct per-column values pin the SUM).
 
         The last four (identity_id, ContextMember/WorkspaceMember.invited_by,
         WorkspaceInvitation.accepted_by) were added by the v0.54..v0.57 review
         (F7/F8/F9) — surviving-row identity links the earlier sweep missed."""
         from models.auth import (
+            APIKey,
             Context,
             ContextMember,
             ExternalAPIKey,
@@ -1605,6 +1606,8 @@ class TestErasureResiduals1365:
             # #2675: who published / unpublished a public MCP endpoint.
             (PublicMcpEndpoint, "created_by"): 17,
             (PublicMcpEndpoint, "revoked_by"): 18,
+            # Who issued another member's API key.
+            (APIKey, "issued_by_user_id"): 19,
         }
 
         async def _by_column(model, column, user_id):

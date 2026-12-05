@@ -2285,6 +2285,8 @@
     "publicBindWarning": "Anyone with this key can read the bound context publicly. The binding is immutable — revoke and create a new key to change it.",
     "publicBindBadge": "Public-bound",
     "publicBindBadgeTitle": "This key is attributed to one is_public=true context (per-key rate limit + audit).",
+    "issuedByOtherBadge": "Issued by another account",
+    "issuedByOtherBadgeTitle": "Another account issued this key for you, or was shown its secret. It acts as you in shared contexts but never reaches your private contexts. Revoke it if you do not use it.",
     "publicBindRevoke": "Revoke this public-bound key",
     "publicBindRevokeDesc": "This will permanently revoke the key. Anyone using it will immediately lose access to the bound public context. The context itself stays public — only this key's attributed access is removed.",
     "colDefaultContext": "Default context",
@@ -3124,8 +3126,8 @@
         "addonUpdateError": "Failed to update addons"
       },
       "eligibleOnGrant": {
-        "label": "Granted Max counts for kagura-public",
-        "description": "When an administrator grants the Max tier, the workspace counts for eligible_for=kagura-public only while this is on. A Max tier from billing always counts. The value is kept when the tier changes.",
+        "label": "Granted {plan} counts for kagura-public",
+        "description": "When an administrator grants the {plan} tier, the workspace counts for eligible_for=kagura-public only while this is on. A {plan} tier from billing always counts. The value is kept when the tier changes.",
         "billingNote": "This workspace's tier comes from billing: the value is kept but not used.",
         "loading": "Loading the permission…",
         "loadError": "Could not load the permission.",

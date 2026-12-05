@@ -1363,7 +1363,8 @@ changed, reset or removed, a Google / GitHub identity is linked or unlinked, an
 OAuth / MCP client is authorized (by consent when it grants something new — a
 first authorization, a broader scope, or a client changed since the last grant
 — and by device-flow approval every time), an API key is created or regenerated
-(connector write keys included), an OAuth client is registered or its secret
+(connector write keys included), an administrator revokes the member's API key
+or OAuth app secret, an OAuth client is registered or its secret
 regenerated, a provider sign-in changes the account's email address (the
 previous address is told), or a password sign-in with MFA fails the second
 factor until the account's sign-in budget is spent, the account owner is
@@ -1878,7 +1879,9 @@ private context another account wrote in (a linked author the hand-over could
 not pick, or a soft-deleted context) keeps other people's data, so it changes
 hands like a shared context. A connector's write target (connectors create
 theirs private) goes to its workspace's owner, who also takes the connector's
-key, on every path (#2420): administrative deletion hands it to the successor
+key, on every path (#2420). The key moves under a new secret: the connector
+stores it and its worker picks it up on its next config poll, and a copy of
+the old secret (the provisioning admin was shown it once) stops working. Administrative deletion hands the write target to the successor
 picked for a workspace the user owns and to the current owner elsewhere, and
 takes no selection for it. The `delete_admin` CLI uses the same handover and file cleanup as
 administrative user deletion. Every other context the admin created in a
@@ -5243,8 +5246,100 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    plan change audit log. A Max plan from billing is not affected.
 3. **Rollback.** `alembic downgrade f78_3091_store_turns` drops the three columns (and with them
    which workspaces were permitted); the previous release then counts every granted Max again.
+   From this release's head the command also downgrades `f80_key_issuer` and drops the key
+   marking with it (member credentials, item 6); there is no downgrade of f79 alone.
    A later re-upgrade runs the backfill again on the state at that time: every workspace then on
    a granted Max plan is permitted again, including one an administrator had cleared.
+
+### v0.196.0: member credentials
+
+1. **Migration `f80_key_issuer`** adds `api_keys.issued_by_user_id` (nullable, no default) and
+   fills it for existing keys (below). It takes a brief `ACCESS EXCLUSIVE` lock on `api_keys` for
+   the column and commits it before the backfill, which then takes row locks on the keys it marks
+   only; it reads `audit_logs`, `workspace_operation_history` and `workspace_connectors` without
+   locking them. Run it before the new code (`alembic upgrade head`); the previous release never
+   names the column.
+2. **Administrators revoke, members reissue.** "Regenerate" on another member's API key or OAuth
+   app secret (`.../members/{user_id}/credentials/api-key/regenerate`, `.../oauth/regenerate`)
+   revokes it and issues nothing (`"status": "revoked"`, secret `null`); the member is emailed and
+   creates the replacement. Revoking another member's OAuth app secret also ends the app's
+   grants in the same transaction: its pending authorization and device codes are deleted and
+   every access and refresh token it was issued is revoked. A member regenerating their own
+   secret leaves the app's tokens as they are. `rotate-kmc-key` returns the new connector key only to the key's owner
+   (`kmc_api_key_returned`); the worker gets it with its configuration.
+3. **Connector keys of a departing member** move to the workspace's owner under a new secret
+   (member removal, account erasure, administrative deletion, `delete_admin`): the connector's
+   `config_version` is bumped and its worker picks the key up on its next poll. A worker
+   configured with a static key instead of its config needs the new key from the key's owner.
+4. **Secrets handed out before the upgrade keep working until replaced** (in shared contexts; a
+   key the migration marks loses its holder's private contexts at once, item 5). List them once,
+   read only, with the upgrade time as the cut-off:
+
+   ```bash
+   python -m src.cli.delegated_credentials --before <upgrade time, ISO-8601>
+   python -m src.cli.delegated_credentials --workspace <uuid>   # one workspace
+   ```
+
+   Each line names the workspace, the holder, who was given the secret and the key prefix or
+   OAuth client id (never a secret). `issued_by_other`: the holder regenerates their own key, or,
+   for a connector key, its owner calls `rotate-kmc-key`; `connector_key_moved`: the key's owner
+   rotates it; `oauth_secret_issued_by_other`: the member regenerates the secret. The history it
+   reads exists from v0.154.0 on: a member whose key or OAuth secret an administrator regenerated
+   before that release should regenerate it too. Exit code 1 when anything is listed.
+5. **Keys issued by someone other than their holder reach no private context of the holder.**
+   A key a workspace owner mints for a member with an owner API key
+   (`POST .../members/{user_id}/credentials/api-keys`, service identities and agent workloads)
+   records the owner as its issuer. Such a key still acts as the member in shared contexts, but
+   the member's private contexts are out of its reach on every path (REST, MCP, connectors,
+   agent-bound keys in `shadow` and `enforce` mode, cross-context reads, a default context, an
+   identity link): they are not listed, read, written or exported, and the key cannot create a
+   context, make one private, mint keys or pass any owner/admin check (on MCP it acts as a member
+   at most: no connector, resource, agent or secret administration), even if the member is an
+   administrator or is promoted later. The member sees the key in
+   their list marked as issued by someone else (`issued_by_other`) and can revoke it; a key the
+   member regenerates themselves is theirs again. The migration marks existing keys from the
+   records that name an issuer: owner-provisioned keys (audit log), keys whose latest recorded
+   issue was by another account (operation history, from v0.154.0 on, including keys an
+   administrator regenerated and connector keys an administrator rotated before this release),
+   and a connector's first key held by someone other than the connector's provisioner with no
+   recorded issue. A key with no record stays as it was; the listing in item 4 shows what the
+   history names. A key an owner provisions, or an administrator regenerates, between the
+   migration and the new code is not marked: once the new code is up, run
+   `python -m src.cli.delegated_credentials --mark --before <cut-off>` with the time the last
+   instance of the previous release stopped serving as the cut-off (it reads issues recorded
+   before that time only, fills unmarked keys only and prints how many it marked; `--mark`
+   without `--before` is refused). A connector key that an administrator other than its holder
+   rotated through a new instance before that time is marked too: rotate it again.
+   - **Connectors.** Connectors create their write target as a private context. A connector key
+     the migration marks (an administrator rotated it, or it moved on its provisioner's
+     departure) stops writing there and recall answers "not found". After the upgrade, any
+     administrator rotates the connectors the listing of item 4 names or whose writes fail
+     (`rotate-kmc-key`); a key the new code rotates is its holder's own again, and its worker
+     picks it up with its configuration. To avoid the gap, the key's holder (`holder=` in the
+     listing) can rotate it before the migration: the listing ships with this release, so run
+     it from the new image, where it works before `alembic upgrade head`. A rotation by another
+     administrator under the previous release records that administrator as the issuer, and the
+     migration marks the new key.
+   - **Agent and service workloads.** One that needs its member's private context loses it: give
+     the agent a shared context, or let the member issue the key. One whose key belongs to an
+     administrator and that administers the workspace (connectors, agents, secrets, members)
+     gets 403: let the administrator issue the key themselves. In every shared context its
+     holder reaches, such a key acts as a member at most: it reads and writes memories as an
+     editor (a viewer stays a viewer), even where the holder owns the context as a context member
+     or administers the workspace, so deleting or merging a context, changing its summary, usage
+     guide, lock, public flag, resource id or an owner-only search setting, and managing its
+     members gets 403 (MCP: `permission_denied`). It registers no
+     secret recipient key either: the holder registers their own.
+6. **Rollback.** The previous release returns regenerated secrets to administrators again and
+   moves connector keys without a new secret; it ignores `issued_by_user_id`, so keys issued by
+   someone else reach their holder's private contexts again. Downgrading `f80_key_issuer`
+   (`alembic downgrade f79_3114_eligible_on_grant`; a downgrade to `f78_3091_store_turns` passes
+   through it) drops the column and the marking with it. After a rollback of the code only (the
+   schema kept), the keys the previous release issues are not marked: once the new code serves
+   again, repeat the `--mark --before` run of item 5 with the time the last instance of the
+   previous release stopped serving this time. After a schema downgrade, a later re-upgrade runs
+   the backfill again over every recorded issue, so a connector key another administrator
+   rotated under the new code is marked then: rotate it again.
 
 ## Observability API — Issue #2679
 

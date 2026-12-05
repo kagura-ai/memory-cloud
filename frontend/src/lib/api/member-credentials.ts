@@ -43,6 +43,10 @@ export interface MemberAPIKey {
   // #2299: set when the key is a connector's shared key (#1952). Classify
   // connector keys by this, never by the `connector:` display name.
   connector_id: string | null;
+  // The key was issued by another account (a workspace owner provisioned it
+  // for this member): it never reaches the member's private contexts. The
+  // member can still revoke it. Absent from older servers.
+  issued_by_other?: boolean;
 }
 
 export interface MemberOAuthApp {
@@ -86,14 +90,36 @@ export async function hideAPIKey(
 }
 
 /**
- * Regenerate a selected workspace API key (permission-based).
+ * Result of the member credential regenerate routes. Your own credential:
+ * `status: "regenerated"` with the new secret (shown once). Another member's
+ * credential (owner / admin): `status: "revoked"`, the secret is null and the
+ * member issues a new one themselves.
+ */
+export type CredentialRegenerateStatus = "regenerated" | "revoked";
+
+export interface RegenerateAPIKeyResult {
+  status: CredentialRegenerateStatus;
+  key: string | null;
+  key_prefix: string;
+  key_id: string;
+}
+
+export interface RegenerateOAuthSecretResult {
+  status: CredentialRegenerateStatus;
+  client_secret: string | null;
+  client_id: string;
+}
+
+/**
+ * Regenerate your own workspace API key, or revoke another member's
+ * (permission-based; no key is returned for another member's key).
  */
 export async function regenerateAPIKey(
   workspaceId: string,
   userId: string,
   keyId: string,
-): Promise<{ key: string; key_prefix: string; key_id: string }> {
-  return apiClient.post<{ key: string; key_prefix: string; key_id: string }>(
+): Promise<RegenerateAPIKeyResult> {
+  return apiClient.post<RegenerateAPIKeyResult>(
     `${credentialsPath(workspaceId, userId)}/api-key/regenerate?key_id=${encodeURIComponent(keyId)}`,
   );
 }
@@ -174,13 +200,14 @@ export async function hideOAuthClientSecret(clientId: string): Promise<void> {
 }
 
 /**
- * Regenerate OAuth client secret (Owner only)
+ * Regenerate your own OAuth client secret, or revoke another member's
+ * (no secret is returned for another member's app).
  */
 export async function regenerateOAuthSecret(
   workspaceId: string,
   userId: string,
-): Promise<{ client_secret: string; client_id: string }> {
-  return apiClient.post<{ client_secret: string; client_id: string }>(
+): Promise<RegenerateOAuthSecretResult> {
+  return apiClient.post<RegenerateOAuthSecretResult>(
     `${credentialsPath(workspaceId, userId)}/oauth/regenerate`,
   );
 }

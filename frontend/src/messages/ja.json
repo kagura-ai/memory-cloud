@@ -2285,6 +2285,8 @@
     "publicBindWarning": "このキーを持つ誰でも、紐付けられたコンテキストを公開アクセスできます。紐付けは変更不可です。変更するには revoke して新しいキーを作成してください。",
     "publicBindBadge": "公開バインド",
     "publicBindBadgeTitle": "このキーは1つの is_public=true コンテキストに紐付けられています（キー単位のレート制限+監査）。",
+    "issuedByOtherBadge": "他のアカウントが発行",
+    "issuedByOtherBadgeTitle": "他のアカウントがあなたのために発行した（またはシークレットを受け取った）キーです。共有コンテキストではあなたとして動作しますが、あなたのプライベートコンテキストには一切アクセスできません。使っていなければ取り消してください。",
     "publicBindRevoke": "この公開バインドキーを revoke",
     "publicBindRevokeDesc": "このキーを永久に失効させます。使用中のクライアントは紐付けられた公開コンテキストへのアクセスを即座に失います。コンテキスト自体は公開のままで、このキーの属性付きアクセスのみが解除されます。",
     "colDefaultContext": "デフォルトコンテキスト",
@@ -3101,8 +3103,8 @@
         "changedBy": "変更者",
         "reason": "理由",
         "emptyDescription": "ユーザーのページで行ったティア変更がここに表示されます。",
-        "permissionSet": "kagura-public の許可を設定(ティア変更なし)",
-        "permissionCleared": "kagura-public の許可を解除(ティア変更なし)"
+        "permissionSet": "kagura-public の許可を設定（ティア変更なし）",
+        "permissionCleared": "kagura-public の許可を解除（ティア変更なし）"
       },
       "changePlanDialog": {
         "title": "ティアを変更",
@@ -3124,8 +3126,8 @@
         "addonUpdateError": "アドオンの更新に失敗しました"
       },
       "eligibleOnGrant": {
-        "label": "付与した Max を kagura-public の対象にする",
-        "description": "管理者が Max ティアを付与したワークスペースは、これがオンの間だけ eligible_for=kagura-public の対象になります。課金による Max ティアは常に対象です。ティアが変わっても値は保持されます。",
+        "label": "付与した {plan} を kagura-public の対象にする",
+        "description": "管理者が {plan} ティアを付与したワークスペースは、これがオンの間だけ eligible_for=kagura-public の対象になります。課金による {plan} ティアは常に対象です。ティアが変わっても値は保持されます。",
         "billingNote": "このワークスペースのティアは課金によるものです。値は保持されますが使われません。",
         "loading": "許可を読み込み中…",
         "loadError": "許可を読み込めませんでした。",

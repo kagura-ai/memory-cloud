@@ -808,8 +808,9 @@ async def test_rotate_kmc_key_waits_for_a_concurrent_reown(committed_connector):
 
 @pytest.mark.asyncio
 async def test_concurrent_heals_mint_one_key(committed_connector):
-    """#2305 review: two heals of one connector queue on the heal lock; the
-    second finds the first's key and mints nothing."""
+    """#2305 review: two heals of one connector queue; the second waits on
+    the connector row, re-reads the key the first stored and rotates THAT key
+    (no second heal, no duplicate live key)."""
     import asyncio
 
     from models.auth import APIKey
@@ -831,9 +832,8 @@ async def test_concurrent_heals_mint_one_key(committed_connector):
         await asyncio.sleep(0.5)
         assert not task.done()
         await first.commit()
-        with pytest.raises(ValidationError, match="matches no active API key"):
-            await asyncio.wait_for(task, timeout=10)
-        await second.rollback()
+        again = await asyncio.wait_for(task, timeout=10)
+        await second.commit()
 
     async with c.maker() as db:
         rows = (
@@ -841,9 +841,13 @@ async def test_concurrent_heals_mint_one_key(committed_connector):
             .scalars()
             .all()
         )
-    assert len(rows) == 1
-    assert rows[0].user_id == c.owner_id
+    # the first heal's key, revoked by the second rotation, and its replacement
+    assert len(rows) == 2
+    live = [r for r in rows if r.revoked_at is None]
+    assert len(live) == 1 and live[0].user_id == c.owner_id
     assert rotated.key_owner_user_id == c.owner_id
+    assert again.key_owner_user_id == c.owner_id
+    assert again.config_version == rotated.config_version + 1
 
 
 @pytest.mark.asyncio

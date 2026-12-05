@@ -214,7 +214,12 @@ describe("member-credentials success paths", () => {
   });
 
   it("regenerateAPIKey sends the selected public id (#2379) and returns the key", async () => {
-    const result = { key: "replacement", key_prefix: "kag_", key_id: "akey_2" };
+    const result = {
+      status: "regenerated",
+      key: "replacement",
+      key_prefix: "kag_",
+      key_id: "akey_2",
+    };
     const fetchMock = respond(200, "OK", result);
     const keyId = "akey_0000000000000000000002";
     await expect(regenerateAPIKey("ws-1", "user-1", keyId)).resolves.toEqual(
@@ -227,8 +232,33 @@ describe("member-credentials success paths", () => {
     expect(init).toMatchObject({ method: "POST", credentials: "include" });
   });
 
+  it("regenerateAPIKey on another member's key returns no key", async () => {
+    const result = {
+      status: "revoked",
+      key: null,
+      key_prefix: "kag_",
+      key_id: "akey_0000000000000000000002",
+    };
+    respond(200, "OK", result);
+    const response = await regenerateAPIKey(
+      "ws-1",
+      "user-2",
+      "akey_0000000000000000000002",
+    );
+    expect(response.status).toBe("revoked");
+    expect(response.key).toBeNull();
+  });
+
+  it("regenerateOAuthSecret on another member's app returns no secret", async () => {
+    const result = { status: "revoked", client_secret: null, client_id: "c" };
+    respond(200, "OK", result);
+    const response = await regenerateOAuthSecret("ws-1", "user-2");
+    expect(response.status).toBe("revoked");
+    expect(response.client_secret).toBeNull();
+  });
+
   it("regenerateOAuthSecret returns the new secret", async () => {
-    const result = { client_secret: "s", client_id: "c" };
+    const result = { status: "regenerated", client_secret: "s", client_id: "c" };
     const fetchMock = respond(200, "OK", result);
     await expect(regenerateOAuthSecret("ws-1", "user-1")).resolves.toEqual(
       result,

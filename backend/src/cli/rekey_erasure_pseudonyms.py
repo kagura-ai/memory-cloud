@@ -160,6 +160,7 @@ from db.qdrant import (  # noqa: E402
 from models.agent import Agent, AgentContextBinding  # noqa: E402
 from models.analysis import MemoryAnalysis  # noqa: E402
 from models.auth import (  # noqa: E402
+    APIKey,
     AuditLog,
     Context,
     ContextMember,
@@ -277,6 +278,8 @@ SUB_COLUMNS: tuple[InstrumentedAttribute[Any], ...] = (
     WorkspaceMember.invited_by,
     WorkspaceInvitation.accepted_by,
     ObservationCredential.created_by,
+    # Who issued another member's API key.
+    APIKey.issued_by_user_id,
     PublicMcpEndpoint.created_by,
     PublicMcpEndpoint.revoked_by,
     SecretAccessLog.actor_user_id,

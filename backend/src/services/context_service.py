@@ -20,6 +20,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import ObjectDeletedError
 
+from auth.credential_delegation import credential_is_delegated
 from auth.workspace_roles import WorkspaceRole, reaches_context
 from config.constants import (
     ERASED_AUTHOR_EMBEDDING_ERROR,
@@ -38,11 +39,12 @@ from config.settings import get_settings
 from models.auth import Context, ContextMember, User, Workspace, WorkspaceMember
 from models.sleep import SleepMode
 from services.capacity_lock import CapacityPolicy
-from services.identity_link_service import is_same_owner, owned_by
+from services.identity_link_service import opens_private_context, owned_by
 from services.plan_seats import ensure_member_seated
 from services.workspace_slot_gate import SlotPolicy, ensure_slot_active
 from utils.datetime import utcnow
 from utils.exceptions import (
+    AuthorizationError,
     ConflictError,
     ExportTooLargeError,
     FeatureNotAvailableError,
@@ -398,6 +400,15 @@ class ContextService:
                         "Admins can create shared contexts."
                     )
 
+        # A key issued by someone other than its holder creates no context
+        # (contexts are created by owners and admins, which such a key never
+        # acts as), and so never a private one for its holder. After the role
+        # check, so a non-member learns nothing.
+        if credential_is_delegated():
+            raise AuthorizationError(
+                "This API key was issued by another account and cannot create contexts."
+            )
+
         # #2918: a slot-suspended workspace takes no new context, for any
         # credential (REST and MCP share this path). After the role check, so
         # a non-member learns nothing; before the capacity lock.
@@ -663,8 +674,9 @@ class ContextService:
 
         # Issue #165: Privacy check - private contexts are creator-only.
         # #1784: an account linked to the creator is checked as itself below.
-        if context.is_private and context.created_by != user_id:
-            if not await is_same_owner(self.db, user_id, context.created_by):
+        # A delegated API key opens no private context (``opens_private_context``).
+        if context.is_private and (context.created_by != user_id or credential_is_delegated()):
+            if not await opens_private_context(self.db, user_id, context.created_by):
                 raise NotFoundException("Context", str(context_id))
 
         # The member's context access list (Migration 042), for every caller
@@ -933,6 +945,13 @@ class ContextService:
             context.summary = summary
         if usage_guide is not None:
             context.usage_guide = usage_guide
+
+        # A key issued by someone other than its holder never makes a context
+        # private: the context would leave its own reach for its holder's.
+        if is_private and not context.is_private and credential_is_delegated():
+            raise AuthorizationError(
+                "This API key was issued by another account and cannot make a context private."
+            )
 
         # Migration 034: Handle privacy transition
         if is_private is not None and context.is_private != is_private:

@@ -39,7 +39,7 @@ API keys come in three scoping shapes:
 | Scope | Created via | Access | Issue |
 |---|---|---|---|
 | Owner-scoped | `POST /api/v1/config/api-keys` | All of the owner's contexts (current workspace) | — |
-| Workspace-scoped | `POST /api/v1/workspaces/{wsid}/members/{uid}/credentials/api-keys` | All contexts in one workspace | #169 |
+| Workspace-scoped | `POST /api/v1/workspaces/{wsid}/members/{uid}/credentials/api-keys` | All contexts in one workspace the holder reaches. A key a workspace owner mints for another member (with an owner API key) reaches none of that member's private contexts and is listed with `issued_by_other: true` | #169 |
 | Public-bound | Same as workspace-scoped, with `bound_context_id` in the body | One `is_public=true` context only — for attributed access to `/api/v1/public/{ctx}/*` (per-key rate limit, audit, independent revocation) | #626 |
 
 Public-bound keys are immutable: to change which context a key attributes to, revoke the key and create a new one. They cannot also be workspace-scoped (DB CHECK constraint).
@@ -1227,6 +1227,19 @@ A member's context access list and the contexts it can be given: every live shar
 }
 ```
 
+### POST /api/v1/workspaces/{workspace_id}/members/{user_id}/credentials/api-key/regenerate
+
+Session only. `key_id` (query, `akey_…`) selects the key; without it the member's newest active workspace key.
+
+- **Your own key** (`user_id` is you): the key is revoked and a replacement with the same name, bindings, default context and expiry is returned once: `{"status": "regenerated", "key": "kagura_…", "key_prefix": "…", "key_id": "akey_…"}`.
+- **Another member's key** (the workspace owner for an admin, member or viewer; an admin for a member or viewer): the key is revoked and **no key is issued**. A key acts as its owner, so a secret is never minted for someone else: `{"status": "revoked", "key": null, "key_prefix": "…", "key_id": "<the revoked key>"}`. The member creates a new key themselves. A slot suspension does not block this. The member is emailed that the key was revoked and by whom.
+
+A connector's key is `422` either way (rotate it through its connector).
+
+### POST /api/v1/workspaces/{workspace_id}/members/{user_id}/credentials/oauth/regenerate
+
+The same rule for the member's OAuth app in the workspace: for your own app a new secret is returned once (`{"status": "regenerated", "client_secret": "…", "client_id": "…"}`); for another member's app the current secret stops working, nothing is returned (`{"status": "revoked", "client_secret": null, "client_id": "…"}`) and the member generates a new secret themselves. In the same transaction the app's grants end: its pending authorization and device codes are deleted and every access and refresh token it was issued is revoked, so clients connected through the app must connect again. Regenerating your own secret leaves the app's tokens as they are.
+
 ---
 
 ## Agent Control Plane APIs (v0.49.0 preview)
@@ -1246,7 +1259,7 @@ Agents are workspace-scoped registry resources, not principals. Registry and bin
 | `DELETE /api/v1/agents/{agent_id}/bindings/{binding_id}` | Remove a binding |
 | `POST /api/v1/agents/{agent_id}/bootstrap` | Compose context info, pinned, optional trusted recall, upcoming, and state for session start |
 
-Owner-provisioned member keys are minted through `POST /api/v1/workspaces/{workspace_id}/members/{user_id}/credentials/api-keys`; supplying `agent_id` attaches the registered agent. Agent-bound keys for `suspended` or `retired` agents fail verification. In `enforce` mode, requests to unbound contexts use the same not-found shape as inaccessible contexts.
+Owner-provisioned member keys are minted through `POST /api/v1/workspaces/{workspace_id}/members/{user_id}/credentials/api-keys`; supplying `agent_id` attaches the registered agent. Such a key is issued by the owner, not by the member: it acts as the member but never reaches the member's private contexts (in `shadow` and `enforce` mode alike; a binding to one grants nothing), creates no context, mints no keys and manages nothing in the workspace. The member's credential list marks it `issued_by_other: true`. Agent-bound keys for `suspended` or `retired` agents fail verification. In `enforce` mode, requests to unbound contexts use the same not-found shape as inaccessible contexts.
 
 For registered ranking evaluations, the optional `recall_evaluation` object accepts a
 deterministic `seed`, an exact `exploration_floor`, and `candidate_pool_k` (1–100, at least
@@ -2101,7 +2114,7 @@ Set or clear the key's MCP default context ([#2129](https://github.com/kagura-ai
 { "default_context_id": "b3abeabe-7ab1-44bd-8e52-18a191bda66b" }
 ```
 
-`null` clears it. The context must be readable by the key's owner now, within the key's workspace scope; otherwise `404` `Context not found`. A public-bound or agent-bound key cannot carry one (`422`; an agent key uses its agent's default binding), and a revoked key is `400`. Returns the key in the list shape. The create, list and regenerate responses carry `default_context_id` and `default_context_name` (`null` when none is set or the owner can no longer read the context); regenerating a key keeps its default. A context in the trash stays the default (and is not readable) until it is restored or purged; purging clears it. A connector's shared key cannot carry one either (`422`), and it cannot be regenerated here or through the member credentials either (`422`, [#1952](https://github.com/kagura-ai/memory-cloud/issues/1952)): its connector holds the secret, so rotate it with `POST /api/v1/workspace-connectors/{connector_id}/rotate-kmc-key`.
+`null` clears it. The context must be readable by the key's owner now, within the key's workspace scope; otherwise `404` `Context not found`. A public-bound or agent-bound key cannot carry one (`422`; an agent key uses its agent's default binding), and a revoked key is `400`. Returns the key in the list shape. The create, list and regenerate responses carry `default_context_id` and `default_context_name` (`null` when none is set or the owner can no longer read the context); regenerating a key keeps its default. A context in the trash stays the default (and is not readable) until it is restored or purged; purging clears it. A connector's shared key cannot carry one either (`422`), and it cannot be regenerated here or through the member credentials either (`422`, [#1952](https://github.com/kagura-ai/memory-cloud/issues/1952)): its connector holds the secret, so rotate it with `POST /api/v1/workspace-connectors/{connector_id}/rotate-kmc-key`. That rotation returns the new key only to the key's owner; when someone else rotates it, `kmc_api_key` is `null` (`kmc_api_key_returned: false`) and the connector's worker receives the new key with its configuration.
 
 ---
 

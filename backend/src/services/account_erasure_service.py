@@ -2852,6 +2852,9 @@ class AccountErasureService:
             # #2679: who issued an observation credential of a workspace that
             # outlives the subject.
             (ObservationCredential, ObservationCredential.created_by),
+            # Who issued another member's API key: the pseudonym, never NULL,
+            # so the key stays one its holder did not issue.
+            (APIKey, APIKey.issued_by_user_id),
         )
         authorship_total = 0
         for model, column in authorship_sweeps:
@@ -3541,18 +3544,17 @@ class AccountErasureService:
         must survive but the personal-data link to the deleted user must
         not. The pseudonym itself is ``_pseudonym``'s.
 
-        ``contexts`` rows are reached through ``locked_ids`` (#2278), locked
-        in id order like every other multi-row write over that table (all of
-        them are held since the hand-over, so the re-lock is free).
+        ``contexts`` and ``api_keys`` rows are reached through ``locked_ids``
+        (#2278), locked in id order like every other multi-row write over
+        those tables (the contexts are held since the hand-over, so their
+        re-lock is free).
         ``synchronize_session="fetch"``: the hand-over loaded some of them
         into the session, which must not keep the raw sub.
         """
         statement = update(model).values({column: self._pseudonym(user_id)})
-        if model is Context:
+        if model is Context or model is APIKey:
             statement = statement.where(
-                Context.id.in_(
-                    locked_ids(Context, lambda row: (getattr(row, column.key) == user_id,))
-                )
+                model.id.in_(locked_ids(model, lambda row: (getattr(row, column.key) == user_id,)))
             ).execution_options(synchronize_session="fetch")
         else:
             statement = statement.where(column == user_id)

@@ -138,6 +138,24 @@ Guardrails, all enforced **before any write**:
 | `bound_context_id` absent (public-bound keys stay self-only) | 400 |
 | Key `name` unique among the target's **active** keys in this workspace | 400 (`ValueError` from `APIKeyManager.create_key`) |
 
+**What the key reaches.** The minted key records the owner as its issuer
+(`api_keys.issued_by_user_id`) and acts as the target member in the workspace with one
+exception: it never reaches the member's **private** contexts (nor anyone else's). They are
+not listed, read, written, exported or used as a default context, on REST and MCP, for a
+plain key and for an agent-bound key in `shadow` and `enforce` mode alike, and a binding to
+such a context grants nothing. The key also creates no context, makes none private, mints no
+further keys and passes no owner/admin check (`authorize_workspace_management` refuses it;
+on MCP it acts as a member at most, so connector, resource, agent-registry and secret
+administration refuse it too) and registers no secret recipient key, even if the member is
+promoted later. In every context it reaches it acts as a member at most: it reads and writes
+memories as an editor (a viewer stays a viewer) and has no context-owner rights, even where the
+member owns the context as a context member: it deletes and merges no context, changes no
+summary, usage guide, lock, public flag, resource id or owner-only search setting, and manages
+no context members. Give a workload the **shared** contexts it needs. The
+member sees the key in their credential list marked as issued by someone else
+(`issued_by_other: true`) and can revoke it; a key the member issues themselves has the full
+member scope.
+
 **Steps**
 
 1. Confirm the target's membership and role (owner session UI, or
@@ -171,7 +189,9 @@ Guardrails, all enforced **before any write**:
    `action = 'member_api_key_provisioned'`, `resource = 'api_key:<public id>'` (`akey_…`), and
    `user_metadata` carrying the acting owner key's prefix (`key_prefix`), the minted key's
    prefix (`minted_key_prefix`), and `expires_days`.
-3. Smoke-test the new key with a low-privilege read as the workload would.
+3. `GET .../credentials` lists the key with `issued_by_other: true`.
+4. Smoke-test the new key with a low-privilege read of a **shared** context as the workload
+   would (a private context of the member answers "not found").
 
 **Rollback**: revoke the freshly minted key (procedure 4). If the 201 response was lost
 before the plaintext reached the secret sink, there is deliberately no recovery — revoke and
@@ -352,7 +372,9 @@ by `backend/tests/auth/test_programmatic_workspace_auth.py`):
 - Session principals are untouched — but the session surface is **narrower** than the
   programmatic one. Per the session permission matrix (`check_can_manage`,
   `backend/src/services/member_credentials_service.py`), owners/admins retain
-  regenerate/revoke/delete on other members' keys plus self-mint; there is **no
+  revoke/delete on other members' keys plus self-mint ("regenerate" on another
+  member's key revokes it and issues nothing; the member creates the
+  replacement); there is **no
   cross-member mint** on the session path, and session self-mint does not accept
   `expires_days`. See section 6.2 for the full list of what a switched-off deployment
   gives up.

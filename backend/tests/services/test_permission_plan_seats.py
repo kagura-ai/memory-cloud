@@ -206,7 +206,8 @@ class TestContextRbac:
         ctx.created_by = "the-creators-other-account"
         service.db.execute.return_value.scalar_one_or_none.return_value = ctx
         with (
-            patch("services.permission_service.is_same_owner", AsyncMock(return_value=True)),
+            # The private-context gate asks through ``opens_private_context``.
+            patch("services.identity_link_service.is_same_owner", AsyncMock(return_value=True)),
             _seat(_refused()),
             pytest.raises(FeatureNotAvailableError) as exc,
         ):
