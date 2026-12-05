@@ -614,6 +614,14 @@ export function APIKeysTabPanel() {
           {t("setupKeyHint")}
         </span>
       )}
+      {apiKey.issued_by_other && (
+        <span
+          className="text-xs bg-sky-100 dark:bg-sky-900/30 text-sky-800 dark:text-sky-200 px-2 py-0.5 rounded border border-sky-200 dark:border-sky-800"
+          title={t("issuedByOtherBadgeTitle")}
+        >
+          {t("issuedByOtherBadge")}
+        </span>
+      )}
     </div>
   );
 

@@ -378,6 +378,7 @@ The control plane is a separate layer over the Agent Memory Substrate. The subst
 
 - **Agent Registry** — `agents` rows are workspace-scoped resources, not authentication principals. `active | suspended | retired` is a fail-closed lifecycle switch; `shadow | enforce` controls whether binding violations are observed or denied.
 - **Agent-bound member keys** — an owner-provisioned member key may carry `api_keys.agent_id`. It still authenticates as the member and keeps the same RBAC ceiling.
+- **Keys issued by someone else** — a key a workspace owner provisions for a member (plain or agent-bound) records the owner as its issuer. It acts as the member in shared contexts but never reaches the member's private contexts, creates no context and manages nothing; the member sees it marked as issued by someone else and can revoke it.
 - **Subtractive context bindings** — `agent_context_bindings` computes effective access as existing RBAC ∩ binding. A binding can never grant access. In `enforce` mode, an unbound context is denied with the same not-found shape used for inaccessible contexts.
 - **Composed bootstrap** — `get_agent_bootstrap` combines the context info, pinned memories, an optional trusted-only recall, upcoming time memories, and agent state. Components fail softly; identity and authorization fail closed.
 

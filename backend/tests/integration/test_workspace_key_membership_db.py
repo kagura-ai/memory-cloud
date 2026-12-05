@@ -37,6 +37,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from auth.api_keys import APIKeyManager
 from models.agent import Agent
 from models.auth import APIKey, Context, UsageStats, Workspace, WorkspaceMember
+from models.resource import WorkspaceConnector
 from services.plan_seats import member_seat_suspended
 from utils.datetime import utcnow
 
@@ -151,12 +152,19 @@ async def keys(connector_world, fernet_api_key_secret, async_engine):
     agent_id = agent.id
     x_id, no_row_id, one_seat_id, gone_id = x.id, no_row.id, one_seat.id, gone.id
     await w.db.commit()
-    # Removing the admin re-owns the live connector keys to the workspace owner.
+    # Removing the admin re-owns the live connector keys to the workspace owner,
+    # under a new secret the connector holds: the admin's copy stops working.
     await w.remove(x_id, admin2)
     reowned = await w.db.scalar(
         select(APIKey.user_id).where(APIKey.connector_id == reowned_connector_id)
     )
     assert reowned == owner
+    assert await APIKeyManager(w.db).verify_key(plain["connector_reowned_to_owner"]) is None
+    reowned_connector = await w.db.get(
+        WorkspaceConnector, reowned_connector_id, populate_existing=True
+    )
+    assert reowned_connector is not None
+    plain["connector_reowned_to_owner"] = reowned_connector.get_kmc_api_key()
     one_seat = await w.db.get(Workspace, one_seat_id)
     seat_row = await w.db.scalar(
         select(WorkspaceMember).where(

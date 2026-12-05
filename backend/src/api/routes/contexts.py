@@ -468,10 +468,15 @@ async def list_contexts(
     managed_modes = await management_modes(db, context_ids)
     live_public = await live_public_endpoint_context_ids(db, context_ids)
     linked_ids: frozenset[str] | None = None
+    from auth.credential_delegation import credential_is_delegated
+
+    delegated = credential_is_delegated()
     for context in contexts_list:
         # Issue #165: Privacy filtering
         # - Private contexts: Only show to creator
         # - Shared contexts: Show to all workspace members
+        if context.is_private and delegated:
+            continue  # A key issued by someone else lists no private context.
         if context.is_private and context.created_by != user_id:
             # #1784: a private context of an account linked to the caller is
             # the caller's own. Resolved once, and only when one shows up.

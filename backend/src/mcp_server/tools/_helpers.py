@@ -941,6 +941,15 @@ async def _get_workspace_member_role(
     # as the other plan pauses.
     if require_seat:
         await plan_seats.ensure_member_seated(db, workspace_id, member)
+    # A key issued by someone other than its holder never acts above the
+    # member role: every owner/admin gate that reads the role here (connector
+    # and resource setup, agent registry, secrets, context creation) refuses
+    # it, whatever role its holder has or is promoted to later.
+    from auth.credential_delegation import credential_is_delegated
+    from auth.workspace_roles import WorkspaceRole
+
+    if credential_is_delegated() and member.role in (WorkspaceRole.OWNER, WorkspaceRole.ADMIN):
+        return WorkspaceRole.MEMBER.value
     return member.role
 
 

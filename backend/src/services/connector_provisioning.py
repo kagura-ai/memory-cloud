@@ -1757,6 +1757,7 @@ class ConnectorProvisioningService:
         destination must pass the write path's own check for that user
         (``check_context_write``; ``ALLOWED``: this is configuration, not a
         memory write). The key itself is not changed or narrowed."""
+        from auth.credential_delegation import credential_delegated_as
         from services.capacity_lock import CapacityPolicy
         from services.permission_service import PermissionService
         from utils.exceptions import AuthorizationError
@@ -1764,24 +1765,29 @@ class ConnectorProvisioningService:
         targets = [r for r in routes if r.action == ROUTE and r.context_id is not None]
         if not targets:
             return
-        owner = await self._connector_key_owner(connector)
-        if owner is None:
+        key_holder = await self._connector_key_owner(connector)
+        if key_holder is None:
             raise ValidationError(
                 "This connector's write key matches no active API key; rotate it "
                 "before adding channel routes.",
                 field="channel_routes",
             )
+        owner, issued_by = key_holder
         permissions = PermissionService(self.db)
         for route in targets:
             if route.context_id is None:  # narrowed above; for the type checker
                 continue
             try:
-                await permissions.check_context_write(
-                    owner,
-                    route.context_id,
-                    capacity=CapacityPolicy.ALLOWED,
-                    key_workspace_id=connector.workspace_id,
-                )
+                # The check is the key's, not the configuring caller's: a key
+                # issued by someone other than its owner reaches no private
+                # context of the owner (``auth.credential_delegation``).
+                with credential_delegated_as(issued_by is not None):
+                    await permissions.check_context_write(
+                        owner,
+                        route.context_id,
+                        capacity=CapacityPolicy.ALLOWED,
+                        key_workspace_id=connector.workspace_id,
+                    )
             except (NotFoundException, AuthorizationError, FeatureNotAvailableError) as exc:
                 raise ValidationError(
                     f"channel_routes: channel {route.channel_id} cannot be routed there. "
@@ -1791,9 +1797,12 @@ class ConnectorProvisioningService:
                     channel_id=route.channel_id,
                 ) from exc
 
-    async def _connector_key_owner(self, connector: WorkspaceConnector) -> str | None:
-        """The user the connector's stored KMC key acts as: the owner of the
-        live ``api_keys`` row it hashes to (the row ``rotate_kmc_key``
+    async def _connector_key_owner(
+        self, connector: WorkspaceConnector
+    ) -> tuple[str, str | None] | None:
+        """The user the connector's stored KMC key acts as and the account
+        that issued it when that is someone else (``issued_by_user_id``): from
+        the live ``api_keys`` row it hashes to (the row ``rotate_kmc_key``
         revokes), or ``None`` when there is none or it cannot be read."""
         from models.auth import APIKey
         from utils.hashing import sha256_hex
@@ -1804,16 +1813,17 @@ class ConnectorProvisioningService:
             return None
         if not plaintext:
             return None
-        return (
+        row = (
             await self.db.execute(
-                select(APIKey.user_id).where(
+                select(APIKey.user_id, APIKey.issued_by_user_id).where(
                     APIKey.workspace_id == connector.workspace_id,
                     or_(APIKey.connector_id == connector.id, APIKey.connector_id.is_(None)),
                     APIKey.key_hash == sha256_hex(plaintext),
                     APIKey.revoked_at.is_(None),
                 )
             )
-        ).scalar_one_or_none()
+        ).one_or_none()
+        return None if row is None else (row[0], row[1])
 
     async def _replace_channel_routes(
         self, connector_id: UUID, workspace_id: UUID, routes: list[ChannelRouteInput]
@@ -1935,6 +1945,25 @@ class ConnectorProvisioningService:
                 )
             ).scalars()
         )
+        # A departure that held a candidate's lock has re-keyed the connector
+        # (``settle_departing_credentials``): re-read the stored key under the
+        # connector's row lock (users, then connector, then api_keys — the
+        # departure's order) so the rotation replaces the key it holds now.
+        connector = (
+            await self.db.execute(
+                select(WorkspaceConnector)
+                .where(WorkspaceConnector.id == connector_id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if connector is None:
+            raise NotFoundException("Connector", str(connector_id))
+        current_key = connector.get_kmc_api_key()
+        if not current_key:
+            raise ValidationError(
+                "Connector has no KMC write key; register with a write-target context first"
+            )
 
         # Locate the exact active APIKey row backing the stored key (matched by
         # key_hash, NOT name — create_key only enforces name uniqueness per

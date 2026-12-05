@@ -154,6 +154,20 @@ async def authorize_workspace_management(
                 "Owner-API-key member management is disabled on this deployment. "
                 "Use a workspace-owner session."
             )
+        # A key issued by someone other than its holder never manages a
+        # workspace (no further keys, no members): the permission service
+        # refuses it any owner/admin check as well.
+        from auth.credential_delegation import credential_is_delegated
+
+        if credential_is_delegated():
+            logger.warning(
+                "workspace_mgmt_delegated_key_denied",
+                user_id=user_id,
+                workspace_id=str(workspace_id),
+            )
+            raise AuthorizationError(
+                "This API key was issued by another account and cannot manage the workspace."
+            )
         key_workspace_id = user.get("api_key_workspace_id")
         if key_workspace_id is not None and key_workspace_id != workspace_id:
             # Uniform 404 — never reveal that the path workspace exists to a

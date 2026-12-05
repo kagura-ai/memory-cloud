@@ -114,16 +114,15 @@ async def default_context_workspace(
 
     from auth.workspace_roles import reaches_context
     from models.auth import Context, Workspace, WorkspaceMember
-    from services.identity_link_service import owned_by
+    from services.identity_link_service import private_context_visible
 
     row = (
         await db.execute(
             select(
                 Workspace,
                 WorkspaceMember,
-                (Context.is_private.is_(False) | owned_by(Context.created_by, user_id)).label(
-                    "readable"
-                ),
+                # A delegated API key binds to no private context.
+                private_context_visible(user_id).label("readable"),
             )
             .join(Workspace, Workspace.id == Context.workspace_id)
             .outerjoin(

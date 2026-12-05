@@ -455,10 +455,29 @@ class WorkspaceConnectorRuntimeUpdateResponse(BaseModel):
 
 
 class RotateKmcKeyResponse(TZAwareBaseModel):
-    """Response after rotating a connector's KMC write key. Shown exactly once."""
+    """Response after rotating a connector's KMC write key. Shown exactly once.
+
+    The key acts as its owner (a member of the workspace). It is returned only
+    when the caller is that owner; otherwise ``kmc_api_key`` is null and
+    ``kmc_api_key_returned`` false: the connector's worker picks the new key up
+    from its configuration, and nobody else receives it.
+    """
 
     connector_id: UUID
-    kmc_api_key: str = Field(..., description="New plaintext KMC write key; save immediately")
+    kmc_api_key: str | None = Field(
+        ...,
+        description=(
+            "New plaintext KMC write key; save immediately. Null when the key "
+            "belongs to another member (kmc_api_key_returned is false)."
+        ),
+    )
+    kmc_api_key_returned: bool = Field(
+        ...,
+        description=(
+            "False when the new key belongs to another member: it is delivered "
+            "to the connector's worker only."
+        ),
+    )
     kmc_api_key_expires_at: datetime
     config_version: int
 
@@ -1116,7 +1135,10 @@ async def rotate_connector_kmc_key(
 
     Revokes the current key immediately, mints a replacement with a 365-day
     expiry, and bumps ``config_version`` so the worker re-fetches on its next
-    poll. The new plaintext key is returned exactly once. It also mints a key,
+    poll. The new plaintext key is returned exactly once, and only to the
+    key's owner: a key owned by another member (the admin who registered the
+    connector, or the workspace owner) is delivered to the worker only and the
+    response carries ``kmc_api_key: null``. It also mints a key,
     under the workspace owner, for a connector whose key row is gone when no
     other active key is linked to it, and mints the replacement under the
     workspace owner when the key's owner is no longer a member (#2305).
@@ -1182,9 +1204,14 @@ async def rotate_connector_kmc_key(
         key_name=rotation.key_name,
         actor_user_id=user_id,
     )
+    # The key acts as its owner: only the owner receives it here. A rotation
+    # by anyone else still replaces it (the worker fetches the new one with
+    # its configuration), but the response carries no secret.
+    returned = rotation.key_owner_user_id == user_id
     return RotateKmcKeyResponse(
         connector_id=connector_id,
-        kmc_api_key=rotation.plaintext_kmc_api_key,
+        kmc_api_key=rotation.plaintext_kmc_api_key if returned else None,
+        kmc_api_key_returned=returned,
         kmc_api_key_expires_at=rotation.expires_at,
         config_version=rotation.config_version,
     )

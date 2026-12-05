@@ -380,6 +380,16 @@ CONDITIONAL_GATE_REVIEWED: dict[tuple[str, str], str] = {
     # #2930: with context_id, every key bound to the context, decided like the
     # mint (check_context_access, OWNER), which gates after the role decision.
     ("GET", "/api/v1/config/share-keys"): "no context_id: the caller's own keys",
+    # Another member's credential is revoked and nothing is issued: a
+    # revocation, never blocked (REVOCATION); the owner's own rotation is gated.
+    (
+        "POST",
+        "/api/v1/workspaces/{workspace_id}/members/{user_id}/credentials/api-key/regenerate",
+    ): "another member's key: revoke only (REVOCATION)",
+    (
+        "POST",
+        "/api/v1/workspaces/{workspace_id}/members/{user_id}/credentials/oauth/regenerate",
+    ): "another member's secret: revoke only (REVOCATION)",
 }
 
 # Where an exception route's own gate (or opt-out) lives when the handler does
@@ -417,6 +427,9 @@ REVOCATION_SITES: dict[tuple[str, str], int] = {
     # The owner-key branch (authorize_workspace_management) and the session branch.
     ("api.routes.member_credentials", "delete_api_key_by_id"): 2,
     ("api.routes.member_credentials", "delete_oauth_app"): 1,
+    # The branch that revokes another member's credential and issues nothing.
+    ("api.routes.member_credentials", "regenerate_api_key"): 1,
+    ("api.routes.member_credentials", "regenerate_oauth_secret"): 1,
     ("services.sync_installations", "revoke_authorization"): 1,
     # WorkspaceOwnerRevocation: the resource-token, observation-credential and
     # management-grant revoke routes.
@@ -459,6 +472,9 @@ POLICY_KEYWORD_SITES: dict[tuple[str, str], int] = {
     ("api.routes.member_credentials", "delete_api_key"): 1,
     ("api.routes.member_credentials", "delete_api_key_by_id"): 1,
     ("api.routes.member_credentials", "delete_oauth_app"): 1,
+    # REVOCATION in the branch that revokes another member's credential.
+    ("api.routes.member_credentials", "regenerate_api_key"): 1,
+    ("api.routes.member_credentials", "regenerate_oauth_secret"): 1,
     # policy=slot: the primitives hand their caller's policy on.
     ("services.context_service", "ContextService.get_context"): 1,
     ("services.permission_service", "PermissionService.check_workspace_access"): 1,

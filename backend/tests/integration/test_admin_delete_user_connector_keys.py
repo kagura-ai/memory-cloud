@@ -18,7 +18,13 @@ from auth.workspace_roles import WorkspaceRole
 from models.auth import User, Workspace
 from models.resource import WorkspaceConnector
 
-from ._connector_world import _key_rows, _live_connector_key, _without_owner
+from ._connector_world import (
+    _key_rows,
+    _live_connector_key,
+    _without_owner,
+    assert_rekeyed_for_owner,
+    connector_version,
+)
 
 _ADMIN = {"user_id": "admin-runner", "email": "admin-runner@example.com"}
 
@@ -37,7 +43,6 @@ class TestConnectorKeysSurviveAdminDelete:
     async def test_a_deleted_admins_connector_key_moves_to_the_owner(
         self, db_session: AsyncSession, connector_world
     ):
-        from auth.api_keys import APIKeyManager
         from services.connector_provisioning import ConnectorProvisioningService
 
         world = connector_world
@@ -50,6 +55,7 @@ class TestConnectorKeysSurviveAdminDelete:
         live_id = (await _live_connector_key(db_session, connector_id)).id
         personal_id = await world.personal_key(target, ws)
         before = (await _key_rows(db_session, [live_id]))[live_id]
+        version = await connector_version(db_session, connector_id)
 
         response = await _delete(db_session, target)
 
@@ -63,10 +69,9 @@ class TestConnectorKeysSurviveAdminDelete:
             await db_session.execute(select(User).where(User.user_id == target))
         ).scalar_one_or_none() is None
 
-        verified = await APIKeyManager(db_session).verify_key(provisioned.plaintext_kmc_api_key)
-        assert verified is not None
-        assert verified.user_id == owner
-        assert verified.is_connector_key is True
+        await assert_rekeyed_for_owner(
+            db_session, connector_id, provisioned.plaintext_kmc_api_key, owner, version
+        )
 
         again = await ConnectorProvisioningService(db_session).rotate_kmc_key(
             workspace_id=ws_id, connector_id=connector_id, user_id=owner

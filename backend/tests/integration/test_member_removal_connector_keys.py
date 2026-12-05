@@ -22,7 +22,13 @@ from models.auth import APIKey, WorkspaceMember
 from utils.datetime import to_naive_utc
 from utils.exceptions import ValidationError
 
-from ._connector_world import _key_rows, _live_connector_key, _without_owner
+from ._connector_world import (
+    _key_rows,
+    _live_connector_key,
+    _without_owner,
+    assert_rekeyed_for_owner,
+    connector_version,
+)
 
 
 def _removal_log(mock_logger) -> dict:
@@ -37,7 +43,6 @@ class TestConnectorKeysSurviveMemberRemoval:
     async def test_a_removed_admins_connector_key_moves_to_the_owner(
         self, db_session: AsyncSession, connector_world
     ):
-        from auth.api_keys import APIKeyManager
         from services.connector_provisioning import ConnectorProvisioningService
 
         world = connector_world
@@ -60,6 +65,7 @@ class TestConnectorKeysSurviveMemberRemoval:
         live_id = live.id
         personal_id = await world.personal_key(target, ws)
         before = (await _key_rows(db_session, [live_id]))[live_id]
+        version = await connector_version(db_session, connector_id)
 
         with patch("services.workspace_service.logger") as mock_logger:
             await world.remove(ws_id, target)
@@ -81,11 +87,11 @@ class TestConnectorKeysSurviveMemberRemoval:
             )
         ).scalar_one_or_none() is None
 
-        # the worker's stored plaintext still verifies, now as the owner
-        verified = await APIKeyManager(db_session).verify_key(rotated.plaintext_kmc_api_key)
-        assert verified is not None
-        assert verified.user_id == owner
-        assert verified.is_connector_key is True
+        # the removed admin's copy is dead; the connector holds a new key
+        # that acts as the owner (the worker picks it up on its next poll)
+        await assert_rekeyed_for_owner(
+            db_session, connector_id, rotated.plaintext_kmc_api_key, owner, version
+        )
 
         # and the owner can rotate it; the replacement stays the owner's
         again = await ConnectorProvisioningService(db_session).rotate_kmc_key(

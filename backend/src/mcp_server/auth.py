@@ -405,7 +405,15 @@ async def _verify_api_key(api_key: str) -> tuple[str, "UUID | None", "UUID | Non
         )
         # #2762: an agent-bound key has no person reading at session start,
         # and a connector key's owner is not the person on the other end.
-        _mcp_notice_eligible.set(not result.is_connector_key and result.agent_id is None)
+        # A key issued by someone other than its holder is not read by its
+        # holder either (``verify_api_key`` set the flag from this key).
+        from auth.credential_delegation import credential_is_delegated
+
+        _mcp_notice_eligible.set(
+            not result.is_connector_key
+            and result.agent_id is None
+            and not credential_is_delegated()
+        )
         # #2129: the key's default context, read from the row verify already
         # loaded. A connector's shared key never carries one: its owner is not
         # the person on the other end.

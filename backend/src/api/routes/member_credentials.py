@@ -7,6 +7,7 @@ Endpoints:
 - GET /workspaces/{workspace_id}/members/{user_id}/credentials
 - POST /workspaces/{workspace_id}/members/{user_id}/credentials/api-key/hide
 - POST /workspaces/{workspace_id}/members/{user_id}/credentials/api-key/regenerate
+  (your own key: a new key; another member's key: revoked, no key returned)
 - DELETE /workspaces/{workspace_id}/members/{user_id}/credentials/api-key
 - Similar for OAuth apps
 
@@ -160,6 +161,9 @@ def _minted_key_response(
         "agent_id": str(new_key.agent_id) if new_key.agent_id else None,
         # #2299: member mints never link a connector; kept for the shape.
         "connector_id": str(new_key.connector_id) if new_key.connector_id else None,
+        # Issued by someone other than its holder: never reaches the holder's
+        # private contexts.
+        "issued_by_other": getattr(new_key, "issued_by_user_id", None) is not None,
     }
 
 
@@ -302,6 +306,9 @@ async def _owner_provisioned_mint(
             # exists, same workspace, active) live in create_key and surface
             # as ValueError → 400 below.
             agent_id=data.agent_id,
+            # The owner receives the secret, not the member: the key acts as
+            # the member but never reaches the member's private contexts.
+            issued_by_user_id=caller_id,
         )
         # Force-hide immediately so plaintext is never re-revealed via GET, and
         # null the encrypted-at-rest copy too (Migration-035 zero-knowledge). The
@@ -543,18 +550,22 @@ async def regenerate_api_key(
         ),
     ] = None,
 ) -> RegenerateAPIKeyResponse:
-    """Regenerate API key (Permission-based).
+    """Regenerate your own API key, or revoke another member's (permission-based).
 
-    Creates a replacement for the selected active workspace key and revokes it.
-    Omitting ``key_id`` preserves the legacy newest-key behavior (#2379).
+    Your own key: creates a replacement for the selected active workspace key,
+    revokes the selected key and returns the new key once. Omitting ``key_id``
+    preserves the legacy newest-key behavior (#2379).
 
-    New permission hierarchy:
-    - Self: Always allowed
-    - Owner: Can regenerate admin/member/viewer's keys
-    - Admin: Can regenerate member/viewer's keys
+    Another member's key (the workspace owner: admin/member/viewer keys; an
+    admin: member/viewer keys): the selected key is revoked and nothing is
+    issued in its place. A key acts as its owner, so a secret minted for the
+    member never goes to someone else: the response carries
+    ``status="revoked"``, no ``key``, and the revoked key's id and prefix; the
+    member creates a new key themselves. Revoking is not blocked by a slot
+    suspension.
 
     The key owner is emailed a security notice; when an admin acted, it
-    names the admin (#1752).
+    names the admin (#1752) and says the key was revoked.
 
     Args:
         workspace_id: Workspace ID
@@ -566,7 +577,8 @@ async def regenerate_api_key(
         key_id: Public id of the selected key, or None for the legacy selection
 
     Returns:
-        New plaintext key (shown once)
+        The new plaintext key (shown once) for your own key; for another
+        member's key, the revoked key's id with ``status="revoked"`` and no key.
 
     Raises:
         HTTPException: If not authorized or key not found
@@ -575,8 +587,17 @@ async def regenerate_api_key(
     # Permission check: hierarchical
     service = MemberCredentialsService(db)
     await check_permission(service, user["user_id"], workspace_id, user_id, "regenerate")
-    # #2918: a slot-suspended workspace issues no new secret.
-    await ensure_slot_active(db, workspace_id, user_id=user["user_id"])
+    # Decided once: only the key's owner ever receives a new secret. Anyone
+    # else revokes the selected key and gets no key back.
+    revoke_only = user["user_id"] != user_id
+    # #2918: a slot-suspended workspace issues no new secret; revoking access
+    # is never blocked by a slot suspension.
+    if revoke_only:
+        await ensure_slot_active(
+            db, workspace_id, user_id=user["user_id"], policy=SlotPolicy.REVOCATION
+        )
+    else:
+        await ensure_slot_active(db, workspace_id, user_id=user["user_id"])
 
     from sqlalchemy import and_, or_, select
 
@@ -618,6 +639,19 @@ async def regenerate_api_key(
     if old_key.connector_id is not None:
         raise HTTPException(status_code=422, detail=CONNECTOR_KEY_REGENERATE_MESSAGE)
 
+    if revoke_only:
+        return await _revoke_member_key(
+            db,
+            old_key,
+            workspace_id=workspace_id,
+            user_id=user_id,
+            actor_user_id=user["user_id"],
+            request=request,
+            background_tasks=background_tasks,
+        )
+
+    from services.operation_history_writer import record_operation
+
     # Revoke old key
 
     old_key.revoked_at = utcnow()
@@ -640,8 +674,6 @@ async def regenerate_api_key(
 
     # Rotation changes the secret, not the binding or its exact expiration.
     new_key.expires_at = old_key.expires_at
-
-    from services.operation_history_writer import record_operation
 
     record_operation(
         db,
@@ -683,9 +715,66 @@ async def regenerate_api_key(
     )
 
     return RegenerateAPIKeyResponse(
+        status="regenerated",
         key=new_plaintext_key,
         key_prefix=new_key.key_prefix,
         key_id=new_key.public_id,
+    )
+
+
+async def _revoke_member_key(
+    db: AsyncSession,
+    old_key,
+    *,
+    workspace_id: UUID,
+    user_id: str,
+    actor_user_id: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+) -> RegenerateAPIKeyResponse:
+    """Revoke another member's key for ``regenerate_api_key``; issue nothing.
+
+    The key stays as a revoked row (``revoked_at``, at-rest plaintext
+    dropped), as the programmatic revoke keeps it. The member is told the
+    key was revoked and by whom; the response carries no secret.
+    """
+    from services.operation_history_writer import record_operation
+
+    old_key.revoked_at = utcnow()
+    apply_zero_knowledge_hide(old_key)
+    record_operation(
+        db,
+        operation="credential.revoked",
+        actor_user_id=actor_user_id,
+        workspace_id=workspace_id,
+        subject_user_id=user_id,
+        target_id=old_key.public_id,
+        context_id=old_key.bound_context_id,
+        changed_fields=["credential"],
+        event_key=f"api-key:{old_key.public_id}:credential.revoked",
+    )
+    await db.commit()
+    schedule_security_notification(
+        background_tasks,
+        user_id=user_id,
+        event=SecurityEvent.API_KEY_REVOKED,
+        request=request,
+        key_name=old_key.name,
+        actor_user_id=actor_user_id,
+    )
+    logger.info(
+        "member_api_key_revoked_by_admin",
+        key_id=old_key.id,
+        public_id=old_key.public_id,
+        actor_id=actor_user_id,
+        user_id=user_id,
+        workspace_id=str(workspace_id),
+    )
+    return RegenerateAPIKeyResponse(
+        status="revoked",
+        key=None,
+        key_prefix=old_key.key_prefix,
+        key_id=old_key.public_id,
     )
 
 
@@ -1378,17 +1467,22 @@ async def regenerate_oauth_secret(
     user: SessionUser,
     db: AsyncSession = Depends(get_db),
 ) -> RegenerateOAuthSecretResponse:
-    """Regenerate OAuth client secret (Permission-based).
+    """Regenerate your own OAuth client secret, or revoke another member's.
 
-    Migration 034: Generates new secret, updates hash.
+    Migration 034: your own app gets a new secret, returned once.
 
-    New permission hierarchy:
-    - Self: Always allowed
-    - Owner: Can regenerate admin/member/viewer's secrets
-    - Admin: Can regenerate member/viewer's secrets
+    Another member's app (the workspace owner: admin/member/viewer apps; an
+    admin: member/viewer apps): its secret stops working and no new secret is
+    issued to the caller. The stored hash is replaced by the hash of a value
+    nobody receives, and no copy is kept; in the same transaction the app's
+    pending authorization and device codes are deleted and every access and
+    refresh token it was issued is revoked. Regenerating your own secret
+    leaves the app's tokens as they are. The response carries
+    ``status="revoked"`` and no ``client_secret``. The member generates a new
+    secret themselves. Revoking is not blocked by a slot suspension.
 
     The app owner is emailed a security notice; when an admin acted, it
-    names the admin (#1752).
+    names the admin (#1752) and says the secret was revoked.
 
     Args:
         workspace_id: Workspace ID
@@ -1399,7 +1493,8 @@ async def regenerate_oauth_secret(
         db: Database session
 
     Returns:
-        New plaintext secret (shown once)
+        The new plaintext secret (shown once) for your own app; for another
+        member's app, ``status="revoked"`` and no secret.
 
     Raises:
         HTTPException: If not authorized or app not found
@@ -1416,8 +1511,16 @@ async def regenerate_oauth_secret(
 
     if not can_regenerate:
         raise AuthorizationError(message="Not authorized to regenerate OAuth secret")
-    # #2918: a slot-suspended workspace issues no new secret.
-    await ensure_slot_active(db, workspace_id, user_id=user["user_id"])
+    # Decided once: only the app's owner ever receives a new secret.
+    revoke_only = user["user_id"] != user_id
+    # #2918: a slot-suspended workspace issues no new secret; revoking access
+    # is never blocked by a slot suspension.
+    if revoke_only:
+        await ensure_slot_active(
+            db, workspace_id, user_id=user["user_id"], policy=SlotPolicy.REVOCATION
+        )
+    else:
+        await ensure_slot_active(db, workspace_id, user_id=user["user_id"])
 
     import hashlib
     import secrets
@@ -1441,6 +1544,55 @@ async def regenerate_oauth_secret(
     if not oauth_app:
         raise HTTPException(status_code=404, detail="OAuth app not found")
 
+    from services.operation_history_writer import record_operation
+
+    if revoke_only:
+        # The app's grants end with its secret, in the same transaction: the
+        # pending codes go and every access and refresh token it was issued is
+        # revoked, so nothing obtained with the old secret keeps working. First,
+        # before the app row changes: it locks the users rows, then the grant
+        # rows, the order account erasure takes them in.
+        from services.oauth_grant_revocation import revoke_client_grants
+
+        revoked_grants = await revoke_client_grants(db, oauth_app.client_id)
+        # The hash of a value that is never kept or returned: the old secret
+        # stops working and no working secret exists until the member makes one.
+        oauth_app.client_secret_hash = hashlib.sha256(
+            secrets.token_urlsafe(32).encode()
+        ).hexdigest()
+        oauth_app.hidden_at = utcnow()
+        oauth_app.visibility_expires_at = None
+        oauth_app.plaintext_secret_encrypted = None
+        record_operation(
+            db,
+            operation="credential.revoked",
+            actor_user_id=user["user_id"],
+            workspace_id=workspace_id,
+            subject_user_id=user_id,
+            target_id=oauth_app.client_id,
+            changed_fields=["credential"],
+        )
+        await db.commit()
+        schedule_security_notification(
+            background_tasks,
+            user_id=user_id,
+            event=SecurityEvent.OAUTH_SECRET_REVOKED,
+            request=request,
+            client_name=oauth_app.client_name,
+            actor_user_id=user["user_id"],
+        )
+        logger.info(
+            "member_oauth_secret_revoked_by_admin",
+            client_id=oauth_app.client_id,
+            actor_id=user["user_id"],
+            user_id=user_id,
+            tokens_revoked=revoked_grants.tokens,
+            codes_deleted=revoked_grants.authorization_codes + revoked_grants.device_codes,
+        )
+        return RegenerateOAuthSecretResponse(
+            status="revoked", client_secret=None, client_id=oauth_app.client_id
+        )
+
     # Generate new secret
     new_secret = secrets.token_urlsafe(32)
     new_secret_hash = hashlib.sha256(new_secret.encode()).hexdigest()
@@ -1455,8 +1607,6 @@ async def regenerate_oauth_secret(
     oauth_app.hidden_at = None  # Make visible
     oauth_app.visibility_expires_at = utcnow() + timedelta(minutes=10)  # 10 minutes
     oauth_app.plaintext_secret_encrypted = plaintext_secret_encrypted  # Migration 035
-
-    from services.operation_history_writer import record_operation
 
     record_operation(
         db,
@@ -1484,6 +1634,7 @@ async def regenerate_oauth_secret(
     )
 
     return RegenerateOAuthSecretResponse(
+        status="regenerated",
         client_secret=new_secret,
         client_id=oauth_app.client_id,
     )

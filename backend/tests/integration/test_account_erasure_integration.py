@@ -62,6 +62,8 @@ from ._connector_world import (
     _key_rows,
     _live_connector_key,
     _without_owner,
+    assert_rekeyed_for_owner,
+    connector_version,
 )
 
 # ---------------------------------------------------------------------------
@@ -2863,7 +2865,6 @@ class TestConnectorKeysSurviveErasure:
     async def test_an_admins_connector_key_moves_to_the_owner(
         self, db_session: AsyncSession, connector_world, patched_external_stores
     ):
-        from auth.api_keys import APIKeyManager
         from services.connector_provisioning import ConnectorProvisioningService
 
         world = connector_world
@@ -2887,6 +2888,7 @@ class TestConnectorKeysSurviveErasure:
         personal_id = await world.personal_key(target, ws)
         before = (await _key_rows(db_session, [live_id]))[live_id]
         ws_id = ws.id
+        version = await connector_version(db_session, connector_id)
 
         counts = await world.erase(target)
 
@@ -2899,11 +2901,11 @@ class TestConnectorKeysSurviveErasure:
         assert counts["connector_api_keys_reowned"] == 1
         assert counts["api_keys"] == 2
 
-        # the worker's stored plaintext still verifies, now as the owner
-        verified = await APIKeyManager(db_session).verify_key(rotated.plaintext_kmc_api_key)
-        assert verified is not None
-        assert verified.user_id == owner
-        assert verified.is_connector_key is True
+        # the erased admin's copy is dead; the connector holds a new key
+        # that acts as the owner
+        await assert_rekeyed_for_owner(
+            db_session, connector_id, rotated.plaintext_kmc_api_key, owner, version
+        )
 
         # and the owner can rotate it; the replacement stays the owner's
         again = await ConnectorProvisioningService(db_session).rotate_kmc_key(

@@ -46,6 +46,7 @@
           "default_context_name": {},
           "expires_at": {},
           "id": {},
+          "issued_by_other": {},
           "key_prefix": {},
           "last_used_at": {},
           "name": {},
@@ -72,6 +73,7 @@
           "default_context_name": {},
           "expires_at": {},
           "id": {},
+          "issued_by_other": {},
           "key_prefix": {},
           "last_used_at": {},
           "name": {},
@@ -7774,6 +7776,10 @@
           "is_visible": {
             "type": "boolean"
           },
+          "issued_by_other": {
+            "default": false,
+            "type": "boolean"
+          },
           "key_prefix": {
             "type": "string"
           },
@@ -11732,7 +11738,14 @@
       "RegenerateAPIKeyResponse": {
         "properties": {
           "key": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "key_id": {
             "pattern": "^akey_[0-9A-Za-z]{22}$",
@@ -11740,10 +11753,17 @@
           },
           "key_prefix": {
             "type": "string"
+          },
+          "status": {
+            "default": "regenerated",
+            "enum": [
+              "regenerated",
+              "revoked"
+            ],
+            "type": "string"
           }
         },
         "required": [
-          "key",
           "key_id",
           "key_prefix"
         ],
@@ -11755,12 +11775,26 @@
             "type": "string"
           },
           "client_secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "default": "regenerated",
+            "enum": [
+              "regenerated",
+              "revoked"
+            ],
             "type": "string"
           }
         },
         "required": [
-          "client_id",
-          "client_secret"
+          "client_id"
         ],
         "type": "object"
       },
@@ -12768,13 +12802,15 @@
           "config_version": {},
           "connector_id": {},
           "kmc_api_key": {},
-          "kmc_api_key_expires_at": {}
+          "kmc_api_key_expires_at": {},
+          "kmc_api_key_returned": {}
         },
         "required": [
           "config_version",
           "connector_id",
           "kmc_api_key",
-          "kmc_api_key_expires_at"
+          "kmc_api_key_expires_at",
+          "kmc_api_key_returned"
         ],
         "type": "object"
       },

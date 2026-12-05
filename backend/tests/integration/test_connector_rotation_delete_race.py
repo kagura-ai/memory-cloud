@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from api.routes.admin import delete_user
 from auth.api_keys import APIKeyManager
 from models.auth import APIKey
+from models.resource import WorkspaceConnector
 from services.connector_key_ownership import settle_departing_credentials
 from services.connector_provisioning import ConnectorProvisioningService
 from services.workspace_service import WorkspaceService
@@ -103,7 +104,7 @@ async def test_rotation_waits_across_reown_and_delete(db_session, connector_worl
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["admin", "member"])
-async def test_deletion_waits_for_rotation_and_reowns_the_replacement(
+async def test_deletion_waits_for_rotation_and_rekeys_the_replacement(
     db_session, connector_world, operation
 ):
     world = connector_world
@@ -145,5 +146,11 @@ async def test_deletion_waits_for_rotation_and_reowns_the_replacement(
         if task is not None and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    verified = await APIKeyManager(db_session).verify_key(result.plaintext_kmc_api_key)
+    # the departure re-keyed the replacement: the rotator's copy is dead, the
+    # connector holds a new key that acts as the owner
+    manager = APIKeyManager(db_session)
+    assert await manager.verify_key(result.plaintext_kmc_api_key) is None
+    connector = await db_session.get(WorkspaceConnector, connector_id, populate_existing=True)
+    assert connector is not None
+    verified = await manager.verify_key(connector.get_kmc_api_key())
     assert verified is not None and verified.user_id == owner
