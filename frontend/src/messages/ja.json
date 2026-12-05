@@ -3103,8 +3103,8 @@
         "changedBy": "変更者",
         "reason": "理由",
         "emptyDescription": "ユーザーのページで行ったティア変更がここに表示されます。",
-        "permissionSet": "kagura-public の許可を設定(ティア変更なし)",
-        "permissionCleared": "kagura-public の許可を解除(ティア変更なし)"
+        "permissionSet": "kagura-public の許可を設定（ティア変更なし）",
+        "permissionCleared": "kagura-public の許可を解除（ティア変更なし）"
       },
       "changePlanDialog": {
         "title": "ティアを変更",
@@ -3126,8 +3126,8 @@
         "addonUpdateError": "アドオンの更新に失敗しました"
       },
       "eligibleOnGrant": {
-        "label": "付与した Max を kagura-public の対象にする",
-        "description": "管理者が Max ティアを付与したワークスペースは、これがオンの間だけ eligible_for=kagura-public の対象になります。課金による Max ティアは常に対象です。ティアが変わっても値は保持されます。",
+        "label": "付与した {plan} を kagura-public の対象にする",
+        "description": "管理者が {plan} ティアを付与したワークスペースは、これがオンの間だけ eligible_for=kagura-public の対象になります。課金による {plan} ティアは常に対象です。ティアが変わっても値は保持されます。",
         "billingNote": "このワークスペースのティアは課金によるものです。値は保持されますが使われません。",
         "loading": "許可を読み込み中…",
         "loadError": "許可を読み込めませんでした。",

@@ -34,7 +34,9 @@ vi.mock("next-intl", () => ({
   useLocale: () => "en",
 }));
 
-const LABEL = "admin.plans.eligibleOnGrant.label";
+// The strings name the top tier by the label the dialog shows for it.
+const PLAN_LABEL = "Top";
+const LABEL = `admin.plans.eligibleOnGrant.label {"plan":"${PLAN_LABEL}"}`;
 
 function row(over: Record<string, unknown> = {}) {
   return {
@@ -48,7 +50,13 @@ function row(over: Record<string, unknown> = {}) {
 }
 
 function renderControl() {
-  render(<EligibleOnGrantControl workspaceId="ws-1" workspaceName="Granted" />);
+  render(
+    <EligibleOnGrantControl
+      workspaceId="ws-1"
+      workspaceName="Granted"
+      planLabel={PLAN_LABEL}
+    />,
+  );
 }
 
 async function loadedSwitch() {
@@ -76,6 +84,12 @@ describe("EligibleOnGrantControl", () => {
     const toggle = await loadedSwitch();
     expect(toggle).toHaveAttribute("aria-checked", "true");
     expect(mockGet).toHaveBeenCalledWith("ws-1");
+    expect(screen.getByText(LABEL, { selector: "label" })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        `admin.plans.eligibleOnGrant.description {"plan":"${PLAN_LABEL}"}`,
+      ),
+    ).toBeInTheDocument();
     expect(
       screen.queryByText("admin.plans.eligibleOnGrant.loading"),
     ).toBeNull();

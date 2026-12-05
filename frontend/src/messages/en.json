@@ -3126,8 +3126,8 @@
         "addonUpdateError": "Failed to update addons"
       },
       "eligibleOnGrant": {
-        "label": "Granted Max counts for kagura-public",
-        "description": "When an administrator grants the Max tier, the workspace counts for eligible_for=kagura-public only while this is on. A Max tier from billing always counts. The value is kept when the tier changes.",
+        "label": "Granted {plan} counts for kagura-public",
+        "description": "When an administrator grants the {plan} tier, the workspace counts for eligible_for=kagura-public only while this is on. A {plan} tier from billing always counts. The value is kept when the tier changes.",
         "billingNote": "This workspace's tier comes from billing: the value is kept but not used.",
         "loading": "Loading the permission…",
         "loadError": "Could not load the permission.",

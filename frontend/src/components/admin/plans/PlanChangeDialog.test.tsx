@@ -12,7 +12,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PLAN_TIER_ORDER } from "@/lib/utils/planLabel";
+import { PLAN_TIER_ORDER, planLabelFromEnv } from "@/lib/utils/planLabel";
 
 import { PlanChangeDialog } from "./PlanChangeDialog";
 
@@ -187,8 +187,11 @@ describe("PlanChangeDialog", () => {
 
   it("shows the eligible_on_grant permission next to the plan grant (#3114)", async () => {
     renderDialog();
+    // The switch names the top tier by the label the tier list shows for it.
     const toggle = await screen.findByRole("switch", {
-      name: "admin.plans.eligibleOnGrant.label",
+      name: `admin.plans.eligibleOnGrant.label ${JSON.stringify({
+        plan: planLabelFromEnv("promax", "en"),
+      })}`,
     });
     await waitFor(() => expect(toggle).not.toBeDisabled());
     expect(mockGetAdminWorkspacePlan).toHaveBeenCalledWith("ws-pro");

@@ -17,7 +17,15 @@ from services.operation_history_writer import record_operation
 from utils.datetime import utcnow
 
 
-def _issue(db, workspace_id, target_id: str, actor: str | None, subject: str, op: str = "issued"):
+def _issue(
+    db,
+    workspace_id,
+    target_id: str,
+    actor: str | None,
+    subject: str,
+    op: str = "issued",
+    at: datetime | None = None,
+):
     record_operation(
         db,
         operation=f"credential.{op}",
@@ -25,6 +33,7 @@ def _issue(db, workspace_id, target_id: str, actor: str | None, subject: str, op
         subject_user_id=subject,
         workspace_id=workspace_id,
         target_id=target_id,
+        at=at,
         event_key=f"test:{target_id}:{op}:{uuid4().hex}",
     )
 
@@ -142,3 +151,58 @@ async def test_a_departure_rekey_ends_the_listing_of_a_moved_connector_key(
     await world.remove(ws_id, admin)
 
     assert await find_delegated_credentials(world.db, workspace_id=ws_id) == []
+
+
+@pytest.mark.asyncio
+async def test_before_judges_the_newest_event_not_the_newest_before_the_cut_off(
+    connector_world, fernet_api_key_secret, oauth_apps
+):
+    """A credential handed over before the cut-off and fixed after it is not
+    listed with ``--before``: the cut-off applies to its newest event (as the
+    marking statement does), not to the events the ranking sees."""
+    world = connector_world
+    db = world.db
+    owner = await world.user("dc-owner")
+    admin = await world.user("dc-admin")
+    member = await world.user("dc-member")
+    ws = await world.workspace(owner, **{admin: "admin", member: "member"})
+    ws_id = ws.id
+    cut_off = datetime.now(UTC) - timedelta(hours=1)
+    handed_at = cut_off - timedelta(hours=1)
+
+    # an API key an admin issued before the cut-off, re-keyed in place by a
+    # departure (issue by nobody, same public id) after it: not listed
+    _, rekeyed = await APIKeyManager(db).create_key(
+        name="rekeyed", user_id=member, workspace_id=ws_id
+    )
+    _issue(db, ws_id, rekeyed.public_id, admin, member, at=handed_at)
+    _issue(db, ws_id, rekeyed.public_id, None, member)
+    # an API key an admin issued before the cut-off and nothing since: listed
+    _, handed = await APIKeyManager(db).create_key(
+        name="handed", user_id=member, workspace_id=ws_id
+    )
+    _issue(db, ws_id, handed.public_id, admin, member, at=handed_at)
+
+    # an OAuth app whose secret an admin issued before the cut-off and its
+    # member regenerated after it: not listed
+    fixed_app = f"oc-{uuid4().hex[:10]}"
+    db.add(
+        OAuth2Client(
+            client_id=fixed_app,
+            client_secret_hash=hashlib.sha256(b"x").hexdigest(),
+            client_name=fixed_app,
+            owner_id=member,
+            workspace_id=ws_id,
+            redirect_uris=["https://example.com/callback"],
+        )
+    )
+    oauth_apps.append(fixed_app)
+    await db.flush()
+    _issue(db, ws_id, fixed_app, admin, member, at=handed_at)
+    _issue(db, ws_id, fixed_app, member, member)
+    await db.commit()
+
+    found = await find_delegated_credentials(db, workspace_id=ws_id, before=cut_off)
+
+    listed = {(c.reason, c.credential.split("(")[-1].rstrip(")")) for c in found}
+    assert listed == {("issued_by_other", handed.public_id)}

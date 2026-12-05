@@ -26,8 +26,11 @@ locked.
 Order: migration before the new code (the model maps the column). The previous
 release never names the column. A key an owner provisions, or an administrator
 regenerates, between this migration and the new code is not marked: run
-``python -m src.cli.delegated_credentials --mark --before <new code time>``
-once after the new code is up.
+``python -m src.cli.delegated_credentials --mark --before <cut-off>`` once
+after the new code is up, the cut-off being the time the last instance of the
+previous release stopped serving (repeat it after a rollback of the code only
+and a re-upgrade). A re-upgrade after a downgrade of this revision runs the
+backfill again over every recorded issue.
 
 Re-runnable (``IF NOT EXISTS``, the backfill fills ``NULL`` values only).
 

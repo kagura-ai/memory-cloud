@@ -5246,6 +5246,8 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    plan change audit log. A Max plan from billing is not affected.
 3. **Rollback.** `alembic downgrade f78_3091_store_turns` drops the three columns (and with them
    which workspaces were permitted); the previous release then counts every granted Max again.
+   From this release's head the command also downgrades `f80_key_issuer` and drops the key
+   marking with it (member credentials, item 6); there is no downgrade of f79 alone.
    A later re-upgrade runs the backfill again on the state at that time: every workspace then on
    a granted Max plan is permitted again, including one an administrator had cleared.
 
@@ -5303,15 +5305,21 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    recorded issue. A key with no record stays as it was; the listing in item 4 shows what the
    history names. A key an owner provisions, or an administrator regenerates, between the
    migration and the new code is not marked: once the new code is up, run
-   `python -m src.cli.delegated_credentials --mark --before <time the new code went live>` (it
-   reads issues recorded before that time only, fills unmarked keys only and prints how many it
-   marked; `--mark` without `--before` is refused).
+   `python -m src.cli.delegated_credentials --mark --before <cut-off>` with the time the last
+   instance of the previous release stopped serving as the cut-off (it reads issues recorded
+   before that time only, fills unmarked keys only and prints how many it marked; `--mark`
+   without `--before` is refused). A connector key that an administrator other than its holder
+   rotated through a new instance before that time is marked too: rotate it again.
    - **Connectors.** Connectors create their write target as a private context. A connector key
      the migration marks (an administrator rotated it, or it moved on its provisioner's
-     departure) stops writing there and recall answers "not found". Before the upgrade, run the
-     listing of item 4 and rotate every connector key it names (`rotate-kmc-key`, any
-     administrator); after it, rotate the connectors whose writes fail. A rotated key is its
-     holder's own again; its worker picks it up with its configuration.
+     departure) stops writing there and recall answers "not found". After the upgrade, any
+     administrator rotates the connectors the listing of item 4 names or whose writes fail
+     (`rotate-kmc-key`); a key the new code rotates is its holder's own again, and its worker
+     picks it up with its configuration. To avoid the gap, the key's holder (`holder=` in the
+     listing) can rotate it before the migration: the listing ships with this release, so run
+     it from the new image, where it works before `alembic upgrade head`. A rotation by another
+     administrator under the previous release records that administrator as the issuer, and the
+     migration marks the new key.
    - **Agent and service workloads.** One that needs its member's private context loses it: give
      the agent a shared context, or let the member issue the key. One whose key belongs to an
      administrator and that administers the workspace (connectors, agents, secrets, members)
@@ -5326,7 +5334,12 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    moves connector keys without a new secret; it ignores `issued_by_user_id`, so keys issued by
    someone else reach their holder's private contexts again. Downgrading `f80_key_issuer`
    (`alembic downgrade f79_3114_eligible_on_grant`; a downgrade to `f78_3091_store_turns` passes
-   through it) drops the column and the marking with it.
+   through it) drops the column and the marking with it. After a rollback of the code only (the
+   schema kept), the keys the previous release issues are not marked: once the new code serves
+   again, repeat the `--mark --before` run of item 5 with the time the last instance of the
+   previous release stopped serving this time. After a schema downgrade, a later re-upgrade runs
+   the backfill again over every recorded issue, so a connector key another administrator
+   rotated under the new code is marked then: rotate it again.
 
 ## Observability API — Issue #2679
 

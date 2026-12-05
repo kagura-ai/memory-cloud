@@ -35,7 +35,7 @@ The response carries `client_id` and `client_secret`. The secret is shown once (
 
 ### Who should own the client
 
-The client belongs to the account that created it (`owner_id`) and to that account's workspace at the time (`workspace_id`). That account edits it; that workspace's owner (and its admins, when the account is a member or viewer there) can also regenerate its secret or delete it from the member's credentials. Create it from an **operator account** (a shared, role-owned account, not a personal one) that owns the workspace it is created in, so that no other member can regenerate or delete it:
+The client belongs to the account that created it (`owner_id`) and to that account's workspace at the time (`workspace_id`). That account edits it; that workspace's owner (and its admins, when the account is a member or viewer there) can also revoke its secret or delete it from the member's credentials. Revoking issues no new secret and ends every sign-in through the client (its tokens are revoked); only the owning account generates a new secret. Create it from an **operator account** (a shared, role-owned account, not a personal one) that owns the workspace it is created in, so that no other member can revoke or delete it:
 
 - Deleting the owning account, deleting that workspace, or removing the account from that workspace (which deletes its credentials there) deletes the client, and every Copilot user's connection stops working.
 - Regenerating the secret stops token refreshes for every user until the new secret is in the Teams registration.
