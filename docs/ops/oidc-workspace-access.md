@@ -36,7 +36,9 @@ workspace in the KMC UI is never used to scope this API.
 
 Add `eligible_for=kagura-public` to list only the workspaces the account can
 connect to Kagura Public: the account is the canonical workspace owner, holds an
-`owner` membership, and the workspace is on the Max plan now. The filter runs in
+`owner` membership, the workspace is on the Max plan now, and that plan either
+comes from billing or, when an administrator granted it, a system administrator
+has permitted the workspace (see below). The filter runs in
 the query, so `limit` and `next_cursor` page through eligible workspaces only.
 The access route below takes the same parameter and answers `404 not_found` for
 a workspace that does not meet the rule, exactly as for one the account cannot
@@ -46,9 +48,26 @@ routes answer as before.
 "On the Max plan now" means the workspace's current plan name; the billing
 access window and integration licenses are not consulted by this filter.
 
-The plan page's notice with the link back to the application uses the same
-rule: it shows only to the canonical owner holding the `owner` role, and says
-the workspace is on the Max plan only when its current plan name is `promax`
+Where the plan comes from is the workspace's `entitlement_source`. A Max plan
+from billing (`external_billing`) always counts. A Max plan an administrator
+granted (`admin_grant`) counts only while the workspace's `eligible_on_grant`
+permission is set; a system administrator sets and clears it with
+`PUT /api/v1/admin/plans/workspaces/{workspace_id}/eligible-on-grant` or in the
+admin UI next to the plan change, and each change is written to the plan change
+audit log. New workspaces start without the permission. The value is kept when
+the plan or its source changes and is not consulted while the plan comes from
+billing, so a workspace that moves from billing back to a granted plan answers
+by the value stored before. A granted Max workspace without the permission
+answers exactly like one off Max: it is not listed, and the access route
+answers `404 not_found`. The upgrade to v0.196.0 sets the permission for every
+workspace on a granted Max plan at that time, so no workspace that was eligible
+before the upgrade stops being eligible.
+
+The plan page's notice with the link back to the application uses the
+owner part of the same rule: it shows only to the canonical owner holding the
+`owner` role, and says the workspace is on the Max plan only when its current
+plan name is `promax` (it does not show where the plan comes from or the
+permission above)
 ([Link back to the application on the plan page](../deployment.md#link-back-to-the-application-on-the-plan-page-issue-2950)).
 The application still checks eligibility with this parameter by itself.
 

@@ -5221,6 +5221,25 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 4. **Rollback.** The previous release reads a storage limit of 0 as "no limit" again and accepts
    negative overrides. Nothing to clean up.
 
+### v0.196.0: a permission for `eligible_for` on a granted Max plan (#3114)
+
+1. **Migration `f79_3114_eligible_on_grant`, before the new code.** It adds
+   `workspaces.eligible_on_grant` (boolean, default false) and two nullable columns to
+   `plan_changes`, and sets the permission for every workspace on the Max plan whose plan is not
+   from billing (`entitlement_source` `admin_grant`, soft-deleted workspaces included). It takes a
+   brief `ACCESS EXCLUSIVE` lock on `workspaces` (catalog-only column add, then an `UPDATE` of the
+   Max rows) and on `plan_changes`, under the migration `lock_timeout`; no table is rewritten. The
+   previous release never names the columns, so it keeps working against the migrated schema.
+2. **`eligible_for=kagura-public` on a granted Max plan** now needs the permission
+   ([OIDC workspace access](ops/oidc-workspace-access.md#kagura-public-eligibility)). The
+   migration keeps every workspace that was eligible before eligible; a workspace granted Max
+   after it starts without the permission. A system administrator sets or clears it in the admin
+   UI next to the plan change, or with
+   `PUT /api/v1/admin/plans/workspaces/{workspace_id}/eligible-on-grant`; each change is in the
+   plan change audit log. A Max plan from billing is not affected.
+3. **Rollback.** `alembic downgrade f78_3091_store_turns` drops the three columns (and with them
+   which workspaces were permitted); the previous release then counts every granted Max again.
+
 ## Observability API — Issue #2679
 
 An internal, read-only API under `/api/v1/observability/*` for a self-hosted dashboard ([Observability API](observability-api.md)). It is read only with a scoped **observation credential** (`kagura_obs_…`) that the workspace owner issues at `/api/v1/observation-credentials`; sessions and owner API keys are refused there, and the credential is refused everywhere else.
