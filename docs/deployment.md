@@ -5284,8 +5284,18 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    OAuth client id (never a secret). `issued_by_other`: the holder regenerates their own key, or,
    for a connector key, its owner calls `rotate-kmc-key`; `connector_key_moved`: the key's owner
    rotates it; `oauth_secret_issued_by_other`: the member regenerates the secret. The history it
-   reads exists from v0.154.0 on: a member whose key or OAuth secret an administrator regenerated
-   before that release should regenerate it too. Exit code 1 when anything is listed.
+   reads exists from v0.154.0 on, is recorded only while the workspace's plan has the operation
+   history feature (Pro and above by default) and is kept for the history retention period (90
+   days plus any retention add-on): a member whose key or OAuth secret an administrator
+   regenerated before that release, in a workspace without the feature, or longer ago than the
+   retention should regenerate it too. A key a workspace owner provisioned for a member with an
+   owner API key (item 5) records no such history and is not listed: before the upgrade find it
+   in the `member_api_key_provisioned` rows of `audit_logs` (`resource` `api_key:<public id>`);
+   after the migration it is marked (`SELECT workspace_id, user_id, key_prefix, public_id FROM
+   api_keys WHERE issued_by_user_id IS NOT NULL AND revoked_at IS NULL` lists every marked key,
+   and its holder sees it as `issued_by_other` in their key list). A `connector_key_moved` line
+   can also name a later key of a connector (one whose rotation left no history), which the
+   migration does not mark; rotating it as above is harmless. Exit code 1 when anything is listed.
 5. **Keys issued by someone other than their holder reach no private context of the holder.**
    A key a workspace owner mints for a member with an owner API key
    (`POST .../members/{user_id}/credentials/api-keys`, service identities and agent workloads)
@@ -5299,7 +5309,8 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    their list marked as issued by someone else (`issued_by_other`) and can revoke it; a key the
    member regenerates themselves is theirs again. The migration marks existing keys from the
    records that name an issuer: owner-provisioned keys (audit log), keys whose latest recorded
-   issue was by another account (operation history, from v0.154.0 on, including keys an
+   issue was by another account (operation history, from v0.154.0 on, in workspaces whose plan
+   recorded it and within its retention, including keys an
    administrator regenerated and connector keys an administrator rotated before this release),
    and a connector's first key held by someone other than the connector's provisioner with no
    recorded issue. A key with no record stays as it was; the listing in item 4 shows what the
