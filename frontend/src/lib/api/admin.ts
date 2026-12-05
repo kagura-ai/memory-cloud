@@ -217,6 +217,13 @@ export interface PlanChangeAuditEntry {
   changed_by_email: string | null;
   changed_at: string;
   reason: string | null;
+  /**
+   * #3114: set on a change of the workspace's `eligible_on_grant` permission
+   * (the plan stays the same); null on a plan change. Optional for an API
+   * before #3114.
+   */
+  old_eligible_on_grant?: boolean | null;
+  new_eligible_on_grant?: boolean | null;
 }
 
 export interface UpdatePlanRequest {
@@ -234,6 +241,54 @@ export async function updateWorkspacePlan(
   return apiClient.put<{ message: string }>(
     `/api/v1/admin/plans/workspaces/${workspaceId}/plan`,
     request,
+  );
+}
+
+/**
+ * One workspace's row of the admin plan list (#2841), as far as the UI reads it.
+ */
+export interface AdminWorkspacePlanInfo {
+  id: string;
+  name: string;
+  plan_name: string;
+  /** Who owns the plan: `admin_grant` or `external_billing` (#2829). */
+  entitlement_source: string;
+  /**
+   * #3114: whether a granted Max plan counts for
+   * `eligible_for=kagura-public`; not consulted while the plan comes from
+   * billing.
+   */
+  eligible_on_grant: boolean;
+}
+
+/** Read one live workspace's plan row (Admin only, #2841). */
+export async function getAdminWorkspacePlan(
+  workspaceId: string,
+): Promise<AdminWorkspacePlanInfo> {
+  return apiClient.get<AdminWorkspacePlanInfo>(
+    `/api/v1/admin/plans/workspaces/${workspaceId}`,
+  );
+}
+
+export interface EligibleOnGrantResponse {
+  message: string;
+  eligible_on_grant: boolean;
+  /** False when the workspace already had the value (no audit row). */
+  changed: boolean;
+}
+
+/**
+ * Set or clear whether a granted Max plan counts for
+ * `eligible_for=kagura-public` (Admin only, #3114). A change is written to
+ * the plan change audit log.
+ */
+export async function updateWorkspaceEligibleOnGrant(
+  workspaceId: string,
+  eligibleOnGrant: boolean,
+): Promise<EligibleOnGrantResponse> {
+  return apiClient.put<EligibleOnGrantResponse>(
+    `/api/v1/admin/plans/workspaces/${workspaceId}/eligible-on-grant`,
+    { eligible_on_grant: eligibleOnGrant },
   );
 }
 

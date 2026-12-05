@@ -9,6 +9,8 @@
  * warning only once a different plan is chosen, and keeps confirm disabled
  * until then. From the user detail's dialog it keeps the `free` fallback for
  * a workspace without a plan and the server's message in the failure toast.
+ * #3114: the workspace's `eligible_on_grant` permission sits below the plan
+ * choice (`EligibleOnGrantControl`, saved on its own).
  */
 
 import { useState } from "react";
@@ -39,6 +41,7 @@ import {
   planLabelFromEnv,
   type PlanTier,
 } from "@/lib/utils/planLabel";
+import { EligibleOnGrantControl } from "./EligibleOnGrantControl";
 
 export interface PlanChangeTarget {
   id: string;
@@ -147,6 +150,11 @@ export function PlanChangeDialog({
               </p>
             </div>
           )}
+
+          <EligibleOnGrantControl
+            workspaceId={workspace.id}
+            workspaceName={workspace.name}
+          />
         </div>
 
         <DialogFooter>

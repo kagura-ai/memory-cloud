@@ -100,19 +100,32 @@ export function PlanAuditTable() {
                   </TableCell>
                   <TableCell>{entry.workspace_name}</TableCell>
                   <TableCell>
-                    {entry.old_plan && (
+                    {entry.new_eligible_on_grant != null ? (
+                      // #3114: a permission change; the plan stayed the same.
+                      <span className="text-sm">
+                        {t(
+                          entry.new_eligible_on_grant
+                            ? "auditTable.permissionSet"
+                            : "auditTable.permissionCleared",
+                        )}
+                      </span>
+                    ) : (
                       <>
+                        {entry.old_plan && (
+                          <>
+                            <PlanBadge
+                              planName={entry.old_plan as PlanTier}
+                              size="sm"
+                            />
+                            <span className="mx-2">→</span>
+                          </>
+                        )}
                         <PlanBadge
-                          planName={entry.old_plan as PlanTier}
+                          planName={entry.new_plan as PlanTier}
                           size="sm"
                         />
-                        <span className="mx-2">→</span>
                       </>
                     )}
-                    <PlanBadge
-                      planName={entry.new_plan as PlanTier}
-                      size="sm"
-                    />
                   </TableCell>
                   <TableCell>
                     {entry.changed_by_email ? (

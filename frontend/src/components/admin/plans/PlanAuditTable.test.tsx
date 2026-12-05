@@ -88,6 +88,39 @@ describe("PlanAuditTable", () => {
     expect(screen.queryByRole("link", { name: "erased-pseudonym" })).toBeNull();
   });
 
+  it("shows a permission change instead of the plan badges (#3114)", async () => {
+    mockGetAdminPlanAudit.mockResolvedValue([
+      auditEntry({
+        id: 2,
+        old_plan: "promax",
+        new_plan: "promax",
+        old_eligible_on_grant: false,
+        new_eligible_on_grant: true,
+      }),
+      auditEntry({
+        id: 3,
+        old_plan: "promax",
+        new_plan: "promax",
+        old_eligible_on_grant: true,
+        new_eligible_on_grant: false,
+      }),
+      auditEntry({
+        id: 4,
+        old_eligible_on_grant: null,
+        new_eligible_on_grant: null,
+      }),
+    ]);
+    render(<PlanAuditTable />);
+    expect(
+      await screen.findByText("admin.plans.auditTable.permissionSet"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("admin.plans.auditTable.permissionCleared"),
+    ).toBeInTheDocument();
+    // The plan change row still shows its arrow; the permission rows do not.
+    expect(screen.getAllByText("→")).toHaveLength(1);
+  });
+
   it("renders the empty state when nothing changed", async () => {
     mockGetAdminPlanAudit.mockResolvedValue([]);
     render(<PlanAuditTable />);

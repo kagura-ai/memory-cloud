@@ -17,6 +17,7 @@ import { PLAN_TIER_ORDER } from "@/lib/utils/planLabel";
 import { PlanChangeDialog } from "./PlanChangeDialog";
 
 const mockUpdateWorkspacePlan = vi.fn();
+const mockGetAdminWorkspacePlan = vi.fn();
 vi.mock("@/lib/api/admin", async () => {
   const actual =
     await vi.importActual<typeof import("@/lib/api/admin")>("@/lib/api/admin");
@@ -24,6 +25,9 @@ vi.mock("@/lib/api/admin", async () => {
     ...actual,
     updateWorkspacePlan: (...args: unknown[]) =>
       mockUpdateWorkspacePlan(...args),
+    // #3114: the permission control below the plan choice reads the row.
+    getAdminWorkspacePlan: (...args: unknown[]) =>
+      mockGetAdminWorkspacePlan(...args),
   };
 });
 
@@ -91,6 +95,14 @@ beforeEach(() => {
   mockUpdateWorkspacePlan.mockReset();
   mockUpdateWorkspacePlan.mockResolvedValue({ message: "ok" });
   mockToast.mockReset();
+  mockGetAdminWorkspacePlan.mockReset();
+  mockGetAdminWorkspacePlan.mockResolvedValue({
+    id: "ws-pro",
+    name: "Pro Workspace",
+    plan_name: "pro",
+    entitlement_source: "admin_grant",
+    eligible_on_grant: false,
+  });
 });
 
 afterEach(() => {
@@ -171,6 +183,16 @@ describe("PlanChangeDialog", () => {
           'admin.plans.messages.changeSuccess {"oldPlan":"PRO","newPlan":"PROMAX"}',
       }),
     );
+  });
+
+  it("shows the eligible_on_grant permission next to the plan grant (#3114)", async () => {
+    renderDialog();
+    const toggle = await screen.findByRole("switch", {
+      name: "admin.plans.eligibleOnGrant.label",
+    });
+    await waitFor(() => expect(toggle).not.toBeDisabled());
+    expect(mockGetAdminWorkspacePlan).toHaveBeenCalledWith("ws-pro");
+    expect(toggle).toHaveAttribute("aria-checked", "false");
   });
 
   it("treats a workspace without a plan as free", () => {
