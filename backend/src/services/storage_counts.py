@@ -7,8 +7,9 @@ deleting files) and the downgrade eligibility read the billing side uses
 is **the bytes the workspace can still shed**: uploaded, not soft-deleted files
 that are either workspace-scoped (``context_id IS NULL``) or bound to a live
 context. Every live context counts, another member's private one included —
-the owner cannot list those files, but removing that member hands the context
-to the owner (#275, #1957), so they are reachable. Files left behind in a
+the owner cannot list those files, but removing that member deletes the
+member's private contexts with their files (#275, #1957), so they can be shed.
+Files left behind in a
 soft-deleted context (``delete_context`` leaves them until #1960 purges them
 with the context) are reachable by nobody — no listing shows them — so
 counting them would describe a lock no one can lift and an eligibility no one

@@ -2149,7 +2149,9 @@ class DeletedContextItem(TZAwareBaseModel):
     created_by: str | None = Field(description="The stored creator id, or null")
     deleted_at: datetime
     deleted_by: str | None = Field(
-        description="The stored value: a user id, `system:capacity-purge`, or null"
+        description=(
+            "The stored value: a user id, `system:capacity-purge`, `system:member-removal`, or null"
+        )
     )
     deleted_memories: int = Field(
         description=(

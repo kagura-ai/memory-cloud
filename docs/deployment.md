@@ -1867,8 +1867,11 @@ says how many accounts are linked to it, so the owner can review them.
 Erasing an account takes it out of its link set. A private context it created
 passes to an eligible linked contributor, so that contributor's memories stay
 readable. The leaving account's own memories in that context are deleted.
-Erasure leaves any other context the account created in place under a
-pseudonymous creator. Administrative and CLI deletion instead delete a
+Erasure deletes every other private context the account created (a connector's
+write target aside, below), in every workspace, with every memory in it, and
+the account's memories in private
+contexts other people created; a shared context it created stays in place
+under a pseudonymous creator. Administrative and CLI deletion instead delete a
 private context nobody else wrote in with the account, files included: it was
 readable by its creator alone, so it is never handed to a third party. A
 private context another account wrote in (a linked author the hand-over could
@@ -2477,7 +2480,7 @@ The turn pool is separate from the memory limit: stored turns never count agains
 
 Rules the server keeps:
 
-- Only the context owner or a workspace owner/admin changes the setting, with a user credential. Turning it on happens in the web UI only ([#3104](https://github.com/kagura-ai/memory-cloud/issues/3104)): it needs a browser session and the consent to the current notice version; the MCP tool and REST calls with an API key or an OAuth access token can read the setting and turn it off, not on. Turning it off always works: also while the workspace is over its capacity, and for the person whose private context it is whatever their workspace role. Each change is an audit row (`context.store_turns_enabled`, `context.store_turns_disabled`, `context.turn_retention_changed`, with the surface in `user_metadata.via`, and the `notice_version`, `retention_days` and `unjudged_hold_days` in force, which together say which notice text was acknowledged) and an operation-history `context.updated` event; no memory text is written to either.
+- Only the context owner or a workspace owner/admin changes the setting, with a user credential. Turning it on happens in the web UI only ([#3104](https://github.com/kagura-ai/memory-cloud/issues/3104)): it needs a browser session and the consent to the current notice version; the MCP tool and REST calls with an API key or an OAuth access token can read the setting and turn it off, not on. Turning it off, with a user credential in the web UI, over REST or with the MCP tool, is not held back by the capacity lock (it is served while the workspace is over its capacity), and the person whose private context it is may do it whatever their workspace role. It is not available on the Google and Microsoft 365 tool views or with an agent credential. Each change is an audit row (`context.store_turns_enabled`, `context.store_turns_disabled`, `context.turn_retention_changed`, with the surface in `user_metadata.via`, and the `notice_version`, `retention_days` and `unjudged_hold_days` in force, which together say which notice text was acknowledged) and an operation-history `context.updated` event; no memory text is written to either.
 - A context that has the setting on, or still holds stored turns, cannot be made shared or public, given a resource id, chosen as a connector's destination, merged or given a share key. The database refuses a context row with the setting on that is shared, public or has a resource id (CHECK `ck_contexts_store_turns_private`).
 - When a context passes to another person — an administrator deletes its creator and names a successor, the CLI user deletion hands it to the workspace's surviving owner, or `transfer_context_creator` moves it (its plan names the contexts whose setting is turned off) — the setting is turned off and `store_turns_changed_by` is cleared. The deleted person's own rows, stored turns included, are deleted with them; turns other accounts stored stay, and the rule above keeps applying to them. `transfer_context_creator` refuses a context that holds stored turns unless `--delete-turns` deletes them first. Removing a member deletes the member's private contexts, stored turns included, instead of handing them to the owner, and account erasure deletes every private context of the person. A linked account of the same person taking a context over is not a hand-over.
 - The account erasure pseudonymises `contexts.store_turns_changed_by` like the other authorship columns.
@@ -5124,7 +5127,7 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 8. **Rollback.** v0.193.0 runs no catch-up and no hold: turns waiting for a verdict past their
    period are removed at its next retention run. Nothing to clean up in the schema.
 
-### Stored conversation turns: refused off-state writes, web-only turn-on (#3104)
+### v0.195.0: Stored conversation turns: refused off-state writes, web-only turn-on (#3104)
 
 1. **No migration.** The schema is unchanged.
 2. **Breaking for clients that send turns where they are not stored.** A memory of type
@@ -5138,9 +5141,10 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    with an API key or an OAuth access token are refused (403 `AUTH-101`, a message naming the web
    setting); the `GET` reports `disabled_reason: "web_session"` to such callers and a new
    `can_turn_off`. `store_turns_ack` left the MCP tool: a client that still sends it gets the
-   unknown-argument error. Turning the setting off works on every surface, while the workspace is
-   over its capacity too, and for the person whose private context it is whatever their workspace
-   role.
+   unknown-argument error. Turning the setting off works with a user credential in the web UI,
+   over REST and with the MCP tool, while the workspace is over its capacity too, and for the
+   person whose private context it is whatever their workspace role; not on the Google and
+   Microsoft 365 tool views, and not with an agent credential.
 4. **Notice version 3.** The web UI shows it and its checkbox is consent; it names the turns kept
    past the period exactly, that both sides are stored as sent, that the judgement is turned on for
    the context, and secrets and sensitive personal information. Contexts turned on under an earlier
@@ -5152,6 +5156,49 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    not store turns (as an ordinary memory) until it stops.
 6. **Rollback.** The previous release stores such writes as ordinary memories again and accepts
    turning the setting on over MCP and API keys. Nothing to clean up in the schema.
+
+### v0.195.0: private contexts on member removal and account erasure (#3110)
+
+1. **No migration.** The schema is unchanged.
+2. **Member removal deletes private contexts.** Removing a member deletes each live private
+   context the member created in the workspace, with every memory in it (stored conversation
+   turns and rows others wrote there included), as an ordinary context deletion does: a soft
+   delete with `deleted_by = 'system:member-removal'`, the files soft-deleted, the resource tokens
+   of a context with a `resource_id` revoked, the vector points removed after the commit. A
+   private context a linked account of the same person wrote in and can own passes to that
+   account. The member's memories in private contexts other members created are tombstoned too.
+   Shared contexts, connector write targets and the member's memories in shared contexts still
+   move to the owner. Contexts that earlier removals handed to an owner are left as they are.
+3. **Restoring.** `GET /api/v1/admin/contexts/deleted?deleted_by=system:member-removal` lists
+   such contexts; the CLI `restore_context` or `POST /api/v1/admin/contexts/{context_id}/restore`
+   brings one back with the memories the tombstone sweep has not erased yet (stored turns do not
+   come back, see [Restoring a deleted context](#restoring-a-deleted-context--issue-1804)). It
+   keeps its creator, the removed person.
+4. **A new audit row.** Each removal writes one `audit_logs` row with action
+   `workspace_member_removed_data`, `resource` `workspace:<id>`, the acting owner as `user_id`
+   (`system:member-removal` when none is known) and counts only in `user_metadata`:
+   `private_contexts_deleted`, `private_contexts_to_linked_account`, `private_memories_deleted`,
+   `shared_contexts_moved`, `memories_moved`. No admin route lists this action; read it in
+   Postgres:
+
+   ```sql
+   SELECT created_at, user_id, resource, user_metadata FROM audit_logs
+   WHERE action = 'workspace_member_removed_data' ORDER BY created_at DESC LIMIT 50;
+   ```
+
+5. **Account erasure** deletes every private context the person created, in every workspace
+   (after the linked-account hand-over and the connector write-target re-own), with every memory
+   in it, and the person's memories in private contexts other people created. New counts in the
+   erasure summary: `private_contexts_deleted`, `private_context_memories_deleted`,
+   `private_context_bound_api_keys_deleted`, `private_context_resource_tokens_revoked`,
+   `memories_in_others_private_contexts_deleted` and, after the commit,
+   `private_context_points_failed`.
+6. **`transfer_context_creator`** refuses a context that holds stored conversation turns unless
+   `--delete-turns` is given; the `--repair-payloads` sweep follows the same rule for the turns
+   `--from` still holds.
+7. **Rollback.** The previous release hands a removed member's private contexts to the owner
+   again. What this release deleted stays deleted (a soft-deleted context can still be restored
+   as above). Nothing to clean up in the schema.
 
 ## Observability API — Issue #2679
 

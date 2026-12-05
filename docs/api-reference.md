@@ -2649,7 +2649,7 @@ A value outside these rules answers `422` (`VAL-001`); nothing is clamped. `tota
 |----------|---------|
 | `GET /api/v1/admin/contexts/deleted` | The soft-deleted contexts a restore can be asked for (#2833): the contexts with a deletion time whose workspace is not deleted. Read only, no audit row. A session admin in `session`, a service operator in `service`, `404` in `off`. |
 
-Query: `workspace_id` (UUID), `created_by` and `deleted_by` (1-255 characters without a NUL character, exact match on the stored value; `deleted_by` is a user id or `system:capacity-purge`), ANDed; `limit` 1-500 (default 50) and `offset` from 0 to 2^63-1. A value outside these answers `422`. Order: `deleted_at` newest first, then `id`.
+Query: `workspace_id` (UUID), `created_by` and `deleted_by` (1-255 characters without a NUL character, exact match on the stored value; `deleted_by` is a user id, `system:capacity-purge` or `system:member-removal`), ANDed; `limit` 1-500 (default 50) and `offset` from 0 to 2^63-1. A value outside these answers `422`. Order: `deleted_at` newest first, then `id`.
 
 Answer `{"items": [...], "total", "limit", "offset"}`; `total` counts the filtered rows. An item:
 
