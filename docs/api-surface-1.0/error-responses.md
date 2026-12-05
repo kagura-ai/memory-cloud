@@ -387,6 +387,15 @@ of its own.
 }
 ```
 
+`required_plan` (#3111) is the first tier above `current_plan` that holds what the refused
+request needs: today's or the live count plus the amount requested (one, or the whole batch).
+An add-on bonus is independent of the plan and stays on a change between paid plans, so the
+bonus the workspace holds now counts on top of each higher tier's base; a tier whose base is 0
+holds nothing. On the caps a bonus can raise (memories per day, total memories, contexts,
+members, connector seats, analysis runs) `required_plan` is therefore present exactly when an
+upgrade would let the request through, and `null` on the top tier or when no tier holds the
+request. A client shows no upgrade action on a `null`.
+
 `current` / `limit` are **added alongside** every pre-existing field, never replacing it. The
 legacy names that keep shipping, per refusal:
 
@@ -423,11 +432,12 @@ and `CONNECTOR-001` each name exactly one cap, so their code is enough.
 
 The workspace's total (live) memory limit was an untyped `QUOTA-001` until #3022; it now
 carries the quota gate block with `quota_type: "memories"`, `current` / `limit` (the live count
-and the effective limit), `current_plan` and `required_plan` (the lowest tier whose base limit
-is higher; `null` on the top tier). Two keys are its own:
+and the effective limit), `current_plan` and `required_plan` (the first higher tier whose base
+limit plus the kept add-on and referral bonus holds one more memory; `null` when none does). Two keys are its own:
 
 - `remedies` — `["cleanup", "upgrade"]`, `["cleanup", "admin"]` on a deployment whose plan page
-  cannot upgrade (no billing), or `["cleanup"]` on the top tier: the tokens of the MCP
+  cannot upgrade (no billing), or `["cleanup"]` when `required_plan` is `null` (`"upgrade"` is
+  offered exactly when it names a tier): the tokens of the MCP
   `plan_headroom` notice.
 - `never_delivered_count` — on `POST /memory/remember` and the MCP writes: how many of the
   caller's own memories in the target context are never delivered (the `total` of
@@ -445,9 +455,10 @@ A context with `store_turns` on stores memories of type `conversation` as stored
 of their own per workspace. Its refusals:
 
 - `QUOTA-001` / 429 with `quota_type: "turn_memories"`: the workspace's live stored turns are at
-  `turn_memory_limit`. `current` / `limit`, `current_plan`, `required_plan` (the lowest tier with a
-  higher base turn limit) and `remedies` built by the rule of the total memory cap: `["cleanup"]`,
-  then `"upgrade"` where billing is configured and a higher tier raises the limit, else `"admin"`.
+  `turn_memory_limit`. `current` / `limit`, `current_plan`, `required_plan` (the first higher tier
+  whose base turn limit holds one more; the pool has no bonus) and `remedies` built by the rule of
+  the total memory cap: `["cleanup"]`, then `"upgrade"` where billing is configured and
+  `required_plan` names a tier, else `"admin"`.
   Never `"wait"` (that token is the daily reset; that retention makes room is said by the message).
   No `never_delivered_count`.
 - `QUOTA-001` / 429 with `quota_type: "turns_per_day"`: stored turns created today are at
