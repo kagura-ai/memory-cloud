@@ -60,8 +60,9 @@ billing, so a workspace that moves from billing back to a granted plan answers
 by the value stored before. A granted Max workspace without the permission
 answers exactly like one off Max: it is not listed, and the access route
 answers `404 not_found`. The upgrade to v0.196.0 sets the permission for every
-workspace on a granted Max plan at that time, so no workspace that was eligible
-before the upgrade stops being eligible.
+workspace on a granted Max plan when its migration runs, so no workspace granted
+Max before then stops being eligible; a Max that the previous release grants
+while the new code rolls out starts without the permission.
 
 The plan page's notice with the link back to the application uses the
 owner part of the same rule: it shows only to the canonical owner holding the

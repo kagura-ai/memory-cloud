@@ -5227,18 +5227,24 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    `workspaces.eligible_on_grant` (boolean, default false) and two nullable columns to
    `plan_changes`, and sets the permission for every workspace on the Max plan whose plan is not
    from billing (`entitlement_source` `admin_grant`, soft-deleted workspaces included). It takes a
-   brief `ACCESS EXCLUSIVE` lock on `workspaces` (catalog-only column add, then an `UPDATE` of the
-   Max rows) and on `plan_changes`, under the migration `lock_timeout`; no table is rewritten. The
-   previous release never names the columns, so it keeps working against the migrated schema.
+   brief `ACCESS EXCLUSIVE` lock on `plan_changes` and commits it, then one on `workspaces`
+   (catalog-only column add, then an `UPDATE` of the Max rows), each under the migration
+   `lock_timeout`; no table is rewritten, and no lock on one table is held while waiting for the
+   other. The previous release never names the columns, so it keeps working against the migrated
+   schema.
 2. **`eligible_for=kagura-public` on a granted Max plan** now needs the permission
    ([OIDC workspace access](ops/oidc-workspace-access.md#kagura-public-eligibility)). The
-   migration keeps every workspace that was eligible before eligible; a workspace granted Max
-   after it starts without the permission. A system administrator sets or clears it in the admin
+   migration keeps every workspace granted Max before it ran eligible; a workspace granted Max
+   after it starts without the permission, including one the previous release granted while the
+   new code rolls out: after the rollout, check the Max grants made since the migration and set
+   the permission where it is wanted. A system administrator sets or clears it in the admin
    UI next to the plan change, or with
    `PUT /api/v1/admin/plans/workspaces/{workspace_id}/eligible-on-grant`; each change is in the
    plan change audit log. A Max plan from billing is not affected.
 3. **Rollback.** `alembic downgrade f78_3091_store_turns` drops the three columns (and with them
    which workspaces were permitted); the previous release then counts every granted Max again.
+   A later re-upgrade runs the backfill again on the state at that time: every workspace then on
+   a granted Max plan is permitted again, including one an administrator had cleared.
 
 ## Observability API — Issue #2679
 

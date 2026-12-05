@@ -10,12 +10,12 @@ from sqlalchemy import insert, inspect, select, text
 from sqlalchemy.orm import Session
 
 from alembic import command
-from models.auth import User, Workspace
+from models.auth import User
 from models.public_usage_budget import PublicUsageBudget
 from models.resource import Resource, ResourceEvent
 from models.sync_feed import SyncChunk, SyncFeed, SyncIndexOutbox, SyncRecord, SyncRun
 from models.sync_installation import SyncInstallation, SyncService
-from tests.integration._legacy_context import insert_context
+from tests.integration._legacy_context import insert_context, insert_workspace
 from tests.integration.test_alembic_migrations import (
     _alembic_at_test_db,
     _get_alembic_config,
@@ -52,7 +52,7 @@ def _seed_common(engine):
     with Session(engine) as db, db.begin():
         db.add(User(user_id=ids.uid, email=ids.uid + "@example.test"))
         db.flush()
-        db.add(Workspace(id=ids.wid, name="Preserved workspace", owner_user_id=ids.uid))
+        insert_workspace(db, id=ids.wid, name="Preserved workspace", owner_user_id=ids.uid)
         db.add(
             SyncService(
                 service_id=ids.sid,
@@ -165,7 +165,10 @@ def _assert_preserved(engine, ids, *, sync, budget):
             db.scalar(select(User).where(User.user_id == ids.uid)).email
             == ids.uid + "@example.test"
         )
-        assert db.get(Workspace, ids.wid).owner_user_id == ids.uid
+        assert (
+            db.scalar(text("SELECT owner_user_id FROM workspaces WHERE id = :id"), {"id": ids.wid})
+            == ids.uid
+        )
         assert db.get(SyncInstallation, ids.iid).resource_pk == ids.rid
         assert db.get(ResourceEvent, ids.event_id).payload == {"title": "Kept"}
         if sync:
