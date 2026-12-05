@@ -2320,11 +2320,12 @@ class Workspace(Base):
         ``ADDON_UNIT_VALUES["extra_storage"]`` unit; the conversion to bytes
         happens here so callers always see a single unit at the boundary.
 
-        Defense-in-depth: addon bytes are computed first, then passed through
-        ``_zero_floor`` (#569). If a future tier sets ``storage_limit_bytes == 0``
-        — and ``api/routes/files.py:reserve_upload`` does not currently have a
-        tier-feature gate ahead of the limit check — the zero-floor here is
-        what stops a stray ``WorkspaceAddon`` row from granting storage access.
+        Addon bytes are computed first, then passed through ``_zero_floor``
+        (#569): a tier with ``storage_limit_bytes == 0`` has no file storage
+        and no storage add-on lifts it. ``0`` is a real limit everywhere it is
+        read (#3112): the upload reservation refuses every upload, the usage
+        API reports 0, and the capacity lock and downgrade eligibility count
+        any stored byte as over. There is no "unlimited" value.
         """
         addon_bytes = (self.addon_storage_bonus_mb or 0) * 1024 * 1024
         return _zero_floor(self._plan_tier.storage_limit_bytes, addon_bytes)

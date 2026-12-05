@@ -112,9 +112,8 @@ async def build_workspace_quota_usage(
         QuotaUsage(
             id="storage",
             used=storage,
-            limit=workspace.effective_storage_limit_bytes
-            if workspace.effective_storage_limit_bytes > 0
-            else None,
+            # 0 = no file storage (#3112), as the upload reservation refuses.
+            limit=workspace.effective_storage_limit_bytes,
             bonus=max(0, workspace.effective_storage_limit_bytes - tier.storage_limit_bytes),
             unit="bytes",
         ),

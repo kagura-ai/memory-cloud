@@ -177,7 +177,8 @@ async def test_cost_meters_require_workspace_admin(dependencies, monkeypatch, ro
 
 
 @pytest.mark.asyncio
-async def test_zero_storage_limit_means_no_enforced_ceiling(dependencies, monkeypatch):
+async def test_zero_storage_limit_means_no_file_storage(dependencies, monkeypatch):
+    """0 is the zero-floor "not included", as the reservation refuses (#3112)."""
     monkeypatch.setattr(Workspace, "effective_storage_limit_bytes", property(lambda self: 0))
     workspace = Workspace(id=uuid4(), plan_name="pro")
     plan, usage, _ = payload(workspace)
@@ -187,5 +188,5 @@ async def test_zero_storage_limit_means_no_enforced_ceiling(dependencies, monkey
             dependencies, workspace, "user", usage, plan
         )
     }
-    assert result["storage"].limit is None
+    assert result["storage"].limit == 0
     assert result["storage"].used == 1234

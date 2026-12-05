@@ -142,13 +142,17 @@ async def reserve_storage_bytes(
         size_bytes: Bytes to reserve. Caller passes the upload size from
             ``upload-init``. Must be > 0.
         quota_bytes: Maximum allowed bytes. ``Workspace.effective_storage_limit_bytes``.
-            Values <= 0 disable the check.
-        db: Async session, used for DB reseed on Redis cache miss.
+            ``0`` means the plan has no file storage (the zero-floor rule of
+            every quota, #569 / #3112): every reservation is refused, before
+            the Redis counter is read or seeded.
+        db: Async session, used for DB reseed on Redis cache miss (and for
+            the stored-bytes figure of a refusal at ``quota_bytes == 0``).
 
     Raises:
-        QuotaExceededError: HTTP 409. Reserving ``size_bytes`` would
-            push past ``quota_bytes``.
-        ValueError: ``size_bytes <= 0`` (defensive).
+        QuotaExceededError: Reserving ``size_bytes`` would push past
+            ``quota_bytes`` (always, when ``quota_bytes`` is 0).
+        ValueError: ``size_bytes <= 0`` or ``quota_bytes < 0`` (defensive;
+            negative plan limits are refused at startup).
 
     Fail-open: ``RedisError`` is logged and swallowed so uploads are
     not blocked. The next Redis-healthy reservation reseeds from DB.
@@ -157,11 +161,30 @@ async def reserve_storage_bytes(
     #554), closing the TOCTOU window present in the pre-#554
     GET → check → INCRBY sequence.
     """
-    if quota_bytes <= 0:
-        return
     if size_bytes <= 0:
         msg = f"size_bytes must be > 0, got {size_bytes}"
         raise ValueError(msg)
+    if quota_bytes < 0:
+        msg = f"quota_bytes must be >= 0, got {quota_bytes}"
+        raise ValueError(msg)
+    if quota_bytes == 0:
+        # #3112: no file storage on this plan. Refused before the counter is
+        # read or seeded; the stored figure comes from the rows.
+        current = await _aggregate_from_db(workspace_id, db)
+        logger.warning(
+            "storage_quota_exceeded",
+            workspace_id=str(workspace_id),
+            current_bytes=current,
+            quota_bytes=0,
+            requested_bytes=size_bytes,
+        )
+        raise QuotaExceededError(
+            message=f"Storage quota exceeded: {current + size_bytes} / 0 bytes",
+            quota_type="storage_bytes",
+            limit=0,
+            current=current,
+            requested=size_bytes,
+        )
 
     key = _build_key(workspace_id)
 

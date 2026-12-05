@@ -168,8 +168,9 @@ async def _measure(
     # lock payload must carry the same ``used_bytes`` eligibility does. The
     # SUM is indexed by workspace and bounded by the Free storage limit.
     used_bytes = await reducible_storage_bytes(db, workspace_id)
-    # A negative limit would mean "unlimited"; Free has none today, but a
-    # settings override must not lock a workspace against an unlimited cap.
+    # 0 is a real limit (no storage / no memories, #3112). Negative plan limits
+    # are refused at startup; the guard only keeps a stray negative from
+    # locking a workspace.
     over_memories = max(0, memory_count - memory_limit) if memory_limit >= 0 else 0
     over_bytes = max(0, used_bytes - storage_limit) if storage_limit >= 0 else 0
     if over_memories == 0 and over_bytes == 0:
