@@ -5200,6 +5200,27 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    again. What this release deleted stays deleted (a soft-deleted context can still be restored
    as above). Nothing to clean up in the schema.
 
+### v0.196.0: a storage limit of 0 means no file storage; negative plan limits refuse startup (#3112)
+
+1. **No migration.** The schema is unchanged.
+2. **`PLAN_<KEY>_STORAGE_LIMIT_BYTES=0` now means no file storage**, the zero-floor rule every
+   other quota follows. Before this release the upload reservation and the usage dashboard read
+   0 as "no limit" while the capacity lock, downgrade eligibility and the plan comparison table
+   read it as "none". Now every upload on such a tier is refused with the ordinary storage quota
+   error (`429`, `QUOTA-001`, `quota_type` `storage_bytes`, `limit` 0), the usage API reports the
+   storage `limit` as `0` (the dashboard shows "not included") instead of `null`, and a storage
+   add-on does not lift a base of 0. Files already stored stay readable and can be deleted.
+   **Breaking:** a deployment that set a storage limit to 0 to mean "unlimited" must set a large
+   value instead (for example `PLAN_PRO_STORAGE_LIMIT_BYTES=1099511627776`, 1 TiB) before it
+   upgrades. The four default tiers have positive limits and behave as before.
+3. **Negative plan limit overrides refuse startup.** Every numeric `PLAN_<KEY>_*` override
+   (contexts, memories, memories/day, MCP calls/day, storage, sleep-enabled contexts, stored
+   turns, turns/day, owned-workspace grant, embedding spend caps) must be 0 or more; a negative
+   value stops the process with `PLAN_<KEY>_<NAME> must be 0 or more (got <value>)`. Check the
+   environment for negative values before upgrading.
+4. **Rollback.** The previous release reads a storage limit of 0 as "no limit" again and accepts
+   negative overrides. Nothing to clean up.
+
 ## Observability API — Issue #2679
 
 An internal, read-only API under `/api/v1/observability/*` for a self-hosted dashboard ([Observability API](observability-api.md)). It is read only with a scoped **observation credential** (`kagura_obs_…`) that the workspace owner issues at `/api/v1/observation-credentials`; sessions and owner API keys are refused there, and the credential is refused everywhere else.
@@ -5628,7 +5649,11 @@ does **not** charge in-place updates (`update_memory` by id, `PATCH`), an
 consolidation. If Redis is
 down the check fails open. `0` follows the zero-floor rule used by every quota
 field: the tier cannot create memories at all — it never means "unlimited".
-Self-hosters who want no cap set a very large value.
+Self-hosters who want no cap set a very large value. The same holds for
+`PLAN_<KEY>_STORAGE_LIMIT_BYTES` (since v0.196.0, #3112): `0` means the tier has
+no file storage (every upload is refused, a storage add-on does not lift it).
+Every numeric `PLAN_<KEY>_*` override must be 0 or more; a negative value
+refuses startup.
 
 "Owned workspaces" is a *per-user* cap, not a per-workspace one:
 `cap = 1 + users.workspace_slot_bonus + owned_workspace_grant`, where the
