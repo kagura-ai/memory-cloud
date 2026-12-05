@@ -22,14 +22,13 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.plan_tiers import (
-    PLAN_ORDER,
     PLAN_TIERS,
     feature_denied_message,
     get_plan_tier,
     has_feature,
     lowest_tier_with_limit,
-    plan_rank,
     quota_gate_details,
+    upgrade_tier_holding,
 )
 from db.redis import get_cache, incrby_counter
 from models.auth import (
@@ -119,6 +118,11 @@ async def _refund(key: str, count: int, workspace_id: UUID) -> None:
         )
 
 
+def _int_or_zero(value: object) -> int:
+    """A bonus column as an ``int``; an unflushed ``None`` (or a non-int) is 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def _memories_per_day_key(workspace_id: UUID, today: date) -> str:
     return f"quota:workspace:{workspace_id}:memories:{today.isoformat()}"
 
@@ -128,8 +132,10 @@ def _turns_per_day_key(workspace_id: UUID, today: date) -> str:
     return f"quota:workspace:{workspace_id}:turns:{today.isoformat()}"
 
 
-def _context_cap_upgrade_tier(max_contexts: int) -> str | None:
-    """Lowest tier whose context cap beats ``max_contexts``, or ``None`` (#1644).
+def _context_cap_upgrade_tier(workspace: Workspace, needed: int) -> str | None:
+    """First tier above the workspace's whose context cap, with the kept
+    ``addon_context_bonus``, holds ``needed`` contexts; ``None`` when none
+    does (#1644, #3111: the bonus stays on a change between paid plans).
 
     Lives out here, not inline in ``check_context_creation_allowed``, so that
     function still resolves the cap ONLY through
@@ -137,7 +143,12 @@ def _context_cap_upgrade_tier(max_contexts: int) -> str | None:
     is what ``tests/api/test_context_quota_consistency.py`` forbids, because
     raw addition bypasses the zero-floor clamp.
     """
-    return lowest_tier_with_limit("max_contexts_per_workspace", max_contexts)
+    return upgrade_tier_holding(
+        "max_contexts_per_workspace",
+        workspace.plan_name,
+        needed,
+        bonus=workspace.addon_context_bonus,
+    )
 
 
 class QuotaService:
@@ -247,13 +258,19 @@ class QuotaService:
                 plan=workspace.plan_name,
             )
             if raise_on_exceeded:
-                # #3022: typed like every other cap. The upgrade path is the
-                # lowest tier whose BASE limit beats this plan's: an add-on or
-                # referral bonus stays on top of the new tier's base. The
-                # remedies are the plan headroom notice's tokens; the review
-                # count is added where the caller is known (after the lock is
+                # #3022: typed like every other cap. #3111: the upgrade path is
+                # the first higher tier whose base plus the kept add-on and
+                # referral bonus holds this write; ``upgrade`` is among the
+                # remedies exactly when there is one. The review count is
+                # added where the caller is known (after the lock is
                 # released), never here.
-                base = get_plan_tier(PLAN_ORDER[plan_rank(workspace.plan_name)]).memory_limit
+                upgrade = upgrade_tier_holding(
+                    "memory_limit",
+                    workspace.plan_name,
+                    counted + 1,
+                    bonus=_int_or_zero(workspace.addon_memory_bonus)
+                    + _int_or_zero(workspace.referral_memory_bonus),
+                )
                 raise QuotaExceededError(
                     error,
                     **quota_gate_details(
@@ -261,9 +278,9 @@ class QuotaService:
                         "memories",
                         current=current_count,
                         limit=memory_limit,
-                        required_plan=lowest_tier_with_limit("memory_limit", base),
+                        required_plan=upgrade,
                     ),
-                    remedies=memory_cap_remedies(workspace.plan_name),
+                    remedies=memory_cap_remedies(workspace.plan_name, upgrade=upgrade is not None),
                 )
             return False, error
 
@@ -335,9 +352,12 @@ class QuotaService:
                 plan=workspace.plan_name,
             )
             if raise_on_exceeded:
-                # The memory cap's rule: the lowest tier whose base beats this
-                # plan's, and its remedies (never ``wait``).
-                base = get_plan_tier(PLAN_ORDER[plan_rank(workspace.plan_name)]).turn_memory_limit
+                # The memory cap's rule (#3111): the first higher tier that
+                # holds this turn (the pool has no bonus), and its remedies
+                # (never ``wait``).
+                upgrade = upgrade_tier_holding(
+                    "turn_memory_limit", workspace.plan_name, counted + 1, bonus=0
+                )
                 raise QuotaExceededError(
                     error,
                     **quota_gate_details(
@@ -345,9 +365,9 @@ class QuotaService:
                         "turn_memories",
                         current=current_count,
                         limit=limit,
-                        required_plan=lowest_tier_with_limit("turn_memory_limit", base),
+                        required_plan=upgrade,
                     ),
-                    remedies=turn_cap_remedies(workspace.plan_name),
+                    remedies=turn_cap_remedies(workspace.plan_name, upgrade=upgrade is not None),
                 )
             return False, error
 
@@ -448,7 +468,14 @@ class QuotaService:
                         "memories_per_day",
                         current=used_today,
                         limit=limit,
-                        required_plan=lowest_tier_with_limit("memories_per_day", limit),
+                        # #3111: a tier holding the whole request on top of
+                        # today's count, with the kept add-on.
+                        required_plan=upgrade_tier_holding(
+                            "memories_per_day",
+                            workspace.plan_name,
+                            used_today + count,
+                            bonus=workspace.addon_memories_per_day_bonus,
+                        ),
                         resets_at=resets_at,
                     ),
                     # #1644: ``used_today`` is the legacy name for ``current``
@@ -1102,7 +1129,7 @@ class QuotaService:
             # override the same sentence named the same tier two ways. The
             # sentence is DROPPED entirely when no tier raises the cap, so the
             # message never promises an upgrade that does not exist.
-            upgrade = _context_cap_upgrade_tier(max_contexts)
+            upgrade = _context_cap_upgrade_tier(workspace, context_count + 1)
             error = (
                 f"Context limit reached. "
                 f"Your {plan.display_name} plan allows {max_contexts} context(s) per workspace."
@@ -1233,8 +1260,12 @@ class QuotaService:
                         "members",
                         current=total_used,
                         limit=max_members,
-                        required_plan=lowest_tier_with_limit(
-                            "max_members_per_workspace", max_members
+                        # #3111: one more seat, with the kept add-on.
+                        required_plan=upgrade_tier_holding(
+                            "max_members_per_workspace",
+                            workspace.plan_name,
+                            total_used + 1,
+                            bonus=workspace.addon_member_bonus,
                         ),
                         feature="team_invitations",
                     ),

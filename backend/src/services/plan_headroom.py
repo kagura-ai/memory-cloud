@@ -251,7 +251,10 @@ def _upgrade_raises(dimension: str, plan: str | None) -> bool:
     """Whether a tier above ``plan`` has a higher base limit for ``dimension``.
 
     Bases, not effective limits: an add-on or referral bonus stays on top of
-    the new tier's base, so the upgrade helps exactly when the base grows.
+    the new tier's base (#3111: an add-on is independent of the plan), so the
+    upgrade raises the limit exactly when the base grows. This is the notice's
+    question; a refusal asks whether a tier holds what the write needs
+    (``config.plan_tiers.upgrade_tier_holding``) and passes that answer in.
     """
     attr = _TIER_LIMIT[dimension]
     rank = plan_rank(plan)
@@ -259,11 +262,13 @@ def _upgrade_raises(dimension: str, plan: str | None) -> bool:
     return any(getattr(get_plan_tier(name), attr) > own for name in PLAN_ORDER[rank + 1 :])
 
 
-def _remedies(dimension: str, plan: str | None, *, billing: bool) -> list[str]:
+def _remedies(
+    dimension: str, plan: str | None, *, billing: bool, upgrade: bool | None = None
+) -> list[str]:
     remedies = [_CLEANUP if dimension in (MEMORIES, TURN_MEMORIES) else _WAIT]
     if not billing:
         remedies.append(_ADMIN)
-    elif _upgrade_raises(dimension, plan):
+    elif _upgrade_raises(dimension, plan) if upgrade is None else upgrade:
         remedies.append(_UPGRADE)
     return remedies
 
@@ -322,15 +327,21 @@ _NEUTRAL_REVIEW_TEXT = (
 )
 
 
-def memory_cap_remedies(plan: str | None) -> list[str]:
-    """The remedies of a total-cap refusal: ``cleanup``, then ``upgrade`` / ``admin`` / none."""
-    return _remedies(MEMORIES, plan, billing=billing_configured())
+def memory_cap_remedies(plan: str | None, *, upgrade: bool | None = None) -> list[str]:
+    """The remedies of a total-cap refusal: ``cleanup``, then ``upgrade`` / ``admin`` / none.
+
+    ``upgrade``: whether the refusal names a tier (its ``required_plan``, #3111),
+    so ``upgrade`` is offered exactly when the hint is present; ``None`` falls
+    back to the base comparison of the notice.
+    """
+    return _remedies(MEMORIES, plan, billing=billing_configured(), upgrade=upgrade)
 
 
-def turn_cap_remedies(plan: str | None) -> list[str]:
+def turn_cap_remedies(plan: str | None, *, upgrade: bool | None = None) -> list[str]:
     """The remedies of a full stored-turn pool (#3091): the memory cap's rule
-    on ``turn_memory_limit``. Never ``wait`` (that token is the daily reset)."""
-    return _remedies(TURN_MEMORIES, plan, billing=billing_configured())
+    on ``turn_memory_limit``. Never ``wait`` (that token is the daily reset).
+    ``upgrade`` as in :func:`memory_cap_remedies`."""
+    return _remedies(TURN_MEMORIES, plan, billing=billing_configured(), upgrade=upgrade)
 
 
 def never_delivered_sentence(count: int) -> str:
