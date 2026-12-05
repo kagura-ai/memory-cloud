@@ -947,10 +947,11 @@ class PermissionService:
                 # list). Membership and the seat are read only after the
                 # caller is known to be the creator, so a non-creator still
                 # learns nothing here (#394 ordering). A creator with no
-                # membership row is not expected (removing a member hands
-                # their contexts to the owner, #275); it is logged and refused
-                # like any non-member, as ``ContextService.get_context`` and
-                # the MCP resolver do.
+                # membership row is not expected for a live context (removing
+                # a member deletes their private contexts and hands the shared
+                # ones to the owner, #275; a deleted one keeps its creator); it
+                # is logged and refused like any non-member, as
+                # ``ContextService.get_context`` and the MCP resolver do.
                 creator_member = await self._seated_member(context.workspace_id, user_id)
                 if creator_member is None:
                     # The workspace's owner_user_id holder always has a seat

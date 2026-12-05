@@ -97,6 +97,16 @@ while a plain transfer does not. After an account erasure it finds nothing:
 the erasure replaces the ``user_id`` on the memories and edges that outlive
 the account with a pseudonym, so no row matches ``--from`` any more.
 
+Stored conversation turns (``memories.source = 'conversation_turn'``, live or
+deleted and not yet erased) never move to another identity: a context in
+scope that holds any refuses the whole run, plan included, unless
+``--delete-turns`` is given. With it, the apply first hard-deletes every turn
+row in those contexts (any author) and queues their vector points for
+deletion (``deferred_point_deletes``, drained on its schedule), then moves the
+rest; the plan says how many turns each context would lose and the audit row
+counts them (``turns_deleted``). The ``--repair-payloads`` sweep follows the
+same rule for the turn rows ``--from`` still holds in the contexts it sweeps.
+
 What this does NOT do: move API keys (mint a new key for ``--to`` if MCP
 clients should keep seeing the private contexts), touch other ``created_by``
 columns (resources, agents, files, secrets), per-user retrieval history
@@ -143,6 +153,8 @@ from models.memory import (  # noqa: E402
     EDGE_TYPE_SUPERSEDES,
     Memory,
     NeuralMemoryEdge,
+    not_turn_row_predicate,
+    turn_row_predicate,
 )
 from services.context_routing import resolve_collection_name  # noqa: E402
 
@@ -151,6 +163,10 @@ AUDIT_ACTION = "context_creator_transferred"
 AUDIT_ACTOR_ID = "cli:transfer_context_creator"
 AUDIT_ACTOR_EMAIL = "cli@local"
 _PAYLOAD_BATCH = 32
+TURNS_HELD_MESSAGE = (
+    "{count} context(s) in scope hold stored conversation turns, which never move to "
+    "another identity; re-run with --delete-turns to delete them first"
+)
 # The only embedding_status with a vector point behind it.
 _EMBEDDED = "success"
 
@@ -185,6 +201,9 @@ class PlanLine:
     edges: EdgeCounts = EdgeCounts()
     # #3091: the context stores conversation turns; the transfer turns that off.
     store_turns: bool = False
+    # Stored turn rows in it, any author, deleted ones included: deleted
+    # before the move (--delete-turns), never moved.
+    turns: int = 0
 
 
 @dataclass
@@ -203,6 +222,9 @@ class TransferResult:
     repair_moved: int = 0
     repair_edges: EdgeCounts = EdgeCounts()
     repair_memories: int = 0
+    # Stored turn rows ``from`` still holds there: deleted (--delete-turns),
+    # never moved.
+    repair_turns: int = 0
     # After a write: embedded memories whose payload update failed (exit 1),
     # and not-yet-embedded ones that have no point to update (reported only).
     payload_failures: list[UUID] = field(default_factory=list)
@@ -233,7 +255,13 @@ class TransferResult:
     @property
     def planned(self) -> int:
         """Units of work the run would do: contexts to move plus repairs."""
-        return self.transferred + self.repair_moved + self.repair_edges.total + self.repair_memories
+        return (
+            self.transferred
+            + self.repair_moved
+            + self.repair_edges.total
+            + self.repair_memories
+            + self.repair_turns
+        )
 
     def summary(self) -> str:
         """What the run changes, by kind, for the prompt and the report line."""
@@ -242,6 +270,10 @@ class TransferResult:
             (self.memories + self.repair_moved, "memory row(s)"),
             (self.edges_moved + self.repair_edges.moved, "edge(s)"),
             (self.repair_memories, "vector payload repair(s)"),
+            (
+                sum(line.turns for line in self.lines) + self.repair_turns,
+                "stored turn(s) deleted",
+            ),
         ]
         named = [f"{count} {label}" for count, label in parts if count]
         # Same wording as the plan lines: duplicates are deleted, not moved.
@@ -492,6 +524,7 @@ async def transfer_context_creator(
     workspace_id: UUID,
     dry_run: bool = True,
     repair_payloads: bool = False,
+    delete_turns: bool = False,
 ) -> TransferResult:
     """Move the workspace's live contexts, their memories and edges, between two users.
 
@@ -509,6 +542,9 @@ async def transfer_context_creator(
             the vector payloads of every live memory ``to`` owns there — the
             re-run path after a payload failure or a late write. The
             ``from`` user row may be gone by then, so it is not required.
+        delete_turns: Delete the stored conversation turns of the contexts in
+            scope before the move. Without it a context holding any refuses
+            the run (see the module docstring).
 
     Returns:
         TransferResult with one PlanLine per context in scope and, after a
@@ -518,7 +554,9 @@ async def transfer_context_creator(
     Raises:
         ValueError: ``from`` equals ``to``, ``to`` or the workspace does not
             exist, ``from`` does not exist and ``repair_payloads`` is False,
-            or ``to`` is not the workspace owner / an admin member.
+            or ``to`` is not the workspace owner / an admin member, or a
+            context in scope holds stored conversation turns and
+            ``delete_turns`` is False.
     """
     if from_user_id == to_user_id:
         raise ValueError("--from and --to name the same user")
@@ -555,6 +593,19 @@ async def transfer_context_creator(
         .order_by(Context.created_at, Context.id)
     )
     contexts = list((await db.execute(stmt)).scalars().all())
+    turns: dict[UUID, int] = {}
+    for context in contexts:
+        turns[context.id] = (
+            await db.scalar(
+                select(func.count())
+                .select_from(Memory)
+                .where(Memory.context_id == context.id, turn_row_predicate())
+            )
+            or 0
+        )
+    held = [context_id for context_id, count in turns.items() if count]
+    if held and not delete_turns:
+        raise ValueError(TURNS_HELD_MESSAGE.format(count=len(held)))
     if not dry_run:
         from services.sync_managed_guard import assert_context_mutable
 
@@ -572,7 +623,11 @@ async def transfer_context_creator(
             await db.scalar(
                 select(func.count())
                 .select_from(Memory)
-                .where(Memory.context_id == context.id, Memory.user_id == from_user_id)
+                .where(
+                    Memory.context_id == context.id,
+                    Memory.user_id == from_user_id,
+                    not_turn_row_predicate(),
+                )
             )
             or 0
         )
@@ -587,10 +642,13 @@ async def transfer_context_creator(
                 memory_count=memory_count,
                 edges=edges,
                 store_turns=context.store_turns is True,
+                turns=turns[context.id],
             )
         )
         if dry_run:
             continue
+        if turns[context.id]:
+            await _delete_turns(db, context.id)
         context.created_by = to_user_id
         # #3091: the receiving identity gives its own consent to store turns.
         from services.turn_store import turn_off_for_handover
@@ -620,6 +678,7 @@ async def transfer_context_creator(
                     "edges": edges.moved,
                     "edges_dropped": edges.dropped,
                     "edges_replaced": edges.replaced,
+                    "turns_deleted": turns[context.id],
                 },
             )
         )
@@ -634,12 +693,31 @@ async def transfer_context_creator(
             if cid not in result.transferred_ids
         ]
         if repair_scope:
+            # Stored turns never move to another identity, in the sweep either.
+            result.repair_turns = (
+                await db.scalar(
+                    select(func.count())
+                    .select_from(Memory)
+                    .where(
+                        Memory.context_id.in_(repair_scope),
+                        Memory.user_id == from_user_id,
+                        turn_row_predicate(),
+                    )
+                )
+                or 0
+            )
+            if result.repair_turns and not delete_turns:
+                raise ValueError(TURNS_HELD_MESSAGE.format(count=len(repair_scope)))
             # Late writes by ``from`` (see the module docstring) — swept here.
             result.repair_moved = (
                 await db.scalar(
                     select(func.count())
                     .select_from(Memory)
-                    .where(Memory.context_id.in_(repair_scope), Memory.user_id == from_user_id)
+                    .where(
+                        Memory.context_id.in_(repair_scope),
+                        Memory.user_id == from_user_id,
+                        not_turn_row_predicate(),
+                    )
                 )
                 or 0
             )
@@ -667,12 +745,20 @@ async def transfer_context_creator(
 
     for context_id in sorted(repair_scope, key=str):
         await assert_context_mutable(db, context_id)
-    swept = bool(repair_scope) and bool(result.repair_moved or result.repair_edges.total)
+    swept = bool(repair_scope) and bool(
+        result.repair_moved or result.repair_edges.total or result.repair_turns
+    )
     if swept:
+        for context_id in repair_scope if result.repair_turns else ():
+            await _delete_turns(db, context_id, author=from_user_id)
         if result.repair_moved:
             await db.execute(
                 update(Memory)
-                .where(Memory.context_id.in_(repair_scope), Memory.user_id == from_user_id)
+                .where(
+                    Memory.context_id.in_(repair_scope),
+                    Memory.user_id == from_user_id,
+                    not_turn_row_predicate(),
+                )
                 .values(user_id=to_user_id)
             )
         if result.repair_edges.total:
@@ -693,6 +779,7 @@ async def transfer_context_creator(
                     "edges": result.repair_edges.moved,
                     "edges_dropped": result.repair_edges.dropped,
                     "edges_replaced": result.repair_edges.replaced,
+                    "turns_deleted": result.repair_turns,
                     "sweep": True,
                 },
             )
@@ -713,6 +800,32 @@ async def transfer_context_creator(
                 f"({exc}); re-run with --repair-payloads"
             ) from exc
     return result
+
+
+async def _delete_turns(db: AsyncSession, context_id: UUID, *, author: str | None = None) -> int:
+    """Hard-delete the stored turn rows in the context (any author, or only
+    ``author``'s; deleted ones included; their revisions cascade) and queue
+    their points in ``deferred_point_deletes`` in the same transaction.
+    Returns the rows."""
+    from services.deferred_point_deletes import queue_point_deletes
+
+    where = [Memory.context_id == context_id, turn_row_predicate()]
+    if author is not None:
+        where.append(Memory.user_id == author)
+    rows = (
+        await db.execute(
+            delete(Memory)
+            .where(*where)
+            .returning(Memory.id, Memory.summary_embedding_id)
+            .execution_options(synchronize_session=False)
+        )
+    ).all()
+    if rows:
+        collection = await resolve_collection_name(db, context_id)
+        await queue_point_deletes(
+            db, [(row.id, row.summary_embedding_id or row.id, collection) for row in rows]
+        )
+    return len(rows)
 
 
 def _edge_note(edges: EdgeCounts) -> str:
@@ -740,12 +853,21 @@ def _print_plan(result: TransferResult) -> None:
         )
         if line.store_turns:
             print("    store_turns will be turned off")
+        if line.turns:
+            verb = "would delete" if result.dry_run else "deleted"
+            print(f"    {verb} {line.turns} stored conversation turn(s) first")
     verb = "would transfer" if result.dry_run else "transferred"
     print(
         f"{verb} {result.transferred} context(s), {result.memories} memory row(s) "
         f"(tombstones included), {result.edges_moved} non-Hebbian edge(s)"
         + (f", {result.edges_dropped} duplicate edge(s) dropped" if result.edges_dropped else "")
     )
+    if result.repair_turns:
+        verb = "would delete" if result.dry_run else "deleted"
+        print(
+            f"repair: {verb} {result.repair_turns} stored conversation turn(s) still authored "
+            f"by {result.from_user_id!r} in contexts an earlier run moved to {result.to_user_id!r}"
+        )
     if result.repair_moved:
         verb = "would move" if result.dry_run else "moved"
         print(
@@ -794,6 +916,7 @@ async def _main(args: argparse.Namespace) -> int:
             workspace_id=args.workspace,
             dry_run=dry_run,
             repair_payloads=args.repair_payloads,
+            delete_turns=args.delete_turns,
         )
         if not dry_run:
             outcome["applied"] = result
@@ -841,6 +964,13 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
         help="re-point created_by, memories and non-Hebbian edges, write audit rows",
     )
     parser.add_argument("--yes", action="store_true", help="no confirmation prompt")
+    parser.add_argument(
+        "--delete-turns",
+        action="store_true",
+        help="delete the stored conversation turns of the contexts in scope (any author, "
+        "deleted ones included) before the move; without it a context holding any "
+        "refuses the run",
+    )
     add_log_level_argument(parser)
     parser.add_argument(
         "--repair-payloads",

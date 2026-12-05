@@ -2060,6 +2060,15 @@ dropped (the plan prints both counts). One
 context with the memory and edge counts, and re-running after `--apply`
 changes 0 rows.
 
+Stored conversation turns never move to another identity. A context in
+scope that holds any (live, or deleted and not yet erased) refuses the run,
+plan included, unless `--delete-turns` is given: the apply then hard-deletes
+every stored turn in those contexts first, whoever wrote it, queues their
+vector points for deletion, and moves the rest. The plan says how many turns
+each context would lose; the audit row counts them (`turns_deleted`). The
+`--repair-payloads` sweep follows the same rule for the turns `--from` still
+holds in the contexts it sweeps (only those are deleted there).
+
 Vector-store updates run after the database commit; if any fail the command
 exits 1 and lists the memory ids — the memory list is already right, recall
 may miss those memories until their payload is repaired. A memory that is
@@ -2470,7 +2479,7 @@ Rules the server keeps:
 
 - Only the context owner or a workspace owner/admin changes the setting, with a user credential. Turning it on happens in the web UI only ([#3104](https://github.com/kagura-ai/memory-cloud/issues/3104)): it needs a browser session and the consent to the current notice version; the MCP tool and REST calls with an API key or an OAuth access token can read the setting and turn it off, not on. Turning it off always works: also while the workspace is over its capacity, and for the person whose private context it is whatever their workspace role. Each change is an audit row (`context.store_turns_enabled`, `context.store_turns_disabled`, `context.turn_retention_changed`, with the surface in `user_metadata.via`, and the `notice_version`, `retention_days` and `unjudged_hold_days` in force, which together say which notice text was acknowledged) and an operation-history `context.updated` event; no memory text is written to either.
 - A context that has the setting on, or still holds stored turns, cannot be made shared or public, given a resource id, chosen as a connector's destination, merged or given a share key. The database refuses a context row with the setting on that is shared, public or has a resource id (CHECK `ck_contexts_store_turns_private`).
-- When a context passes to another person — an administrator deletes its creator and names a successor, the CLI user deletion hands it to the workspace's surviving owner, or `transfer_context_creator` moves it (its plan names the contexts whose setting is turned off) — the setting is turned off and `store_turns_changed_by` is cleared. The stored turns stay, and the rule above keeps applying to them. A linked account of the same person taking a context over is not a hand-over.
+- When a context passes to another person — an administrator deletes its creator and names a successor, the CLI user deletion hands it to the workspace's surviving owner, or `transfer_context_creator` moves it (its plan names the contexts whose setting is turned off) — the setting is turned off and `store_turns_changed_by` is cleared. The deleted person's own rows, stored turns included, are deleted with them; turns other accounts stored stay, and the rule above keeps applying to them. `transfer_context_creator` refuses a context that holds stored turns unless `--delete-turns` deletes them first. Removing a member deletes the member's private contexts, stored turns included, instead of handing them to the owner, and account erasure deletes every private context of the person. A linked account of the same person taking a context over is not a hand-over.
 - The account erasure pseudonymises `contexts.store_turns_changed_by` like the other authorship columns.
 - A memory of type `conversation` sent to a context that does not store turns (the setting off, or a shared, public, resource or connector context) is refused with reason `store_turns_off`, and nothing is stored ([#3104](https://github.com/kagura-ai/memory-cloud/issues/3104); earlier releases stored it as an ordinary memory, and those rows stay as they are). An edit does not move a memory into or out of the stored turns.
 

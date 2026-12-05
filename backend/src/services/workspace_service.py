@@ -26,6 +26,11 @@ from utils.logger import get_logger
 
 logger = get_logger(__name__)
 ANONYMOUS_USER_ID = "anonymous"  # P2: Magic string constant for anonymous users
+#: ``audit_logs.action`` of the row ``remove_member`` writes with the counts of
+#: what the removal deleted and moved.
+MEMBER_REMOVAL_SETTLED_ACTION = "workspace_member_removed_data"
+#: Its ``user_id`` / ``user_email`` when no acting user is known.
+MEMBER_REMOVAL_SYSTEM_ACTOR = "system:member-removal"
 
 
 def _warn_list_on_privileged_role(
@@ -1036,10 +1041,22 @@ class WorkspaceService:
         Issue #275 Critical: Comprehensive cleanup including ownership transfers.
         Issue #275 High: Race condition prevention with row-level locking.
 
+        Deletes the member's private contexts, with every memory in them
+        (stored conversation turns included), as an ordinary context deletion
+        does, and the member's memories in other people's private contexts.
+        Nothing in a private context passes to the owner; a private context a
+        linked account of the same person wrote in passes to that account
+        (#1784).
+
         Transfers to workspace owner:
-        - Memories (organizational knowledge)
-        - Contexts (workspace resources)
+        - Memories in shared contexts (organizational knowledge)
+        - Shared contexts and connector write targets (workspace resources)
         - Resource tokens (API access)
+
+        Records the counts (private contexts deleted, shared contexts and
+        memories moved) in one ``audit_logs`` row
+        (:data:`MEMBER_REMOVAL_SETTLED_ACTION`), next to the ``member.removed``
+        history event.
 
         Re-owns:
         - The member's live connector write keys in this workspace (#2352)
@@ -1077,9 +1094,11 @@ class WorkspaceService:
             raise ValidationError("Cannot remove workspace owner")
 
         # Issue #275: Comprehensive cleanup with transaction safety
+        from services.context_service import ContextService
         from services.member_credentials_service import MemberCredentialsService
 
         cred_service = MemberCredentialsService(self.db)
+        context_service = ContextService(self.db)
 
         try:
             # Issue #275 High: Get owner once for all transfer operations (N+1 optimization)
@@ -1108,6 +1127,11 @@ class WorkspaceService:
             context_cleanup = await cred_service.cleanup_context_members(workspace_id, user_id)
             cred_cleanup = await cred_service.cleanup_member_credentials(
                 workspace_id, user_id, actor_user_id=actor_user_id
+            )
+            # Before the transfers: a private context and what is in it never
+            # pass to the owner.
+            private_cleanup = await cred_service.delete_member_private_contexts(
+                workspace_id, user_id, context_service
             )
             memory_transfer = await cred_service.cleanup_member_memories(
                 workspace_id, user_id, owner_id
@@ -1152,6 +1176,19 @@ class WorkspaceService:
 
             # Delete member record
             await self.db.delete(member)
+            await self._audit_member_removal(
+                workspace_id,
+                actor_user_id=actor_user_id,
+                counts={
+                    "private_contexts_deleted": private_cleanup["private_contexts_deleted"],
+                    "private_contexts_to_linked_account": private_cleanup[
+                        "private_contexts_to_linked_account"
+                    ],
+                    "private_memories_deleted": private_cleanup["private_memories_deleted"],
+                    "shared_contexts_moved": context_transfer["contexts_transferred"],
+                    "memories_moved": memory_transfer["memories_transferred"],
+                },
+            )
             from services.operation_history_writer import record_operation
 
             record_operation(
@@ -1162,6 +1199,9 @@ class WorkspaceService:
                 subject_user_id=user_id,
             )
             await self.db.commit()
+            # The deleted private contexts' points and storage bytes, after
+            # the commit (never raises for the vector store).
+            await context_service.finish_system_deletes()
 
             # Log after successful commit
             logger.info(
@@ -1178,6 +1218,11 @@ class WorkspaceService:
                 oauth_tokens_revoked=cred_cleanup["oauth_tokens_revoked"],
                 external_keys_deleted=cred_cleanup["external_keys_deleted"],
                 share_keys_revoked=cred_cleanup["share_keys_revoked"],
+                private_contexts_deleted=private_cleanup["private_contexts_deleted"],
+                private_contexts_to_linked_account=private_cleanup[
+                    "private_contexts_to_linked_account"
+                ],
+                private_memories_deleted=private_cleanup["private_memories_deleted"],
                 memories_transferred=memory_transfer["memories_transferred"],
                 contexts_transferred=context_transfer["contexts_transferred"],
                 resource_tokens_transferred=resource_token_transfer["resource_tokens_transferred"],
@@ -1199,6 +1244,32 @@ class WorkspaceService:
                 error_type=type(e).__name__,
             )
             raise
+
+    async def _audit_member_removal(
+        self, workspace_id: UUID, *, actor_user_id: str | None, counts: dict[str, int]
+    ) -> None:
+        """One durable ``audit_logs`` row per member removal, with counts only.
+
+        The operation history is kept on some plans only, so the counts of
+        what the removal deleted and moved go here. The row names the acting
+        owner (pseudonymized with them on erasure) and the workspace; it holds
+        no id or name of the removed member or of a context.
+        """
+        from models.auth import AuditLog, User
+
+        actor = actor_user_id or MEMBER_REMOVAL_SYSTEM_ACTOR
+        email = None
+        if actor_user_id is not None:
+            email = await self.db.scalar(select(User.email).where(User.user_id == actor_user_id))
+        self.db.add(
+            AuditLog(
+                user_email=email or actor,
+                user_id=actor,
+                action=MEMBER_REMOVAL_SETTLED_ACTION,
+                resource=f"workspace:{workspace_id}",
+                user_metadata=dict(counts),
+            )
+        )
 
     # ========================================================================
     # Workspace Statistics

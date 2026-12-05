@@ -17,7 +17,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.workspace_roles import WorkspaceRole
@@ -31,6 +31,7 @@ from models.memory import (
     EDGE_TYPE_NEURAL_ASSOCIATION,
     EDGE_TYPE_RELATED_TO,
     EDGE_TYPE_SUPERSEDES,
+    TURN_SOURCE,
     Memory,
     NeuralMemoryEdge,
 )
@@ -861,3 +862,150 @@ def test_parse_requires_both_users_and_a_workspace():
         _parse(["--from", "local:admin", "--to", "123"])  # no workspace
     with pytest.raises(SystemExit):
         _parse(["--from", "a", "--to", "b", "--workspace", str(ws), "--plan", "--apply"])
+
+
+def _turn(ctx: Context, author: str, *, deleted: bool = False) -> Memory:
+    turn = _memory(ctx, author, deleted=deleted)
+    turn.type = "conversation"
+    turn.source = TURN_SOURCE
+    return turn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deleted", [False, True])
+async def test_a_context_holding_stored_turns_refuses_the_run(
+    db_session, scenario, vector_store, deleted
+):
+    """Stored conversation turns never move to another identity: live or
+    deleted and not yet erased, they refuse the plan and the apply."""
+    s = scenario
+    turn = _turn(s["private_ctx"], s["cli_admin"].user_id, deleted=deleted)
+    db_session.add(turn)
+    await db_session.flush()
+
+    for dry_run in (True, False):
+        with pytest.raises(ValueError, match="--delete-turns"):
+            await transfer_context_creator(
+                db_session,
+                from_user_id=s["cli_admin"].user_id,
+                to_user_id=s["web_user"].user_id,
+                workspace_id=s["ws"].id,
+                dry_run=dry_run,
+            )
+    assert await _created_by(db_session, s["private_ctx"].id) == s["cli_admin"].user_id
+    assert await _author(db_session, turn.id) == s["cli_admin"].user_id
+    vector_store.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_delete_turns_deletes_them_before_the_move(db_session, scenario, vector_store):
+    from models.deferred_point_delete import DeferredPointDelete
+
+    s, m = scenario, scenario["memories"]
+    turns = [
+        _turn(s["private_ctx"], s["cli_admin"].user_id),
+        _turn(s["private_ctx"], s["cli_admin"].user_id, deleted=True),
+        _turn(s["private_ctx"], s["other"].user_id),
+    ]
+    db_session.add_all(turns)
+    await db_session.flush()
+    turn_ids = [t.id for t in turns]
+
+    planned = await transfer_context_creator(
+        db_session,
+        from_user_id=s["cli_admin"].user_id,
+        to_user_id=s["web_user"].user_id,
+        workspace_id=s["ws"].id,
+        dry_run=True,
+        delete_turns=True,
+    )
+    by_id = {line.context_id: line for line in planned.lines}
+    assert by_id[s["private_ctx"].id].turns == 3
+    assert by_id[s["private_ctx"].id].memory_count == 3  # the turns are not moved
+
+    try:
+        result = await transfer_context_creator(
+            db_session,
+            from_user_id=s["cli_admin"].user_id,
+            to_user_id=s["web_user"].user_id,
+            workspace_id=s["ws"].id,
+            dry_run=False,
+            delete_turns=True,
+        )
+        assert result.transferred == 2
+        left = await db_session.scalar(
+            select(func.count()).select_from(Memory).where(Memory.id.in_(turn_ids))
+        )
+        assert left == 0
+        assert await _author(db_session, m["private_a"].id) == s["web_user"].user_id
+        queued = set(
+            (
+                await db_session.execute(
+                    select(DeferredPointDelete.memory_id).where(
+                        DeferredPointDelete.memory_id.in_(turn_ids)
+                    )
+                )
+            ).scalars()
+        )
+        assert queued == set(turn_ids)
+        audit = (
+            await db_session.execute(
+                select(AuditLog).where(AuditLog.resource == f"context:{s['private_ctx'].id}")
+            )
+        ).scalar_one()
+        assert audit.user_metadata["turns_deleted"] == 3
+        assert audit.user_metadata["memories"] == 3
+    finally:
+        await db_session.execute(
+            delete(DeferredPointDelete).where(DeferredPointDelete.memory_id.in_(turn_ids))
+        )
+        await db_session.commit()
+
+
+def test_parse_takes_delete_turns():
+    args = _parse(["--from", "a", "--to", "b", "--workspace", str(uuid4()), "--delete-turns"])
+    assert args.delete_turns is True
+    assert _parse(["--from", "a", "--to", "b", "--workspace", str(uuid4())]).delete_turns is False
+
+
+@pytest.mark.asyncio
+async def test_the_repair_sweep_never_moves_a_stored_turn(db_session, scenario, vector_store):
+    """A turn ``--from`` wrote after the move (a late write) is not re-authored
+    by ``--repair-payloads``: the sweep refuses, and ``--delete-turns`` deletes
+    only ``--from``'s turns there before sweeping the rest."""
+    from models.deferred_point_delete import DeferredPointDelete
+
+    s = scenario
+    kwargs = {
+        "from_user_id": s["cli_admin"].user_id,
+        "to_user_id": s["web_user"].user_id,
+        "workspace_id": s["ws"].id,
+    }
+    assert (await transfer_context_creator(db_session, dry_run=False, **kwargs)).transferred == 2
+    late_turn = _turn(s["private_ctx"], s["cli_admin"].user_id)
+    late_note = _memory(s["private_ctx"], s["cli_admin"].user_id)
+    owners_turn = _turn(s["private_ctx"], s["web_user"].user_id)
+    db_session.add_all([late_turn, late_note, owners_turn])
+    await db_session.flush()
+
+    for dry_run in (True, False):
+        with pytest.raises(ValueError, match="--delete-turns"):
+            await transfer_context_creator(
+                db_session, dry_run=dry_run, repair_payloads=True, **kwargs
+            )
+    assert await _author(db_session, late_turn.id) == s["cli_admin"].user_id
+
+    try:
+        result = await transfer_context_creator(
+            db_session, dry_run=False, repair_payloads=True, delete_turns=True, **kwargs
+        )
+        assert (result.repair_turns, result.repair_moved) == (1, 1)
+        assert await _author(db_session, late_turn.id) is None
+        assert await _author(db_session, late_note.id) == s["web_user"].user_id
+        # --to's own turn there is not touched.
+        assert await _author(db_session, owners_turn.id) == s["web_user"].user_id
+    finally:
+        await db_session.execute(
+            delete(DeferredPointDelete).where(DeferredPointDelete.memory_id == late_turn.id)
+        )
+        await db_session.commit()

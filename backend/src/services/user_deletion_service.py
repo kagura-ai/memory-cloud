@@ -7,7 +7,8 @@ A private context is readable by its creator (and the accounts linked to it)
 only. One nobody else wrote in is the creator's own: it is never handed to a
 successor the admin picks, and is deleted with the user, files included (the
 admin delete has always removed what it does not hand over; account erasure
-keeps such a context under a pseudonymous creator instead). Before that, a
+deletes every private context of the person that no linked account takes,
+others' rows included). Before that, a
 linked account that wrote in a private context takes it over
 (``hand_over_private_contexts``, #1784). A private context someone else wrote
 in that the hand-over did not take (no eligible linked author, or the context

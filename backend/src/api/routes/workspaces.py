@@ -1148,6 +1148,12 @@ async def remove_member(
 ):
     """Remove member from workspace.
 
+    The member's private contexts are deleted with everything in them,
+    including entries others wrote there while a context was shared; the
+    member's entries in other members' private contexts are deleted too.
+    Shared contexts (and connector write targets), and the member's entries
+    in them, move to the owner.
+
     Issue #217: owner role only. Cannot remove owner.
     Issue #1164: session owner (unchanged) OR workspace-owner API key.
     """

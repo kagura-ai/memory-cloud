@@ -1517,6 +1517,9 @@ export default function WorkspaceMembersPage() {
               <p className="text-sm text-amber-800 dark:text-amber-200">
                 {t("removeMemberWarning")}
               </p>
+              <p className="mt-2 text-sm text-amber-800 dark:text-amber-200">
+                {t("removeMemberPrivateContexts")}
+              </p>
             </div>
           </AlertDialogHeader>
           <AlertDialogFooter>

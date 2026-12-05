@@ -8,10 +8,10 @@ Implements:
 - Permission-based management (Owner/Admin/Member hierarchy)
 """
 
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
-from sqlalchemy import and_, delete, select, update
+from sqlalchemy import ColumnElement, and_, delete, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,13 +25,31 @@ from models.auth import (
     OAuth2Token,
     WorkspaceMember,
 )
+from services.connector_contexts import connector_write_target_ids
 from services.connector_key_ownership import settle_departing_credentials
 from services.credential_default_context import default_context_names
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import AuthorizationError, ValidationError
 from utils.logger import get_logger
 
+if TYPE_CHECKING:
+    from services.context_service import ContextService
+
 logger = get_logger(__name__)
+
+
+def _moves_to_owner(context_id: Any, workspace_id: UUID) -> ColumnElement[bool]:
+    """``context_id`` names a context of the workspace that passes to its owner
+    when a member leaves: a shared one, or a connector's write target (that one
+    is the workspace's whatever its privacy flag, ``services.connector_contexts``).
+    A private context is never handed over: the removal deletes it
+    (``delete_member_private_contexts``)."""
+    return context_id.in_(
+        select(Context.id).where(
+            Context.workspace_id == workspace_id,
+            or_(Context.is_private.is_(False), Context.id.in_(connector_write_target_ids())),
+        )
+    )
 
 
 class MemberCredentialsService:
@@ -94,6 +112,7 @@ class MemberCredentialsService:
         owner_id: str,
         filter_field: str,
         entity_name: str,
+        only: ColumnElement[bool] | None = None,
     ) -> int:
         """Transfer ownership of records to workspace owner.
 
@@ -106,12 +125,15 @@ class MemberCredentialsService:
             owner_id: New owner (workspace owner)
             filter_field: Field name to filter by user_id ('user_id' or 'created_by')
             entity_name: Entity name for logging
+            only: Optional further condition on the rows that move
 
         Returns:
             Number of records transferred
         """
         # Build filter conditions
         filters = [getattr(model_class, filter_field) == user_id]
+        if only is not None:
+            filters.append(only)
 
         # Add workspace_id filter if model has it
         if hasattr(model_class, "workspace_id"):
@@ -556,13 +578,171 @@ class MemberCredentialsService:
             "context_members_deleted": context_members_count,
         }
 
+    async def delete_member_private_contexts(
+        self, workspace_id: UUID, user_id: str, context_service: "ContextService"
+    ) -> dict[str, int]:
+        """Delete the removed member's private contexts in the workspace.
+
+        A private context is readable by its creator (and accounts linked to
+        it) only, so it is never handed to the workspace owner. Each live
+        private context the member created, other than a connector's write
+        target (the workspace's, it moves to the owner), is deleted the way an
+        ordinary context deletion does it (``ContextService.
+        delete_context_as_system``): every memory in it is tombstoned, stored
+        conversation turns included, the points are removed after the commit
+        and the tombstone sweep erases the rows. One exception: a context a
+        linked account of the same person wrote in and could own passes to
+        that account (``predict_private_context_takeovers``, #1784).
+
+        The member's live rows in a private context someone else created are
+        tombstoned too (their points queued for deletion): that creator never
+        saw them (a private context lists its creator's own rows), and the
+        owner, who may be that creator, must not get them. Rows in a private
+        context of a linked account of the same person stay.
+
+        Lock order: the member's contexts in id order, then the memories, as
+        account erasure takes them. Does not commit; the caller calls
+        ``context_service.finish_system_deletes()`` after its commit.
+
+        Returns:
+            ``private_contexts_deleted``, ``private_contexts_to_linked_account``
+            and ``private_memories_deleted`` (rows tombstoned, any author).
+        """
+        from models.memory import Memory
+        from services.connector_contexts import connector_write_targets_among
+        from services.context_routing import resolve_collection_name
+        from services.context_service import MEMBER_REMOVAL_ACTOR
+        from services.deferred_point_deletes import queue_point_deletes
+        from services.erasure_details import locked_ids
+        from services.identity_link_service import (
+            linked_user_ids,
+            predict_private_context_takeovers,
+        )
+        from services.operation_history_writer import record_operation
+        from utils.datetime import utcnow
+
+        created = list(
+            (
+                await self.db.execute(
+                    select(Context)
+                    .where(Context.workspace_id == workspace_id, Context.created_by == user_id)
+                    .order_by(Context.id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars()
+        )
+        private_live = [c for c in created if c.is_private and c.deleted_at is None]
+        targets = await connector_write_targets_among(self.db, [c.id for c in private_live])
+        private_live = [c for c in private_live if c.id not in targets]
+        takeovers = await predict_private_context_takeovers(self.db, user_id, private_live)
+        doomed = [c for c in private_live if c.id not in takeovers]
+        doomed_ids = [c.id for c in doomed]
+        same_person = await linked_user_ids(self.db, user_id)
+
+        # One id-ordered memory phase: the doomed contexts' rows and every
+        # row of the member here (the later transfer rewrites those).
+        await self.db.execute(
+            locked_ids(
+                Memory,
+                lambda m: (
+                    m.workspace_id == workspace_id,
+                    or_(m.user_id == user_id, m.context_id.in_(doomed_ids)),
+                ),
+            )
+        )
+
+        def in_others_private(m: Any) -> tuple[ColumnElement[bool], ...]:
+            return (
+                m.workspace_id == workspace_id,
+                m.user_id == user_id,
+                m.deleted_at.is_(None),
+                m.context_id.in_(
+                    select(Context.id).where(
+                        Context.workspace_id == workspace_id,
+                        Context.is_private.is_(True),
+                        Context.created_by.not_in(same_person),
+                        Context.id.not_in(connector_write_target_ids()),
+                    )
+                ),
+            )
+
+        deleted_at = utcnow()
+        elsewhere = (
+            await self.db.execute(
+                update(Memory)
+                .where(Memory.id.in_(locked_ids(Memory, in_others_private)))
+                .values(deleted_at=deleted_at, deleted_by=MEMBER_REMOVAL_ACTOR)
+                .returning(Memory.id, Memory.summary_embedding_id, Memory.context_id)
+                .execution_options(synchronize_session=False)
+            )
+        ).all()
+        if elsewhere:
+            collections = {
+                ctx: await resolve_collection_name(self.db, ctx)
+                for ctx in {row.context_id for row in elsewhere}
+            }
+            await queue_point_deletes(
+                self.db,
+                [
+                    (row.id, row.summary_embedding_id or row.id, collections[row.context_id])
+                    for row in elsewhere
+                ],
+            )
+            per_context: dict[UUID, int] = {}
+            for row in elsewhere:
+                per_context[row.context_id] = per_context.get(row.context_id, 0) + 1
+            for context_id, count in per_context.items():
+                record_operation(
+                    self.db,
+                    operation="memory.deleted",
+                    actor_user_id=None,
+                    surface="system",
+                    workspace_id=workspace_id,
+                    context_id=context_id,
+                    count=count,
+                    at=deleted_at,
+                )
+
+        for context in private_live:
+            if context.id in takeovers:
+                context.created_by = takeovers[context.id]
+        memories_deleted = len(elsewhere)
+        for context in doomed:
+            memories_deleted += await context_service.delete_context_as_system(
+                context, actor=MEMBER_REMOVAL_ACTOR
+            )
+        await self.db.flush()
+
+        logger.info(
+            "member_private_contexts_deleted",
+            workspace_id=str(workspace_id),
+            user_id=user_id,
+            private_contexts_deleted=len(doomed),
+            private_contexts_to_linked_account=len(takeovers),
+            private_memories_deleted=memories_deleted,
+        )
+        return {
+            "private_contexts_deleted": len(doomed),
+            "private_contexts_to_linked_account": len(takeovers),
+            "private_memories_deleted": memories_deleted,
+        }
+
     async def cleanup_member_memories(
         self, workspace_id: UUID, user_id: str, owner_id: str | None = None
     ) -> dict[str, Any]:
-        """Transfer member's memories to workspace owner.
+        """Transfer member's memories in shared contexts to workspace owner.
 
         Issue #275 Critical: Organizational knowledge should not be lost when member leaves.
         Issue #275 DRY: Uses common _transfer_ownership() pattern.
+
+        Only the rows in a shared context (or a connector's write target), and
+        the ones with no context, move. A row in a private context never
+        passes to the owner: ``delete_member_private_contexts`` (run first)
+        deleted the member's private contexts and the member's rows in other
+        people's private contexts. A stored conversation turn never moves
+        (a deleted one can sit in a context made shared, or a connector's
+        write target, later): it stays the member's until it is erased.
 
         Pattern: Simple model with workspace_id field.
 
@@ -574,7 +754,7 @@ class MemberCredentialsService:
         Returns:
             Dict with transfer stats
         """
-        from models.memory import Memory
+        from models.memory import Memory, not_turn_row_predicate
 
         # Get owner if not provided (fallback for single member removal)
         if owner_id is None:
@@ -588,6 +768,10 @@ class MemberCredentialsService:
             owner_id=owner_id,
             filter_field="user_id",
             entity_name="memories",
+            only=and_(
+                or_(Memory.context_id.is_(None), _moves_to_owner(Memory.context_id, workspace_id)),
+                not_turn_row_predicate(),
+            ),
         )
 
         # Clear deleted_by references (orphaned audit trail)
@@ -610,10 +794,15 @@ class MemberCredentialsService:
     async def cleanup_member_contexts(
         self, workspace_id: UUID, user_id: str, owner_id: str | None = None
     ) -> dict[str, Any]:
-        """Transfer context ownership to workspace owner.
+        """Transfer the member's shared contexts to workspace owner.
 
         Issue #275 Critical: Context ownership should be transferred when member leaves.
         Issue #275 DRY: Uses common _transfer_ownership() pattern.
+
+        Shared contexts (live or deleted) and connector write targets move. A
+        private context the member created never does: the live ones were
+        deleted by ``delete_member_private_contexts`` (or passed to a linked
+        account of the same person), the deleted ones keep their creator.
 
         Pattern: Simple model with workspace_id field.
 
@@ -637,6 +826,7 @@ class MemberCredentialsService:
             owner_id=owner_id,
             filter_field="created_by",
             entity_name="contexts",
+            only=_moves_to_owner(Context.id, workspace_id),
         )
 
         return {
@@ -674,12 +864,16 @@ class MemberCredentialsService:
 
         # SECURITY: Get resource_ids via Context to enforce workspace boundary
         # Cannot filter ResourceToken.workspace_id (field doesn't exist)
+        # Live contexts only: a deleted context's tokens (revoked when it was
+        # deleted, ``delete_member_private_contexts`` included) never pass to
+        # the owner.
         resource_ids_result = await self.db.execute(
             select(Context.resource_id)
             .where(
                 and_(
                     Context.workspace_id == workspace_id,
                     Context.resource_id.is_not(None),
+                    Context.deleted_at.is_(None),
                 )
             )
             .distinct()
