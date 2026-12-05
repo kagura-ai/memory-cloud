@@ -40,11 +40,14 @@ from it, and a dimension it leaves at `0` ends that add-on. An add-on is
 independent of the plan: it stays when the workspace changes between paid plans,
 the free plan cannot buy add-ons, and a downgrade to free ends them. The sender
 therefore keeps the workspace's add-ons in the map on a change between paid
-plans, and sends them as `0` on a downgrade to `free`. The upgrade hint of a
-refused write (`required_plan`) counts the add-on on top of each higher tier's
-base, on that same rule. A bonus an administrator granted to a free workspace
-(`plan: null` for `admin_grant`) is untouched by this. Bonuses are `0..2,000,000,000`; `history_retention_days` is at most
-`3650`. Existing finite-window, unique-service, reference and signed-64-bit
+plans, and sends them as `0` on a downgrade to `free`. A bonus an administrator
+granted to a free workspace is kept by `plan: null` (the form for
+`admin_grant`); on a change from `free` to a paid plan the sender carries the
+add-on values the workspace holds (the `GET` reports the live addon map), so
+that bonus stays too. The upgrade hint of a refused write (`required_plan`)
+counts the add-on on top of each higher tier's base, on that same rule, and
+holds only while the sender follows it. Bonuses are `0..2,000,000,000`;
+`history_retention_days` is at most `3650`. Existing finite-window, unique-service, reference and signed-64-bit
 revision bounds still apply. No provider identifiers, URLs or secrets belong
 in this request.
 

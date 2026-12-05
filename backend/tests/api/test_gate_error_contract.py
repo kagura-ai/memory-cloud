@@ -59,6 +59,7 @@ from config.plan_tiers import (
     paused_message,
     quota_gate_details,
     required_plan_display_name,
+    upgrade_tier_holding,
 )
 from models.schemas import PatchMemoryRequest, RememberRequest, UpdateMemoryRequest
 from services.connector_provisioning import ConnectorProvisioningService
@@ -539,7 +540,7 @@ REFUSALS: list[Refusal] = [
                 "turns_per_day",
                 current=50,
                 limit=50,
-                required_plan=lowest_tier_with_limit("turns_per_day", 50),
+                required_plan=upgrade_tier_holding("turns_per_day", _FREE, 51, bonus=0),
                 resets_at="2026-01-01T00:00:00+00:00",
             ),
             used_today=50,
@@ -602,7 +603,9 @@ REFUSALS: list[Refusal] = [
                 "sleep_enabled_contexts",
                 current=3,
                 limit=3,
-                required_plan=None,
+                required_plan=upgrade_tier_holding(
+                    "sleep_enabled_contexts_limit", PlanName.PRO, 4, bonus=0
+                ),
                 feature="sleep_mode",
             ),
             addon_bonus=0,

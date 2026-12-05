@@ -392,9 +392,10 @@ request needs: today's or the live count plus the amount requested (one, or the 
 An add-on bonus is independent of the plan and stays on a change between paid plans, so the
 bonus the workspace holds now counts on top of each higher tier's base; a tier whose base is 0
 holds nothing. On the caps a bonus can raise (memories per day, total memories, contexts,
-members, connector seats, analysis runs) `required_plan` is therefore present exactly when an
-upgrade would let the request through, and `null` on the top tier or when no tier holds the
-request. A client shows no upgrade action on a `null`.
+members, connector seats, analysis runs, sleep-enabled contexts) `required_plan` is therefore
+present exactly when an upgrade would let the request through, and `null` on the top tier or
+when no tier holds the request. Stored turns (the pool and `turns_per_day`) follow the same rule
+with no bonus. A client shows no upgrade action on a `null`.
 
 `current` / `limit` are **added alongside** every pre-existing field, never replacing it. The
 legacy names that keep shipping, per refusal:

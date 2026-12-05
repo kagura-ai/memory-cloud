@@ -26,7 +26,6 @@ from config.plan_tiers import (
     feature_denied_message,
     get_plan_tier,
     has_feature,
-    lowest_tier_with_limit,
     quota_gate_details,
     upgrade_tier_holding,
 )
@@ -694,7 +693,14 @@ class QuotaService:
                         "turns_per_day",
                         current=used_today,
                         limit=limit,
-                        required_plan=lowest_tier_with_limit("turns_per_day", limit),
+                        # #3111: no add-on raises it; a tier
+                        # holding today's count plus the whole request.
+                        required_plan=upgrade_tier_holding(
+                            "turns_per_day",
+                            workspace.plan_name,
+                            used_today + count,
+                            bonus=0,
+                        ),
                         resets_at=resets_at,
                     ),
                     used_today=used_today,
