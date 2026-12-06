@@ -4,6 +4,13 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.196.1](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.196.1) — 2026-12-06
+
+A fix for resources whose ID was set in the context settings. One migration (`f81_3118_resource_rows`, data only). No new setting.
+
+### Fixed
+- **A resource ID set on a context could not be used for tokens or a schema** ([#3118](https://github.com/kagura-ai/memory-cloud/issues/3118)): setting the ID through `PUT /api/v1/contexts/{id}` (the context settings page) or MCP `update_context` wrote it to the context only, with no `resources` row. Listing or creating resource tokens and saving a schema then failed (`Resource not found: <resource_id>`), and the Tokens tab asked for a resource ID the context already had. Setting the ID now creates the row in the same transaction, and so do sending the same ID again and restoring a deleted context that has one. The migration creates the missing row for every context that is not deleted and has a resource ID; the row takes the context's display name and its creator. The downgrade changes nothing.
+
 ## [v0.196.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.196.0) — 2026-12-05
 
 A member's credential stays with the member. "Regenerate" on another member's API key or OAuth app secret now revokes it and returns no secret, a key that someone else issued for a member acts as a member at most and opens none of the member's private contexts, a connector's write key is returned only to its owner, and a departing member's connector key moves under a new secret. The upgrade hint of a refused write counts the add-on a workspace keeps. A plan storage limit of 0 means no file storage everywhere, and a negative `PLAN_<KEY>_*` override stops startup. `eligible_for=kagura-public` counts a Max plan that an administrator granted only where a system administrator has permitted the workspace. Two migrations, `f79_3114_eligible_on_grant` then `f80_key_issuer`, run before the new code. No new setting.
