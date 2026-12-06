@@ -55,6 +55,13 @@ def test_the_pattern_allows_hyphens():
     assert RESOURCE_ID_MAX_LENGTH == 255
 
 
+@pytest.fixture(autouse=True)
+def upsert_resource():
+    """#3118: the ``resources`` row write reads the database (its own DB tests)."""
+    with patch("services.resource_lookup.upsert_resource", new_callable=AsyncMock) as mock:
+        yield mock
+
+
 def _context(resource_id: str | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         id=uuid.uuid4(),
@@ -153,7 +160,7 @@ async def test_empty_slug_is_refused_everywhere() -> None:
 
 
 @pytest.mark.asyncio
-async def test_rest_route_saves_a_hyphenated_slug() -> None:
+async def test_rest_route_saves_a_hyphenated_slug(upsert_resource: AsyncMock) -> None:
     """PUT /contexts/{id} with ``resource_id='sdk-test'`` reaches the row —
     before #2284 ContextService refused the hyphen the route model allowed."""
     from api.routes.contexts import update_context
@@ -183,6 +190,9 @@ async def test_rest_route_saves_a_hyphenated_slug() -> None:
     assert context.resource_id == "sdk-test"
     assert response.resource_id == "sdk-test"
     db.commit.assert_awaited()
+    upsert_resource.assert_awaited_once_with(
+        db, context.workspace_id, "sdk-test", name="ctx", created_by="owner-1"
+    )
 
 
 # --------------------------------------------- stored values are not re-judged

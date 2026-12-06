@@ -747,7 +747,7 @@ async def _apply_public_flag(db: Any, context: Any, is_public: Any) -> list[Text
 async def _apply_resource_id(
     db: Any, context: Any, rid: str, user_id: str
 ) -> list[TextContent] | None:
-    """Set ``resource_id``, revoking tokens issued against the previous one.
+    """Set ``resource_id`` and its ``resources`` row, revoking tokens issued against the previous one.
 
     A resource_id change orphans every token minted under the old slug, so they
     are revoked here rather than left live against an id this context no longer
@@ -756,9 +756,21 @@ async def _apply_resource_id(
     Returns:
         An error response to send instead of continuing, or ``None`` on success.
     """
+    from services.resource_lookup import upsert_resource
+
     old_rid = context.resource_id
     if rid == old_rid:
-        # #2284: re-sending the stored slug is a no-op and never re-validated.
+        # #2284: re-sending the stored slug is never re-validated and revokes
+        # nothing. #3118: it still gets its ``resources`` row, so saving the
+        # context again repairs one that was given its ID without the row.
+        if rid:
+            await upsert_resource(
+                db,
+                context.workspace_id,
+                rid,
+                name=context.display_name or context.name,
+                created_by=user_id,
+            )
         return None
 
     if not is_valid_resource_id(rid):
@@ -777,6 +789,15 @@ async def _apply_resource_id(
             context.workspace_id, old_rid, created_by=user_id, actor_user_id=user_id
         )
 
+    # #3118: the ``resources`` row of the new slug, in this transaction (as in
+    # ContextService.update_context; before the assignment for the same reason).
+    await upsert_resource(
+        db,
+        context.workspace_id,
+        rid,
+        name=context.display_name or context.name,
+        created_by=user_id,
+    )
     context.resource_id = rid
     return None
 
