@@ -990,6 +990,20 @@ class ContextService:
                 old_value=context.resource_id,
                 new_value=resource_id,
             )
+            # #3118: the token and schema routes resolve the slug through its
+            # ``resources`` row, so the row is created here, in this
+            # transaction (kept when one exists). Before the assignment: the
+            # helper's savepoint flush must not carry the new slug, whose
+            # uniqueness conflict surfaces at the commit as before.
+            from services.resource_lookup import upsert_resource
+
+            await upsert_resource(
+                self.db,
+                context.workspace_id,
+                resource_id,
+                name=context.display_name or context.name,
+                created_by=user_id,
+            )
             context.resource_id = resource_id
 
         # Issue #85: Lock/unlock context
