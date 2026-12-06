@@ -4,11 +4,14 @@ A resource ID set through ``PUT /api/v1/contexts/{id}`` or MCP
 ``update_context`` was written to ``contexts.resource_id`` only, with no
 ``resources`` row. The token and schema routes resolve the slug through that
 row (#1863), so such a context could not list or mint tokens or save a schema.
-The new code creates the row when the ID is set; this revision creates it for
-every context that is not soft-deleted, has a resource ID and has no row of
-the same ``(workspace_id, resource_id)``. The row takes the context's display
-name (its name when that is empty) and its creator, as the new code does.
-Soft-deleted contexts are skipped: a retired resource gets no row from here.
+The new code creates the row when the ID is set, when it is sent again, and
+when a context is restored; this revision creates it for every context that
+is not soft-deleted, has a resource ID and has no row of the same
+``(workspace_id, resource_id)``. The row takes the context's display name
+(its name when that is empty), as the new code does, and the context's
+creator as ``created_by`` (the new code stores the acting user when the ID is
+set, and the context's creator on a restore). Soft-deleted contexts are
+skipped: a retired resource gets no row from here (a restore creates it).
 
 Locks: a commit point first releases the locks of the revisions before it in
 the same upgrade. The ``INSERT ... SELECT`` then reads ``contexts`` without
@@ -16,9 +19,11 @@ locking its rows and takes row locks only on the rows it inserts into
 ``resources``, under the migration ``lock_timeout``.
 
 Order: either way round. A context that the previous release gives a resource
-ID after this revision ran has no row until its ID is set again; run the
-backfill again with ``alembic downgrade f80_key_issuer`` followed by
-``alembic upgrade head`` (the downgrade changes nothing).
+ID after this revision ran has no row until the new code saves it: saving the
+context again with the same ID (REST or MCP) creates the row. To repair every
+such context at once, run the backfill again with ``alembic downgrade
+f80_key_issuer`` followed by ``alembic upgrade head`` (the downgrade changes
+nothing).
 
 Re-runnable: ``ON CONFLICT DO NOTHING`` on ``uq_resources_workspace_resource_id``
 keeps every existing row as it is.

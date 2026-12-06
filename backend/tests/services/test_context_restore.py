@@ -979,3 +979,55 @@ async def test_a_restored_context_with_content_chunks_on_ranks_as_enabled_now(db
     )
     assert stamps[on_id] > old
     assert stamps[off_id] is None
+
+
+# ---------------------------------------------------------------------------
+# #3118: a restored context with a resource ID has its ``resources`` row
+# ---------------------------------------------------------------------------
+
+
+async def _resource_rows(db_session, workspace_id: UUID, slug: str) -> list[Resource]:
+    db_session.expire_all()
+    return list(
+        (
+            await db_session.execute(
+                select(Resource).where(
+                    Resource.workspace_id == workspace_id, Resource.resource_id == slug
+                )
+            )
+        ).scalars()
+    )
+
+
+@pytest.mark.asyncio
+async def test_restore_creates_the_missing_resources_row(db_session, seed):
+    slug = f"res-{uuid4().hex[:8]}"
+    context = seed.context(resource_id=slug, is_public=True, deleted_at=utcnow(), deleted_by=_USER)
+    db_session.add(context)
+    await db_session.commit()
+    context_id = context.id
+    assert await _resource_rows(db_session, seed.workspace_id, slug) == []
+
+    dry = await restore_deleted_context(db_session, context_id)
+    assert dry.dry_run
+    assert await _resource_rows(db_session, seed.workspace_id, slug) == []
+
+    await restore_deleted_context(db_session, context_id, dry_run=False, actor_id="admin-x")
+    (row,) = await _resource_rows(db_session, seed.workspace_id, slug)
+    assert row.name == "Restore"
+    assert row.created_by == _USER  # the context's creator, not the restoring actor
+
+
+@pytest.mark.asyncio
+async def test_restore_keeps_an_existing_resources_row(db_session, seed):
+    slug = f"res-{uuid4().hex[:8]}"
+    context = seed.context(resource_id=slug, is_public=True, deleted_at=utcnow(), deleted_by=_USER)
+    kept = Resource(id=uuid4(), workspace_id=seed.workspace_id, resource_id=slug, name="Kept")
+    db_session.add_all([context, kept])
+    await db_session.commit()
+    context_id, kept_id = context.id, kept.id
+
+    await restore_deleted_context(db_session, context_id, dry_run=False)
+    (row,) = await _resource_rows(db_session, seed.workspace_id, slug)
+    assert row.id == kept_id
+    assert row.name == "Kept"

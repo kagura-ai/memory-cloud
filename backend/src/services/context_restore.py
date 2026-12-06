@@ -370,6 +370,21 @@ async def restore_deleted_context(
         await db.rollback()
         return result
 
+    if context.resource_id:
+        # #3118: the token and schema routes resolve the slug through its
+        # ``resources`` row; a context deleted without one (or whose row was
+        # removed) comes back with it, in this transaction. First of the
+        # writes: the helper's savepoint flush must carry none of them.
+        from services.resource_lookup import upsert_resource
+
+        await upsert_resource(
+            db,
+            context.workspace_id,
+            context.resource_id,
+            name=context.display_name or name,
+            created_by=context.created_by,
+        )
+
     # #2391: restore never clears durable suppression, even if a later error
     # overwrote the marker. Only explicit admin include_erased may release it.
     erased_author = or_(

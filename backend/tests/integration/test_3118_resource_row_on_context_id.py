@@ -298,3 +298,66 @@ async def test_existing_row_is_reused_not_duplicated(world, db_session):
     row = await _resource_row(db_session, world["ws_id"], slug)
     assert row is not None and row.id == kept.id
     assert row.name == "Earlier"
+
+
+async def _id_without_row(world, db_session, slug: str) -> None:
+    """A context that got its ID before the fix: the slug, no ``resources`` row."""
+    await db_session.execute(
+        Context.__table__.update().where(Context.id == world["ctx_id"]).values(resource_id=slug)
+    )
+    await db_session.commit()
+    assert await _resource_row(db_session, world["ws_id"], slug) is None
+
+
+@pytest.mark.asyncio
+async def test_rest_same_slug_again_repairs_the_missing_row(world, db_session):
+    slug = f"same-{world['tag']}"
+    await _id_without_row(world, db_session, slug)
+
+    with TestClient(app) as client:
+        response = client.put(f"/api/v1/contexts/{world['ctx_id']}", json={"resource_id": slug})
+    assert response.status_code == 200, response.text
+
+    row = await _resource_row(db_session, world["ws_id"], slug)
+    assert row is not None
+    assert row.created_by == world["owner"]
+    _assert_usable_as_resource(slug)
+
+
+@pytest.mark.asyncio
+async def test_mcp_same_slug_again_repairs_the_missing_row(world, db_session):
+    slug = f"same_{world['tag']}"
+    await _id_without_row(world, db_session, slug)
+
+    with (
+        patch("db.base.get_db", new=_mcp_db(world["engine"])),
+        patch("mcp_server.tools.context._log_tool_usage", new=AsyncMock()),
+    ):
+        result = await handle_update_context(
+            {"context_id": str(world["ctx_id"]), "resource_id": slug},
+            world["owner"],
+            world["ws_id"],
+        )
+    assert json.loads(result[0].text)["status"] == "success", result[0].text
+
+    assert await _resource_row(db_session, world["ws_id"], slug) is not None
+    _assert_usable_as_resource(slug)
+
+
+@pytest.mark.asyncio
+async def test_same_slug_again_keeps_the_tokens(world, db_session):
+    """Re-sending the stored slug revokes nothing (only a change does)."""
+    slug = f"keep-{world['tag']}"
+    with TestClient(app) as client:
+        assert (
+            client.put(
+                f"/api/v1/contexts/{world['ctx_id']}", json={"resource_id": slug}
+            ).status_code
+            == 200
+        )
+        assert client.post("/api/v1/resource-tokens", json={"resource_id": slug}).status_code == 201
+        response = client.put(f"/api/v1/contexts/{world['ctx_id']}", json={"resource_id": slug})
+        assert response.status_code == 200, response.text
+        listed = client.get("/api/v1/resource-tokens", params={"resource_id": slug})
+    assert listed.status_code == 200, listed.text
+    assert [t["status"] for t in listed.json()["tokens"]] == ["active"]

@@ -974,9 +974,21 @@ class ContextService:
                 )
                 context.resource_id = None
             context.is_public = is_public
-        if resource_id is not None and resource_id != context.resource_id:
-            # #2284: the shared format (hyphens allowed, as on MCP). Re-sending
-            # the stored slug is a no-op and never re-validated.
+        if resource_id is not None and resource_id == context.resource_id:
+            # #2284: re-sending the stored slug is never re-validated. #3118:
+            # it still gets its ``resources`` row, so saving the context again
+            # repairs one that was given its ID without the row.
+            from services.resource_lookup import upsert_resource
+
+            await upsert_resource(
+                self.db,
+                context.workspace_id,
+                resource_id,
+                name=context.display_name or context.name,
+                created_by=user_id,
+            )
+        elif resource_id is not None:
+            # #2284: the shared format (hyphens allowed, as on MCP).
             if not is_valid_resource_id(resource_id):
                 raise ValidationError(
                     f"Invalid resource_id format: {resource_id}. Must be lowercase "

@@ -756,9 +756,21 @@ async def _apply_resource_id(
     Returns:
         An error response to send instead of continuing, or ``None`` on success.
     """
+    from services.resource_lookup import upsert_resource
+
     old_rid = context.resource_id
     if rid == old_rid:
-        # #2284: re-sending the stored slug is a no-op and never re-validated.
+        # #2284: re-sending the stored slug is never re-validated and revokes
+        # nothing. #3118: it still gets its ``resources`` row, so saving the
+        # context again repairs one that was given its ID without the row.
+        if rid:
+            await upsert_resource(
+                db,
+                context.workspace_id,
+                rid,
+                name=context.display_name or context.name,
+                created_by=user_id,
+            )
         return None
 
     if not is_valid_resource_id(rid):
@@ -779,8 +791,6 @@ async def _apply_resource_id(
 
     # #3118: the ``resources`` row of the new slug, in this transaction (as in
     # ContextService.update_context; before the assignment for the same reason).
-    from services.resource_lookup import upsert_resource
-
     await upsert_resource(
         db,
         context.workspace_id,
