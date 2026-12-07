@@ -50,7 +50,7 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+        image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
         env:
           POSTGRES_USER: kagura
           POSTGRES_PASSWORD: kagura_dev_password
@@ -112,7 +112,7 @@ jobs:
           python-version: "3.11"
 
       # Same uv pin and locked install as ci.yml (#1706).
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         if: steps.check.outputs.ok == 'true'
         with:
           version: "0.11.19"
