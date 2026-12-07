@@ -477,8 +477,12 @@ class ResourceTokenManager:
         row per token; a revoked token is skipped and stays revoked).
 
         Nothing is revoked while another live context of the workspace holds
-        the ID, or while a workspace connector owns the ``resources`` row: a
-        connector's tokens belong to the connector, which no context holds.
+        the ID. When a workspace connector owns the ``resources`` row, the
+        connector's tokens stay: those minted with the connector, in its
+        provisioning transaction, hence with a ``created_at`` (the
+        transaction's ``now()``) no later than the connector's. Any later
+        token of the row was minted for a context that held the ID (every
+        other mint needs a live context holding it) and is revoked.
 
         Returns:
             Number of tokens revoked
@@ -494,25 +498,34 @@ class ResourceTokenManager:
         if held is not None:
             return 0
         resource_pk = await resolve_resource_pk(self.db, workspace_id, resource_id)
+        query = select(ResourceToken).where(
+            resource_token_scope(workspace_id, resource_id, resource_pk),
+            ResourceToken.is_active == True,  # noqa: E712
+        )
         if resource_pk is not None:
-            connector = await self.db.scalar(
-                select(WorkspaceConnector.id)
+            connector_created = await self.db.scalar(
+                select(WorkspaceConnector.created_at)
                 .where(WorkspaceConnector.resource_pk == resource_pk)
                 .limit(1)
             )
-            if connector is not None:
-                return 0
-        revoked = await self.revoke_tokens_for_resource(
-            workspace_id, resource_id, actor_user_id=actor_user_id
-        )
-        if revoked:
+            if connector_created is not None:
+                query = query.where(
+                    ~and_(
+                        ResourceToken.resource_pk == resource_pk,
+                        ResourceToken.created_at <= connector_created,
+                    )
+                )
+        tokens = list((await self.db.execute(query.order_by(ResourceToken.id))).scalars())
+        for token in tokens:
+            await self.revoke_token(token.id, actor_user_id=actor_user_id)
+        if tokens:
             logger.info(
                 "resource_tokens_revoked_for_unheld_id",
                 context_id=str(context_id) if context_id else None,
                 resource_id=resource_id,
-                count=revoked,
+                count=len(tokens),
             )
-        return revoked
+        return len(tokens)
 
     async def list_tokens(
         self,

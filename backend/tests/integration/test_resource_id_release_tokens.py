@@ -536,20 +536,22 @@ async def test_an_already_revoked_token_stays_revoked_with_one_record(world, db_
 
 
 @pytest.mark.asyncio
-async def test_a_connector_resource_keeps_its_tokens(world, db_session):
+async def test_a_connector_resource_keeps_only_the_connectors_tokens(world, db_session):
+    """A context given a connector's ID before such IDs were refused: when it
+    gives the ID up, the tokens minted for it go and the connector's stays."""
     slug = f"conn-{world['tag']}"
-    pk = await _bind(db_session, world, world["a"], slug)
-    db_session.add(
-        WorkspaceConnector(
-            resource_pk=pk, workspace_id=world["ws_id"], connector_type="slack", app_key="default"
-        )
+    _, connector_token = await _connector_id(db_session, world, slug)
+    await db_session.execute(
+        update(Context).where(Context.id == world["a"]).values(resource_id=slug)
     )
     await db_session.commit()
-    _, token_id, _ = await _mint(db_session, world, slug, pk, world["owner"])
+    pk = await upsert_resource(db_session, world["ws_id"], slug)
+    _, context_token, _ = await _mint(db_session, world, slug, pk, world["member"])
 
     _put(world, world["a"], {"resource_id": f"moved-{world['tag']}"})
 
-    assert await _active(db_session, token_id) is True
+    assert await _active(db_session, connector_token) is True
+    assert await _active(db_session, context_token) is False
 
 
 @pytest.mark.asyncio
@@ -594,14 +596,15 @@ async def test_setup_resource_on_a_left_over_id_revokes_its_tokens(world, db_ses
 
 
 async def _connector_id(db_session: AsyncSession, world, slug: str):
-    """A connector's ``resources`` row (no context holds it) and its token."""
+    """A connector's ``resources`` row (no context holds it) and its token,
+    minted in the connector's transaction as connector provisioning does."""
     pk = await upsert_resource(db_session, world["ws_id"], slug, created_by=world["owner"])
     db_session.add(
         WorkspaceConnector(
             resource_pk=pk, workspace_id=world["ws_id"], connector_type="slack", app_key="default"
         )
     )
-    await db_session.commit()
+    await db_session.flush()
     _, token_id, _ = await _mint(db_session, world, slug, pk, world["owner"])
     return pk, token_id
 
