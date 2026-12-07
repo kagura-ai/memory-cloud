@@ -153,7 +153,7 @@ def test_claude_plugin_hooks_path_resolves_and_names_the_shared_script() -> None
 # event, the matcher and the handler config), which sends every user back through
 # ``/hooks`` before the hooks run again. Bump this constant only on purpose; the failing
 # assertion prints the new hash.
-HOOKS_JSON_SHA256 = "90032e14f5351065b32f7384fc94044a8c15963d5174d0208b5706a57e69d6f4"
+HOOKS_JSON_SHA256 = "efb3836f91ddee5c059f49309b2e8ff7e200fa9e5ad5dfb989d842bc4a147d95"
 
 # The Codex form of the sh guard (decisions §2.2): absolute interpreter outside ``$PWD``,
 # ``-I -S``, the script under ``$PLUGIN_ROOT`` — the variable Codex exports to the hook
@@ -231,7 +231,7 @@ def test_codex_hooks_file_shape() -> None:
         assert isinstance(handler["timeout"], int) and 0 < handler["timeout"] <= 10, event
         assert "additionalContextLimit" not in handler, event
         assert "args" not in handler and "${user_config" not in handler["command"]
-        refresh = handler.get("async") and event == "PostToolUse"
+        refresh = event == "PostToolUse" and matcher == REFRESH_MATCHER
         turns = event == "SessionStart" and "statusMessage" not in handler
         suffix = " --refresh" if refresh else " --turns" if turns else ""
         assert handler["command"] == CODEX_GUARD_COMMAND + suffix, (event, matcher)
@@ -261,7 +261,10 @@ def test_codex_hooks_timeouts_and_matchers() -> None:
     assert len(post) == 2
     assert post[0][0] == "*" and post[0][1]["timeout"] == 5 and not post[0][1].get("async")
     assert post[1][0] == REFRESH_MATCHER
-    assert post[1][1]["async"] is True and post[1][1]["timeout"] == 10
+    # #3126: synchronous, like every Codex handler (see test_no_codex_handler_is_async);
+    # the refresh fetch has a 2 s deadline (CodexAdapter.refresh_deadline_s).
+    assert "async" not in post[1][1] and post[1][1]["timeout"] == 5
+    assert post[1][1]["command"].endswith(" --refresh")
     # #3124: the turn hooks are synchronous, without a matcher, under a 5 s timeout
     # the module's own budgets (4 s, 1 s for UserPromptSubmit) stay inside. Codex
     # 0.145.0-0.147.x skip an async hook ("async hooks are not supported yet").
@@ -270,9 +273,16 @@ def test_codex_hooks_timeouts_and_matchers() -> None:
         matcher, handler = by_event[event][0]
         assert matcher is None and "async" not in handler and handler["timeout"] == 5
         assert handler["command"] == CODEX_GUARD_COMMAND
-    async_handlers = [(e, h) for e, _, h in handlers if h.get("async") is True]
-    assert [e for e, _ in async_handlers] == ["PostToolUse"]
-    assert async_handlers[0][1]["command"].endswith(" --refresh")
+
+
+def test_no_codex_handler_is_async() -> None:
+    """#3126: Codex 0.145.0 to 0.147.x skip an async command hook at discovery
+    ("skipping async hook ...: async hooks are not supported yet",
+    ``codex-rs/hooks/src/engine/discovery.rs`` at ``rust-v0.145.0``); async runs from
+    0.148.0. A handler marked async would silently never run there - the guardrail
+    refresh after remember / update_memory / forget did not until #3126."""
+    for event, matcher, handler in _codex_handlers():
+        assert "async" not in handler, (event, matcher)
 
 
 def test_refresh_matcher_is_a_regex_for_codex_and_compiles() -> None:
