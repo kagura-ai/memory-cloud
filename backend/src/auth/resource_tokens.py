@@ -443,6 +443,13 @@ class ResourceTokenManager:
         Scoped by :func:`resource_token_scope` (#1877), never by the bare
         slug, so a same-slug resource of another workspace keeps its tokens.
 
+        The context row is locked (``FOR NO KEY UPDATE``) before the tokens
+        are read. A mint takes ``FOR SHARE`` on the live context holding the
+        ID before it checks that holder (``authorize_resource_token_mint``),
+        so a mint and a release of the same ID run one after the other: a
+        token minted first is read and revoked here, and a mint after the
+        release finds no live holder.
+
         Nothing is revoked while another live context of the workspace holds
         the ID. When a workspace connector owns the ``resources`` row, the
         connector's tokens stay: those minted with the connector, in its
@@ -454,6 +461,10 @@ class ResourceTokenManager:
         Returns:
             Number of tokens revoked
         """
+        if context_id is not None:
+            await self.db.execute(
+                select(Context.id).where(Context.id == context_id).with_for_update(key_share=True)
+            )
         holders = select(Context.id).where(
             Context.workspace_id == workspace_id,
             Context.resource_id == resource_id,

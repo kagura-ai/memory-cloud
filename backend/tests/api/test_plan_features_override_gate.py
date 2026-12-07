@@ -60,10 +60,11 @@ async def _create(plan_name: str):
     db = MagicMock()
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
-    # 1) context exists in workspace → id, 2) plan_name, 3) mint lock (#1927),
-    # 4) active count
+    # 1) workspace row lock, 2) context exists in workspace → id, 3) plan_name,
+    # 4) mint lock (#1927), 5) active count
     db.execute = AsyncMock(
         side_effect=[
+            _result(),
             _result(one=uuid.uuid4()),
             _result(one=plan_name),
             _result(),

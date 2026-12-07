@@ -274,7 +274,8 @@ class TestCreateWithoutLiveContext:
             "services.resource_token_policy.resolve_resource_pk",
             new=AsyncMock(return_value=uuid4()),
         ):
-            response = self._post(owner_client, _db_returning(None))
+            # The workspace row lock, then no live context.
+            response = self._post(owner_client, _db_returning(None, None))
         assert response.status_code == 403
         assert "no live context" in response.json()["message"]
 

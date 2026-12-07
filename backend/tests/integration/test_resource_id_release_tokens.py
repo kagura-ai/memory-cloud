@@ -900,3 +900,87 @@ async def test_a_legacy_token_without_resource_pk_on_a_connectors_id_is_revoked(
     _put(world, world["a"], {"resource_id": f"moved-legacy-{world['tag']}"})
 
     assert await _active(db_session, legacy_id) is False
+
+
+# ------------------------------------------------------------ a mint racing a release
+
+
+async def _mint_through_the_policy(world, slug: str, session: AsyncSession):
+    """The REST/management mint: the live-holder check, then the token."""
+    from services.resource_token_policy import authorize_resource_token_mint
+
+    pk = await authorize_resource_token_mint(session, world["ws_id"], slug)
+    _, token = await ResourceTokenManager(session).create_token(
+        slug, resource_pk=pk, workspace_id=world["ws_id"], created_by=world["member"]
+    )
+    return token.id
+
+
+async def _release(world, ctx_id: UUID, new_slug: str) -> None:
+    async with _session_maker(world["engine"])() as session:
+        await ContextService(session).update_context(world["owner"], ctx_id, resource_id=new_slug)
+
+
+@pytest.mark.asyncio
+async def test_a_mint_before_a_release_is_revoked_by_it(world, db_session):
+    """The mint holds its transaction open after its check; the release of
+    the ID waits for it and then revokes the new token too."""
+    await _owner_user(db_session, world)
+    slug = f"mint-first-{world['tag']}"
+    await _bind(db_session, world, world["a"], slug)
+
+    async with _session_maker(world["engine"])() as session:
+        token_id = await _mint_through_the_policy(world, slug, session)
+        release = asyncio.create_task(_release(world, world["a"], f"moved-{world['tag']}"))
+        assert await _waiting_for_a_lock(db_session), "the release did not wait"
+        await session.commit()
+    await release
+
+    assert await _active(db_session, token_id) is False
+
+
+@pytest.mark.asyncio
+async def test_a_mint_after_a_release_is_refused(world, db_session):
+    """The release holds its transaction open after its revocation; the mint
+    waits for it and then finds no live context holding the ID."""
+    from fastapi import HTTPException
+
+    await _owner_user(db_session, world)
+    slug = f"release-first-{world['tag']}"
+    await _bind(db_session, world, world["a"], slug)
+    release, reached = asyncio.Event(), asyncio.Event()
+
+    async with _session_maker(world["engine"])() as session:
+        commit = session.commit
+
+        async def held_commit():
+            reached.set()
+            await release.wait()
+            await commit()
+
+        session.commit = held_commit  # type: ignore[method-assign]
+        update_task = asyncio.create_task(
+            ContextService(session).update_context(
+                world["owner"], world["a"], resource_id=f"moved-{world['tag']}"
+            )
+        )
+        await asyncio.wait_for(reached.wait(), timeout=10)
+
+        async def mint():
+            async with _session_maker(world["engine"])() as mint_session:
+                try:
+                    token_id = await _mint_through_the_policy(world, slug, mint_session)
+                    await mint_session.commit()
+                    return token_id
+                except HTTPException as exc:
+                    await mint_session.rollback()
+                    return exc
+
+        mint_task = asyncio.create_task(mint())
+        assert await _waiting_for_a_lock(db_session), "the mint did not wait"
+        release.set()
+        await update_task
+    minted = await mint_task
+
+    assert isinstance(minted, HTTPException), minted
+    assert minted.status_code == 403
