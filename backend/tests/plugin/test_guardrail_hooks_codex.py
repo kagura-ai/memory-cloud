@@ -148,7 +148,12 @@ def codex_command(event: str, *, refresh: bool = False, env: dict[str, str] | No
     textually for every plugin variable in ``env`` (``discovery.rs``). The command
     names ``$PLUGIN_ROOT`` without braces, so this pass changes nothing and the shell
     expands the exported variable instead."""
-    wanted = [h for e, _m, h in codex_handlers() if e == event and bool(h.get("async")) is refresh]
+    # #3124: the turn handlers are async too; only the refresh handler passes --refresh.
+    wanted = [
+        h
+        for e, _m, h in codex_handlers()
+        if e == event and h["command"].endswith(" --refresh") is refresh
+    ]
     assert len(wanted) == 1, (event, refresh)
     command = wanted[0]["command"]
     for key in CODEX_PLUGIN_VARIABLES:

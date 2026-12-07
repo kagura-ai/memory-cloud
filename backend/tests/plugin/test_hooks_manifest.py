@@ -171,14 +171,21 @@ def test_user_config_descriptions_carry_the_traps() -> None:
 def test_hooks_file_top_level_keys() -> None:
     data = _hooks_json()
     assert set(data) == {"hooks"}, "no top-level description on the Claude hooks file"
-    assert set(data["hooks"]) == {"SessionStart", "PreToolUse", "PostToolUse", "PostToolUseFailure"}
+    assert set(data["hooks"]) == {
+        "SessionStart",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "Stop",  # #3124: stored conversation turns
+    }
 
 
 def test_every_command_is_the_guarded_string() -> None:
     for event, handlers in hook_commands().items():
         for handler in handlers:
             assert handler["type"] == "command", event
-            expected = GUARD_COMMAND + (" --refresh" if handler.get("async") else "")
+            refresh = handler.get("async") and event == "PostToolUse"
+            expected = GUARD_COMMAND + (" --refresh" if refresh else "")
             assert handler["command"] == expected, event
             assert SCRIPT_ARG in handler["command"], event
             for placeholder in PATH_PLACEHOLDERS:
@@ -209,16 +216,22 @@ def test_timeouts_and_matchers() -> None:
                 assert isinstance(handler["async"], bool), event
 
 
-def test_exactly_one_async_handler_and_it_is_the_refresh() -> None:
-    async_handlers = [
-        (event, h) for event, hs in hook_commands().items() for h in hs if h.get("async") is True
-    ]
-    assert len(async_handlers) == 1
-    event, handler = async_handlers[0]
-    assert event == "PostToolUse"
-    assert handler["matcher"] == REFRESH_MATCHER
-    assert "timeout" not in handler, "Claude Code does not enforce timeout on async hooks"
-    assert handler["command"].endswith(" --refresh")
+def test_the_async_handlers_are_the_refresh_and_the_turn_hook() -> None:
+    """Two async handlers: the guardrail refresh and (#3124) the Stop turn hook, which
+    must never delay the user. Claude Code does not enforce a timeout on either."""
+    async_handlers = {
+        event: h for event, hs in hook_commands().items() for h in hs if h.get("async") is True
+    }
+    assert set(async_handlers) == {"PostToolUse", "Stop"}
+    refresh = async_handlers["PostToolUse"]
+    assert refresh["matcher"] == REFRESH_MATCHER
+    assert refresh["command"].endswith(" --refresh")
+    stop = async_handlers["Stop"]
+    assert stop["matcher"] is None
+    assert stop["command"] == GUARD_COMMAND
+    assert len(hook_commands()["Stop"]) == 1
+    for handler in async_handlers.values():
+        assert "timeout" not in handler, "Claude Code does not enforce timeout on async hooks"
 
 
 def test_refresh_matcher_is_a_regex_and_compiles() -> None:
@@ -281,7 +294,9 @@ def test_network_imports_only_inside_fetch() -> None:
                 assert top != "subprocess", "the hook never spawns processes"
                 assert top != "urllib", "no urllib: redirects are refused by construction"
                 if top in ("http", "socket", "ssl", "tomllib"):
-                    assert _enclosing_function(node) == "fetch_guardrails", (name, node.lineno)
+                    # #3124: the one network function, shared by the guardrail fetch
+                    # and the turn hook.
+                    assert _enclosing_function(node) == "post_tools_call", (name, node.lineno)
 
 
 def test_codex_adapter_is_loaded_by_path_not_by_name() -> None:

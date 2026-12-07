@@ -225,7 +225,8 @@ def hook_commands() -> dict[str, list[dict[str, Any]]]:
 
 def command_for(event: str, *, refresh: bool = False) -> str:
     handlers = hook_commands()[event]
-    wanted = [h for h in handlers if bool(h.get("async")) is refresh]
+    # #3124: the Stop handler is async too; only the refresh handler passes --refresh.
+    wanted = [h for h in handlers if h["command"].endswith(" --refresh") is refresh]
     assert len(wanted) == 1, (event, refresh, handlers)
     return wanted[0]["command"]
 
@@ -375,6 +376,9 @@ class StubServer:
     extra_headers: dict[str, str] = field(default_factory=dict)
     hang: bool = False
     delay: float = 0.0
+    # #3124: per-request answers - ``responder(request_json) -> (status, body)``;
+    # when set it wins over ``status`` / ``response`` / ``raw_body``.
+    responder: Callable[[Any], tuple[int, Any]] | None = None
     _server: http.server.ThreadingHTTPServer | None = None
     _thread: threading.Thread | None = None
 
@@ -421,11 +425,15 @@ class StubServer:
                     return
                 if stub.delay:
                     threading.Event().wait(stub.delay)
-                if stub.raw_body is not None:
+                status = stub.status
+                if stub.responder is not None:
+                    status, answer = stub.responder(json.loads(body.decode("utf-8")))
+                    payload_bytes = json.dumps(answer).encode("utf-8")
+                elif stub.raw_body is not None:
                     payload_bytes = stub.raw_body
                 else:
                     payload_bytes = json.dumps(stub.response or {}).encode("utf-8")
-                self.send_response(stub.status)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload_bytes)))
                 for key, value in stub.extra_headers.items():
