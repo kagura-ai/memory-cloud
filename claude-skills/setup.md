@@ -186,7 +186,7 @@ memories yet.
 
 **Stored conversation turns.** The same `get_context_info` reply says whether the plugin's hooks
 send finished turns to this context ([#3124](https://github.com/kagura-ai/memory-cloud/issues/3124);
-Claude Code: the `Stop` hook; Codex: `UserPromptSubmit` + `Stop`). Report `context.store_turns`:
+Claude Code: the `Stop` hook; Codex: `SessionStart` + `UserPromptSubmit` + `Stop`). Report `context.store_turns`:
 
 | `context.store_turns` | Meaning |
 |---|---|
