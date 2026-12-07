@@ -26,7 +26,9 @@ Codex adapter interface (duck typed, see ``run_adapter``): the module exposes
 ``(tool_name, aliases, subjects)``, ``adapter.plugin_version(env) -> str``,
 ``adapter.render_budget_chars`` / ``adapter.render_budget_tokens`` bound the
 model-visible text, and ``adapter.session_message(kind, field)`` renders the
-client-specific misconfiguration sentence.
+client-specific misconfiguration sentence. Optional: ``adapter.refresh_deadline_s``
+(#3126) - the adapter's ``--refresh`` handler is synchronous: its fetch gets this
+deadline, and a failed refresh is not retried for 60 s (a marker of its own).
 """
 
 from __future__ import annotations
@@ -1584,6 +1586,17 @@ def handle_refresh(adapter: Any, env: Any) -> int:
     old = load_cache(config.cache_path, config.context_id, now, None)
     if old is not None and old.age_seconds < REFRESH_MIN_AGE_S:
         return 0
+    # #3126: an adapter whose refresh handler runs synchronously (Codex: before
+    # 0.148.0 it skips async hooks) sets a shorter deadline, and a failed refresh
+    # is not retried for 60 s, so an unreachable server_url costs one short wait
+    # a minute, not one per memory write. The marker is the refresh's own:
+    # SessionStart keeps fetching as before.
+    deadline = getattr(adapter, "refresh_deadline_s", None)
+    fail_marker = os.path.join(config.guardrails_dir, config.context_id + ".refresh-failed")
+    if deadline is not None:
+        fail_age = _file_age(fail_marker, time.time())
+        if fail_age is not None and 0 <= fail_age < FAIL_MARKER_S:
+            return 0
     state_dir = os.path.join(config.guardrails_dir, "state")
     if not ensure_dir(state_dir):
         _debug("state dir")
@@ -1607,14 +1620,21 @@ def handle_refresh(adapter: Any, env: Any) -> int:
             config.authorization,
             config.context_id,
             user_agent(adapter, env),
-            FETCH_DEADLINE_S,
+            deadline if deadline is not None else FETCH_DEADLINE_S,
         )
         if result is None:
             _debug(stage)
+            if deadline is not None:
+                _touch(fail_marker, stage)
             return 0
-        write_private_file(
+        written = write_private_file(
             config.cache_path, cache_bytes(project_response(result, config.context_id, now_utc()))
         )
+        if written and deadline is not None:
+            try:
+                os.unlink(fail_marker)
+            except OSError:
+                pass  # usually absent; a marker that stays expires on its own after 60 s
     finally:
         os.close(lock_fd)  # releases the flock
     return 0

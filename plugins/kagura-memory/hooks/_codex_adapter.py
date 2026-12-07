@@ -48,6 +48,9 @@ MCP_SERVER_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 CONFIG_JSON_CAP_BYTES = 64 * 1024
 CONFIG_TOML_CAP_BYTES = 4 * 1024 * 1024
 CODEX_RENDER_BUDGET_TOKENS = 2000
+# The synchronous refresh after remember / update_memory / forget: at most this
+# long for the one load_guardrails call (SessionStart keeps 4 s).
+REFRESH_DEADLINE_S = 2.0
 
 APPLY_PATCH_ALIASES = ("Edit", "Write")
 APPLY_PATCH_HEADERS = (
@@ -423,6 +426,9 @@ class CodexAdapter:
     client = "codex"
     render_budget_chars: int | None = None
     render_budget_tokens: int | None = CODEX_RENDER_BUDGET_TOKENS
+    # #3126: the PostToolUse --refresh handler is synchronous (Codex 0.145.0 to
+    # 0.147.x skip async hooks), so its fetch gets a short deadline.
+    refresh_deadline_s: float | None = REFRESH_DEADLINE_S
 
     def __init__(self, core: Any) -> None:
         self.core = core
