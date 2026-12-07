@@ -98,14 +98,29 @@ async def authorize_resource_token_mint(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Resource ID '{resource_id}' not found in your workspace or you don't have access to it.",
         )
+    # The live holder is read under ``FOR SHARE``, held to the commit: a
+    # release of the ID locks the context row (``FOR NO KEY UPDATE``) before
+    # it reads the tokens to revoke, so the two run one after the other —
+    # the release revokes a token minted first, and a mint after the
+    # release finds no holder. The workspace row first (``FOR KEY SHARE``,
+    # which the token insert takes anyway): the update paths lock it
+    # ``FOR UPDATE`` before the context row, so this order cannot deadlock
+    # with them.
+    await db.execute(
+        select(Workspace.id)
+        .where(Workspace.id == workspace_id)
+        .with_for_update(read=True, key_share=True)
+    )
     context_result = await db.execute(
-        select(Context.id).where(
+        select(Context.id)
+        .where(
             and_(
                 Context.resource_id == resource_id,
                 Context.workspace_id == workspace_id,
                 Context.deleted_at.is_(None),
             )
         )
+        .with_for_update(read=True)
     )
     if context_result.scalar_one_or_none() is None:
         raise HTTPException(

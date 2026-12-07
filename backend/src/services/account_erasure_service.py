@@ -3083,16 +3083,18 @@ class AccountErasureService:
         # revoke reads the context for its history row).
         from auth.resource_tokens import ResourceTokenManager
 
+        # Not while another live context holds the ID (a deleted context's
+        # ID may have been taken since) or a connector owns its row.
         tokens = 0
-        for workspace_id, resource_id in (
+        for context_id, workspace_id, resource_id in (
             await self.db.execute(
-                select(Context.workspace_id, Context.resource_id)
+                select(Context.id, Context.workspace_id, Context.resource_id)
                 .where(Context.id.in_(ids), Context.resource_id.is_not(None))
                 .order_by(Context.id)
             )
         ).all():
-            tokens += await ResourceTokenManager(self.db).revoke_tokens_for_resource(
-                workspace_id, resource_id
+            tokens += await ResourceTokenManager(self.db).revoke_tokens_of_unheld_resource(
+                workspace_id, resource_id, context_id=context_id
             )
         bound = await self._count_and_delete(
             APIKey,

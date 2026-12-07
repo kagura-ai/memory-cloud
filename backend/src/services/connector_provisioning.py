@@ -377,13 +377,31 @@ class ConnectorProvisioningService:
             )
 
             existing_connector = await self._get_connector_for_resource(resource_pk)
-            if existing_resource_pk is not None and existing_connector is None:
+            # A live context holding the slug makes the row a context's. Read
+            # after the upsert: a context given the slug concurrently inserts
+            # the same row, so the upsert waits for its commit and this read
+            # sees the context (the context paths re-check for a connector the
+            # same way).
+            from models.auth import Context
+
+            held_by_context = await self.db.scalar(
+                select(Context.id)
+                .where(
+                    Context.workspace_id == workspace_id,
+                    Context.resource_id == resource_id,
+                    Context.deleted_at.is_(None),
+                )
+                .limit(1)
+            )
+            if held_by_context is not None or (
+                existing_resource_pk is not None and existing_connector is None
+            ):
                 raise ConflictError(
                     (
                         f"Resource '{resource_id}' already exists and is not connector-owned. "
                         "Choose a fresh resource_id for this connector."
                     ),
-                    resource_pk=str(existing_resource_pk),
+                    resource_pk=str(resource_pk),
                 )
             if existing_connector is not None:
                 raise ConflictError(

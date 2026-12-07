@@ -71,10 +71,11 @@ class TestResourceTokenCreate:
         db = MagicMock()
         db.commit = AsyncMock()
         db.refresh = AsyncMock()
-        # 1) context exists in workspace → id, 2) plan_name, 3) mint lock
-        # (#1927), 4) active count
+        # 1) workspace row lock, 2) context exists in workspace → id,
+        # 3) plan_name, 4) mint lock (#1927), 5) active count
         db.execute = AsyncMock(
             side_effect=[
+                _result(),
                 _result(one=uuid.uuid4()),
                 _result(one=plan_name),
                 _result(),
@@ -114,10 +115,10 @@ class TestResourceTokenCreate:
         manager.create_token.assert_awaited_once()
         # The tier's numeric cap stays the second gate: the count query ran,
         # right after the workspace's mint lock (#1927).
-        assert db.execute.await_count == 4
-        lock_sql = str(db.execute.await_args_list[2].args[0])
+        assert db.execute.await_count == 5
+        lock_sql = str(db.execute.await_args_list[3].args[0])
         assert "pg_advisory_xact_lock(hashtextextended(:key, 0))" in lock_sql
-        assert db.execute.await_args_list[2].args[0].compile().params == {
+        assert db.execute.await_args_list[3].args[0].compile().params == {
             "key": f"resource_token_cap:{_WS}"
         }
 
@@ -138,6 +139,7 @@ class TestResourceTokenCreate:
         db.refresh = AsyncMock()
         db.execute = AsyncMock(
             side_effect=[
+                _result(),  # workspace row lock
                 _result(one=uuid.uuid4()),
                 _result(one="promax"),
                 _result(),

@@ -1093,31 +1093,8 @@ async def update_context(
         # (Issue #271 H-2: no check-then-write race). ``ux_contexts_resource_id_active``
         # (migration a96) is a server-wide partial UNIQUE index (#2284).
 
-        if request.resource_id is not None:
-            old_resource_id = existing_context.resource_id if existing_context else None
-
-            # If changing resource_id (not just setting it initially), revoke old tokens
-            # ONLY revoke tokens created by current user (fix ownership bypass)
-            # #1877: and only those of THIS workspace's resource — the slug
-            # alone also matches a same-slug resource of another workspace.
-            if old_resource_id and old_resource_id != request.resource_id:
-                from auth.resource_tokens import ResourceTokenManager
-
-                revoked_count = await ResourceTokenManager(db).revoke_tokens_for_resource(
-                    existing_context.workspace_id,
-                    old_resource_id,
-                    created_by=user_id,
-                    actor_user_id=user_id,
-                )
-
-                if revoked_count:
-                    logger.info(
-                        "auto_revoked_tokens_on_resource_id_change",
-                        context_id=str(context_id),
-                        old_resource_id=old_resource_id,
-                        new_resource_id=request.resource_id,
-                        count=revoked_count,
-                    )
+        # A resource_id change or an unpublish revokes every token of the old
+        # ID inside ``service.update_context``, in this transaction.
 
         context = await service.update_context(
             user_id=user_id,
@@ -1302,30 +1279,8 @@ async def delete_context(
                 detail="Context is locked. Unlock it before deleting.",
             )
 
-        # Auto-revoke related resource tokens (Issue #242)
-        # #1877: scoped to the context's own workspace and ``resources`` row.
-        # The slug alone is shared across workspaces, so the old slug-only
-        # lookup also deactivated the leftover tokens of a same-slug resource
-        # in another workspace.
-
-        from auth.resource_tokens import ResourceTokenManager
-
-        # Context already retrieved by permission check (no second query needed)
-
-        # Note: context is guaranteed to exist (check_context_owner ensures it)
-        if context.resource_id:
-            revoked_count = await ResourceTokenManager(db).revoke_tokens_for_resource(
-                context.workspace_id, context.resource_id, actor_user_id=user_id
-            )
-
-            if revoked_count:
-                logger.info(
-                    "auto_revoked_resource_tokens",
-                    context_id=str(context_id),
-                    resource_id=context.resource_id,
-                    count=revoked_count,
-                )
-
+        # Issue #242: the context's resource tokens are revoked inside
+        # ``service.delete_context`` (every delete path does it there).
         await service.delete_context(user_id, context_id)
 
         logger.info(

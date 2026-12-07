@@ -702,8 +702,13 @@ _STORE_TURNS_OFF_MESSAGE = (
 )
 
 
-async def _apply_public_flag(db: Any, context: Any, is_public: Any) -> list[TextContent] | None:
-    """Set ``is_public``, enforcing the plan gate and the resource-id lock.
+async def _apply_public_flag(
+    db: Any, context: Any, is_public: Any, user_id: str | None = None
+) -> list[TextContent] | None:
+    """Set ``is_public``, enforcing the plan gate.
+
+    Unpublishing a context with a ``resource_id`` clears the ID and revokes
+    every token of it, in this transaction, as the REST update does.
 
     Returns:
         An error response to send instead of continuing, or ``None`` on success.
@@ -736,10 +741,15 @@ async def _apply_public_flag(db: Any, context: Any, is_public: Any) -> list[Text
                 **feature_gate_details(plan_name, "public_contexts"),
             )
     if not is_public and context.is_public and context.resource_id:
-        return _error_response(
-            "cannot_make_private",
-            "Cannot make private: context has a resource_id. Revoke tokens and remove resource_id first.",
+        from auth.resource_tokens import ResourceTokenManager
+
+        await ResourceTokenManager(db).revoke_tokens_of_unheld_resource(
+            context.workspace_id,
+            context.resource_id,
+            context_id=context.id,
+            actor_user_id=user_id,
         )
+        context.resource_id = None
     context.is_public = is_public
     return None
 
@@ -747,11 +757,12 @@ async def _apply_public_flag(db: Any, context: Any, is_public: Any) -> list[Text
 async def _apply_resource_id(
     db: Any, context: Any, rid: str, user_id: str
 ) -> list[TextContent] | None:
-    """Set ``resource_id`` and its ``resources`` row, revoking tokens issued against the previous one.
+    """Set ``resource_id`` and its ``resources`` row, revoking the tokens of the previous one.
 
-    A resource_id change orphans every token minted under the old slug, so they
-    are revoked here rather than left live against an id this context no longer
-    answers to.
+    A resource_id change orphans every token minted under the old slug, whoever
+    minted it, so they are revoked here rather than left live for the next
+    context given the ID. Tokens an earlier holder left active on the new ID's
+    row are revoked too.
 
     Returns:
         An error response to send instead of continuing, or ``None`` on success.
@@ -780,14 +791,8 @@ async def _apply_resource_id(
             f"(max {RESOURCE_ID_MAX_LENGTH} chars).",
         )
 
-    if old_rid:
-        from auth.resource_tokens import ResourceTokenManager
-
-        # #1877: scoped to this context's workspace and ``resources`` row — the
-        # slug alone also matches a same-slug resource of another workspace.
-        await ResourceTokenManager(db).revoke_tokens_for_resource(
-            context.workspace_id, old_rid, created_by=user_id, actor_user_id=user_id
-        )
+    from auth.resource_tokens import ResourceTokenManager
+    from services.resource_lookup import connector_owns_resource_id
 
     # #3118: the ``resources`` row of the new slug, in this transaction (as in
     # ContextService.update_context; before the assignment for the same reason).
@@ -798,6 +803,22 @@ async def _apply_resource_id(
         name=context.display_name or context.name,
         created_by=user_id,
     )
+    # A connector's slug is taken in this workspace like a context's. After
+    # the upsert, which waits for a concurrent provisioning of the same row
+    # (as in ContextService.update_context).
+    if await connector_owns_resource_id(db, context.workspace_id, rid):
+        return _error_response(
+            "resource_id_conflict",
+            f"Resource ID '{rid}' is already used by a connector in this workspace.",
+            help="Choose a different resource_id.",
+        )
+    # #1877: scoped to this context's workspace and ``resources`` row — the
+    # slug alone also matches a same-slug resource of another workspace.
+    manager = ResourceTokenManager(db)
+    for slug in (old_rid, rid) if old_rid else (rid,):
+        await manager.revoke_tokens_of_unheld_resource(
+            context.workspace_id, slug, context_id=context.id, actor_user_id=user_id
+        )
     context.resource_id = rid
     return None
 
@@ -822,7 +843,7 @@ async def _apply_context_updates(
     if "usage_guide" in args:
         context.usage_guide = args["usage_guide"]
     if "is_public" in args:
-        error = await _apply_public_flag(db, context, args["is_public"])
+        error = await _apply_public_flag(db, context, args["is_public"], user_id)
         if error:
             return error
     if "resource_id" in args:
@@ -938,6 +959,9 @@ async def handle_update_context(
             previous = {
                 name: getattr(context, name) for name in requested_fields if name != "store_turns"
             }
+            if "is_public" in previous:
+                # Unpublishing clears the resource ID too (``_apply_public_flag``).
+                previous.setdefault("resource_id", context.resource_id)
             private_before = context.is_private
             if "store_turns" in args:
                 from mcp_server.tools._google_profile import google_mode_active

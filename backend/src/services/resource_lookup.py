@@ -22,7 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.resource import Resource, ResourceSchema
+from models.resource import Resource, ResourceSchema, WorkspaceConnector
 
 
 async def resolve_resource_pk(
@@ -52,6 +52,36 @@ async def resolve_resource_pk(
         )
     )
     return result.scalar_one_or_none()
+
+
+async def connector_owns_resource_id(
+    db: AsyncSession,
+    workspace_id: UUID,
+    resource_id: str,
+) -> bool:
+    """Whether a workspace connector owns the ``resources`` row of a workspace's slug.
+
+    A connector's row is no context's: the context paths that give a context
+    an ID (``update_context`` on REST and MCP, ``setup_resource``, the
+    restore) refuse such a slug, as connector provisioning refuses a row it
+    does not own, so the connector's token never reaches a context through
+    the slug.
+
+    Args:
+        db: Async DB session.
+        workspace_id: Owning workspace UUID.
+        resource_id: External-facing slug.
+
+    Returns:
+        True when a ``workspace_connectors`` row points at the slug's row.
+    """
+    owner = await db.scalar(
+        select(WorkspaceConnector.id)
+        .join(Resource, Resource.id == WorkspaceConnector.resource_pk)
+        .where(Resource.workspace_id == workspace_id, Resource.resource_id == resource_id)
+        .limit(1)
+    )
+    return owner is not None
 
 
 async def upsert_resource(

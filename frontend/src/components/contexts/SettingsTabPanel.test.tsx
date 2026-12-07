@@ -350,6 +350,55 @@ describe("SettingsTabPanel — public toggle is XL-only (#1551)", () => {
 
 // ---------- Sleep mode section visibility -----------------------------------
 
+describe("SettingsTabPanel — unpublish notice", () => {
+  it("says the resource ID's tokens are revoked when the context has one", () => {
+    setRole("owner");
+    render(
+      <SettingsTabPanel
+        contextId={CTX_ID}
+        context={makeContext({
+          is_private: false,
+          is_public: true,
+          resource_id: "products",
+        })}
+        onContextUpdated={noop}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "unpublish" }));
+
+    expect(screen.getByText("unpublishPending")).toBeInTheDocument();
+    expect(screen.getByText("unpublishRevokesTokens")).toBeInTheDocument();
+  });
+
+  it("says nothing about tokens for a context without a resource ID", () => {
+    setRole("owner");
+    render(
+      <SettingsTabPanel
+        contextId={CTX_ID}
+        context={makeContext({ is_private: false, is_public: true })}
+        onContextUpdated={noop}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "unpublish" }));
+
+    expect(screen.getByText("unpublishPending")).toBeInTheDocument();
+    expect(screen.queryByText("unpublishRevokesTokens")).toBeNull();
+  });
+
+  it("has the warning in both languages", () => {
+    const enMessages = en as unknown as Record<string, Record<string, string>>;
+    const jaMessages = ja as unknown as Record<string, Record<string, string>>;
+    const section = Object.keys(enMessages).find(
+      (key) => enMessages[key]?.unpublishPending !== undefined,
+    );
+    expect(section).toBeDefined();
+    expect(enMessages[section!].unpublishRevokesTokens).toMatch(/token/i);
+    expect(jaMessages[section!].unpublishRevokesTokens).toMatch(/トークン/);
+  });
+});
+
 describe("SettingsTabPanel — sleep mode section visibility", () => {
   it("renders the sleep mode section and fetches quota when isOwner", async () => {
     render(

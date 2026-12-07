@@ -1775,6 +1775,7 @@ class WorkspaceService:
 
         from sqlalchemy import and_, case, func, select
 
+        from auth.resource_tokens import workspace_tokens
         from models.auth import Context
         from models.resource import ResourceToken
         from utils.exceptions import NotFoundException, ValidationError
@@ -1841,8 +1842,10 @@ class WorkspaceService:
 
         # Active tokens count (separate query - different table)
         if context.resource_id:
+            # This workspace's tokens only: the slug alone also matches a
+            # same-slug resource of another workspace.
             token_result = await self.db.execute(
-                select(func.count(ResourceToken.id)).where(
+                workspace_tokens(workspace_id, func.count(ResourceToken.id)).where(
                     ResourceToken.resource_id == context.resource_id,
                     ResourceToken.is_active == True,  # noqa: E712
                 )

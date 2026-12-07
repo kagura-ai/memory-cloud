@@ -32,6 +32,8 @@ def _db(execute_results: list) -> MagicMock:
     db.rollback = AsyncMock()
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
+    # The provisioning's read of a live context holding the slug: none.
+    db.scalar = AsyncMock(return_value=None)
     return db
 
 

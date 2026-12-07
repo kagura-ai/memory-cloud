@@ -1588,6 +1588,10 @@ async def _setup_resource_preflight_payload(plan_name: str, cap: object) -> dict
             new=AsyncMock(return_value=None),
         ),
         patch("services.quota_service.QuotaService.check_context_creation_allowed", new=cap),
+        patch(
+            "services.resource_lookup.connector_owns_resource_id",
+            new=AsyncMock(return_value=False),
+        ),
     ):
         error, _ = await _setup_resource_preflight(db, "u", uuid4(), "res-ctx", "res-1")
     assert error is not None, "the preflight did not refuse"

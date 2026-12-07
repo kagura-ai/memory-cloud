@@ -277,3 +277,107 @@ async def test_resource_tokens_of_a_deleted_private_context_are_revoked(
     )
     assert active is False
     assert counts["private_context_resource_tokens_revoked"] == 1
+
+
+async def _private_context_on(db_session: AsyncSession, ws: Workspace, creator: str, slug: str):
+    context = Context(
+        id=uuid4(),
+        workspace_id=ws.id,
+        name=f"ctx_{uuid4().hex[:8]}",
+        created_by=creator,
+        is_private=True,
+        resource_id=slug,
+    )
+    db_session.add(context)
+    await db_session.flush()
+    return context.id
+
+
+async def _token_on(db_session: AsyncSession, ws: Workspace, slug: str, creator: str):
+    from models.resource import Resource, ResourceToken
+
+    resource = Resource(
+        id=uuid4(), workspace_id=ws.id, resource_id=slug, name="r", created_by=creator
+    )
+    db_session.add(resource)
+    await db_session.flush()
+    token = ResourceToken(
+        resource_pk=resource.id,
+        resource_id=slug,
+        workspace_id=ws.id,
+        token_hash=uuid4().hex,
+        created_by=creator,
+    )
+    db_session.add(token)
+    await db_session.flush()
+    return resource.id, token.id
+
+
+async def _token_active(db_session: AsyncSession, token_id: int) -> bool | None:
+    from models.resource import ResourceToken
+
+    return await db_session.scalar(
+        select(ResourceToken.is_active).where(ResourceToken.id == token_id)
+    )
+
+
+async def test_a_connectors_tokens_survive_the_erasure(
+    db_session: AsyncSession, connector_world, external_stores
+):
+    """A private context given a connector's ID (possible before such IDs
+    were refused): erasing its creator leaves the connector's token."""
+    from models.resource import WorkspaceConnector
+
+    world = connector_world
+    target = await world.user("target")
+    owner = f"owner_{uuid4().hex[:8]}"
+    ws = await world.workspace(owner, **{target: WorkspaceRole.MEMBER})
+    slug = f"conn-{uuid4().hex[:8]}"
+    resource_pk, token_id = await _token_on(db_session, ws, slug, owner)
+    db_session.add(
+        WorkspaceConnector(resource_pk=resource_pk, workspace_id=ws.id, connector_type="slack")
+    )
+    context_id = await _private_context_on(db_session, ws, target, slug)
+
+    counts = await world.erase(target)
+
+    assert not await _context_exists(db_session, context_id)
+    assert await _token_active(db_session, token_id) is True
+    assert counts["private_context_resource_tokens_revoked"] == 0
+
+
+async def test_a_live_holders_tokens_survive_the_erasure(
+    db_session: AsyncSession, connector_world, external_stores
+):
+    """A deleted private context keeps its ID; another live context of the
+    workspace holds it now. Its tokens are the live holder's."""
+    from utils.datetime import utcnow
+
+    world = connector_world
+    target = await world.user("target")
+    owner = f"owner_{uuid4().hex[:8]}"
+    ws = await world.workspace(owner, **{target: WorkspaceRole.MEMBER})
+    slug = f"held-{uuid4().hex[:8]}"
+    _, token_id = await _token_on(db_session, ws, slug, owner)
+    deleted_id = await _private_context_on(db_session, ws, target, slug)
+    await db_session.execute(
+        Context.__table__.update().where(Context.id == deleted_id).values(deleted_at=utcnow())
+    )
+    db_session.add(
+        Context(
+            id=uuid4(),
+            workspace_id=ws.id,
+            name=f"ctx_{uuid4().hex[:8]}",
+            created_by=owner,
+            is_private=False,
+            is_public=True,
+            resource_id=slug,
+        )
+    )
+    await db_session.flush()
+
+    counts = await world.erase(target)
+
+    assert not await _context_exists(db_session, deleted_id)
+    assert await _token_active(db_session, token_id) is True
+    assert counts["private_context_resource_tokens_revoked"] == 0

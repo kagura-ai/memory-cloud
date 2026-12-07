@@ -279,6 +279,13 @@ async def restore_deleted_context(
                 f"A live context already serves resource '{context.resource_id}'; "
                 "delete or unpublish it before restoring this one"
             )
+        from services.resource_lookup import connector_owns_resource_id
+
+        if await connector_owns_resource_id(db, context.workspace_id, context.resource_id):
+            raise ConflictError(
+                f"A connector of this workspace uses resource '{context.resource_id}'; "
+                "delete the connector before restoring this context"
+            )
 
     # A deletion from v0.90.0 on stamped its memories with the context's own
     # timestamp; when any memory carries it, the window (for older deletions)
@@ -375,7 +382,7 @@ async def restore_deleted_context(
         # ``resources`` row; a context deleted without one (or whose row was
         # removed) comes back with it, in this transaction. First of the
         # writes: the helper's savepoint flush must carry none of them.
-        from services.resource_lookup import upsert_resource
+        from services.resource_lookup import connector_owns_resource_id, upsert_resource
 
         await upsert_resource(
             db,
@@ -383,6 +390,26 @@ async def restore_deleted_context(
             context.resource_id,
             name=context.display_name or name,
             created_by=context.created_by,
+        )
+        # The connector check above again, after the upsert, which waits for
+        # a connector provisioned concurrently on the same row.
+        if await connector_owns_resource_id(db, context.workspace_id, context.resource_id):
+            raise ConflictError(
+                f"A connector of this workspace uses resource '{context.resource_id}'; "
+                "delete the connector before restoring this context"
+            )
+        # The ID's tokens were revoked when the context was deleted; any left
+        # active (a deletion that did not revoke them, or an earlier holder's)
+        # are revoked now, so the restored context starts with none.
+        from auth.resource_tokens import ResourceTokenManager
+
+        # The CLI's actor ("cli", "cli:<OS user>") is no workspace member;
+        # the history row names none, as for a system deletion.
+        await ResourceTokenManager(db).revoke_tokens_of_unheld_resource(
+            context.workspace_id,
+            context.resource_id,
+            context_id=context.id,
+            actor_user_id=None if actor_id == "cli" or actor_id.startswith("cli:") else actor_id,
         )
 
     # #2391: restore never clears durable suppression, even if a later error

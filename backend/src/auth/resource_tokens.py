@@ -420,40 +420,92 @@ class ResourceTokenManager:
             resource_id=token.resource_id,
         )
 
-    async def revoke_tokens_for_resource(
+    async def revoke_tokens_of_unheld_resource(
         self,
         workspace_id: UUID,
         resource_id: str,
         *,
-        created_by: str | None = None,
+        context_id: UUID | None,
         actor_user_id: str | None = None,
     ) -> int:
-        """Revoke the active tokens of one workspace's resource (#1877).
+        """Revoke every active token of a resource ID no other live context holds.
 
-        The chokepoint for the "context deleted" / "context re-slugged"
-        auto-revoke: scoped by :func:`resource_token_scope`, never by the bare
+        Called, before the context row changes, when ``context_id`` gives the
+        ID up (the ID is changed or cleared, the context is deleted, merged
+        away or removed with its account) and when it takes an ID that no live
+        context holds. Ingest goes to whichever live context holds the ID, so
+        a token left active on the ``resources`` row would write into the next
+        context given the ID (``context_id`` is ``None`` for a context not
+        created yet). Every token of the row goes, whoever minted it,
+        each through :meth:`revoke_token` (one ``credential.revoked`` history
+        row per token; a revoked token is skipped and stays revoked).
+
+        Scoped by :func:`resource_token_scope` (#1877), never by the bare
         slug, so a same-slug resource of another workspace keeps its tokens.
 
-        Args:
-            workspace_id: Workspace that owns the resource
-            resource_id: Resource slug within that workspace
-            created_by: Only revoke tokens minted by this user (None = all)
+        The context row is locked (``FOR NO KEY UPDATE``) before the tokens
+        are read. A mint takes ``FOR SHARE`` on the live context holding the
+        ID before it checks that holder (``authorize_resource_token_mint``),
+        so a mint and a release of the same ID run one after the other: a
+        token minted first is read and revoked here, and a mint after the
+        release finds no live holder.
+
+        Nothing is revoked while another live context of the workspace holds
+        the ID. When a workspace connector owns the ``resources`` row, the
+        connector's tokens stay: those minted with the connector, in its
+        provisioning transaction, hence with a ``created_at`` (the
+        transaction's ``now()``) no later than the connector's. Any later
+        token of the row was minted for a context that held the ID (every
+        other mint needs a live context holding it) and is revoked.
 
         Returns:
             Number of tokens revoked
         """
+        if context_id is not None:
+            await self.db.execute(
+                select(Context.id).where(Context.id == context_id).with_for_update(key_share=True)
+            )
+        holders = select(Context.id).where(
+            Context.workspace_id == workspace_id,
+            Context.resource_id == resource_id,
+            Context.deleted_at.is_(None),
+        )
+        if context_id is not None:
+            holders = holders.where(Context.id != context_id)
+        held = await self.db.scalar(holders.limit(1))
+        if held is not None:
+            return 0
         resource_pk = await resolve_resource_pk(self.db, workspace_id, resource_id)
-
         query = select(ResourceToken).where(
             resource_token_scope(workspace_id, resource_id, resource_pk),
             ResourceToken.is_active == True,  # noqa: E712
         )
-        if created_by is not None:
-            query = query.where(ResourceToken.created_by == created_by)
-
-        tokens = list((await self.db.execute(query)).scalars().all())
+        if resource_pk is not None:
+            connector_created = await self.db.scalar(
+                select(WorkspaceConnector.created_at)
+                .where(WorkspaceConnector.resource_pk == resource_pk)
+                .limit(1)
+            )
+            if connector_created is not None:
+                # Spelled out for a NULL ``resource_pk`` (a legacy token of
+                # the slug): ``NOT (pk = x AND ...)`` would be NULL for it.
+                query = query.where(
+                    or_(
+                        ResourceToken.resource_pk.is_(None),
+                        ResourceToken.resource_pk != resource_pk,
+                        ResourceToken.created_at > connector_created,
+                    )
+                )
+        tokens = list((await self.db.execute(query.order_by(ResourceToken.id))).scalars())
         for token in tokens:
             await self.revoke_token(token.id, actor_user_id=actor_user_id)
+        if tokens:
+            logger.info(
+                "resource_tokens_revoked_for_unheld_id",
+                context_id=str(context_id) if context_id else None,
+                resource_id=resource_id,
+                count=len(tokens),
+            )
         return len(tokens)
 
     async def list_tokens(
