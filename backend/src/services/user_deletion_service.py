@@ -906,6 +906,28 @@ async def delete_user_rows(
             ).all()
         ]
     if ctx_ids:
+        # The account erasure and every context delete revoke a context's
+        # resource tokens: a later context taking the freed ID must not accept
+        # them. Only where the workspace stays (a deleted workspace takes its
+        # ``resources`` rows and their tokens with it); before the rows go
+        # (the revoke reads the context for its history row).
+        from auth.resource_tokens import ResourceTokenManager
+
+        tokens = ResourceTokenManager(db)
+        for ctx_id, ws_id, resource_id in (
+            await db.execute(
+                select(Context.id, Context.workspace_id, Context.resource_id)
+                .where(
+                    Context.id.in_(ctx_ids),
+                    Context.resource_id.is_not(None),
+                    Context.workspace_id.not_in(workspace_ids),
+                )
+                .order_by(Context.id)
+            )
+        ).all():
+            await tokens.revoke_tokens_of_unheld_resource(
+                ws_id, resource_id, context_id=ctx_id, actor_user_id=actor_user_id
+            )
         # Every key public-bound to a doomed context, whoever minted it: its
         # foreign key would only SET NULL and leave the key without its
         # binding. Before the files, the order the other key deletes take.

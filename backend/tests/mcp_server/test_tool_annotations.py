@@ -258,7 +258,7 @@ def test_recall_is_destructive_because_it_learns(name):
         (
             "update_context",
             "resource_id",
-            "revokes the resource tokens you issued for the old slug",
+            "revokes every resource token of the old slug",
         ),
     ],
 )

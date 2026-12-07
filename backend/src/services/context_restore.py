@@ -384,6 +384,17 @@ async def restore_deleted_context(
             name=context.display_name or name,
             created_by=context.created_by,
         )
+        # The ID's tokens were revoked when the context was deleted; any left
+        # active (a deletion that did not revoke them, or an earlier holder's)
+        # are revoked now, so the restored context starts with none.
+        from auth.resource_tokens import ResourceTokenManager
+
+        await ResourceTokenManager(db).revoke_tokens_of_unheld_resource(
+            context.workspace_id,
+            context.resource_id,
+            context_id=context.id,
+            actor_user_id=actor_id,
+        )
 
     # #2391: restore never clears durable suppression, even if a later error
     # overwrote the marker. Only explicit admin include_erased may release it.

@@ -972,6 +972,9 @@ class ContextService:
                     context_id=str(context_id),
                     old_resource_id=context.resource_id,
                 )
+                await self._revoke_unheld_resource_tokens(
+                    context, context.resource_id, actor=user_id
+                )
                 context.resource_id = None
             context.is_public = is_public
         if resource_id is not None and resource_id == context.resource_id:
@@ -1016,6 +1019,13 @@ class ContextService:
                 name=context.display_name or context.name,
                 created_by=user_id,
             )
+            # The tokens of the old ID go, whoever minted them, and so do any
+            # left active on the new ID's row from an earlier holder.
+            if context.resource_id:
+                await self._revoke_unheld_resource_tokens(
+                    context, context.resource_id, actor=user_id
+                )
+            await self._revoke_unheld_resource_tokens(context, resource_id, actor=user_id)
             context.resource_id = resource_id
 
         # Issue #85: Lock/unlock context
@@ -1813,9 +1823,9 @@ class ContextService:
         erases the rows on its usual schedule. ``actor`` (one of
         :data:`SYSTEM_DELETE_ACTORS`) is written as ``deleted_by``.
 
-        A context with a ``resource_id`` has its resource tokens revoked first,
-        as the REST delete does: a later context that takes the freed slug
-        must not accept them.
+        A context with a ``resource_id`` has its resource tokens revoked
+        (:meth:`_detach_context`), as every delete does: a later context that
+        takes the freed slug must not accept them.
 
         Does not commit. After the caller's commit, :meth:`finish_system_deletes`
         removes the points and releases the storage bytes.
@@ -1823,12 +1833,6 @@ class ContextService:
         Returns:
             How many memories were tombstoned.
         """
-        if context.resource_id:
-            from auth.resource_tokens import ResourceTokenManager
-
-            await ResourceTokenManager(self.db).revoke_tokens_for_resource(
-                context.workspace_id, context.resource_id
-            )
         deleted_at = utcnow()
         tombstoned = await self._tombstone_memories_orm(context, actor=actor, deleted_at=deleted_at)
         await self._purge_context_files_and_edges(context, deleted_at=deleted_at)
@@ -2005,11 +2009,38 @@ class ContextService:
         )
         return purged.visible
 
+    async def _revoke_unheld_resource_tokens(
+        self, context: Context, resource_id: str, *, actor: str | None
+    ) -> int:
+        """Revoke every active token of ``resource_id`` in the context's
+        workspace unless another live context holds the ID
+        (:meth:`ResourceTokenManager.revoke_tokens_of_unheld_resource`).
+
+        Called before the context row changes, when the context gives the ID
+        up and when it takes one. ``actor`` is recorded as the revoker; a
+        system actor (:data:`SYSTEM_DELETE_ACTORS`) is recorded as none.
+        """
+        from auth.resource_tokens import ResourceTokenManager
+
+        return await ResourceTokenManager(self.db).revoke_tokens_of_unheld_resource(
+            context.workspace_id,
+            resource_id,
+            context_id=context.id,
+            actor_user_id=None if actor in SYSTEM_DELETE_ACTORS else actor,
+        )
+
     async def _detach_context(self, context: Context, *, actor: str, deleted_at: datetime) -> None:
-        """Drop the context from member whitelists, cancel its running analyses,
-        and stamp the row deleted (``deleted_at`` / ``deleted_by``). Does not commit.
+        """Revoke the tokens of the context's resource ID, drop the context
+        from member whitelists, cancel its running analyses, and stamp the row
+        deleted (``deleted_at`` / ``deleted_by``). Does not commit.
+
+        The resource ID stays on the deleted row (a restore takes it back),
+        but the tokens go: a later context given the ID must not accept them.
         """
         from services.operation_history_writer import record_operation
+
+        if context.resource_id:
+            await self._revoke_unheld_resource_tokens(context, context.resource_id, actor=actor)
 
         record_operation(
             self.db,

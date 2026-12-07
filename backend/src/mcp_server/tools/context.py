@@ -747,11 +747,12 @@ async def _apply_public_flag(db: Any, context: Any, is_public: Any) -> list[Text
 async def _apply_resource_id(
     db: Any, context: Any, rid: str, user_id: str
 ) -> list[TextContent] | None:
-    """Set ``resource_id`` and its ``resources`` row, revoking tokens issued against the previous one.
+    """Set ``resource_id`` and its ``resources`` row, revoking the tokens of the previous one.
 
-    A resource_id change orphans every token minted under the old slug, so they
-    are revoked here rather than left live against an id this context no longer
-    answers to.
+    A resource_id change orphans every token minted under the old slug, whoever
+    minted it, so they are revoked here rather than left live for the next
+    context given the ID. Tokens an earlier holder left active on the new ID's
+    row are revoked too.
 
     Returns:
         An error response to send instead of continuing, or ``None`` on success.
@@ -780,14 +781,7 @@ async def _apply_resource_id(
             f"(max {RESOURCE_ID_MAX_LENGTH} chars).",
         )
 
-    if old_rid:
-        from auth.resource_tokens import ResourceTokenManager
-
-        # #1877: scoped to this context's workspace and ``resources`` row — the
-        # slug alone also matches a same-slug resource of another workspace.
-        await ResourceTokenManager(db).revoke_tokens_for_resource(
-            context.workspace_id, old_rid, created_by=user_id, actor_user_id=user_id
-        )
+    from auth.resource_tokens import ResourceTokenManager
 
     # #3118: the ``resources`` row of the new slug, in this transaction (as in
     # ContextService.update_context; before the assignment for the same reason).
@@ -798,6 +792,13 @@ async def _apply_resource_id(
         name=context.display_name or context.name,
         created_by=user_id,
     )
+    # #1877: scoped to this context's workspace and ``resources`` row — the
+    # slug alone also matches a same-slug resource of another workspace.
+    manager = ResourceTokenManager(db)
+    for slug in (old_rid, rid) if old_rid else (rid,):
+        await manager.revoke_tokens_of_unheld_resource(
+            context.workspace_id, slug, context_id=context.id, actor_user_id=user_id
+        )
     context.resource_id = rid
     return None
 

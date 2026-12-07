@@ -456,6 +456,64 @@ class ResourceTokenManager:
             await self.revoke_token(token.id, actor_user_id=actor_user_id)
         return len(tokens)
 
+    async def revoke_tokens_of_unheld_resource(
+        self,
+        workspace_id: UUID,
+        resource_id: str,
+        *,
+        context_id: UUID | None,
+        actor_user_id: str | None = None,
+    ) -> int:
+        """Revoke every active token of a resource ID no other live context holds.
+
+        Called, before the context row changes, when ``context_id`` gives the
+        ID up (the ID is changed or cleared, the context is deleted, merged
+        away or removed with its account) and when it takes an ID that no live
+        context holds. Ingest goes to whichever live context holds the ID, so
+        a token left active on the ``resources`` row would write into the next
+        context given the ID (``context_id`` is ``None`` for a context not
+        created yet). Every token of the row goes, whoever minted it,
+        each through :meth:`revoke_token` (one ``credential.revoked`` history
+        row per token; a revoked token is skipped and stays revoked).
+
+        Nothing is revoked while another live context of the workspace holds
+        the ID, or while a workspace connector owns the ``resources`` row: a
+        connector's tokens belong to the connector, which no context holds.
+
+        Returns:
+            Number of tokens revoked
+        """
+        holders = select(Context.id).where(
+            Context.workspace_id == workspace_id,
+            Context.resource_id == resource_id,
+            Context.deleted_at.is_(None),
+        )
+        if context_id is not None:
+            holders = holders.where(Context.id != context_id)
+        held = await self.db.scalar(holders.limit(1))
+        if held is not None:
+            return 0
+        resource_pk = await resolve_resource_pk(self.db, workspace_id, resource_id)
+        if resource_pk is not None:
+            connector = await self.db.scalar(
+                select(WorkspaceConnector.id)
+                .where(WorkspaceConnector.resource_pk == resource_pk)
+                .limit(1)
+            )
+            if connector is not None:
+                return 0
+        revoked = await self.revoke_tokens_for_resource(
+            workspace_id, resource_id, actor_user_id=actor_user_id
+        )
+        if revoked:
+            logger.info(
+                "resource_tokens_revoked_for_unheld_id",
+                context_id=str(context_id) if context_id else None,
+                resource_id=resource_id,
+                count=revoked,
+            )
+        return revoked
+
     async def list_tokens(
         self,
         resource_id: str | None = None,

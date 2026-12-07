@@ -44,7 +44,6 @@ from mcp_server.tools.context import handle_update_context
 from mcp_server.tools.resource import handle_list_resource_tokens, handle_setup_resource
 from models.auth import Context, Workspace, WorkspaceMember
 from models.resource import Resource, ResourceSchema, ResourceToken, WorkspaceConnector
-from services.context_service import ContextService
 from utils.datetime import utcnow
 from utils.exceptions import QuotaExceededError
 
@@ -302,17 +301,15 @@ async def test_revoke_for_resource_covers_rows_missing_a_shadow_column(scenario,
 async def test_rest_delete_context_keeps_the_other_workspaces_token(scenario, db_session):
     scenario["act_as"](scenario["owner_b_id"], scenario["ws_b_id"])
 
-    async def soft_delete(self, user_id, context_id, **_kwargs):
-        # The real service also removes the vector collection; the token
-        # revocation under test happens in the route, in the same transaction.
-        await self.db.execute(
-            Context.__table__.update().where(Context.id == context_id).values(deleted_at=utcnow())
-        )
-        await self.db.commit()
-
-    with patch.object(ContextService, "delete_context", new=soft_delete):
-        with TestClient(app) as client:
-            response = client.delete(f"/api/v1/contexts/{scenario['ctx_b_id']}")
+    # The token revocation under test happens in ``ContextService.delete_context``,
+    # in the delete's transaction; only the vector store and the storage
+    # counter it calls after the commit are stubbed.
+    with (
+        patch("db.qdrant.delete_context_points_everywhere", AsyncMock(return_value={})),
+        patch("services.storage_quota_service.release_storage_bytes", AsyncMock()),
+        TestClient(app) as client,
+    ):
+        response = client.delete(f"/api/v1/contexts/{scenario['ctx_b_id']}")
     assert response.status_code == 204, response.text
 
     # Workspace B's own tokens go, whoever minted them …
@@ -341,9 +338,10 @@ async def test_rest_reslug_keeps_the_other_workspaces_token(scenario, db_session
         )
     assert response.status_code == 200, response.text
 
+    # Every token of workspace B's old ID goes, whoever minted it …
     assert await _is_active(db_session, scenario["token_b_id"]) is False
-    # Unchanged rule: only the caller's own tokens are revoked on a re-slug.
-    assert await _is_active(db_session, scenario["token_b_member_id"]) is True
+    assert await _is_active(db_session, scenario["token_b_member_id"]) is False
+    # … workspace A's token of the same slug does not.
     assert await _is_active(db_session, scenario["token_a_id"]) is True
 
 
@@ -371,7 +369,7 @@ async def test_mcp_reslug_keeps_the_other_workspaces_token(scenario, db_session)
     assert _json_of(result)["status"] == "success", result[0].text
 
     assert await _is_active(db_session, scenario["token_b_id"]) is False
-    assert await _is_active(db_session, scenario["token_b_member_id"]) is True
+    assert await _is_active(db_session, scenario["token_b_member_id"]) is False
     assert await _is_active(db_session, scenario["token_a_id"]) is True
 
 

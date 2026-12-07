@@ -1071,6 +1071,13 @@ async def handle_setup_resource(
                 name=args.get("display_name") or name,
                 created_by=user_id,
             )
+            # An existing row may carry tokens an earlier holder of the ID left
+            # active; the new context starts with none.
+            from auth.resource_tokens import ResourceTokenManager
+
+            await ResourceTokenManager(db).revoke_tokens_of_unheld_resource(
+                workspace_id, resource_id, context_id=None, actor_user_id=user_id
+            )
 
             # 7b. Create context (direct ORM — ContextService.create_context commits internally)
             context = Context(

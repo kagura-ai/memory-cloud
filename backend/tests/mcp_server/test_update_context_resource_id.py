@@ -57,8 +57,17 @@ def test_the_pattern_allows_hyphens():
 
 @pytest.fixture(autouse=True)
 def upsert_resource():
-    """#3118: the ``resources`` row write reads the database (its own DB tests)."""
-    with patch("services.resource_lookup.upsert_resource", new_callable=AsyncMock) as mock:
+    """#3118: the ``resources`` row write reads the database (its own DB tests).
+    So does the token revocation of a set ID
+    (``tests/integration/test_resource_id_release_tokens.py``)."""
+    with (
+        patch("services.resource_lookup.upsert_resource", new_callable=AsyncMock) as mock,
+        patch(
+            "auth.resource_tokens.ResourceTokenManager.revoke_tokens_of_unheld_resource",
+            new_callable=AsyncMock,
+            return_value=0,
+        ),
+    ):
         yield mock
 
 
