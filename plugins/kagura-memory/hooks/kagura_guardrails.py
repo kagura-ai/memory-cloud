@@ -1299,6 +1299,7 @@ def post_tools_call(
     try:
         if url.scheme == "https":
             context: ssl.SSLContext | None = ssl.create_default_context()
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             conn: http.client.HTTPConnection = http.client.HTTPSConnection(
                 url.netloc, timeout=connect_timeout, context=context
             )
