@@ -4379,6 +4379,7 @@
     "publicContextDesc": "外部システムがPublic REST APIで検索可能",
     "unpublish": "非公開にする",
     "unpublishPending": "非公開は保留中 — 「変更を保存」をクリックして適用してください。",
+    "unpublishRevokesTokens": "保存するとリソースIDも外れ、そのIDのトークンはすべて失効します。再び公開するときは新しいトークンが必要です。",
     "publicSearchApi": "パブリック検索API",
     "resourceIdLabel": "リソースID",
     "resourceIdPlaceholder": "例: products, docs_articles",
@@ -4465,7 +4466,7 @@
       "fetchError": "リソース詳細の取得に失敗しました。",
       "backToList": "リソース一覧へ戻る",
       "contextDeletedTitle": "コンテキスト削除済み",
-      "contextDeletedDescription": "このリソースのコンテキストはすべて削除されています。ingest データとインデクサー状態は参照できませんが、有効なトークンは引き続き認証に使えます。「トークン」タブで確認して失効させてください。",
+      "contextDeletedDescription": "このリソースのコンテキストはすべて削除されています。ingest データとインデクサー状態は参照できません。コンテキストを削除するとリソースのトークンは失効します。有効と表示されているトークンはそれ以前のものなので、「トークン」タブで失効させてください。",
       "goToTokens": "トークンタブを開く"
     },
     "tabs": {

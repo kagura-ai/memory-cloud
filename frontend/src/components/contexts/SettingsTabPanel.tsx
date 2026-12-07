@@ -762,6 +762,9 @@ export function SettingsTabPanel({
                       <AlertCircle className="h-4 w-4" />
                       <AlertDescription>
                         {t("unpublishPending")}
+                        {context.resource_id && (
+                          <p className="mt-1">{t("unpublishRevokesTokens")}</p>
+                        )}
                       </AlertDescription>
                     </Alert>
                   )}

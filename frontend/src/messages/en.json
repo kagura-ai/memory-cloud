@@ -4379,6 +4379,7 @@
     "publicContextDesc": "External systems can search via Public REST API",
     "unpublish": "Unpublish",
     "unpublishPending": "Unpublish pending — click Save Changes to apply.",
+    "unpublishRevokesTokens": "Saving also removes the resource ID and revokes every token of it; a later publish needs new tokens.",
     "publicSearchApi": "Public Search API",
     "resourceIdLabel": "Resource ID",
     "resourceIdPlaceholder": "e.g., products, docs_articles",
@@ -4465,7 +4466,7 @@
       "fetchError": "Failed to load resource details.",
       "backToList": "Back to resources",
       "contextDeletedTitle": "Context deleted",
-      "contextDeletedDescription": "Every context of this resource has been deleted. Ingest data and indexer status are no longer available, but its active tokens still authenticate — review and revoke them in the Tokens tab.",
+      "contextDeletedDescription": "Every context of this resource has been deleted. Ingest data and indexer status are no longer available. Deleting a context revokes the resource's tokens; a token still listed as active dates from before that — revoke it in the Tokens tab.",
       "goToTokens": "Open the Tokens tab"
     },
     "tabs": {
