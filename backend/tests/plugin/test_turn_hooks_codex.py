@@ -179,7 +179,8 @@ def test_store_turns_on_sends_the_prompt_with_the_reply(
     }
     assert server.stub.requests[1].headers["Authorization"] == "Bearer " + CANARY_KEY
     (kept,) = prompt_files(cenv)
-    assert REPLY not in kept.read_text(encoding="utf-8"), "a sent turn keeps no reply"
+    # Kept with its reply until the next prompt, so a continuation adds to it.
+    assert json.loads(kept.read_text(encoding="utf-8"))["status"] == "sent"
     run(fixture("user_prompt_submit", turn_id="turn-2", prompt="Next question."))
     assert len(prompt_files(cenv)) == 1, "the next prompt removes the sent turn"
 
@@ -338,4 +339,66 @@ def test_codex_turn_survives_a_failed_send_and_is_replaced_by_a_continuation(
     run(fixture("stop", stop_hook_active=True, last_assistant_message="Also added a fixture."))
     first, second = server.writes_made()
     assert first["external_id"] == second["external_id"]
-    assert second["content"].endswith("Assistant:\nAlso added a fixture.")
+    # Codex 0.145.0 core/src/session/turn.rs: a blocking Stop hook continues the same
+    # turn loop (same turn_context.sub_id = turn_id, stop_hook_active = true), so the
+    # turn holds both replies.
+    assert second["content"].endswith(f"Assistant:\n{REPLY}\n\nAlso added a fixture.")
+
+
+def test_a_continuation_after_a_sent_turn_keeps_the_first_reply(
+    cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer
+) -> None:
+    run(fixture("session_start"))
+    run(fixture("user_prompt_submit"))
+    run(fixture("stop"))
+    run(fixture("stop", stop_hook_active=True, last_assistant_message="Second reply."))
+    run(fixture("stop", stop_hook_active=True, last_assistant_message="Second reply."))
+    first, second = server.writes_made()
+    assert first["external_id"] == second["external_id"]
+    assert second["content"] == f"User:\n{PROMPT}\n\nAssistant:\n{REPLY}\n\nSecond reply."
+
+
+def test_a_resumed_session_reads_the_setting_again(
+    cenv: CodexEnv, run: Callable[..., HookResult], stub_server: StubServer
+) -> None:
+    """Turned on in the web UI between two runs of a session: the resume reads it."""
+    cenv.write_config_toml(toml_table(stub_server.url))
+    server = TurnServer(stub_server, block=None)
+    run(fixture("session_start"))
+    server.block = BLOCK_ON
+    run(fixture("session_start", source="resume"))
+    run(fixture("user_prompt_submit"))
+    run(fixture("stop"))
+    assert [c["name"] for c in server.calls()] == [
+        "get_context_info",
+        "get_context_info",
+        "update_memory",
+    ]
+
+
+def test_a_failed_read_at_resume_forgets_the_old_decision(
+    cenv: CodexEnv, run: Callable[..., HookResult], stub_server: StubServer
+) -> None:
+    cenv.write_config_toml(toml_table(stub_server.url))
+    server = TurnServer(stub_server)
+    run(fixture("session_start"))
+    server.info_status = 500
+    run(fixture("session_start", source="resume"))
+    run(fixture("user_prompt_submit"))
+    assert prompt_files(cenv) == [], "no decision: nothing is kept"
+
+
+def test_a_failed_read_is_not_repeated_at_every_stop(
+    cenv: CodexEnv, run: Callable[..., HookResult], stub_server: StubServer
+) -> None:
+    """The synchronous Stop reads the setting itself only when SessionStart could not,
+    and not again within READ_RETRY_S of a failed read."""
+    cenv.write_config_toml(toml_table(stub_server.url))
+    server = TurnServer(stub_server, info_status=500)
+    run(fixture("session_start"))
+    run(fixture("stop"))
+    run(fixture("stop", turn_id="turn-2"))
+    assert [c["name"] for c in server.calls()] == ["get_context_info"]
+    server.info_status = 200
+    run(fixture("session_start", source="resume"))  # a session start always reads
+    assert len(server.calls()) == 2

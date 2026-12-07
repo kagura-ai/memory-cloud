@@ -185,8 +185,9 @@ def test_every_command_is_the_guarded_string() -> None:
         for handler in handlers:
             assert handler["type"] == "command", event
             refresh = handler.get("async") and event == "PostToolUse"
-            expected = GUARD_COMMAND + (" --refresh" if refresh else "")
-            assert handler["command"] == expected, event
+            turns = handler.get("async") and event == "SessionStart"
+            suffix = " --refresh" if refresh else " --turns" if turns else ""
+            assert handler["command"] == GUARD_COMMAND + suffix, event
             assert SCRIPT_ARG in handler["command"], event
             for placeholder in PATH_PLACEHOLDERS:
                 assert placeholder not in handler["command"], (
@@ -198,8 +199,10 @@ def test_every_command_is_the_guarded_string() -> None:
 
 def test_timeouts_and_matchers() -> None:
     handlers = hook_commands()
-    assert [h["timeout"] for h in handlers["SessionStart"]] == [5]
-    assert handlers["SessionStart"][0]["matcher"] is None
+    # #3124: the guardrail fetch (sync, 5 s), then the turn hook's setting read (async).
+    assert [h.get("timeout") for h in handlers["SessionStart"]] == [5, None]
+    assert [h.get("async", False) for h in handlers["SessionStart"]] == [False, True]
+    assert all(h["matcher"] is None for h in handlers["SessionStart"])
     for event in ("PreToolUse", "PostToolUseFailure"):
         assert len(handlers[event]) == 1
         assert handlers[event][0]["timeout"] == 2
@@ -217,12 +220,14 @@ def test_timeouts_and_matchers() -> None:
 
 
 def test_the_async_handlers_are_the_refresh_and_the_turn_hook() -> None:
-    """Two async handlers: the guardrail refresh and (#3124) the Stop turn hook, which
-    must never delay the user. Claude Code does not enforce a timeout on either."""
+    """Three async handlers: the guardrail refresh and (#3124) the turn hook's Stop and
+    its setting read at session start, which must never delay the user. Claude Code
+    does not enforce a timeout on any of them."""
     async_handlers = {
         event: h for event, hs in hook_commands().items() for h in hs if h.get("async") is True
     }
-    assert set(async_handlers) == {"PostToolUse", "Stop"}
+    assert set(async_handlers) == {"PostToolUse", "Stop", "SessionStart"}
+    assert async_handlers["SessionStart"]["command"] == GUARD_COMMAND + " --turns"
     refresh = async_handlers["PostToolUse"]
     assert refresh["matcher"] == REFRESH_MATCHER
     assert refresh["command"].endswith(" --refresh")

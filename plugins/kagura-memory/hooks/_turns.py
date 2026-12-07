@@ -10,31 +10,33 @@ and ``core.post_tools_call`` is the only network code.
 
 Contract: ``docs/mcp-tools.md`` "Stored conversation turns", Hook contract.
 
-* **Whether to send** (rule 1). ``context.store_turns`` from one
-  ``get_context_info`` call per session, cached in
-  ``<data>/guardrails/state/<sid16>/turns/decision`` (0600 in 0700
-  directories). A turn is sent only while that block was present with
+* **Whether to send** (rule 1). ``context.store_turns`` from ``get_context_info``,
+  read again at every session start (a ``SessionStart`` handler of its own,
+  so a resumed session sees a setting changed since) and cached for the
+  session in ``<data>/guardrails/state/<sid16>/turns/decision`` (0600 in
+  0700 directories). A turn is sent only while that block was present with
   ``send: true``; a missing block, a paused one or a refusal is cached as "do
-  not send" for the session. A failed read or a server failure sends nothing
-  and is not cached: the next event asks again, and a Claude Code turn waits
-  for it.
+  not send". A failed read or a server failure sends nothing and leaves no
+  decision: the next event asks again, and a Claude Code turn waits for it.
 * **What** (rule 2). The turn is what the user said and the assistant's text
   reply: ``User:`` / ``Assistant:`` blocks, no tool calls, tool results,
   thinking, system reminders, shell-mode lines or hook-injected text. Claude
   Code: read from ``transcript_path`` at ``Stop`` (``find_turn``), the turn of
   the event's ``prompt_id``, completed with ``last_assistant_message``. Codex:
   ``UserPromptSubmit``'s ``prompt``, kept for the turn only while the session
-  sends, plus ``Stop``'s ``last_assistant_message``.
+  sends, plus every ``Stop``'s ``last_assistant_message`` of the turn.
 * **How** (rule 3). Every send is ``update_memory(external_id=
   "<session id>:<turn key>")``: the upsert creates the turn on the first call
   and replaces it on a later one, so a call whose answer was lost, or a turn
   that grew (a stop-hook continuation, a background task's report), never
-  leaves a duplicate. A send without an answer stays pending (at most
-  ``MAX_PENDING`` turns, for ``STALE_S``) and is sent again at the next Stop.
-* **Stop rules** (rule 4). ``store_turns_off``, ``store_turns_paused`` or a
-  ``turn_memories`` / ``turns_per_day`` quota error: the decision becomes "do
-  not send" for the rest of the session and every kept turn is removed. Any
-  other refusal drops that turn.
+  leaves a duplicate. A send without an answer is kept and sent again at the
+  next Stop: at most ``MAX_ATTEMPTS`` times and for ``STALE_S`` from the first
+  failure, ``MAX_PENDING`` turns at a time; then it is given up.
+* **Stop rules** (rule 4). ``store_turns_off``, ``store_turns_paused``, a
+  ``turn_memories`` / ``turns_per_day`` quota error, or the credential refused
+  (HTTP 401 / 403, which does not heal within a session): the decision becomes
+  "do not send" for the rest of the session and every kept turn is removed.
+  Any other refusal drops that turn.
 * **Never changes the setting** (rule 5): the only tools called are
   ``get_context_info`` and ``update_memory``.
 
@@ -65,11 +67,12 @@ STATE_FILE_CAP_BYTES = 8 * TURN_CONTENT_CAP_CHARS + 64 * 1024
 SUMMARY_OPENING_CHARS = 120
 SUMMARY_HEAD = "Conversation turn"
 
-# Claude Code runs the Stop handler in the background (no enforced timeout);
-# the Codex handlers are synchronous (Codex before 0.148.0 skips async hooks),
+# Claude Code runs its handlers in the background (no enforced timeout); the
+# Codex handlers are synchronous (Codex before 0.148.0 skips async hooks),
 # under a 5 s timeout, so their budgets are tight: UserPromptSubmit does local
 # work only, Stop one write, SessionStart (--turns) the one read.
 CLAUDE_BUDGET_S = 9.0
+CLAUDE_START_BUDGET_S = 6.0
 CODEX_STOP_BUDGET_S = 4.0
 CODEX_PROMPT_BUDGET_S = 1.0
 CODEX_START_BUDGET_S = 4.0
@@ -80,7 +83,12 @@ WRITE_DEADLINE_S = 8.0
 MIN_CALL_S = 0.5
 CHUNK_BYTES = 1 << 20
 MAX_PENDING = 8
+MAX_ATTEMPTS = 5
 STALE_S = 24 * 3600.0
+# After a failed read of the setting, events other than a session start wait
+# this long before reading again (a synchronous Codex Stop must not pay a
+# connect timeout at every turn while the server is down).
+READ_RETRY_S = 60.0
 
 # Session ids, prompt ids, line uuids and turn ids reach a file name only
 # hashed, and the server's external_id (at most 255 characters) as
@@ -90,6 +98,13 @@ TYPE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 STOP_QUOTA_TYPES = ("turn_memories", "turns_per_day")
 # A server failure: the outcome of a write is unknown, a read may be repeated.
 FAILURE_CAUSES = ("timeout", "service_unavailable", "internal_error")
+# HTTP answers of ``post_tools_call`` that settle a send: the credential is
+# refused (the session stops sending), or the body is too large (the turn is
+# dropped).
+AUTH_STAGES = ("http 401", "http 403")
+TOO_LARGE_STAGES = ("http 413",)
+# ``core.write_private_file`` writes ``<name>.tmp-<pid>`` and renames it.
+TEMP_MARK = ".tmp-"
 
 # Claude Code transcript lines that are not the conversation: sub-agent lines,
 # injected skill bodies and reminders, compaction summaries (a copy of earlier
@@ -122,10 +137,11 @@ def handle(core: Any, adapter: Any, event: dict[str, Any], env: Any, started: fl
     try:
         name = event.get("hook_event_name")
         client = getattr(adapter, "client", None)
-        if client == "claude" and name == "Stop":
+        if name == "SessionStart" and client in ("claude", "codex"):
+            budget = CLAUDE_START_BUDGET_S if client == "claude" else CODEX_START_BUDGET_S
+            _session_start(core, adapter, event, env, started + budget)
+        elif client == "claude" and name == "Stop":
             _claude_stop(core, adapter, event, env, started)
-        elif client == "codex" and name == "SessionStart":
-            _codex_session_start(core, adapter, event, env, started)
         elif client == "codex" and name == "UserPromptSubmit":
             _codex_prompt(core, adapter, event, env, started)
         elif client == "codex" and name == "Stop":
@@ -152,14 +168,24 @@ def clean_text(text: str) -> str:
     return text.encode("utf-8", "surrogatepass").decode("utf-8", "replace")
 
 
+def _normalized(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
 # ---------------------------------------------------------------------------
 # Per-session state: state/<sid16>/turns/
 # ---------------------------------------------------------------------------
 
 
 class TurnState:
-    """``decision``, ``last``, ``lock``, ``pending-<key16>`` (Claude) and
-    ``turn-<turn16>`` (Codex), all 0600 in 0700 directories."""
+    """``decision``, ``last``, ``lock``, ``pending-<key16>`` / ``gaveup-<key16>``
+    (Claude) and ``turn-<turn16>`` (Codex), all 0600 in 0700 directories."""
 
     def __init__(self, core: Any, config: Any, session_id: str) -> None:
         self.core = core
@@ -168,7 +194,16 @@ class TurnState:
         self.dir = os.path.join(self.state.session_dir, "turns")
 
     def ready(self) -> bool:
-        return bool(self.state.ensure_private(self.dir))
+        """The private directory chain exists; the session directory's mtime is
+        refreshed, since ``core.prune_state`` judges a session by it and writes
+        inside ``turns/`` do not change it."""
+        if not self.state.ensure_private(self.dir):
+            return False
+        try:
+            os.utime(self.state.session_dir, None)
+        except OSError:
+            pass  # pruning a live session only drops its cache and retries; not fatal
+        return True
 
     def path(self, name: str) -> str:
         return os.path.join(self.dir, name)
@@ -207,9 +242,10 @@ class TurnState:
             pass  # usually absent; nothing else depends on the removal
 
     def names(self, prefix: str) -> list[str]:
-        """Entries starting with ``prefix``, oldest first (by mtime)."""
+        """Entries starting with ``prefix``, oldest first (by mtime); never a temp file
+        another hook is writing (``<name>.tmp-<pid>``)."""
         try:
-            found = [n for n in os.listdir(self.dir) if n.startswith(prefix)]
+            found = [n for n in os.listdir(self.dir) if n.startswith(prefix) and TEMP_MARK not in n]
         except OSError:
             return []
         aged = []
@@ -218,9 +254,11 @@ class TurnState:
                 aged.append((os.stat(self.path(entry)).st_mtime, entry))
             except OSError:
                 continue
-        return [entry for _mtime, entry in sorted(aged)]
+        aged.sort()
+        return [entry for _, entry in aged]
 
     def age(self, name: str) -> float:
+        """Seconds since ``name`` was last written (0 when it is gone)."""
         try:
             return time.time() - os.stat(self.path(name)).st_mtime
         except OSError:
@@ -228,28 +266,67 @@ class TurnState:
 
     def clear_kept(self) -> None:
         """Every kept turn and pending send: the session does not send (any more)."""
-        for entry in self.names("pending-") + self.names("turn-"):
-            self.remove(entry)
+        for prefix in ("pending-", "gaveup-", "turn-"):
+            for entry in self.names(prefix):
+                self.remove(entry)
 
-    # Claude Code: one file per turn whose send got no answer. Written without
-    # the lock too (a Stop that could not get it): each file is replaced
-    # atomically and named by its key, so concurrent writers never clash.
-    def add_pending(self, key: str) -> None:
-        self.write("pending-" + _hash16(key), {"key": key})
+    # Claude Code: one file per turn whose send got no answer, holding the
+    # first failure's time and the number of attempts. Written without the lock
+    # too (a Stop that could not get it): each file is replaced atomically and
+    # named by its key, so concurrent writers never clash.
+    def add_pending(self, key: str, attempt: bool = True) -> None:
+        """Keep ``key`` for the next Stop. ``attempt``: a send (or a lookup) was tried
+        and counts against ``MAX_ATTEMPTS``; waiting for the setting, the lock or the
+        time to read the transcript does not, and is bounded by ``STALE_S``."""
+        name = "pending-" + _hash16(key)
+        kept = self.read(name)
+        first = _number(kept.get("first")) if kept is not None else None
+        attempts = _number(kept.get("attempts")) if kept is not None else None
+        self.write(
+            name,
+            {
+                "key": key,
+                "first": first if first is not None else time.time(),
+                "attempts": int(attempts or 0) + (1 if attempt else 0),
+            },
+        )
         for entry in self.names("pending-")[:-MAX_PENDING]:
             self.remove(entry)
 
     def remove_pending(self, key: str) -> None:
         self.remove("pending-" + _hash16(key))
 
+    def given_up(self, key: str) -> bool:
+        """``True`` when ``key`` was given up, or is now: ``MAX_ATTEMPTS`` sends, or
+        ``STALE_S`` since its first failure. A given-up turn is not sent again."""
+        if self.read("gaveup-" + _hash16(key)) is not None:
+            return True
+        kept = self.read("pending-" + _hash16(key))
+        if kept is None:
+            return False
+        first = _number(kept.get("first"))
+        attempts = _number(kept.get("attempts"))
+        if (
+            first is not None
+            and time.time() - first <= STALE_S
+            and (attempts is None or attempts < MAX_ATTEMPTS)
+        ):
+            return False
+        self.remove_pending(key)
+        self.write("gaveup-" + _hash16(key), {"key": key})
+        for entry in self.names("gaveup-")[:-MAX_PENDING]:
+            self.remove(entry)
+        self.core._debug("turns gave up a turn")
+        return True
+
     def pending_keys(self) -> list[str]:
         keys = []
         for entry in self.names("pending-"):
             data = self.read(entry)
             key = valid_id(data.get("key")) if data is not None else None
-            if key is None or self.age(entry) > STALE_S:
+            if key is None:
                 self.remove(entry)
-            else:
+            elif not self.given_up(key):
                 keys.append(key)
         return keys
 
@@ -336,17 +413,33 @@ def session_decision(
     state: TurnState,
     deadline: float,
     may_fetch: bool,
+    fresh: bool = False,
+    back_off: bool = False,
 ) -> dict[str, Any] | None:
-    """The cached decision, else (``may_fetch``) one ``get_context_info`` call; ``None`` = unknown."""
-    cached = state.read("decision")
-    if (
-        cached is not None
-        and cached.get("context_id") == config.context_id
-        and isinstance(cached.get("send"), bool)
-    ):
-        return cached
+    """The session's decision; ``None`` = unknown (do not send).
+
+    The cached one unless ``fresh`` (session start); else, when ``may_fetch``,
+    one ``get_context_info`` call. A failed fresh read removes the cached
+    decision: a fetch failure means do not send.
+    """
+    if not fresh:
+        cached = state.read("decision")
+        if (
+            cached is not None
+            and cached.get("context_id") == config.context_id
+            and isinstance(cached.get("send"), bool)
+        ):
+            return cached
     if not may_fetch:
         return None
+    if fresh:
+        state.remove("decision")
+    elif (
+        back_off
+        and os.path.exists(state.path("read-failed"))
+        and state.age("read-failed") < READ_RETRY_S
+    ):
+        return None  # a read failed moments ago: do not hold up this event with another
     remaining = deadline - time.monotonic()
     if remaining < MIN_CALL_S:
         return None
@@ -361,10 +454,16 @@ def session_decision(
     )
     if payload is None:
         core._debug("turns " + stage)
+        if stage in AUTH_STAGES:
+            stop_sending(state, "credential refused")
+            return state.read("decision")
+        state.write("read-failed", {})
         return None
     if server_failure(payload):
         core._debug("turns server failure")
+        state.write("read-failed", {})
         return None
+    state.remove("read-failed")
     decision = decision_from_reply(payload, config.context_id)
     state.write("decision", decision)
     if not decision["send"]:
@@ -387,6 +486,29 @@ def stop_sending(state: TurnState, reason: str) -> None:
         "decision", {"context_id": state.context_id, "send": False, "type": None, "stopped": reason}
     )
     state.clear_kept()
+
+
+def _session_start(
+    core: Any, adapter: Any, event: dict[str, Any], env: Any, deadline: float
+) -> None:
+    """Read the setting anew at every session start (startup, resume, clear, compact)."""
+    session_id = valid_id(event.get("session_id"))
+    if session_id is None:
+        return
+    opened = _open_state(core, adapter, env, session_id)
+    if opened is None:
+        return
+    config, state = opened
+    fd = state.lock(deadline - LOCK_RESERVE_S)
+    if fd is None:
+        # Deliberate: the holder is a Stop of this session; the decision stays as
+        # it is and is read again at the next session start.
+        core._debug("turns lock")
+        return
+    try:
+        session_decision(core, adapter, env, config, state, deadline, True, fresh=True)
+    finally:
+        os.close(fd)
 
 
 # ---------------------------------------------------------------------------
@@ -481,7 +603,11 @@ def deliver(
     assistant_text: str,
     deadline: float,
 ) -> str:
-    """Send one turn: ``sent`` / ``drop`` / ``stop`` / ``unknown`` (no answer) / ``skip``."""
+    """Send one turn: ``sent`` / ``drop`` / ``stop`` / ``unknown`` (no answer) / ``skip``.
+
+    ``skip``: no user words (an image-only prompt) or no reply text - nothing to
+    store as the turn was said, so nothing is sent and nothing is kept.
+    """
     user_text = clean_text(user_text)
     assistant_text = clean_text(assistant_text)
     if not user_text.strip() or not assistant_text.strip():
@@ -514,8 +640,14 @@ def deliver(
     )
     if payload is None:
         core._debug("turns " + stage)
-        return "unknown"
-    outcome = reply_outcome(payload)
+        if stage in AUTH_STAGES:
+            stop_sending(state, "credential refused")
+            return "stop"
+        if stage not in TOO_LARGE_STAGES:
+            return "unknown"
+        outcome = "drop"
+    else:
+        outcome = reply_outcome(payload)
     if outcome == "unknown":
         core._debug("turns server failure")
         return outcome
@@ -536,54 +668,51 @@ def deliver(
 
 def _claude_stop(core: Any, adapter: Any, event: dict[str, Any], env: Any, started: float) -> None:
     session_id = valid_id(event.get("session_id"))
-    if session_id is None or event.get("agent_id"):
-        return
     transcript = event.get("transcript_path")
     if (
-        not isinstance(transcript, str)
+        session_id is None
+        or event.get("agent_id")
+        or not isinstance(transcript, str)
         or not os.path.isabs(transcript)
         or not transcript.endswith(".jsonl")
     ):
-        return
+        return  # deliberate: not a main-session Stop this hook can read
     prompt_id = valid_id(event.get("prompt_id"))
     opened = _open_state(core, adapter, env, session_id)
     if opened is None:
-        return
+        return  # deliberate: no configuration, no private state - nothing may be sent
     config, state = opened
     deadline = started + CLAUDE_BUDGET_S
     fd = state.lock(deadline - LOCK_RESERVE_S)
     if fd is None:
         core._debug("turns lock")
         if prompt_id is not None and _may_keep(state):
-            state.add_pending(prompt_id)
+            state.add_pending(prompt_id, attempt=False)  # the next Stop sends it
         return
     try:
         decision = session_decision(core, adapter, env, config, state, deadline, True)
         if decision is None:
             if prompt_id is not None:
-                state.add_pending(prompt_id)
+                # Unknown: sent once the setting is read.
+                state.add_pending(prompt_id, attempt=False)
             return
         if not sends(decision):
+            return  # deliberate: this context does not store turns (rule 1)
+        try:
+            current = find_turn(transcript, prompt_id, deadline)
+        except OutOfTime:
+            core._debug("turns transcript read out of time")
+            if prompt_id is not None:
+                state.add_pending(prompt_id, attempt=False)
             return
-        # Rule 3: earlier turns whose send got no answer go first.
-        for key in state.pending_keys():
-            if key == prompt_id:
-                continue
-            outcome = _claude_send(
-                core,
-                adapter,
-                env,
-                config,
-                state,
-                decision,
-                session_id,
-                transcript,
-                key,
-                None,
-                deadline,
-            )
-            if outcome == "stop":
-                return
+        if current is None:
+            if prompt_id is not None:
+                state.add_pending(prompt_id)  # not in the transcript yet; bounded retries
+            return  # without a prompt id: no turn with a reply to pair (old Claude Code)
+        # Without a prompt id (Claude Code before it had one) the final message
+        # can only be paired with the last prompt when that prompt already has a
+        # reply in the transcript: a prompt queued behind it never takes it.
+        pair = current.is_last and (prompt_id is not None or bool(current.parts))
         _claude_send(
             core,
             adapter,
@@ -592,11 +721,30 @@ def _claude_stop(core: Any, adapter: Any, event: dict[str, Any], env: Any, start
             state,
             decision,
             session_id,
-            transcript,
-            prompt_id,
-            event.get("last_assistant_message"),
+            current,
+            event.get("last_assistant_message") if pair else None,
             deadline,
+            prompt_id,
         )
+        # Rule 3: earlier turns whose send got no answer, after the current one
+        # (it has the budget first); never the current turn a second time.
+        for key in state.pending_keys():
+            if key in (current.key, prompt_id):
+                continue
+            if time.monotonic() > deadline - MIN_CALL_S:
+                break  # they stay pending for the next Stop
+            try:
+                turn = find_turn(transcript, key, deadline)
+            except OutOfTime:
+                break
+            if turn is None or turn.key == current.key:
+                state.add_pending(key)  # counted: a key that never resolves is given up
+                continue
+            outcome = _claude_send(
+                core, adapter, env, config, state, decision, session_id, turn, None, deadline, key
+            )
+            if outcome == "stop":
+                return
     finally:
         os.close(fd)
 
@@ -615,24 +763,16 @@ def _claude_send(
     state: TurnState,
     decision: dict[str, Any],
     session_id: str,
-    transcript: str,
-    wanted: str | None,
+    turn: Turn,
     last_message: Any,
     deadline: float,
+    wanted: str | None,
 ) -> str:
-    """Find and send the turn of ``wanted`` (a prompt id or line uuid; ``None`` = the last)."""
-    try:
-        turn = find_turn(transcript, wanted, deadline)
-    except OutOfTime:
-        core._debug("turns transcript read out of time")
-        if wanted is not None:
-            state.add_pending(wanted)
-        return "unknown"
-    if turn is None:
-        if wanted is not None:
-            state.add_pending(wanted)  # not in the transcript yet: the next Stop looks again
-        return "skip"
-    assistant = join_assistant(turn.parts, last_message if turn.is_last else None)
+    """Send ``turn`` and settle its pending entry (and that of ``wanted``, the id it was asked by)."""
+    if state.given_up(turn.key):
+        if wanted is not None and wanted != turn.key:
+            state.remove_pending(wanted)
+        return "skip"  # deliberate: MAX_ATTEMPTS sends or STALE_S without an answer
     outcome = deliver(
         core,
         adapter,
@@ -643,7 +783,7 @@ def _claude_send(
         f"{session_id}:{turn.key}",
         turn.index,
         turn.user_text,
-        assistant,
+        join_assistant(turn.parts, last_message),
         deadline,
     )
     if outcome == "unknown":
@@ -655,17 +795,13 @@ def _claude_send(
     return outcome
 
 
-def _normalized(text: str) -> str:
-    return " ".join(text.split())
-
-
 def join_assistant(parts: list[str], last_message: Any) -> str:
     """The assistant's text blocks of the turn, completed with ``last_assistant_message``.
 
     Claude Code's hooks reference: the transcript is not guaranteed to hold the
     final message at ``Stop`` on every version, so the field is appended when
-    the transcript text does not already end with it (only for the last turn
-    of the transcript; an earlier turn's text is all there).
+    the transcript text does not already end with it. The caller passes it only
+    for the turn it belongs to.
     """
     text = "\n\n".join(p.strip() for p in parts if p.strip())
     if isinstance(last_message, str) and last_message.strip():
@@ -697,15 +833,21 @@ def _skipped(record: dict[str, Any]) -> bool:
 def prompt_text(record: dict[str, Any]) -> str | None:
     """The user's words when this transcript line starts a turn, else ``None``.
 
+    ``""`` is a turn boundary without words: a prompt made of an image or a
+    file only. Its turn is never stored (nothing the user said to store), and
+    its reply never joins the turn before it.
+
     Decided per line, so a transcript written partly by an older Claude Code
-    reads the same way before and after an upgrade. A line with ``origin`` is a
-    prompt when the person typed it (``origin.kind == "human"``; a background
-    task's notification or a peer agent's message is not the user). A line
-    without it (a headless ``claude -p`` prompt, an older version) is a prompt
-    when its ``turnOrigin``, if any, is ``human`` or ``sdk`` and words are left
-    after the harness wrappers are removed; a slash command there is a local
-    command's echo, not the user's words. Tool results, injected lines,
-    sub-agent lines and compaction summaries never are.
+    reads the same way before and after an upgrade. A line with ``origin``
+    starts a turn when the person typed it (``origin.kind == "human"``; a
+    background task's notification or a peer agent's message is not the user),
+    and ``!`` shell input alone does not (no model turn follows it). A line
+    without ``origin`` starts one when its ``turnOrigin``, if any, is ``human``
+    or ``sdk`` (a headless ``claude -p`` prompt) and it holds words or an image
+    after the harness wrappers are removed; with a ``turnOrigin`` a slash
+    command is a local command's echo, without one (an older version) it is
+    the user's ``/name args``. Tool results, injected lines, sub-agent lines
+    and compaction summaries never start a turn.
     """
     if record.get("type") != "user" or _skipped(record):
         return None
@@ -713,6 +855,7 @@ def prompt_text(record: dict[str, Any]) -> str | None:
     if not isinstance(message, dict):
         return None
     content = message.get("content")
+    other = False
     if isinstance(content, str):
         texts = [content]
     elif isinstance(content, list):
@@ -720,10 +863,13 @@ def prompt_text(record: dict[str, Any]) -> str | None:
         for block in content:
             if not isinstance(block, dict):
                 continue
-            if block.get("type") == "tool_result":
+            kind = block.get("type")
+            if kind == "tool_result":
                 return None
-            if block.get("type") == "text" and isinstance(block.get("text"), str):
+            if kind == "text" and isinstance(block.get("text"), str):
                 texts.append(block["text"])
+            elif kind in ("image", "document"):
+                other = True
     else:
         return None
     joined = "\n\n".join(texts)
@@ -736,8 +882,10 @@ def prompt_text(record: dict[str, Any]) -> str | None:
         turn_origin = record.get("turnOrigin")
         if turn_origin is not None and turn_origin not in PROMPT_TURN_ORIGINS:
             return None
-        text = clean_user_text(joined, False)
-    return text or None
+        text = clean_user_text(joined, turn_origin is None)
+    if text:
+        return text
+    return "" if other else None
 
 
 def assistant_text(record: dict[str, Any]) -> str | None:
@@ -834,18 +982,39 @@ def _open_transcript(path: str) -> Any:
         return None
 
 
+def _replies_after(fh: Any, offset: int, deadline: float) -> tuple[list[str], bool]:
+    """The assistant text after the prompt line at ``offset``, up to the next turn boundary;
+    ``True`` when no boundary follows (the turn is the transcript's last)."""
+    fh.seek(offset)
+    fh.readline()  # the prompt line itself
+    parts: list[str] = []
+    for raw in fh:
+        if time.monotonic() > deadline:
+            raise OutOfTime()
+        if b'"user"' in raw:
+            record = _record(raw)
+            if record is not None and prompt_text(record) is not None:
+                return parts, False
+        if b'"assistant"' in raw:
+            record = _record(raw)
+            text = assistant_text(record) if record is not None else None
+            if text is not None:
+                parts.append(text)
+    return parts, True
+
+
 def find_turn(path: str, wanted: str | None, deadline: float) -> Turn | None:
     """The turn of ``wanted`` in a Claude Code transcript, read from its end.
 
     ``wanted`` is the ``prompt_id`` of a Stop event (or a pending key): the
-    last line carrying it as ``promptId`` (or ``uuid``) is found, then the
-    prompt line at or before it - the person's prompt, or for a background
-    task's notification the prompt whose turn it joins. ``None`` takes the
-    last prompt of the transcript. The turn is that prompt and the
-    assistant's text up to the next prompt; a prompt queued after it is not
-    part of it. Only the tail that holds the turn is read; ``OutOfTime`` when
-    the deadline passes first. ``None`` when the transcript is not a regular
-    file of this user or holds no such turn.
+    last line carrying it as ``promptId`` (or ``uuid``) is found, then the turn
+    boundary at or before it - the person's prompt, or for a background task's
+    notification the prompt whose turn it joins. ``None`` (no prompt id) takes
+    the last prompt that already has a reply after it, so a prompt queued
+    behind the turn that stopped is passed over. The turn is that prompt and
+    the assistant's text up to the next boundary. Only the tail that holds the
+    turn is read; ``OutOfTime`` when the deadline passes first. ``None`` when
+    the transcript is not a regular file of this user or holds no such turn.
     """
     fh = _open_transcript(path)
     if fh is None:
@@ -854,9 +1023,7 @@ def find_turn(path: str, wanted: str | None, deadline: float) -> Turn | None:
         size = os.fstat(fh.fileno()).st_size
         needle = wanted.encode("ascii") if wanted is not None else None
         found = wanted is None
-        start: int | None = None
-        prompt: dict[str, Any] | None = None
-        user_text = ""
+        first_boundary = True
         for offset, raw in _lines_backward(fh, size, deadline):
             if not found:
                 if needle is None or needle not in raw:
@@ -873,38 +1040,24 @@ def find_turn(path: str, wanted: str | None, deadline: float) -> Turn | None:
                 record = _record(raw)
                 if record is None:
                     continue
-            text = prompt_text(record)
-            if text is None:
+            user_text = prompt_text(record)
+            if user_text is None:
                 continue
-            start, prompt, user_text = offset, record, text
-            break
-        if start is None or prompt is None:
-            return None
-        key = turn_key(prompt)
-        if key is None:
-            return None
-        fh.seek(start)
-        fh.readline()  # the prompt line itself
-        parts: list[str] = []
-        is_last = True
-        for raw in fh:
-            if time.monotonic() > deadline:
-                raise OutOfTime()
-            if b'"user"' in raw:
-                record = _record(raw)
-                if record is not None and prompt_text(record) is not None:
-                    is_last = False
-                    break
-            if b'"assistant"' in raw:
-                record = _record(raw)
-                text = assistant_text(record) if record is not None else None
-                if text is not None:
-                    parts.append(text)
-    position = prompt.get("turnPosition")
-    index = position.get("promptIndex") if isinstance(position, dict) else None
-    if not isinstance(index, int) or isinstance(index, bool) or index < 1:
-        index = None
-    return Turn(key, index, user_text, parts, is_last)
+            key = turn_key(record)
+            if key is None:
+                return None
+            resume_at = fh.tell()
+            parts, is_last = _replies_after(fh, offset, deadline)
+            fh.seek(resume_at)
+            if wanted is None and not parts:
+                first_boundary = False
+                continue  # a prompt with no reply yet: look at the one before it
+            position = record.get("turnPosition")
+            index = position.get("promptIndex") if isinstance(position, dict) else None
+            if not isinstance(index, int) or isinstance(index, bool) or index < 1:
+                index = None
+            return Turn(key, index, user_text, parts, is_last and first_boundary)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -925,27 +1078,6 @@ def _codex_ids(event: dict[str, Any]) -> tuple[str, str] | None:
     return session_id, turn_id
 
 
-def _codex_session_start(
-    core: Any, adapter: Any, event: dict[str, Any], env: Any, started: float
-) -> None:
-    """The session's one ``get_context_info`` read, so UserPromptSubmit stays local."""
-    session_id = valid_id(event.get("session_id"))
-    if session_id is None:
-        return
-    opened = _open_state(core, adapter, env, session_id)
-    if opened is None:
-        return
-    config, state = opened
-    deadline = started + CODEX_START_BUDGET_S
-    fd = state.lock(deadline - LOCK_RESERVE_S)
-    if fd is None:
-        return
-    try:
-        session_decision(core, adapter, env, config, state, deadline, True)
-    finally:
-        os.close(fd)
-
-
 def _codex_prompt(core: Any, adapter: Any, event: dict[str, Any], env: Any, started: float) -> None:
     """Keep the prompt for its turn - local work only, and only while this session sends."""
     ids = _codex_ids(event)
@@ -960,7 +1092,7 @@ def _codex_prompt(core: Any, adapter: Any, event: dict[str, Any], env: Any, star
     fd = state.lock(started + CODEX_PROMPT_BUDGET_S)
     if fd is None:
         core._debug("turns lock")
-        return
+        return  # deliberate: the prompt is not kept, so this turn is not stored
     try:
         decision = session_decision(core, adapter, env, config, state, 0.0, False)
         if not sends(decision):
@@ -973,14 +1105,16 @@ def _codex_prompt(core: Any, adapter: Any, event: dict[str, Any], env: Any, star
                 [p for p in prompts if isinstance(p, str)] if isinstance(prompts, list) else []
             )
         else:
-            prompts = []
+            kept, prompts = None, []
         # Input given while the turn runs arrives with the same turn_id.
         prompts.append(clean_text(prompt))
         if sum(len(p) for p in prompts) > TURN_CONTENT_CAP_CHARS:
             core._debug("turns turn too large")
             state.remove(name)
             return
-        state.write(name, {"turn_id": turn_id, "prompts": prompts, "status": "open"})
+        record = dict(kept or {}, turn_id=turn_id, prompts=prompts)
+        record.setdefault("status", "open")
+        state.write(name, record)
         _prune_codex_turns(state, keep=name)
     finally:
         os.close(fd)
@@ -992,7 +1126,10 @@ def _prune_codex_turns(state: TurnState, keep: str) -> None:
     alive = []
     for entry in others:
         data = state.read(entry)
-        if data is None or data.get("status") == "sent" or state.age(entry) > STALE_S:
+        first = _number(data.get("first")) if data is not None else None
+        # A pending turn ages from its first failure, an open one from its prompt.
+        age = time.time() - first if first is not None else state.age(entry)
+        if data is None or data.get("status") == "sent" or age > STALE_S:
             state.remove(entry)
         else:
             alive.append(entry)
@@ -1001,7 +1138,7 @@ def _prune_codex_turns(state: TurnState, keep: str) -> None:
 
 
 def _codex_stop(core: Any, adapter: Any, event: dict[str, Any], env: Any, started: float) -> None:
-    """Send the kept prompt with ``last_assistant_message``; earlier unanswered turns first."""
+    """Send the kept prompt with the turn's replies; earlier unanswered turns after it."""
     ids = _codex_ids(event)
     if ids is None:
         return
@@ -1013,19 +1150,47 @@ def _codex_stop(core: Any, adapter: Any, event: dict[str, Any], env: Any, starte
     deadline = started + CODEX_STOP_BUDGET_S
     fd = state.lock(deadline - LOCK_RESERVE_S)
     if fd is None:
+        # Deliberate: Codex runs a session's hooks one at a time, so the lock is
+        # only held by a hook of another process stuck past its own timeout.
         core._debug("turns lock")
         return
     try:
-        # Normally read at SessionStart; asked here only when that read failed.
-        decision = session_decision(core, adapter, env, config, state, deadline, True)
-        if not sends(decision):
-            return
+        # Normally read at SessionStart; asked here only when that read failed, and
+        # not again within READ_RETRY_S of a failed read (this hook is synchronous).
+        decision = session_decision(
+            core, adapter, env, config, state, deadline, True, back_off=True
+        )
+        if decision is None or not sends(decision):
+            return  # no prompt was kept for this turn either (UserPromptSubmit needs "send")
         name = turn_file(turn_id)
+        kept = state.read(name)
+        reply = event.get("last_assistant_message")
+        # Deliberate when nothing was kept: UserPromptSubmit keeps a prompt only
+        # while the session sends (no decision then, no prompt now), and a turn
+        # given up or pruned is not sent again. A null reply sends nothing yet.
+        if kept is not None and kept.get("turn_id") == turn_id and isinstance(reply, str):
+            if (
+                _codex_send(
+                    core,
+                    adapter,
+                    env,
+                    config,
+                    state,
+                    decision,
+                    session_id,
+                    name,
+                    kept,
+                    reply,
+                    deadline,
+                )
+                == "stop"
+            ):
+                return
         for entry in state.names("turn-"):
-            if entry == name:
+            if entry == name or time.monotonic() > deadline - MIN_CALL_S:
                 continue
-            kept = state.read(entry)
-            if kept is not None and kept.get("status") == "pending":
+            other = state.read(entry)
+            if other is not None and other.get("status") == "pending":
                 outcome = _codex_send(
                     core,
                     adapter,
@@ -1035,21 +1200,12 @@ def _codex_stop(core: Any, adapter: Any, event: dict[str, Any], env: Any, starte
                     decision,
                     session_id,
                     entry,
-                    kept,
+                    other,
                     None,
                     deadline,
                 )
                 if outcome == "stop":
                     return
-        kept = state.read(name)
-        if kept is None or kept.get("turn_id") != turn_id:
-            return
-        reply = event.get("last_assistant_message")
-        if not isinstance(reply, str) or not reply.strip():
-            return
-        _codex_send(
-            core, adapter, env, config, state, decision, session_id, name, kept, reply, deadline
-        )
     finally:
         os.close(fd)
 
@@ -1067,14 +1223,33 @@ def _codex_send(
     reply: str | None,
     deadline: float,
 ) -> str:
-    """Send one kept turn; its file stays until the send is answered (sent / dropped)."""
+    """Send one kept turn with all its replies; the file stays until the turn is answered.
+
+    A blocking Stop hook continues the same Codex turn (``core/src/session/turn.rs``
+    at 0.145.0: same ``turn_context.sub_id``, ``stop_hook_active`` true), so a
+    second Stop of a turn adds its message to the replies instead of replacing
+    the first one.
+    """
     turn_id = valid_id(kept.get("turn_id"))
     prompts = kept.get("prompts")
-    if reply is None:
-        reply = kept.get("reply") if isinstance(kept.get("reply"), str) else None
-    if turn_id is None or not isinstance(prompts, list) or reply is None:
+    stored = kept.get("replies")
+    replies = [r for r in stored if isinstance(r, str)] if isinstance(stored, list) else []
+    if isinstance(reply, str) and reply.strip():
+        reply = clean_text(reply).strip()
+        if not replies or _normalized(replies[-1]) != _normalized(reply):
+            replies.append(reply)
+    if turn_id is None or not isinstance(prompts, list) or not replies:
+        if turn_id is None or not isinstance(prompts, list):
+            state.remove(name)
+        return "skip"  # deliberate: nothing the assistant said yet (a null reply)
+    first = _number(kept.get("first"))
+    attempts = _number(kept.get("attempts")) or 0
+    if kept.get("status") == "pending" and (
+        attempts >= MAX_ATTEMPTS or (first is not None and time.time() - first > STALE_S)
+    ):
         state.remove(name)
-        return "skip"
+        core._debug("turns gave up a turn")
+        return "skip"  # deliberate: MAX_ATTEMPTS sends or STALE_S without an answer
     user_text = "\n\n".join(p.strip() for p in prompts if isinstance(p, str) and p.strip())
     outcome = deliver(
         core,
@@ -1086,17 +1261,22 @@ def _codex_send(
         f"{session_id}:{turn_id}",
         None,
         user_text,
-        reply.strip(),
+        "\n\n".join(replies),
         deadline,
     )
     if outcome == "stop":
         return outcome
+    record = {"turn_id": turn_id, "prompts": prompts, "replies": replies}
     if outcome == "unknown":
-        state.write(
-            name, {"turn_id": turn_id, "prompts": prompts, "reply": reply, "status": "pending"}
+        record.update(
+            status="pending",
+            first=first if first is not None else time.time(),
+            attempts=int(attempts) + 1,
         )
+        state.write(name, record)
     elif outcome in ("sent", "drop"):
-        # Kept (without the reply) so a stop-hook continuation can replace it;
-        # the next turn's prompt removes it.
-        state.write(name, {"turn_id": turn_id, "prompts": prompts, "status": "sent"})
+        # Kept, with its replies, so a continuation of the turn adds to it; the
+        # next turn's prompt removes it.
+        record["status"] = "sent"
+        state.write(name, record)
     return outcome

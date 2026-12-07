@@ -622,7 +622,7 @@ def test_a_write_without_an_answer_is_retried_under_the_same_external_id(
     append_lines(transcript, human("Next?", P4), said("Done."))
     assert_silent(run_hook(stop_body(transcript, prompt_id=P4, last_assistant_message="Done.")))
     ids = [w["external_id"] for w in server.writes_made()]
-    assert ids == [f"{SESSION_ID}:{P3}", f"{SESSION_ID}:{P3}", f"{SESSION_ID}:{P4}"]
+    assert ids == [f"{SESSION_ID}:{P3}", f"{SESSION_ID}:{P4}", f"{SESSION_ID}:{P3}"]
     assert not list(turns_dir(plugin_env).glob("pending-*"))
 
 
@@ -730,7 +730,7 @@ def test_no_write_unless_the_block_says_send(
     assert server.writes_made() == []
 
 
-@pytest.mark.parametrize("status", [500, 401, 404])
+@pytest.mark.parametrize("status", [500, 404, 502])
 def test_a_failed_read_sends_nothing_and_is_not_cached(
     plugin_env: PluginEnv, run_hook: RunHook, stub_server: StubServer, status: int
 ) -> None:

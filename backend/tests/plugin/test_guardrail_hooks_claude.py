@@ -531,7 +531,8 @@ def test_plugin_root_with_shell_metacharacters_is_a_literal_path(
     for event, handlers in hook_commands().items():
         for handler in handlers:
             refresh = handler["command"].endswith(" --refresh")
-            command = claude_command(event, refresh=refresh, env=env)
+            turns = handler["command"].endswith(" --turns")
+            command = claude_command(event, refresh=refresh, env=env, turns=turns)
             assert str(hostile) not in command, (event, command)
             assert "${CLAUDE_PLUGIN_ROOT}" not in command, event
     result = run_hook(bash_pre("ps"), env=env)
