@@ -1083,6 +1083,19 @@ async def handle_setup_resource(
                 name=args.get("display_name") or name,
                 created_by=user_id,
             )
+            # The preflight's connector check again, after the upsert: a
+            # connector provisioned concurrently inserts the same row, so the
+            # upsert waits for its commit and this read sees the connector.
+            from services.resource_lookup import connector_owns_resource_id
+
+            if await connector_owns_resource_id(db, workspace_id, resource_id):
+                await db.rollback()
+                return _error_response(
+                    "resource_id_conflict",
+                    f"resource_id '{resource_id}' is already used by a connector in this "
+                    "workspace.",
+                    help="Choose a different resource_id.",
+                )
             # An existing row may carry tokens an earlier holder of the ID left
             # active; the new context starts with none.
             from auth.resource_tokens import ResourceTokenManager

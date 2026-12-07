@@ -1007,18 +1007,11 @@ class ContextService:
             )
             from services.resource_lookup import connector_owns_resource_id, upsert_resource
 
-            # A connector's slug is taken in this workspace like a context's.
-            if await connector_owns_resource_id(self.db, context.workspace_id, resource_id):
-                raise ValidationError(
-                    f"Resource ID '{resource_id}' is already used by a connector in this "
-                    "workspace. Please choose a different Resource ID."
-                )
             # #3118: the token and schema routes resolve the slug through its
             # ``resources`` row, so the row is created here, in this
             # transaction (kept when one exists). Before the assignment: the
             # helper's savepoint flush must not carry the new slug, whose
             # uniqueness conflict surfaces at the commit as before.
-
             await upsert_resource(
                 self.db,
                 context.workspace_id,
@@ -1026,6 +1019,15 @@ class ContextService:
                 name=context.display_name or context.name,
                 created_by=user_id,
             )
+            # A connector's slug is taken in this workspace like a context's.
+            # After the upsert: a connector provisioned concurrently inserts
+            # the same row, so the upsert waits for its commit and this read
+            # sees the connector (connector provisioning re-checks the same way).
+            if await connector_owns_resource_id(self.db, context.workspace_id, resource_id):
+                raise ValidationError(
+                    f"Resource ID '{resource_id}' is already used by a connector in this "
+                    "workspace. Please choose a different Resource ID."
+                )
             # The tokens of the old ID go, whoever minted them, and so do any
             # left active on the new ID's row from an earlier holder.
             if context.resource_id:

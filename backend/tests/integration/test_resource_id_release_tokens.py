@@ -17,6 +17,7 @@ Not executed in the local unit run: needs the DB container.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
@@ -707,3 +708,169 @@ async def test_restore_refuses_an_id_a_connector_took(world, db_session):
     db_session.expire_all()
     assert (await db_session.get(Context, world["a"])).deleted_at is not None
     assert await _active(db_session, token_id) is True
+
+
+# ------------------------------------------------------------ concurrent takes
+
+
+async def _waiting_for_a_lock(db_session: AsyncSession) -> bool:
+    """Whether some session waits for a lock (the second writer is blocked)."""
+    for _ in range(100):
+        waiting = await db_session.scalar(text("SELECT count(*) FROM pg_locks WHERE NOT granted"))
+        await db_session.rollback()
+        if waiting:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def _provision(world, slug: str):
+    from services.connector_provisioning import ConnectorProvisioningService
+
+    async with _session_maker(world["engine"])() as session:
+        try:
+            result = await ConnectorProvisioningService(session).provision_connector(
+                workspace_id=world["ws_id"],
+                user_id=world["owner"],
+                connector_type="slack",
+                resource_id=slug,
+            )
+            await session.commit()
+            return result
+        except Exception as exc:
+            await session.rollback()
+            return exc
+
+
+async def _owner_user(db_session: AsyncSession, world) -> None:
+    """Provisioning share-locks the minter's ``users`` row."""
+    world["users"].append(world["owner"])
+    db_session.add(
+        User(
+            user_id=world["owner"],
+            email=f"{world['owner']}@test.invalid",
+            name="Owner",
+            role="user",
+            is_initial_admin=False,
+            auth_method="oauth",
+            auth_provider="google",
+        )
+    )
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_a_connector_provisioned_while_a_context_takes_the_id_is_refused(world, db_session):
+    """The context update holds its transaction open after its check; the
+    provisioning of the same ID waits for it and then finds the row taken."""
+    from utils.exceptions import ConflictError
+
+    await _owner_user(db_session, world)
+    slug = f"race_ctx_{world['tag']}"
+    release, reached = asyncio.Event(), asyncio.Event()
+
+    async with _session_maker(world["engine"])() as session:
+        commit = session.commit
+
+        async def held_commit():
+            reached.set()
+            await release.wait()
+            await commit()
+
+        session.commit = held_commit  # type: ignore[method-assign]
+        update_task = asyncio.create_task(
+            ContextService(session).update_context(world["owner"], world["b"], resource_id=slug)
+        )
+        await asyncio.wait_for(reached.wait(), timeout=10)
+        provision_task = asyncio.create_task(_provision(world, slug))
+        assert await _waiting_for_a_lock(db_session), "the provisioning did not wait"
+        release.set()
+        await update_task
+    provisioned = await provision_task
+
+    assert isinstance(provisioned, ConflictError), provisioned
+    assert await _resource_id_of(db_session, world["b"]) == slug
+    db_session.expire_all()
+    connectors = await db_session.scalar(
+        select(func.count(WorkspaceConnector.id)).where(
+            WorkspaceConnector.workspace_id == world["ws_id"]
+        )
+    )
+    assert connectors == 0
+
+
+@pytest.mark.asyncio
+async def test_a_context_taking_an_id_while_a_connector_is_provisioned_is_refused(
+    world, db_session
+):
+    """The provisioning holds its transaction open after its check; the
+    context update of the same ID waits for it and then finds the connector."""
+    from services.connector_provisioning import ConnectorProvisioningService
+
+    await _owner_user(db_session, world)
+    slug = f"race_conn_{world['tag']}"
+
+    async with _session_maker(world["engine"])() as session:
+        await ConnectorProvisioningService(session).provision_connector(
+            workspace_id=world["ws_id"],
+            user_id=world["owner"],
+            connector_type="slack",
+            resource_id=slug,
+        )
+        update_task = asyncio.create_task(_mcp_update_result(world, world["b"], slug))
+        assert await _waiting_for_a_lock(db_session), "the context update did not wait"
+        await session.commit()
+    result = await update_task
+
+    assert result["error"] == "resource_id_conflict", result
+    assert await _resource_id_of(db_session, world["b"]) is None
+
+
+async def _mcp_update_result(world, ctx_id: UUID, slug: str) -> dict:
+    db_patch, log_patch = _mcp(world)
+    with db_patch, log_patch:
+        result = await handle_update_context(
+            {"context_id": str(ctx_id), "resource_id": slug}, world["owner"], world["ws_id"]
+        )
+    return json.loads(result[0].text)
+
+
+@pytest.mark.asyncio
+async def test_setup_resource_while_a_connector_is_provisioned_is_refused(world, db_session):
+    """``setup_resource`` passes its preflight while the provisioning is not
+    committed; its upsert waits for it and the check after it refuses."""
+    from mcp_server.tools.resource import handle_setup_resource
+    from services.connector_provisioning import ConnectorProvisioningService
+
+    await _owner_user(db_session, world)
+    slug = f"race_setup_{world['tag']}"
+
+    async def setup() -> dict:
+        with patch("db.base.get_db", new=_mcp_db(world["engine"])):
+            result = await handle_setup_resource(
+                {"name": f"ctx-race-{world['tag']}", "resource_id": slug},
+                world["owner"],
+                world["ws_id"],
+            )
+        return json.loads(result[0].text)
+
+    async with _session_maker(world["engine"])() as session:
+        await ConnectorProvisioningService(session).provision_connector(
+            workspace_id=world["ws_id"],
+            user_id=world["owner"],
+            connector_type="slack",
+            resource_id=slug,
+        )
+        setup_task = asyncio.create_task(setup())
+        assert await _waiting_for_a_lock(db_session), "setup_resource did not wait"
+        await session.commit()
+    result = await setup_task
+
+    assert result.get("error") == "resource_id_conflict", result
+    db_session.expire_all()
+    taken = await db_session.scalar(
+        select(func.count(Context.id)).where(
+            Context.workspace_id == world["ws_id"], Context.resource_id == slug
+        )
+    )
+    assert taken == 0

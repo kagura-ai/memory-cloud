@@ -781,17 +781,8 @@ async def _apply_resource_id(
             f"(max {RESOURCE_ID_MAX_LENGTH} chars).",
         )
 
-    from services.resource_lookup import connector_owns_resource_id
-
-    # A connector's slug is taken in this workspace like a context's.
-    if await connector_owns_resource_id(db, context.workspace_id, rid):
-        return _error_response(
-            "resource_id_conflict",
-            f"Resource ID '{rid}' is already used by a connector in this workspace.",
-            help="Choose a different resource_id.",
-        )
-
     from auth.resource_tokens import ResourceTokenManager
+    from services.resource_lookup import connector_owns_resource_id
 
     # #3118: the ``resources`` row of the new slug, in this transaction (as in
     # ContextService.update_context; before the assignment for the same reason).
@@ -802,6 +793,15 @@ async def _apply_resource_id(
         name=context.display_name or context.name,
         created_by=user_id,
     )
+    # A connector's slug is taken in this workspace like a context's. After
+    # the upsert, which waits for a concurrent provisioning of the same row
+    # (as in ContextService.update_context).
+    if await connector_owns_resource_id(db, context.workspace_id, rid):
+        return _error_response(
+            "resource_id_conflict",
+            f"Resource ID '{rid}' is already used by a connector in this workspace.",
+            help="Choose a different resource_id.",
+        )
     # #1877: scoped to this context's workspace and ``resources`` row — the
     # slug alone also matches a same-slug resource of another workspace.
     manager = ResourceTokenManager(db)

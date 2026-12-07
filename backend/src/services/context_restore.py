@@ -382,7 +382,7 @@ async def restore_deleted_context(
         # ``resources`` row; a context deleted without one (or whose row was
         # removed) comes back with it, in this transaction. First of the
         # writes: the helper's savepoint flush must carry none of them.
-        from services.resource_lookup import upsert_resource
+        from services.resource_lookup import connector_owns_resource_id, upsert_resource
 
         await upsert_resource(
             db,
@@ -391,6 +391,13 @@ async def restore_deleted_context(
             name=context.display_name or name,
             created_by=context.created_by,
         )
+        # The connector check above again, after the upsert, which waits for
+        # a connector provisioned concurrently on the same row.
+        if await connector_owns_resource_id(db, context.workspace_id, context.resource_id):
+            raise ConflictError(
+                f"A connector of this workspace uses resource '{context.resource_id}'; "
+                "delete the connector before restoring this context"
+            )
         # The ID's tokens were revoked when the context was deleted; any left
         # active (a deletion that did not revoke them, or an earlier holder's)
         # are revoked now, so the restored context starts with none.

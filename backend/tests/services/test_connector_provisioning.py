@@ -66,6 +66,8 @@ class TestConnectorProvisioningService:
         db.add = MagicMock()
         db.flush = AsyncMock()
         db.rollback = AsyncMock()
+        # The read of a live context holding the slug: none.
+        db.scalar = AsyncMock(return_value=None)
         return db
 
     @pytest.fixture(autouse=True)
