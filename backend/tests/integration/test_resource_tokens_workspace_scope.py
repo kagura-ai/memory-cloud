@@ -257,7 +257,10 @@ def _json_of(result):
 @pytest.mark.asyncio
 async def test_revoke_for_resource_leaves_the_same_slug_of_another_workspace(scenario, db_session):
     manager = ResourceTokenManager(db_session)
-    revoked = await manager.revoke_tokens_for_resource(scenario["ws_b_id"], scenario["slug"])
+    # Workspace B's context releases the slug (nothing else of B holds it).
+    revoked = await manager.revoke_tokens_of_unheld_resource(
+        scenario["ws_b_id"], scenario["slug"], context_id=scenario["ctx_b_id"]
+    )
     await db_session.commit()
 
     assert revoked == 2
@@ -290,7 +293,10 @@ async def test_revoke_for_resource_covers_rows_missing_a_shadow_column(scenario,
     await db_session.commit()
 
     manager = ResourceTokenManager(db_session)
-    revoked = await manager.revoke_tokens_for_resource(scenario["ws_b_id"], scenario["slug"])
+    # Workspace B's context releases the slug (nothing else of B holds it).
+    revoked = await manager.revoke_tokens_of_unheld_resource(
+        scenario["ws_b_id"], scenario["slug"], context_id=scenario["ctx_b_id"]
+    )
     await db_session.commit()
 
     assert revoked == 2

@@ -247,19 +247,21 @@ async def test_connector_llm_no_op_or_unreadable_bundle_repair(unreadable):
 
 
 @pytest.mark.asyncio
-async def test_resource_auto_revoke_preserves_actor_separate_from_owner_filter():
+async def test_resource_auto_revoke_records_the_actor_on_every_token():
     from auth.resource_tokens import ResourceTokenManager
 
     db = _db()
     result = MagicMock()
-    result.scalars.return_value.all.return_value = [SimpleNamespace(id=1), SimpleNamespace(id=2)]
+    result.scalars.return_value = [SimpleNamespace(id=1), SimpleNamespace(id=2)]
     db.execute.return_value = result
+    # No other live holder, no connector.
+    db.scalar = AsyncMock(return_value=None)
     manager = ResourceTokenManager(db)
     manager.revoke_token = AsyncMock()
     with patch("auth.resource_tokens.resolve_resource_pk", AsyncMock(return_value=uuid4())):
         assert (
-            await manager.revoke_tokens_for_resource(
-                uuid4(), "resource", created_by="owner", actor_user_id="admin"
+            await manager.revoke_tokens_of_unheld_resource(
+                uuid4(), "resource", context_id=None, actor_user_id="admin"
             )
             == 2
         )

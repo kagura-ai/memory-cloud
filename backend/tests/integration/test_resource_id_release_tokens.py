@@ -874,3 +874,29 @@ async def test_setup_resource_while_a_connector_is_provisioned_is_refused(world,
         )
     )
     assert taken == 0
+
+
+@pytest.mark.asyncio
+async def test_a_legacy_token_without_resource_pk_on_a_connectors_id_is_revoked(world, db_session):
+    """A token of the ID with no ``resource_pk`` (it never authenticates, but
+    is listed) is not the connector's and goes with the context's."""
+    slug = f"conn-legacy-{world['tag']}"
+    await _connector_id(db_session, world, slug)
+    await db_session.execute(
+        update(Context).where(Context.id == world["a"]).values(resource_id=slug)
+    )
+    await db_session.commit()
+    pk = await upsert_resource(db_session, world["ws_id"], slug)
+    _, legacy_id, _ = await _mint(db_session, world, slug, pk, world["member"])
+    # A legacy row: no ``resource_pk`` (the ORM refuses to write one), and
+    # older than the connector, so only the missing pk sets it apart.
+    await db_session.execute(
+        ResourceToken.__table__.update()
+        .where(ResourceToken.id == legacy_id)
+        .values(resource_pk=None, created_at=text("now() - interval '1 day'"))
+    )
+    await db_session.commit()
+
+    _put(world, world["a"], {"resource_id": f"moved-legacy-{world['tag']}"})
+
+    assert await _active(db_session, legacy_id) is False
