@@ -1010,3 +1010,20 @@ async def test_concurrent_rest_and_mcp_mints_share_the_lock(
     if not mcp_refused:
         assert mcp_body["status"] == "success", mcp_body
     assert await _active_regular_tokens(db_session, scenario["ws_b_id"]) == 3
+
+
+# ============================================================================
+# Public API stats: the active-token count
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_public_api_stats_count_only_this_workspaces_tokens(scenario, db_session):
+    """Workspace A's token of the same slug is not counted for B's context."""
+    from services.workspace_service import WorkspaceService
+
+    stats = await WorkspaceService(db_session).get_context_public_api_stats(
+        scenario["ws_b_id"], scenario["ctx_b_id"]
+    )
+
+    assert stats["resource_ingest"]["active_tokens"] == 2
