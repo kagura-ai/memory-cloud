@@ -492,18 +492,21 @@ async def test_restore_revokes_tokens_left_from_before(world, db_session):
     slug = f"rest-{world['tag']}"
     pk = await _bind(db_session, world, world["a"], slug)
     # A deletion that left the token active (state before the fix).
-    _, token_id, _ = await _mint(db_session, world, slug, pk, world["member"])
+    _, token_id, public_id = await _mint(db_session, world, slug, pk, world["member"])
     await db_session.execute(
         update(Context).where(Context.id == world["a"]).values(deleted_at=func.now())
     )
     await db_session.commit()
     assert await _active(db_session, token_id) is True
 
+    # The CLI's default actor, without the CLI's system history scope.
     await restore_deleted_context(db_session, world["a"], dry_run=False)
 
     db_session.expire_all()
     assert (await db_session.get(Context, world["a"])).deleted_at is None
     assert await _active(db_session, token_id) is False
+    [record] = await _revocations(db_session, world, public_id)
+    assert record.actor_user_id is None
 
 
 @pytest.mark.asyncio
@@ -789,6 +792,12 @@ async def test_a_connector_provisioned_while_a_context_takes_the_id_is_refused(w
     provisioned = await provision_task
 
     assert isinstance(provisioned, ConflictError), provisioned
+    pk = await db_session.scalar(
+        select(Resource.id).where(
+            Resource.workspace_id == world["ws_id"], Resource.resource_id == slug
+        )
+    )
+    assert provisioned.details["resource_pk"] == str(pk)
     assert await _resource_id_of(db_session, world["b"]) == slug
     db_session.expire_all()
     connectors = await db_session.scalar(

@@ -403,11 +403,13 @@ async def restore_deleted_context(
         # are revoked now, so the restored context starts with none.
         from auth.resource_tokens import ResourceTokenManager
 
+        # The CLI's actor ("cli", "cli:<OS user>") is no workspace member;
+        # the history row names none, as for a system deletion.
         await ResourceTokenManager(db).revoke_tokens_of_unheld_resource(
             context.workspace_id,
             context.resource_id,
             context_id=context.id,
-            actor_user_id=actor_id,
+            actor_user_id=None if actor_id == "cli" or actor_id.startswith("cli:") else actor_id,
         )
 
     # #2391: restore never clears durable suppression, even if a later error

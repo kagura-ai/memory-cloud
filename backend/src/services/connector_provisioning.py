@@ -401,7 +401,7 @@ class ConnectorProvisioningService:
                         f"Resource '{resource_id}' already exists and is not connector-owned. "
                         "Choose a fresh resource_id for this connector."
                     ),
-                    resource_pk=str(existing_resource_pk),
+                    resource_pk=str(resource_pk),
                 )
             if existing_connector is not None:
                 raise ConflictError(
