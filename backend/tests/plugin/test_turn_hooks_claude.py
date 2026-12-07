@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import stat
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -44,6 +45,15 @@ TURNS_MODULE = REPO_ROOT / "plugins" / "kagura-memory" / "hooks" / "_turns.py"
 FIXTURES = Path(__file__).parent / "fixtures" / "claude" / "turns"
 SESSION_ID = "5f0c2d1e-8a7b-4c3d-9e2f-1a0b9c8d7e6f"
 BLOCK_ON = {"enabled": True, "send": True, "type": "conversation", "retention_days": 30}
+P1 = "7e3ad5bd-1111-4c3d-9e2f-000000000001"
+P2 = "7e3ad5bd-2222-4c3d-9e2f-000000000002"
+P3 = "7e3ad5bd-3333-4c3d-9e2f-000000000003"
+P_TASK = "7e3ad5bd-4444-4c3d-9e2f-000000000004"
+P_LOCAL = "7e3ad5bd-5555-4c3d-9e2f-000000000005"
+P_BASH = "7e3ad5bd-6666-4c3d-9e2f-000000000006"
+P4 = "7e3ad5bd-7777-4c3d-9e2f-000000000007"
+U1 = "00000000-0000-4000-9000-000000000001"
+U2 = "00000000-0000-4000-9000-000000000002"
 TURN_3_USER = "What does the new helper return?"
 TURN_3_ASSISTANT = "It returns the parsed value.\n\nThe background build finished."
 
@@ -154,12 +164,15 @@ def append_lines(path: Path, *records: dict[str, Any]) -> None:
             fh.write(json.dumps(record) + "\n")
 
 
-def human(text: str) -> dict[str, Any]:
-    return {
+def human(text: str, prompt_id: str | None = None) -> dict[str, Any]:
+    record: dict[str, Any] = {
         "type": "user",
         "origin": {"kind": "human"},
         "message": {"role": "user", "content": text},
     }
+    if prompt_id is not None:
+        record["promptId"] = prompt_id
+    return record
 
 
 def said(text: str) -> dict[str, Any]:
@@ -194,8 +207,10 @@ def turns_dir(plugin_env: PluginEnv) -> Path:
 
 
 def test_stop_fixture_carries_the_documented_fields() -> None:
+    """Fields as a real Claude Code 2.1.337 Stop event carried them (headless probe):
+    its ``prompt_id`` equals the ``promptId`` of the prompt's transcript line."""
     body = json.loads((FIXTURES / "stop.json").read_text(encoding="utf-8"))
-    assert {"session_id", "transcript_path", "cwd", "hook_event_name"} <= set(body)
+    assert {"session_id", "prompt_id", "transcript_path", "cwd", "hook_event_name"} <= set(body)
     assert {"stop_hook_active", "last_assistant_message"} <= set(body)
     assert body["hook_event_name"] == "Stop"
     assert body["session_id"] == SESSION_ID
@@ -206,28 +221,68 @@ def test_stop_fixture_carries_the_documented_fields() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _turn(turns: ModuleType, path: Path, wanted: str | None) -> Any:
+    return turns.find_turn(str(path), wanted, time.monotonic() + 30)
+
+
+def _fields(turn: Any) -> tuple[Any, ...]:
+    return (turn.key, turn.index, turn.user_text, turn.parts, turn.is_last)
+
+
 def test_transcript_turns_are_what_the_user_and_the_assistant_said(turns: ModuleType) -> None:
-    read = turns.read_claude_turns(str(FIXTURES / "transcript.jsonl"))
-    assert read == [
+    path = FIXTURES / "transcript.jsonl"
+    found = [_fields(_turn(turns, path, pid)) for pid in (P1, P2, P3, P_TASK, None)]
+    assert found == [
         (
+            P1,
+            1,
             "Please rename the helper in utils.py.",
             ["I will rename it.", "Renamed `old_name` to `new_name`."],
+            False,
         ),
-        ("/review utils.py", ["The review found nothing."]),
-        (TURN_3_USER, ["It returns the parsed value.", "The background build finished."]),
+        (P2, 2, "/review utils.py", ["The review found nothing."], False),
+        (
+            P3,
+            3,
+            TURN_3_USER,
+            ["It returns the parsed value.", "The background build finished."],
+            True,
+        ),
+        # The notification's prompt id resolves to the turn it joins.
+        (
+            P3,
+            3,
+            TURN_3_USER,
+            ["It returns the parsed value.", "The background build finished."],
+            True,
+        ),
+        (
+            P3,
+            3,
+            TURN_3_USER,
+            ["It returns the parsed value.", "The background build finished."],
+            True,
+        ),
     ]
-    flat = json.dumps(read)
-    assert "CANARY" not in flat
+    assert "CANARY" not in json.dumps(found)
+
+
+def test_shell_mode_and_local_commands_never_start_a_turn(turns: ModuleType) -> None:
+    """``!`` shell input (origin human), its output and a local command's echo
+    (no origin) are not prompts: their prompt ids resolve to the turn they sit in."""
+    path = FIXTURES / "transcript.jsonl"
+    assert _turn(turns, path, P_BASH).key == P1
+    assert _turn(turns, path, P_LOCAL).key == P2
 
 
 def test_a_transcript_without_origin_takes_user_lines_with_text(
     turns: ModuleType, tmp_path: Path
 ) -> None:
-    """An older Claude Code writes no ``origin``: every user line with words is a prompt."""
+    """An older Claude Code (or ``claude -p``) writes no ``origin``: a user line with
+    words left after the wrappers is a prompt, keyed by its ``uuid`` without a prompt id."""
     path = tmp_path / "old.jsonl"
-    append_lines(
-        path,
-        {"type": "user", "message": {"role": "user", "content": "first question"}},
+    lines: list[dict[str, Any]] = [
+        {"type": "user", "uuid": U1, "message": {"role": "user", "content": "first question"}},
         said("first answer"),
         {"type": "user", "message": {"role": "user", "content": "[Request interrupted by user]"}},
         {
@@ -239,22 +294,52 @@ def test_a_transcript_without_origin_takes_user_lines_with_text(
         },
         {
             "type": "user",
+            "message": {"role": "user", "content": "<command-name>/model</command-name>"},
+        },
+        {
+            "type": "user",
             "message": {"role": "user", "content": [{"type": "tool_result", "content": "r"}]},
         },
         {"type": "user", "isMeta": True, "message": {"role": "user", "content": "skill body"}},
-        {"type": "user", "message": {"role": "user", "content": "second question"}},
+        {"type": "user", "uuid": U2, "message": {"role": "user", "content": "second question"}},
         said("second answer"),
-    )
-    assert turns.read_claude_turns(str(path)) == [
-        ("first question", ["first answer"]),
-        ("second question", ["second answer"]),
     ]
+    append_lines(path, *lines)
+    assert _fields(_turn(turns, path, None)) == (
+        U2,
+        None,
+        "second question",
+        ["second answer"],
+        True,
+    )
+    assert _fields(_turn(turns, path, U1)) == (U1, None, "first question", ["first answer"], False)
 
 
-def test_turn_index_is_stable_across_compaction(turns: ModuleType, tmp_path: Path) -> None:
+def test_a_headless_prompt_is_a_turn(turns: ModuleType, tmp_path: Path) -> None:
+    """``claude -p``: no ``origin``, ``turnOrigin: "sdk"`` (seen on Claude Code 2.1.337)."""
+    path = tmp_path / "p.jsonl"
+    append_lines(
+        path,
+        {
+            "type": "user",
+            "promptId": P1,
+            "turnOrigin": "sdk",
+            "message": {"role": "user", "content": "Reply with ok"},
+        },
+        said("ok"),
+        {
+            "type": "user",
+            "promptId": P2,
+            "turnOrigin": "task_notification",
+            "message": {"role": "user", "content": "a task finished"},
+        },
+    )
+    assert _fields(_turn(turns, path, P2)) == (P1, None, "Reply with ok", ["ok"], True)
+
+
+def test_turn_keys_are_stable_across_compaction(turns: ModuleType, tmp_path: Path) -> None:
     path = tmp_path / "t.jsonl"
-    append_lines(path, human("one"), said("a1"), human("two"), said("a2"))
-    before = turns.read_claude_turns(str(path))
+    append_lines(path, human("one", P1), said("a1"), human("two", P2), said("a2"))
     append_lines(
         path,
         {"type": "system", "subtype": "compact_boundary"},
@@ -263,32 +348,71 @@ def test_turn_index_is_stable_across_compaction(turns: ModuleType, tmp_path: Pat
             "isCompactSummary": True,
             "message": {"role": "user", "content": "one two"},
         },
-        human("three"),
+        human("three", P3),
         said("a3"),
     )
-    after = turns.read_claude_turns(str(path))
-    assert after[: len(before)] == before and len(after) == 3
+    assert _fields(_turn(turns, path, P2)) == (P2, None, "two", ["a2"], False)
+    assert _turn(turns, path, None).key == P3
+
+
+def test_a_queued_prompt_is_not_part_of_the_turn(turns: ModuleType, tmp_path: Path) -> None:
+    path = tmp_path / "t.jsonl"
+    append_lines(path, human("one", P1), said("a1"), human("queued", P2))
+    turn = _turn(turns, path, P1)
+    assert _fields(turn) == (P1, None, "one", ["a1"], False)
+    assert turns.join_assistant(turn.parts, None) == "a1"
 
 
 def test_transcript_that_is_not_a_regular_file_of_this_user_is_not_read(
     turns: ModuleType, tmp_path: Path
 ) -> None:
     real = tmp_path / "real.jsonl"
-    append_lines(real, human("q"), said("a"))
+    append_lines(real, human("q", P1), said("a"))
     link = tmp_path / "link.jsonl"
     link.symlink_to(real)
-    assert turns.read_claude_turns(str(link)) is None
-    assert turns.read_claude_turns(str(tmp_path)) is None
-    assert turns.read_claude_turns(str(tmp_path / "missing.jsonl")) is None
+    assert _turn(turns, link, None) is None
+    assert _turn(turns, tmp_path, None) is None
+    assert _turn(turns, tmp_path / "missing.jsonl", None) is None
+    assert _turn(turns, real, "not-in-the-file") is None
 
 
-def test_transcript_over_the_cap_is_not_read(
+def test_the_read_stops_at_the_deadline(turns: ModuleType, tmp_path: Path) -> None:
+    path = tmp_path / "t.jsonl"
+    append_lines(path, human("q", P1), said("a"))
+    with pytest.raises(turns.OutOfTime):
+        turns.find_turn(str(path), None, time.monotonic() - 1)
+
+
+def test_only_the_tail_is_read_for_the_last_turn(
     turns: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A long transcript is read from its end, one chunk at a time, up to the turn."""
     path = tmp_path / "t.jsonl"
-    append_lines(path, human("q"), said("a"))
-    monkeypatch.setattr(turns, "TRANSCRIPT_CAP_BYTES", 10)
-    assert turns.read_claude_turns(str(path)) is None
+    filler = said("x" * 1000)
+    with path.open("w", encoding="utf-8") as fh:
+        for _ in range(5000):
+            fh.write(json.dumps(filler) + "\n")
+    append_lines(path, human("last question", P3), said("last answer"))
+    monkeypatch.setattr(turns, "CHUNK_BYTES", 4096)
+    reads: list[int] = []
+    real_open = turns._open_transcript
+
+    def counting(p: str) -> Any:
+        fh = real_open(p)
+        original = fh.read
+
+        def read(n: int = -1) -> bytes:
+            data = original(n)
+            reads.append(len(data))
+            return data
+
+        fh.read = read
+        return fh
+
+    monkeypatch.setattr(turns, "_open_transcript", counting)
+    turn = turns.find_turn(str(path), P3, time.monotonic() + 30)
+    assert turn.user_text == "last question"
+    assert sum(reads) < 3 * 4096 < path.stat().st_size
 
 
 @pytest.mark.parametrize(
@@ -357,6 +481,18 @@ def test_decision_sends_only_for_a_present_block_with_send_true(
         ({"status": "error", "error": "quota_exceeded", "quota_type": "memories"}, "drop"),
         ({"status": "error", "error": "workspace_locked", "message": "x"}, "drop"),
         ({"status": "error", "error": "validation_error", "message": "x"}, "drop"),
+        # A server failure is no answer: the turn is sent again.
+        (
+            {
+                "status": "error",
+                "error": "internal_error",
+                "cause": "internal_error",
+                "outcome": "unknown",
+            },
+            "unknown",
+        ),
+        ({"status": "error", "error": "timeout", "cause": "timeout"}, "unknown"),
+        ({"status": "error", "error": "service_unavailable", "retryable": True}, "unknown"),
     ],
 )
 def test_reply_outcome_follows_rule_4(
@@ -403,7 +539,7 @@ def test_store_turns_on_sends_one_turn(
     (write,) = server.writes_made()
     assert write == {
         "context_id": CONTEXT_ID,
-        "external_id": f"{SESSION_ID}:3",
+        "external_id": f"{SESSION_ID}:{P3}",
         "type": "conversation",
         "summary": f"Conversation turn 3: {TURN_3_USER}",
         "content": f"User:\n{TURN_3_USER}\n\nAssistant:\n{TURN_3_ASSISTANT}",
@@ -434,15 +570,17 @@ def test_the_decision_is_read_once_per_session(
 ) -> None:
     transcript = transcript_copy(plugin_env)
     run_hook(stop_body(transcript))
-    append_lines(transcript, human("And the old one?"), said("It returned None."))
-    assert_silent(run_hook(stop_body(transcript, last_assistant_message="It returned None.")))
+    append_lines(transcript, human("And the old one?", P4), said("It returned None."))
+    assert_silent(
+        run_hook(stop_body(transcript, prompt_id=P4, last_assistant_message="It returned None."))
+    )
     assert [c["name"] for c in server.calls()] == [
         "get_context_info",
         "update_memory",
         "update_memory",
     ]
     second = server.writes_made()[1]
-    assert second["external_id"] == f"{SESSION_ID}:4"
+    assert second["external_id"] == f"{SESSION_ID}:{P4}"
     assert second["content"] == "User:\nAnd the old one?\n\nAssistant:\nIt returned None."
 
 
@@ -465,7 +603,7 @@ def test_a_turn_that_grew_replaces_the_same_external_id(
     append_lines(transcript, said("One more thing: the tests pass."))
     run_hook(stop_body(transcript, last_assistant_message="One more thing: the tests pass."))
     first, second = server.writes_made()
-    assert first["external_id"] == second["external_id"] == f"{SESSION_ID}:3"
+    assert first["external_id"] == second["external_id"] == f"{SESSION_ID}:{P3}"
     assert second["content"].endswith(
         "The background build finished.\n\nOne more thing: the tests pass."
     )
@@ -480,12 +618,12 @@ def test_a_write_without_an_answer_is_retried_under_the_same_external_id(
     server = TurnServer(stub_server, writes=[502])
     transcript = transcript_copy(plugin_env)
     assert_silent(run_hook(stop_body(transcript)))
-    assert (turns_dir(plugin_env) / "pending").exists()
-    append_lines(transcript, human("Next?"), said("Done."))
-    assert_silent(run_hook(stop_body(transcript, last_assistant_message="Done.")))
+    assert len(list(turns_dir(plugin_env).glob("pending-*"))) == 1
+    append_lines(transcript, human("Next?", P4), said("Done."))
+    assert_silent(run_hook(stop_body(transcript, prompt_id=P4, last_assistant_message="Done.")))
     ids = [w["external_id"] for w in server.writes_made()]
-    assert ids == [f"{SESSION_ID}:3", f"{SESSION_ID}:3", f"{SESSION_ID}:4"]
-    assert not (turns_dir(plugin_env) / "pending").exists()
+    assert ids == [f"{SESSION_ID}:{P3}", f"{SESSION_ID}:{P3}", f"{SESSION_ID}:{P4}"]
+    assert not list(turns_dir(plugin_env).glob("pending-*"))
 
 
 @pytest.mark.parametrize(
@@ -521,8 +659,8 @@ def test_a_stop_refusal_ends_sending_for_the_session(
     server = TurnServer(stub_server, writes=[reply])
     transcript = transcript_copy(plugin_env)
     assert_silent(run_hook(stop_body(transcript)))
-    append_lines(transcript, human("Next?"), said("Done."))
-    assert_silent(run_hook(stop_body(transcript, last_assistant_message="Done.")))
+    append_lines(transcript, human("Next?", P4), said("Done."))
+    assert_silent(run_hook(stop_body(transcript, prompt_id=P4, last_assistant_message="Done.")))
     assert len(server.calls()) == 2, [c["name"] for c in server.calls()]
     decision = json.loads((turns_dir(plugin_env) / "decision").read_text(encoding="utf-8"))
     assert decision["send"] is False
@@ -542,10 +680,10 @@ def test_another_refusal_drops_only_that_turn(
     transcript = transcript_copy(plugin_env)
     assert_silent(run_hook(stop_body(transcript)))
     assert_silent(run_hook(stop_body(transcript)))  # the dropped turn is not retried
-    append_lines(transcript, human("Next?"), said("Done."))
-    assert_silent(run_hook(stop_body(transcript, last_assistant_message="Done.")))
+    append_lines(transcript, human("Next?", P4), said("Done."))
+    assert_silent(run_hook(stop_body(transcript, prompt_id=P4, last_assistant_message="Done.")))
     ids = [w["external_id"] for w in server.writes_made()]
-    assert ids == [f"{SESSION_ID}:3", f"{SESSION_ID}:4"]
+    assert ids == [f"{SESSION_ID}:{P3}", f"{SESSION_ID}:{P4}"]
 
 
 # ---------------------------------------------------------------------------
@@ -677,8 +815,8 @@ def test_a_turn_over_the_cap_is_not_sent(
 ) -> None:
     transcript = transcript_copy(plugin_env)
     huge = "x" * 200_001
-    append_lines(transcript, human("Paste:\n" + huge), said("Too long."))
-    assert_silent(run_hook(stop_body(transcript, last_assistant_message="Too long.")))
+    append_lines(transcript, human("Paste:\n" + huge, P4), said("Too long."))
+    assert_silent(run_hook(stop_body(transcript, prompt_id=P4, last_assistant_message="Too long.")))
     assert server.writes_made() == []
 
 
@@ -686,8 +824,8 @@ def test_a_turn_without_assistant_text_is_not_sent(
     plugin_env: PluginEnv, run_hook: RunHook, server: TurnServer
 ) -> None:
     transcript = transcript_copy(plugin_env)
-    append_lines(transcript, human("Run the build."))
-    assert_silent(run_hook(stop_body(transcript, last_assistant_message="")))
+    append_lines(transcript, human("Run the build.", P4))
+    assert_silent(run_hook(stop_body(transcript, prompt_id=P4, last_assistant_message="")))
     assert server.writes_made() == []
 
 

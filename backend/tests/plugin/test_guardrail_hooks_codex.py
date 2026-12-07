@@ -143,7 +143,9 @@ def codex_handlers() -> list[tuple[str, str | None, dict[str, Any]]]:
     ]
 
 
-def codex_command(event: str, *, refresh: bool = False, env: dict[str, str] | None = None) -> str:
+def codex_command(
+    event: str, *, refresh: bool = False, env: dict[str, str] | None = None, turns: bool = False
+) -> str:
     """The handler command as Codex hands it to ``$SHELL -lc``: ``${KEY}`` replaced
     textually for every plugin variable in ``env`` (``discovery.rs``). The command
     names ``$PLUGIN_ROOT`` without braces, so this pass changes nothing and the shell
@@ -152,7 +154,9 @@ def codex_command(event: str, *, refresh: bool = False, env: dict[str, str] | No
     wanted = [
         h
         for e, _m, h in codex_handlers()
-        if e == event and h["command"].endswith(" --refresh") is refresh
+        if e == event
+        and h["command"].endswith(" --refresh") is refresh
+        and h["command"].endswith(" --turns") is turns
     ]
     assert len(wanted) == 1, (event, refresh)
     command = wanted[0]["command"]

@@ -9,9 +9,10 @@ render budget. The Claude adapter lives here; the Codex adapter is
 ``_codex_adapter.py`` next to this file, loaded lazily by path and only for
 ``--client codex`` (absent -> silent exit).
 
-Stored conversation turns (#3124): ``Stop`` and ``UserPromptSubmit`` events are
-handed to ``_turns.py`` next to this file, loaded by path the same way and only
-for those events, so the tool-event hot path never loads it. It reuses this
+Stored conversation turns (#3124): ``Stop`` and ``UserPromptSubmit`` events, and
+any event of a handler that passes ``--turns``, are handed to ``_turns.py`` next
+to this file, loaded by path the same way and only for those, so the tool-event
+hot path never loads it. It reuses this
 file's resolution, ``State`` directories and ``post_tools_call``; its contract
 is ``docs/mcp-tools.md`` "Stored conversation turns" (Hook contract).
 
@@ -1215,7 +1216,7 @@ def post_tools_call(
             },
         },
         ensure_ascii=False,
-    ).encode("utf-8")
+    ).encode("utf-8", "replace")  # a lone surrogate from a transcript must not raise
     headers = {
         "Authorization": authorization,
         "Content-Type": "application/json",
@@ -1689,6 +1690,7 @@ def run_adapter(
 ) -> int:
     """Dispatch one hook invocation for ``adapter``; always returns 0."""
     refresh = "--refresh" in argv[1:]
+    turns = "--turns" in argv[1:]
     text = _read_stdin(stdin)
     if refresh:
         return handle_refresh(adapter, env)
@@ -1701,6 +1703,10 @@ def run_adapter(
     if not isinstance(event, dict):
         return 0
     event_name = event.get("hook_event_name")
+    if turns:
+        # #3124: a turn-hook handler of its own (Codex SessionStart reads the
+        # store_turns setting there, next to the guardrail handler).
+        return handle_turn_event(adapter, event, env, started)
     if event_name == "SessionStart":
         return handle_session_start(adapter, event, env, stdout)
     if event_name in TOOL_EVENTS:

@@ -3,10 +3,12 @@
 Codex has no transcript format a hook may rely on (its hooks reference: "the
 transcript format isn't a stable interface"), so the turn comes from two
 documented fields: ``UserPromptSubmit``'s ``prompt`` (kept on disk for the
-running turn only while the session sends turns) and ``Stop``'s
-``last_assistant_message``, matched by ``turn_id``. Both handlers run the real
-``plugins/kagura-memory/hooks/hooks.json`` command under ``sh -c`` with the
-``fixtures/codex/turns`` payloads.
+turn only while the session sends turns) and ``Stop``'s
+``last_assistant_message``, matched by ``turn_id``. The setting is read by a
+``SessionStart`` handler of its own (``--turns``), so ``UserPromptSubmit``
+stays local. All three run synchronously: Codex before 0.148.0 skips async
+hooks. Every handler runs the real ``plugins/kagura-memory/hooks/hooks.json``
+command under ``sh -c`` with the ``fixtures/codex/turns`` payloads.
 """
 
 from __future__ import annotations
@@ -82,7 +84,15 @@ def cenv(tmp_path: Path) -> CodexEnv:
 def run(cenv: CodexEnv) -> Callable[[dict[str, Any]], HookResult]:
     def _run(body: dict[str, Any]) -> HookResult:
         proc = subprocess.run(
-            ["sh", "-c", codex_command(body["hook_event_name"], env=cenv.env)],
+            [
+                "sh",
+                "-c",
+                codex_command(
+                    body["hook_event_name"],
+                    env=cenv.env,
+                    turns=body["hook_event_name"] == "SessionStart",
+                ),
+            ],
             input=json.dumps(body).encode("utf-8"),
             capture_output=True,
             cwd=cenv.project_dir,
@@ -113,39 +123,48 @@ def assert_silent(result: HookResult) -> None:
 
 
 def prompt_files(cenv: CodexEnv) -> list[Path]:
-    return sorted(cenv.data_dir.glob("guardrails/state/*/turns/prompt-*"))
+    return sorted(cenv.data_dir.glob("guardrails/state/*/turns/turn-*"))
 
 
 # ---------------------------------------------------------------------------
 
 
 REQUIRED = {
-    "user_prompt_submit": {"prompt"},
-    "stop": {"stop_hook_active", "last_assistant_message"},
+    "session_start": {"source"},
+    "user_prompt_submit": {"prompt", "turn_id"},
+    "stop": {"stop_hook_active", "last_assistant_message", "turn_id"},
 }
 
 
 @pytest.mark.parametrize("name", sorted(REQUIRED))
 def test_fixture_carries_the_documented_codex_fields(name: str) -> None:
     body = fixture(name)
-    common = {"session_id", "turn_id", "transcript_path", "cwd", "model", "permission_mode"}
+    common = {"session_id", "transcript_path", "cwd", "model", "permission_mode"}
     assert common | REQUIRED[name] | {"hook_event_name"} <= set(body)
     assert "agent_id" not in body
 
 
-def test_turn_handlers_are_async_without_a_matcher() -> None:
+def test_turn_handlers_are_synchronous_without_a_matcher() -> None:
+    """Codex 0.145.0 to 0.147.x skip an async hook ("async hooks are not supported
+    yet", ``hooks/src/engine/discovery.rs``); 0.148.0 runs them. The turn handlers are
+    synchronous so they run on every Codex with plugin hooks."""
     data = json.loads(CODEX_HOOKS_JSON.read_text(encoding="utf-8"))
     for event in ("UserPromptSubmit", "Stop"):
         (group,) = data["hooks"][event]
         assert "matcher" not in group
         (handler,) = group["hooks"]
-        assert handler["async"] is True and handler["timeout"] == 10
+        assert "async" not in handler and handler["timeout"] == 5
         assert handler["commandWindows"] == "exit 0"
+    turns = [
+        h for h in data["hooks"]["SessionStart"][0]["hooks"] if h["command"].endswith(" --turns")
+    ]
+    assert len(turns) == 1 and "async" not in turns[0] and turns[0]["timeout"] == 5
 
 
 def test_store_turns_on_sends_the_prompt_with_the_reply(
     cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer
 ) -> None:
+    assert_silent(run(fixture("session_start")))
     assert_silent(run(fixture("user_prompt_submit")))
     assert len(prompt_files(cenv)) == 1
     assert_silent(run(fixture("stop")))
@@ -159,12 +178,16 @@ def test_store_turns_on_sends_the_prompt_with_the_reply(
         "content": f"User:\n{PROMPT}\n\nAssistant:\n{REPLY}",
     }
     assert server.stub.requests[1].headers["Authorization"] == "Bearer " + CANARY_KEY
-    assert prompt_files(cenv) == [], "the prompt is removed once its turn is sent"
+    (kept,) = prompt_files(cenv)
+    assert REPLY not in kept.read_text(encoding="utf-8"), "a sent turn keeps no reply"
+    run(fixture("user_prompt_submit", turn_id="turn-2", prompt="Next question."))
+    assert len(prompt_files(cenv)) == 1, "the next prompt removes the sent turn"
 
 
 def test_input_given_while_the_turn_runs_joins_the_turn(
     cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer
 ) -> None:
+    run(fixture("session_start"))
     run(fixture("user_prompt_submit"))
     run(fixture("user_prompt_submit", prompt="Use pytest parametrize."))
     run(fixture("stop"))
@@ -174,15 +197,12 @@ def test_input_given_while_the_turn_runs_joins_the_turn(
     )
 
 
-def test_a_new_turn_drops_the_previous_turns_prompt(
+def test_user_prompt_submit_makes_no_request(
     cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer
 ) -> None:
-    run(fixture("user_prompt_submit"))
-    run(fixture("user_prompt_submit", turn_id="turn-2", prompt="Next question."))
-    assert len(prompt_files(cenv)) == 1
-    run(fixture("stop"))  # turn 1's prompt is gone: nothing to send
-    run(fixture("stop", turn_id="turn-2", last_assistant_message="Answer two."))
-    assert [w["external_id"] for w in server.writes_made()] == [f"{SESSION_ID}:turn-2"]
+    """UserPromptSubmit runs before the prompt is sent: local work only."""
+    assert_silent(run(fixture("user_prompt_submit")))
+    assert server.calls() == [] and prompt_files(cenv) == []
 
 
 def test_a_stop_refusal_ends_sending_and_keeps_no_prompt(
@@ -191,6 +211,7 @@ def test_a_stop_refusal_ends_sending_and_keeps_no_prompt(
     cenv.write_config_toml(toml_table(stub_server.url))
     off = {"status": "error", "error": "conflict", "reason": "store_turns_off", "message": "x"}
     server = TurnServer(stub_server, writes=[off])
+    run(fixture("session_start"))
     run(fixture("user_prompt_submit"))
     run(fixture("stop"))
     run(fixture("user_prompt_submit", turn_id="turn-2", prompt="Next question."))
@@ -217,6 +238,7 @@ def test_no_block_keeps_no_prompt_and_sends_nothing(
 ) -> None:
     cenv.write_config_toml(toml_table(stub_server.url))
     server = TurnServer(stub_server, block=block)
+    assert_silent(run(fixture("session_start")))
     assert_silent(run(fixture("user_prompt_submit")))
     assert prompt_files(cenv) == [], "a prompt is never written for a context that did not opt in"
     assert_silent(run(fixture("stop")))
@@ -227,16 +249,21 @@ def test_no_block_keeps_no_prompt_and_sends_nothing(
 def test_an_unreachable_server_keeps_no_prompt(
     cenv: CodexEnv, run: Callable[..., HookResult]
 ) -> None:
+    assert_silent(run(fixture("session_start")))
     assert_silent(run(fixture("user_prompt_submit")))
     assert prompt_files(cenv) == []
     assert_silent(run(fixture("stop")))
 
 
-def test_a_stop_without_a_kept_prompt_makes_no_request(
+def test_a_stop_without_a_kept_prompt_writes_nothing(
     cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer
 ) -> None:
+    """No SessionStart read (it failed): Stop reads the setting for the next turns and
+    writes nothing, since no prompt was kept for this one."""
     assert_silent(run(fixture("stop")))
-    assert server.calls() == []
+    assert [c["name"] for c in server.calls()] == ["get_context_info"]
+    assert_silent(run(fixture("user_prompt_submit", turn_id="turn-2")))
+    assert len(prompt_files(cenv)) == 1
 
 
 @pytest.mark.parametrize(
@@ -252,14 +279,17 @@ def test_a_stop_without_a_kept_prompt_makes_no_request(
 def test_odd_prompt_events_make_no_request(
     cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer, change: dict[str, Any]
 ) -> None:
+    run(fixture("session_start"))
     assert_silent(run(fixture("user_prompt_submit", **change)))
-    assert server.calls() == [] and prompt_files(cenv) == []
+    assert [c["name"] for c in server.calls()] == ["get_context_info"]
+    assert prompt_files(cenv) == []
 
 
 def test_unconfigured_plugin_makes_no_request(
     cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer
 ) -> None:
     (cenv.data_dir / "config.json").unlink()
+    assert_silent(run(fixture("session_start")))
     assert_silent(run(fixture("user_prompt_submit")))
     assert_silent(run(fixture("stop")))
     assert server.calls() == []
@@ -268,7 +298,44 @@ def test_unconfigured_plugin_makes_no_request(
 def test_a_null_reply_sends_nothing(
     cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer
 ) -> None:
+    run(fixture("session_start"))
     run(fixture("user_prompt_submit"))
     assert_silent(run(fixture("stop", last_assistant_message=None)))
     assert server.writes_made() == []
-    assert prompt_files(cenv) == []
+
+
+# ---------------------------------------------------------------------------
+# Review edge cases: a kept turn survives the next prompt and a failed send
+# ---------------------------------------------------------------------------
+
+
+def test_codex_prompt_of_the_previous_turn_survives_the_next_prompt(
+    cenv: CodexEnv,
+    run: Callable[..., HookResult],
+    stub_server: StubServer,
+) -> None:
+    cenv.write_config_toml(toml_table(stub_server.url))
+    server = TurnServer(stub_server)
+    run(fixture("session_start"))
+    run(fixture("user_prompt_submit"))
+    run(fixture("user_prompt_submit", turn_id="turn-2", prompt="Next question."))
+    run(fixture("stop"))  # turn 1 stops after turn 2's prompt arrived
+    run(fixture("stop", turn_id="turn-2", last_assistant_message="Answer two."))
+    ids = [w["external_id"].split(":", 1)[1] for w in server.writes_made()]
+    assert ids == [fixture("stop")["turn_id"], "turn-2"]
+
+
+def test_codex_turn_survives_a_failed_send_and_is_replaced_by_a_continuation(
+    cenv: CodexEnv,
+    run: Callable[..., HookResult],
+    stub_server: StubServer,
+) -> None:
+    cenv.write_config_toml(toml_table(stub_server.url))
+    server = TurnServer(stub_server, writes=[502])
+    run(fixture("session_start"))
+    run(fixture("user_prompt_submit"))
+    run(fixture("stop"))  # no answer
+    run(fixture("stop", stop_hook_active=True, last_assistant_message="Also added a fixture."))
+    first, second = server.writes_made()
+    assert first["external_id"] == second["external_id"]
+    assert second["content"].endswith("Assistant:\nAlso added a fixture.")

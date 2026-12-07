@@ -1,10 +1,10 @@
 """Transcript-read probe for the Claude ``Stop`` turn hook (#3124).
 
 Skipped unless ``KAGURA_HOOK_BENCH=1``, like the guardrail latency probes. The
-Stop handler is async, so it never delays the user; the probe keeps its
-transcript scan (the whole file, every Stop) well inside the hook's 9 s
-budget on a large session: a synthetic 50 MB transcript, mostly tool output
-as real ones are, must be read in under 2 s.
+Stop handler reads its turn from the end of the transcript, so the time does
+not grow with the session: in a synthetic 50 MB transcript, mostly tool output
+as real ones are, the last turn and the first one are found well inside the
+hook's 9 s budget (the last under 0.1 s, the first, a full scan, under 2 s).
 """
 
 from __future__ import annotations
@@ -33,7 +33,12 @@ def _write_transcript(path: Path) -> int:
         while fh.tell() < TARGET_BYTES:
             turns += 1
             lines = [
-                {"type": "user", "origin": {"kind": "human"}, "message": {"content": f"q{turns}"}},
+                {
+                    "type": "user",
+                    "origin": {"kind": "human"},
+                    "promptId": f"p-{turns}",
+                    "message": {"content": f"q{turns}"},
+                },
                 {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
                 {
                     "type": "assistant",
@@ -51,13 +56,16 @@ def _write_transcript(path: Path) -> int:
     return turns
 
 
-def test_reading_a_50_mb_transcript_stays_under_the_gate(tmp_path: Path) -> None:
+def test_finding_a_turn_in_a_50_mb_transcript_stays_under_the_gate(tmp_path: Path) -> None:
     path = tmp_path / "big.jsonl"
-    expected = _write_transcript(path)
+    total = _write_transcript(path)
     turns = load_turns()
     started = time.perf_counter()
-    read = turns.read_claude_turns(str(path))
-    elapsed = time.perf_counter() - started
-    print(f"\nread {path.stat().st_size / 1e6:.0f} MB, {expected} turns in {elapsed:.2f} s")
-    assert read is not None and len(read) == expected
-    assert elapsed < GATE_S
+    last = turns.find_turn(str(path), f"p-{total}", time.monotonic() + 9)
+    tail_s = time.perf_counter() - started
+    started = time.perf_counter()
+    first = turns.find_turn(str(path), "p-1", time.monotonic() + 9)
+    full_s = time.perf_counter() - started
+    print(f"\n{path.stat().st_size / 1e6:.0f} MB: last turn {tail_s:.3f} s, first {full_s:.2f} s")
+    assert last.user_text == f"q{total}" and first.user_text == "q1"
+    assert tail_s < 0.1 and full_s < GATE_S

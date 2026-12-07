@@ -10,6 +10,12 @@
             "commandWindows": "exit 0",
             "timeout": 5,
             "statusMessage": "Loading Kagura Memory guardrails"
+          },
+          {
+            "type": "command",
+            "command": "p=$(command -v python3) || exit 0; case \"$p\" in /*) ;; *) exit 0;; esac; case \"$p\" in \"$PWD\"/*) exit 0;; esac; exec \"$p\" -I -S \"$PLUGIN_ROOT/hooks/kagura_guardrails.py\" --client codex --turns",
+            "commandWindows": "exit 0",
+            "timeout": 5
           }
         ]
       }
@@ -59,8 +65,7 @@
             "type": "command",
             "command": "p=$(command -v python3) || exit 0; case \"$p\" in /*) ;; *) exit 0;; esac; case \"$p\" in \"$PWD\"/*) exit 0;; esac; exec \"$p\" -I -S \"$PLUGIN_ROOT/hooks/kagura_guardrails.py\" --client codex",
             "commandWindows": "exit 0",
-            "async": true,
-            "timeout": 10
+            "timeout": 5
           }
         ]
       }
@@ -72,8 +77,7 @@
             "type": "command",
             "command": "p=$(command -v python3) || exit 0; case \"$p\" in /*) ;; *) exit 0;; esac; case \"$p\" in \"$PWD\"/*) exit 0;; esac; exec \"$p\" -I -S \"$PLUGIN_ROOT/hooks/kagura_guardrails.py\" --client codex",
             "commandWindows": "exit 0",
-            "async": true,
-            "timeout": 10
+            "timeout": 5
           }
         ]
       }
