@@ -15,8 +15,8 @@ Contract: ``docs/mcp-tools.md`` "Stored conversation turns", Hook contract.
   ``<data>/guardrails/state/<sid16>/turns/decision`` (0600 in 0700
   directories). A turn is sent only while that block was present with
   ``send: true``; a missing block, a paused one or an error reply is cached as
-  "do not send" for the session, and a failed fetch sends nothing (it is not
-  cached, so the next event asks again). No default context, no credential:
+  "do not send" for the session, and a failed fetch or a retryable server
+  error sends nothing (it is not cached, so the next event asks again). No default context, no credential:
   nothing is read and nothing is sent.
 * **What** (rule 2). The turn is what the user said and the assistant's text
   reply, unchanged: ``User:`` / ``Assistant:`` blocks, no tool calls, tool
@@ -278,8 +278,16 @@ def session_decision(
         core._debug("turns " + stage)
         return None
     decision = decision_from_reply(payload, config.context_id)
-    state.write("decision", decision)
+    if not transient_error(payload):
+        state.write("decision", decision)
     return decision
+
+
+def transient_error(payload: dict[str, Any]) -> bool:
+    """A server failure the reply calls retryable: not cached, the next event asks again."""
+    if payload.get("status") != "error":
+        return False
+    return payload.get("retryable") is True or payload.get("error") == "internal_error"
 
 
 def sends(decision: dict[str, Any] | None) -> bool:

@@ -604,6 +604,25 @@ def test_a_failed_read_sends_nothing_and_is_not_cached(
     assert not (turns_dir(plugin_env) / "decision").exists()
 
 
+@pytest.mark.parametrize(
+    "info",
+    [
+        {"status": "error", "error": "internal_error", "message": "x", "retryable": True},
+        {"status": "error", "error": "timeout", "message": "x", "retryable": True},
+    ],
+    ids=["internal_error", "retryable"],
+)
+def test_a_retryable_error_sends_nothing_and_is_asked_again(
+    plugin_env: PluginEnv, run_hook: RunHook, stub_server: StubServer, info: dict[str, Any]
+) -> None:
+    plugin_env.env["CLAUDE_PLUGIN_OPTION_SERVER_URL"] = stub_server.url
+    server = TurnServer(stub_server, info=info)
+    transcript = transcript_copy(plugin_env)
+    assert_silent(run_hook(stop_body(transcript)))
+    assert_silent(run_hook(stop_body(transcript)))
+    assert [c["name"] for c in server.calls()] == ["get_context_info", "get_context_info"]
+
+
 def test_an_unreachable_server_sends_nothing(plugin_env: PluginEnv, run_hook: RunHook) -> None:
     plugin_env.env["CLAUDE_PLUGIN_OPTION_SERVER_URL"] = (
         f"http://127.0.0.1:{free_closed_port()}/mcp/w/00000000-0000-0000-0000-000000000000"
