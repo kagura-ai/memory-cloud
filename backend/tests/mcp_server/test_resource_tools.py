@@ -35,6 +35,17 @@ def _ingest_not_suspended():
 
 
 @pytest.fixture(autouse=True)
+def _no_connector_slug():
+    """No connector owns the slug; the refusal is covered on real rows in
+    ``tests/integration/test_resource_id_release_tokens.py``."""
+    with patch(
+        "services.resource_lookup.connector_owns_resource_id",
+        new=AsyncMock(return_value=False),
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _session_workspace_member():
     """The caller is a member of the session workspace (#2928); the tests below
     drive the handlers by query ORDER. The membership check itself is covered on

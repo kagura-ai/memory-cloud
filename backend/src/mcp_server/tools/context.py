@@ -781,6 +781,16 @@ async def _apply_resource_id(
             f"(max {RESOURCE_ID_MAX_LENGTH} chars).",
         )
 
+    from services.resource_lookup import connector_owns_resource_id
+
+    # A connector's slug is taken in this workspace like a context's.
+    if await connector_owns_resource_id(db, context.workspace_id, rid):
+        return _error_response(
+            "resource_id_conflict",
+            f"Resource ID '{rid}' is already used by a connector in this workspace.",
+            help="Choose a different resource_id.",
+        )
+
     from auth.resource_tokens import ResourceTokenManager
 
     # #3118: the ``resources`` row of the new slug, in this transaction (as in

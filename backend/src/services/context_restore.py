@@ -279,6 +279,13 @@ async def restore_deleted_context(
                 f"A live context already serves resource '{context.resource_id}'; "
                 "delete or unpublish it before restoring this one"
             )
+        from services.resource_lookup import connector_owns_resource_id
+
+        if await connector_owns_resource_id(db, context.workspace_id, context.resource_id):
+            raise ConflictError(
+                f"A connector of this workspace uses resource '{context.resource_id}'; "
+                "delete the connector before restoring this context"
+            )
 
     # A deletion from v0.90.0 on stamped its memories with the context's own
     # timestamp; when any memory carries it, the window (for older deletions)

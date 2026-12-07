@@ -1005,12 +1005,19 @@ class ContextService:
                 old_value=context.resource_id,
                 new_value=resource_id,
             )
+            from services.resource_lookup import connector_owns_resource_id, upsert_resource
+
+            # A connector's slug is taken in this workspace like a context's.
+            if await connector_owns_resource_id(self.db, context.workspace_id, resource_id):
+                raise ValidationError(
+                    f"Resource ID '{resource_id}' is already used by a connector in this "
+                    "workspace. Please choose a different Resource ID."
+                )
             # #3118: the token and schema routes resolve the slug through its
             # ``resources`` row, so the row is created here, in this
             # transaction (kept when one exists). Before the assignment: the
             # helper's savepoint flush must not carry the new slug, whose
             # uniqueness conflict surfaces at the commit as before.
-            from services.resource_lookup import upsert_resource
 
             await upsert_resource(
                 self.db,

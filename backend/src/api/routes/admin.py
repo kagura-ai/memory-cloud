@@ -2168,7 +2168,8 @@ class DeletedContextItem(TZAwareBaseModel):
     )
     resource_taken: bool = Field(
         description=(
-            "The context has a `resource_id` and a live context serves it: the restore answers 409"
+            "The context has a `resource_id` and a live context serves it or a connector's "
+            "resource of the workspace uses it: the restore answers 409"
         )
     )
 
@@ -2274,6 +2275,8 @@ async def list_deleted_contexts(
 
         # The two refusals of the restore that depend on live contexts. Only
         # the booleans leave the database, never the ``resource_id``.
+        from models.resource import Resource, WorkspaceConnector
+
         live = aliased(Context)
         flags = await db.execute(
             select(
@@ -2287,9 +2290,20 @@ async def list_deleted_contexts(
                 .label("name_taken"),
                 and_(
                     func.coalesce(Context.resource_id, "") != "",
-                    exists().where(
-                        live.resource_id == Context.resource_id,
-                        live.deleted_at.is_(None),
+                    or_(
+                        exists().where(
+                            live.resource_id == Context.resource_id,
+                            live.deleted_at.is_(None),
+                        ),
+                        # A connector's resource of the workspace uses the ID.
+                        exists(
+                            select(WorkspaceConnector.id)
+                            .join(Resource, Resource.id == WorkspaceConnector.resource_pk)
+                            .where(
+                                Resource.workspace_id == Context.workspace_id,
+                                Resource.resource_id == Context.resource_id,
+                            )
+                        ),
                     ),
                 ).label("resource_taken"),
             ).where(Context.id.in_(page_ids))

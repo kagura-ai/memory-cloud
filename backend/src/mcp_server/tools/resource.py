@@ -938,6 +938,18 @@ async def _setup_resource_preflight(
             ),
             None,
         )
+    # A connector's slug is taken in this workspace like a context's.
+    from services.resource_lookup import connector_owns_resource_id
+
+    if await connector_owns_resource_id(db, workspace_id, resource_id):
+        return (
+            _error_response(
+                "resource_id_conflict",
+                f"resource_id '{resource_id}' is already used by a connector in this workspace.",
+                help="Choose a different resource_id.",
+            ),
+            None,
+        )
 
     ws_result = await db.execute(select(Workspace.plan_name).where(Workspace.id == workspace_id))
     plan_name = ws_result.scalar_one_or_none()

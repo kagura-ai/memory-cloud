@@ -588,3 +588,119 @@ async def test_setup_resource_on_a_left_over_id_revokes_its_tokens(world, db_ses
     assert json.loads(result[0].text)["status"] == "success", result[0].text
 
     assert await _active(db_session, token_id) is False
+
+
+# ------------------------------------------------------------ a connector's ID
+
+
+async def _connector_id(db_session: AsyncSession, world, slug: str):
+    """A connector's ``resources`` row (no context holds it) and its token."""
+    pk = await upsert_resource(db_session, world["ws_id"], slug, created_by=world["owner"])
+    db_session.add(
+        WorkspaceConnector(
+            resource_pk=pk, workspace_id=world["ws_id"], connector_type="slack", app_key="default"
+        )
+    )
+    await db_session.commit()
+    _, token_id, _ = await _mint(db_session, world, slug, pk, world["owner"])
+    return pk, token_id
+
+
+async def _resource_id_of(db_session: AsyncSession, ctx_id: UUID) -> str | None:
+    db_session.expire_all()
+    return (await db_session.get(Context, ctx_id)).resource_id
+
+
+@pytest.mark.asyncio
+async def test_rest_refuses_a_connectors_id(world, db_session):
+    slug = f"conn-rest-{world['tag']}"
+    _, token_id = await _connector_id(db_session, world, slug)
+
+    with TestClient(app) as client:
+        response = client.put(f"/api/v1/contexts/{world['b']}", json={"resource_id": slug})
+
+    # The answer a slug another context holds gets (``HTTP-400`` envelope).
+    assert response.status_code == 400, response.text
+    body = response.json()
+    assert body["error"] == "HTTP-400"
+    assert f"Resource ID '{slug}' is already used" in body["message"]
+    assert await _resource_id_of(db_session, world["b"]) is None
+    assert await _active(db_session, token_id) is True
+
+
+@pytest.mark.asyncio
+async def test_mcp_update_refuses_a_connectors_id(world, db_session):
+    slug = f"conn_mcp_{world['tag']}"
+    _, token_id = await _connector_id(db_session, world, slug)
+
+    db_patch, log_patch = _mcp(world)
+    with db_patch, log_patch:
+        result = await handle_update_context(
+            {"context_id": str(world["b"]), "resource_id": slug}, world["owner"], world["ws_id"]
+        )
+
+    assert json.loads(result[0].text)["error"] == "resource_id_conflict", result[0].text
+    assert await _resource_id_of(db_session, world["b"]) is None
+    assert await _active(db_session, token_id) is True
+
+
+@pytest.mark.asyncio
+async def test_setup_resource_refuses_a_connectors_id(world, db_session):
+    from mcp_server.tools.resource import handle_setup_resource
+
+    slug = f"conn_setup_{world['tag']}"
+    _, token_id = await _connector_id(db_session, world, slug)
+
+    with patch("db.base.get_db", new=_mcp_db(world["engine"])):
+        result = await handle_setup_resource(
+            {"name": f"ctx-conn-{world['tag']}", "resource_id": slug},
+            world["owner"],
+            world["ws_id"],
+        )
+
+    assert json.loads(result[0].text)["error"] == "resource_id_conflict", result[0].text
+    db_session.expire_all()
+    taken = await db_session.scalar(
+        select(func.count(Context.id)).where(
+            Context.workspace_id == world["ws_id"], Context.resource_id == slug
+        )
+    )
+    assert taken == 0
+    assert await _active(db_session, token_id) is True
+
+
+@pytest.mark.asyncio
+async def test_restore_refuses_an_id_a_connector_took(world, db_session):
+    """A context deleted with an ID whose row a connector owns now."""
+    from api.routes.admin import list_deleted_contexts
+    from services.context_restore import restore_deleted_context
+    from utils.exceptions import ConflictError
+
+    slug = f"conn-restore-{world['tag']}"
+    await db_session.execute(
+        update(Context)
+        .where(Context.id == world["a"])
+        .values(resource_id=slug, deleted_at=func.now())
+    )
+    await db_session.commit()
+    _, token_id = await _connector_id(db_session, world, slug)
+
+    listed = await list_deleted_contexts(
+        admin={"user_id": "admin_runner", "email": "admin@test.invalid", "role": "admin"},
+        db=db_session,
+        workspace_id=world["ws_id"],
+        created_by=None,
+        deleted_by=None,
+        limit=50,
+        offset=0,
+    )
+    [item] = [i for i in listed.items if i.context_id == world["a"]]
+    assert item.resource_taken is True
+
+    with pytest.raises(ConflictError):
+        await restore_deleted_context(db_session, world["a"], dry_run=True)
+    await db_session.rollback()
+
+    db_session.expire_all()
+    assert (await db_session.get(Context, world["a"])).deleted_at is not None
+    assert await _active(db_session, token_id) is True
