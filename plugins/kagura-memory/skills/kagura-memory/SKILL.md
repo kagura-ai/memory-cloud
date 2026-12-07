@@ -276,6 +276,12 @@ When the user asks to turn the guardrails on:
 
 Off: disable the hooks in `/hooks`, or set `"max_action": "inform"` to stop denies. Unsupported: Windows, web, cloud tasks.
 
+## Stored conversation turns (hooks)
+
+The same hooks store each finished turn — the user's prompt and the assistant's final reply, unchanged — as a `conversation` memory in the `config.json` context, but only when `get_context_info` shows `context.store_turns` with `send: true` for it. A context without the block gets nothing: no write call, and no prompt is kept on disk. `UserPromptSubmit` keeps the prompt for the running turn in the plugin's private data folder while the context stores turns; `Stop` sends it with `last_assistant_message` and removes it. Both run in the background. Contract: `docs/mcp-tools.md#stored-conversation-turns`.
+
+There is nothing to set in Codex beyond the guardrail setup above (same `config.json`, same credentials, Python 3.11+). The context's owner turns the setting on in the web UI, in the **Settings** tab of a private context; never change it from here. Turning it off (web UI, or `update_context(store_turns=false)` when the user asks) stops the sending at the next turn.
+
 ## Smoke Test
 
 Use a read-only smoke test by default:
