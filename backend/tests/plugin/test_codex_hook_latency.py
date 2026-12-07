@@ -119,9 +119,9 @@ REFRESH_RUNS = 100
 def test_codex_refresh_p95(codex_env: CodexEnv, stub_server: Any) -> None:  # noqa: F811 - fixture
     """#3126: the ``--refresh`` handler is synchronous now. It runs only after
     ``remember`` / ``update_memory`` / ``forget`` (its matcher), never on other tool
-    calls. Measured two ways over the real command: the case where the cache was
-    fetched after the write (no request, the script-alone p95 must stay at or below
-    the PreToolUse gate) and a full refresh against the loopback stub
+    calls. Measured two ways over the real command: the no-request path (here
+    within the 60 s gap after a failed refresh; the script-alone p95 must stay at or
+    below the PreToolUse gate) and a full refresh against the loopback stub
     (one ``load_guardrails`` round trip; a real server adds its network latency,
     bounded by the 2 s deadline)."""
     from tests.plugin.test_guardrail_hooks_codex import fixture, toml_table
@@ -145,9 +145,12 @@ def test_codex_refresh_p95(codex_env: CodexEnv, stub_server: Any) -> None:  # no
         return (time.perf_counter() - started) * 1000
 
     skip_ms = []
-    codex_env.write_cache(_cache_items(), fetched_at=time_now(60))
+    codex_env.write_cache(_cache_items(), fetched_at=time_now(-600))
+    marker = codex_env.guardrails_dir / f"{codex_env.context_id}.refresh-failed"
+    marker.write_text("", encoding="utf-8")
     for _ in range(REFRESH_RUNS):
         skip_ms.append(run())
+    marker.unlink()
     fetch_ms = []
     for _ in range(REFRESH_RUNS):
         codex_env.write_cache(_cache_items(), fetched_at=time_now(-600))
