@@ -4,6 +4,47 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.197.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.197.0) — 2026-12-07
+
+The kagura-memory plugin sends conversation turns to a context that stores them, for Claude Code and Codex. The Codex guardrail refresh works on Codex 0.145.0 and later. Releasing a resource ID revokes every token of that ID. No migration. No new setting.
+
+### Added
+- **The plugin hooks send stored conversation turns** ([#3124](https://github.com/kagura-ai/memory-cloud/issues/3124)). The server stored turns for a context with `store_turns` on (#3091), but no client sent them.
+  - **When it sends**: only when `context.store_turns` from `get_context_info` is present and `send` is true. The setting is read at every session start. A missing block, a failed read or no default context means nothing is sent.
+  - **Claude Code**: an async `Stop` hook sends the person's prompt and the assistant's text of the turn that stopped. Tool calls and results, thinking, `!` shell output and harness wrappers are left out.
+  - **Codex**: synchronous `UserPromptSubmit` and `Stop` hooks do the same, on Codex 0.145.0 and later.
+  - **How it sends**: every turn is one `update_memory(external_id="<session id>:<turn key>")`, so a resend replaces the turn instead of duplicating it. The hook contract in `docs/mcp-tools.md` and `guide(["store_turns"])` now say this (rules 2 and 3).
+  - **Unanswered sends** are kept (at most 8, 5 attempts, 24 hours) and sent at the next stop.
+  - **Sending stops for the session** on `store_turns_off`, `store_turns_paused`, a turn quota error or a refused credential.
+  - **Not sent**: a turn over 200,000 characters, or a prompt with no text (an image only).
+
+### Changed
+- **Releasing a resource ID revokes every token of that ID** ([#3128](https://github.com/kagura-ai/memory-cloud/pull/3128)). Changing a context's resource ID used to revoke only the caller's tokens.
+  - Every path that releases an ID now revokes all of its tokens, in the same transaction, unless another live context still holds the ID. The paths: REST and MCP `update_context` (a new ID, or unpublishing), REST and MCP delete, merge, capacity purge, member removal, account deletion and erasure.
+  - Taking an ID (`update_context`, `setup_resource`, a restore) revokes tokens still left on the reused row, and a restored context starts with no tokens.
+  - On a connector's resource row only the connector's own provisioning token is kept.
+  - A token mint waits for a concurrent release of the same ID, so it is either revoked by the release or refused.
+- **A context cannot take a connector's resource ID** ([#3128](https://github.com/kagura-ai/memory-cloud/pull/3128)). REST `PUT /api/v1/contexts/{id}` answers 400, MCP `update_context` and `setup_resource` answer `resource_id_conflict`, and a restore answers 409. These are the answers already given for an ID another context holds. Connector provisioning refuses an ID a live context holds, also when both start at the same time. The admin deleted-context listing reports `resource_taken` for such an ID.
+- **MCP `update_context(is_public=false)` unpublishes a context that has a resource ID** ([#3128](https://github.com/kagura-ai/memory-cloud/pull/3128)). It clears the ID and revokes its tokens, as REST does. Before, it refused and asked for a step MCP could not do. The web UI's unpublish notice now says the ID's tokens are revoked.
+- **The Codex guardrail refresh runs synchronously, after every write** ([#3126](https://github.com/kagura-ai/memory-cloud/issues/3126)). Codex 0.145.0 to 0.147.x skip async hooks, so a guardrail written mid-session was not delivered until the next session start.
+  - The refresh handler is now synchronous: at most 2 s per fetch within a 4 s budget, and 60 s before a retry after a failure.
+  - On Codex and Claude Code, a second guardrail write within 5 s, or one made while another refresh was fetching, now reaches the cache.
+  - Name resolution and connect are bounded by the deadline, and the hooks require TLS 1.2 or later.
+
+### Fixed
+- **Public API statistics of a context count only the workspace's own resource tokens** ([#3128](https://github.com/kagura-ai/memory-cloud/pull/3128)).
+- **Account erasure keeps tokens of an ID it does not release** ([#3128](https://github.com/kagura-ai/memory-cloud/pull/3128)): a connector's token, or the tokens of a live context that took the ID since.
+
+### Breaking
+- **Tokens minted by other members stop working when their context releases the ID.** This covers unpublishing, deleting, a capacity purge and member removal. Mint a new token after taking an ID again.
+- **Resource ID conflicts with connectors are refused.** Setting a context's resource ID to one a connector owns, or provisioning a connector on an ID a context holds, is refused.
+- **Codex users review the hooks again.** The Codex `hooks.json` changed, so Codex asks each user to review the plugin's hooks in `/hooks`.
+
+### Operators
+- No migration.
+- The postgres image in `docker-compose.yml` and the single-server compose files moves to `postgres:18.7-alpine` (#3121, a patch release). Recreating the container restarts the database once.
+- Tokens left active on IDs released before this release are revoked when the ID is taken again. They are also listed under the resource's Tokens tab for an owner to revoke.
+
 ## [v0.196.1](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.196.1) — 2026-12-06
 
 A fix for resources whose ID was set in the context settings. One migration (`f81_3118_resource_rows`, data only). No new setting.
