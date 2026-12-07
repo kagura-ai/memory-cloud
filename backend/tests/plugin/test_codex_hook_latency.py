@@ -14,6 +14,7 @@ import os
 import statistics
 import subprocess
 import time
+from typing import Any
 
 import pytest
 
@@ -110,3 +111,62 @@ def test_codex_pre_tool_use_p95(codex_env: CodexEnv) -> None:  # noqa: F811 - fi
     )
     print("\nKAGURA_HOOK_BENCH codex " + report)
     assert _percentile(script_ms, 95) <= P95_GATE_MS, report
+
+
+REFRESH_RUNS = 100
+
+
+def test_codex_refresh_p95(codex_env: CodexEnv, stub_server: Any) -> None:  # noqa: F811 - fixture
+    """#3126: the ``--refresh`` handler is synchronous now. It runs only after
+    ``remember`` / ``update_memory`` / ``forget`` (its matcher), never on other tool
+    calls. Measured two ways over the real command: the no-request path (here
+    within the 60 s gap after a failed refresh; the script-alone p95 must stay at or
+    below the PreToolUse gate) and a full refresh against the loopback stub
+    (one ``load_guardrails`` round trip; a real server adds its network latency,
+    bounded by the 2 s deadline)."""
+    from tests.plugin.test_guardrail_hooks_codex import fixture, toml_table
+
+    codex_env.write_config_toml(toml_table(stub_server.url))
+    stub_server.set_guardrails(_cache_items())
+    body = json.dumps(fixture("post_tool_use_mcp_error")).encode()
+    argv = ["python3", "-I", "-S", str(HOOK_SCRIPT), "--client", "codex", "--refresh"]
+
+    def run() -> float:
+        started = time.perf_counter()
+        proc = subprocess.run(
+            argv,
+            input=body,
+            capture_output=True,
+            cwd=codex_env.project_dir,
+            env=codex_env.env,
+            check=False,
+        )
+        assert proc.returncode == 0 and proc.stdout == b""
+        return (time.perf_counter() - started) * 1000
+
+    skip_ms = []
+    codex_env.write_cache(_cache_items(), fetched_at=time_now(-600))
+    marker = codex_env.guardrails_dir / f"{codex_env.context_id}.refresh-failed"
+    marker.write_text("", encoding="utf-8")
+    for _ in range(REFRESH_RUNS):
+        skip_ms.append(run())
+    marker.unlink()
+    fetch_ms = []
+    for _ in range(REFRESH_RUNS):
+        codex_env.write_cache(_cache_items(), fetched_at=time_now(-600))
+        fetch_ms.append(run())
+    report = (
+        f"refresh no-op p50={statistics.median(skip_ms):.1f}ms p95={_percentile(skip_ms, 95):.1f}ms; "
+        f"refresh fetch (loopback) p50={statistics.median(fetch_ms):.1f}ms "
+        f"p95={_percentile(fetch_ms, 95):.1f}ms"
+    )
+    print("\nKAGURA_HOOK_BENCH codex " + report)
+    assert len(stub_server.requests) == REFRESH_RUNS
+    assert _percentile(skip_ms, 95) <= P95_GATE_MS, report
+    assert _percentile(fetch_ms, 95) <= 3 * P95_GATE_MS, report
+
+
+def time_now(offset_s: float = 0.0) -> Any:
+    from datetime import UTC, datetime, timedelta
+
+    return datetime.now(UTC) + timedelta(seconds=offset_s)

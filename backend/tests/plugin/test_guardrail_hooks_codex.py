@@ -1150,7 +1150,7 @@ def test_refresh_with_bad_credentials_is_silent_and_releases_the_lock(
     hook_module: ModuleType, codex_env: CodexEnv, stub_server: StubServer
 ) -> None:
     """The lazily raised credential error inside ``--refresh`` leaves nothing behind: exit 0,
-    empty stdout, zero requests, and the advisory ``refresh.lock`` (an flock held by the fd,
+    empty stdout, zero requests, and the advisory ``refresh-<context>.lock`` (an flock held by the fd,
     the file itself stays) is released, so the next refresh with a usable table fetches."""
     codex_env.write_cache(
         [item(1, "s", "Bash")], fetched_at=datetime.now(UTC) - timedelta(minutes=5)
@@ -1421,3 +1421,155 @@ def test_session_index_is_cut_to_the_codex_token_budget(
     assert 0 < len(shown) < 300
     assert shown[0] == f"- {rows[0]['summary']} (mem: {rows[0]['memory_id'][:8]})"
     assert lines[-1] == f"- {300 - len(shown)} more — recall to search"
+
+
+# ---------------------------------------------------------------------------
+# #3126: the synchronous refresh (Codex 0.145.0-0.147.x skip async hooks)
+# ---------------------------------------------------------------------------
+
+
+def _stale_cache(codex_env: CodexEnv) -> None:
+    codex_env.write_cache(
+        [item(1, "s", "Bash")], fetched_at=datetime.now(UTC) - timedelta(minutes=5)
+    )
+
+
+def test_refresh_after_a_memory_write_picks_up_the_new_guardrail(
+    codex_env: CodexEnv, run_codex: RunCodex, stub_server: StubServer
+) -> None:
+    """The failure scenario of #3126: a guardrail written mid-session is delivered at the
+    next matching call, through the synchronous refresh handler of the real hooks.json."""
+    _stale_cache(codex_env)
+    codex_env.write_config_toml(toml_table(stub_server.url))
+    stub_server.set_guardrails(
+        [item(9, "Never run ps here", "Bash", match=r"\bps\b", action="block")], version="v2"
+    )
+    _silent(run_codex(fixture("post_tool_use_mcp_error"), refresh=True))
+    assert len(stub_server.requests) == 1
+    denied = run_codex(bash("ps"))
+    assert denied.specific["permissionDecision"] == "deny"
+    assert memory_id(9)[:8] in denied.specific["permissionDecisionReason"]
+
+
+def test_refresh_against_a_hanging_server_ends_within_its_deadline(
+    codex_env: CodexEnv, run_codex: RunCodex, stub_server: StubServer
+) -> None:
+    import time
+
+    _stale_cache(codex_env)
+    codex_env.write_config_toml(toml_table(stub_server.url))
+    stub_server.hang = True
+    started = time.monotonic()
+    result = run_codex(fixture("post_tool_use_mcp_error"), refresh=True)
+    elapsed = time.monotonic() - started
+    _silent(result)
+    assert elapsed < 3.5, elapsed  # 2 s fetch deadline + interpreter start, under the 5 s timeout
+
+
+def test_a_failed_refresh_is_not_repeated_within_a_minute(
+    codex_env: CodexEnv, run_codex: RunCodex, stub_server: StubServer
+) -> None:
+    _stale_cache(codex_env)
+    codex_env.write_config_toml(toml_table(stub_server.url))
+    stub_server.status = 503
+    _silent(run_codex(fixture("post_tool_use_mcp_error"), refresh=True))
+    _silent(run_codex(fixture("post_tool_use_mcp_error"), refresh=True))
+    assert len(stub_server.requests) == 1
+    marker = codex_env.guardrails_dir / f"{codex_env.context_id}.refresh-failed"
+    # The refresh's own marker: SessionStart still fetches (no .fetch-failed written).
+    assert not (codex_env.guardrails_dir / f"{codex_env.context_id}.fetch-failed").exists()
+    assert marker.exists()
+    old = marker.stat().st_mtime - 120
+    os.utime(marker, (old, old))
+    stub_server.status = 200
+    stub_server.set_guardrails([item(9, "new one", "Bash", match="x")], version="after")
+    _silent(run_codex(fixture("post_tool_use_mcp_error"), refresh=True))
+    assert len(stub_server.requests) == 2
+    assert not marker.exists(), "a successful refresh clears the marker"
+    assert json.loads(codex_env.cache_path.read_text(encoding="utf-8"))["version"] == "after"
+
+
+def test_a_failed_refresh_does_not_hold_back_session_start(
+    codex_env: CodexEnv, run_codex: RunCodex, stub_server: StubServer
+) -> None:
+    _stale_cache(codex_env)
+    codex_env.write_config_toml(toml_table(stub_server.url))
+    stub_server.status = 503
+    _silent(run_codex(fixture("post_tool_use_mcp_error"), refresh=True))
+    stub_server.status = 200
+    stub_server.set_guardrails([item(9, "new one", "Bash", match="x")], version="fresh")
+    run_codex(session_start())
+    assert len(stub_server.requests) == 2
+    assert json.loads(codex_env.cache_path.read_text(encoding="utf-8"))["version"] == "fresh"
+
+
+def test_claude_refresh_keeps_its_own_deadline_and_ignores_the_marker(
+    hook_module: ModuleType,
+) -> None:
+    """Claude Code runs async hooks on every version: its adapter sets no refresh deadline."""
+    assert getattr(hook_module.ClaudeAdapter(), "refresh_deadline_s", None) is None
+
+
+def test_a_refetch_round_gets_a_whole_deadline_and_no_failure_marker(
+    codex_env: CodexEnv, stub_server: StubServer
+) -> None:
+    """Refresh A fetches for 1.2 s; refresh B (a later write) finds A holding the lock and
+    leaves the mark. A's second round gets a whole 2 s deadline, not the leftover of
+    one shared budget, so it succeeds and no ``.refresh-failed`` blocks the next minute."""
+    import threading
+    import time
+
+    from tests.plugin.conftest import load_guardrails_response
+
+    _stale_cache(codex_env)
+    codex_env.write_config_toml(toml_table(stub_server.url))
+    second_write = threading.Event()
+
+    def respond(_request: Any) -> tuple[int, Any]:
+        threading.Event().wait(1.2)
+        version = "v2" if second_write.is_set() else "v1"
+        return 200, load_guardrails_response([item(1, "s", "Bash")], version=version)
+
+    stub_server.responder = respond
+    command = codex_command("PostToolUse", refresh=True, env=codex_env.env)
+    body = json.dumps(fixture("post_tool_use_mcp_error")).encode()
+    first = subprocess.Popen(
+        ["sh", "-c", command],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=codex_env.project_dir,
+        env=codex_env.env,
+    )
+    first.stdin.write(body)  # type: ignore[union-attr]
+    first.stdin.close()  # type: ignore[union-attr]
+    deadline = time.monotonic() + 5
+    while not stub_server.requests and time.monotonic() < deadline:
+        time.sleep(0.02)
+    second_write.set()
+    second = subprocess.run(
+        ["sh", "-c", command],
+        input=body,
+        capture_output=True,
+        cwd=codex_env.project_dir,
+        env=codex_env.env,
+        check=False,
+    )
+    assert second.returncode == 0 and second.stdout == b""
+    assert first.wait(timeout=20) == 0
+    assert not (codex_env.guardrails_dir / f"{codex_env.context_id}.refresh-failed").exists()
+    assert json.loads(codex_env.cache_path.read_text(encoding="utf-8"))["version"] == "v2"
+
+
+def test_a_successful_session_start_clears_the_refresh_failure(
+    codex_env: CodexEnv, run_codex: RunCodex, stub_server: StubServer
+) -> None:
+    _stale_cache(codex_env)
+    codex_env.write_config_toml(toml_table(stub_server.url))
+    marker = codex_env.guardrails_dir / f"{codex_env.context_id}.refresh-failed"
+    marker.write_text("", encoding="utf-8")
+    stub_server.set_guardrails([item(9, "new one", "Bash", match="x")], version="fresh")
+    run_codex(session_start())
+    assert not marker.exists()
+    _silent(run_codex(fixture("post_tool_use_mcp_error"), refresh=True))
+    assert len(stub_server.requests) == 2, "the refresh is not held back by a stale failure"

@@ -612,26 +612,12 @@ def test_refresh_writes_cache_and_prints_nothing(
     assert result.returncode == 0 and result.stdout == "" and result.stderr == ""
     assert len(stub_server.requests) == 1
     assert json.loads(plugin_env.cache_path.read_text())["version"] == "3f9c1a7b2d4e6f80"
-    lock = plugin_env.state_dir / "refresh.lock"
+    lock = plugin_env.state_dir / f"refresh-{CONTEXT_ID}.lock"
     assert lock.exists() and lock.stat().st_mode & 0o077 == 0, "the lock file stays, 0600"
     assert _lock_is_free(lock), "released when the hook exits"
 
 
-def test_refresh_skips_a_cache_younger_than_5s(
-    plugin_env: PluginEnv, run_hook: RunHook, stub_server: StubServer
-) -> None:
-    stub_server.set_guardrails(STANDARD)
-    plugin_env.write_cache(STANDARD, fetched_at=datetime.now(UTC))
-    body = payload(
-        "PostToolUse", tool_name="mcp__kagura-memory__remember", tool_input={}, tool_response={}
-    )
-    run_hook(body, env=_env(plugin_env, stub_server.url), refresh=True)
-    assert stub_server.requests == []
-
-
-def test_concurrent_refreshes_make_one_request(
-    plugin_env: PluginEnv, stub_server: StubServer
-) -> None:
+def test_concurrent_refreshes_are_coalesced(plugin_env: PluginEnv, stub_server: StubServer) -> None:
     stub_server.set_guardrails(STANDARD)
     stub_server.delay = 0.5  # keep the first fetch in flight while the burst arrives
     command = command_for("PostToolUse", refresh=True)
@@ -639,7 +625,7 @@ def test_concurrent_refreshes_make_one_request(
     plugin_env.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     # An old lock file nobody holds (a crashed holder) is what the six contenders
     # find: with a path-based takeover two of them could both "win" it.
-    lock = plugin_env.state_dir / "refresh.lock"
+    lock = plugin_env.state_dir / f"refresh-{CONTEXT_ID}.lock"
     lock.write_text("")
     old = time.time() - 60
     os.utime(lock, (old, old))
@@ -662,8 +648,10 @@ def test_concurrent_refreshes_make_one_request(
     with ThreadPoolExecutor(max_workers=6) as pool:
         codes = list(pool.map(run, range(6)))
     assert codes == [0] * 6
-    # The flock coalesces the burst: the holder fetches, the others exit without a request.
-    assert len(stub_server.requests) == 1
+    # The flock coalesces the burst: the holder fetches; the others leave a "refresh
+    # wanted" mark and exit, and the holder fetches once more for them (#3126) - a
+    # write during the first fetch is not left out. Never one request per contender.
+    assert 1 <= len(stub_server.requests) <= 3, len(stub_server.requests)
     assert os.stat(lock).st_ino == lock.stat().st_ino and _lock_is_free(lock)
     assert json.loads(plugin_env.cache_path.read_text())["version"] == "3f9c1a7b2d4e6f80"
 
@@ -675,7 +663,7 @@ def test_refresh_lock_is_a_live_flock_not_a_file_age(
     never unlinks or replaces the file, so a holder's lock cannot be removed under it."""
     stub_server.set_guardrails(STANDARD)
     plugin_env.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock = plugin_env.state_dir / "refresh.lock"
+    lock = plugin_env.state_dir / f"refresh-{CONTEXT_ID}.lock"
     body = payload(
         "PostToolUse", tool_name="mcp__kagura-memory__remember", tool_input={}, tool_response={}
     )
@@ -750,3 +738,209 @@ def test_canary_never_leaks_on_any_error_path(
     everything = _all_bytes_under(plugin_env.root)
     assert CANARY_KEY.encode() not in everything
     assert stub_server.url.encode() not in everything
+
+
+# ---------------------------------------------------------------------------
+# #3126: a write after the cached fetch started always leads to a fetch
+# ---------------------------------------------------------------------------
+
+
+def _remember_body() -> dict[str, Any]:
+    return payload(
+        "PostToolUse", tool_name="mcp__kagura-memory__remember", tool_input={}, tool_response={}
+    )
+
+
+def _cached_ids(plugin_env: PluginEnv) -> list[str]:
+    cache = json.loads(plugin_env.cache_path.read_text(encoding="utf-8"))
+    return [entry["memory_id"] for entry in cache["tool_triggered"]]
+
+
+def test_two_writes_three_seconds_apart_both_reach_the_cache(
+    plugin_env: PluginEnv, run_hook: RunHook, stub_server: StubServer
+) -> None:
+    """The first write's refresh fetched G1; the second write, 3 s later, adds G2. The
+    cache is younger than the old 5 s debounce, but it was fetched before the second
+    write, so the second refresh fetches."""
+    env = _env(plugin_env, stub_server.url)
+    g1 = item(1, "first guardrail", "Bash", match="one")
+    g2 = item(2, "second guardrail", "Bash", match="two")
+    stub_server.set_guardrails([g1], version="v1")
+    run_hook(_remember_body(), env=env, refresh=True)
+    assert _cached_ids(plugin_env) == [memory_id(1)]
+    # The first refresh's fetch happened 3 s ago; the second write happens now.
+    plugin_env.write_cache([g1], fetched_at=datetime.now(UTC) - timedelta(seconds=3))
+    stub_server.set_guardrails([g1, g2], version="v2")
+    result = run_hook(_remember_body(), env=env, refresh=True)
+    assert result.returncode == 0 and result.stdout == ""
+    assert _cached_ids(plugin_env) == [memory_id(1), memory_id(2)]
+
+
+@pytest.mark.parametrize(
+    ("fetched_at", "trigger", "now", "needed"),
+    [
+        (99.0, 100.0, 100.5, True),  # fetched before the write: fetch
+        (100.0, 100.0, 100.5, False),  # fetched after the write began: holds it
+        (100.0, 99.5, 100.5, False),
+        (200.0, 100.0, 100.5, True),  # #3126: in the future (clock stepped back): stale
+    ],
+)
+def test_refresh_needed_compares_the_write_with_the_fetch(
+    hook_module: Any, fetched_at: float, trigger: float, now: float, needed: bool
+) -> None:
+    assert hook_module.refresh_needed(fetched_at, trigger, now) is needed
+
+
+def test_a_cache_fetched_in_the_future_does_not_stop_the_refresh(
+    plugin_env: PluginEnv, run_hook: RunHook, stub_server: StubServer
+) -> None:
+    """A clock stepped back leaves a fetched_at in the future (accepted up to 300 s):
+    the refresh fetches anyway."""
+    stub_server.set_guardrails(STANDARD, version="fresh")
+    plugin_env.write_cache(STANDARD, fetched_at=datetime.now(UTC) + timedelta(seconds=120))
+    run_hook(_remember_body(), env=_env(plugin_env, stub_server.url), refresh=True)
+    assert len(stub_server.requests) == 1
+    assert json.loads(plugin_env.cache_path.read_text())["version"] == "fresh"
+
+
+def test_a_refresh_for_another_context_is_not_swallowed(
+    plugin_env: PluginEnv, run_hook: RunHook, stub_server: StubServer
+) -> None:
+    """The lock and the mark are per context: context B's refresh fetches while a
+    refresh for context A holds A's lock."""
+    from tests.plugin.conftest import OTHER_CONTEXT_ID
+
+    stub_server.set_guardrails(STANDARD)
+    plugin_env.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock_a = plugin_env.state_dir / f"refresh-{CONTEXT_ID}.lock"
+    legacy = plugin_env.state_dir / "refresh.lock"
+    fds = []
+    for path in (lock_a, legacy):
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fds.append(fd)
+    try:
+        env = {
+            **_env(plugin_env, stub_server.url),
+            "CLAUDE_PLUGIN_OPTION_CONTEXT_ID": OTHER_CONTEXT_ID,
+        }
+        result = run_hook(_remember_body(), env=env, refresh=True)
+        assert result.returncode == 0 and result.stdout == ""
+    finally:
+        for fd in fds:
+            os.close(fd)
+    assert len(stub_server.requests) == 1
+    assert (plugin_env.guardrails_dir / f"{OTHER_CONTEXT_ID}.json").exists()
+
+
+def test_session_start_does_not_overwrite_a_newer_cache(
+    plugin_env: PluginEnv, run_hook: RunHook, stub_server: StubServer
+) -> None:
+    """SessionStart fetches without the refresh lock; a refresh that wrote newer data
+    while SessionStart's fetch was in flight keeps its cache."""
+    import threading
+
+    stub_server.set_guardrails(STANDARD, version="old")
+    stub_server.delay = 1.0
+    plugin_env.write_cache(STANDARD, fetched_at=datetime.now(UTC) - timedelta(minutes=5))
+
+    def newer_refresh() -> None:
+        threading.Event().wait(0.5)
+        plugin_env.write_cache(STANDARD, fetched_at=datetime.now(UTC), version="newer")
+
+    writer = threading.Thread(target=newer_refresh)
+    writer.start()
+    _start(plugin_env, run_hook, stub_server.url)
+    writer.join()
+    assert json.loads(plugin_env.cache_path.read_text())["version"] == "newer"
+
+
+def test_session_start_honours_a_refresh_left_wanted(
+    plugin_env: PluginEnv, run_hook: RunHook, stub_server: StubServer
+) -> None:
+    """A refresh asked for after the cache was fetched (a mark nobody fetched for) makes
+    SessionStart fetch although the cache is under a minute old. The mark's time is
+    read from its content, not from the file's mtime."""
+    stub_server.set_guardrails(STANDARD, version="fresh")
+    plugin_env.write_cache(STANDARD, fetched_at=datetime.now(UTC) - timedelta(seconds=10))
+    plugin_env.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    mark = plugin_env.state_dir / f"refresh-{CONTEXT_ID}.wanted"
+    mark.write_text(json.dumps({"at": time.time() - 5}), encoding="utf-8")
+    os.chmod(mark, 0o600)
+    old = time.time() - 3600
+    os.utime(mark, (old, old))  # an mtime that says nothing (1 s or skewed clocks)
+    _start(plugin_env, run_hook, stub_server.url)
+    assert len(stub_server.requests) == 1
+    assert json.loads(plugin_env.cache_path.read_text())["version"] == "fresh"
+
+
+def test_name_resolution_is_bounded_by_the_deadline(
+    hook_module: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """getaddrinfo is not bounded by a socket timeout; the fetch gives it the deadline."""
+    import socket
+
+    def slow(*_args: Any, **_kwargs: Any) -> Any:
+        time.sleep(3)
+        raise OSError("too late")
+
+    monkeypatch.setattr(socket, "getaddrinfo", slow)
+    url = hook_module.parse_server_url("https://slow-resolver.example/mcp")
+    started = time.monotonic()
+    raw, stage = hook_module.post_tools_call(url, "Bearer x", "load_guardrails", {}, "ua", 0.5)
+    elapsed = time.monotonic() - started
+    assert raw is None and stage in ("dns", "connect")
+    assert elapsed < 1.5, elapsed
+
+
+def test_concurrent_claude_refreshes_end_with_the_later_write(
+    plugin_env: PluginEnv, stub_server: StubServer
+) -> None:
+    """Refresh A is fetching (the server answers after 1 s with G1 only) when a second
+    write adds G2 and its refresh B finds A holding the lock. B leaves a "refresh wanted"
+    mark; A, done, sees it is newer than its fetch and fetches again: G2 is cached."""
+    import threading
+
+    g1 = item(1, "first guardrail", "Bash", match="one")
+    g2 = item(2, "second guardrail", "Bash", match="two")
+    from tests.plugin.conftest import load_guardrails_response
+
+    second_write = threading.Event()
+
+    def respond(_request: Any) -> tuple[int, Any]:
+        if not second_write.is_set():
+            threading.Event().wait(1.0)
+            return 200, load_guardrails_response([g1], version="v1")
+        return 200, load_guardrails_response([g1, g2], version="v2")
+
+    stub_server.responder = respond
+    command = command_for("PostToolUse", refresh=True)
+    env = _env(plugin_env, stub_server.url)
+    body = json.dumps(_remember_body()).encode()
+    first = subprocess.Popen(
+        ["sh", "-c", command],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=plugin_env.project_dir,
+        env=env,
+    )
+    first.stdin.write(body)  # type: ignore[union-attr]
+    first.stdin.close()  # type: ignore[union-attr]
+    deadline = time.monotonic() + 5
+    while not stub_server.requests and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert stub_server.requests, "refresh A is fetching"
+    second_write.set()  # the second write is committed; its refresh starts now
+    second = subprocess.run(
+        ["sh", "-c", command],
+        input=body,
+        capture_output=True,
+        cwd=plugin_env.project_dir,
+        env=env,
+        check=False,
+    )
+    assert second.returncode == 0 and second.stdout == b""
+    assert first.wait(timeout=20) == 0
+    assert first.stdout.read() == b""  # type: ignore[union-attr]
+    assert _cached_ids(plugin_env) == [memory_id(1), memory_id(2)]
