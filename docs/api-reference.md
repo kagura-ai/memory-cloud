@@ -908,7 +908,7 @@ Update a context. All fields are optional.
 | `usage_guide` | string | No | The owner's notes on what the context holds and how it is organised (returned to AI clients as data, not instructions) |
 | `is_private` | boolean | No | Privacy setting (owner-only) |
 | `is_public` | boolean | No | Public API access flag (owner-only) |
-| `resource_id` | string | No | Resource ID for public contexts (owner-only) |
+| `resource_id` | string | No | Resource ID for public contexts (owner-only). Changing or clearing a context's resource ID (unpublishing clears it) revokes every token of the old ID, whoever minted it; so does deleting the context. Setting an ID no live context holds revokes any token still active on it |
 | `is_locked` | boolean | No | Lock to prevent deletion (owner-only) |
 | `sleep_mode` | string | No | Sleep maintenance mode: `full`, `edges_only`, or `skip` (owner-only) |
 
