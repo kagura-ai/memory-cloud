@@ -421,6 +421,27 @@ async def test_replacing_a_turn_at_a_full_pool(world: TurnWorld, available) -> N
     assert await _counters(world, ws) == (0, 1)
 
 
+async def test_the_plugin_send_creates_then_replaces_one_turn(world: TurnWorld, available) -> None:
+    """#3124: the plugin hook sends every turn as ``update_memory(external_id=...)``.
+    The first call (no row yet) creates a stored turn; the same call again - a
+    retry whose answer was lost, or the turn grown - replaces it: one live turn."""
+    owner, ws, ctx = await _setup(world, on=True)
+    fields = {
+        "external_id": "5f0c2d1e:3",
+        "summary": "Conversation turn 3: What does the new helper return?",
+        "type": "conversation",
+    }
+    first = await _update(world, owner, ctx, content="User:\nq\n\nAssistant:\na", **fields)
+    assert first.operation == "created"
+    second = await _update(world, owner, ctx, content="User:\nq\n\nAssistant:\na b", **fields)
+    assert second.operation == "replaced"
+    live = [r for r in await _rows(world, ctx) if r.deleted_at is None]
+    assert [(r.id, r.source, r.content) for r in live] == [
+        (second.memory_id, TURN_SOURCE, "User:\nq\n\nAssistant:\na b")
+    ]
+    assert await _counters(world, ws) == (0, 1)
+
+
 # ---------------------------------------------------------------- 41
 
 

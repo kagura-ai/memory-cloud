@@ -9,6 +9,13 @@ render budget. The Claude adapter lives here; the Codex adapter is
 ``_codex_adapter.py`` next to this file, loaded lazily by path and only for
 ``--client codex`` (absent -> silent exit).
 
+Stored conversation turns (#3124): ``Stop`` and ``UserPromptSubmit`` events, and
+any event of a handler that passes ``--turns``, are handed to ``_turns.py`` next
+to this file, loaded by path the same way and only for those, so the tool-event
+hot path never loads it. It reuses this
+file's resolution, ``State`` directories and ``post_tools_call``; its contract
+is ``docs/mcp-tools.md`` "Stored conversation turns" (Hook contract).
+
 Contract: ``docs/mcp-tools.md`` section "Tool guardrails" (cache format,
 matching rules, client adapters table). Every failure path exits 0 with empty
 stdout and at most one stderr line that names a stage or a field, never a value.
@@ -129,6 +136,8 @@ ENDPOINT_FETCH_REASON = "no guardrails fetched"
 UNREACHABLE_REASON = "server unreachable"
 
 TOOL_EVENTS = {"PreToolUse": "pre", "PostToolUse": "result", "PostToolUseFailure": "result"}
+# #3124: the events ``_turns.py`` handles (stored conversation turns).
+TURN_EVENTS = ("Stop", "UserPromptSubmit")
 KNOWN_ON = ("pre", "result")
 KNOWN_ACTIONS = ("inform", "block")
 RESET_SOURCES = ("clear", "compact")
@@ -815,6 +824,10 @@ class State:
             self.marker_path("inform", memory_id)
         )
 
+    def ensure_private(self, *leaves: str) -> bool:
+        """``_ensure_chain`` for a sibling module (#3124: the turn state directory)."""
+        return self._ensure_chain(*leaves)
+
     def _ensure_chain(self, *leaves: str) -> bool:
         """Every directory we own on the way down is private, not only the leaf.
 
@@ -1154,11 +1167,34 @@ def prune_state(guardrails_dir: str, now_ts: float) -> None:
 def fetch_guardrails(
     url: UrlParts, authorization: str, context_id: str, user_agent: str, deadline_s: float
 ) -> tuple[dict[str, Any] | None, str]:
-    """POST one ``tools/call load_guardrails``; ``(result, "ok")`` or ``(None, <stage>)``.
+    """POST one ``tools/call load_guardrails``; ``(result, "ok")`` or ``(None, <stage>)``."""
+    raw, stage = post_tools_call(
+        url,
+        authorization,
+        "load_guardrails",
+        {"context_id": context_id, "max_chars": FETCH_MAX_CHARS},
+        user_agent,
+        deadline_s,
+    )
+    if raw is None:
+        return None, stage
+    return parse_tools_call_envelope(raw)
 
-    ``http.client`` never follows a redirect, so any 3xx is a plain non-200
-    failure and ``Location`` is never read. Nothing about the request or the
-    response is ever printed.
+
+def post_tools_call(
+    url: UrlParts,
+    authorization: str,
+    tool: str,
+    arguments: dict[str, Any],
+    user_agent: str,
+    deadline_s: float,
+) -> tuple[bytes | None, str]:
+    """POST one stateless ``tools/call``; ``(body, "ok")`` or ``(None, <stage>)``.
+
+    The only network code of the hook (the guardrail fetch and, #3124, the
+    turn hook's two calls). ``http.client`` never follows a redirect, so any
+    3xx is a plain non-200 failure and ``Location`` is never read. Nothing
+    about the request or the response is ever printed.
     """
     import http.client
     import socket
@@ -1171,22 +1207,23 @@ def fetch_guardrails(
             "id": 1,
             "method": "tools/call",
             "params": {
-                "name": "load_guardrails",
-                "arguments": {"context_id": context_id, "max_chars": FETCH_MAX_CHARS},
+                "name": tool,
+                "arguments": arguments,
                 "_meta": {
                     "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
                     "io.modelcontextprotocol/clientCapabilities": {},
                 },
             },
-        }
-    ).encode("utf-8")
+        },
+        ensure_ascii=False,
+    ).encode("utf-8", "replace")  # a lone surrogate from a transcript must not raise
     headers = {
         "Authorization": authorization,
         "Content-Type": "application/json",
         "Accept": "application/json",
         "MCP-Protocol-Version": PROTOCOL_VERSION,
         "Mcp-Method": "tools/call",
-        "Mcp-Name": "load_guardrails",
+        "Mcp-Name": tool,
         "User-Agent": user_agent,
     }
     connect_timeout = min(CONNECT_TIMEOUT_S, deadline_s)
@@ -1229,7 +1266,7 @@ def fetch_guardrails(
             conn.close()
         except Exception:  # noqa: BLE001, S110 - closing a half-open socket may raise anything
             pass  # the outcome was decided above; a close failure changes nothing
-    return parse_tools_call_envelope(raw)
+    return raw, "ok"
 
 
 def parse_tools_call_envelope(raw: bytes) -> tuple[dict[str, Any] | None, str]:
@@ -1653,6 +1690,7 @@ def run_adapter(
 ) -> int:
     """Dispatch one hook invocation for ``adapter``; always returns 0."""
     refresh = "--refresh" in argv[1:]
+    turns = "--turns" in argv[1:]
     text = _read_stdin(stdin)
     if refresh:
         return handle_refresh(adapter, env)
@@ -1665,10 +1703,25 @@ def run_adapter(
     if not isinstance(event, dict):
         return 0
     event_name = event.get("hook_event_name")
+    if turns:
+        # #3124: a turn-hook handler of its own (Codex SessionStart reads the
+        # store_turns setting there, next to the guardrail handler).
+        return handle_turn_event(adapter, event, env, started)
     if event_name == "SessionStart":
         return handle_session_start(adapter, event, env, stdout)
     if event_name in TOOL_EVENTS:
         return handle_tool_event(adapter, event, env, stdout, started)
+    if event_name in TURN_EVENTS:
+        return handle_turn_event(adapter, event, env, started)
+    return 0
+
+
+def handle_turn_event(adapter: Any, event: dict[str, Any], env: Any, started: float) -> int:
+    """#3124: hand a ``Stop`` / ``UserPromptSubmit`` event to ``_turns.py``; prints nothing."""
+    module = _load_sibling("_turns.py", "_kagura_turns")
+    if module is None:
+        return 0
+    module.handle(_this_module(), adapter, event, env, started)
     return 0
 
 
@@ -1683,19 +1736,25 @@ def _this_module() -> Any:
     return module
 
 
-def _load_codex_adapter() -> Any:
-    """Load ``_codex_adapter.py`` next to this file by path (``-I`` leaves it off ``sys.path``)."""
+def _load_sibling(filename: str, module_name: str) -> Any:
+    """Load ``filename`` next to this file by path (``-I`` leaves it off ``sys.path``)."""
     import importlib.util
 
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_codex_adapter.py")
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
     if not os.path.isfile(path):
         return None
-    spec = importlib.util.spec_from_file_location("_codex_adapter", path)
+    spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
         return None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.make_adapter(_this_module())
+    return module
+
+
+def _load_codex_adapter() -> Any:
+    """The Codex adapter from ``_codex_adapter.py``, or ``None`` when the file is absent."""
+    module = _load_sibling("_codex_adapter.py", "_codex_adapter")
+    return None if module is None else module.make_adapter(_this_module())
 
 
 def _client_from_argv(argv: list[str]) -> str:

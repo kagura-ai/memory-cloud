@@ -184,13 +184,29 @@ Report `context_name`, `tool_triggered_total_available` (the tool guardrails) an
 it. `0` tool guardrails is a valid, connected answer: the context has no `details.tool_trigger`
 memories yet.
 
+**Stored conversation turns.** The same `get_context_info` reply says whether the plugin's hooks
+send finished turns to this context ([#3124](https://github.com/kagura-ai/memory-cloud/issues/3124);
+Claude Code: the `Stop` hook; Codex: `SessionStart` + `UserPromptSubmit` + `Stop`). Report `context.store_turns`:
+
+| `context.store_turns` | Meaning |
+|---|---|
+| **absent** | the context does not store turns: the hooks send nothing and make no write call |
+| `send: true` | the hooks store every finished turn (the user's message and the assistant's reply) here as a `conversation` memory, kept `retention_days` days |
+| `send: false` | on but paused (`reason`: `deployment` or `plan`): nothing is sent |
+
+There is nothing to configure per harness: the context setting decides. It is turned on only in
+the web UI, by the context's owner, in the **Settings** tab of a private context (a notice explains
+what is stored); turning it off works there or with `update_context(store_turns=false)`. This
+skill never changes it — not in setup mode, not when the user asks it to turn it on: name the
+Settings tab instead.
+
 If the Kagura MCP tools are not loaded in this session at all — the entry is new, unapproved or
 disconnected — say `MCP not verified — the Kagura tools are not loaded in this session` and name the
 restart or sign-in that loads them. Never fall back to calling the server with a credential.
 
 ### A5. Report
 
-One block. The core contributes three rows; the harness adapter adds its own around them (Claude
+One block. The core contributes four rows; the harness adapter adds its own around them (Claude
 Code: B7 has the full block).
 
 ```
@@ -198,6 +214,7 @@ Code: B7 has the full block).
   Lane         hooks — guardrails=off on the MCP URL — yes
   MCP          get_context_info: guardrails absent (hooks lane) — load_guardrails: 7 tool guardrails, 2 pinned
                — or, with no context: verification not possible until a context exists
+  Turns        not stored — or: stored (send), 30 days — or: on, paused (plan)
 ```
 
 Then the remaining manual steps, if any: the CLI install and login (A1), the context to create (A2),
@@ -396,7 +413,7 @@ Report, as a block:
   carries the hooks: write the marketplace name `claude plugin list` shows to
   `<values dir>/marketplace`, run B0's check, then
   `claude plugin details "kagura-memory@$(cat "<values dir>/marketplace")"` — the inventory line
-  `Hooks (4)  SessionStart, PreToolUse, PostToolUse, PostToolUseFailure`. Uninstall the other.
+  `Hooks (5)  SessionStart, PreToolUse, PostToolUse, PostToolUseFailure, Stop`. Uninstall the other.
 - **CLI-written hooks** — `kagura setup claude` also adds its **own** `kagura recall` (SessionStart)
   and `kagura remember` (PostToolUse) hooks to the project's `.claude/settings.json`, and
   `/kagura-recall` / `/kagura-remember` commands under `.claude/commands/`. They sync memories; they
@@ -687,7 +704,7 @@ Silence is this plugin's failure mode — a misconfiguration looks exactly like 
 guardrails. In order:
 
 1. `claude plugin details "kagura-memory@$(cat "<values dir>/marketplace")"` (B1: the name checked
-   by B0) — does the install that Claude Code uses list `Hooks (4)`?
+   by B0) — does the install that Claude Code uses list `Hooks (5)`?
 2. `ls "$HOME/.claude/plugins/data/"kagura-memory-*/guardrails/` — a `<context_id>.json` means a
    session-start fetch has succeeded at least once.
 3. A4 — does the server have tool guardrails for this context at all?
@@ -698,18 +715,19 @@ guardrails. In order:
 
 ### B7. Report rows
 
-The full Claude Code block — B1–B5 rows around A5's three:
+The full Claude Code block — B1–B5 rows around A5's four:
 
 ```
 Kagura Memory setup
   MCP entry    kagura-memory — project (.mcp.json) — CLI profile (kagura-mcp --profile default --guardrails off --tool-profile core)
   Upstream     https://<host>/mcp?guardrails=off&profile=core — guardrails from --guardrails, profile from --tool-profile (profile default: https://<host>/mcp, which lists the core profile)
   Shadowed     user (~/.claude.json) — OAuth — https://<host>/mcp
-  Plugin       kagura-memory@kagura-memory-cloud 0.74.0 — Hooks (4)
+  Plugin       kagura-memory@kagura-memory-cloud 0.74.0 — Hooks (5)
   server_url   https://<host>/mcp (https://<host>/mcp?context=<uuid> when the MCP URL carries context=)
   context      <name> (<uuid>)
   Lane         hooks — guardrails=off on the MCP URL — yes
   MCP          get_context_info: guardrails absent (hooks lane) — load_guardrails: 7 tool guardrails, 2 pinned
+  Turns        not stored
   Endpoint     401 — endpoint reachable, credentials required
   Hooks        fetched 7 tool guardrails for <name>
 ```

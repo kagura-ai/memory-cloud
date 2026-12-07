@@ -223,9 +223,16 @@ def hook_commands() -> dict[str, list[dict[str, Any]]]:
     return out
 
 
-def command_for(event: str, *, refresh: bool = False) -> str:
+def command_for(event: str, *, refresh: bool = False, turns: bool = False) -> str:
     handlers = hook_commands()[event]
-    wanted = [h for h in handlers if bool(h.get("async")) is refresh]
+    # #3124: the Stop and SessionStart --turns handlers are async too; only the
+    # refresh handler passes --refresh, only the turn-setting read passes --turns.
+    wanted = [
+        h
+        for h in handlers
+        if h["command"].endswith(" --refresh") is refresh
+        and h["command"].endswith(" --turns") is turns
+    ]
     assert len(wanted) == 1, (event, refresh, handlers)
     return wanted[0]["command"]
 
@@ -236,12 +243,14 @@ def command_for(event: str, *, refresh: bool = False) -> str:
 CLAUDE_PATH_VARIABLES = ("CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR")
 
 
-def claude_command(event: str, *, refresh: bool = False, env: dict[str, str] | None = None) -> str:
+def claude_command(
+    event: str, *, refresh: bool = False, env: dict[str, str] | None = None, turns: bool = False
+) -> str:
     """The handler command as Claude Code hands it to ``sh -c``: ``${KEY}`` replaced
     textually for every path variable present in ``env``. The command names
     ``$CLAUDE_PLUGIN_ROOT`` without braces, so this pass changes nothing and the shell
     expands the exported variable instead."""
-    command = command_for(event, refresh=refresh)
+    command = command_for(event, refresh=refresh, turns=turns)
     for key in CLAUDE_PATH_VARIABLES:
         value = (env or {}).get(key)
         if value is not None:
@@ -285,6 +294,7 @@ def run_hook(plugin_env: PluginEnv) -> RunHook:
         refresh: bool = False,
         cwd: Path | None = None,
         timeout: float = 30,
+        turns: bool = False,
     ) -> HookResult:
         if isinstance(body, dict):
             event = event or body["hook_event_name"]
@@ -295,7 +305,7 @@ def run_hook(plugin_env: PluginEnv) -> RunHook:
             data = body
         assert event is not None
         run_env = env if env is not None else plugin_env.env
-        command = claude_command(event, refresh=refresh, env=run_env)
+        command = claude_command(event, refresh=refresh, env=run_env, turns=turns)
         proc = subprocess.run(
             ["sh", "-c", command],
             input=data,
@@ -375,6 +385,9 @@ class StubServer:
     extra_headers: dict[str, str] = field(default_factory=dict)
     hang: bool = False
     delay: float = 0.0
+    # #3124: per-request answers - ``responder(request_json) -> (status, body)``;
+    # when set it wins over ``status`` / ``response`` / ``raw_body``.
+    responder: Callable[[Any], tuple[int, Any]] | None = None
     _server: http.server.ThreadingHTTPServer | None = None
     _thread: threading.Thread | None = None
 
@@ -421,11 +434,15 @@ class StubServer:
                     return
                 if stub.delay:
                     threading.Event().wait(stub.delay)
-                if stub.raw_body is not None:
+                status = stub.status
+                if stub.responder is not None:
+                    status, answer = stub.responder(json.loads(body.decode("utf-8")))
+                    payload_bytes = json.dumps(answer).encode("utf-8")
+                elif stub.raw_body is not None:
                     payload_bytes = stub.raw_body
                 else:
                     payload_bytes = json.dumps(stub.response or {}).encode("utf-8")
-                self.send_response(stub.status)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(payload_bytes)))
                 for key, value in stub.extra_headers.items():

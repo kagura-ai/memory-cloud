@@ -153,7 +153,7 @@ def test_claude_plugin_hooks_path_resolves_and_names_the_shared_script() -> None
 # event, the matcher and the handler config), which sends every user back through
 # ``/hooks`` before the hooks run again. Bump this constant only on purpose; the failing
 # assertion prints the new hash.
-HOOKS_JSON_SHA256 = "f64dde5a8224e34ee4e88bf62627a34896e7893a47d124776bd20e757da4cd32"
+HOOKS_JSON_SHA256 = "90032e14f5351065b32f7384fc94044a8c15963d5174d0208b5706a57e69d6f4"
 
 # The Codex form of the sh guard (decisions §2.2): absolute interpreter outside ``$PWD``,
 # ``-I -S``, the script under ``$PLUGIN_ROOT`` — the variable Codex exports to the hook
@@ -216,7 +216,14 @@ def test_codex_hooks_file_sha256_is_pinned() -> None:
 def test_codex_hooks_file_shape() -> None:
     data = _codex_hooks()
     assert set(data) <= {"description", "hooks"}
-    assert set(data["hooks"]) == {"SessionStart", "PreToolUse", "PostToolUse"}
+    # #3124: UserPromptSubmit + Stop send stored conversation turns.
+    assert set(data["hooks"]) == {
+        "SessionStart",
+        "PreToolUse",
+        "PostToolUse",
+        "UserPromptSubmit",
+        "Stop",
+    }
     assert "trust hash" in data["description"] and "SHA-256" in data["description"]
     for event, matcher, handler in _codex_handlers():
         assert handler["type"] == "command", event
@@ -224,13 +231,15 @@ def test_codex_hooks_file_shape() -> None:
         assert isinstance(handler["timeout"], int) and 0 < handler["timeout"] <= 10, event
         assert "additionalContextLimit" not in handler, event
         assert "args" not in handler and "${user_config" not in handler["command"]
-        expected = CODEX_GUARD_COMMAND + (" --refresh" if handler.get("async") else "")
-        assert handler["command"] == expected, (event, matcher)
+        refresh = handler.get("async") and event == "PostToolUse"
+        turns = event == "SessionStart" and "statusMessage" not in handler
+        suffix = " --refresh" if refresh else " --turns" if turns else ""
+        assert handler["command"] == CODEX_GUARD_COMMAND + suffix, (event, matcher)
         assert '"$PLUGIN_ROOT/hooks/kagura_guardrails.py"' in handler["command"]
         assert "${" not in handler["command"], "Codex would substitute it textually"
         if "async" in handler:
             assert isinstance(handler["async"], bool), event
-        if event == "SessionStart":
+        if event == "SessionStart" and not turns:
             assert matcher is None
             assert handler["statusMessage"] == "Loading Kagura Memory guardrails"
         else:
@@ -243,15 +252,27 @@ def test_codex_hooks_timeouts_and_matchers() -> None:
     by_event: dict[str, list[tuple[str | None, dict]]] = {}
     for event, matcher, handler in handlers:
         by_event.setdefault(event, []).append((matcher, handler))
-    assert [h["timeout"] for _, h in by_event["SessionStart"]] == [5]
+    # #3124: the guardrail handler, then the turn hook's setting read (--turns); Codex
+    # runs the handlers of one event concurrently (engine/dispatcher.rs).
+    assert [h["timeout"] for _, h in by_event["SessionStart"]] == [5, 5]
+    assert [h["command"].endswith(" --turns") for _, h in by_event["SessionStart"]] == [False, True]
     assert [(m, h["timeout"]) for m, h in by_event["PreToolUse"]] == [("*", 5)]
     post = by_event["PostToolUse"]
     assert len(post) == 2
     assert post[0][0] == "*" and post[0][1]["timeout"] == 5 and not post[0][1].get("async")
     assert post[1][0] == REFRESH_MATCHER
     assert post[1][1]["async"] is True and post[1][1]["timeout"] == 10
-    async_handlers = [h for _, _, h in handlers if h.get("async") is True]
-    assert len(async_handlers) == 1 and async_handlers[0]["command"].endswith(" --refresh")
+    # #3124: the turn hooks are synchronous, without a matcher, under a 5 s timeout
+    # the module's own budgets (4 s, 1 s for UserPromptSubmit) stay inside. Codex
+    # 0.145.0-0.147.x skip an async hook ("async hooks are not supported yet").
+    for event in ("UserPromptSubmit", "Stop"):
+        assert len(by_event[event]) == 1, event
+        matcher, handler = by_event[event][0]
+        assert matcher is None and "async" not in handler and handler["timeout"] == 5
+        assert handler["command"] == CODEX_GUARD_COMMAND
+    async_handlers = [(e, h) for e, _, h in handlers if h.get("async") is True]
+    assert [e for e, _ in async_handlers] == ["PostToolUse"]
+    assert async_handlers[0][1]["command"].endswith(" --refresh")
 
 
 def test_refresh_matcher_is_a_regex_for_codex_and_compiles() -> None:

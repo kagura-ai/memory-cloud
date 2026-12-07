@@ -1,0 +1,12 @@
+{
+  "session_id": "5f0c2d1e-8a7b-4c3d-9e2f-1a0b9c8d7e6f",
+  "prompt_id": "7e3ad5bd-4444-4c3d-9e2f-000000000004",
+  "transcript_path": "/home/user/.claude/projects/-home-user-project/5f0c2d1e-8a7b-4c3d-9e2f-1a0b9c8d7e6f.jsonl",
+  "cwd": "/home/user/project",
+  "permission_mode": "default",
+  "hook_event_name": "Stop",
+  "stop_hook_active": false,
+  "last_assistant_message": "The background build finished.",
+  "background_tasks": [],
+  "session_crons": []
+}
