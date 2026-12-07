@@ -617,21 +617,7 @@ def test_refresh_writes_cache_and_prints_nothing(
     assert _lock_is_free(lock), "released when the hook exits"
 
 
-def test_refresh_skips_a_cache_younger_than_5s(
-    plugin_env: PluginEnv, run_hook: RunHook, stub_server: StubServer
-) -> None:
-    stub_server.set_guardrails(STANDARD)
-    plugin_env.write_cache(STANDARD, fetched_at=datetime.now(UTC))
-    body = payload(
-        "PostToolUse", tool_name="mcp__kagura-memory__remember", tool_input={}, tool_response={}
-    )
-    run_hook(body, env=_env(plugin_env, stub_server.url), refresh=True)
-    assert stub_server.requests == []
-
-
-def test_concurrent_refreshes_make_one_request(
-    plugin_env: PluginEnv, stub_server: StubServer
-) -> None:
+def test_concurrent_refreshes_are_coalesced(plugin_env: PluginEnv, stub_server: StubServer) -> None:
     stub_server.set_guardrails(STANDARD)
     stub_server.delay = 0.5  # keep the first fetch in flight while the burst arrives
     command = command_for("PostToolUse", refresh=True)
@@ -662,8 +648,10 @@ def test_concurrent_refreshes_make_one_request(
     with ThreadPoolExecutor(max_workers=6) as pool:
         codes = list(pool.map(run, range(6)))
     assert codes == [0] * 6
-    # The flock coalesces the burst: the holder fetches, the others exit without a request.
-    assert len(stub_server.requests) == 1
+    # The flock coalesces the burst: the holder fetches; the others leave a "refresh
+    # wanted" mark and exit, and the holder fetches once more for them (#3126) - a
+    # write during the first fetch is not left out. Never one request per contender.
+    assert 1 <= len(stub_server.requests) <= 3, len(stub_server.requests)
     assert os.stat(lock).st_ino == lock.stat().st_ino and _lock_is_free(lock)
     assert json.loads(plugin_env.cache_path.read_text())["version"] == "3f9c1a7b2d4e6f80"
 
@@ -750,3 +738,102 @@ def test_canary_never_leaks_on_any_error_path(
     everything = _all_bytes_under(plugin_env.root)
     assert CANARY_KEY.encode() not in everything
     assert stub_server.url.encode() not in everything
+
+
+# ---------------------------------------------------------------------------
+# #3126: a write after the cached fetch started always leads to a fetch
+# ---------------------------------------------------------------------------
+
+
+def _remember_body() -> dict[str, Any]:
+    return payload(
+        "PostToolUse", tool_name="mcp__kagura-memory__remember", tool_input={}, tool_response={}
+    )
+
+
+def _cached_ids(plugin_env: PluginEnv) -> list[str]:
+    cache = json.loads(plugin_env.cache_path.read_text(encoding="utf-8"))
+    return [entry["memory_id"] for entry in cache["tool_triggered"]]
+
+
+def test_two_writes_three_seconds_apart_both_reach_the_cache(
+    plugin_env: PluginEnv, run_hook: RunHook, stub_server: StubServer
+) -> None:
+    """The first write's refresh fetched G1; the second write, 3 s later, adds G2. The
+    cache is younger than the old 5 s debounce, but it was fetched before the second
+    write, so the second refresh fetches."""
+    env = _env(plugin_env, stub_server.url)
+    g1 = item(1, "first guardrail", "Bash", match="one")
+    g2 = item(2, "second guardrail", "Bash", match="two")
+    stub_server.set_guardrails([g1], version="v1")
+    run_hook(_remember_body(), env=env, refresh=True)
+    assert _cached_ids(plugin_env) == [memory_id(1)]
+    # The first refresh's fetch happened 3 s ago; the second write happens now.
+    plugin_env.write_cache([g1], fetched_at=datetime.now(UTC) - timedelta(seconds=3))
+    stub_server.set_guardrails([g1, g2], version="v2")
+    result = run_hook(_remember_body(), env=env, refresh=True)
+    assert result.returncode == 0 and result.stdout == ""
+    assert _cached_ids(plugin_env) == [memory_id(1), memory_id(2)]
+
+
+def test_a_cache_fetched_after_the_write_is_not_fetched_again(
+    plugin_env: PluginEnv, run_hook: RunHook, stub_server: StubServer
+) -> None:
+    """The debounce that stays: data fetched after this write started already holds it."""
+    stub_server.set_guardrails(STANDARD)
+    plugin_env.write_cache(STANDARD, fetched_at=datetime.now(UTC) + timedelta(seconds=2))
+    run_hook(_remember_body(), env=_env(plugin_env, stub_server.url), refresh=True)
+    assert stub_server.requests == []
+
+
+def test_concurrent_claude_refreshes_end_with_the_later_write(
+    plugin_env: PluginEnv, stub_server: StubServer
+) -> None:
+    """Refresh A is fetching (the server answers after 1 s with G1 only) when a second
+    write adds G2 and its refresh B finds A holding the lock. B leaves a "refresh wanted"
+    mark; A, done, sees it is newer than its fetch and fetches again: G2 is cached."""
+    import threading
+
+    g1 = item(1, "first guardrail", "Bash", match="one")
+    g2 = item(2, "second guardrail", "Bash", match="two")
+    from tests.plugin.conftest import load_guardrails_response
+
+    second_write = threading.Event()
+
+    def respond(_request: Any) -> tuple[int, Any]:
+        if not second_write.is_set():
+            threading.Event().wait(1.0)
+            return 200, load_guardrails_response([g1], version="v1")
+        return 200, load_guardrails_response([g1, g2], version="v2")
+
+    stub_server.responder = respond
+    command = command_for("PostToolUse", refresh=True)
+    env = _env(plugin_env, stub_server.url)
+    body = json.dumps(_remember_body()).encode()
+    first = subprocess.Popen(
+        ["sh", "-c", command],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=plugin_env.project_dir,
+        env=env,
+    )
+    first.stdin.write(body)  # type: ignore[union-attr]
+    first.stdin.close()  # type: ignore[union-attr]
+    deadline = time.monotonic() + 5
+    while not stub_server.requests and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert stub_server.requests, "refresh A is fetching"
+    second_write.set()  # the second write is committed; its refresh starts now
+    second = subprocess.run(
+        ["sh", "-c", command],
+        input=body,
+        capture_output=True,
+        cwd=plugin_env.project_dir,
+        env=env,
+        check=False,
+    )
+    assert second.returncode == 0 and second.stdout == b""
+    assert first.wait(timeout=20) == 0
+    assert first.stdout.read() == b""  # type: ignore[union-attr]
+    assert _cached_ids(plugin_env) == [memory_id(1), memory_id(2)]

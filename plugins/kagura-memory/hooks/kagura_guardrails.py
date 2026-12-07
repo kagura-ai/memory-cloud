@@ -67,7 +67,9 @@ FETCH_DEADLINE_S = 4.0
 CONNECT_TIMEOUT_S = 1.5
 CACHE_FRESH_S = 60.0
 FAIL_MARKER_S = 60.0
-REFRESH_MIN_AGE_S = 5.0
+# A refresh fetches again while refreshes that lost the lock ask for it, at
+# most this many times (#3126).
+REFRESH_MAX_FETCHES = 3
 TOOL_EVENT_MAX_AGE_S = 7 * 86400.0
 FALLBACK_MAX_AGE_S = 24 * 3600.0
 FUTURE_SKEW_S = 300.0
@@ -901,6 +903,18 @@ def _try_lock(fd: int) -> bool:
     return True
 
 
+def _unlock(fd: int) -> None:
+    """Release the ``flock`` taken by ``_try_lock``; closing the fd releases it too."""
+    try:
+        import fcntl
+    except ImportError:  # no flock on this platform (win32): nothing was taken
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass  # the close in the caller's finally releases it in any case
+
+
 def match_items(
     items: list[dict[str, Any]],
     on: str,
@@ -1575,6 +1589,17 @@ def _system_message(messages: list[str]) -> str:
 
 
 def handle_refresh(adapter: Any, env: Any) -> int:
+    """Refresh the cache after a ``remember`` / ``update_memory`` / ``forget`` call.
+
+    The write this refresh follows was committed before the hook started, so a
+    cache whose fetch started after that moment already holds it, and anything
+    older is fetched again (#3126; a fixed minimum age used to skip a second
+    write within 5 s). One refresh fetches at a time per data directory; one
+    that finds the lock held leaves a "refresh wanted" mark, and the holder,
+    once its fetch is written, fetches again when the mark is newer than its
+    fetch's start - so a write during a fetch is never left out.
+    """
+    trigger = time.time()
     resolution = adapter.resolve(env)
     config = resolution.config
     if config is None:
@@ -1582,16 +1607,19 @@ def handle_refresh(adapter: Any, env: Any) -> int:
     if not ensure_dir(config.guardrails_dir):
         _debug("guardrails dir")
         return 0
-    now = now_utc()
-    old = load_cache(config.cache_path, config.context_id, now, None)
-    if old is not None and old.age_seconds < REFRESH_MIN_AGE_S:
+    old = load_cache(config.cache_path, config.context_id, now_utc(), None)
+    # ``fetched_at`` is the fetch's start, truncated to the second: never later
+    # than the real start, so this only skips data fetched after the write.
+    if old is not None and old.fetched_at.timestamp() >= trigger:
         return 0
     # #3126: an adapter whose refresh handler runs synchronously (Codex: before
-    # 0.148.0 it skips async hooks) sets a shorter deadline, and a failed refresh
-    # is not retried for 60 s, so an unreachable server_url costs one short wait
-    # a minute, not one per memory write. The marker is the refresh's own:
-    # SessionStart keeps fetching as before.
+    # 0.148.0 it skips async hooks) sets a shorter deadline for the whole
+    # refresh, and a failed refresh is not retried for 60 s, so an unreachable
+    # server_url costs one short wait a minute, not one per memory write. The
+    # marker is the refresh's own: SessionStart keeps fetching as before.
     deadline = getattr(adapter, "refresh_deadline_s", None)
+    budget_s = deadline if deadline is not None else FETCH_DEADLINE_S * REFRESH_MAX_FETCHES
+    budget_end = time.monotonic() + budget_s
     fail_marker = os.path.join(config.guardrails_dir, config.context_id + ".refresh-failed")
     if deadline is not None:
         fail_age = _file_age(fail_marker, time.time())
@@ -1608,35 +1636,57 @@ def handle_refresh(adapter: Any, env: Any) -> int:
     # a stale lock, and one then unlinks the other's live lock). Without flock
     # (win32) there is no in-session refresh; SessionStart still fetches.
     lock = os.path.join(state_dir, "refresh.lock")
+    wanted = os.path.join(state_dir, "refresh.wanted")
     try:
         lock_fd = os.open(lock, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     except OSError:
         return 0
     try:
         if not _try_lock(lock_fd):
-            return 0
-        result, stage = fetch_guardrails(
-            config.url,
-            config.authorization,
-            config.context_id,
-            user_agent(adapter, env),
-            deadline if deadline is not None else FETCH_DEADLINE_S,
-        )
-        if result is None:
-            _debug(stage)
-            if deadline is not None:
-                _touch(fail_marker, stage)
-            return 0
-        written = write_private_file(
-            config.cache_path, cache_bytes(project_response(result, config.context_id, now_utc()))
-        )
-        if written and deadline is not None:
-            try:
-                os.unlink(fail_marker)
-            except OSError:
-                pass  # usually absent; a marker that stays expires on its own after 60 s
+            # Another refresh is fetching, maybe from before this write: ask it to
+            # fetch again. Then try once more - a holder that released the lock
+            # before the mark was written did not see it, and this refresh fetches.
+            _touch(wanted)
+            if not _try_lock(lock_fd):
+                return 0
+        for _round in range(REFRESH_MAX_FETCHES):
+            remaining = budget_end - time.monotonic()
+            if remaining <= 0:
+                return 0
+            fetch_started = time.time()
+            fetched_at = now_utc()
+            result, stage = fetch_guardrails(
+                config.url,
+                config.authorization,
+                config.context_id,
+                user_agent(adapter, env),
+                min(deadline if deadline is not None else FETCH_DEADLINE_S, remaining),
+            )
+            if result is None:
+                _debug(stage)
+                if deadline is not None:
+                    _touch(fail_marker, stage)
+                return 0
+            written = write_private_file(
+                config.cache_path,
+                cache_bytes(project_response(result, config.context_id, fetched_at)),
+            )
+            if written and deadline is not None:
+                try:
+                    os.unlink(fail_marker)
+                except OSError:
+                    pass  # usually absent; a marker that stays expires on its own after 60 s
+            # Release, then look for a mark written while this fetch ran; a mark
+            # written after this look comes from a refresh that will find the lock
+            # free on its second try and fetch itself.
+            _unlock(lock_fd)
+            mark_age = _file_age(wanted, time.time())
+            if mark_age is None or time.time() - mark_age < fetch_started:
+                return 0
+            if not _try_lock(lock_fd):
+                return 0  # another refresh holds it now and looks at the mark itself
     finally:
-        os.close(lock_fd)  # releases the flock
+        os.close(lock_fd)  # releases the flock if still held
     return 0
 
 
