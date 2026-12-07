@@ -1070,7 +1070,7 @@ Returns: {status, message, updated_fields, context_{id, name, display_name, is_p
                     },
                     "is_public": {
                         "type": "boolean",
-                        "description": "Make the context readable via the public REST API. Requires a higher-tier plan.",
+                        "description": "Make the context readable via the public REST API. Requires a higher-tier plan. false also clears resource_id and revokes its tokens.",
                     },
                     "is_locked": {
                         "type": "boolean",

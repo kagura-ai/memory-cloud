@@ -911,6 +911,30 @@ async def test_a_legacy_token_without_resource_pk_on_a_connectors_id_is_revoked(
     assert await _active(db_session, legacy_id) is False
 
 
+# ------------------------------------------------------------ MCP unpublish
+
+
+@pytest.mark.asyncio
+async def test_mcp_unpublish_clears_the_id_and_revokes_its_tokens(world, db_session):
+    slug = f"mcp-pub-{world['tag']}"
+    pk = await _bind(db_session, world, world["a"], slug)
+    _, theirs, public_id = await _mint(db_session, world, slug, pk, world["member"])
+
+    db_patch, log_patch = _mcp(world)
+    with db_patch, log_patch:
+        result = await handle_update_context(
+            {"context_id": str(world["a"]), "is_public": False}, world["owner"], world["ws_id"]
+        )
+    assert json.loads(result[0].text)["status"] == "success", result[0].text
+
+    db_session.expire_all()
+    context = await db_session.get(Context, world["a"])
+    assert (context.is_public, context.resource_id) == (False, None)
+    assert await _active(db_session, theirs) is False
+    [record] = await _revocations(db_session, world, public_id)
+    assert record.actor_user_id == world["owner"]
+
+
 # ------------------------------------------------------------ a mint racing a release
 
 

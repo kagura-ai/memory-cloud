@@ -702,8 +702,13 @@ _STORE_TURNS_OFF_MESSAGE = (
 )
 
 
-async def _apply_public_flag(db: Any, context: Any, is_public: Any) -> list[TextContent] | None:
-    """Set ``is_public``, enforcing the plan gate and the resource-id lock.
+async def _apply_public_flag(
+    db: Any, context: Any, is_public: Any, user_id: str | None = None
+) -> list[TextContent] | None:
+    """Set ``is_public``, enforcing the plan gate.
+
+    Unpublishing a context with a ``resource_id`` clears the ID and revokes
+    every token of it, in this transaction, as the REST update does.
 
     Returns:
         An error response to send instead of continuing, or ``None`` on success.
@@ -736,10 +741,15 @@ async def _apply_public_flag(db: Any, context: Any, is_public: Any) -> list[Text
                 **feature_gate_details(plan_name, "public_contexts"),
             )
     if not is_public and context.is_public and context.resource_id:
-        return _error_response(
-            "cannot_make_private",
-            "Cannot make private: context has a resource_id. Revoke tokens and remove resource_id first.",
+        from auth.resource_tokens import ResourceTokenManager
+
+        await ResourceTokenManager(db).revoke_tokens_of_unheld_resource(
+            context.workspace_id,
+            context.resource_id,
+            context_id=context.id,
+            actor_user_id=user_id,
         )
+        context.resource_id = None
     context.is_public = is_public
     return None
 
@@ -833,7 +843,7 @@ async def _apply_context_updates(
     if "usage_guide" in args:
         context.usage_guide = args["usage_guide"]
     if "is_public" in args:
-        error = await _apply_public_flag(db, context, args["is_public"])
+        error = await _apply_public_flag(db, context, args["is_public"], user_id)
         if error:
             return error
     if "resource_id" in args:
@@ -949,6 +959,9 @@ async def handle_update_context(
             previous = {
                 name: getattr(context, name) for name in requested_fields if name != "store_turns"
             }
+            if "is_public" in previous:
+                # Unpublishing clears the resource ID too (``_apply_public_flag``).
+                previous.setdefault("resource_id", context.resource_id)
             private_before = context.is_private
             if "store_turns" in args:
                 from mcp_server.tools._google_profile import google_mode_active

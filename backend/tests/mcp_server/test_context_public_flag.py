@@ -7,7 +7,7 @@ transition INTO public is gated, and it is gated on ``public_contexts``, not on
 """
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -84,13 +84,21 @@ async def test_existing_public_context_on_pro_keeps_serving() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unpublish_lock_is_unchanged() -> None:
+async def test_unpublish_clears_the_resource_id_and_revokes_its_tokens() -> None:
+    """As the REST update does; the revocation itself runs on real rows in
+    ``tests/integration/test_resource_id_release_tokens.py``."""
     ctx = _context(is_public=True, resource_id="products")
-    error = await _apply_public_flag(_db_for("pro"), ctx, False)
+    ctx.id = "ctx-1"
+    with patch(
+        "auth.resource_tokens.ResourceTokenManager.revoke_tokens_of_unheld_resource",
+        new_callable=AsyncMock,
+        return_value=1,
+    ) as revoke:
+        error = await _apply_public_flag(_db_for("pro"), ctx, False, "owner-1")
 
-    assert error is not None
-    assert __import__("json").loads(error[0].text)["error"] == "cannot_make_private"
-    assert ctx.is_public is True
+    assert error is None
+    assert (ctx.is_public, ctx.resource_id) == (False, None)
+    revoke.assert_awaited_once_with("ws-1", "products", context_id="ctx-1", actor_user_id="owner-1")
 
 
 @pytest.mark.asyncio
