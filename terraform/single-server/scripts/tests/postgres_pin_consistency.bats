@@ -37,3 +37,28 @@ PIN_FILES=(
     [ "$status" -eq 0 ]
     [ "$output" -ge 6 ]
 }
+
+# The caddy image (#3131) is pinned the same way in the two single-server
+# compose files; the live suites only read docker-compose.prod.yml, so the two
+# must agree for docker-compose.app.yml hosts to run the tested image.
+CADDY_PIN_FILES=(
+    "terraform/single-server/docker-compose.prod.yml"
+    "terraform/single-server/docker-compose.app.yml"
+)
+
+@test "caddy image pin is identical in both single-server compose files" {
+    cd "$REPO_ROOT"
+    for f in "${CADDY_PIN_FILES[@]}"; do [ -r "$f" ]; done
+    run bash -o pipefail -c \
+        'grep -hoE "caddy:[0-9][^\"[:space:]]*@sha256:[a-f0-9]{64}" "$@" | sort -u | wc -l' \
+        _ "${CADDY_PIN_FILES[@]}"
+    [ "$status" -eq 0 ]
+    [ "$output" -eq 1 ]
+    # Every caddy image line is pinned (no floating tag left in either file).
+    run bash -c 'grep -hE "^[[:space:]]*image:[[:space:]]*caddy:" "$@" | grep -vcE "@sha256:[a-f0-9]{64}"' \
+        _ "${CADDY_PIN_FILES[@]}"
+    [ "$output" -eq 0 ]
+    run bash -c 'grep -hE "^[[:space:]]*image:[[:space:]]*caddy:" "$@" | wc -l' \
+        _ "${CADDY_PIN_FILES[@]}"
+    [ "$output" -eq 2 ]
+}

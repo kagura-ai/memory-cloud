@@ -36,14 +36,22 @@ updates:
       default-days: 14
     allow:
       - dependency-name: postgres
+      - dependency-name: caddy
     ignore:
       - dependency-name: postgres
+        update-types:
+          - version-update:semver-major
+      - dependency-name: caddy
         update-types:
           - version-update:semver-major
     groups:
       postgres:
         patterns:
           - postgres
+        group-by: dependency-name
+      caddy:
+        patterns:
+          - caddy
         group-by: dependency-name
   # The actions in .github/workflows (#2535): each is pinned to a commit SHA with its release
   # as a trailing comment (`owner/repo@<sha> # vX.Y.Z`), and Dependabot moves both. Minors and

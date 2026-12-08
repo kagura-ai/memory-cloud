@@ -685,8 +685,13 @@ global lines does not load: Caddy refuses
 on-demand TLS without a permission module ("on-demand TLS cannot be enabled
 without a permission module"). Older images were not checked here; case 6 of
 `scripts/tests/public_mcp_domains_live.bats` decides for the image you run.
-The image is pinned by version and digest in both compose files; run the live
-test after changing the pin.
+The image is pinned by version and digest in both compose files (Dependabot
+proposes patch and minor bumps; `postgres_pin_consistency.bats` keeps the two
+files equal); run the live test after changing the pin. `deploy.sh` only
+restarts the proxy, which keeps the container's current image, so after a pin
+change recreate it on the host:
+`docker compose -f docker-compose.app.yml pull caddy && docker compose -f docker-compose.app.yml up -d --no-deps caddy`
+(the same with `docker-compose.prod.yml` on a single host).
 
 ## Operations
 
