@@ -374,9 +374,8 @@ PYEOF
         # Emailed one-time links (#1678, #1734): /password/reset?token=,
         # /password/setup?token=, /signup/verify?token=.
         [[ "$line" == *"([?&]token=)"* ]]
-        # Plain `regexp` only: multi_regexp needs a newer Caddy than a
-        # long-lived host is guaranteed to run under the floating
-        # caddy:2-alpine tag.
+        # Plain `regexp` only: multi_regexp needs a newer Caddy than an
+        # operator's own proxy image is guaranteed to have.
         run grep -c 'multi_regexp' <<< "$block"
         [ "$output" -eq 0 ]
     done

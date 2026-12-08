@@ -66,7 +66,7 @@ Add Caddy as a service in your `docker-compose.yml`:
 ```yaml
 services:
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
     ports:
       - "80:80"
@@ -624,8 +624,9 @@ The 7-day lifetime is fixed in code. Notes for operators:
   the `Referer`, `Next-Router-State-Tree`, `Next-Url` and `Cookie` request
   headers from the log. Ordinary requests keep their full URI. The
   response-header rewrite needs Caddy 2.6.2 or newer (an older 2.6 image skips
-  it silently); `docker compose pull caddy` refreshes the floating
-  `caddy:2-alpine` tag. **If you run a different proxy, replicate that before
+  it silently); the single-server compose files pin a newer Caddy image by
+  digest; with a floating tag, run `docker compose pull caddy` and check
+  `caddy version`. **If you run a different proxy, replicate that before
   enabling the feature** (or restrict who can read its logs). The copies to
   cover: the request URI; the `Referer` header a browser on
   the `/join/{token}` page would attach to the preview call, the

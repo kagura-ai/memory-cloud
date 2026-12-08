@@ -679,14 +679,19 @@ written as an `http.log.error` line with its `Host` (the scrub in "Logs"
 applies; `Cookie` is dropped). These lines are kept as long as the container
 log rotation keeps them.
 
-**Proxy version.** On the image the compose file runs, at the time of
-writing `caddy:2-alpine` = Caddy v2.11.7 (`caddy version`), and also on
-v2.11.4, the site without the three global lines does not load: Caddy refuses
+**Proxy version.** On the image the compose files pin (`caddy:2.11.9-alpine`,
+by digest), and also on v2.11.4 and v2.11.7, the site without the three
+global lines does not load: Caddy refuses
 on-demand TLS without a permission module ("on-demand TLS cannot be enabled
 without a permission module"). Older images were not checked here; case 6 of
 `scripts/tests/public_mcp_domains_live.bats` decides for the image you run.
-The image tag is not pinned (`caddy:2-alpine`); run the live test after an
-image update.
+The image is pinned by version and digest in both compose files (Dependabot
+proposes patch and minor bumps; `postgres_pin_consistency.bats` keeps the two
+files equal); run the live test after changing the pin. `deploy.sh` only
+restarts the proxy, which keeps the container's current image, so after a pin
+change recreate it on the host:
+`docker compose -f docker-compose.app.yml pull caddy && docker compose -f docker-compose.app.yml up -d --no-deps caddy`
+(the same with `docker-compose.prod.yml` on a single host).
 
 ## Operations
 

@@ -228,8 +228,8 @@ memory.kagura-ai.com {
 	#   - regexp over header VALUES needs Caddy 2.6.2+. On an older 2.6 image it
 	#     is a SILENT no-op (measured on 2.6.1): the config still validates, the
 	#     request>uri rewrite and the header deletes work in both loggers, but
-	#     Location / Refresh are logged as-is. Run `docker compose pull caddy`
-	#     if the local caddy:2-alpine image predates 2.6.2 (`caddy version`).
+	#     Location / Refresh are logged as-is. The compose files pin a
+	#     newer image; check `caddy version` if you run another one.
 	#
 	# This block covers the ACCESS logger only. A request whose upstream fails
 	# (502) is written a second time, as an http.log.error.* line through the
