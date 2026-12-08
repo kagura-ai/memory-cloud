@@ -4,6 +4,13 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.197.1](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.197.1) — 2026-12-08
+
+The single-server compose files pin the Caddy image by version and digest. No migration. No new setting. No application code change.
+
+### Changed
+- **The single-server proxy image is pinned** ([#3131](https://github.com/kagura-ai/memory-cloud/issues/3131)). `terraform/single-server/docker-compose.app.yml` and `docker-compose.prod.yml` run `caddy:2.11.9-alpine@sha256:003a9780…` instead of the floating `caddy:2-alpine`. Dependabot proposes Caddy patch and minor bumps, and `postgres_pin_consistency.bats` keeps the two files on the same image. **Operators:** `deploy.sh` only restarts the proxy, which keeps the container's current image. After updating the files, recreate it once: `docker compose -f docker-compose.app.yml pull caddy && docker compose -f docker-compose.app.yml up -d --no-deps caddy` (with `docker-compose.prod.yml` on a single host), then check `caddy version`.
+
 ## [v0.197.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.197.0) — 2026-12-07
 
 The kagura-memory plugin sends conversation turns to a context that stores them, for Claude Code and Codex. The Codex guardrail refresh works on Codex 0.145.0 and later. Releasing a resource ID revokes every token of that ID. No migration. No new setting.
