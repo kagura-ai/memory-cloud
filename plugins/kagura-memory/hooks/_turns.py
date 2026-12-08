@@ -85,6 +85,17 @@ CHUNK_BYTES = 1 << 20
 MAX_PENDING = 8
 MAX_ATTEMPTS = 5
 STALE_S = 24 * 3600.0
+# Codex (#3130): a sent turn keeps its text this long, so a stop-hook
+# continuation or input given while the turn runs can still be added and the
+# turn sent again; after that only a stub (turn id, status) stays on disk.
+SENT_KEEP_S = 600.0
+# A backstop on the session directories one session start scrubs (#3130); the
+# time budget normally ends the walk first. core.prune_state removes a session
+# directory 7 days after its last event.
+SCRUB_MAX_SESSIONS = 1024
+# A clock set back by more than this makes a sent_at in the future count as
+# expired (the text would otherwise stay until the clock catches up).
+CLOCK_SKEW_S = 60.0
 # After a failed read of the setting, events other than a session start wait
 # this long before reading again (a synchronous Codex Stop must not pay a
 # connect timeout at every turn while the server is down).
@@ -264,6 +275,21 @@ class TurnState:
         except OSError:
             return 0.0
 
+    @classmethod
+    def at(cls, core: Any, directory: str) -> TurnState:
+        """The turn state of another session's ``turns`` directory (scrubbing only)."""
+        state = cls.__new__(cls)
+        state.core = core
+        state.dir = directory
+        return state
+
+    def scrub_sent(self, now: float) -> None:
+        """Rewrite every Codex turn sent more than ``SENT_KEEP_S`` ago as a stub (#3130)."""
+        for entry in self.names("turn-"):
+            data = self.read(entry)
+            if data is not None and sent_text_expired(data, now):
+                self.write(entry, sent_stub(data))
+
     def clear_kept(self) -> None:
         """Every kept turn and pending send: the session does not send (any more)."""
         for prefix in ("pending-", "gaveup-", "turn-"):
@@ -349,6 +375,64 @@ class TurnState:
                 os.close(fd)
                 return None
             time.sleep(LOCK_POLL_S)
+
+
+def sent_text_expired(data: dict[str, Any], now: float) -> bool:
+    """A Codex turn that holds text past ``SENT_KEEP_S`` after its last send (#3130).
+
+    ``sent``: the turn was sent; a file an older plugin wrote has no ``sent_at``
+    and counts as expired. ``pending`` with ``sent_at``: a continuation of a sent
+    turn got no answer; it gets the same window. A ``pending`` turn never sent
+    keeps its text for the retries (``MAX_ATTEMPTS``, ``STALE_S``).
+    """
+    if not ("prompts" in data or "replies" in data):
+        return False
+    status = data.get("status")
+    sent_at = _number(data.get("sent_at"))
+    if status == "sent" and sent_at is None:
+        return True
+    if status not in ("sent", "pending") or sent_at is None:
+        return False
+    return now - sent_at > SENT_KEEP_S or sent_at - now > CLOCK_SKEW_S
+
+
+def sent_stub(data: dict[str, Any]) -> dict[str, Any]:
+    return {"turn_id": data.get("turn_id"), "status": "sent"}
+
+
+def scrub_other_sessions(core: Any, state: TurnState, deadline: float) -> None:
+    """Scrub the sent Codex turns of other sessions (#3130): a session that ended
+    gets no later event of its own. Best effort within ``deadline``; a session
+    whose lock is held right now is skipped (one of its hooks is running, and
+    its own next event scrubs it)."""
+    state_dir = os.path.dirname(state.state.session_dir)
+    own = os.path.basename(state.state.session_dir)
+    try:
+        names = os.listdir(state_dir)[:SCRUB_MAX_SESSIONS]
+    except OSError:
+        return
+    now = time.time()
+    for name in names:
+        if time.monotonic() > deadline:
+            break
+        if name == own:
+            continue
+        session_dir = os.path.join(state_dir, name)
+        directory = os.path.join(session_dir, "turns")
+        if os.path.islink(session_dir) or os.path.islink(directory):
+            continue
+        if not os.path.isdir(directory):
+            continue
+        other = TurnState.at(core, directory)
+        if not other.names("turn-"):
+            continue
+        fd = other.lock(time.monotonic())
+        if fd is None:
+            continue
+        try:
+            other.scrub_sent(now)
+        finally:
+            os.close(fd)
 
 
 def _open_state(core: Any, adapter: Any, env: Any, session_id: str) -> tuple[Any, TurnState] | None:
@@ -507,6 +591,8 @@ def _session_start(
         return
     try:
         session_decision(core, adapter, env, config, state, deadline, True, fresh=True)
+        state.scrub_sent(time.time())
+        scrub_other_sessions(core, state, deadline - LOCK_RESERVE_S)
     finally:
         os.close(fd)
 
@@ -1099,6 +1185,19 @@ def _codex_prompt(core: Any, adapter: Any, event: dict[str, Any], env: Any, star
             return
         name = turn_file(turn_id)
         kept = state.read(name)
+        if (
+            kept is not None
+            and kept.get("turn_id") == turn_id
+            and (
+                sent_text_expired(kept, time.time())
+                or (kept.get("status") == "sent" and "prompts" not in kept)
+            )
+        ):
+            # Deliberate (#3130): past SENT_KEEP_S the turn keeps no text, and a
+            # send of the new input alone would replace the stored turn with less.
+            core._debug("turns input after a sent turn")
+            state.write(name, sent_stub(kept))
+            return
         if kept is not None and kept.get("turn_id") == turn_id:
             prompts = kept.get("prompts")
             prompts = (
@@ -1155,6 +1254,7 @@ def _codex_stop(core: Any, adapter: Any, event: dict[str, Any], env: Any, starte
         core._debug("turns lock")
         return
     try:
+        state.scrub_sent(time.time())
         # Normally read at SessionStart; asked here only when that read failed, and
         # not again within READ_RETRY_S of a failed read (this hook is synchronous).
         decision = session_decision(
@@ -1223,13 +1323,21 @@ def _codex_send(
     reply: str | None,
     deadline: float,
 ) -> str:
-    """Send one kept turn with all its replies; the file stays until the turn is answered.
+    """Send one kept turn with all its replies.
 
     A blocking Stop hook continues the same Codex turn (``core/src/session/turn.rs``
     at 0.145.0: same ``turn_context.sub_id``, ``stop_hook_active`` true), so a
     second Stop of a turn adds its message to the replies instead of replacing
-    the first one.
+    the first one. A sent turn keeps its text for ``SENT_KEEP_S`` (#3130); a
+    continuation after that is not sent, since a send without the earlier text
+    would replace the stored turn with less.
     """
+    if sent_text_expired(kept, time.time()) or (
+        kept.get("status") == "sent" and "prompts" not in kept
+    ):
+        core._debug("turns continuation after a sent turn")
+        state.write(name, sent_stub(kept))
+        return "skip"
     turn_id = valid_id(kept.get("turn_id"))
     prompts = kept.get("prompts")
     stored = kept.get("replies")
@@ -1267,6 +1375,9 @@ def _codex_send(
     if outcome == "stop":
         return outcome
     record = {"turn_id": turn_id, "prompts": prompts, "replies": replies}
+    sent_at = _number(kept.get("sent_at"))
+    if sent_at is not None:
+        record["sent_at"] = sent_at  # a continuation of a sent turn keeps its window
     if outcome == "unknown":
         record.update(
             status="pending",
@@ -1275,8 +1386,8 @@ def _codex_send(
         )
         state.write(name, record)
     elif outcome in ("sent", "drop"):
-        # Kept, with its replies, so a continuation of the turn adds to it; the
-        # next turn's prompt removes it.
-        record["status"] = "sent"
+        # Kept with its text for SENT_KEEP_S from this send, so a continuation
+        # adds to it; then a stub (#3130). The next turn's prompt removes it.
+        record.update(status="sent", sent_at=time.time())
         state.write(name, record)
     return outcome

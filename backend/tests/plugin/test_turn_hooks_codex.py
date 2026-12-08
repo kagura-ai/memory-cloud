@@ -179,8 +179,9 @@ def test_store_turns_on_sends_the_prompt_with_the_reply(
     }
     assert server.stub.requests[1].headers["Authorization"] == "Bearer " + CANARY_KEY
     (kept,) = prompt_files(cenv)
-    # Kept with its reply until the next prompt, so a continuation adds to it.
-    assert json.loads(kept.read_text(encoding="utf-8"))["status"] == "sent"
+    # Kept with its reply for a while (#3130: SENT_KEEP_S), so a continuation adds to it.
+    data = json.loads(kept.read_text(encoding="utf-8"))
+    assert data["status"] == "sent" and isinstance(data["sent_at"], float)
     run(fixture("user_prompt_submit", turn_id="turn-2", prompt="Next question."))
     assert len(prompt_files(cenv)) == 1, "the next prompt removes the sent turn"
 
@@ -402,3 +403,115 @@ def test_a_failed_read_is_not_repeated_at_every_stop(
     server.info_status = 200
     run(fixture("session_start", source="resume"))  # a session start always reads
     assert len(server.calls()) == 2
+
+
+# ---------------------------------------------------------------------------
+# #3130: a sent turn's text stays SENT_KEEP_S (600 s), then only a stub
+# ---------------------------------------------------------------------------
+
+
+def _age_sent_turn(path: Path, seconds: float, *, legacy: bool = False) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if legacy:
+        data.pop("sent_at", None)
+    else:
+        data["sent_at"] = data["sent_at"] - seconds
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _is_stub(path: Path) -> bool:
+    raw = path.read_text(encoding="utf-8")
+    return json.loads(raw) == {"turn_id": TURN_ID, "status": "sent"} and PROMPT not in raw
+
+
+def test_a_continuation_past_the_keep_window_is_not_sent_and_the_text_goes(
+    cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer
+) -> None:
+    run(fixture("session_start"))
+    run(fixture("user_prompt_submit"))
+    run(fixture("stop"))
+    (kept,) = prompt_files(cenv)
+    _age_sent_turn(kept, 601)
+    run(fixture("stop", stop_hook_active=True, last_assistant_message="Late reply."))
+    assert len(server.writes_made()) == 1
+    assert _is_stub(kept)
+
+
+def test_input_past_the_keep_window_does_not_join_the_sent_turn(
+    cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer
+) -> None:
+    run(fixture("session_start"))
+    run(fixture("user_prompt_submit"))
+    run(fixture("stop"))
+    (kept,) = prompt_files(cenv)
+    _age_sent_turn(kept, 601)
+    run(fixture("user_prompt_submit", prompt="Late input."))
+    run(fixture("stop", stop_hook_active=True, last_assistant_message="Second reply."))
+    assert len(server.writes_made()) == 1
+    assert _is_stub(kept)
+    assert "Late input." not in kept.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_another_session_start_scrubs_an_ended_sessions_sent_text(
+    cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer, legacy: bool
+) -> None:
+    """The last turn of a session gets no next prompt; a later session start of any
+    session rewrites it as a stub. A file an older plugin wrote has no sent_at."""
+    run(fixture("session_start"))
+    run(fixture("user_prompt_submit"))
+    run(fixture("stop"))
+    (kept,) = prompt_files(cenv)
+    _age_sent_turn(kept, 601, legacy=legacy)
+    run(fixture("session_start", session_id="019a2b3c-4d5e-7f80-9a1b-2c3d4e5f6099"))
+    # Guard not vacuous: the scrub came from the other session's start.
+    assert len(list(cenv.data_dir.glob("guardrails/state/*/turns"))) == 2
+    assert _is_stub(kept)
+
+
+def test_a_session_start_keeps_a_sent_turn_inside_the_keep_window(
+    cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer
+) -> None:
+    run(fixture("session_start"))
+    run(fixture("user_prompt_submit"))
+    run(fixture("stop"))
+    (kept,) = prompt_files(cenv)
+    run(fixture("session_start", session_id="019a2b3c-4d5e-7f80-9a1b-2c3d4e5f6099"))
+    assert PROMPT in kept.read_text(encoding="utf-8")
+
+
+def test_each_send_restarts_the_keep_window(
+    cenv: CodexEnv, run: Callable[..., HookResult], server: TurnServer
+) -> None:
+    """A continuation sent at minute 9 keeps the turn's text 10 more minutes."""
+    run(fixture("session_start"))
+    run(fixture("user_prompt_submit"))
+    run(fixture("stop"))
+    (kept,) = prompt_files(cenv)
+    _age_sent_turn(kept, 540)
+    run(fixture("stop", stop_hook_active=True, last_assistant_message="Second reply."))
+    _age_sent_turn(kept, 540)
+    run(fixture("stop", stop_hook_active=True, last_assistant_message="Third reply."))
+    writes = server.writes_made()
+    assert len(writes) == 3
+    assert writes[-1]["content"].endswith("Second reply.\n\nThird reply.")
+
+
+def test_an_unanswered_continuation_keeps_the_window(
+    cenv: CodexEnv, run: Callable[..., HookResult], stub_server: StubServer
+) -> None:
+    """A continuation of a sent turn that gets no answer stays pending with the
+    turn's sent_at, so the scrub still removes its text after the window."""
+    cenv.write_config_toml(toml_table(stub_server.url))
+    server = TurnServer(stub_server, writes=[None, 502])
+    run(fixture("session_start"))
+    run(fixture("user_prompt_submit"))
+    run(fixture("stop"))
+    run(fixture("stop", stop_hook_active=True, last_assistant_message="Second reply."))
+    (kept,) = prompt_files(cenv)
+    data = json.loads(kept.read_text(encoding="utf-8"))
+    assert data["status"] == "pending" and isinstance(data["sent_at"], float)
+    _age_sent_turn(kept, 601)
+    run(fixture("session_start", session_id="019a2b3c-4d5e-7f80-9a1b-2c3d4e5f6099"))
+    assert _is_stub(kept)
+    assert len(server.writes_made()) == 2
