@@ -624,8 +624,8 @@ The 7-day lifetime is fixed in code. Notes for operators:
   the `Referer`, `Next-Router-State-Tree`, `Next-Url` and `Cookie` request
   headers from the log. Ordinary requests keep their full URI. The
   response-header rewrite needs Caddy 2.6.2 or newer (an older 2.6 image skips
-  it silently); `docker compose pull caddy` refreshes the floating
-  `caddy:2-alpine` tag. **If you run a different proxy, replicate that before
+  it silently); the single-server compose files pin a newer Caddy image by
+  digest. **If you run a different proxy, replicate that before
   enabling the feature** (or restrict who can read its logs). The copies to
   cover: the request URI; the `Referer` header a browser on
   the `/join/{token}` page would attach to the preview call, the
