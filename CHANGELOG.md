@@ -4,6 +4,17 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.198.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.198.0) — 2026-12-09
+
+The Codex turn hooks keep the text of a sent turn on disk for only 10 minutes after its last send. No migration. No new setting.
+
+### Changed
+- **Codex turn text leaves the disk 10 minutes after the last send** ([#3130](https://github.com/kagura-ai/memory-cloud/issues/3130)). A sent turn keeps its prompts and replies for 10 minutes, so a stop-hook continuation still completes the stored turn. The first plugin event after that (a Stop of the session, or any session start) rewrites the file as a stub with only the turn id and its status. A session start also scrubs ended sessions and files written by an older plugin. A continuation or input that arrives after the window is not sent.
+
+### Notes
+- Backend lock file: openai 3.58.0, anthropic 2.13.0, redis 8.2.0, fakeredis 2.41.0, regex 2026.11.23, packaging 26.4 ([#3134](https://github.com/kagura-ai/memory-cloud/pull/3134)).
+- No migration, no new environment variables, no operator action. Codex users get the change with the plugin update.
+
 ## [v0.197.1](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.197.1) — 2026-12-08
 
 The single-server compose files pin the Caddy image by version and digest. No migration. No new setting. No application code change.
