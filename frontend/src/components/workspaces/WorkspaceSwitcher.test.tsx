@@ -74,6 +74,16 @@ describe("workspace switcher — plan badge (#3139)", () => {
     render(<NextIntlClientProvider locale="en" messages={en}><WorkspaceSwitcher /></NextIntlClientProvider>);
     const trigger = screen.getByRole("button", { name: /Current workspace/ });
     expect(trigger).not.toHaveTextContent("Plan:");
+    fireEvent.click(trigger);
+    const group = screen.getByRole("group", { name: en.workspace.title });
+    expect(group).not.toHaveTextContent("Plan:");
+  });
+  it("labels each row's tier in the open list when the plan page is on", () => {
+    features.value = { plan_page: true };
+    render(<NextIntlClientProvider locale="en" messages={en}><WorkspaceSwitcher /></NextIntlClientProvider>);
+    fireEvent.click(screen.getByRole("button", { name: /Current workspace/ }));
+    const group = screen.getByRole("group", { name: en.workspace.title });
+    expect(within(group).getAllByText(/^Plan: /)).toHaveLength(2);
   });
   it.each([["en", en, "Plan: S"], ["ja", ja, "プラン: S"]] as const)(
     "%s: labels the tier when the plan page is on", (locale, messages, label) => {
