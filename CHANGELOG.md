@@ -4,6 +4,32 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.199.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.199.0) — 2026-12-10
+
+The web UI gets a brand-green primary colour, status badges that use colour consistently, and one shared page layout that does not scroll sideways on a phone. Frontend only. No migration. No new setting.
+
+### Changed
+- **Brand primary colour and semantic badges** ([#3137](https://github.com/kagura-ai/memory-cloud/issues/3137)).
+  - Primary buttons, links and focus rings use the brand green, and the sign-in and device pages follow.
+  - Badges show their status with a fixed set of variants: neutral, info, success, warning, danger and primary-soft.
+  - Button-style toggles are replaced by a toggle group.
+- **Shared page layout** ([#3138](https://github.com/kagura-ai/memory-cloud/issues/3138)).
+  - One scroll area and one page padding.
+  - A page header with title and breadcrumb slots.
+  - Tab strips scroll instead of wrapping.
+  - A top bar on phones.
+  - At 390 px wide, no page of the signed-in app scrolls sideways.
+- **Page clean-ups** ([#3139](https://github.com/kagura-ai/memory-cloud/issues/3139)).
+  - The memories table loses its Scope column.
+  - Getting started folds away once memories exist.
+  - The admin menu is renamed: "All sleep reports" and "Platform cost".
+  - Empty states say what to do next.
+  - The plan badge and the plan settings page appear only when the plan page is enabled.
+  - Chart axis ticks are tidier.
+
+### Notes
+- No migration, no new environment variables, no operator action. Only the web image changes.
+
 ## [v0.198.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.198.0) — 2026-12-09
 
 The Codex turn hooks keep the text of a sent turn on disk for only 10 minutes after its last send. No migration. No new setting.
