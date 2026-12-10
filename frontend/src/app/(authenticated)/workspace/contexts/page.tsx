@@ -1086,7 +1086,8 @@ export default function ContextsPage() {
             {hasOpenAIKey === false ? (
               <>
                 {t("openAIKeyRequired")}
-                <div className="flex gap-2 mt-3">
+                {/* Wraps at 390px: three buttons in one row overflowed main (#3138). */}
+                <div className="mt-3 flex flex-wrap gap-2">
                   <Button
                     variant="outline"
                     size="sm"
