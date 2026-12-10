@@ -1013,6 +1013,19 @@ describe("WorkspaceMembersPage context access column", () => {
     expect(screen.getAllByText("contextAccessAllShared")).toHaveLength(1);
   });
 
+  it("uses sentence-case muted headers like the shared TableHead (#3139)", async () => {
+    setupWithRole("owner", "pro");
+    mockListMembers.mockResolvedValue([member("m-list", "member", ["ctx-a"])]);
+    render(<WorkspaceMembersPage />);
+    await screen.findByText("contextsSelected");
+    const headers = screen.getAllByRole("columnheader");
+    expect(headers.length).toBeGreaterThan(0);
+    for (const header of headers) {
+      expect(header).toHaveClass("text-muted-foreground");
+      expect(header).not.toHaveClass("uppercase");
+    }
+  });
+
   it("changes the role of a member with a list at once, with no reset warning", async () => {
     setupWithRole("owner", "pro");
     vi.mocked(updateMemberRole).mockResolvedValue(

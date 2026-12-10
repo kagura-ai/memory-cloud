@@ -203,6 +203,28 @@ describe("ProfilePage section links", () => {
   });
 });
 
+describe("ProfilePage read-only values (#3139)", () => {
+  it("shows values as read-only text in view mode and controls only while editing", () => {
+    mockUser = {
+      id: "u-1", name: "Test", email: "u@example.test", auth_method: "password",
+      timezone: "UTC",
+    };
+    render(<ProfilePage />);
+    for (const label of ["fullName", "emailAddress", "signInMethod", "timezone", "locale"]) {
+      const field = screen.getByLabelText(label);
+      expect(field).toHaveAttribute("readonly");
+      expect(field).not.toBeDisabled();
+    }
+    expect(screen.getByLabelText("locale")).toHaveValue("localeEn");
+    expect(screen.queryByRole("combobox")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "edit" }));
+    expect(screen.getByLabelText("fullName")).not.toHaveAttribute("readonly");
+    expect(screen.getAllByRole("combobox")).toHaveLength(2);
+    // The email stays read-only even while editing.
+    expect(screen.getByLabelText("emailAddress")).toHaveAttribute("readonly");
+  });
+});
+
 describe("ProfilePage account deletion outside the section links", () => {
   afterEach(() => {
     window.history.replaceState(null, "", window.location.pathname);
@@ -563,7 +585,8 @@ describe("ProfilePage — sign-in method section (#514)", () => {
 
     const input = screen.getByLabelText("signInMethod") as HTMLInputElement;
     expect(input.value).toBe("signInMethodGoogle");
-    expect(input.disabled).toBe(true);
+    // #3139: read-only text, not a greyed-out disabled control.
+    expect(input.readOnly).toBe(true);
   });
 
   it("shows the Password label for a password-auth user", () => {
