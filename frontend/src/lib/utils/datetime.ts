@@ -67,6 +67,35 @@ export function formatDate(
   timezone: string = "UTC",
   locale: string = "ja",
 ): string {
+  return formatCalendarDay(utcTime, timezone, locale, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+}
+
+/**
+ * Month and day only, for chart axis ticks (#3139): en "12/9", ja "12/9".
+ * Same date-only and timezone handling as `formatDate`; keep `formatDate`
+ * for tooltips, where the year still matters.
+ */
+export function formatShortDate(
+  utcTime: string,
+  timezone: string = "UTC",
+  locale: string = "ja",
+): string {
+  return formatCalendarDay(utcTime, timezone, locale, {
+    month: "numeric",
+    day: "numeric",
+  });
+}
+
+function formatCalendarDay(
+  utcTime: string,
+  timezone: string,
+  locale: string,
+  options: Intl.DateTimeFormatOptions,
+): string {
   const bcp47 = locale === "ja" ? "ja-JP" : "en-US";
 
   // Date-only strings (YYYY-MM-DD): display as-is without timezone conversion
@@ -74,19 +103,13 @@ export function formatDate(
   if (/^\d{4}-\d{2}-\d{2}$/.test(utcTime)) {
     const [year, month, day] = utcTime.split("-").map(Number);
     const date = new Date(year, month - 1, day);
-    return new Intl.DateTimeFormat(bcp47, {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(date);
+    return new Intl.DateTimeFormat(bcp47, options).format(date);
   }
 
   const date = new Date(utcTime);
   return new Intl.DateTimeFormat(bcp47, {
     timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
+    ...options,
   }).format(date);
 }
 

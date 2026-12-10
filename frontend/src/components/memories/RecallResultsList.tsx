@@ -30,7 +30,7 @@ interface RecallResultsListProps {
 }
 
 const LINK_CLASS =
-  "rounded font-mono text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50";
+  "rounded font-mono text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background";
 
 export function RecallResultsList({
   results,

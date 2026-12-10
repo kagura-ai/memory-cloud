@@ -36,6 +36,7 @@ import { User, Moon, Sun, Save, RefreshCw } from "lucide-react";
 import { timezoneOptions } from "@/lib/utils/datetime";
 import { apiClient, ApiError } from "@/lib/api/base";
 import { PageContainer } from "@/components/common/PageContainer";
+import { PageHeader } from "@/components/common/PageHeader";
 import { PageSectionNavigation } from "@/components/common/PageSectionNavigation";
 import ConnectedAccounts from "@/components/auth/ConnectedAccounts";
 import LinkedAccounts from "@/components/auth/LinkedAccounts";
@@ -55,6 +56,12 @@ import {
   getProviderName,
   getRefreshProviderName,
 } from "./signInLabels";
+
+// #3139: a value the user cannot change (or is not editing) reads as text,
+// not as a greyed-out disabled control. Kept as an <Input readOnly> so the
+// label still names it and it stays selectable.
+const READ_ONLY_FIELD =
+  "h-auto border-transparent bg-transparent px-0 py-0 shadow-none";
 
 const sections = [
   ["profile-info", "info"],
@@ -306,13 +313,7 @@ export default function ProfilePage() {
 
   return (
     <PageContainer>
-      {/* Page Header */}
-      <div>
-        <h1 className="text-3xl font-bold tracking-tight">{t("title")}</h1>
-        <p className="text-slate-500 dark:text-slate-400 mt-2">
-          {t("subtitle")}
-        </p>
-      </div>
+      <PageHeader title={t("title")} description={t("subtitle")} />
 
       <PageSectionNavigation
         label={t("sections.label")}
@@ -343,7 +344,7 @@ export default function ProfilePage() {
           </CardTitle>
           <CardDescription>{t("profileInfoDesc")}</CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="max-w-xl space-y-4">
           {user && (
             <>
               <div className="space-y-2">
@@ -352,7 +353,8 @@ export default function ProfilePage() {
                   id="name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  disabled={!isEditMode}
+                  readOnly={!isEditMode}
+                  className={isEditMode ? undefined : READ_ONLY_FIELD}
                   placeholder={t("fullNamePlaceholder")}
                 />
               </div>
@@ -363,8 +365,8 @@ export default function ProfilePage() {
                   id="email"
                   type="email"
                   value={email}
-                  disabled
-                  className="bg-slate-50 dark:bg-slate-900"
+                  readOnly
+                  className={READ_ONLY_FIELD}
                 />
                 <p className="text-xs text-slate-500">
                   {t("emailCannotBeChanged")}
@@ -377,8 +379,8 @@ export default function ProfilePage() {
                 <Input
                   id="sign-in-method"
                   value={getSignInMethodLabel(user, t, linkedProviders)}
-                  disabled
-                  className="bg-slate-50 dark:bg-slate-900"
+                  readOnly
+                  className={READ_ONLY_FIELD}
                 />
                 <p className="text-xs text-slate-500">
                   {t("signInMethodDesc")}
@@ -434,40 +436,54 @@ export default function ProfilePage() {
 
               <div className="space-y-2">
                 <Label htmlFor="timezone">{t("timezone")}</Label>
-                <Select
-                  value={timezone}
-                  onValueChange={setTimezone}
-                  disabled={!isEditMode}
-                >
-                  <SelectTrigger id="timezone">
-                    <SelectValue placeholder={t("selectTimezone")} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {timezoneOptions(user?.timezone, timezone).map((tz) => (
-                      <SelectItem key={tz.value} value={tz.value}>
-                        {tz.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                {isEditMode ? (
+                  <Select value={timezone} onValueChange={setTimezone}>
+                    <SelectTrigger id="timezone">
+                      <SelectValue placeholder={t("selectTimezone")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {timezoneOptions(user?.timezone, timezone).map((tz) => (
+                        <SelectItem key={tz.value} value={tz.value}>
+                          {tz.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Input
+                    id="timezone"
+                    readOnly
+                    className={READ_ONLY_FIELD}
+                    value={
+                      timezoneOptions(user?.timezone, timezone).find(
+                        (tz) => tz.value === timezone,
+                      )?.label ?? timezone
+                    }
+                  />
+                )}
                 <p className="text-xs text-slate-500">{t("timezoneDesc")}</p>
               </div>
 
               <div className="space-y-2">
                 <Label htmlFor="locale">{t("locale")}</Label>
-                <Select
-                  value={locale}
-                  onValueChange={setLocale}
-                  disabled={!isEditMode}
-                >
-                  <SelectTrigger id="locale">
-                    <SelectValue placeholder={t("selectLocale")} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="ja">{t("localeJa")}</SelectItem>
-                    <SelectItem value="en">{t("localeEn")}</SelectItem>
-                  </SelectContent>
-                </Select>
+                {isEditMode ? (
+                  <Select value={locale} onValueChange={setLocale}>
+                    <SelectTrigger id="locale">
+                      <SelectValue placeholder={t("selectLocale")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ja">{t("localeJa")}</SelectItem>
+                      <SelectItem value="en">{t("localeEn")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Input
+                    id="locale"
+                    readOnly
+                    className={READ_ONLY_FIELD}
+                    value={locale === "ja" ? t("localeJa") : t("localeEn")}
+                  />
+                )}
                 <p className="text-xs text-slate-500">{t("localeDesc")}</p>
               </div>
 
@@ -477,11 +493,11 @@ export default function ProfilePage() {
                   <Input
                     id="role"
                     value={t("systemAdmin")}
-                    disabled
-                    className="bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 font-medium border-red-200 dark:border-red-800"
+                    readOnly
+                    className={`${READ_ONLY_FIELD} font-medium text-red-700 dark:text-red-400`}
                   />
-                  <p className="text-xs text-red-600 dark:text-red-400">
-                    🛡️ {t("elevatedPrivileges")}
+                  <p className="text-xs text-muted-foreground">
+                    {t("elevatedPrivileges")}
                   </p>
                 </div>
               )}

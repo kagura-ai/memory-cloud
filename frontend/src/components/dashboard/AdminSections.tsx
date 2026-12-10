@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useTranslations, useLocale } from "next-intl";
 import { Card, CardContent } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   Table,
   TableBody,
@@ -143,22 +143,26 @@ function UserActivitySection({
             {t("perUserApiCallBreakdown")}
           </p>
         </div>
-        <div className="flex gap-2">
-          <Button
-            variant={activityDays === 7 ? "default" : "outline"}
-            size="sm"
-            onClick={() => setActivityDays(7)}
-          >
-            7 {t("days")}
-          </Button>
-          <Button
-            variant={activityDays === 30 ? "default" : "outline"}
-            size="sm"
-            onClick={() => setActivityDays(30)}
-          >
-            30 {t("days")}
-          </Button>
-        </div>
+        <ToggleGroup
+          type="single"
+          value={String(activityDays)}
+          onValueChange={(value) => {
+            // Radix reports "" when the checked item is clicked again.
+            if (value === "7" || value === "30")
+              setActivityDays(Number(value) as 7 | 30);
+          }}
+          aria-label={t("activityPeriod")}
+        >
+          {([7, 30] as const).map((n) => (
+            <ToggleGroupItem
+              key={n}
+              value={String(n)}
+              className="h-8 px-3 text-xs"
+            >
+              {n} {t("days")}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
       </div>
 
       <Card>

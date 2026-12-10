@@ -10,7 +10,7 @@ import { useWorkspace } from "@/contexts/WorkspaceContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { getWorkspaceUsageHistory, getWorkspaceUsageBreakdown } from "@/lib/api/workspaces";
 import type { UsageHistoryResponse, UsageBreakdownResponse, EndpointUsage } from "@/lib/api/usage";
-import { formatDate } from "@/lib/utils/datetime";
+import { formatDate, formatShortDate } from "@/lib/utils/datetime";
 
 // Tailwind background classes for the per-endpoint color chips next to
 // each list row. Index-based cycling keeps the row chips visually
@@ -125,8 +125,9 @@ export const UsageTrends = forwardRef<UsageTrendsRef>(function UsageTrends(_, re
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis
                     dataKey="date"
+                    minTickGap={16}
                     tickFormatter={(date) =>
-                      formatDate(date, user?.timezone, locale)
+                      formatShortDate(date, user?.timezone, locale)
                     }
                   />
                   <YAxis />

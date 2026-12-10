@@ -697,7 +697,7 @@ export function MemoriesTabPanel({ contextId, recallOnly = false, readOnly = fal
                 type="button"
                 onClick={removeNeverDelivered}
                 aria-label={tNever("chipRemove")}
-                className="ml-0.5 rounded hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                className="ml-0.5 rounded hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -726,7 +726,7 @@ export function MemoriesTabPanel({ contextId, recallOnly = false, readOnly = fal
                 data-chip-remove
                 onClick={() => removeTag(tag)}
                 aria-label={t("filter.clearTag", { tag })}
-                className="ml-0.5 rounded hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                className="ml-0.5 rounded hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -735,7 +735,7 @@ export function MemoriesTabPanel({ contextId, recallOnly = false, readOnly = fal
           <button
             type="button"
             onClick={clearAllTags}
-            className="rounded text-xs text-gray-500 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 dark:text-gray-400"
+            className="rounded text-xs text-gray-500 underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background dark:text-gray-400"
           >
             {t("filter.clearAll")}
           </button>

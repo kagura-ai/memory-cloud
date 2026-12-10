@@ -703,22 +703,22 @@ export default function WorkspaceMembersPage() {
           <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
             <thead>
               <tr>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                <th className="px-4 sm:px-6 py-3 text-left text-sm font-medium text-muted-foreground">
                   {t("user")}
                 </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                <th className="px-4 sm:px-6 py-3 text-left text-sm font-medium text-muted-foreground">
                   {t("role")}
                 </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                <th className="px-4 sm:px-6 py-3 text-left text-sm font-medium text-muted-foreground">
                   {t("joinedAt")}
                 </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                <th className="px-4 sm:px-6 py-3 text-left text-sm font-medium text-muted-foreground">
                   {t("lastLogin")}
                 </th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                <th className="px-4 sm:px-6 py-3 text-left text-sm font-medium text-muted-foreground">
                   {t("contextAccess")}
                 </th>
-                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                <th className="px-4 sm:px-6 py-3 text-right text-sm font-medium text-muted-foreground">
                   {t("authentication")}
                 </th>
               </tr>
@@ -733,7 +733,7 @@ export default function WorkspaceMembersPage() {
                       : "bg-gray-50 dark:bg-gray-800/50"
                   }`}
                 >
-                  <td className="px-6 py-4 whitespace-nowrap">
+                  <td className="px-4 sm:px-6 py-4 whitespace-nowrap">
                     <div className="flex items-center gap-3">
                       <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white text-sm font-bold">
                         {(
@@ -763,7 +763,7 @@ export default function WorkspaceMembersPage() {
                       </div>
                     </div>
                   </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
+                  <td className="px-4 sm:px-6 py-4 whitespace-nowrap">
                     {member.role === "owner" ? (
                       <span className="px-3 py-1 text-sm font-medium bg-purple-100 dark:bg-purple-900 text-purple-800 dark:text-purple-200 rounded">
                         {t("ownerCannotChange")}
@@ -792,12 +792,12 @@ export default function WorkspaceMembersPage() {
                       </select>
                     )}
                   </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
+                  <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
                     {member.joined_at
                       ? new Date(member.joined_at).toLocaleDateString()
                       : "N/A"}
                   </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
+                  <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
                     {member.last_login_at ? (
                       <span>
                         {new Date(member.last_login_at).toLocaleString()}
@@ -807,7 +807,7 @@ export default function WorkspaceMembersPage() {
                     )}
                   </td>
                   {/* Issue #234: Context Access column */}
-                  <td className="px-6 py-4 whitespace-nowrap text-sm">
+                  <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm">
                     {member.role === "owner" || member.role === "admin" ? (
                       <span className="text-gray-400 text-xs">
                         {t("contextAccessNotApplicable")}
@@ -863,7 +863,7 @@ export default function WorkspaceMembersPage() {
                       </button>
                     )}
                   </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm">
+                  <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm">
                     {/* Issue #350: Remove button only renders for non-owner
                         rows when the viewer is an owner. Every other case
                         (owner rows, admin-viewing-admin rows, self rows)
@@ -916,22 +916,22 @@ export default function WorkspaceMembersPage() {
             <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
               <thead>
                 <tr>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                  <th className="px-4 sm:px-6 py-3 text-left text-sm font-medium text-muted-foreground">
                     {t("emailAnyone")}
                   </th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                  <th className="px-4 sm:px-6 py-3 text-left text-sm font-medium text-muted-foreground">
                     {t("role")}
                   </th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                  <th className="px-4 sm:px-6 py-3 text-left text-sm font-medium text-muted-foreground">
                     {t("contextAccess")}
                   </th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                  <th className="px-4 sm:px-6 py-3 text-left text-sm font-medium text-muted-foreground">
                     {t("expires")}
                   </th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                  <th className="px-4 sm:px-6 py-3 text-left text-sm font-medium text-muted-foreground">
                     {t("invitationLink")}
                   </th>
-                  <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                  <th className="px-4 sm:px-6 py-3 text-right text-sm font-medium text-muted-foreground">
                     {tCommon("actions")}
                   </th>
                 </tr>
@@ -942,17 +942,17 @@ export default function WorkspaceMembersPage() {
                     key={invitation.id}
                     className="hover:bg-gray-50 dark:hover:bg-gray-800"
                   >
-                    <td className="px-6 py-4 whitespace-nowrap text-sm">
+                    <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm">
                       <span className="text-gray-900 dark:text-gray-100">
                         {invitation.email || "N/A"}
                       </span>
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
+                    <td className="px-4 sm:px-6 py-4 whitespace-nowrap">
                       <span className="px-2 py-1 text-xs font-medium bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200 rounded-full">
                         {invitation.role}
                       </span>
                     </td>
-                    <td className="px-6 py-4 text-sm">
+                    <td className="px-4 sm:px-6 py-4 text-sm">
                       {invitation.role === "admin" ? (
                         <span className="text-gray-400 text-xs">
                           {t("contextAccessNotApplicable")}
@@ -988,7 +988,7 @@ export default function WorkspaceMembersPage() {
                         </span>
                       )}
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm">
+                    <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm">
                       {invitation.expires_at ? (
                         <span
                           className={
@@ -1005,7 +1005,7 @@ export default function WorkspaceMembersPage() {
                         </span>
                       )}
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm">
+                    <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-sm">
                       <button
                         onClick={() =>
                           handleCopyInviteUrl(
@@ -1030,7 +1030,7 @@ export default function WorkspaceMembersPage() {
                         )}
                       </button>
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-right text-sm">
+                    <td className="px-4 sm:px-6 py-4 whitespace-nowrap text-right text-sm">
                       <button
                         onClick={() => handleDeleteInvitationClick(invitation)}
                         className="text-red-600 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
@@ -1079,19 +1079,19 @@ export default function WorkspaceMembersPage() {
               <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
                 <thead>
                   <tr className="bg-gray-50 dark:bg-gray-800/50">
-                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    <th className="px-4 py-3 text-left text-sm font-medium text-muted-foreground">
                       {t("permission")}
                     </th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    <th className="px-4 py-3 text-center text-sm font-medium text-muted-foreground">
                       {t("ownerRole")}
                     </th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    <th className="px-4 py-3 text-center text-sm font-medium text-muted-foreground">
                       {t("adminRole")}
                     </th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    <th className="px-4 py-3 text-center text-sm font-medium text-muted-foreground">
                       {t("memberRole")}
                     </th>
-                    <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 dark:text-gray-400 uppercase">
+                    <th className="px-4 py-3 text-center text-sm font-medium text-muted-foreground">
                       {t("viewerRole")}
                     </th>
                   </tr>
@@ -1415,7 +1415,7 @@ export default function WorkspaceMembersPage() {
                       >
                         {tCommon("cancel")}
                       </button>
-                      <button
+                      <Button
                         onClick={handleCreateInvitation}
                         disabled={
                           inviteLoading ||
@@ -1423,11 +1423,10 @@ export default function WorkspaceMembersPage() {
                             inviteRole === "viewer") &&
                             contexts.filter((c) => !c.is_private).length === 0)
                         }
-                        className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2"
                       >
                         {inviteLoading && <InlineSpinner size="sm" />}
                         {inviteLoading ? t("creating") : t("createInvitation")}
-                      </button>
+                      </Button>
                     </div>
                   </>
                 )}
@@ -1455,11 +1454,10 @@ export default function WorkspaceMembersPage() {
                       readOnly
                       className="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-gray-50 dark:bg-gray-700 text-gray-900 dark:text-gray-100 text-sm"
                     />
-                    <button
+                    <Button
                       onClick={() =>
                         handleCopyInviteUrl(createdInviteUrl, createdInviteUrl)
                       }
-                      className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 flex items-center gap-2"
                     >
                       {copiedToken === createdInviteUrl ? (
                         <>
@@ -1472,7 +1470,7 @@ export default function WorkspaceMembersPage() {
                           {tCommon("copy")}
                         </>
                       )}
-                    </button>
+                    </Button>
                   </div>
                 </div>
 
@@ -1481,12 +1479,9 @@ export default function WorkspaceMembersPage() {
                 </p>
 
                 <div className="flex justify-end mt-6">
-                  <button
-                    onClick={handleCloseInviteDialog}
-                    className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700"
-                  >
+                  <Button variant="outline" onClick={handleCloseInviteDialog}>
                     {tCommon("close")}
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
@@ -1727,7 +1722,6 @@ export default function WorkspaceMembersPage() {
                 !contextAccessOptionsReady ||
                 selectedContextIds.length === 0
               }
-              className="bg-blue-600 hover:bg-blue-700 focus:ring-blue-600"
             >
               {contextAccessLoading ? (
                 <>

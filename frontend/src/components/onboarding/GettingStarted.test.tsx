@@ -3,7 +3,7 @@ import { NextIntlClientProvider } from "next-intl";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import en from "@/messages/en.json";
 import ja from "@/messages/ja.json";
-import { GettingStarted } from "./GettingStarted";
+import { GettingStarted, guideStartsOpen } from "./GettingStarted";
 
 const recall = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api/memory", () => ({ recallMemories: recall }));
@@ -32,11 +32,11 @@ describe("getting started for an invited workspace member", () => {
   it("scopes skip and replay to the current user and workspace", async () => {
     const page = render(guide("u1:ws1"));
     fireEvent.click(screen.getByText(en.gettingStarted.skip));
-    expect(screen.getByRole("button", { name: en.gettingStarted.title })).toHaveFocus();
+    expect(screen.getByRole("button", { name: en.gettingStarted.show })).toHaveFocus();
     page.rerender(guide("u2:ws1")); expect(screen.getByText(en.gettingStarted.intro)).toBeInTheDocument();
     page.rerender(guide("u1:ws2")); expect(screen.getByText(en.gettingStarted.intro)).toBeInTheDocument();
     page.rerender(guide("u1:ws1")); expect(screen.queryByText(en.gettingStarted.intro)).toBeNull();
-    fireEvent.click(screen.getByRole("button", {name: en.gettingStarted.title}));
+    fireEvent.click(screen.getByRole("button", {name: en.gettingStarted.show}));
     await waitFor(() => expect(screen.getByText(en.gettingStarted.intro)).toBeInTheDocument());
   });
   it("offers connection or access guidance when no context is available", () => {
@@ -57,5 +57,31 @@ describe("getting started for an invited workspace member", () => {
     expect(await screen.findByText(en.gettingStarted.noHitsTitle)).toBeInTheDocument();
     expect(screen.getByText(en.gettingStarted.noHits)).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+describe("getting started default state (#3139)", () => {
+  const withMemories = [{ id: "c1", name: "Team", display_name: null, memory_count: 4 }];
+  it("collapses to a one-line row when a context already has memories", () => {
+    render(guide("u:mem", "en", withMemories));
+    expect(screen.queryByText(en.gettingStarted.intro)).toBeNull();
+    const show = screen.getByRole("button", { name: en.gettingStarted.show });
+    expect(show).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(show);
+    expect(screen.getByText(en.gettingStarted.intro)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: en.gettingStarted.title })).toHaveFocus();
+    expect(screen.getByRole("button", { name: en.gettingStarted.skip })).toHaveAttribute("aria-expanded", "true");
+    expect(localStorage.getItem("u:mem:guide")).toBe("open");
+  });
+  it("lets a stored choice win over the memory count", () => {
+    localStorage.setItem("u:open:guide", "open");
+    render(guide("u:open", "en", withMemories));
+    expect(screen.getByText(en.gettingStarted.intro)).toBeInTheDocument();
+  });
+  it("stays open while the practice wizard is mid-way", () => {
+    expect(guideStartsOpen(null, withMemories, "saving")).toBe(true);
+    expect(guideStartsOpen(null, withMemories, "recall")).toBe(true);
+    expect(guideStartsOpen(null, withMemories, "ended")).toBe(false);
+    expect(guideStartsOpen("closed", [], "memory")).toBe(false);
+    expect(guideStartsOpen(null, [{ id: "c", name: "c", display_name: null, memory_count: 0 }], "context")).toBe(true);
   });
 });

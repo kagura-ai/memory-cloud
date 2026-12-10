@@ -219,10 +219,12 @@ describe("Sidebar", () => {
     mockUser.role = "admin";
     mockFeatures = { plan_page: true, byok: true, cost_display: false, system_admin: true };
     render(<Sidebar />);
-    const costLinks = screen.getAllByRole("link", { name: "cost" });
+    // #3139: the admin entry has its own label, not a second "Cost".
+    const costLinks = screen.getAllByRole("link", { name: "systemCost" });
     expect(costLinks.map((a) => a.getAttribute("href"))).toEqual([
       "/admin/cost",
     ]);
+    expect(screen.queryByRole("link", { name: "cost" })).toBeNull();
   });
 
   it.each([
@@ -318,6 +320,10 @@ describe("mobile navigation", () => {
       render(<Sidebar />);
       expect(screen.queryByRole("navigation")).toBeNull();
       const trigger = screen.getByRole("button", { name: "toggleMenu" });
+      // #3138: the trigger sits in a top bar that takes its own row (it no
+      // longer floats over banners and page titles).
+      expect(trigger).not.toHaveClass("fixed");
+      expect(screen.getByTestId("mobile-top-bar")).toContainElement(trigger);
       fireEvent.click(trigger);
       const drawer = await screen.findByRole("dialog");
       expect(within(drawer).getByRole("navigation")).toBeInTheDocument();

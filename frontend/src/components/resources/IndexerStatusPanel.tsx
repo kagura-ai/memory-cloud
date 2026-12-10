@@ -19,7 +19,7 @@ import { Activity, AlertTriangle, CheckCircle2, Clock } from "lucide-react";
 import { ErrorBanner } from "@/components/common/ErrorBanner";
 import { TableLoadingState } from "@/components/common/LoadingState";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { KpiCard } from "@/components/ui/kpi-card";
@@ -39,7 +39,7 @@ import type {
 } from "@/lib/api/resources";
 import { formatDateTime, formatRelativeTime } from "@/lib/utils/datetime";
 
-type BadgeVariant = "default" | "secondary" | "destructive" | "outline";
+type BadgeVariant = NonNullable<BadgeProps["variant"]>;
 
 // Lag > 1h is "high" by default — aligns with the typical indexer job cadence
 // (runs every few minutes) so a fresh green indexer never trips the threshold
@@ -51,11 +51,11 @@ function jobStatusVariant(status: IndexerJobStatus): BadgeVariant {
     case "failed":
       return "destructive";
     case "running":
-      return "default";
+      return "info";
     case "idle":
     case "queued":
     default:
-      return "secondary";
+      return "neutral";
   }
 }
 

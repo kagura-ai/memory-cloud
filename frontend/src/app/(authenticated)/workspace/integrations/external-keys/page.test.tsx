@@ -90,7 +90,7 @@ describe("ExternalKeysPage BYOK gate (#1167)", () => {
     expect(screen.queryByRole("button", { name: "refresh" })).toBeNull();
     const addButton = await screen.findByRole("button", { name: "addApiKey" });
     expect(screen.getAllByRole("button", { name: "addApiKey" })).toHaveLength(1);
-    expect(addButton).toHaveClass("from-brand-green-600");
+    expect(addButton).toHaveClass("bg-primary");
     expect(screen.getByText("noKeysYet").compareDocumentPosition(addButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole("heading", { level: 1 }).compareDocumentPosition(addButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

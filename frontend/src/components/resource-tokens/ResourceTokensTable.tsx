@@ -76,7 +76,7 @@ export function ResourceTokensTable({
 
   const getStatusBadge = (status: 'active' | 'revoked') => {
     const color = getStatusColor(status);
-    const variant = color === 'green' ? 'default' : 'secondary';
+    const variant = color === 'green' ? 'success' : 'neutral';
     const label = status === 'active' ? t('table.active') : t('table.revoked');
 
     return (

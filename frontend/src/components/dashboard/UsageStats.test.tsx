@@ -251,14 +251,14 @@ describe("UsageStats — sleep-enabled contexts card", () => {
 
     // The local shadcn Progress (src/components/ui/progress.tsx) renders
     // the percentage as `transform: translateX(-${100-pct}%)` on an
-    // inner div with bg-brand-green-600 — there is no role="progressbar".
+    // inner div with bg-primary — there is no role="progressbar".
     // Without the clamp, used=5/limit=2 would compute 250%, leaving the
     // residual at -150 (an off-screen positive translate). The clamp
     // must drive the residual to 0 regardless of sign convention.
     const title = await screen.findByText("sleepEnabledContexts");
     const card = title.closest("div.rounded-xl");
     const indicator = card?.querySelector<HTMLElement>(
-      "[class*='bg-brand-green-600']",
+      "[class*='bg-primary']",
     );
     expect(indicator).toBeTruthy();
     const match = indicator!.style.transform.match(

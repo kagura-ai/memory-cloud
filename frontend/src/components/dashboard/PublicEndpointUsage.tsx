@@ -26,7 +26,7 @@ import {
   YAxis,
 } from "recharts";
 import { Globe } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   Card,
   CardContent,
@@ -185,19 +185,27 @@ export function PublicEndpointUsage({
           </CardTitle>
           <CardDescription>{t("publicEndpoint.description")}</CardDescription>
         </div>
-        <div className="flex gap-2">
+        <ToggleGroup
+          type="single"
+          value={String(days)}
+          onValueChange={(value) => {
+            // Radix reports "" when the checked item is clicked again.
+            if (value === "7" || value === "30")
+              setDays(Number(value) as 7 | 30);
+          }}
+          aria-label={t("publicEndpoint.periodLabel")}
+        >
           {([7, 30] as const).map((n) => (
-            <Button
+            <ToggleGroupItem
               key={n}
-              variant={days === n ? "default" : "outline"}
-              size="sm"
-              onClick={() => setDays(n)}
+              value={String(n)}
+              className="h-8 px-3 text-xs"
             >
               {n}
               {t("days")}
-            </Button>
+            </ToggleGroupItem>
           ))}
-        </div>
+        </ToggleGroup>
       </div>
     </CardHeader>
   );
@@ -243,7 +251,10 @@ export function PublicEndpointUsage({
               label={t("publicEndpoint.searches")}
               value={data.totals.searches}
             />
-            <Tile label={t("publicEndpoint.searchesAnswered")} value={answered} />
+            <Tile
+              label={t("publicEndpoint.searchesAnswered")}
+              value={answered}
+            />
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
@@ -279,7 +290,9 @@ export function PublicEndpointUsage({
                       {t(`publicEndpoint.${label}`)}
                     </span>
                     <span className="font-semibold">
-                      {(data.totals.calls_by_caller?.[caller] ?? 0).toLocaleString()}
+                      {(
+                        data.totals.calls_by_caller?.[caller] ?? 0
+                      ).toLocaleString()}
                     </span>
                   </li>
                 ))}

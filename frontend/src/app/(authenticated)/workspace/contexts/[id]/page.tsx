@@ -24,7 +24,6 @@ import { Separator } from "@/components/ui/separator";
 import { useTabParam } from "@/hooks/useTabParam";
 import { getContext } from "@/lib/api/contexts";
 import type { Context } from "@/lib/types/context";
-import { useMemoryContext } from "@/contexts/MemoryContextContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useWorkspace } from "@/contexts/WorkspaceContext";
 import { useToast } from "@/hooks/use-toast";
@@ -33,7 +32,6 @@ import {
   Lock,
   Users,
   Globe,
-  Check,
   ChevronRight,
   ArrowLeft,
   AlertCircle,
@@ -53,6 +51,7 @@ import {
 import { useStoreTurns } from "@/hooks/useStoreTurns";
 import type { StoreTurns } from "@/lib/types/context";
 import { ExportContextButton } from "@/components/contexts/ExportContextButton";
+import { CurrentContextBadge } from "@/components/contexts/CurrentContextBadge";
 import { MemoryHealthReport } from "@/components/contexts/MemoryHealthReport";
 import { useMemoryHealthBreakdown } from "@/hooks/useMemoryHealthBreakdown";
 // Issue #233: graph viz tab — lazy-loaded so d3 modules are code-split.
@@ -107,7 +106,6 @@ function ScopedContextDetail() {
   // useTranslations() in one component.
   const tAnalyses = useTranslations("analyses");
   const { user } = useAuth();
-  const { currentContext } = useMemoryContext();
   const { currentWorkspace, workspaces, switchWorkspace } = useWorkspace();
   const { toast } = useToast();
   const [targetWorkspaceId, setTargetWorkspaceId] = useState<string | null>(null);
@@ -261,7 +259,6 @@ function ScopedContextDetail() {
     );
   }
 
-  const isCurrent = currentContext?.id === context.id;
   const displayName = context.display_name || context.name;
 
   // Mirror the icon + color choice on the contexts list page so the title
@@ -286,45 +283,38 @@ function ScopedContextDetail() {
     />
   );
 
+  // Spans only: this renders inside the PageHeader <h1>.
   const pageTitle = (
-    <div className="flex items-center gap-2">
+    <span className="flex items-center gap-2">
       {privacyIcon}
-      <span>{displayName}</span>
-    </div>
+      <span className="min-w-0 break-words">{displayName}</span>
+    </span>
   );
 
   return (
     <PageContainer>
-      {/* Breadcrumb */}
-      <nav className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400 mb-4">
-        <Link
-          href="/workspace/contexts"
-          className="hover:text-gray-900 dark:hover:text-gray-200 hover:underline"
-        >
-          {t("breadcrumbContexts")}
-        </Link>
-        <ChevronRight className="h-4 w-4" />
-        <div className="flex items-center gap-2">
-          <span className="text-gray-900 dark:text-gray-100">
-            {displayName}
-          </span>
-          {isCurrent && (
-            <span className="px-2 py-0.5 text-xs bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300 rounded-full font-medium flex items-center gap-1">
-              <Check className="h-3 w-3" />
-              {t("current")}
-            </span>
-          )}
-        </div>
-      </nav>
-
       <PageHeader
+        breadcrumb={
+          <nav className="flex min-w-0 items-center gap-2 text-sm text-gray-600 dark:text-gray-400">
+            <Link
+              href="/workspace/contexts"
+              className="shrink-0 hover:text-gray-900 dark:hover:text-gray-200 hover:underline"
+            >
+              {t("breadcrumbContexts")}
+            </Link>
+            <ChevronRight className="h-4 w-4 shrink-0" />
+            <span className="truncate text-gray-900 dark:text-gray-100">
+              {displayName}
+            </span>
+          </nav>
+        }
         title={pageTitle}
-        actions={
-          <div className="flex items-center gap-2">
+        // #3138: status badges sit beside the title, so the actions hold
+        // only Export and the title is not squeezed at 390px.
+        titleAddon={
+          <>
             {contextId === user?.current_context_id && (
-              <Badge variant="default" className="bg-brand-green-600">
-                {t("current")}
-              </Badge>
+              <CurrentContextBadge />
             )}
             {context.is_default && (
               <Badge variant="secondary">{t("default")}</Badge>
@@ -339,12 +329,14 @@ function ScopedContextDetail() {
                 }
               </Badge>
             )}
-            {/* #1941: export stays available on a capacity-locked workspace */}
-            <ExportContextButton
-              contextId={contextId}
-              contextName={context.name}
-            />
-          </div>
+          </>
+        }
+        actions={
+          // #1941: export stays available on a capacity-locked workspace
+          <ExportContextButton
+            contextId={contextId}
+            contextName={context.name}
+          />
         }
       />
 
@@ -356,9 +348,9 @@ function ScopedContextDetail() {
         </Alert>
       )}
       <Tabs value={tab} onValueChange={setTab}>
-        {/* Up to eight tabs: scroll sideways on a narrow screen instead of
-            widening the page. */}
-        <TabsList className="max-w-full justify-start overflow-x-auto">
+        {/* Up to eight tabs: the TabsList primitive scrolls sideways on a
+            narrow screen instead of widening the page. */}
+        <TabsList className="w-full">
           <TabsTrigger value="overview">{t("tabs.overview")}</TabsTrigger>
           <TabsTrigger value="memories">{t("tabs.memories")}</TabsTrigger>
           <TabsTrigger value="connections">{t("tabs.connections")}</TabsTrigger>
@@ -406,7 +398,9 @@ function ScopedContextDetail() {
             </TabsContent>
 
             <TabsContent value="settings">
-              <fieldset disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
+              {/* #3138: min-w-0 on each fieldset. A fieldset's default
+                  min-inline-size is min-content, which widened the page at 390px. */}
+              <fieldset className="min-w-0" disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
               <SettingsTabPanel
                 contextId={contextId}
                 context={context}
@@ -423,13 +417,13 @@ function ScopedContextDetail() {
               <Separator className="my-8" />
               <SearchDiagnosisCard contextId={contextId} />
               <Separator className="my-8" />
-              <fieldset disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
+              <fieldset className="min-w-0" disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
               <ProtectionSection context={context} />
               </fieldset>
               {!storeTurnsSectionHidden(storeTurns.status) && (
                 <>
                   <Separator className="my-8" />
-                  <fieldset disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
+                  <fieldset className="min-w-0" disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
                   <StoreTurnsSection
                     contextId={contextId}
                     status={storeTurns.status}

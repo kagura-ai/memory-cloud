@@ -319,6 +319,16 @@ async function submitPasswordLogin(): Promise<unknown[]> {
   return mockLoginWithPassword.mock.calls[0];
 }
 
+describe("LoginPage forced-light surface (#3137)", () => {
+  it("pins light tokens around the primary buttons", async () => {
+    // The page paints white in every theme; `.surface-light` keeps the
+    // primary and ring on the light values when <html> carries `.dark`.
+    renderLogin();
+    const signIn = await screen.findByRole("button", { name: "signIn" });
+    expect(signIn.closest(".surface-light")).not.toBeNull();
+  });
+});
+
 describe("LoginPage return_to sanitisation via safeReturnTo (#772)", () => {
   it("strips a cross-origin return_to before passing to loginWithPassword", async () => {
     // safeReturnTo should reject the cross-origin URL; loginWithPassword receives undefined.

@@ -44,7 +44,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
+import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -74,11 +74,11 @@ interface BetaInviteDialogProps {
 }
 
 // The label carries the status; the tint only reinforces it.
-const STATUS_TINT: Record<BetaInviteStatus, string> = {
-  active: colors.badge.success,
-  redeemed: colors.badge.info,
-  expired: colors.badge.default,
-  revoked: colors.badge.default,
+const STATUS_VARIANT: Record<BetaInviteStatus, BadgeProps["variant"]> = {
+  active: "success",
+  redeemed: "info",
+  expired: "neutral",
+  revoked: "neutral",
 };
 
 const CAP_REASON_ID = "beta-invite-cap-reason";
@@ -440,13 +440,7 @@ export function BetaInviteDialog({
                         className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 py-2"
                       >
                         <div className="min-w-0 flex-1 basis-40 space-y-1">
-                          <Badge
-                            variant="outline"
-                            className={cn(
-                              "border-transparent",
-                              STATUS_TINT[invite.status],
-                            )}
-                          >
+                          <Badge variant={STATUS_VARIANT[invite.status]}>
                             {t(`dialog.status.${invite.status}`)}
                           </Badge>
                           {invite.label && (

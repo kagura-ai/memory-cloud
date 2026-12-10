@@ -661,7 +661,6 @@ export default function ContextsPage() {
   return (
     <PageContainer>
       <PageHeader
-        className="flex-col !items-start gap-4 lg:flex-row lg:gap-6 [&>div:first-child]:min-w-0 [&>div:last-child]:shrink-0"
         title={t("title")}
         // #1755: the list is the current workspace only; say which one.
         description={
@@ -670,7 +669,7 @@ export default function ContextsPage() {
             : t("subtitle")
         }
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Issue #169: Dropdown for Quick Create vs Advanced Create */}
             {/* Issue #398: admin/owner-only — hidden for member/viewer. */}
             {canManageContexts && usedContexts > 0 && (
@@ -678,7 +677,6 @@ export default function ContextsPage() {
                 <DropdownMenuTrigger asChild>
                   <Button
                     size="sm"
-                    className={colors.button.primary}
                     // #1487: NOT disabled — on either condition.
                     //
                     // A missing BYOK key must not gate this: context creation
@@ -1088,7 +1086,8 @@ export default function ContextsPage() {
             {hasOpenAIKey === false ? (
               <>
                 {t("openAIKeyRequired")}
-                <div className="flex gap-2 mt-3">
+                {/* Wraps at 390px: three buttons in one row overflowed main (#3138). */}
+                <div className="mt-3 flex flex-wrap gap-2">
                   <Button
                     variant="outline"
                     size="sm"
@@ -1147,7 +1146,6 @@ export default function ContextsPage() {
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Button
                     size="sm"
-                    className={colors.button.primary}
                     // Same cap gate as the amber branch above and the header
                     // items. "No contexts visible" does not mean "no contexts
                     // exist": the cap counts the workspace's contexts, and a
@@ -1263,7 +1261,8 @@ export default function ContextsPage() {
                               {context.display_name || context.name}
                             </span>
                             {isCurrent && <CurrentContextBadge />}
-                            {healthStatus && (
+                            {/* #3139: only problems earn a badge; OK is the norm. */}
+                            {healthStatus && healthStatus !== "ok" && (
                               <Link
                                 href={`/workspace/contexts/${context.id}?tab=health`}
                                 prefetch={false}

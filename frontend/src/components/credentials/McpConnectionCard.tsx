@@ -150,7 +150,7 @@ export function McpConnectionCard({ variant = "full", title, description, settin
           <Button
             type="button"
             onClick={() => handleCopy(shownUrl, "mcp-url")}
-            className="min-h-12 shrink-0 gap-2 bg-blue-600 px-5 text-white hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
+            className="min-h-12 shrink-0 gap-2 px-5"
           >
             {isCopied("mcp-url") ? <Check aria-hidden="true" className="h-4 w-4" /> : <Copy aria-hidden="true" className="h-4 w-4" />}
             <span aria-live="polite">
@@ -309,7 +309,7 @@ export function McpConnectionCard({ variant = "full", title, description, settin
             href={MCP_CLIENTS_DOCS_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-primary underline hover:text-primary/80"
+            className="text-primary underline hover:decoration-2"
           >
             {t("links.mcpClients")}
           </a>
@@ -317,7 +317,7 @@ export function McpConnectionCard({ variant = "full", title, description, settin
             href={TYPESCRIPT_SDK_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-primary underline hover:text-primary/80"
+            className="text-primary underline hover:decoration-2"
           >
             {t("links.typescriptSdk")}
           </a>
@@ -325,7 +325,7 @@ export function McpConnectionCard({ variant = "full", title, description, settin
             href={PYTHON_SDK_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-primary underline hover:text-primary/80"
+            className="text-primary underline hover:decoration-2"
           >
             {t("links.pythonSdk")}
           </a>
@@ -333,7 +333,7 @@ export function McpConnectionCard({ variant = "full", title, description, settin
             href={`${baseUrl}/redoc`}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-primary underline hover:text-primary/80"
+            className="text-primary underline hover:decoration-2"
           >
             {t("links.restApi")}
           </a>
@@ -355,7 +355,7 @@ export function McpReferenceLinks() {
   return (
     <nav aria-label={t("links.label")} className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-sm">
       {links.map(link => (
-        <a key={link.label} href={link.href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-10 items-center text-primary underline underline-offset-4 hover:text-primary/80">
+        <a key={link.label} href={link.href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-10 items-center text-primary underline underline-offset-4 hover:decoration-2">
           {t(`links.${link.label}`)}
         </a>
       ))}

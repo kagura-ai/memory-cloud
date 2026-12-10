@@ -16,6 +16,8 @@ vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", n
 vi.mock("@/contexts/WorkspaceContext", () => ({ useWorkspace: () => ({ currentWorkspace: workspaces[1], workspaces, loading: false, switchWorkspace }) }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+const features = vi.hoisted(() => ({ value: { plan_page: false } as { plan_page?: boolean } | null }));
+vi.mock("@/hooks/useSystemFeatures", () => ({ useSystemFeatures: () => features.value }));
 describe("workspace switcher", () => {
   it.each([["ja", ja, "現在のワークスペース", "オーナー", "共有"], ["en", en, "Current workspace", "Owner", "Shared"]] as const)(
     "shows the active name and relationship before opening the %s switcher", (locale, messages, current, owned, shared) => {
@@ -66,3 +68,35 @@ describe("workspace switcher — suspended workspaces (#2919)", () => {
   );
 });
 
+describe("workspace switcher — plan badge (#3139)", () => {
+  afterEach(() => { features.value = { plan_page: false }; });
+  it("hides the plan tier where the deployment has no plan page", () => {
+    render(<NextIntlClientProvider locale="en" messages={en}><WorkspaceSwitcher /></NextIntlClientProvider>);
+    const trigger = screen.getByRole("button", { name: /Current workspace/ });
+    expect(trigger).not.toHaveTextContent("Plan:");
+    fireEvent.click(trigger);
+    const group = screen.getByRole("group", { name: en.workspace.title });
+    expect(group).not.toHaveTextContent("Plan:");
+  });
+  it("labels each row's tier in the open list when the plan page is on", () => {
+    features.value = { plan_page: true };
+    render(<NextIntlClientProvider locale="en" messages={en}><WorkspaceSwitcher /></NextIntlClientProvider>);
+    fireEvent.click(screen.getByRole("button", { name: /Current workspace/ }));
+    const group = screen.getByRole("group", { name: en.workspace.title });
+    expect(within(group).getAllByText(/^Plan: /)).toHaveLength(2);
+  });
+  it.each([["en", en, "Plan: S"], ["ja", ja, "プラン: S"]] as const)(
+    "%s: labels the tier when the plan page is on", (locale, messages, label) => {
+      features.value = { plan_page: true };
+      render(<NextIntlClientProvider locale={locale} messages={messages}><WorkspaceSwitcher /></NextIntlClientProvider>);
+      const trigger = screen.getByRole("button", { name: new RegExp(messages.workspace.currentWorkspaceCaption) });
+      expect(within(trigger).getByText(label)).toHaveAttribute("title", label);
+    },
+  );
+  it("truncates a long name to one line and keeps it in the tooltip", () => {
+    render(<NextIntlClientProvider locale="en" messages={en}><WorkspaceSwitcher /></NextIntlClientProvider>);
+    const name = screen.getByTitle("Partners");
+    expect(name).toHaveClass("truncate");
+    expect(name).not.toHaveClass("break-words");
+  });
+});

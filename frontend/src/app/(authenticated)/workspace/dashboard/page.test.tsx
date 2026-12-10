@@ -94,7 +94,13 @@ vi.mock("@/components/dashboard/QuotaOverview", () => ({
 vi.mock("@/components/onboarding/OnboardingCard", () => ({
   OnboardingCard: () => null,
 }));
-vi.mock("@/components/common/PlanBadge", () => ({ PlanBadge: () => null }));
+vi.mock("@/components/common/PlanBadge", () => ({
+  PlanBadge: () => <span data-testid="plan-badge" />,
+}));
+let mockPlanPage = true;
+vi.mock("@/hooks/useSystemFeatures", () => ({
+  useSystemFeatures: () => ({ plan_page: mockPlanPage }),
+}));
 
 // ---------- Fixtures ---------------------------------------------------------
 
@@ -148,6 +154,7 @@ function renderPage() {
 beforeEach(() => {
   vi.clearAllMocks();
   mockQuery = "";
+  mockPlanPage = true;
   window.location.hash = "";
   mockUseWorkspace.mockReturnValue(workspace("owner"));
   mockApiGet.mockResolvedValue(statsFixture);
@@ -161,6 +168,21 @@ afterEach(() => {
 });
 
 // ---------- Tests ------------------------------------------------------------
+
+describe("dashboard plan badge (#3139)", () => {
+  it("shows the plan badge where the deployment has a plan page", async () => {
+    renderPage();
+    expect(await screen.findByTestId("plan-badge")).toBeInTheDocument();
+  });
+
+  it("shows no plan badge on a deployment without a plan page", async () => {
+    mockPlanPage = false;
+    renderPage();
+    await waitFor(() => expect(mockApiGet).toHaveBeenCalled());
+    await screen.findByRole("heading", { level: 1 });
+    expect(screen.queryByTestId("plan-badge")).not.toBeInTheDocument();
+  });
+});
 
 describe("dashboard context permalink (#2936)", () => {
   it("selects the context named by ?context= when it is in the workspace", async () => {

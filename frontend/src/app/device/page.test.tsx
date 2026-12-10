@@ -140,6 +140,13 @@ describe("DevicePage", () => {
     expect(screen.getByLabelText("device.codeLabel")).toBeDefined();
   });
 
+  it("pins light tokens on the forced-light card (#3137)", () => {
+    render(<DevicePage />);
+    expect(
+      screen.getByLabelText("device.codeLabel").closest(".surface-light"),
+    ).not.toBeNull();
+  });
+
   it("shows verifying state while checking code", async () => {
     mockVerifyDeviceCode.mockImplementation(
       () => new Promise(() => {}), // never resolves

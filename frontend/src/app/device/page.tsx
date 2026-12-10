@@ -290,7 +290,7 @@ function DevicePageInner() {
   }
 
   return (
-    <div className="relative flex min-h-screen items-start justify-center overflow-hidden bg-white px-4 pt-[16vh]">
+    <div className="surface-light relative flex min-h-screen items-start justify-center overflow-hidden bg-white px-4 pt-[16vh]">
       <PageBackground />
 
       <div className="absolute top-4 right-4 z-10">
@@ -440,7 +440,7 @@ function DevicePageInner() {
                     onClick={() => handleConfirm(true)}
                     disabled={phase === "submitting"}
                     data-testid={T.deviceApprove}
-                    className="h-12 flex-1 rounded-full bg-kagura-accent text-base font-semibold text-white shadow-sm transition-colors hover:bg-[#a8380a] disabled:opacity-50"
+                    className="h-12 flex-1 rounded-full text-base font-semibold"
                   >
                     {phase === "submitting"
                       ? t("device.approving")

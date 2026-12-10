@@ -793,7 +793,7 @@ export function SettingsTabPanel({
                         <div className="flex gap-3 mt-2 text-xs">
                           <a
                             href={`/workspace/resources/${context.resource_id}?tab=tokens`}
-                            className="text-primary underline hover:text-primary/80"
+                            className="text-primary underline hover:decoration-2"
                           >
                             {t("manageResourceTokens")}
                           </a>
@@ -801,7 +801,7 @@ export function SettingsTabPanel({
                             href="https://github.com/kagura-ai/kagura-memory-python-sdk"
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="text-primary underline hover:text-primary/80"
+                            className="text-primary underline hover:decoration-2"
                           >
                             {t("pythonSdk")}
                           </a>

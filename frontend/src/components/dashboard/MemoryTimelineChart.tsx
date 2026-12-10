@@ -2,7 +2,7 @@
 
 import { useTranslations, useLocale } from "next-intl";
 import { Card, CardContent } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Calendar } from "lucide-react";
 import {
   LineChart,
@@ -13,7 +13,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
-import { formatDate } from "@/lib/utils/datetime";
+import { formatDate, formatShortDate } from "@/lib/utils/datetime";
 import { useAuth } from "@/contexts/AuthContext";
 import type { MemoryTimelineResponse } from "@/lib/api/workspaces";
 
@@ -34,27 +34,31 @@ export function MemoryTimelineChart({
 
   return (
     <div className="mb-6">
-      <div className="flex items-center justify-between mb-4">
-        <h2 className="text-2xl font-bold text-gray-900 dark:text-gray-100 flex items-center gap-2">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-xl sm:text-2xl font-bold text-gray-900 dark:text-gray-100 flex items-center gap-2">
           <Calendar className="h-6 w-6" />
           {t("memoryTimeline")}
         </h2>
-        <div className="flex gap-2">
-          <Button
-            variant={days === 7 ? "default" : "outline"}
-            size="sm"
-            onClick={() => onDaysChange(7)}
-          >
-            7 {t("days")}
-          </Button>
-          <Button
-            variant={days === 30 ? "default" : "outline"}
-            size="sm"
-            onClick={() => onDaysChange(30)}
-          >
-            30 {t("days")}
-          </Button>
-        </div>
+        <ToggleGroup
+          type="single"
+          value={String(days)}
+          onValueChange={(value) => {
+            // Radix reports "" when the checked item is clicked again.
+            if (value === "7" || value === "30")
+              onDaysChange(Number(value) as 7 | 30);
+          }}
+          aria-label={t("timelinePeriod")}
+        >
+          {([7, 30] as const).map((n) => (
+            <ToggleGroupItem
+              key={n}
+              value={String(n)}
+              className="h-8 px-3 text-xs"
+            >
+              {n} {t("days")}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
       </div>
 
       <Card>
@@ -64,8 +68,9 @@ export function MemoryTimelineChart({
               <CartesianGrid strokeDasharray="3 3" />
               <XAxis
                 dataKey="date"
+                minTickGap={16}
                 tickFormatter={(date) =>
-                  formatDate(date, authUser?.timezone, locale)
+                  formatShortDate(date, authUser?.timezone, locale)
                 }
               />
               <YAxis />

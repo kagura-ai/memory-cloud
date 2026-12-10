@@ -442,7 +442,7 @@ function LoginContent() {
   }
 
   return (
-    <div className="relative flex min-h-screen items-start justify-center overflow-hidden bg-white pt-[16vh]">
+    <div className="surface-light relative flex min-h-screen items-start justify-center overflow-hidden bg-white pt-[16vh]">
       {/* Background */}
       <div className="absolute inset-0 -z-10 bg-[linear-gradient(to_right,#8080800a_1px,transparent_1px),linear-gradient(to_bottom,#8080800a_1px,transparent_1px)] bg-[size:14px_24px]" />
       <div className="absolute inset-0 -z-10 bg-gradient-to-b from-white via-gray-50/50 to-white" />
@@ -529,7 +529,7 @@ function LoginContent() {
                 <Button
                   type="submit"
                   disabled={loadingAction !== null || !codeComplete}
-                  className="h-12 w-full rounded-full bg-kagura-accent text-base font-semibold text-white shadow-sm transition-colors hover:bg-[#a8380a] disabled:opacity-50"
+                  className="h-12 w-full rounded-full text-base font-semibold"
                 >
                   {loadingAction === "mfa" ? t("verifying") : t("verify")}
                 </Button>
@@ -584,7 +584,7 @@ function LoginContent() {
                         !loginId ||
                         !password
                       }
-                      className="h-12 w-full rounded-full bg-kagura-accent text-base font-semibold text-white shadow-sm transition-colors hover:bg-[#a8380a] disabled:opacity-50"
+                      className="h-12 w-full rounded-full text-base font-semibold"
                     >
                       {loadingAction === "password"
                         ? t("signingIn")
@@ -639,7 +639,7 @@ function LoginContent() {
                     variant={showPasswordLogin ? "outline" : "default"}
                     className={`group relative h-14 w-full overflow-hidden text-base font-semibold transition-all hover:scale-[1.02] disabled:opacity-50 disabled:hover:scale-100 ${
                       !showPasswordLogin
-                        ? "rounded-full bg-kagura-accent text-white shadow-md transition-colors hover:bg-[#a8380a]"
+                        ? "rounded-full shadow-md"
                         : "shadow-md hover:shadow-lg"
                     }`}
                   >

@@ -19,6 +19,7 @@ import { WORKSPACE_MANAGEMENT_PATH } from '@/lib/navigation/workspaceManagement'
 import type { PlanTier } from '@/lib/utils/planLabel';
 import { useTranslations } from 'next-intl';
 import { Brain, Users } from 'lucide-react';
+import { useSystemFeatures } from '@/hooks/useSystemFeatures';
 import { WorkspaceMark, WorkspaceRelationship } from './WorkspaceRelationship';
 
 export interface WorkspaceInfo {
@@ -50,6 +51,8 @@ export function WorkspaceCard({
 }: WorkspaceCardProps) {
   const t = useTranslations('workspace');
   const tSlots = useTranslations('workspaceSlots');
+  // #3139: the plan tier only means something where the plan page is on.
+  const showPlan = useSystemFeatures()?.plan_page === true;
   const suspended = workspace.slot_suspended === true;
   const isDisabled = disabled || suspended;
 
@@ -98,7 +101,7 @@ export function WorkspaceCard({
           <div className="truncate font-medium" title={workspace.name}>{workspace.name}</div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
             <WorkspaceRelationship role={workspace.current_user_role} />
-            <PlanBadge planName={workspace.plan_name as PlanTier} size="sm" />
+            {showPlan && <PlanBadge planName={workspace.plan_name as PlanTier} size="sm" label={plan => t('planBadge', { plan })} />}
             {suspendedBadge}
           </div>
         </div>
@@ -140,7 +143,7 @@ export function WorkspaceCard({
               <h3 className="font-semibold text-slate-900 dark:text-white truncate">
                 {workspace.name}
               </h3>
-              <PlanBadge planName={workspace.plan_name as PlanTier} size="sm" />
+              {showPlan && <PlanBadge planName={workspace.plan_name as PlanTier} size="sm" label={plan => t('planBadge', { plan })} />}
               <WorkspaceRelationship role={workspace.current_user_role} />
               {suspendedBadge}
             </div>

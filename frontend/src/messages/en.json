@@ -52,7 +52,7 @@
     "connections": "See all connection options",
     "choose": "Choose a context to search",
     "openContext": "Open this context",
-    "queryLabel": "What would you like to remember?",
+    "queryLabel": "What would you like to find?",
     "example": "For example, what did we decide about the launch?",
     "find": "Find a memory",
     "searchFailed": "Couldn’t search this context. Check your access or try again.",
@@ -62,6 +62,7 @@
     "noContexts": "You can connect a client now. Ask your workspace owner to share a context so you can search its memories.",
     "practice": "Open the practice guide",
     "skip": "Skip for now",
+    "show": "Show guide",
     "help": {
       "search": {
         "title": "How does search work?",
@@ -323,8 +324,10 @@
     "admin": "Admin",
     "users": "Users",
     "neuralConfig": "Neural Config",
-    "sleepReports": "Sleep Reports",
+    "sleepReports": "Sleep reports",
     "cost": "Cost",
+    "systemSleepReports": "All sleep reports",
+    "systemCost": "Platform cost",
     "environment": "Environment",
     "workerApps": "Worker Apps",
     "systemAdmin": "System Admin",
@@ -1286,6 +1289,7 @@
     "sharedGroup": "Shared workspaces",
     "currentWorkspaceCaption": "Current workspace",
     "ownedBadge": "Owner",
+    "planBadge": "Plan: {plan}",
     "sharedBadge": "Shared",
     "loadingWorkspaces": "Loading workspaces…",
     "title": "Workspace",
@@ -1668,7 +1672,9 @@
     "erasedMemories": "{count} memories remain outside search after their author’s account erasure. Restoring their search index requires an explicit administrator action.",
     "unsearchableTitle": "Some memories aren't searchable yet",
     "unsearchableBody": "{count} of your {total} memories were saved, but their search index couldn't be built — recall won't return them. Nothing was lost: they're still in your workspace and become searchable as soon as indexing succeeds.",
-    "unsearchableStalled": "{count} of them have stopped retrying automatically and need an administrator to re-index them."
+    "unsearchableStalled": "{count} of them have stopped retrying automatically and need an administrator to re-index them.",
+    "timelinePeriod": "Timeline period",
+    "activityPeriod": "User activity period"
   },
   "contexts": {
     "title": "Contexts",
@@ -1735,6 +1741,9 @@
     "sleepModeBadgeFull": "Sleep: Full",
     "sleepModeBadgeEdgesOnly": "Edges Only",
     "sleepModeBadgeSkip": "Sleep: Skip",
+    "sleepModeShortFull": "Full",
+    "sleepModeShortEdgesOnly": "Edges only",
+    "sleepModeShortSkip": "Off",
     "publicLabel": "Public",
     "createdBy": "Created by",
     "you": "You",
@@ -1751,7 +1760,7 @@
     "graphTopConnections": "Top Connected Memories",
     "graphConnections": "connections",
     "graphEdgeList": "Edges",
-    "graphEmpty": "No connections yet. Links are seeded when memories are written and can be added with create_edge; edge discovery and association learning add more where they are switched on.",
+    "graphEmpty": "Memories are connected automatically as you save related ones. Keep adding memories to this context and connections will appear here.",
     "graphEmptyTitle": "No connections yet",
     "graphVizLoading": "Loading graph data…",
     "graphVizLoadError": "Failed to load graph data",
@@ -2663,8 +2672,10 @@
       "callsNote": "These are calls, not people. Visitors are counted per UTC day only from the values your application's server sends with a key bound to this context; anonymous calls are never visitors, and visitors of different days cannot be added up. Visitors are stored in groups, so the current day's count can be behind.",
       "callersNote": "Searches made with a key bound to this context have the key's own per-minute limit and are not charged to the public usage budget.",
       "retentionNote": "Usage events are kept for {days} days; older use is not shown. Days are UTC days.",
-      "undercountNote": "Calls the server could not record are missing, so the real numbers can be higher."
-    }
+      "undercountNote": "Calls the server could not record are missing, so the real numbers can be higher.",
+      "periodLabel": "Period"
+    },
+    "timelinePeriod": "Usage timeline period"
   },
   "searchSettings": {
     "title": "Search Settings",
@@ -3473,7 +3484,7 @@
       },
       "emptyState": {
         "title": "No cost data in this period.",
-        "description": "Try widening the date range or check that Sleep Maintenance has produced cost-grade rows."
+        "description": "No usage was recorded in this period. Costs are recorded when AI features such as memory maintenance run. Try a wider date range."
       },
       "rangeErrorPlaceholder": "Adjust the date range above to load chart and table data.",
       "errors": {
@@ -4012,7 +4023,6 @@
     "notFoundDescription": "The context you're looking for doesn't exist or you don't have access.",
     "backToContexts": "Back to Contexts",
     "breadcrumbContexts": "Contexts",
-    "current": "Current",
     "default": "Default",
     "privateContext": "Private context",
     "sharedContext": "Shared context",
@@ -4116,15 +4126,12 @@
       "emptyDesc": "Try adjusting your search or filters",
       "columnSummary": "Summary",
       "columnType": "Type",
-      "columnScope": "Scope",
       "columnImportance": "Importance",
       "columnUpdated": "Updated",
       "columnActions": "Actions",
       "importanceHigh": "High",
       "importanceMedium": "Medium",
       "importanceLow": "Low",
-      "scopePersistent": "Persistent",
-      "scopeWorking": "Working",
       "actionView": "View details",
       "actionEdit": "Edit memory",
       "actionDelete": "Delete memory",

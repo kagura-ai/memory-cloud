@@ -52,7 +52,7 @@
     "connections": "接続方法を目的から選ぶ",
     "choose": "検索するコンテキストを選ぶ",
     "openContext": "このコンテキストを開く",
-    "queryLabel": "何を思い出したいですか？",
+    "queryLabel": "何を探しますか？",
     "example": "例：リリース時期について何を決めた？",
     "find": "記憶を探す",
     "searchFailed": "このコンテキストを検索できませんでした。アクセス権を確認するか、もう一度お試しください。",
@@ -62,6 +62,7 @@
     "noContexts": "AIクライアントは今すぐ接続できます。記憶を探すには、ワークスペースのオーナーにコンテキストの共有を依頼してください。",
     "practice": "練習ガイドを開く",
     "skip": "今はスキップ",
+    "show": "ガイドを表示",
     "help": {
       "search": {
         "title": "検索の使い分け",
@@ -325,6 +326,8 @@
     "neuralConfig": "ニューラル設定",
     "sleepReports": "Sleep レポート",
     "cost": "コスト",
+    "systemSleepReports": "全体の Sleep レポート",
+    "systemCost": "全体のコスト",
     "environment": "環境設定",
     "workerApps": "ワーカーアプリ",
     "systemAdmin": "システム管理",
@@ -1286,6 +1289,7 @@
     "sharedGroup": "共有ワークスペース",
     "currentWorkspaceCaption": "現在のワークスペース",
     "ownedBadge": "オーナー",
+    "planBadge": "プラン: {plan}",
     "sharedBadge": "共有",
     "loadingWorkspaces": "ワークスペースを読み込み中…",
     "title": "ワークスペース",
@@ -1668,7 +1672,9 @@
     "erasedMemories": "作者のアカウント削除により {count} 件を検索対象から除外しています。再インデックスには管理者による明示的な復旧操作が必要です。",
     "unsearchableTitle": "検索できないメモリーがあります",
     "unsearchableBody": "{total} 件のうち {count} 件は保存されていますが、検索インデックスを作成できなかったため recall の結果に出てきません。データは失われていません。インデックス作成が成功すれば検索できるようになります。",
-    "unsearchableStalled": "うち {count} 件は自動リトライが停止しており、再インデックスには管理者の操作が必要です。"
+    "unsearchableStalled": "うち {count} 件は自動リトライが停止しており、再インデックスには管理者の操作が必要です。",
+    "timelinePeriod": "タイムラインの期間",
+    "activityPeriod": "ユーザーアクティビティの期間"
   },
   "contexts": {
     "title": "コンテキスト",
@@ -1735,6 +1741,9 @@
     "sleepModeBadgeFull": "Sleep: フル",
     "sleepModeBadgeEdgesOnly": "エッジのみ",
     "sleepModeBadgeSkip": "Sleep: スキップ",
+    "sleepModeShortFull": "フル",
+    "sleepModeShortEdgesOnly": "エッジのみ",
+    "sleepModeShortSkip": "オフ",
     "publicLabel": "パブリック",
     "createdBy": "作成者",
     "you": "あなた",
@@ -1751,7 +1760,7 @@
     "graphTopConnections": "接続数の多いメモリ",
     "graphConnections": "接続",
     "graphEdgeList": "エッジ一覧",
-    "graphEmpty": "まだ接続がありません。つながりはメモリの書き込み時に作られ、create_edge でも追加できます。エッジ探索と連想学習を有効にしている場合は、それらもつながりを追加します。",
+    "graphEmpty": "関連するメモリを保存すると、メモリ同士が自動的につながります。このコンテキストにメモリを追加していくと、ここにつながりが表示されます。",
     "graphEmptyTitle": "まだ接続はありません",
     "graphVizLoading": "グラフデータを読み込み中…",
     "graphVizLoadError": "グラフデータの読み込みに失敗しました",
@@ -2663,8 +2672,10 @@
       "callsNote": "件数は呼び出しの数であり、人数ではありません。訪問者は、このコンテキストに紐づいたキーでアプリケーションのサーバーが送る値からのみ、UTC の日ごとに数えます。匿名の呼び出しは訪問者に数えず、日をまたいだ訪問者数は合計できません。訪問者はまとめて保存されるため、当日の数は遅れて反映されることがあります。",
       "callersNote": "このコンテキストに紐づいたキーによる検索には、そのキー自身の毎分の上限が適用され、公開利用の上限（7 日間の呼び出し数）には計上されません。",
       "retentionNote": "利用イベントの保持期間は {days} 日です。それより前の利用は表示されません。日付は UTC の日単位です。",
-      "undercountNote": "サーバーが記録できなかった呼び出しは含まれないため、実際の件数はこれより多いことがあります。"
-    }
+      "undercountNote": "サーバーが記録できなかった呼び出しは含まれないため、実際の件数はこれより多いことがあります。",
+      "periodLabel": "期間"
+    },
+    "timelinePeriod": "利用タイムラインの期間"
   },
   "searchSettings": {
     "title": "検索設定",
@@ -3473,7 +3484,7 @@
       },
       "emptyState": {
         "title": "この期間にコストデータがありません。",
-        "description": "日付範囲を広げるか、Sleep Maintenance が cost-grade な行を生成しているか確認してください。"
+        "description": "この期間の利用記録はありません。メモリのメンテナンスなどの AI 機能が動作するとコストが記録されます。日付範囲を広げてみてください。"
       },
       "rangeErrorPlaceholder": "上の日付範囲を修正するとチャートとテーブルが読み込まれます。",
       "errors": {
@@ -4012,7 +4023,6 @@
     "notFoundDescription": "お探しのコンテキストが存在しないか、アクセス権がありません。",
     "backToContexts": "コンテキスト一覧に戻る",
     "breadcrumbContexts": "コンテキスト",
-    "current": "現在",
     "default": "デフォルト",
     "privateContext": "プライベート",
     "sharedContext": "共有",
@@ -4116,15 +4126,12 @@
       "emptyDesc": "検索条件やフィルターを変更してください",
       "columnSummary": "サマリ",
       "columnType": "種別",
-      "columnScope": "スコープ",
       "columnImportance": "重要度",
       "columnUpdated": "更新日時",
       "columnActions": "操作",
       "importanceHigh": "高",
       "importanceMedium": "中",
       "importanceLow": "低",
-      "scopePersistent": "永続",
-      "scopeWorking": "作業",
       "actionView": "詳細を表示",
       "actionEdit": "メモリを編集",
       "actionDelete": "メモリを削除",

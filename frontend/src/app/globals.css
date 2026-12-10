@@ -10,19 +10,25 @@
     --card-foreground: 0 0% 3.9%;
     --popover: 0 0% 100%;
     --popover-foreground: 0 0% 3.9%;
-    --primary: 0 0% 9%;
-    --primary-foreground: 0 0% 98%;
+    /* Primary = brand green #047857 (#3137). White on it is 5.5:1 and
+     * text-primary on white is 5.5:1, so both pass WCAG AA. Keep hovers
+     * at /95 or darker: /90 lands at the 4.5:1 edge. */
+    --primary: 163 94% 24%;
+    --primary-foreground: 0 0% 100%;
     --secondary: 0 0% 96.1%;
     --secondary-foreground: 0 0% 9%;
     --muted: 0 0% 96.1%;
-    --muted-foreground: 0 0% 45.1%;
+    /* 40% rather than shadcn's 45.1%: muted text also sits on bg-muted
+     * (every TabsList), where 45.1% is 4.35:1 and fails AA; 40% is 5.3:1
+     * there and 5.7:1 on white. */
+    --muted-foreground: 0 0% 40%;
     --accent: 0 0% 96.1%;
     --accent-foreground: 0 0% 9%;
     --destructive: 0 84.2% 60.2%;
     --destructive-foreground: 0 0% 98%;
     --border: 0 0% 89.8%;
     --input: 0 0% 89.8%;
-    --ring: 0 0% 3.9%;
+    --ring: 163 94% 24%;
     --chart-1: 12 76% 61%;
     --chart-2: 173 58% 39%;
     --chart-3: 197 37% 44%;
@@ -67,7 +73,10 @@
     --card-foreground: 0 0% 98%;
     --popover: 0 0% 3.9%;
     --popover-foreground: 0 0% 98%;
-    --primary: 0 0% 98%;
+    /* Dark primary = #34d399 with a near-black foreground (#3137):
+     * 9.3:1 for the label, ~10:1 for text-primary links on the dark
+     * background. White on a darker green would fail as link text. */
+    --primary: 158 64% 52%;
     --primary-foreground: 0 0% 9%;
     --secondary: 0 0% 14.9%;
     --secondary-foreground: 0 0% 98%;
@@ -79,7 +88,7 @@
     --destructive-foreground: 0 0% 98%;
     --border: 0 0% 14.9%;
     --input: 0 0% 14.9%;
-    --ring: 0 0% 83.1%;
+    --ring: 158 64% 52%;
     --chart-1: 220 70% 50%;
     --chart-2: 160 60% 45%;
     --chart-3: 30 80% 55%;
@@ -96,6 +105,32 @@
     --chart-11: 195 75% 60%;
     --chart-12: 38 80% 65%
   }
+  /* Forced-light auth surfaces (/login, /device, #3137). Those pages paint
+   * a white page and card in every theme, so the tokens inside them must stay
+   * light too; otherwise an OS dark preference turns the primary into the
+   * dark-mode #34d399 (about 1.9:1 against the white card, ring included). */
+  .surface-light {
+    color-scheme: light;
+    --background: 0 0% 100%;
+    --foreground: 0 0% 3.9%;
+    --card: 0 0% 100%;
+    --card-foreground: 0 0% 3.9%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 0 0% 3.9%;
+    --primary: 163 94% 24%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 0 0% 96.1%;
+    --secondary-foreground: 0 0% 9%;
+    --muted: 0 0% 96.1%;
+    --muted-foreground: 0 0% 40%;
+    --accent: 0 0% 96.1%;
+    --accent-foreground: 0 0% 9%;
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 0 0% 89.8%;
+    --input: 0 0% 89.8%;
+    --ring: 163 94% 24%;
+  }
 }
 
 @layer base {
@@ -108,6 +143,15 @@
 }
 
 @layer utilities {
+  /* #3138: scrollable strips (tabs, section navigation) without a native
+   * scrollbar drawn inside the pill; the cut-off last item is the cue. */
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+
   /* Memory Analysis scatter focus mode (#497).
    * The cluster-layer transitions + parent-state-driven dim live here
    * because Tailwind utility classes cannot express
