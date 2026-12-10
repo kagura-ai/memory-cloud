@@ -10,6 +10,9 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+import en from "@/messages/en.json";
+import ja from "@/messages/ja.json";
+
 import { PlanFeatureMatrix } from "./PlanFeatureMatrix";
 
 const stableTranslator = (key: string) => key;
@@ -88,6 +91,10 @@ const TIERS = [
     resources: false,
     connectors: false,
     public_contexts: false,
+    content_chunks: false,
+    user_fact_mark: false,
+    turn_memory_limit: 1000,
+    turns_per_day: 50,
   },
   {
     // #1551: the matrix is the CREATION view — the API zeroes the
@@ -117,6 +124,10 @@ const TIERS = [
     resources: false,
     connectors: false,
     public_contexts: false,
+    content_chunks: true,
+    user_fact_mark: true,
+    turn_memory_limit: 10000,
+    turns_per_day: 300,
   },
   {
     name: "pro",
@@ -143,6 +154,10 @@ const TIERS = [
     resources: false,
     connectors: false,
     public_contexts: false,
+    content_chunks: true,
+    user_fact_mark: true,
+    turn_memory_limit: 100000,
+    turns_per_day: 2000,
   },
   {
     // #1548: XL — every pro capability, higher limits. Values mirror the
@@ -172,6 +187,10 @@ const TIERS = [
     resources: true,
     connectors: true,
     public_contexts: true,
+    content_chunks: true,
+    user_fact_mark: true,
+    turn_memory_limit: 100000,
+    turns_per_day: 10000,
   },
 ];
 
@@ -537,6 +556,171 @@ describe("PlanFeatureMatrix — every matrix x /system/info cell (#1654)", () =>
     // The unflagged rows are the matrix as served, in every resolved cell.
     const listedRows = screen.getAllByRole("row").length - 1; // minus header
     expect(listedRows).toBe(21 + Object.values(shown).filter(Boolean).length);
+  });
+});
+
+// #3147: the user-fact mark, content chunks and the stored-turn quotas.
+describe("PlanFeatureMatrix — user-fact mark, content chunks, stored turns (#3147)", () => {
+  const ON = {
+    reranking: true,
+    managed_llm: true,
+    user_fact_mark: true,
+    store_turns: true,
+  };
+  const cellsOf = (label: string) =>
+    rowOf(label)
+      .getAllByRole("cell")
+      .slice(1)
+      .map((c) => c.textContent);
+  const rowLabels = () =>
+    screen
+      .getAllByRole("row")
+      .map((tr) => tr.querySelector("td")?.textContent ?? "")
+      .filter(Boolean);
+
+  it("plan-gated deployment: the tier columns, turn quotas ✗ on a tier without the mark", async () => {
+    mockFeatures = {
+      ...ON,
+      user_fact_mark_require_plan: true,
+      content_chunks_require_plan: true,
+    };
+    render(<PlanFeatureMatrix currentTier="basic" />);
+    await screen.findByText("planMatrix.row_storedTurns");
+
+    expect(cellsOf("planMatrix.row_userFactMark")).toEqual(["✗", "✓", "✓", "✓"]);
+    expect(cellsOf("planMatrix.row_contentChunks")).toEqual(["✗", "✓", "✓", "✓"]);
+    // Free has a turn pool but no mark: turns are paused there.
+    expect(cellsOf("planMatrix.row_storedTurns")).toEqual([
+      "✗",
+      "10,000",
+      "100,000",
+      "100,000",
+    ]);
+    expect(cellsOf("planMatrix.row_turnsPerDay")).toEqual([
+      "✗",
+      "300",
+      "2,000",
+      "10,000",
+    ]);
+    // The turn rows sit right under the memory rows.
+    const labels = rowLabels();
+    const perDay = labels.indexOf("planMatrix.row_memoriesPerDay");
+    expect(labels.slice(perDay + 1, perDay + 3)).toEqual([
+      "planMatrix.row_storedTurns",
+      "planMatrix.row_turnsPerDay",
+    ]);
+  });
+
+  it("not plan-gated here: no ✗ for the lower tiers, the turn pools as served", async () => {
+    mockFeatures = {
+      ...ON,
+      user_fact_mark_require_plan: false,
+      content_chunks_require_plan: false,
+    };
+    render(<PlanFeatureMatrix currentTier="basic" />);
+    await screen.findByText("planMatrix.row_userFactMark");
+
+    expect(cellsOf("planMatrix.row_userFactMark")).toEqual(["✓", "✓", "✓", "✓"]);
+    expect(cellsOf("planMatrix.row_contentChunks")).toEqual(["✓", "✓", "✓", "✓"]);
+    expect(cellsOf("planMatrix.row_storedTurns")).toEqual([
+      "1,000",
+      "10,000",
+      "100,000",
+      "100,000",
+    ]);
+    expect(cellsOf("planMatrix.row_turnsPerDay")).toEqual([
+      "50",
+      "300",
+      "2,000",
+      "10,000",
+    ]);
+  });
+
+  it("turns not stored on this deployment: the turn rows are hidden, the mark stays", async () => {
+    mockFeatures = {
+      ...ON,
+      store_turns: false,
+      user_fact_mark_require_plan: true,
+      content_chunks_require_plan: true,
+    };
+    render(<PlanFeatureMatrix currentTier="basic" />);
+    await screen.findByText("planMatrix.row_userFactMark");
+
+    expect(screen.queryByText("planMatrix.row_storedTurns")).toBeNull();
+    expect(screen.queryByText("planMatrix.row_turnsPerDay")).toBeNull();
+  });
+
+  it("the mark does not run here: no mark row and no turn rows", async () => {
+    mockFeatures = {
+      reranking: true,
+      managed_llm: true,
+      user_fact_mark_require_plan: true,
+      content_chunks_require_plan: true,
+    };
+    render(<PlanFeatureMatrix currentTier="basic" />);
+    await screen.findByText("planMatrix.row_contentChunks");
+
+    expect(screen.queryByText("planMatrix.row_userFactMark")).toBeNull();
+    expect(screen.queryByText("planMatrix.row_storedTurns")).toBeNull();
+    expect(screen.queryByText("planMatrix.row_turnsPerDay")).toBeNull();
+  });
+
+  it("plan gate unknown (failed or older /system/info): the conditional rows are not listed", async () => {
+    mockFeatures = { ...ON };
+    render(<PlanFeatureMatrix currentTier="basic" />);
+    await screen.findByText("planMatrix.row_reranking");
+
+    for (const label of [
+      "planMatrix.row_userFactMark",
+      "planMatrix.row_contentChunks",
+      "planMatrix.row_storedTurns",
+      "planMatrix.row_turnsPerDay",
+    ]) {
+      expect(screen.queryByText(label)).toBeNull();
+    }
+  });
+
+  it("renders ✗ (not a crash) for tier rows that predate the new fields", async () => {
+    mockFeatures = {
+      ...ON,
+      user_fact_mark_require_plan: false,
+      content_chunks_require_plan: true,
+    };
+    const legacy = TIERS.map((tier) => {
+      const row = { ...tier } as Partial<(typeof TIERS)[number]>;
+      delete row.turn_memory_limit;
+      delete row.turns_per_day;
+      delete row.content_chunks;
+      return row;
+    });
+    mockGetMatrix.mockResolvedValue(legacy);
+    render(<PlanFeatureMatrix currentTier="basic" />);
+    await screen.findByText("planMatrix.row_storedTurns");
+
+    expect(cellsOf("planMatrix.row_storedTurns")).toEqual(["✗", "✗", "✗", "✗"]);
+    expect(cellsOf("planMatrix.row_turnsPerDay")).toEqual(["✗", "✗", "✗", "✗"]);
+    expect(cellsOf("planMatrix.row_contentChunks")).toEqual(["✗", "✗", "✗", "✗"]);
+    // The rest of the table still renders.
+    expect(cellsOf("planMatrix.row_memoriesPerDay")).toEqual([
+      "50",
+      "300",
+      "2,000",
+      "10,000",
+    ]);
+  });
+
+  it("has an en and a ja label for every new row", () => {
+    for (const key of [
+      "row_storedTurns",
+      "row_turnsPerDay",
+      "row_userFactMark",
+      "row_contentChunks",
+    ]) {
+      for (const messages of [en, ja]) {
+        const value = (messages.workspace.planMatrix as Record<string, string>)[key];
+        expect(typeof value === "string" && value.length > 0).toBe(true);
+      }
+    }
   });
 });
 

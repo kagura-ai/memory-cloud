@@ -482,6 +482,10 @@ export interface PlanTierFeature {
   // #1549: memories created per UTC day. Optional: an API predating #1549
   // omits it (rolling deploy), and the matrix renders it as ✗ / 0.
   memories_per_day?: number;
+  // #3147: the tier's stored-turn pool (#3091). Optional: an older API omits
+  // them, and the matrix renders them as ✗ / 0.
+  turn_memory_limit?: number;
+  turns_per_day?: number;
   storage_limit_bytes: number;
   mcp_calls_per_day: number;
   rest_calls_per_day: number;

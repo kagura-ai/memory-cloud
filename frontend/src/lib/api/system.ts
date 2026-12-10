@@ -146,6 +146,16 @@ export type SystemFeatures = Record<string, boolean> & {
    * page Workspace management is served. Absent ⇒ off.
    */
   workspace_slots?: boolean;
+  /**
+   * #3147: the user-fact mark runs here (`USER_FACT_MARK_MODE=llm` on the
+   * Qdrant store). Absent ⇒ off.
+   */
+  user_fact_mark?: boolean;
+  /**
+   * #3147: this deployment stores conversation turns (#3091: the switch, the
+   * retention job and the mark). Absent ⇒ off.
+   */
+  store_turns?: boolean;
 };
 
 export interface SystemInfo {
