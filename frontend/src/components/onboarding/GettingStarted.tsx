@@ -7,6 +7,7 @@ import { FolderOpen, SearchX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ContextualHelp } from "@/components/common/ContextualHelp";
 import { ErrorBanner } from "@/components/common/ErrorBanner";
@@ -17,7 +18,18 @@ import type { RecallResultItem } from "@/lib/types/memory";
 import { OnboardingCard } from "./OnboardingCard";
 import { readProgress } from "./progress";
 
-type AccessibleContext = Pick<Context, "id" | "name" | "display_name">;
+type AccessibleContext = Pick<Context, "id" | "name" | "display_name"> & Partial<Pick<Context, "memory_count">>;
+
+/**
+ * #3139: the guide starts collapsed once any context holds memories, unless the
+ * practice wizard is mid-way (memory/saving/recall). An explicit choice wins.
+ */
+export function guideStartsOpen(stored: string | null, contexts: AccessibleContext[], wizardStep: string): boolean {
+  if (stored === "open") return true;
+  if (stored === "closed") return false;
+  if (["memory", "saving", "recall"].includes(wizardStep)) return true;
+  return !contexts.some(ctx => (ctx.memory_count ?? 0) > 0);
+}
 
 function GuideSearch({ contextId }: { contextId: string }) {
   const t = useTranslations("gettingStarted");
@@ -28,7 +40,7 @@ function GuideSearch({ contextId }: { contextId: string }) {
   const [failed, setFailed] = useState(false);
   const generation = useRef(0);
   return <>
-    <Link className="text-primary underline" href={`/workspace/contexts/${encodeURIComponent(contextId)}`}>{t("openContext")}</Link>
+    <Button asChild variant="link" className="h-auto p-0"><Link href={`/workspace/contexts/${encodeURIComponent(contextId)}`}>{t("openContext")}</Link></Button>
     <form className="mt-3 space-y-2" onSubmit={async event => {
       event.preventDefault();
       if (!query.trim() || busy) return;
@@ -43,11 +55,13 @@ function GuideSearch({ contextId }: { contextId: string }) {
         if (generation.current === request) setBusy(false);
       }
     }}>
-      <label htmlFor={queryId}>{t("queryLabel")}</label>
-      <Input id={queryId} value={query} placeholder={t("example")} onChange={event => {
-        ++generation.current; setQuery(event.target.value); setHits(null); setFailed(false); setBusy(false);
-      }} />
-      <Button disabled={busy || !query.trim()} type="submit">{busy && <InlineSpinner className="mr-2" />}{t("find")}</Button>
+      <Label htmlFor={queryId}>{t("queryLabel")}</Label>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Input id={queryId} className="sm:flex-1" value={query} placeholder={t("example")} onChange={event => {
+          ++generation.current; setQuery(event.target.value); setHits(null); setFailed(false); setBusy(false);
+        }} />
+        <Button disabled={busy || !query.trim()} type="submit" variant="outline">{busy && <InlineSpinner className="mr-2" />}{t("find")}</Button>
+      </div>
       <div aria-live="polite">
         <ErrorBanner error={failed ? t("searchFailed") : null} />
         {hits?.length === 0 && <EmptyState compact icon={SearchX} title={t("noHitsTitle")} description={t("noHits")} />}
@@ -67,8 +81,11 @@ export function GettingStarted({ scope, contexts, owner, admin, onCreateShared, 
   const selectId = useId();
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(() => {
-    try { return localStorage.getItem(scope + ":guide") !== "closed"; } catch { return true; }
+    let stored: string | null = null;
+    try { stored = localStorage.getItem(scope + ":guide"); } catch { /* Session-only fallback. */ }
+    return guideStartsOpen(stored, contexts, readProgress(scope).step);
   });
+  const focusToggle = useRef(false);
   const [selected, setSelected] = useState("");
   const [practice, setPractice] = useState(false);
   const launcher = useRef<HTMLButtonElement>(null);
@@ -76,21 +93,28 @@ export function GettingStarted({ scope, contexts, owner, admin, onCreateShared, 
   useEffect(() => {
     if (!practice && returnFocus.current) { (launcher.current ?? button.current)?.focus(); returnFocus.current = false; }
   }, [practice]);
+  useEffect(() => {
+    if (!open && focusToggle.current) { button.current?.focus(); focusToggle.current = false; }
+  }, [open]);
   const current = contexts.find(ctx => ctx.id === selected) ?? contexts[0];
   const savedStep = readProgress(scope).step;
   const canPractice = owner && savedStep !== "ended" && (contexts.length === 0 || savedStep !== "context");
   const toggle = (next: boolean) => {
     setOpen(next);
     try { localStorage.setItem(scope + ":guide", next ? "open" : "closed"); } catch { /* Session-only fallback. */ }
-    if (!next) { setPractice(false); button.current?.focus(); }
+    if (!next) { setPractice(false); focusToggle.current = true; }
   };
+  if (!open) return <section className="mb-4 flex items-center justify-between gap-3 rounded-lg border bg-muted/40 px-4 py-2 text-sm">
+    <span className="font-medium">{t("title")}</span>
+    <Button ref={button} type="button" variant="link" size="sm" className="h-auto p-0" aria-expanded={false} aria-controls={panelId} onClick={() => toggle(true)}>{t("show")}</Button>
+  </section>;
   return <section className="mb-5 rounded-lg border p-4">
-    <Button ref={button} type="button" variant="outline" aria-expanded={open} aria-controls={panelId} onClick={() => toggle(!open)}>{t("title")}</Button>
-    {open && <div id={panelId} className="mt-3 space-y-3">
-      <p>{t("intro")}</p>
-      <Link href="/workspace/integrations#mcp-connection" className="text-primary underline">{integration("tasks.client.title")}</Link>
+    <h2 className="text-base font-semibold">{t("title")}</h2>
+    <div id={panelId} className="mt-3 space-y-3">
+      <p className="text-sm text-muted-foreground">{t("intro")}</p>
+      <Button asChild variant="link" className="h-auto p-0"><Link href="/workspace/integrations#mcp-connection">{integration("tasks.client.title")}</Link></Button>
       {current ? <div className="space-y-2">
-        <label htmlFor={selectId}>{t("choose")}</label>
+        <Label htmlFor={selectId}>{t("choose")}</Label>
         <Select value={current.id} onValueChange={setSelected}>
           <SelectTrigger id={selectId} className="w-full bg-background text-foreground sm:max-w-sm">
             <SelectValue />
@@ -106,7 +130,7 @@ export function GettingStarted({ scope, contexts, owner, admin, onCreateShared, 
       <ContextualHelp topic="search" />
       {canPractice && <div>{practice ? <OnboardingCard replay onCreated={onCreated} onClose={() => { returnFocus.current = true; setPractice(false); }} /> :
         <Button ref={launcher} type="button" variant="outline" onClick={() => setPractice(true)}>{t("practice")}</Button>}</div>}
-      <Button type="button" variant="ghost" onClick={() => toggle(false)}>{t("skip")}</Button>
-    </div>}
+      <Button type="button" variant="ghost" aria-controls={panelId} onClick={() => toggle(false)}>{t("skip")}</Button>
+    </div>
   </section>;
 }

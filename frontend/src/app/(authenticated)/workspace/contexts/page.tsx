@@ -1260,7 +1260,8 @@ export default function ContextsPage() {
                               {context.display_name || context.name}
                             </span>
                             {isCurrent && <CurrentContextBadge />}
-                            {healthStatus && (
+                            {/* #3139: only problems earn a badge; OK is the norm. */}
+                            {healthStatus && healthStatus !== "ok" && (
                               <Link
                                 href={`/workspace/contexts/${context.id}?tab=health`}
                                 prefetch={false}

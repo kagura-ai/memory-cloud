@@ -52,7 +52,7 @@
     "connections": "接続方法を目的から選ぶ",
     "choose": "検索するコンテキストを選ぶ",
     "openContext": "このコンテキストを開く",
-    "queryLabel": "何を思い出したいですか？",
+    "queryLabel": "何を探しますか？",
     "example": "例：リリース時期について何を決めた？",
     "find": "記憶を探す",
     "searchFailed": "このコンテキストを検索できませんでした。アクセス権を確認するか、もう一度お試しください。",
@@ -62,6 +62,7 @@
     "noContexts": "AIクライアントは今すぐ接続できます。記憶を探すには、ワークスペースのオーナーにコンテキストの共有を依頼してください。",
     "practice": "練習ガイドを開く",
     "skip": "今はスキップ",
+    "show": "ガイドを表示",
     "help": {
       "search": {
         "title": "検索の使い分け",
@@ -1736,6 +1737,9 @@
     "sleepModeBadgeFull": "Sleep: フル",
     "sleepModeBadgeEdgesOnly": "エッジのみ",
     "sleepModeBadgeSkip": "Sleep: スキップ",
+    "sleepModeShortFull": "フル",
+    "sleepModeShortEdgesOnly": "エッジのみ",
+    "sleepModeShortSkip": "オフ",
     "publicLabel": "パブリック",
     "createdBy": "作成者",
     "you": "あなた",

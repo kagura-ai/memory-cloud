@@ -556,6 +556,10 @@ describe("ContextsPage sleep_mode badge (#559)", () => {
       screen.getByLabelText("sleepModeBadgeEdgesOnly"),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("sleepModeBadgeSkip")).toBeInTheDocument();
+    // #3139: the cell text drops the "Sleep:" prefix the header already has.
+    expect(screen.getByLabelText("sleepModeBadgeSkip")).toHaveTextContent(
+      "sleepModeShortSkip",
+    );
   });
 
   it("renders the Sleep column header in the table", async () => {
@@ -1436,7 +1440,8 @@ describe("ContextsPage memory health (#2764)", () => {
     // #3084: one link per row; a long list must not prefetch each of them.
     expect(mockLinkPrefetch.get("/workspace/contexts/ctx-full?tab=health")).toBe(false);
     expect(within(badge).getByTestId("health-status-warn")).toBeInTheDocument();
-    expect(screen.getByTestId("health-badge-ctx-skip")).toBeInTheDocument();
+    // #3139: an "ok" context gets no badge; only problems are flagged.
+    expect(screen.queryByTestId("health-badge-ctx-skip")).toBeNull();
     // A context the breakdown does not cover gets no badge.
     expect(screen.queryByTestId("health-badge-ctx-edges")).toBeNull();
     // One breakdown request per page load.
@@ -1488,10 +1493,11 @@ describe("ContextsPage memory health (#2764)", () => {
   it("shows no unattributed card when every signal belongs to a context", async () => {
     setupWithThreeContextsAndCurrent(null);
     mockGetMemoryHealthBreakdown.mockResolvedValue(
-      healthBreakdown(healthEntry("ctx-full", "ok")),
+      healthBreakdown(healthEntry("ctx-full", "warn")),
     );
     render(<ContextsPage />);
 
+    // A warn entry renders a badge, so the breakdown has resolved here.
     await screen.findByTestId("health-badge-ctx-full");
     expect(screen.queryByTestId("health-unattributed-card")).toBeNull();
   });

@@ -52,7 +52,7 @@
     "connections": "See all connection options",
     "choose": "Choose a context to search",
     "openContext": "Open this context",
-    "queryLabel": "What would you like to remember?",
+    "queryLabel": "What would you like to find?",
     "example": "For example, what did we decide about the launch?",
     "find": "Find a memory",
     "searchFailed": "Couldn’t search this context. Check your access or try again.",
@@ -62,6 +62,7 @@
     "noContexts": "You can connect a client now. Ask your workspace owner to share a context so you can search its memories.",
     "practice": "Open the practice guide",
     "skip": "Skip for now",
+    "show": "Show guide",
     "help": {
       "search": {
         "title": "How does search work?",
@@ -1736,6 +1737,9 @@
     "sleepModeBadgeFull": "Sleep: Full",
     "sleepModeBadgeEdgesOnly": "Edges Only",
     "sleepModeBadgeSkip": "Sleep: Skip",
+    "sleepModeShortFull": "Full",
+    "sleepModeShortEdgesOnly": "Edges only",
+    "sleepModeShortSkip": "Off",
     "publicLabel": "Public",
     "createdBy": "Created by",
     "you": "You",

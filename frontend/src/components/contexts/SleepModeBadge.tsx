@@ -12,32 +12,38 @@ const MODE_CONFIG: Record<
   SleepMode,
   {
     Icon: typeof Brain;
-    color: string;
+    /** Icon colour only; the label stays on a text token for AA contrast. */
+    iconColor: string;
+    textColor: string;
+    shortKey:
+      "sleepModeShortFull" | "sleepModeShortEdgesOnly" | "sleepModeShortSkip";
     labelKey:
-      | "sleepModeBadgeFull"
-      | "sleepModeBadgeEdgesOnly"
-      | "sleepModeBadgeSkip";
+      "sleepModeBadgeFull" | "sleepModeBadgeEdgesOnly" | "sleepModeBadgeSkip";
     descKey:
-      | "sleepModeFullDesc"
-      | "sleepModeEdgesOnlyDesc"
-      | "sleepModeSkipDesc";
+      "sleepModeFullDesc" | "sleepModeEdgesOnlyDesc" | "sleepModeSkipDesc";
   }
 > = {
   full: {
     Icon: Brain,
-    color: "text-emerald-600 dark:text-emerald-400",
+    iconColor: "text-emerald-600 dark:text-emerald-400",
+    textColor: "text-foreground",
+    shortKey: "sleepModeShortFull",
     labelKey: "sleepModeBadgeFull",
     descKey: "sleepModeFullDesc",
   },
   edges_only: {
     Icon: BrainCircuit,
-    color: "text-amber-600 dark:text-amber-400",
+    iconColor: "text-amber-600 dark:text-amber-400",
+    textColor: "text-foreground",
+    shortKey: "sleepModeShortEdgesOnly",
     labelKey: "sleepModeBadgeEdgesOnly",
     descKey: "sleepModeEdgesOnlyDesc",
   },
   skip: {
     Icon: BrainCog,
-    color: "text-gray-400 dark:text-gray-500",
+    iconColor: "text-muted-foreground",
+    textColor: "text-muted-foreground",
+    shortKey: "sleepModeShortSkip",
     labelKey: "sleepModeBadgeSkip",
     descKey: "sleepModeSkipDesc",
   },
@@ -46,16 +52,18 @@ const MODE_CONFIG: Record<
 export function SleepModeBadge({ mode }: SleepModeBadgeProps) {
   const t = useTranslations("contexts");
   const tSettings = useTranslations("contextSettings");
-  const { Icon, color, labelKey, descKey } = MODE_CONFIG[mode];
+  const { Icon, iconColor, textColor, shortKey, labelKey, descKey } =
+    MODE_CONFIG[mode];
 
   return (
     <span
-      className={`inline-flex items-center gap-1 text-xs ${color}`}
+      className={`inline-flex items-center gap-1 text-xs ${textColor}`}
       title={tSettings(descKey)}
       aria-label={t(labelKey)}
     >
-      <Icon className="h-3 w-3" aria-hidden="true" />
-      {t(labelKey)}
+      <Icon className={`h-3 w-3 ${iconColor}`} aria-hidden="true" />
+      {/* The column header already says "Sleep"; the cell shows the mode. */}
+      {t(shortKey)}
     </span>
   );
 }
