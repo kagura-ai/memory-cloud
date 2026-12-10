@@ -204,3 +204,51 @@ def test_list_plan_tiers_exposes_the_content_chunk_cap(client: TestClient) -> No
     tiers = client.get("/api/v1/admin/plans/tiers").json()
     assert [t["max_content_chunk_contexts"] for t in tiers] == [0, 1, 5, 20]
     assert ["content_chunks" in t["features"] for t in tiers] == [False, True, True, True]
+
+
+def test_list_plan_tiers_exposes_the_stored_turn_pool(client: TestClient) -> None:
+    """#3147: the admin table shows each tier's stored-turn pool (#3091), the
+    same values the workspace plan comparison serves."""
+    from config.plan_tiers import PLAN_ORDER, PLAN_TIERS
+
+    tiers = client.get("/api/v1/admin/plans/tiers").json()
+    assert [t["turn_memory_limit"] for t in tiers] == [
+        PLAN_TIERS[plan].turn_memory_limit for plan in PLAN_ORDER
+    ]
+    assert [t["turns_per_day"] for t in tiers] == [
+        PLAN_TIERS[plan].turns_per_day for plan in PLAN_ORDER
+    ]
+    # The code defaults: the tier's memory pool.
+    assert [t["turn_memory_limit"] for t in tiers] == [1000, 10000, 100000, 100000]
+    assert [t["turns_per_day"] for t in tiers] == [50, 300, 2000, 10000]
+
+
+def test_list_plan_tiers_stored_turn_pool_follows_env_overrides(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3147: the turn rows are the env-overridden tier, an explicit turn
+    override winning over the memory override it otherwise follows."""
+    from config import plan_tiers
+    from config.settings import Settings
+
+    monkeypatch.setenv("PLAN_BASIC_MEMORY_LIMIT", "1234")
+    monkeypatch.setenv("PLAN_BASIC_MEMORIES_PER_DAY", "77")
+    monkeypatch.setenv("PLAN_PRO_TURN_MEMORY_LIMIT", "99")
+    monkeypatch.setenv("PLAN_PRO_TURNS_PER_DAY", "5")
+    tiers = dict(plan_tiers.PLAN_TIERS)
+    plan_tiers._apply_settings_overrides(
+        Settings(_env_file=None),  # type: ignore[call-arg]
+        tiers=tiers,
+        feature_min_plans=dict(plan_tiers.FEATURE_MIN_PLANS),
+    )
+    monkeypatch.setattr("api.routes.admin_plans.PLAN_TIERS", tiers)
+
+    _free, basic, pro, _promax = client.get("/api/v1/admin/plans/tiers").json()
+    assert (basic["turn_memory_limit"], basic["turns_per_day"]) == (1234, 77)
+    assert (pro["turn_memory_limit"], pro["turns_per_day"]) == (99, 5)
+
+
+def test_list_plan_tiers_lists_the_user_fact_mark_feature(client: TestClient) -> None:
+    """#3147: kagura-adm reads the plan-gated marks from ``features``."""
+    tiers = client.get("/api/v1/admin/plans/tiers").json()
+    assert ["user_fact_mark" in t["features"] for t in tiers] == [False, True, True, True]

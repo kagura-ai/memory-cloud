@@ -10051,6 +10051,12 @@
           },
           "storage_limit_bytes": {
             "type": "integer"
+          },
+          "turn_memory_limit": {
+            "type": "integer"
+          },
+          "turns_per_day": {
+            "type": "integer"
           }
         },
         "required": [
@@ -10079,7 +10085,9 @@
           "rest_calls_per_day",
           "rest_calls_per_week",
           "sleep_enabled_contexts_limit",
-          "storage_limit_bytes"
+          "storage_limit_bytes",
+          "turn_memory_limit",
+          "turns_per_day"
         ],
         "type": "object"
       },
