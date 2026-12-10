@@ -678,7 +678,6 @@ export default function ContextsPage() {
                 <DropdownMenuTrigger asChild>
                   <Button
                     size="sm"
-                    className={colors.button.primary}
                     // #1487: NOT disabled — on either condition.
                     //
                     // A missing BYOK key must not gate this: context creation
@@ -1147,7 +1146,6 @@ export default function ContextsPage() {
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Button
                     size="sm"
-                    className={colors.button.primary}
                     // Same cap gate as the amber branch above and the header
                     // items. "No contexts visible" does not mean "no contexts
                     // exist": the cap counts the workspace's contexts, and a

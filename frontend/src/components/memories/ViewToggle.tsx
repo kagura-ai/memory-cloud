@@ -14,7 +14,7 @@ export function ViewToggle({ value, onChange }: ViewToggleProps) {
         onClick={() => onChange('grid')}
         className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-all ${
           value === 'grid'
-            ? 'bg-gradient-to-r from-brand-green-600 to-emerald-600 text-white shadow-sm'
+            ? 'bg-primary text-primary-foreground shadow-sm'
             : 'text-gray-700 hover:bg-gray-100'
         }`}
       >
@@ -26,7 +26,7 @@ export function ViewToggle({ value, onChange }: ViewToggleProps) {
         onClick={() => onChange('table')}
         className={`flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-all ${
           value === 'table'
-            ? 'bg-gradient-to-r from-brand-green-600 to-emerald-600 text-white shadow-sm'
+            ? 'bg-primary text-primary-foreground shadow-sm'
             : 'text-gray-700 hover:bg-gray-100'
         }`}
       >

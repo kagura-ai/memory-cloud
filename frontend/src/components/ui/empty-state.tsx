@@ -68,7 +68,6 @@ export function EmptyState({
         <Button
           onClick={onAction}
           size={compact ? "default" : "lg"}
-          className="bg-gradient-to-r from-brand-green-600 to-emerald-600 text-white hover:from-brand-green-700 hover:to-emerald-700"
         >
           {actionLabel}
         </Button>

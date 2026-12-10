@@ -452,10 +452,7 @@ export default function ExternalKeysPage() {
   const addKeyControl = byokEnabled ? (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button
-          size="lg"
-          className="bg-gradient-to-r from-brand-green-600 to-emerald-600 text-white shadow-lg hover:from-brand-green-700 hover:to-emerald-700"
-        >
+        <Button size="lg">
           <Plus className="mr-2 h-5 w-5" />
           {t("addApiKey")}
           <ChevronDown className="ml-2 h-4 w-4" />

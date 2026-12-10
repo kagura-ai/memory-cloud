@@ -36,7 +36,7 @@ import Link from "next/link";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { advancePractice, claimPractice, endPracticeProgress, onboardingScope, practiceContextName, readIntro, readProgress, updateProgress, writeIntro, type IntroStage } from "./progress";
-import { ChatStep, MCP_CONNECTION_HREF, PreferencesStep, PRIMARY_BUTTON } from "./IntroSteps";
+import { ChatStep, MCP_CONNECTION_HREF, PreferencesStep } from "./IntroSteps";
 import { KaguraLogo } from "@/components/icons/KaguraLogo";
 import { ApiError } from "@/lib/api/base";
 import { useRouter } from "next/navigation";
@@ -413,7 +413,6 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
                 <Button
                   onClick={handleCreateContext}
                   disabled={busy}
-                  className={PRIMARY_BUTTON}
                 >
                   {busy && <InlineSpinner />}
                   {t("context.createButton")}
@@ -454,7 +453,6 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
                 </div>
                 <Button
                   onClick={handleSaveMemory}
-                  className={PRIMARY_BUTTON}
                   disabled={
                     busy || summary.trim().length < 10 || !content.trim()
                   }
@@ -484,7 +482,7 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
                     onChange={(e) => setQuery(e.target.value)}
                   />
                 </div>
-                <Button onClick={handleRecall} disabled={busy || !query.trim()} className={PRIMARY_BUTTON}>
+                <Button onClick={handleRecall} disabled={busy || !query.trim()}>
                   {busy && <InlineSpinner />}
                   <Search className="mr-2 h-4 w-4" />
                   {t("recall.searchButton")}
@@ -565,7 +563,7 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
                   </Button>
                 </div>
 
-                <Button onClick={finish} className={PRIMARY_BUTTON}>{t("finish")}</Button>
+                <Button onClick={finish}>{t("finish")}</Button>
               </div>
             )}
           </div>
