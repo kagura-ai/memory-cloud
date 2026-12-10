@@ -2469,7 +2469,7 @@ The feature needs the user-fact mark (`USER_FACT_MARK_MODE=llm`, [above](#supers
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `STORE_TURNS_ENABLED` | `false` | Lets context owners turn `store_turns` on. Takes effect only with `TURN_RETENTION_SWEEP_ENABLED` on (see above). |
+| `STORE_TURNS_ENABLED` | `false` | Lets context owners turn `store_turns` on. Takes effect only with `TURN_RETENTION_SWEEP_ENABLED` on (see above). `/system/info` shows `features.store_turns`, true when turns can be stored here (this switch, the retention job and the user-fact mark running); the plan comparison lists the turn quotas only then ([#3147](https://github.com/kagura-ai/memory-cloud/issues/3147)). |
 | `TURN_RETENTION_DAYS` | `30` | Days a stored turn is kept unless it is marked, pinned or linked, 1 to 365 (anything else refuses to boot). A context can set its own period (`turn_retention_days`, web UI or REST). |
 | `TURN_TOMBSTONE_GRACE_DAYS` | `7` | Days a stored turn removed by its retention period stays restorable before it is erased, 0 to 30. A shorter `CLEANUP_DELETED_MEMORIES_RETENTION_DAYS` above 0 erases it earlier. |
 | `TURN_RETENTION_SWEEP_ENABLED` | `true` | The daily retention job below. Turned off, turn storage is paused as well. |

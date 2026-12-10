@@ -130,6 +130,11 @@ class PlanTierFeature(BaseModel):
     owned_workspaces: int
     memory_limit: int
     memories_per_day: int  # Issue #1549: memories created per UTC day
+    # Issue #3147: the tier's stored-turn pool (#3091), live turns and turns
+    # created per UTC day. Whether the deployment stores turns at all is
+    # ``features.store_turns`` on /system/info.
+    turn_memory_limit: int
+    turns_per_day: int
     storage_limit_bytes: int
     mcp_calls_per_day: int
     rest_calls_per_day: int
@@ -322,6 +327,8 @@ def _plan_tier_feature(tier: PlanTier) -> PlanTierFeature:
         owned_workspaces=tier_owned_workspace_cap(tier),
         memory_limit=tier.memory_limit,
         memories_per_day=tier.memories_per_day,
+        turn_memory_limit=tier.turn_memory_limit,  # Issue #3147
+        turns_per_day=tier.turns_per_day,  # Issue #3147
         storage_limit_bytes=tier.storage_limit_bytes,
         mcp_calls_per_day=tier.mcp_calls_per_day,
         rest_calls_per_day=tier.rest_calls_per_day,

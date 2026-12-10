@@ -11,6 +11,7 @@ from auth.dependencies import APIKeyOrSessionUser
 from auth.system_admin_mode import session_admin_enabled
 from config.constants import APP_VERSION
 from db.base import get_db
+from services import turn_store, user_fact_mark
 from services.workspace_slots import workspace_slots_enforced
 
 router = APIRouter(prefix="/system", tags=["system"])
@@ -224,6 +225,15 @@ async def system_info():
             # feature (USER_FACT_MARK_REQUIRE_PLAN): only workspaces whose plan
             # has it are judged; nothing is refused.
             "user_fact_mark_require_plan": settings.user_fact_mark_require_plan,
+            # Issue #3147: default-off. True when the user-fact mark runs here
+            # (USER_FACT_MARK_MODE=llm on the Qdrant store); the plan comparison
+            # lists the mark only then.
+            "user_fact_mark": user_fact_mark.mark_enabled(),
+            # Issue #3147: default-off. True when this deployment stores
+            # conversation turns at all (STORE_TURNS_ENABLED, the retention job
+            # and the mark, #3091); the plan comparison lists the turn quotas
+            # only then.
+            "store_turns": turn_store.deployment_enabled() and user_fact_mark.mark_enabled(),
             # Issue #1759: default-off. When true the connector settings dialog
             # offers per-channel destination contexts; when false a PATCH that
             # creates or changes a route is refused (stored routes still apply).
