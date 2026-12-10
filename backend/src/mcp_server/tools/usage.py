@@ -19,7 +19,9 @@ from mcp_server.tools._helpers import (
 
 def _turn_memories(used: int, limit: int, available: bool) -> dict[str, Any]:
     """#3091: the stored-turn pool, when the deployment stores turns or the
-    workspace holds some."""
+    workspace holds some. #3147: "stores turns" is
+    ``turn_store.storage_available()`` (the switch, the retention job and the
+    user-fact mark), the same answer the plan route and /system/info give."""
     if not available and used == 0:
         return {}
     pct = round(used / limit * 100, 1) if limit > 0 else 0
@@ -44,7 +46,7 @@ async def handle_get_usage(
     from services.effective_quota_service import EffectiveQuotaService
     from services.memory_counts import count_live_memories, count_live_turns
     from services.quota_service import QuotaService
-    from services.turn_store import deployment_enabled
+    from services.turn_store import storage_available
 
     start_time = time.time()
 
@@ -121,7 +123,7 @@ async def handle_get_usage(
                     "limit": quotas["mcp_calls_per_day"],
                 },
                 capacity_lock=capacity_lock,
-                **_turn_memories(turn_count, quotas["turn_memory_limit"], deployment_enabled()),
+                **_turn_memories(turn_count, quotas["turn_memory_limit"], storage_available()),
             )
 
         except Exception as e:
