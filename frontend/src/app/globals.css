@@ -140,6 +140,15 @@
 }
 
 @layer utilities {
+  /* #3138: scrollable strips (tabs, section navigation) without a native
+   * scrollbar drawn inside the pill; the cut-off last item is the cue. */
+  .scrollbar-none {
+    scrollbar-width: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+
   /* Memory Analysis scatter focus mode (#497).
    * The cluster-layer transitions + parent-state-driven dim live here
    * because Tailwind utility classes cannot express

@@ -349,9 +349,9 @@ function ScopedContextDetail() {
         </Alert>
       )}
       <Tabs value={tab} onValueChange={setTab}>
-        {/* Up to eight tabs: scroll sideways on a narrow screen instead of
-            widening the page. */}
-        <TabsList className="max-w-full justify-start overflow-x-auto">
+        {/* Up to eight tabs: the TabsList primitive scrolls sideways on a
+            narrow screen instead of widening the page. */}
+        <TabsList className="w-full">
           <TabsTrigger value="overview">{t("tabs.overview")}</TabsTrigger>
           <TabsTrigger value="memories">{t("tabs.memories")}</TabsTrigger>
           <TabsTrigger value="connections">{t("tabs.connections")}</TabsTrigger>
@@ -399,7 +399,9 @@ function ScopedContextDetail() {
             </TabsContent>
 
             <TabsContent value="settings">
-              <fieldset disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
+              {/* #3138: min-w-0 on each fieldset. A fieldset's default
+                  min-inline-size is min-content, which widened the page at 390px. */}
+              <fieldset className="min-w-0" disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
               <SettingsTabPanel
                 contextId={contextId}
                 context={context}
@@ -416,13 +418,13 @@ function ScopedContextDetail() {
               <Separator className="my-8" />
               <SearchDiagnosisCard contextId={contextId} />
               <Separator className="my-8" />
-              <fieldset disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
+              <fieldset className="min-w-0" disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
               <ProtectionSection context={context} />
               </fieldset>
               {!storeTurnsSectionHidden(storeTurns.status) && (
                 <>
                   <Separator className="my-8" />
-                  <fieldset disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
+                  <fieldset className="min-w-0" disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
                   <StoreTurnsSection
                     contextId={contextId}
                     status={storeTurns.status}

@@ -24,7 +24,7 @@ export function PageSectionNavigation({ label, sections }: PageSectionNavigation
   return (
     <nav
       aria-label={label}
-      className="sticky top-0 z-20 flex gap-1 overflow-x-auto rounded-lg border border-slate-200 bg-slate-100 p-1.5 shadow-sm dark:border-slate-700 dark:bg-slate-800"
+      className="sticky top-0 z-20 flex gap-1 overflow-x-auto scrollbar-none rounded-lg border border-slate-200 bg-slate-100 p-1.5 shadow-sm dark:border-slate-700 dark:bg-slate-800"
     >
       {sections.map(section => (
         <a
