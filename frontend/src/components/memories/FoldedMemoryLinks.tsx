@@ -79,7 +79,7 @@ export function FoldedMemoryLinks({ ids, count, onOpen }: {
           {ids.slice(0, loaded).map((id, index) => (
             <button
               key={id} type="button" title={id}
-              className="block max-w-full rounded text-left text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+              className="block max-w-full rounded text-left text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
               onClick={() => onOpen(id)}
             >
               {summaries[id] || t("olderVersion", { number: index + 1 })}

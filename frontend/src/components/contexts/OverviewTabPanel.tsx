@@ -15,6 +15,7 @@ import {
   RichMemoryOverviewRef,
 } from "@/components/dashboard/RichMemoryOverview";
 import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   Card,
   CardContent,
@@ -195,22 +196,26 @@ export function OverviewTabPanel({
                     : t("apiCallsLast30Days")}
                 </CardDescription>
               </div>
-              <div className="flex gap-2">
-                <Button
-                  variant={timelineDays === 7 ? "default" : "outline"}
-                  size="sm"
-                  onClick={() => setTimelineDays(7)}
-                >
-                  7{t("days")}
-                </Button>
-                <Button
-                  variant={timelineDays === 30 ? "default" : "outline"}
-                  size="sm"
-                  onClick={() => setTimelineDays(30)}
-                >
-                  30{t("days")}
-                </Button>
-              </div>
+              <ToggleGroup
+                type="single"
+                value={String(timelineDays)}
+                onValueChange={(value) => {
+                  // Radix reports "" when the checked item is clicked again.
+                  if (value === "7" || value === "30")
+                    setTimelineDays(Number(value) as 7 | 30);
+                }}
+                aria-label={t("timelinePeriod")}
+              >
+                {([7, 30] as const).map((n) => (
+                  <ToggleGroupItem
+                    key={n}
+                    value={String(n)}
+                    className="h-8 px-3 text-xs"
+                  >
+                    {n}{t("days")}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
             </div>
           </CardHeader>
           <CardContent>

@@ -18,7 +18,7 @@ export function PluginGuideLink() {
         href={getPluginGuideUrl(locale)}
         target="_blank"
         rel="noopener noreferrer"
-        className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-primary underline underline-offset-4 hover:text-primary/80"
+        className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-primary underline underline-offset-4 hover:decoration-2"
       >
         {t("label")}
         <ArrowUpRight aria-hidden="true" className="h-4 w-4" />

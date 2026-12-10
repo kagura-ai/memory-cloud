@@ -51,6 +51,7 @@ import {
 import { useStoreTurns } from "@/hooks/useStoreTurns";
 import type { StoreTurns } from "@/lib/types/context";
 import { ExportContextButton } from "@/components/contexts/ExportContextButton";
+import { CurrentContextBadge } from "@/components/contexts/CurrentContextBadge";
 import { MemoryHealthReport } from "@/components/contexts/MemoryHealthReport";
 import { useMemoryHealthBreakdown } from "@/hooks/useMemoryHealthBreakdown";
 // Issue #233: graph viz tab — lazy-loaded so d3 modules are code-split.
@@ -313,9 +314,7 @@ function ScopedContextDetail() {
         titleAddon={
           <>
             {contextId === user?.current_context_id && (
-              <Badge variant="success">
-                {t("current")}
-              </Badge>
+              <CurrentContextBadge />
             )}
             {context.is_default && (
               <Badge variant="secondary">{t("default")}</Badge>

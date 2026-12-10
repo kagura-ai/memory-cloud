@@ -15,6 +15,17 @@ describe("ActionButton", () => {
     expect(button).toHaveClass("h-9", "rounded-md", "text-sm");
   });
 
+  it("draws an offset focus ring so it shows against the primary fill", () => {
+    // --ring and --primary are the same green: a flush 1px ring on the
+    // default variant would just look like a slightly larger button.
+    render(<ActionButton>Save</ActionButton>);
+    expect(screen.getByRole("button", { name: "Save" })).toHaveClass(
+      "focus-visible:ring-2",
+      "focus-visible:ring-offset-2",
+      "focus-visible:ring-offset-background",
+    );
+  });
+
   it("danger maps to destructive and sm to the small size", () => {
     render(
       <ActionButton variant="danger" size="sm">

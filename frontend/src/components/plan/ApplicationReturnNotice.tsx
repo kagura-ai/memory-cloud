@@ -234,7 +234,7 @@ export function ApplicationReturnNotice({
                 href={href}
                 rel="noopener noreferrer"
                 referrerPolicy="no-referrer"
-                className="inline-flex min-h-9 items-center text-sm font-medium text-primary underline underline-offset-4 hover:text-primary/80"
+                className="inline-flex min-h-9 items-center text-sm font-medium text-primary underline underline-offset-4 hover:decoration-2"
               >
                 {t("planPage.applicationReturn.returnLink")}
               </a>

@@ -168,7 +168,7 @@ export function TagCloud({
               className={[
                 sizeClass(item.count),
                 "rounded px-1.5 py-0.5 transition-colors",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
                 "text-gray-600 hover:text-primary dark:text-gray-300 dark:hover:text-primary",
               ].join(" ")}
             >

@@ -1673,7 +1673,8 @@
     "unsearchableTitle": "Some memories aren't searchable yet",
     "unsearchableBody": "{count} of your {total} memories were saved, but their search index couldn't be built — recall won't return them. Nothing was lost: they're still in your workspace and become searchable as soon as indexing succeeds.",
     "unsearchableStalled": "{count} of them have stopped retrying automatically and need an administrator to re-index them.",
-    "timelinePeriod": "Timeline period"
+    "timelinePeriod": "Timeline period",
+    "activityPeriod": "User activity period"
   },
   "contexts": {
     "title": "Contexts",
@@ -2673,7 +2674,8 @@
       "retentionNote": "Usage events are kept for {days} days; older use is not shown. Days are UTC days.",
       "undercountNote": "Calls the server could not record are missing, so the real numbers can be higher.",
       "periodLabel": "Period"
-    }
+    },
+    "timelinePeriod": "Usage timeline period"
   },
   "searchSettings": {
     "title": "Search Settings",
@@ -4021,7 +4023,6 @@
     "notFoundDescription": "The context you're looking for doesn't exist or you don't have access.",
     "backToContexts": "Back to Contexts",
     "breadcrumbContexts": "Contexts",
-    "current": "Current",
     "default": "Default",
     "privateContext": "Private context",
     "sharedContext": "Shared context",
