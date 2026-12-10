@@ -27,7 +27,9 @@
  *
  * #3147: the same rule for rows with no gate of their own. The user-fact mark
  * row is listed only where the mark runs (`features.user_fact_mark`), the two
- * stored-turn quota rows only where turns are stored (`features.store_turns`).
+ * stored-turn quota rows only where turns are stored (`features.store_turns`),
+ * content chunks only where the vector store keeps chunk vectors
+ * (`features.content_chunks`, not on the embedded LanceDB store).
  * The mark is its own row, not a turn row: it judges every memory of a context
  * whose user facts lane is on, stored turns or not. The mark and content
  * chunks are "conditional" plan features (`feature_enforcement`): a plan
@@ -71,7 +73,7 @@ interface MatrixRow {
   kind: RowKind;
   beta?: boolean; // tag this capability as Beta (badge next to the row label)
   /** #3147: a default-off `/system/info` flag the row needs to be listed. */
-  deploymentFlag?: "user_fact_mark" | "store_turns";
+  deploymentFlag?: "user_fact_mark" | "store_turns" | "content_chunks";
   /**
    * #3147: a "conditional" plan feature the row depends on. `flag` says
    * whether this deployment gates it by plan; `field` is the tier column that
@@ -141,6 +143,7 @@ const ROWS: MatrixRow[] = [
     key: "contentChunks",
     field: "content_chunks",
     kind: "bool",
+    deploymentFlag: "content_chunks",
     planGate: { flag: "content_chunks_require_plan", field: "content_chunks" },
   },
   {
@@ -213,8 +216,11 @@ export function PlanFeatureMatrix({
     if (!row.deploymentFlag && !row.planGate) return false;
     if (features === null) return null;
     // #3147: default-off, and a plan gate whose setting is unknown hides too.
-    if (row.deploymentFlag && features[row.deploymentFlag] !== true) return true;
-    return row.planGate ? typeof features[row.planGate.flag] !== "boolean" : false;
+    if (row.deploymentFlag && features[row.deploymentFlag] !== true)
+      return true;
+    return row.planGate
+      ? typeof features[row.planGate.flag] !== "boolean"
+      : false;
   };
 
   if (failed) return <ErrorBanner error={tTiers("loadError")} />;

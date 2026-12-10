@@ -156,6 +156,11 @@ export type SystemFeatures = Record<string, boolean> & {
    * retention job and the mark). Absent ⇒ off.
    */
   store_turns?: boolean;
+  /**
+   * #3147: the vector store keeps content chunk vectors (Qdrant; not the
+   * embedded LanceDB store). Absent ⇒ off.
+   */
+  content_chunks?: boolean;
 };
 
 export interface SystemInfo {

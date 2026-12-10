@@ -566,6 +566,7 @@ describe("PlanFeatureMatrix — user-fact mark, content chunks, stored turns (#3
     managed_llm: true,
     user_fact_mark: true,
     store_turns: true,
+    content_chunks: true,
   };
   const cellsOf = (label: string) =>
     rowOf(label)
@@ -587,8 +588,18 @@ describe("PlanFeatureMatrix — user-fact mark, content chunks, stored turns (#3
     render(<PlanFeatureMatrix currentTier="basic" />);
     await screen.findByText("planMatrix.row_storedTurns");
 
-    expect(cellsOf("planMatrix.row_userFactMark")).toEqual(["✗", "✓", "✓", "✓"]);
-    expect(cellsOf("planMatrix.row_contentChunks")).toEqual(["✗", "✓", "✓", "✓"]);
+    expect(cellsOf("planMatrix.row_userFactMark")).toEqual([
+      "✗",
+      "✓",
+      "✓",
+      "✓",
+    ]);
+    expect(cellsOf("planMatrix.row_contentChunks")).toEqual([
+      "✗",
+      "✓",
+      "✓",
+      "✓",
+    ]);
     // Free has a turn pool but no mark: turns are paused there.
     expect(cellsOf("planMatrix.row_storedTurns")).toEqual([
       "✗",
@@ -620,8 +631,18 @@ describe("PlanFeatureMatrix — user-fact mark, content chunks, stored turns (#3
     render(<PlanFeatureMatrix currentTier="basic" />);
     await screen.findByText("planMatrix.row_userFactMark");
 
-    expect(cellsOf("planMatrix.row_userFactMark")).toEqual(["✓", "✓", "✓", "✓"]);
-    expect(cellsOf("planMatrix.row_contentChunks")).toEqual(["✓", "✓", "✓", "✓"]);
+    expect(cellsOf("planMatrix.row_userFactMark")).toEqual([
+      "✓",
+      "✓",
+      "✓",
+      "✓",
+    ]);
+    expect(cellsOf("planMatrix.row_contentChunks")).toEqual([
+      "✓",
+      "✓",
+      "✓",
+      "✓",
+    ]);
     expect(cellsOf("planMatrix.row_storedTurns")).toEqual([
       "1,000",
       "10,000",
@@ -654,6 +675,7 @@ describe("PlanFeatureMatrix — user-fact mark, content chunks, stored turns (#3
     mockFeatures = {
       reranking: true,
       managed_llm: true,
+      content_chunks: true,
       user_fact_mark_require_plan: true,
       content_chunks_require_plan: true,
     };
@@ -664,6 +686,29 @@ describe("PlanFeatureMatrix — user-fact mark, content chunks, stored turns (#3
     expect(screen.queryByText("planMatrix.row_storedTurns")).toBeNull();
     expect(screen.queryByText("planMatrix.row_turnsPerDay")).toBeNull();
   });
+
+  it.each([
+    ["false", { content_chunks: false }],
+    ["absent", {}],
+  ])(
+    "no chunk vectors on this store (content_chunks %s): the content chunks row is hidden",
+    async (_label, chunks) => {
+      const { content_chunks: _unused, ...rest } = ON;
+      void _unused;
+      for (const requirePlan of [false, true]) {
+        mockFeatures = {
+          ...rest,
+          ...chunks,
+          user_fact_mark_require_plan: false,
+          content_chunks_require_plan: requirePlan,
+        };
+        const { unmount } = render(<PlanFeatureMatrix currentTier="basic" />);
+        await screen.findByText("planMatrix.row_userFactMark");
+        expect(screen.queryByText("planMatrix.row_contentChunks")).toBeNull();
+        unmount();
+      }
+    },
+  );
 
   it("plan gate unknown (failed or older /system/info): the conditional rows are not listed", async () => {
     mockFeatures = { ...ON };
@@ -699,7 +744,12 @@ describe("PlanFeatureMatrix — user-fact mark, content chunks, stored turns (#3
 
     expect(cellsOf("planMatrix.row_storedTurns")).toEqual(["✗", "✗", "✗", "✗"]);
     expect(cellsOf("planMatrix.row_turnsPerDay")).toEqual(["✗", "✗", "✗", "✗"]);
-    expect(cellsOf("planMatrix.row_contentChunks")).toEqual(["✗", "✗", "✗", "✗"]);
+    expect(cellsOf("planMatrix.row_contentChunks")).toEqual([
+      "✗",
+      "✗",
+      "✗",
+      "✗",
+    ]);
     // The rest of the table still renders.
     expect(cellsOf("planMatrix.row_memoriesPerDay")).toEqual([
       "50",
@@ -717,7 +767,9 @@ describe("PlanFeatureMatrix — user-fact mark, content chunks, stored turns (#3
       "row_contentChunks",
     ]) {
       for (const messages of [en, ja]) {
-        const value = (messages.workspace.planMatrix as Record<string, string>)[key];
+        const value = (messages.workspace.planMatrix as Record<string, string>)[
+          key
+        ];
         expect(typeof value === "string" && value.length > 0).toBe(true);
       }
     }
