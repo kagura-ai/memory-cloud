@@ -138,6 +138,20 @@ def storage_available() -> bool:
     return deployment_enabled() and user_fact_mark.mark_enabled()
 
 
+def storage_available_for_plan(plan_name: str | None) -> bool:
+    """:func:`storage_available` for a workspace on ``plan_name``: also false
+    when the deployment gates the mark by plan (``USER_FACT_MARK_REQUIRE_PLAN``)
+    and the plan lacks it, as :func:`context_turn_state` pauses such writes
+    with reason ``plan``. The plan route and MCP ``get_usage`` use it (#3147)."""
+    if not storage_available():
+        return False
+    from services import user_fact_mark_policy
+
+    return not user_fact_mark_policy.mark_gated() or user_fact_mark_policy.plan_allows_mark(
+        plan_name
+    )
+
+
 def warn_if_paused_without_retention(settings: Any) -> None:
     """One startup warning when ``STORE_TURNS_ENABLED`` is set but the
     retention job is off, so turn storage is paused (called where the

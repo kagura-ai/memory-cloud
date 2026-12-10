@@ -266,8 +266,9 @@ async def get_workspace_plan(
         suspended=await suspended_features(db, workspace),
         turn_memory_count=turn_memory_count,
         # Issue #3147: the switch, the retention job and the mark, as in
-        # /system/info features.store_turns.
-        store_turns_available=turn_store.storage_available(),
+        # /system/info features.store_turns, and the plan when the mark is
+        # plan-gated (as context_turn_state pauses writes with reason "plan").
+        store_turns_available=turn_store.storage_available_for_plan(workspace.plan_name),
     )
 
 

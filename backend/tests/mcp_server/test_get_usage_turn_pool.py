@@ -1,5 +1,5 @@
 """#3147: get_usage lists the stored-turn pool by the same rule as the plan
-route and /system/info (``turn_store.storage_available``)."""
+route and /system/info (``turn_store.storage_available_for_plan``)."""
 
 import inspect
 
@@ -9,7 +9,7 @@ from mcp_server.tools import usage
 def test_get_usage_reads_storage_available() -> None:
     # The import is local to the handler, so check the handler's source.
     src = inspect.getsource(usage.handle_get_usage)
-    assert "from services.turn_store import storage_available" in src
+    assert "from services.turn_store import storage_available_for_plan" in src
     assert "deployment_enabled" not in src
 
 
