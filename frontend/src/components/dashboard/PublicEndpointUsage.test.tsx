@@ -526,10 +526,31 @@ describe("PublicEndpointUsage", () => {
     mockGetStats.mockResolvedValue(stats());
     await show();
     await screen.findAllByTestId("public-endpoint-tile");
-    fireEvent.click(screen.getByRole("button", { name: "30d" }));
+    const period = screen.getByRole("radiogroup", { name: "Period" });
+    expect(within(period).getByRole("radio", { name: "7d" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    fireEvent.click(within(period).getByRole("radio", { name: "30d" }));
     await waitFor(() =>
       expect(mockGetStats).toHaveBeenLastCalledWith("catalog", 30),
     );
+    expect(within(period).getByRole("radio", { name: "30d" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+  });
+
+  it("keeps the period when the selected item is clicked again", async () => {
+    mockGetStats.mockResolvedValue(stats());
+    await show();
+    await screen.findAllByTestId("public-endpoint-tile");
+    fireEvent.click(screen.getByRole("radio", { name: "7d" }));
+    expect(screen.getByRole("radio", { name: "7d" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(mockGetStats).toHaveBeenCalledTimes(1);
   });
 
   it("reloads when the refresh key changes", async () => {

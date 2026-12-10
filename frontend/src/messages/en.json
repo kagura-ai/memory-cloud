@@ -1668,7 +1668,8 @@
     "erasedMemories": "{count} memories remain outside search after their author’s account erasure. Restoring their search index requires an explicit administrator action.",
     "unsearchableTitle": "Some memories aren't searchable yet",
     "unsearchableBody": "{count} of your {total} memories were saved, but their search index couldn't be built — recall won't return them. Nothing was lost: they're still in your workspace and become searchable as soon as indexing succeeds.",
-    "unsearchableStalled": "{count} of them have stopped retrying automatically and need an administrator to re-index them."
+    "unsearchableStalled": "{count} of them have stopped retrying automatically and need an administrator to re-index them.",
+    "timelinePeriod": "Timeline period"
   },
   "contexts": {
     "title": "Contexts",
@@ -2663,7 +2664,8 @@
       "callsNote": "These are calls, not people. Visitors are counted per UTC day only from the values your application's server sends with a key bound to this context; anonymous calls are never visitors, and visitors of different days cannot be added up. Visitors are stored in groups, so the current day's count can be behind.",
       "callersNote": "Searches made with a key bound to this context have the key's own per-minute limit and are not charged to the public usage budget.",
       "retentionNote": "Usage events are kept for {days} days; older use is not shown. Days are UTC days.",
-      "undercountNote": "Calls the server could not record are missing, so the real numbers can be higher."
+      "undercountNote": "Calls the server could not record are missing, so the real numbers can be higher.",
+      "periodLabel": "Period"
     }
   },
   "searchSettings": {

@@ -2,7 +2,7 @@
 
 import { useTranslations, useLocale } from "next-intl";
 import { Card, CardContent } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Calendar } from "lucide-react";
 import {
   LineChart,
@@ -39,22 +39,26 @@ export function MemoryTimelineChart({
           <Calendar className="h-6 w-6" />
           {t("memoryTimeline")}
         </h2>
-        <div className="flex gap-2">
-          <Button
-            variant={days === 7 ? "default" : "outline"}
-            size="sm"
-            onClick={() => onDaysChange(7)}
-          >
-            7 {t("days")}
-          </Button>
-          <Button
-            variant={days === 30 ? "default" : "outline"}
-            size="sm"
-            onClick={() => onDaysChange(30)}
-          >
-            30 {t("days")}
-          </Button>
-        </div>
+        <ToggleGroup
+          type="single"
+          value={String(days)}
+          onValueChange={(value) => {
+            // Radix reports "" when the checked item is clicked again.
+            if (value === "7" || value === "30")
+              onDaysChange(Number(value) as 7 | 30);
+          }}
+          aria-label={t("timelinePeriod")}
+        >
+          {([7, 30] as const).map((n) => (
+            <ToggleGroupItem
+              key={n}
+              value={String(n)}
+              className="h-8 px-3 text-xs"
+            >
+              {n} {t("days")}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
       </div>
 
       <Card>
