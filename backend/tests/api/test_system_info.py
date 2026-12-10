@@ -338,6 +338,8 @@ _TURN_ENV = [
     "STORE_TURNS_ENABLED",
     "TURN_RETENTION_SWEEP_ENABLED",
     "VECTOR_BACKEND",
+    "KAGURA_VECTOR_BACKEND",
+    "CONTENT_CHUNKS_REQUIRE_PLAN",
 ]
 
 
@@ -365,3 +367,16 @@ def test_system_info_exposes_whether_turns_are_stored(info_with, monkeypatch) ->
     assert no_mark["features"]["store_turns"] is False
     no_sweep = info_with(**on, turn_retention_sweep_enabled=False).json()
     assert no_sweep["features"]["store_turns"] is False
+
+
+def test_system_info_exposes_whether_content_chunks_exist(info_with, monkeypatch) -> None:
+    """#3147: features.content_chunks is true only on the Qdrant store; the
+    embedded LanceDB store keeps no chunk vectors, so the plan comparison does
+    not list the row there (#1654)."""
+    for key in _TURN_ENV:
+        monkeypatch.delenv(key, raising=False)
+    assert info_with().json()["features"]["content_chunks"] is True
+    lance = info_with(vector_backend="lance").json()
+    assert lance["features"]["content_chunks"] is False
+    gated_lance = info_with(vector_backend="lance", content_chunks_require_plan=True).json()
+    assert gated_lance["features"]["content_chunks"] is False
