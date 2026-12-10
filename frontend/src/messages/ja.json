@@ -1759,7 +1759,7 @@
     "graphTopConnections": "接続数の多いメモリ",
     "graphConnections": "接続",
     "graphEdgeList": "エッジ一覧",
-    "graphEmpty": "まだ接続がありません。つながりはメモリの書き込み時に作られ、create_edge でも追加できます。エッジ探索と連想学習を有効にしている場合は、それらもつながりを追加します。",
+    "graphEmpty": "関連するメモリを保存すると、メモリ同士が自動的につながります。このコンテキストにメモリを追加していくと、ここにつながりが表示されます。",
     "graphEmptyTitle": "まだ接続はありません",
     "graphVizLoading": "グラフデータを読み込み中…",
     "graphVizLoadError": "グラフデータの読み込みに失敗しました",
@@ -3482,7 +3482,7 @@
       },
       "emptyState": {
         "title": "この期間にコストデータがありません。",
-        "description": "日付範囲を広げるか、Sleep Maintenance が cost-grade な行を生成しているか確認してください。"
+        "description": "この期間の利用記録はありません。メモリのメンテナンスなどの AI 機能が動作するとコストが記録されます。日付範囲を広げてみてください。"
       },
       "rangeErrorPlaceholder": "上の日付範囲を修正するとチャートとテーブルが読み込まれます。",
       "errors": {

@@ -1759,7 +1759,7 @@
     "graphTopConnections": "Top Connected Memories",
     "graphConnections": "connections",
     "graphEdgeList": "Edges",
-    "graphEmpty": "No connections yet. Links are seeded when memories are written and can be added with create_edge; edge discovery and association learning add more where they are switched on.",
+    "graphEmpty": "Memories are connected automatically as you save related ones. Keep adding memories to this context and connections will appear here.",
     "graphEmptyTitle": "No connections yet",
     "graphVizLoading": "Loading graph data…",
     "graphVizLoadError": "Failed to load graph data",
@@ -3482,7 +3482,7 @@
       },
       "emptyState": {
         "title": "No cost data in this period.",
-        "description": "Try widening the date range or check that Sleep Maintenance has produced cost-grade rows."
+        "description": "No usage was recorded in this period. Costs are recorded when AI features such as memory maintenance run. Try a wider date range."
       },
       "rangeErrorPlaceholder": "Adjust the date range above to load chart and table data.",
       "errors": {
