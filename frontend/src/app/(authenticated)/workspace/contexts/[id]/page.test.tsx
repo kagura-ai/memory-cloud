@@ -97,7 +97,7 @@ vi.mock("@/components/contexts/ContextMembersTabPanel", () => ({
   ),
 }));
 vi.mock("@/components/contexts/ProtectionSection", () => ({
-  ProtectionSection: () => <div />,
+  ProtectionSection: () => <div data-testid="protection-section" />,
 }));
 // #3101: the card's own behaviour is covered in SearchDiagnosisCard.test.tsx.
 vi.mock("@/components/contexts/SearchDiagnosisCard", () => ({
@@ -477,7 +477,7 @@ describe("ContextDetailPage Members tab (#2895)", () => {
 });
 
 describe("ContextDetailPage — store_turns (#3091)", () => {
-  it("renders the section below protection and tells the search settings", async () => {
+  it("renders the section after the search settings and tells them its state", async () => {
     setupWithRole("owner", "settings");
     mockGetStoreTurns.mockResolvedValue(
       storeTurnsStatus({ enabled: true, send: true, reason: null }),
@@ -489,6 +489,26 @@ describe("ContextDetailPage — store_turns (#3091)", () => {
       screen.getByTestId("search-settings").getAttribute("data-store-turns"),
     ).toBe("true");
     expect(mockGetStoreTurns).toHaveBeenCalledWith("ctx-1");
+  });
+
+  it("keeps the protection section (lock and delete) last (#3144)", async () => {
+    setupWithRole("owner", "settings");
+    mockGetStoreTurns.mockResolvedValue(
+      storeTurnsStatus({ enabled: true, send: true, reason: null }),
+    );
+    render(<ContextDetailPage />);
+    const turns = await screen.findByTestId("store-turns-section");
+    const search = screen.getByTestId("search-settings");
+    const protection = screen.getByTestId("protection-section");
+    const panel = protection.closest('[role="tabpanel"]');
+    expect(panel).not.toBeNull();
+    const sections = Array.from(panel!.querySelectorAll("[data-testid]")).map((el) =>
+      el.getAttribute("data-testid"),
+    );
+    expect(sections[sections.length - 1]).toBe("protection-section");
+    expect(
+      search.compareDocumentPosition(turns) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("leaves the section out where the deployment does not store turns", async () => {

@@ -414,12 +414,8 @@ function ScopedContextDetail() {
                 }
               />
               </fieldset>
-              <Separator className="my-8" />
-              <SearchDiagnosisCard contextId={contextId} />
-              <Separator className="my-8" />
-              <fieldset className="min-w-0" disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
-              <ProtectionSection context={context} />
-              </fieldset>
+              {/* #3144: turn storage sits with the search settings that read it;
+                  ProtectionSection (lock and delete) stays the last section. */}
               {!storeTurnsSectionHidden(storeTurns.status) && (
                 <>
                   <Separator className="my-8" />
@@ -434,6 +430,12 @@ function ScopedContextDetail() {
                   </fieldset>
                 </>
               )}
+              <Separator className="my-8" />
+              <SearchDiagnosisCard contextId={contextId} />
+              <Separator className="my-8" />
+              <fieldset className="min-w-0" disabled={context.feed_management_mode === "feed" || context.feed_management_mode === "stopping"}>
+              <ProtectionSection context={context} />
+              </fieldset>
             </TabsContent>
           </>
         ) : (
