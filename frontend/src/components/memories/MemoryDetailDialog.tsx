@@ -46,6 +46,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import { useToast } from "@/hooks/use-toast";
 import { useLocale, useTranslations } from "next-intl";
+import { importanceBadgeProps, importanceLevel } from "./importance";
 
 interface MemoryDetailDialogProps {
   // ``memory`` may be null in the deep-link "not found" path so the dialog
@@ -290,14 +291,7 @@ export function MemoryDetailDialog({
               </label>
               <div className="mt-1">
                 <Badge
-                  variant={
-                    memory.importance >= 0.8 ? "primary-soft" : "outline"
-                  }
-                  className={
-                    memory.importance < 0.5
-                      ? "border-transparent text-muted-foreground"
-                      : undefined
-                  }
+                  {...importanceBadgeProps(importanceLevel(memory.importance))}
                 >
                   {memory.importance.toFixed(2)}
                 </Badge>

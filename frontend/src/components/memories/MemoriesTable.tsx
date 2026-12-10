@@ -20,6 +20,7 @@ import { formatRelativeTime } from "@/lib/utils/datetime";
 import { SpinnerLoading } from "@/components/common/LoadingState";
 import { EmptyState } from "@/components/ui/empty-state";
 import { useLocale, useTranslations } from "next-intl";
+import { importanceBadgeProps, importanceLevel } from "./importance";
 
 interface MemoriesTableProps {
   memories: MemoryListItem[];
@@ -50,26 +51,16 @@ export function MemoriesTable({
   const t = useTranslations("contextDetail.memoriesTable");
   const totalPages = Math.ceil(total / pageSize);
 
-  const getImportanceBadge = (importance: number) => {
-    if (importance >= 0.8)
-      return <Badge variant="primary-soft">{t("importanceHigh")}</Badge>;
-    if (importance >= 0.5)
-      return <Badge variant="outline">{t("importanceMedium")}</Badge>;
-    return (
-      <Badge
-        variant="outline"
-        className="border-transparent text-muted-foreground"
-      >
-        {t("importanceLow")}
-      </Badge>
-    );
-  };
+  const importanceLabel = {
+    high: t("importanceHigh"),
+    medium: t("importanceMedium"),
+    low: t("importanceLow"),
+  } as const;
 
-  const getScopeBadge = (scope: string) => {
-    return scope === "persistent" ? (
-      <Badge variant="default">{t("scopePersistent")}</Badge>
-    ) : (
-      <Badge variant="outline">{t("scopeWorking")}</Badge>
+  const getImportanceBadge = (importance: number) => {
+    const level = importanceLevel(importance);
+    return (
+      <Badge {...importanceBadgeProps(level)}>{importanceLabel[level]}</Badge>
     );
   };
 
@@ -93,13 +84,12 @@ export function MemoriesTable({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-lg border border-slate-200 dark:border-slate-800">
+      <div className="rounded-lg border">
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>{t("columnSummary")}</TableHead>
               <TableHead>{t("columnType")}</TableHead>
-              <TableHead>{t("columnScope")}</TableHead>
               <TableHead>{t("columnImportance")}</TableHead>
               <TableHead>{t("columnUpdated")}</TableHead>
               <TableHead className="text-right">{t("columnActions")}</TableHead>
@@ -113,26 +103,26 @@ export function MemoriesTable({
                 </TableCell>
                 <TableCell>
                   {memory.type ? (
-                    <code className="text-xs bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded">
+                    <span className="text-sm text-muted-foreground">
                       {memory.type}
-                    </code>
+                    </span>
                   ) : (
-                    <span className="text-xs text-slate-400">—</span>
+                    <span className="text-sm text-muted-foreground">—</span>
                   )}
                 </TableCell>
-                <TableCell>{getScopeBadge(memory.scope)}</TableCell>
                 <TableCell>{getImportanceBadge(memory.importance)}</TableCell>
-                <TableCell className="text-sm text-slate-500">
+                <TableCell className="text-sm text-muted-foreground">
                   {formatRelativeTime(memory.updated_at, locale)}
                 </TableCell>
                 <TableCell className="text-right">
-                  <div className="flex items-center justify-end gap-2">
+                  <div className="flex items-center justify-end gap-1">
                     <Button
                       variant="ghost"
                       size="icon"
                       onClick={() => onView(memory)}
                       title={t("actionView")}
                       aria-label={t("actionView")}
+                      className="text-muted-foreground hover:text-foreground"
                     >
                       <Eye className="h-4 w-4" />
                     </Button>
@@ -143,6 +133,7 @@ export function MemoriesTable({
                         onClick={() => onEdit(memory)}
                         title={t("actionEdit")}
                         aria-label={t("actionEdit")}
+                        className="text-muted-foreground hover:text-foreground"
                       >
                         <Pencil className="h-4 w-4" />
                       </Button>
@@ -154,7 +145,7 @@ export function MemoriesTable({
                       disabled={!onDelete}
                       title={t("actionDelete")}
                       aria-label={t("actionDelete")}
-                      className="text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-900/20"
+                      className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>
