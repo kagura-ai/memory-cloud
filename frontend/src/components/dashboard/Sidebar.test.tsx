@@ -219,10 +219,12 @@ describe("Sidebar", () => {
     mockUser.role = "admin";
     mockFeatures = { plan_page: true, byok: true, cost_display: false, system_admin: true };
     render(<Sidebar />);
-    const costLinks = screen.getAllByRole("link", { name: "cost" });
+    // #3139: the admin entry has its own label, not a second "Cost".
+    const costLinks = screen.getAllByRole("link", { name: "systemCost" });
     expect(costLinks.map((a) => a.getAttribute("href"))).toEqual([
       "/admin/cost",
     ]);
+    expect(screen.queryByRole("link", { name: "cost" })).toBeNull();
   });
 
   it.each([

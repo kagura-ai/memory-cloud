@@ -95,6 +95,9 @@ vi.mock("@/components/onboarding/OnboardingCard", () => ({
   OnboardingCard: () => null,
 }));
 vi.mock("@/components/common/PlanBadge", () => ({ PlanBadge: () => null }));
+vi.mock("@/hooks/useSystemFeatures", () => ({
+  useSystemFeatures: () => ({ plan_page: true }),
+}));
 
 // ---------- Fixtures ---------------------------------------------------------
 

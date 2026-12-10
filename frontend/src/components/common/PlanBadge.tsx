@@ -33,6 +33,12 @@ interface PlanBadgeProps {
   planName: string;
   size?: "sm" | "md" | "lg";
   className?: string;
+  /**
+   * #3139: wraps the tier label so a bare "L" says what it is
+   * (e.g. `plan => t("planBadge", { plan })` gives "Plan: L"). Also used as
+   * the tooltip.
+   */
+  label?: (plan: string) => string;
 }
 
 const PLAN_COLORS: Record<PlanTier, string> = {
@@ -55,9 +61,14 @@ export function PlanBadge({
   planName,
   size = "md",
   className,
+  label,
 }: PlanBadgeProps) {
   const { locale } = useLocale();
   const known = isPlanTier(planName);
+  const tier = known
+    ? planLabelFromEnv(planName, locale)
+    : planLabelForTier(planName, undefined, locale);
+  const text = label ? label(tier) : tier;
   return (
     <Badge
       className={cn(
@@ -66,10 +77,9 @@ export function PlanBadge({
         "font-semibold",
         className,
       )}
+      title={label ? text : undefined}
     >
-      {known
-        ? planLabelFromEnv(planName, locale)
-        : planLabelForTier(planName, undefined, locale)}
+      {text}
     </Badge>
   );
 }

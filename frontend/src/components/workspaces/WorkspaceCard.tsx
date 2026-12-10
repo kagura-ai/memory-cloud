@@ -98,7 +98,7 @@ export function WorkspaceCard({
           <div className="truncate font-medium" title={workspace.name}>{workspace.name}</div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
             <WorkspaceRelationship role={workspace.current_user_role} />
-            <PlanBadge planName={workspace.plan_name as PlanTier} size="sm" />
+            <PlanBadge planName={workspace.plan_name as PlanTier} size="sm" label={plan => t('planBadge', { plan })} />
             {suspendedBadge}
           </div>
         </div>
@@ -140,7 +140,7 @@ export function WorkspaceCard({
               <h3 className="font-semibold text-slate-900 dark:text-white truncate">
                 {workspace.name}
               </h3>
-              <PlanBadge planName={workspace.plan_name as PlanTier} size="sm" />
+              <PlanBadge planName={workspace.plan_name as PlanTier} size="sm" label={plan => t('planBadge', { plan })} />
               <WorkspaceRelationship role={workspace.current_user_role} />
               {suspendedBadge}
             </div>

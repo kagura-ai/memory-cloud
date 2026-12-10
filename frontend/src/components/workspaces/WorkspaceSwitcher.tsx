@@ -19,6 +19,7 @@ import { PlanBadge } from '@/components/common/PlanBadge';
 import { Button } from '@/components/ui/button';
 import type { PlanTier } from '@/lib/utils/planLabel';
 import { useToast } from '@/hooks/use-toast';
+import { useSystemFeatures } from '@/hooks/useSystemFeatures';
 import { WorkspaceCard } from './WorkspaceCard';
 
 export function WorkspaceSwitcher() {
@@ -29,6 +30,8 @@ export function WorkspaceSwitcher() {
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const router = useRouter();
+  // #3139: the plan tier means nothing where the deployment has no plan page.
+  const showPlan = useSystemFeatures()?.plan_page === true;
   useEffect(() => {
     if (!isOpen) return;
     function closeOutside(event: PointerEvent) {
@@ -100,10 +103,10 @@ export function WorkspaceSwitcher() {
       >
         <div className="min-w-0 flex-1 space-y-1">
           <span className="sr-only">{t('currentWorkspaceCaption')}</span>
-          <span className="block break-words text-sm font-semibold leading-5" title={currentWorkspace?.name}>{currentWorkspace?.name ?? t('selectWorkspace')}</span>
+          <span className="block truncate text-sm font-semibold leading-5" title={currentWorkspace?.name}>{currentWorkspace?.name ?? t('selectWorkspace')}</span>
           {currentWorkspace && <span className="flex flex-wrap items-center gap-1.5">
             <WorkspaceRelationship role={currentWorkspace.current_user_role} />
-            <PlanBadge planName={currentWorkspace.plan_name as PlanTier} size="sm" />
+            {showPlan && <PlanBadge planName={currentWorkspace.plan_name as PlanTier} size="sm" label={plan => t('planBadge', { plan })} />}
           </span>}
         </div>
         <ChevronsUpDown aria-hidden="true" className="ml-2 h-4 w-4 shrink-0 text-muted-foreground" />

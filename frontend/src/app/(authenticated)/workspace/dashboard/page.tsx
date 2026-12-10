@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
+import { useSystemFeatures } from "@/hooks/useSystemFeatures";
 import { hasWorkspaceRole, WorkspaceRole } from "@/lib/auth/rbac";
 import { PageContainer } from "@/components/common/PageContainer";
 import { PageHeader } from "@/components/common/PageHeader";
@@ -57,6 +58,7 @@ export default function WorkspaceStatsPage() {
   const t = useTranslations("workspace");
   const tCommon = useTranslations("common");
   const navigation = useTranslations("dashboard.sections");
+  const showPlan = useSystemFeatures()?.plan_page === true;
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -306,10 +308,12 @@ export default function WorkspaceStatsPage() {
                 {currentWorkspace.name}
               </span>
             )}
-            {stats && (
+            {/* #3139: labelled, and only where a plan page explains it. */}
+            {stats && showPlan && (
               <PlanBadge
                 planName={stats.plan_name as PlanTier}
                 size="sm"
+                label={(plan) => t("planBadge", { plan })}
               />
             )}
           </>

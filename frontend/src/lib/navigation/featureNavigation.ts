@@ -179,7 +179,8 @@ export const navigationGroups: NavGroup[] = [
         requiredFeature: "system_admin", // #2767: only where the deployment serves the admin surface
       },
       {
-        nameKey: "sleepReports",
+        // #3139: distinct from the workspace entry of the same report.
+        nameKey: "systemSleepReports",
         href: "/admin/sleep-reports",
         icon: Moon,
         requiredRole: Role.ADMIN,
@@ -187,7 +188,7 @@ export const navigationGroups: NavGroup[] = [
       },
       {
         // Issue #473: cost dashboard
-        nameKey: "cost",
+        nameKey: "systemCost",
         href: "/admin/cost",
         icon: DollarSign,
         requiredRole: Role.ADMIN,
