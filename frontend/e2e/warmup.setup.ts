@@ -26,6 +26,12 @@ const WARM_ROUTES = [
   "/signup-blocked",
   "/invite/e2e-a11y-warmup-token",
   "/workspace/dashboard",
+  // mobile-overflow.spec.ts (#3138)
+  "/workspace/contexts",
+  "/workspace/contexts/e2e-a11y-warmup-context",
+  "/workspace/members",
+  "/workspace/cost",
+  "/admin/users",
   "/profile",
   "/profile/workspaces",
   "/admin/users/e2e-a11y-warmup-user",
