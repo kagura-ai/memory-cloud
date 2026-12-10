@@ -17,6 +17,7 @@ import {
   browserTimezone,
   timezoneOptions,
   formatDate,
+  formatShortDate,
   formatDateTime,
   formatLocalDate,
   formatRelativeTime,
@@ -134,7 +135,13 @@ describe("formatLocalDate", () => {
 
 describe("timezoneOptions (#2701)", () => {
   it("adds each zone that is not on the common list, once", () => {
-    const options = timezoneOptions("Europe/Berlin", "Europe/Berlin", null, undefined, "Asia/Tokyo");
+    const options = timezoneOptions(
+      "Europe/Berlin",
+      "Europe/Berlin",
+      null,
+      undefined,
+      "Asia/Tokyo",
+    );
     expect(options.filter((tz) => tz.value === "Europe/Berlin")).toEqual([
       { value: "Europe/Berlin", label: "Europe/Berlin" },
     ]);
@@ -221,5 +228,25 @@ describe("browserTimezone (#2700, #2701)", () => {
     } finally {
       if (original) Object.defineProperty(Intl, "supportedValuesOf", original);
     }
+  });
+});
+
+describe("formatShortDate (#3139)", () => {
+  it("drops the year and leading zeros for axis ticks", () => {
+    expect(formatShortDate("2026-12-09", "UTC", "en")).toBe("12/9");
+    expect(formatShortDate("2026-12-09", "UTC", "ja")).toBe("12/9");
+  });
+
+  it("passes date-only strings through without a timezone shift", () => {
+    expect(formatShortDate("2026-04-29", "America/New_York", "en")).toBe(
+      "4/29",
+    );
+  });
+
+  it("uses the user's calendar day for a UTC moment", () => {
+    // 22:00 UTC on 04-28 → 07:00 JST on 04-29.
+    expect(formatShortDate("2026-04-28T22:00:00Z", "Asia/Tokyo", "ja")).toBe(
+      "4/29",
+    );
   });
 });

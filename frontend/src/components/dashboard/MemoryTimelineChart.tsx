@@ -13,7 +13,7 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
-import { formatDate } from "@/lib/utils/datetime";
+import { formatDate, formatShortDate } from "@/lib/utils/datetime";
 import { useAuth } from "@/contexts/AuthContext";
 import type { MemoryTimelineResponse } from "@/lib/api/workspaces";
 
@@ -68,8 +68,9 @@ export function MemoryTimelineChart({
               <CartesianGrid strokeDasharray="3 3" />
               <XAxis
                 dataKey="date"
+                minTickGap={16}
                 tickFormatter={(date) =>
-                  formatDate(date, authUser?.timezone, locale)
+                  formatShortDate(date, authUser?.timezone, locale)
                 }
               />
               <YAxis />
