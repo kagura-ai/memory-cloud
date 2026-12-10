@@ -52,10 +52,17 @@ export function MemoriesTable({
 
   const getImportanceBadge = (importance: number) => {
     if (importance >= 0.8)
-      return <Badge variant="destructive">{t("importanceHigh")}</Badge>;
+      return <Badge variant="primary-soft">{t("importanceHigh")}</Badge>;
     if (importance >= 0.5)
-      return <Badge variant="default">{t("importanceMedium")}</Badge>;
-    return <Badge variant="secondary">{t("importanceLow")}</Badge>;
+      return <Badge variant="outline">{t("importanceMedium")}</Badge>;
+    return (
+      <Badge
+        variant="outline"
+        className="border-transparent text-muted-foreground"
+      >
+        {t("importanceLow")}
+      </Badge>
+    );
   };
 
   const getScopeBadge = (scope: string) => {

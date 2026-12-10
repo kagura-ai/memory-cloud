@@ -291,11 +291,12 @@ export function MemoryDetailDialog({
               <div className="mt-1">
                 <Badge
                   variant={
-                    memory.importance >= 0.8
-                      ? "destructive"
-                      : memory.importance >= 0.5
-                        ? "default"
-                        : "secondary"
+                    memory.importance >= 0.8 ? "primary-soft" : "outline"
+                  }
+                  className={
+                    memory.importance < 0.5
+                      ? "border-transparent text-muted-foreground"
+                      : undefined
                   }
                 >
                   {memory.importance.toFixed(2)}

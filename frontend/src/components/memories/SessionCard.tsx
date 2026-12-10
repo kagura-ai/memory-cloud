@@ -54,8 +54,7 @@ export function SessionCard({ session, onView }: SessionCardProps) {
                 )}
               </div>
               <Badge
-                variant={isComplete ? 'default' : 'secondary'}
-                className={isComplete ? 'bg-brand-green-600' : 'bg-gray-400'}
+                variant={isComplete ? 'success' : 'neutral'}
               >
                 {isComplete ? 'Completed' : 'In Progress'}
               </Badge>

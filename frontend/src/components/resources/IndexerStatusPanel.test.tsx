@@ -98,9 +98,9 @@ describe("IndexerStatusPanel — non-data states", () => {
 });
 
 describe.each([
-  { status: "idle", expectedVariant: "secondary" },
-  { status: "queued", expectedVariant: "secondary" },
-  { status: "running", expectedVariant: "default" },
+  { status: "idle", expectedVariant: "neutral" },
+  { status: "queued", expectedVariant: "neutral" },
+  { status: "running", expectedVariant: "info" },
   { status: "failed", expectedVariant: "destructive" },
 ] as const)(
   "IndexerStatusPanel — job_status=$status",

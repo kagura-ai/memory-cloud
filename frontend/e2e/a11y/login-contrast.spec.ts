@@ -1,4 +1,4 @@
-import { test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import {
   assertNoColorContrastViolations,
   gotoAndWaitStable,
@@ -27,5 +27,26 @@ test.describe("/login color-contrast (#780 scaffold)", () => {
     await page.emulateMedia({ colorScheme: "dark" });
     await gotoAndWaitStable(page, "/login");
     await assertNoColorContrastViolations(page);
+  });
+
+  // axe checks text contrast only. The page and card stay white in dark mode,
+  // so the primary and its focus ring must keep the light green there
+  // (#3137): the dark #34d399 is about 1.9:1 on white (WCAG 1.4.11).
+  test("dark mode keeps the light primary on the white surface", async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await gotoAndWaitStable(page, "/login");
+    const tokens = await page
+      .locator(".surface-light")
+      .first()
+      .evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          primary: style.getPropertyValue("--primary").trim(),
+          ring: style.getPropertyValue("--ring").trim(),
+        };
+      });
+    expect(tokens).toEqual({ primary: "163 94% 24%", ring: "163 94% 24%" });
   });
 });
