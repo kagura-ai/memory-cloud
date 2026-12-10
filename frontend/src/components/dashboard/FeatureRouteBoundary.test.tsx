@@ -140,12 +140,16 @@ describe("feature routes", () => {
     fixture.role = "owner"; render(view());
     expect(screen.getByText("protected contents")).toBeInTheDocument();
   });
-  it("explains deployment-disabled Plan and distinguishes a failed feature lookup", () => {
+  it("sends deployment-disabled Plan to General and distinguishes a failed feature lookup (#3139)", () => {
     fixture.path = "/workspace/settings/plan"; fixture.role = "owner"; fixture.flags.plan_page = false;
     const { rerender } = render(view());
-    expect(screen.getByText(en.featureAccess.deployment)).toBeInTheDocument();
+    expect(fixture.replace).toHaveBeenCalledWith("/workspace/settings/general");
+    expect(screen.getByText(en.common.loading)).toBeInTheDocument();
+    expect(screen.queryByText(en.featureAccess.deployment)).toBeNull();
     expect(fixture.request).not.toHaveBeenCalled();
+    fixture.replace.mockClear();
     fixture.lookupFailed = true; rerender(view());
+    expect(fixture.replace).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: en.featureAccess.retry })).toBeInTheDocument();
     expect(screen.queryByText(en.featureAccess.deployment)).toBeNull();
     expect(fixture.request).not.toHaveBeenCalled();

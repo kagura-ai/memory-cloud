@@ -16,6 +16,9 @@ export interface NavItem {
   // Where a user without the role goes when this route is where they landed
   // (sign-in, a link, a reload). Opening it from the menu still explains the role.
   landingFallback?: string;
+  // Where any visitor goes when the deployment has this route's
+  // requiredFeature switched off (#3139): a sibling page, not a dead end.
+  deploymentFallback?: string;
   disabled?: boolean; // Issue #115: Support for "Coming Soon" items
   showMemberCount?: boolean; // Issue #223: Show dynamic member count
   showContextCount?: boolean; // Show dynamic context count
@@ -140,6 +143,8 @@ export const navigationGroups: NavGroup[] = [
         // Issue #1145: also gated behind the backend ENABLE_PLAN_PAGE flag
         // (default-off in OSS) — hidden until /system/info confirms plan_page.
         requiredFeature: "plan_page",
+        // #3139: with no plan page, a stale link lands on General instead.
+        deploymentFallback: "/workspace/settings/general",
       },
       {
         nameKey: "workspaceSettings",

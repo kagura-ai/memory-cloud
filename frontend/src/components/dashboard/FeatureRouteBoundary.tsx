@@ -71,8 +71,13 @@ function RestrictedRoute({ item, landing, children }: {
   // Landing here (sign-in, a link, a reload) is not a menu click: go where this
   // role has data. A menu click still gets the explanation below.
   const fallback = landing && !loading && ws && missingRole ? item?.landingFallback : undefined;
-  useEffect(() => { if (fallback) router.replace(fallback); }, [fallback, router]);
-  if (fallback || loading || !ws || (flags.length > 0 && !info)) {
+  // #3139: a route the deployment switched off may name a sibling to go to
+  // instead of explaining the deployment. Only on a known answer: a failed
+  // lookup keeps the retry notice below.
+  const knownOff = !!info && !isSystemInfoUnavailable(info) && flags.some(flag => !info.features?.[flag]);
+  const redirect = fallback ?? (knownOff ? item?.deploymentFallback : undefined);
+  useEffect(() => { if (redirect) router.replace(redirect); }, [redirect, router]);
+  if (redirect || loading || !ws || (flags.length > 0 && !info)) {
     return <SpinnerLoading message={common("loading")} />;
   }
 
