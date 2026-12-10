@@ -1528,7 +1528,11 @@
       "row_connectorSeats": "コネクタ数",
       "row_resources": "リソース（セットアップ + トークン）",
       "row_publicFeatures": "公開機能",
-      "row_operationHistory": "操作履歴"
+      "row_operationHistory": "操作履歴",
+      "row_storedTurns": "保存できる会話ターン",
+      "row_turnsPerDay": "会話ターン保存 / 日",
+      "row_userFactMark": "ユーザー事実の判定",
+      "row_contentChunks": "コンテンツチャンクベクトル"
     },
     "secretStore": {
       "title": "シークレット",

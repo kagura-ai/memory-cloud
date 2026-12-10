@@ -9905,6 +9905,12 @@
           "team_invitations": {
             "type": "boolean"
           },
+          "turn_memory_limit": {
+            "type": "integer"
+          },
+          "turns_per_day": {
+            "type": "integer"
+          },
           "user_fact_mark": {
             "default": false,
             "type": "boolean"
@@ -9937,7 +9943,9 @@
           "shared_contexts",
           "sleep_enabled_contexts_limit",
           "storage_limit_bytes",
-          "team_invitations"
+          "team_invitations",
+          "turn_memory_limit",
+          "turns_per_day"
         ],
         "type": "object"
       },
@@ -10043,6 +10051,12 @@
           },
           "storage_limit_bytes": {
             "type": "integer"
+          },
+          "turn_memory_limit": {
+            "type": "integer"
+          },
+          "turns_per_day": {
+            "type": "integer"
           }
         },
         "required": [
@@ -10071,7 +10085,9 @@
           "rest_calls_per_day",
           "rest_calls_per_week",
           "sleep_enabled_contexts_limit",
-          "storage_limit_bytes"
+          "storage_limit_bytes",
+          "turn_memory_limit",
+          "turns_per_day"
         ],
         "type": "object"
       },

@@ -396,6 +396,10 @@ class PlanTierInfo(BaseModel):
     storage_limit_bytes: int
     sleep_enabled_contexts_limit: int
     memories_per_day: int  # Issue #1549
+    # Issue #3147: the tier's stored-turn pool (#3091), live turns and turns
+    # created per UTC day, env overrides applied.
+    turn_memory_limit: int
+    turns_per_day: int
     embedding_daily_cap_usd: float | None = None  # Issue #709
     embedding_monthly_cap_usd: float | None = None  # Issue #709
     allows_shared_contexts: bool

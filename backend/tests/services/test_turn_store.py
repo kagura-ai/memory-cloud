@@ -88,6 +88,41 @@ class TestTheDeploymentSwitch:
         with patch("config.settings.get_settings", return_value=settings):
             assert turn_store.deployment_enabled() is expected
 
+    @pytest.mark.parametrize(
+        ("deployment", "mark", "expected"),
+        [(True, True, True), (True, False, False), (False, True, False)],
+    )
+    def test_storage_needs_the_mark_too(self, deployment, mark, expected) -> None:
+        """#3147: what the plan route's ``store_turns_available`` and
+        /system/info ``features.store_turns`` serve. Without the mark every
+        turn write is refused as paused, so the pool is not offered."""
+        with (
+            patch.object(turn_store, "deployment_enabled", return_value=deployment),
+            patch("services.user_fact_mark.mark_enabled", return_value=mark),
+        ):
+            assert turn_store.storage_available() is expected
+
+    @pytest.mark.parametrize(
+        ("storage", "gated", "plan_has_mark", "expected"),
+        [
+            (True, False, False, True),
+            (True, True, True, True),
+            (True, True, False, False),
+            (False, False, True, False),
+        ],
+    )
+    def test_storage_for_a_plan_follows_the_mark_plan_gate(
+        self, storage, gated, plan_has_mark, expected
+    ) -> None:
+        """#3147: a plan without the mark on a deployment that gates it by
+        plan gets no turn pool; context_turn_state pauses its writes ("plan")."""
+        with (
+            patch.object(turn_store, "storage_available", return_value=storage),
+            patch("services.user_fact_mark_policy.mark_gated", return_value=gated),
+            patch("services.user_fact_mark_policy.plan_allows_mark", return_value=plan_has_mark),
+        ):
+            assert turn_store.storage_available_for_plan("free") is expected
+
     def test_the_constant_is_gone(self) -> None:
         assert not hasattr(turn_store, "RETENTION_SWEEP_IN_CODE")
 

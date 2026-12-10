@@ -130,6 +130,11 @@ class PlanTierFeature(BaseModel):
     owned_workspaces: int
     memory_limit: int
     memories_per_day: int  # Issue #1549: memories created per UTC day
+    # Issue #3147: the tier's stored-turn pool (#3091), live turns and turns
+    # created per UTC day. Whether the deployment stores turns at all is
+    # ``features.store_turns`` on /system/info.
+    turn_memory_limit: int
+    turns_per_day: int
     storage_limit_bytes: int
     mcp_calls_per_day: int
     rest_calls_per_day: int
@@ -260,7 +265,10 @@ async def get_workspace_plan(
         can_downgrade=current_index > 0,
         suspended=await suspended_features(db, workspace),
         turn_memory_count=turn_memory_count,
-        store_turns_available=turn_store.deployment_enabled(),
+        # Issue #3147: the switch, the retention job and the mark, as in
+        # /system/info features.store_turns, and the plan when the mark is
+        # plan-gated (as context_turn_state pauses writes with reason "plan").
+        store_turns_available=turn_store.storage_available_for_plan(workspace.plan_name),
     )
 
 
@@ -322,6 +330,8 @@ def _plan_tier_feature(tier: PlanTier) -> PlanTierFeature:
         owned_workspaces=tier_owned_workspace_cap(tier),
         memory_limit=tier.memory_limit,
         memories_per_day=tier.memories_per_day,
+        turn_memory_limit=tier.turn_memory_limit,  # Issue #3147
+        turns_per_day=tier.turns_per_day,  # Issue #3147
         storage_limit_bytes=tier.storage_limit_bytes,
         mcp_calls_per_day=tier.mcp_calls_per_day,
         rest_calls_per_day=tier.rest_calls_per_day,
