@@ -49,6 +49,22 @@ describe("tab strips (#3138)", () => {
     );
   });
 
+  it("CategoryTabs underline stays inside the clipped scroll box", () => {
+    render(
+      <CategoryTabs defaultValue="a">
+        <CategoryTabsList>
+          <CategoryTabsTrigger value="a">A</CategoryTabsTrigger>
+        </CategoryTabsList>
+      </CategoryTabs>,
+    );
+    const list = screen.getByRole("tablist");
+    expect(list).toHaveClass("items-stretch", "shadow-[inset_0_-1px_0_hsl(var(--border))]");
+    expect(list).not.toHaveClass("border-b");
+    const tab = screen.getByRole("tab", { name: "A" });
+    expect(tab).toHaveClass("border-b-2", "data-[state=active]:border-primary");
+    expect(tab).not.toHaveClass("-mb-px");
+  });
+
   it("a caller's flex-wrap still wins over the scroll default", () => {
     render(
       <Tabs defaultValue="a">

@@ -111,7 +111,11 @@ const CategoryTabsList = React.forwardRef<
   <TabsPrimitive.List
     ref={ref}
     className={cn(
-      "inline-flex h-10 max-w-full items-center gap-4 overflow-x-auto overflow-y-hidden border-b border-border text-muted-foreground scrollbar-none",
+      // The rule is an inset shadow, not border-b: the scroll box clips at its
+      // padding box, so a trigger pulled over an outer border would lose its
+      // underline. Triggers stretch to the full height and their 2px
+      // underline paints over the 1px rule.
+      "inline-flex h-10 max-w-full items-stretch gap-4 overflow-x-auto overflow-y-hidden text-muted-foreground shadow-[inset_0_-1px_0_hsl(var(--border))] scrollbar-none",
       className,
     )}
     {...props}
@@ -126,7 +130,7 @@ const CategoryTabsTrigger = React.forwardRef<
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      "inline-flex shrink-0 items-center justify-center whitespace-nowrap px-1 py-2 text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border-b-2 border-transparent -mb-px data-[state=active]:border-primary data-[state=active]:text-foreground",
+      "inline-flex shrink-0 items-center justify-center whitespace-nowrap px-1 py-2 text-sm font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border-b-2 border-transparent data-[state=active]:border-primary data-[state=active]:text-foreground",
       className,
     )}
     {...props}
