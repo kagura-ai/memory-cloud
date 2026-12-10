@@ -86,6 +86,8 @@ export function GettingStarted({ scope, contexts, owner, admin, onCreateShared, 
     return guideStartsOpen(stored, contexts, readProgress(scope).step);
   });
   const focusToggle = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focusPanel = useRef(false);
   const [selected, setSelected] = useState("");
   const [practice, setPractice] = useState(false);
   const launcher = useRef<HTMLButtonElement>(null);
@@ -95,6 +97,8 @@ export function GettingStarted({ scope, contexts, owner, admin, onCreateShared, 
   }, [practice]);
   useEffect(() => {
     if (!open && focusToggle.current) { button.current?.focus(); focusToggle.current = false; }
+    // Opening swaps the collapsed row for the panel; keep keyboard focus inside it.
+    if (open && focusPanel.current) { heading.current?.focus(); focusPanel.current = false; }
   }, [open]);
   const current = contexts.find(ctx => ctx.id === selected) ?? contexts[0];
   const savedStep = readProgress(scope).step;
@@ -102,14 +106,15 @@ export function GettingStarted({ scope, contexts, owner, admin, onCreateShared, 
   const toggle = (next: boolean) => {
     setOpen(next);
     try { localStorage.setItem(scope + ":guide", next ? "open" : "closed"); } catch { /* Session-only fallback. */ }
-    if (!next) { setPractice(false); focusToggle.current = true; }
+    if (next) focusPanel.current = true;
+    else { setPractice(false); focusToggle.current = true; }
   };
   if (!open) return <section className="mb-4 flex items-center justify-between gap-3 rounded-lg border bg-muted/40 px-4 py-2 text-sm">
     <span className="font-medium">{t("title")}</span>
     <Button ref={button} type="button" variant="link" size="sm" className="h-auto p-0" aria-expanded={false} aria-controls={panelId} onClick={() => toggle(true)}>{t("show")}</Button>
   </section>;
   return <section className="mb-5 rounded-lg border p-4">
-    <h2 className="text-base font-semibold">{t("title")}</h2>
+    <h2 ref={heading} tabIndex={-1} className="text-base font-semibold focus-visible:outline-none">{t("title")}</h2>
     <div id={panelId} className="mt-3 space-y-3">
       <p className="text-sm text-muted-foreground">{t("intro")}</p>
       <Button asChild variant="link" className="h-auto p-0"><Link href="/workspace/integrations#mcp-connection">{integration("tasks.client.title")}</Link></Button>
@@ -130,7 +135,7 @@ export function GettingStarted({ scope, contexts, owner, admin, onCreateShared, 
       <ContextualHelp topic="search" />
       {canPractice && <div>{practice ? <OnboardingCard replay onCreated={onCreated} onClose={() => { returnFocus.current = true; setPractice(false); }} /> :
         <Button ref={launcher} type="button" variant="outline" onClick={() => setPractice(true)}>{t("practice")}</Button>}</div>}
-      <Button type="button" variant="ghost" aria-controls={panelId} onClick={() => toggle(false)}>{t("skip")}</Button>
+      <Button type="button" variant="ghost" aria-expanded aria-controls={panelId} onClick={() => toggle(false)}>{t("skip")}</Button>
     </div>
   </section>;
 }

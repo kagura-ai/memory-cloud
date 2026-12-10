@@ -68,6 +68,8 @@ describe("getting started default state (#3139)", () => {
     expect(show).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(show);
     expect(screen.getByText(en.gettingStarted.intro)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: en.gettingStarted.title })).toHaveFocus();
+    expect(screen.getByRole("button", { name: en.gettingStarted.skip })).toHaveAttribute("aria-expanded", "true");
     expect(localStorage.getItem("u:mem:guide")).toBe("open");
   });
   it("lets a stored choice win over the memory count", () => {
