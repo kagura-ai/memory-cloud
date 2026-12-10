@@ -304,7 +304,7 @@ export default function WorkspaceStatsPage() {
                 className="min-w-0 truncate text-xl text-muted-foreground"
                 title={currentWorkspace.name}
               >
-                <span aria-hidden="true">· </span>
+                <span aria-hidden="true" className="hidden sm:inline">· </span>
                 {currentWorkspace.name}
               </span>
             )}
