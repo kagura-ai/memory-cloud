@@ -4,6 +4,19 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.199.1](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.199.1) — 2026-12-10
+
+A patch release: the context Settings tab ends with the delete zone again, and three locked dependencies with open security alerts are bumped.
+
+### Fixed
+- **Turn storage above the delete zone** ([#3144](https://github.com/kagura-ai/memory-cloud/issues/3144)): on a context's Settings tab, "Store conversation turns" now follows the search settings, and the lock and delete section is the last one again. It used to sit below the delete zone.
+
+### Changed
+- **Lock-file security bumps** ([#3142](https://github.com/kagura-ai/memory-cloud/issues/3142)): `cross-spawn` 7.0.6 → 7.1.2 and the nested `minimatch` 11.0.9 → 11.0.10 in `frontend/package-lock.json`, both development-only. `filelock` 4.2.5 → 4.3.2 in `backend/uv.lock`, a transitive runtime dependency through huggingface-hub. No direct dependency changes.
+
+### Notes
+- No migration, no new environment variables, no operator action. The api and web images both change: `filelock` is in the backend image.
+
 ## [v0.199.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.199.0) — 2026-12-10
 
 The web UI gets a brand-green primary colour, status badges that use colour consistently, and one shared page layout that does not scroll sideways on a phone. Frontend only. No migration. No new setting.
