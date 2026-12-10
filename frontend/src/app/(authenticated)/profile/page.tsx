@@ -36,6 +36,7 @@ import { User, Moon, Sun, Save, RefreshCw } from "lucide-react";
 import { timezoneOptions } from "@/lib/utils/datetime";
 import { apiClient, ApiError } from "@/lib/api/base";
 import { PageContainer } from "@/components/common/PageContainer";
+import { PageHeader } from "@/components/common/PageHeader";
 import { PageSectionNavigation } from "@/components/common/PageSectionNavigation";
 import ConnectedAccounts from "@/components/auth/ConnectedAccounts";
 import LinkedAccounts from "@/components/auth/LinkedAccounts";
@@ -306,13 +307,7 @@ export default function ProfilePage() {
 
   return (
     <PageContainer>
-      {/* Page Header */}
-      <div>
-        <h1 className="text-3xl font-bold tracking-tight">{t("title")}</h1>
-        <p className="text-slate-500 dark:text-slate-400 mt-2">
-          {t("subtitle")}
-        </p>
-      </div>
+      <PageHeader title={t("title")} description={t("subtitle")} />
 
       <PageSectionNavigation
         label={t("sections.label")}

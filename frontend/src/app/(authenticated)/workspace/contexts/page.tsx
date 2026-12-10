@@ -661,7 +661,6 @@ export default function ContextsPage() {
   return (
     <PageContainer>
       <PageHeader
-        className="flex-col !items-start gap-4 lg:flex-row lg:gap-6 [&>div:first-child]:min-w-0 [&>div:last-child]:shrink-0"
         title={t("title")}
         // #1755: the list is the current workspace only; say which one.
         description={
@@ -670,7 +669,7 @@ export default function ContextsPage() {
             : t("subtitle")
         }
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Issue #169: Dropdown for Quick Create vs Advanced Create */}
             {/* Issue #398: admin/owner-only — hidden for member/viewer. */}
             {canManageContexts && usedContexts > 0 && (

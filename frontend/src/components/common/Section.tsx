@@ -6,7 +6,7 @@
  */
 
 import { ReactNode } from 'react';
-import { cn, typography, spacing, layout } from '@/styles/design-tokens';
+import { cn, typography, spacing } from '@/styles/design-tokens';
 
 interface SectionProps {
   title?: string;
@@ -26,8 +26,8 @@ export function Section({
   return (
     <section className={cn(spacing.sectionMargin, className)}>
       {(title || headerActions) && (
-        <div className={cn(layout.flexBetween, 'mb-4')}>
-          <div>
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
             {title && <h2 className={typography.h3}>{title}</h2>}
             {description && (
               <p className={cn(typography.description, 'mt-1')}>{description}</p>

@@ -282,33 +282,36 @@ function ScopedContextDetail() {
     />
   );
 
+  // Spans only: this renders inside the PageHeader <h1>.
   const pageTitle = (
-    <div className="flex items-center gap-2">
+    <span className="flex items-center gap-2">
       {privacyIcon}
-      <span>{displayName}</span>
-    </div>
+      <span className="min-w-0 break-words">{displayName}</span>
+    </span>
   );
 
   return (
     <PageContainer>
-      {/* Breadcrumb */}
-      <nav className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400 mb-4">
-        <Link
-          href="/workspace/contexts"
-          className="hover:text-gray-900 dark:hover:text-gray-200 hover:underline"
-        >
-          {t("breadcrumbContexts")}
-        </Link>
-        <ChevronRight className="h-4 w-4" />
-        <span className="text-gray-900 dark:text-gray-100">
-          {displayName}
-        </span>
-      </nav>
-
       <PageHeader
+        breadcrumb={
+          <nav className="flex min-w-0 items-center gap-2 text-sm text-gray-600 dark:text-gray-400">
+            <Link
+              href="/workspace/contexts"
+              className="shrink-0 hover:text-gray-900 dark:hover:text-gray-200 hover:underline"
+            >
+              {t("breadcrumbContexts")}
+            </Link>
+            <ChevronRight className="h-4 w-4 shrink-0" />
+            <span className="truncate text-gray-900 dark:text-gray-100">
+              {displayName}
+            </span>
+          </nav>
+        }
         title={pageTitle}
-        actions={
-          <div className="flex items-center gap-2">
+        // #3138: status badges sit beside the title, so the actions hold
+        // only Export and the title is not squeezed at 390px.
+        titleAddon={
+          <>
             {contextId === user?.current_context_id && (
               <Badge variant="success">
                 {t("current")}
@@ -327,12 +330,14 @@ function ScopedContextDetail() {
                 }
               </Badge>
             )}
-            {/* #1941: export stays available on a capacity-locked workspace */}
-            <ExportContextButton
-              contextId={contextId}
-              contextName={context.name}
-            />
-          </div>
+          </>
+        }
+        actions={
+          // #1941: export stays available on a capacity-locked workspace
+          <ExportContextButton
+            contextId={contextId}
+            contextName={context.name}
+          />
         }
       />
 

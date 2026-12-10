@@ -4,6 +4,7 @@ import { createContext, useContext, type ComponentProps, type ReactNode } from "
 import { usePathname } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { PageHeader } from "@/components/common/PageHeader";
+import { cn } from "@/lib/utils/cn";
 import { WorkspaceSectionNavigation } from "./WorkspaceSectionNavigation";
 
 const WorkspacePageContext = createContext<{ title?: string; hideDescription?: boolean; navigation: ReactNode }>({
@@ -34,7 +35,7 @@ export function WorkspacePageHeader({ className, ...props }: ComponentProps<type
   const { title, hideDescription, navigation } = useContext(WorkspacePageContext);
   return (
     <div>
-      <PageHeader {...props} title={title ?? props.title} description={hideDescription ? undefined : props.description} className={`!mb-3 ${className ?? ""}`} />
+      <PageHeader {...props} title={title ?? props.title} description={hideDescription ? undefined : props.description} className={cn("mb-3 sm:mb-3", className)} />
       {navigation}
     </div>
   );

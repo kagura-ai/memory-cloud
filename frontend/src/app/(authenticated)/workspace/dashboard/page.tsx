@@ -13,6 +13,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { hasWorkspaceRole, WorkspaceRole } from "@/lib/auth/rbac";
 import { PageContainer } from "@/components/common/PageContainer";
+import { PageHeader } from "@/components/common/PageHeader";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { QuotaNotice } from "@/components/dashboard/QuotaOverview";
 import type { QuotaUsage } from "@/lib/api/usage";
@@ -288,13 +289,19 @@ export default function WorkspaceStatsPage() {
 
   return (
     <PageContainer>
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-3xl font-bold">{t("overview")}</h1>
+      {/* #3138: PageHeader stacks the controls under the title below sm; the
+          workspace name and plan badge sit beside the h1, not inside it. */}
+      <PageHeader
+        className="mb-6 sm:mb-6"
+        title={t("overview")}
+        titleAddon={
+          <>
             {/* #1755: the numbers below are this workspace's; name it. */}
             {currentWorkspace?.name && (
-              <span className="text-xl text-muted-foreground truncate max-w-[16rem]">
+              <span
+                className="min-w-0 truncate text-xl text-muted-foreground"
+                title={currentWorkspace.name}
+              >
                 <span aria-hidden="true">· </span>
                 {currentWorkspace.name}
               </span>
@@ -303,62 +310,61 @@ export default function WorkspaceStatsPage() {
               <PlanBadge
                 planName={stats.plan_name as PlanTier}
                 size="sm"
-                className="translate-y-0.5"
               />
             )}
-          </div>
-          <p className="text-muted-foreground mt-1">
-            {currentWorkspace?.description || t("overviewDesc")}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          {stats?.contexts && stats.contexts.length > 0 && (
-            <Select
-              value={selectedContextId || "all"}
-              onValueChange={(value) =>
-                selectContext(value === "all" ? null : value)
-              }
-            >
-              <SelectTrigger
-                className="w-[200px]"
-                aria-label={t("filterByContext")}
+          </>
+        }
+        description={currentWorkspace?.description || t("overviewDesc")}
+        actions={
+          <>
+            {stats?.contexts && stats.contexts.length > 0 && (
+              <Select
+                value={selectedContextId || "all"}
+                onValueChange={(value) =>
+                  selectContext(value === "all" ? null : value)
+                }
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t("allContexts")}</SelectItem>
-                {stats.contexts.map((ctx) => (
-                  <SelectItem key={ctx.context_id} value={ctx.context_id}>
-                    {ctx.context_name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-          {/* Fixed-size slot so picking a context does not shift the selector. */}
-          <div data-testid="context-link-slot" className="h-9 w-9 shrink-0">
-            {selectedContext && (
-              <CopyContextLinkButton
-                contextId={selectedContext.context_id}
-                contextName={selectedContext.context_name}
-              />
+                <SelectTrigger
+                  className="min-w-0 flex-1 sm:w-[200px] sm:flex-none"
+                  aria-label={t("filterByContext")}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t("allContexts")}</SelectItem>
+                  {stats.contexts.map((ctx) => (
+                    <SelectItem key={ctx.context_id} value={ctx.context_id}>
+                      {ctx.context_name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             )}
-          </div>
-          <Button
-            onClick={() => { void fetchStats(); void usageRef.current?.refresh(); void trendsRef.current?.refresh(); }}
-            variant="outline"
-            size="sm"
-            disabled={loading}
-          >
-            {loading ? (
-              <InlineSpinner size="sm" className="mr-2" />
-            ) : (
-              <RefreshCw className="h-4 w-4 mr-2" />
-            )}
-            {t("refresh")}
-          </Button>
-        </div>
-      </div>
+            {/* Fixed-size slot so picking a context does not shift the selector. */}
+            <div data-testid="context-link-slot" className="h-9 w-9 shrink-0">
+              {selectedContext && (
+                <CopyContextLinkButton
+                  contextId={selectedContext.context_id}
+                  contextName={selectedContext.context_name}
+                />
+              )}
+            </div>
+            <Button
+              onClick={() => { void fetchStats(); void usageRef.current?.refresh(); void trendsRef.current?.refresh(); }}
+              variant="outline"
+              size="sm"
+              disabled={loading}
+            >
+              {loading ? (
+                <InlineSpinner size="sm" className="mr-2" />
+              ) : (
+                <RefreshCw className="h-4 w-4 mr-2" />
+              )}
+              {t("refresh")}
+            </Button>
+          </>
+        }
+      />
 
       <Tabs value={selectedTab} onValueChange={selectTab}>
       {stats && (
