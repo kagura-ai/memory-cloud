@@ -12,6 +12,9 @@
  * - `titleAddon` (badges, a workspace name) renders beside the h1, outside
  *   it: the heading's accessible name stays the title alone and no `<div>`
  *   ends up inside the `<h1>`.
+ *   The h1 is then a flex item, so it carries `min-w-0` too: without it a
+ *   single long token (a context name with no spaces) cannot wrap and runs
+ *   past the column.
  */
 
 import { ReactNode } from 'react';
@@ -36,7 +39,9 @@ export function PageHeader({
   className,
 }: PageHeaderProps) {
   const heading = (
-    <h1 className={cn(typography.h1, 'break-words text-2xl sm:text-3xl')}>
+    <h1
+      className={cn(typography.h1, 'min-w-0 break-words text-2xl sm:text-3xl')}
+    >
       {title}
     </h1>
   );

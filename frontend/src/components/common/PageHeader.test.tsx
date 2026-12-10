@@ -16,6 +16,19 @@ describe("PageHeader (#3138)", () => {
     expect(heading.parentElement).toContainElement(addon);
   });
 
+  it("lets a long title shrink and wrap beside a titleAddon", () => {
+    render(
+      <PageHeader
+        title="customer_support_knowledge_base_v2"
+        titleAddon={<span>Pro</span>}
+      />,
+    );
+    expect(screen.getByRole("heading", { level: 1 })).toHaveClass(
+      "min-w-0",
+      "break-words",
+    );
+  });
+
   it("renders the breadcrumb above the title row", () => {
     render(
       <PageHeader
