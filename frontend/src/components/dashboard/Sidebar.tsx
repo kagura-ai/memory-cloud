@@ -939,10 +939,16 @@ export function Sidebar() {
     <>
       {isMobile ? (
         <Dialog open={isOpen} onOpenChange={setIsOpen}>
-          <DialogTrigger asChild>
-            <button type="button" className={cn("fixed top-2 left-2 z-40 rounded-lg border p-2", colors.bg.card)}
-              aria-label={t("toggleMenu")}><Menu className="h-5 w-5" /></button>
-          </DialogTrigger>
+          {/* #3138: a real top bar in the layout's column flow, so the trigger
+              reserves its own row instead of floating over banners and titles. */}
+          <div data-testid="mobile-top-bar"
+            className={utilCn("flex h-14 shrink-0 items-center gap-3 border-b px-3 md:hidden", colors.bg.card, colors.border.default)}>
+            <DialogTrigger asChild>
+              <button type="button" className="rounded-lg border p-2"
+                aria-label={t("toggleMenu")}><Menu className="h-5 w-5" /></button>
+            </DialogTrigger>
+            <KaguraLogo className="h-6 w-auto" variant="image" surface="auto" />
+          </div>
           <DialogContent aria-describedby={undefined}
             className="inset-y-0 left-0 top-0 flex h-dvh w-64 max-w-full translate-x-0 translate-y-0 flex-col gap-0 rounded-none p-0 sm:rounded-none">
             <DialogTitle className="sr-only">{t("toggleMenu")}</DialogTitle>

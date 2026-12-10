@@ -186,6 +186,25 @@ describe("(authenticated) layout — terms re-acceptance gate (#1665)", () => {
   });
 });
 
+describe("(authenticated) layout — scroll root and page padding (#3138)", () => {
+  it("makes main the positioned scroll root with a stable gutter and one padding layer", async () => {
+    mockUser = { id: "u1", email: "u@example.test", name: "U", terms_acceptance_required: false };
+    render(
+      <DashboardLayout>
+        <p>page</p>
+      </DashboardLayout>,
+    );
+    const main = (await screen.findByText("page")).closest("main");
+    expect(main).not.toBeNull();
+    // relative: sr-only and other absolute descendants stay inside main
+    // instead of growing the document (the second scrollbar on Settings).
+    expect(main).toHaveClass("relative", "overflow-y-auto", "[scrollbar-gutter:stable]");
+    const inner = main!.firstElementChild as HTMLElement;
+    expect(inner).toHaveClass("px-4", "sm:px-6");
+    expect(inner).not.toHaveClass("container", "p-6");
+  });
+});
+
 describe("(authenticated) layout — viewer landing (#2630)", () => {
   const signedIn = { id: "u1", email: "u@example.test", name: "U", terms_acceptance_required: false };
 

@@ -289,7 +289,7 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
               </div>
             )}
 
-            <main className="container mx-auto p-6 max-w-4xl">{children}</main>
+            <main className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-6">{children}</main>
           </div>
         </MemoryContextProvider>
       </WorkspaceProvider>
@@ -301,12 +301,14 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
     <WorkspaceProvider>
       <WorkspaceGuard>
         <MemoryContextProvider>
-          <div className="flex h-screen overflow-hidden">
+          {/* #3138: a column on mobile so the Sidebar's top bar takes its own
+              row above the banners; a row from md up for the fixed-width aside. */}
+          <div className="flex h-screen flex-col overflow-hidden md:flex-row">
             {/* Sidebar */}
             <ScopedSidebar />
 
             {/* Main Content Area */}
-            <div className="flex flex-col flex-1 overflow-hidden">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               {/* Development Warning Banner */}
               {isMockAuth && (
                 <div className="border-b border-orange-200 bg-gradient-to-r from-orange-100 to-yellow-100 px-4 py-2">
@@ -320,8 +322,13 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
               <WorkspaceBanners />
 
               {/* Page Content */}
-              <main className="flex-1 overflow-y-auto bg-slate-50 dark:bg-slate-900">
-                <div className="container mx-auto p-6"><WorkspacePageNavigationProvider><FeatureRouteBoundary landing={landingPath === pathname}>{children}</FeatureRouteBoundary></WorkspacePageNavigationProvider></div>
+              {/* #3138: main is the positioned scroll root (absolute descendants
+                  such as sr-only bars stay inside it instead of growing the
+                  document), with a stable scrollbar gutter so content width does
+                  not change between short and long pages. The inner div is the
+                  only source of page padding; PageContainer adds none. */}
+              <main className="relative flex-1 overflow-y-auto overflow-x-hidden bg-slate-50 [scrollbar-gutter:stable] dark:bg-slate-900">
+                <div className="mx-auto w-full max-w-screen-2xl px-4 py-6 sm:px-6"><WorkspacePageNavigationProvider><FeatureRouteBoundary landing={landingPath === pathname}>{children}</FeatureRouteBoundary></WorkspacePageNavigationProvider></div>
               </main>
             </div>
           </div>

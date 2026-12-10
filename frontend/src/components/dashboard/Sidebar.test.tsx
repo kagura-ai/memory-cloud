@@ -318,6 +318,10 @@ describe("mobile navigation", () => {
       render(<Sidebar />);
       expect(screen.queryByRole("navigation")).toBeNull();
       const trigger = screen.getByRole("button", { name: "toggleMenu" });
+      // #3138: the trigger sits in a top bar that takes its own row (it no
+      // longer floats over banners and page titles).
+      expect(trigger).not.toHaveClass("fixed");
+      expect(screen.getByTestId("mobile-top-bar")).toContainElement(trigger);
       fireEvent.click(trigger);
       const drawer = await screen.findByRole("dialog");
       expect(within(drawer).getByRole("navigation")).toBeInTheDocument();
