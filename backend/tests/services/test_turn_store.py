@@ -88,6 +88,20 @@ class TestTheDeploymentSwitch:
         with patch("config.settings.get_settings", return_value=settings):
             assert turn_store.deployment_enabled() is expected
 
+    @pytest.mark.parametrize(
+        ("deployment", "mark", "expected"),
+        [(True, True, True), (True, False, False), (False, True, False)],
+    )
+    def test_storage_needs_the_mark_too(self, deployment, mark, expected) -> None:
+        """#3147: what the plan route's ``store_turns_available`` and
+        /system/info ``features.store_turns`` serve. Without the mark every
+        turn write is refused as paused, so the pool is not offered."""
+        with (
+            patch.object(turn_store, "deployment_enabled", return_value=deployment),
+            patch("services.user_fact_mark.mark_enabled", return_value=mark),
+        ):
+            assert turn_store.storage_available() is expected
+
     def test_the_constant_is_gone(self) -> None:
         assert not hasattr(turn_store, "RETENTION_SWEEP_IN_CODE")
 

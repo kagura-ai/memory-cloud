@@ -265,7 +265,9 @@ async def get_workspace_plan(
         can_downgrade=current_index > 0,
         suspended=await suspended_features(db, workspace),
         turn_memory_count=turn_memory_count,
-        store_turns_available=turn_store.deployment_enabled(),
+        # Issue #3147: the switch, the retention job and the mark, as in
+        # /system/info features.store_turns.
+        store_turns_available=turn_store.storage_available(),
     )
 
 
