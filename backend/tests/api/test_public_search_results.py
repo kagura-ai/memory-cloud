@@ -130,7 +130,14 @@ class _Rig:
         self.attribution.return_value = key
         return key
 
-    async def run(self, *, limit: int = 3, use_rerank: bool = False, api_key: str | None = None):
+    async def run(
+        self,
+        *,
+        limit: int = 3,
+        use_rerank: bool = False,
+        api_key: str | None = None,
+        **extra: Any,
+    ):
         if self.attribution.return_value is not None and api_key is None:
             api_key = "kagura_bound"
         with (
@@ -146,7 +153,7 @@ class _Rig:
         ):
             return await public_search(
                 context_id=self.context.id,
-                request=PublicSearchRequest(query="q", limit=limit, use_rerank=use_rerank),
+                request=PublicSearchRequest(query="q", limit=limit, use_rerank=use_rerank, **extra),
                 api_key=api_key,
                 db=self.db,  # type: ignore[arg-type]
             )
@@ -740,3 +747,44 @@ async def test_a_search_that_never_ran_logs_no_fusion() -> None:
     assert line["fusion"] is None
     assert "duration_ms" in line and "other_ms" in line
     assert "embed_cache_hit" not in line
+
+
+# ---------------------------------------------------------------------------
+# Per-request hybrid weights (#3149)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_weights_reach_the_search_and_the_response() -> None:
+    rig = _Rig()
+    response = await rig.run(semantic_weight=0.3, bm25_weight=0.7)
+    assert rig.search_kwargs["hybrid_weights"] == (0.3, 0.7)
+    assert response.model_dump()["hybrid_weights"] == {
+        "semantic_weight": 0.3,
+        "bm25_weight": 0.7,
+        "fusion": "weighted",
+    }
+
+
+@pytest.mark.asyncio
+async def test_without_weights_the_response_is_unchanged() -> None:
+    rig = _Rig()
+    response = await rig.run()
+    assert rig.search_kwargs["hybrid_weights"] is None
+    assert "hybrid_weights" not in response.model_dump()
+    assert "hybrid_weights" not in response.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"semantic_weight": 0.8},
+        {"semantic_weight": 0.8, "bm25_weight": 0.3},
+        {"semantic_weight": 0.8, "bm25_weight": 0.2, "search_mode": "semantic"},
+    ],
+)
+def test_a_bad_weight_pair_is_refused_at_the_schema(extra) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        PublicSearchRequest(query="q", **extra)

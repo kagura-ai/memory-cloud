@@ -88,7 +88,7 @@ PUBLIC_TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "Search this read-only public dataset by meaning and keywords. Returns "
         "{status, count, results: [{memory_id, doc_id, summary, score, type, tags?, "
         "source_url?, created_at, updated_at, observed_at?, event_start?, event_end?}], "
-        "truncated?, degraded?}. "
+        "truncated?, hybrid_weights?, degraded?}. "
         "Use reference(memory_id) for an entry's full text.",
         {
             "query": {
@@ -108,6 +108,18 @@ PUBLIC_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "type": "string",
                 "enum": ["hybrid", "semantic", "keyword"],
                 "default": "hybrid",
+            },
+            "semantic_weight": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "With bm25_weight, sum 1: this call's hybrid weights.",
+            },
+            "bm25_weight": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "See semantic_weight.",
             },
             "tags": {
                 "type": "array",

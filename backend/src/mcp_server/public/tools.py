@@ -59,6 +59,7 @@ from models.memory import Memory, NeuralMemoryEdge
 from models.schemas import SUMMARY_MAX_LENGTH
 from services.guardrail_digest import cut_summary
 from utils.datetime import to_utc_iso
+from utils.hybrid_weights import REQUEST_WEIGHTS_FUSION, validate_hybrid_weights
 from utils.logger import get_logger
 from utils.response_budget import fit_items
 
@@ -271,6 +272,13 @@ async def public_recall(endpoint: ServingEndpoint, args: dict[str, Any]) -> Publ
     search_mode = args.get("search_mode", "hybrid")
     if search_mode not in ("hybrid", "semantic", "keyword"):
         raise PublicArgumentError("search_mode must be one of: hybrid, semantic, keyword.")
+    # #3149: this call's own hybrid weights (weighted fusion, nothing written).
+    try:
+        hybrid_weights = validate_hybrid_weights(
+            args.get("semantic_weight"), args.get("bm25_weight"), search_mode
+        )
+    except ValueError as exc:
+        raise PublicArgumentError(str(exc)) from exc
     tags = _tags_arg(args, "tags")
     max_chars = _max_chars_arg(args)
 
@@ -291,6 +299,7 @@ async def public_recall(endpoint: ServingEndpoint, args: dict[str, Any]) -> Publ
             filters={"tags": tags, "tags_match": "all"} if tags else None,
             search_mode=search_mode,
             degradation=degradation,
+            hybrid_weights=hybrid_weights,
         )
         scores: dict[UUID, float] = {}
         for hit in hits:
@@ -332,6 +341,12 @@ async def public_recall(endpoint: ServingEndpoint, args: dict[str, Any]) -> Publ
     payload: dict[str, Any] = {"count": placed, "results": results[:placed]}
     if placed < len(results):
         payload["truncated"] = True
+    if hybrid_weights is not None:
+        payload["hybrid_weights"] = {
+            "semantic_weight": hybrid_weights[0],
+            "bm25_weight": hybrid_weights[1],
+            "fusion": REQUEST_WEIGHTS_FUSION,
+        }
     degraded = bool(degradation.get("degraded"))
     if degraded:
         payload["degraded"] = True

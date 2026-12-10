@@ -81,6 +81,8 @@ def test_reference_schema_has_no_version_and_explicit_arguments() -> None:
         "query",
         "k",
         "search_mode",
+        "semantic_weight",
+        "bm25_weight",
         "tags",
         "max_chars",
         "context_id",

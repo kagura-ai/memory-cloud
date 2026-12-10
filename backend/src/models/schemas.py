@@ -26,6 +26,7 @@ from auth.admission import AdmittedVia, InviteIssuer
 from auth.connector_keys import reject_reserved_key_name
 from auth.workspace_roles import ContextRole, WorkspaceRole
 from models.api_base import TZAwareBaseModel
+from utils.hybrid_weights import validate_hybrid_weights
 from utils.public_id import PublicIdPrefix, public_id_pattern
 from utils.query_bounds import NO_NUL_PATTERN
 from utils.user_prefs import LOCALE_PATTERN
@@ -442,12 +443,50 @@ class RecallRequest(BaseModel):
         ),
     )
 
+    # #3149: this request's own hybrid weights. Both or neither; they rank this
+    # response only (weighted fusion, whatever the context's fusion) and write
+    # nothing, so a sync-locked context accepts them too.
+    semantic_weight: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        strict=True,
+        allow_inf_nan=False,
+        description=(
+            "Semantic weight for this request only (0-1, with bm25_weight, the two "
+            "summing to 1). Ranks this response with weighted fusion in place of the "
+            "context's weights and fusion; hybrid search_mode only. Omit both to "
+            "follow the context's search config."
+        ),
+    )
+    bm25_weight: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        strict=True,
+        allow_inf_nan=False,
+        description="Keyword (BM25) weight for this request only; see semantic_weight.",
+    )
+
     @model_validator(mode="after")
     def _date_order_includes_superseded(self) -> "RecallRequest":
         """#3004: a change history needs the older rows; an explicit value wins."""
         if self.order == "date" and "include_superseded" not in self.model_fields_set:
             self.include_superseded = True
         return self
+
+    @model_validator(mode="after")
+    def _check_hybrid_weights(self) -> "RecallRequest":
+        """#3149: both or neither, summing to 1, hybrid search_mode only."""
+        validate_hybrid_weights(self.semantic_weight, self.bm25_weight, self.search_mode)
+        return self
+
+    @property
+    def hybrid_weights(self) -> tuple[float, float] | None:
+        """#3149: ``(semantic_weight, bm25_weight)`` when the request carries them."""
+        if self.semantic_weight is None or self.bm25_weight is None:
+            return None
+        return self.semantic_weight, self.bm25_weight
 
 
 class SupersedeAcceptance(TZAwareBaseModel):
@@ -861,6 +900,14 @@ class RecallConfidence(BaseModel):
     rationale: str
 
 
+class RecallHybridWeights(BaseModel):
+    """#3149: the weights and fusion a recall with per-request weights used."""
+
+    semantic_weight: float
+    bm25_weight: float
+    fusion: Literal["weighted"] = "weighted"
+
+
 class RecallResponse(BaseModel):
     """Response schema for recall() API.
 
@@ -946,13 +993,27 @@ class RecallResponse(BaseModel):
         ),
     )
 
+    # #3149: present only when the request carried semantic_weight /
+    # bm25_weight; a recall without them answers as before.
+    hybrid_weights: RecallHybridWeights | None = Field(
+        default=None,
+        description=(
+            "The request's semantic_weight / bm25_weight and the fusion used with "
+            "them (always weighted). Present only when the request carried weights."
+        ),
+    )
+
     # No return annotation on purpose: see MemoryResponse._omit_unset_date.
     @model_serializer(mode="wrap")
     def _omit_unset_order(self, handler: SerializerFunctionWrapHandler):
-        """#3004: leave ``order`` out of the body when unset."""
+        """#3004 / #3149: leave ``order`` / ``hybrid_weights`` out when unset."""
         payload = handler(self)
         if isinstance(payload, dict) and self.order is None:
             payload.pop("order", None)
+        # #3149: likewise ``hybrid_weights``, so a recall without weights
+        # serializes exactly as before.
+        if isinstance(payload, dict) and self.hybrid_weights is None:
+            payload.pop("hybrid_weights", None)
         return payload
 
 

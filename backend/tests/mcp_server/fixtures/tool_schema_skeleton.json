@@ -305,6 +305,16 @@
             "keyword"
           ]
         },
+        "semantic_weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "bm25_weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
         "include_explore_hints": {
           "type": "boolean"
         },

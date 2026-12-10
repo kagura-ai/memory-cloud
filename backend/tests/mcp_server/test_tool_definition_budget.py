@@ -105,7 +105,9 @@ FULL_LIST_BUDGET = 111_000  # (#2043, #2044) list_revisions + rollback_session j
 # for by dropping the repeated maxLength notes and list_tags' examples: core list 40,275.
 # #3104 removed store_turns_ack (turning store_turns on is web-only) and shortened
 # store_turns' text: the core list shrinks under an unchanged ceiling.
-CORE_LIST_BUDGET = 40_300  # (#3013, #3015) 21 core tools
+# #3149 added recall's semantic_weight / bm25_weight (two parameters, 0-1 bounds,
+# one line of meaning; owner decision to take them on MCP recall): core list 40,407.
+CORE_LIST_BUDGET = 40_500  # (#3149) was 40,300 (#3013, #3015); 21 core tools
 # #3107: the ``write`` profile (remember, remember_batch, update_memory, forget),
 # measured 12,199. Pinned so that the four tools a write-only agent pays for do
 # not grow unnoticed.
@@ -118,7 +120,9 @@ WRITE_LIST_BUDGET = 12_400  # (#3107) 4 write tools
 # in the Returns line: recall is 4,364.
 # #3020 named what superseded_by means (paid for by a tighter order='date' sentence
 # and order parameter): recall is 4,398 under its unchanged ceiling.
-RECALL_BUDGET = 4_400  # (#3015, #3014) was 4,200 (#2755), 4,000 (#1850)
+# #3149 added semantic_weight / bm25_weight (+222, schema bounds and one short
+# line; the Returns line does not name hybrid_weights?): recall is 4,620.
+RECALL_BUDGET = 4_650  # (#3149) was 4,400 (#3015, #3014), 4,200 (#2755), 4,000 (#1850)
 # #3013 added the user-conversation line (+198): remember is 4,938.
 REMEMBER_BUDGET = 5_000  # (#3013) was 4,800 (#1853)
 PER_TOOL_BUDGET = 5_000  # (#3013) the largest definition (remember)

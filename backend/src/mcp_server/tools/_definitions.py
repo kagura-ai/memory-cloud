@@ -361,6 +361,18 @@ Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, date_so
                         "enum": ["hybrid", "semantic", "keyword"],
                         "description": "Default hybrid; keyword (BM25): exact terms, IDs, hiragana-only Japanese.",
                     },
+                    "semantic_weight": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": "With bm25_weight, sum 1: this call's hybrid weights.",
+                    },
+                    "bm25_weight": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1,
+                        "description": "See semantic_weight.",
+                    },
                     "include_explore_hints": {
                         "type": "boolean",
                         "description": "Up to 3 graph seeds (URL opt-in).",

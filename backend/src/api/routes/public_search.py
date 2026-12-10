@@ -12,7 +12,13 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +36,7 @@ from mcp_server.public.scope import public_rows
 from models.auth import Context, Workspace
 from models.memory import Memory
 from models.public_mcp import PublicMcpEndpoint
+from models.schemas import RecallHybridWeights
 from services.capacity_lock import ensure_not_capacity_locked
 from services.plan_suspension import ensure_public_serving_allowed
 from services.public_search_usage import (
@@ -60,6 +67,7 @@ from utils.exceptions import (
     RateLimitError,
     TemporarilyUnavailableError,
 )
+from utils.hybrid_weights import validate_hybrid_weights
 from utils.logger import get_logger
 from utils.query_log import query_log_fields
 from utils.usage_logger import log_usage
@@ -89,6 +97,33 @@ class PublicSearchRequest(BaseModel):
         pattern="^(hybrid|semantic|keyword)$",
         description="Search mode: hybrid (default), semantic, keyword",
     )
+    # #3149: this search's own hybrid weights; see RecallRequest.semantic_weight.
+    semantic_weight: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        strict=True,
+        allow_inf_nan=False,
+        description=(
+            "Semantic weight for this search only (0-1, with bm25_weight, the two "
+            "summing to 1). Ranks this response with weighted fusion in place of the "
+            "context's weights and fusion; hybrid search_mode only."
+        ),
+    )
+    bm25_weight: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        strict=True,
+        allow_inf_nan=False,
+        description="Keyword (BM25) weight for this search only; see semantic_weight.",
+    )
+
+    @model_validator(mode="after")
+    def _check_hybrid_weights(self) -> PublicSearchRequest:
+        """#3149: both or neither, summing to 1, hybrid search_mode only."""
+        validate_hybrid_weights(self.semantic_weight, self.bm25_weight, self.search_mode)
+        return self
 
 
 class PublicSearchResult(BaseModel):
@@ -119,6 +154,23 @@ class PublicSearchResponse(BaseModel):
     # signals a retry either.
     degraded: bool | None = None
     degraded_reason: str | None = None
+    # #3149: present only when the request carried semantic_weight / bm25_weight.
+    hybrid_weights: RecallHybridWeights | None = Field(
+        default=None,
+        description=(
+            "The request's semantic_weight / bm25_weight and the fusion used with "
+            "them (always weighted). Present only when the request carried weights."
+        ),
+    )
+
+    # No return annotation on purpose (as RecallResponse._omit_unset_order).
+    @model_serializer(mode="wrap")
+    def _omit_unset_hybrid_weights(self, handler: SerializerFunctionWrapHandler):
+        """#3149: a search without weights answers exactly as before."""
+        payload = handler(self)
+        if isinstance(payload, dict) and self.hybrid_weights is None:
+            payload.pop("hybrid_weights", None)
+        return payload
 
 
 # ============================================================================
@@ -824,6 +876,12 @@ async def public_search(
         }
 
         search_service = SearchService(db)
+        # #3149: validated with the request; None when it carries no weights.
+        hybrid_weights = (
+            (request.semantic_weight, request.bm25_weight)
+            if request.semantic_weight is not None and request.bm25_weight is not None
+            else None
+        )
         try:
             # Workspace owner's user_id is used as the embedding-service caller so
             # API-key resolution lands on the owner's keys, not the public caller.
@@ -846,6 +904,7 @@ async def public_search(
                 search_mode=request.search_mode,
                 degradation=degradation,
                 timings=timings,
+                hybrid_weights=hybrid_weights,
             )
 
             schema = (
@@ -929,6 +988,13 @@ async def public_search(
                 # #1515: None (omitted from the payload) unless the search degraded.
                 degraded=degradation.get("degraded"),
                 degraded_reason=degradation.get("reason"),
+                hybrid_weights=(
+                    RecallHybridWeights(
+                        semantic_weight=hybrid_weights[0], bm25_weight=hybrid_weights[1]
+                    )
+                    if hybrid_weights is not None
+                    else None
+                ),
             )
 
         except Exception as e:

@@ -10864,6 +10864,18 @@
       },
       "PublicSearchRequest": {
         "properties": {
+          "bm25_weight": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "limit": {
             "default": 10,
             "maximum": 100.0,
@@ -10879,6 +10891,18 @@
             "default": "hybrid",
             "pattern": "^(hybrid|semantic|keyword)$",
             "type": "string"
+          },
+          "semantic_weight": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "use_rerank": {
             "default": false,
@@ -10913,6 +10937,16 @@
             "anyOf": [
               {
                 "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hybrid_weights": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecallHybridWeights"
               },
               {
                 "type": "null"
@@ -11369,8 +11403,40 @@
         ],
         "type": "object"
       },
+      "RecallHybridWeights": {
+        "properties": {
+          "bm25_weight": {
+            "type": "number"
+          },
+          "fusion": {
+            "const": "weighted",
+            "default": "weighted",
+            "type": "string"
+          },
+          "semantic_weight": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "bm25_weight",
+          "semantic_weight"
+        ],
+        "type": "object"
+      },
       "RecallRequest": {
         "properties": {
+          "bm25_weight": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "filters": {
             "anyOf": [
               {
@@ -11432,6 +11498,18 @@
               }
             ]
           },
+          "semantic_weight": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "use_rerank": {
             "anyOf": [
               {
@@ -11487,6 +11565,16 @@
                   "$ref": "#/components/schemas/ExploreHint"
                 },
                 "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hybrid_weights": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecallHybridWeights"
               },
               {
                 "type": "null"
