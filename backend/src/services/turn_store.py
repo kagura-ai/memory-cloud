@@ -128,6 +128,30 @@ def deployment_enabled() -> bool:
     return bool(settings.store_turns_enabled) and bool(settings.turn_retention_sweep_enabled)
 
 
+def storage_available() -> bool:
+    """Whether turns can be stored here at all: :func:`deployment_enabled` and
+    the user-fact mark running (#3091). The deployment half of
+    :func:`context_turn_state`; ``/system/info`` (``features.store_turns``) and
+    the plan route (``store_turns_available``) serve it (#3147)."""
+    from services import user_fact_mark
+
+    return deployment_enabled() and user_fact_mark.mark_enabled()
+
+
+def storage_available_for_plan(plan_name: str | None) -> bool:
+    """:func:`storage_available` for a workspace on ``plan_name``: also false
+    when the deployment gates the mark by plan (``USER_FACT_MARK_REQUIRE_PLAN``)
+    and the plan lacks it, as :func:`context_turn_state` pauses such writes
+    with reason ``plan``. The plan route and MCP ``get_usage`` use it (#3147)."""
+    if not storage_available():
+        return False
+    from services import user_fact_mark_policy
+
+    return not user_fact_mark_policy.mark_gated() or user_fact_mark_policy.plan_allows_mark(
+        plan_name
+    )
+
+
 def warn_if_paused_without_retention(settings: Any) -> None:
     """One startup warning when ``STORE_TURNS_ENABLED`` is set but the
     retention job is off, so turn storage is paused (called where the
@@ -787,9 +811,9 @@ async def context_turn_state(db: AsyncSession, context: Any) -> ContextTurnState
     read: it cannot be ``off`` while the setting is on."""
     if getattr(context, "store_turns", False) is not True:
         return _OFF
-    from services import user_fact_mark, user_fact_mark_policy
+    from services import user_fact_mark_policy
 
-    if not deployment_enabled() or not user_fact_mark.mark_enabled():
+    if not storage_available():
         return ContextTurnState("paused", "deployment")
     if user_fact_mark_policy.mark_gated() and not user_fact_mark_policy.plan_allows_mark(
         await user_fact_mark_policy.context_plan_name(db, context.id)

@@ -331,3 +331,52 @@ def test_system_info_exposes_the_public_mcp_domains_switch(info_with) -> None:
     ).json()
     assert on["features"]["public_mcp_domains"] is True
     assert "edge.example.net" not in str(on)
+
+
+_TURN_ENV = [
+    "USER_FACT_MARK_MODE",
+    "STORE_TURNS_ENABLED",
+    "TURN_RETENTION_SWEEP_ENABLED",
+    "VECTOR_BACKEND",
+    "KAGURA_VECTOR_BACKEND",
+    "CONTENT_CHUNKS_REQUIRE_PLAN",
+]
+
+
+def test_system_info_exposes_whether_the_user_fact_mark_runs(info_with, monkeypatch) -> None:
+    """#3147: features.user_fact_mark is ``user_fact_mark.mark_enabled()`` (the
+    switch on ``llm`` and the Qdrant store), default off. The plan comparison
+    lists the mark only where it runs."""
+    for key in _TURN_ENV:
+        monkeypatch.delenv(key, raising=False)
+    assert info_with().json()["features"]["user_fact_mark"] is False
+    assert info_with(user_fact_mark_mode="llm").json()["features"]["user_fact_mark"] is True
+    lance = info_with(user_fact_mark_mode="llm", vector_backend="lance").json()
+    assert lance["features"]["user_fact_mark"] is False
+
+
+def test_system_info_exposes_whether_turns_are_stored(info_with, monkeypatch) -> None:
+    """#3147: features.store_turns is true only where turns can be stored at
+    all: STORE_TURNS_ENABLED, the retention job and the mark (#3091)."""
+    for key in _TURN_ENV:
+        monkeypatch.delenv(key, raising=False)
+    assert info_with().json()["features"]["store_turns"] is False
+    on = {"store_turns_enabled": True, "user_fact_mark_mode": "llm"}
+    assert info_with(**on).json()["features"]["store_turns"] is True
+    no_mark = info_with(store_turns_enabled=True).json()
+    assert no_mark["features"]["store_turns"] is False
+    no_sweep = info_with(**on, turn_retention_sweep_enabled=False).json()
+    assert no_sweep["features"]["store_turns"] is False
+
+
+def test_system_info_exposes_whether_content_chunks_exist(info_with, monkeypatch) -> None:
+    """#3147: features.content_chunks is true only on the Qdrant store; the
+    embedded LanceDB store keeps no chunk vectors, so the plan comparison does
+    not list the row there (#1654)."""
+    for key in _TURN_ENV:
+        monkeypatch.delenv(key, raising=False)
+    assert info_with().json()["features"]["content_chunks"] is True
+    lance = info_with(vector_backend="lance").json()
+    assert lance["features"]["content_chunks"] is False
+    gated_lance = info_with(vector_backend="lance", content_chunks_require_plan=True).json()
+    assert gated_lance["features"]["content_chunks"] is False

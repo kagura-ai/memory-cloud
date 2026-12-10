@@ -11,6 +11,7 @@ from auth.dependencies import APIKeyOrSessionUser
 from auth.system_admin_mode import session_admin_enabled
 from config.constants import APP_VERSION
 from db.base import get_db
+from services import turn_store, user_fact_mark
 from services.workspace_slots import workspace_slots_enforced
 
 router = APIRouter(prefix="/system", tags=["system"])
@@ -220,10 +221,26 @@ async def system_info():
             # plan feature with a per-plan context cap (CONTENT_CHUNKS_REQUIRE_PLAN);
             # the search-config response says why a context's toggle is disabled.
             "content_chunks_require_plan": settings.content_chunks_require_plan,
+            # Issue #3147: default-off. True when the vector store keeps content
+            # chunk vectors (Qdrant; the embedded LanceDB store does not, the
+            # search-config toggle says "unsupported"). Read from the setting,
+            # as db.qdrant.chunk_points_supported() does, without opening the
+            # store. The plan comparison lists content chunks only then.
+            "content_chunks": (settings.vector_backend or "qdrant").strip().lower()
+            in ("", "qdrant"),
             # Issue #3076: default-off. When true, the user-fact mark is a plan
             # feature (USER_FACT_MARK_REQUIRE_PLAN): only workspaces whose plan
             # has it are judged; nothing is refused.
             "user_fact_mark_require_plan": settings.user_fact_mark_require_plan,
+            # Issue #3147: default-off. True when the user-fact mark runs here
+            # (USER_FACT_MARK_MODE=llm on the Qdrant store); the plan comparison
+            # lists the mark only then.
+            "user_fact_mark": user_fact_mark.mark_enabled(),
+            # Issue #3147: default-off. True when this deployment stores
+            # conversation turns at all (STORE_TURNS_ENABLED, the retention job
+            # and the mark, #3091); the plan comparison lists the turn quotas
+            # only then.
+            "store_turns": turn_store.storage_available(),
             # Issue #1759: default-off. When true the connector settings dialog
             # offers per-channel destination contexts; when false a PATCH that
             # creates or changes a route is refused (stored routes still apply).

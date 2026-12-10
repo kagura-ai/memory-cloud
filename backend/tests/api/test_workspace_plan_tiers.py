@@ -279,6 +279,8 @@ def test_feature_enforcement_is_additive_for_older_clients(client: TestClient) -
         "content_chunks",
         "max_content_chunk_contexts",
         "user_fact_mark",
+        "turn_memory_limit",  # #3147
+        "turns_per_day",  # #3147
     }
     for tier in (free, basic, pro, promax):
         assert set(tier) - added_since == pre_1648_keys, tier["name"]
@@ -306,3 +308,45 @@ def test_operation_history_is_pro_and_max_and_enforced(client: TestClient) -> No
     tiers = client.get(ENDPOINT).json()
     assert [tier["operation_history"] for tier in tiers] == [False, False, True, True]
     assert all(tier["feature_enforcement"]["operation_history"] == "enforced" for tier in tiers)
+
+
+def test_stored_turn_quota_rows(client: TestClient) -> None:
+    """#3147: every row serves the tier's stored-turn pool (#3091), so the plan
+    comparison can show which plan stores how many turns."""
+    from config.plan_tiers import PLAN_TIERS
+
+    tiers = client.get(ENDPOINT).json()
+    assert [t["turn_memory_limit"] for t in tiers] == [
+        tier.turn_memory_limit for tier in PLAN_TIERS.values()
+    ]
+    assert [t["turns_per_day"] for t in tiers] == [
+        tier.turns_per_day for tier in PLAN_TIERS.values()
+    ]
+    # The code defaults: the tier's memory pool.
+    assert [t["turn_memory_limit"] for t in tiers] == [1000, 10000, 100000, 100000]
+    assert [t["turns_per_day"] for t in tiers] == [50, 300, 2000, 10000]
+
+
+def test_stored_turn_quota_rows_follow_env_overrides(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3147: the rows are the env-overridden tier, an explicit turn override
+    winning over the memory override it otherwise follows."""
+    from config import plan_tiers
+    from config.settings import Settings
+
+    monkeypatch.setenv("PLAN_BASIC_MEMORY_LIMIT", "1234")
+    monkeypatch.setenv("PLAN_BASIC_MEMORIES_PER_DAY", "77")
+    monkeypatch.setenv("PLAN_PRO_TURN_MEMORY_LIMIT", "99")
+    monkeypatch.setenv("PLAN_PRO_TURNS_PER_DAY", "5")
+    tiers = dict(plan_tiers.PLAN_TIERS)
+    plan_tiers._apply_settings_overrides(
+        Settings(_env_file=None),  # type: ignore[call-arg]
+        tiers=tiers,
+        feature_min_plans=dict(plan_tiers.FEATURE_MIN_PLANS),
+    )
+    monkeypatch.setattr("api.routes.workspace_plan.PLAN_TIERS", tiers)
+
+    _free, basic, pro, _promax = client.get(ENDPOINT).json()
+    assert (basic["turn_memory_limit"], basic["turns_per_day"]) == (1234, 77)
+    assert (pro["turn_memory_limit"], pro["turns_per_day"]) == (99, 5)

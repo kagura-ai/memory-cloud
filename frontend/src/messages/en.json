@@ -1528,7 +1528,11 @@
       "row_connectorSeats": "Connector seats",
       "row_resources": "Resources (setup + tokens)",
       "row_publicFeatures": "Public features",
-      "row_operationHistory": "Operation history"
+      "row_operationHistory": "Operation history",
+      "row_storedTurns": "Stored turns",
+      "row_turnsPerDay": "Stored turns / day",
+      "row_userFactMark": "User-fact mark",
+      "row_contentChunks": "Content chunk vectors"
     },
     "secretStore": {
       "title": "Secrets",

@@ -24,6 +24,21 @@
  * "not on this tier" — a plan answer to a deployment question. Deployment
  * copy never carries a CTA either way. The table waits for `/system/info`
  * rather than list a row it may have to withdraw.
+ *
+ * #3147: the same rule for rows with no gate of their own. The user-fact mark
+ * row is listed only where the mark runs (`features.user_fact_mark`), the two
+ * stored-turn quota rows only where turns are stored (`features.store_turns`),
+ * content chunks only where the vector store keeps chunk vectors
+ * (`features.content_chunks`, not on the embedded LanceDB store).
+ * The mark is its own row, not a turn row: it judges every memory of a context
+ * whose user facts lane is on, stored turns or not. The mark and content
+ * chunks are "conditional" plan features (`feature_enforcement`): a plan
+ * without them is refused or skipped only where `*_require_plan` is set. Not
+ * set, every plan has the feature here, so the row shows ✓ on every tier
+ * rather than the tier column, whose ✗ would be a plan answer the deployment
+ * does not give. Unknown (a failed or older `/system/info`), the row is not
+ * listed. Turns are paused for a plan without the mark where the mark is
+ * plan-gated, so the turn quotas read ✗ on such a tier.
  */
 
 import { useTranslations } from "next-intl";
@@ -57,7 +72,23 @@ interface MatrixRow {
   field: keyof PlanTierFeature;
   kind: RowKind;
   beta?: boolean; // tag this capability as Beta (badge next to the row label)
+  /** #3147: a default-off `/system/info` flag the row needs to be listed. */
+  deploymentFlag?: "user_fact_mark" | "store_turns" | "content_chunks";
+  /**
+   * #3147: a "conditional" plan feature the row depends on. `flag` says
+   * whether this deployment gates it by plan; `field` is the tier column that
+   * says which tiers have it.
+   */
+  planGate?: {
+    flag: "user_fact_mark_require_plan" | "content_chunks_require_plan";
+    field: "user_fact_mark" | "content_chunks";
+  };
 }
+
+const USER_FACT_MARK_GATE = {
+  flag: "user_fact_mark_require_plan",
+  field: "user_fact_mark",
+} as const;
 
 const ROWS: MatrixRow[] = [
   { key: "contexts", field: "max_contexts", kind: "number" },
@@ -67,6 +98,21 @@ const ROWS: MatrixRow[] = [
   { key: "ownedWorkspaces", field: "owned_workspaces", kind: "number" },
   { key: "memories", field: "memory_limit", kind: "number" },
   { key: "memoriesPerDay", field: "memories_per_day", kind: "number" }, // #1549
+  // #3147: the stored-turn pool (#3091), a pool of its own next to memories.
+  {
+    key: "storedTurns",
+    field: "turn_memory_limit",
+    kind: "number",
+    deploymentFlag: "store_turns",
+    planGate: USER_FACT_MARK_GATE,
+  },
+  {
+    key: "turnsPerDay",
+    field: "turns_per_day",
+    kind: "number",
+    deploymentFlag: "store_turns",
+    planGate: USER_FACT_MARK_GATE,
+  },
   { key: "storage", field: "storage_limit_bytes", kind: "bytes" },
   { key: "mcpPerDay", field: "mcp_calls_per_day", kind: "number" },
   { key: "restPerDay", field: "rest_calls_per_day", kind: "number" },
@@ -93,6 +139,20 @@ const ROWS: MatrixRow[] = [
     beta: true,
   },
   { key: "reranking", field: "reranking", kind: "bool" },
+  {
+    key: "contentChunks",
+    field: "content_chunks",
+    kind: "bool",
+    deploymentFlag: "content_chunks",
+    planGate: { flag: "content_chunks_require_plan", field: "content_chunks" },
+  },
+  {
+    key: "userFactMark",
+    field: "user_fact_mark",
+    kind: "bool",
+    deploymentFlag: "user_fact_mark",
+    planGate: USER_FACT_MARK_GATE,
+  },
   { key: "managedEmbeddings", field: "managed_embeddings", kind: "bool" },
   // #1569: Memory Analysis on the deployment's managed LLM (no workspace key).
   { key: "managedLlm", field: "managed_llm", kind: "bool", beta: true },
@@ -152,7 +212,15 @@ export function PlanFeatureMatrix({
   // true = switched off here; null = its flag has not resolved yet.
   const offOnDeployment = (row: MatrixRow): boolean | null => {
     const key = GATE_BY_FIELD.get(row.field);
-    return key ? deploymentFlagOff(key, features) : false;
+    if (key) return deploymentFlagOff(key, features);
+    if (!row.deploymentFlag && !row.planGate) return false;
+    if (features === null) return null;
+    // #3147: default-off, and a plan gate whose setting is unknown hides too.
+    if (row.deploymentFlag && features[row.deploymentFlag] !== true)
+      return true;
+    return row.planGate
+      ? typeof features[row.planGate.flag] !== "boolean"
+      : false;
   };
 
   if (failed) return <ErrorBanner error={tTiers("loadError")} />;
@@ -172,8 +240,14 @@ export function PlanFeatureMatrix({
 
   const renderCell = (row: MatrixRow, tier: PlanTierFeature) => {
     const value = tier[row.field];
+    // #3147: a listed planGate row has a resolved flag (see offOnDeployment).
+    // Gated, a tier without the feature is ✗; not gated, every tier has it.
+    const planGated = row.planGate
+      ? features?.[row.planGate.flag] === true
+      : undefined;
+    if (row.planGate && planGated && !tier[row.planGate.field]) return no;
     if (row.kind === "bool") {
-      return value ? (
+      return value || planGated === false ? (
         <span
           className="text-green-600 dark:text-green-400"
           aria-label={t("planMatrix.included")}
