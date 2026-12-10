@@ -24,7 +24,6 @@ import { Separator } from "@/components/ui/separator";
 import { useTabParam } from "@/hooks/useTabParam";
 import { getContext } from "@/lib/api/contexts";
 import type { Context } from "@/lib/types/context";
-import { useMemoryContext } from "@/contexts/MemoryContextContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useWorkspace } from "@/contexts/WorkspaceContext";
 import { useToast } from "@/hooks/use-toast";
@@ -33,7 +32,6 @@ import {
   Lock,
   Users,
   Globe,
-  Check,
   ChevronRight,
   ArrowLeft,
   AlertCircle,
@@ -107,7 +105,6 @@ function ScopedContextDetail() {
   // useTranslations() in one component.
   const tAnalyses = useTranslations("analyses");
   const { user } = useAuth();
-  const { currentContext } = useMemoryContext();
   const { currentWorkspace, workspaces, switchWorkspace } = useWorkspace();
   const { toast } = useToast();
   const [targetWorkspaceId, setTargetWorkspaceId] = useState<string | null>(null);
@@ -261,7 +258,6 @@ function ScopedContextDetail() {
     );
   }
 
-  const isCurrent = currentContext?.id === context.id;
   const displayName = context.display_name || context.name;
 
   // Mirror the icon + color choice on the contexts list page so the title
@@ -304,17 +300,9 @@ function ScopedContextDetail() {
           {t("breadcrumbContexts")}
         </Link>
         <ChevronRight className="h-4 w-4" />
-        <div className="flex items-center gap-2">
-          <span className="text-gray-900 dark:text-gray-100">
-            {displayName}
-          </span>
-          {isCurrent && (
-            <span className="px-2 py-0.5 text-xs bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300 rounded-full font-medium flex items-center gap-1">
-              <Check className="h-3 w-3" />
-              {t("current")}
-            </span>
-          )}
-        </div>
+        <span className="text-gray-900 dark:text-gray-100">
+          {displayName}
+        </span>
       </nav>
 
       <PageHeader
@@ -322,7 +310,7 @@ function ScopedContextDetail() {
         actions={
           <div className="flex items-center gap-2">
             {contextId === user?.current_context_id && (
-              <Badge variant="default" className="bg-brand-green-600">
+              <Badge variant="success">
                 {t("current")}
               </Badge>
             )}

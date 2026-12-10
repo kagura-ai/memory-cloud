@@ -46,7 +46,7 @@ export function SessionsTable({
       return <Badge variant="outline">In Progress</Badge>;
     }
     return success ? (
-      <Badge variant="default" className="bg-green-600">Success</Badge>
+      <Badge variant="success">Success</Badge>
     ) : (
       <Badge variant="destructive">Failed</Badge>
     );

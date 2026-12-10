@@ -95,15 +95,7 @@ export const colors = {
     success: 'bg-green-600 hover:bg-green-700 text-white focus:ring-green-500',
   },
 
-  // Badge colors
-  badge: {
-    default: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
-    primary: 'bg-brand-green-100 text-brand-green-700 dark:bg-brand-green-900 dark:text-brand-green-300',
-    success: 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300',
-    warning: 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900 dark:text-yellow-300',
-    danger: 'bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300',
-    info: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
-  },
+  // Badge colors live in the Badge variants (components/ui/badge.tsx).
 
   // Alert colors
   alert: {

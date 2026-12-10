@@ -50,9 +50,9 @@ function getStatusIcon(status: string) {
 function getStatusBadge(status: string) {
   switch (status) {
     case 'ok':
-      return <Badge className="bg-green-500">Healthy</Badge>;
+      return <Badge variant="success">Healthy</Badge>;
     case 'warning':
-      return <Badge className="bg-yellow-500">Warning</Badge>;
+      return <Badge variant="warning">Warning</Badge>;
     case 'error':
       return <Badge variant="destructive">Error</Badge>;
     default:

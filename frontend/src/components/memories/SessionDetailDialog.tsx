@@ -105,7 +105,7 @@ export function SessionDetailDialog({
             <Badge variant="outline">{session.context_id}</Badge>
             {session.success !== undefined && (
               session.success ? (
-                <Badge variant="default" className="bg-green-600 flex items-center gap-1">
+                <Badge variant="success" className="flex items-center gap-1">
                   <CheckCircle className="h-3 w-3" />
                   Success
                 </Badge>
@@ -338,7 +338,7 @@ function ErrorCard({ error }: { error: ErrorRecord }) {
           {error.error_type}
         </h4>
         {error.solution && (
-          <Badge variant="default" className="bg-green-600">
+          <Badge variant="success">
             Solved
           </Badge>
         )}

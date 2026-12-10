@@ -358,12 +358,12 @@ export default function AdminUsersPage() {
                           <TableCell>
                             <div className="flex items-center gap-2">
                               {user.role === "admin" ? (
-                                <Badge className="bg-red-100 text-red-800">
+                                <Badge variant="danger">
                                   <Shield className="h-3 w-3 mr-1" />
                                   {t("table.systemAdmin")}
                                 </Badge>
                               ) : (
-                                <Badge className="bg-blue-100 text-blue-800">
+                                <Badge variant="info">
                                   {t("table.userRole")}
                                 </Badge>
                               )}
