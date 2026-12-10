@@ -16,6 +16,7 @@ import { ChevronsUpDown, Plus } from 'lucide-react';
 import { WorkspaceRelationship } from './WorkspaceRelationship';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { PlanBadge } from '@/components/common/PlanBadge';
+import { Button } from '@/components/ui/button';
 import type { PlanTier } from '@/lib/utils/planLabel';
 import { useToast } from '@/hooks/use-toast';
 import { WorkspaceCard } from './WorkspaceCard';
@@ -75,12 +76,13 @@ export function WorkspaceSwitcher() {
   if (workspaces.length === 0) {
     return (
       <div className="px-3 py-2">
-        <button
+        <Button
+          size="sm"
           onClick={handleCreateWorkspace}
-          className="w-full px-3 py-2 text-sm text-left bg-blue-600 text-white rounded hover:bg-blue-700"
+          className="w-full justify-start"
         >
           {t('createWorkspace')}
-        </button>
+        </Button>
       </div>
     );
   }

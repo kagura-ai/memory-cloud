@@ -1415,7 +1415,7 @@ export default function WorkspaceMembersPage() {
                       >
                         {tCommon("cancel")}
                       </button>
-                      <button
+                      <Button
                         onClick={handleCreateInvitation}
                         disabled={
                           inviteLoading ||
@@ -1423,11 +1423,10 @@ export default function WorkspaceMembersPage() {
                             inviteRole === "viewer") &&
                             contexts.filter((c) => !c.is_private).length === 0)
                         }
-                        className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2"
                       >
                         {inviteLoading && <InlineSpinner size="sm" />}
                         {inviteLoading ? t("creating") : t("createInvitation")}
-                      </button>
+                      </Button>
                     </div>
                   </>
                 )}
@@ -1455,11 +1454,10 @@ export default function WorkspaceMembersPage() {
                       readOnly
                       className="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-gray-50 dark:bg-gray-700 text-gray-900 dark:text-gray-100 text-sm"
                     />
-                    <button
+                    <Button
                       onClick={() =>
                         handleCopyInviteUrl(createdInviteUrl, createdInviteUrl)
                       }
-                      className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 flex items-center gap-2"
                     >
                       {copiedToken === createdInviteUrl ? (
                         <>
@@ -1472,7 +1470,7 @@ export default function WorkspaceMembersPage() {
                           {tCommon("copy")}
                         </>
                       )}
-                    </button>
+                    </Button>
                   </div>
                 </div>
 
@@ -1481,12 +1479,9 @@ export default function WorkspaceMembersPage() {
                 </p>
 
                 <div className="flex justify-end mt-6">
-                  <button
-                    onClick={handleCloseInviteDialog}
-                    className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700"
-                  >
+                  <Button variant="outline" onClick={handleCloseInviteDialog}>
                     {tCommon("close")}
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
@@ -1727,7 +1722,6 @@ export default function WorkspaceMembersPage() {
                 !contextAccessOptionsReady ||
                 selectedContextIds.length === 0
               }
-              className="bg-blue-600 hover:bg-blue-700 focus:ring-blue-600"
             >
               {contextAccessLoading ? (
                 <>

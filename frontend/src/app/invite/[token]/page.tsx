@@ -598,12 +598,12 @@ export default function AcceptInvitationPage({
                 {t("success.redirecting")}
               </p>
 
-              <button
+              <Button
                 onClick={() => router.push("/workspace/members")}
-                className="w-full px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors"
+                className="w-full"
               >
                 {t("success.goToWorkspace")}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

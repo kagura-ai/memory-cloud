@@ -150,7 +150,7 @@ export function McpConnectionCard({ variant = "full", title, description, settin
           <Button
             type="button"
             onClick={() => handleCopy(shownUrl, "mcp-url")}
-            className="min-h-12 shrink-0 gap-2 bg-blue-600 px-5 text-white hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
+            className="min-h-12 shrink-0 gap-2 px-5"
           >
             {isCopied("mcp-url") ? <Check aria-hidden="true" className="h-4 w-4" /> : <Copy aria-hidden="true" className="h-4 w-4" />}
             <span aria-live="polite">

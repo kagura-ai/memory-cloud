@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { Button } from "@/components/ui/button";
 import { useLocale } from "@/i18n";
 
 // Explicit not-found page. Replaces Next.js's generic fallback with a
@@ -43,12 +44,9 @@ export default function NotFound() {
       <p className="mb-8 text-lg text-gray-600 dark:text-gray-400">
         {t.description}
       </p>
-      <Link
-        href="/"
-        className="rounded-md bg-blue-600 px-6 py-2 text-white transition hover:bg-blue-700"
-      >
-        {t.returnHome}
-      </Link>
+      <Button asChild className="px-6">
+        <Link href="/">{t.returnHome}</Link>
+      </Button>
     </div>
   );
 }

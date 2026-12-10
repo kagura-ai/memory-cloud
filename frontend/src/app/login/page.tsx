@@ -529,7 +529,7 @@ function LoginContent() {
                 <Button
                   type="submit"
                   disabled={loadingAction !== null || !codeComplete}
-                  className="h-12 w-full rounded-full bg-kagura-accent text-base font-semibold text-white shadow-sm transition-colors hover:bg-[#a8380a] disabled:opacity-50"
+                  className="h-12 w-full rounded-full text-base font-semibold"
                 >
                   {loadingAction === "mfa" ? t("verifying") : t("verify")}
                 </Button>
@@ -584,7 +584,7 @@ function LoginContent() {
                         !loginId ||
                         !password
                       }
-                      className="h-12 w-full rounded-full bg-kagura-accent text-base font-semibold text-white shadow-sm transition-colors hover:bg-[#a8380a] disabled:opacity-50"
+                      className="h-12 w-full rounded-full text-base font-semibold"
                     >
                       {loadingAction === "password"
                         ? t("signingIn")
@@ -639,7 +639,7 @@ function LoginContent() {
                     variant={showPasswordLogin ? "outline" : "default"}
                     className={`group relative h-14 w-full overflow-hidden text-base font-semibold transition-all hover:scale-[1.02] disabled:opacity-50 disabled:hover:scale-100 ${
                       !showPasswordLogin
-                        ? "rounded-full bg-kagura-accent text-white shadow-md transition-colors hover:bg-[#a8380a]"
+                        ? "rounded-full shadow-md"
                         : "shadow-md hover:shadow-lg"
                     }`}
                   >
