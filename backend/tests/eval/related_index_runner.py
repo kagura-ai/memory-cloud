@@ -242,7 +242,7 @@ class SkipLog:
 def validate_config(config: dict, output: Path) -> dict:
     from importlib.metadata import version
 
-    from utils.response_budget import MAX_CHARS_LIMIT, MIN_MAX_CHARS
+    from utils.response_budget import MAX_CHARS_LIMIT, MIN_MAX_CHARS, RECALL_MIN_MAX_CHARS
 
     if any((parent / ".git").exists() for parent in [output, *output.parents]):
         raise ValueError("measurements must be outside every git checkout")
@@ -255,10 +255,20 @@ def validate_config(config: dict, output: Path) -> dict:
     if not 2 <= config["repetitions"] <= 100 or config["repetitions"] % 2:
         raise ValueError("repetitions must be even, 2..100, for balanced order")
     # max_chars within the recall tool's own range: a budget the tool refuses
-    # would cut the evidence where no MCP client can ask for it.
-    if not 1 <= config["k"] <= 100 or not MIN_MAX_CHARS <= config["max_chars"] <= MAX_CHARS_LIMIT:
+    # would cut the evidence where no MCP client can ask for it. #3155: the
+    # tool's floor is RECALL_MIN_MAX_CHARS, and MIN_MAX_CHARS for verbosity "full".
+    if (
+        not 1 <= config["k"] <= 100
+        or not RECALL_MIN_MAX_CHARS <= config["max_chars"] <= MAX_CHARS_LIMIT
+    ):
         raise ValueError(
-            f"invalid retrieval budget: k 1..100, max_chars {MIN_MAX_CHARS}..{MAX_CHARS_LIMIT}"
+            "invalid retrieval budget: k 1..100, "
+            f"max_chars {RECALL_MIN_MAX_CHARS}..{MAX_CHARS_LIMIT}"
+        )
+    recall = recall_parameters(config["k"])
+    if recall["verbosity"] == "full" and config["max_chars"] < MIN_MAX_CHARS:
+        raise ValueError(
+            f"invalid retrieval budget: verbosity 'full' needs max_chars {MIN_MAX_CHARS} or more"
         )
     for key in (
         "coverage_drop",
@@ -289,7 +299,7 @@ def validate_config(config: dict, output: Path) -> dict:
         "tokenizers_version": version("tokenizers"),
         "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         **git_state(),
-        "recall": recall_parameters(config["k"]),
+        "recall": recall,
         "settings": effective_settings(),
         "sources_sha256": digest(SOURCES),
         "probes_sha256": digest(PROBES),

@@ -13,6 +13,9 @@ an agent does not act on a suggestion there, the field cannot be dropped by
 the max_chars fit, and it would put another memory's summary in the trusted
 lane. #2689 adds a second: ``observed_weekday`` (recall rows only, so the
 REST bootstrap response stays as it was).
+
+Bootstrap always projects with ``"full"``; recall's ``"minimal"`` (#3155) is
+an MCP recall opt-in that bootstrap never uses, so it is not compared here.
 """
 
 from __future__ import annotations

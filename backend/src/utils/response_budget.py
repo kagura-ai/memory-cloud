@@ -26,6 +26,11 @@ from typing import Any
 DEFAULT_MAX_CHARS = 20_000
 MIN_MAX_CHARS = 10_000
 MAX_CHARS_LIMIT = 100_000
+# #3155: recall's own floor. MIN_MAX_CHARS is #1685's number for reference()'s
+# light fields, shared with every tool by #1743; recall's compact and minimal
+# replies fit a smaller budget (bootstrap's index form already takes 2,000,
+# #2126). verbosity="full" still needs MIN_MAX_CHARS.
+RECALL_MIN_MAX_CHARS = 2_000
 
 
 class BudgetArgumentError(ValueError):
@@ -53,7 +58,7 @@ def parse_max_chars(
 
     ``type(x) is int`` rather than ``isinstance``: ``bool`` subclasses ``int``.
     ``minimum`` is the shared floor for every tool but ``bootstrap``, whose
-    index format accepts a smaller budget (#2126).
+    index format accepts a smaller budget (#2126), and ``recall`` (#3155).
 
     Raises:
         BudgetArgumentError: not an integer in [minimum, MAX_CHARS_LIMIT].

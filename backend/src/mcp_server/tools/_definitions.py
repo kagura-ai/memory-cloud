@@ -302,7 +302,7 @@ Manual: guide(["update_memory"]).""",
 Every item of a kind: read every result, not only the top ones; recall once more per kind found, or `list` with a tag or type filter naming the set; answer with all of them.
 When did / in a period: `filters={"event_after": ..., "event_before": ...}` (the event's own days, event_start/event_end); rows without one: `observed_after`/`observed_before` around it with a margin (`observed_at` = the date a fact was stated); nothing matches: recall again without the filter. In one row: `event_start`..`event_end` = when it happened, `observed_at` = when it was said; a date in the summary loses to the event fields. How something changed over time (a preference, a habit, a plan): one recall with order='date' returns the matches oldest first, earlier states included; read the sequence from that one result, not step by step.
 Likely/would/might: recall again on concrete entities and category words (brand, sponsor, shop, friend), `search_mode="keyword"` for surfaced names; answer with the best-supported inference, name the memory, mark it as an inference; decline only at `confidence.level` `none`/`low`. Not recorded: first recall again with the subject's name and the fact's key noun (`search_mode="keyword"`), or `list` with a tag naming the subject; a row that states it answers — name it. A general statement beats single instances for "how often".
-Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, date_source?, summary, summary_cut?, content?, content_truncated?, content_next_offset?, observed_at?, observed_weekday?, event_start?, event_end?, event_weekday?, superseded_by?, contradicts?, supersede_candidate?, ...}], count, order?, user_facts?, full_applied?, related_tags?: [{tag, count}], hint?, ...}. Optional keys omitted: absent, never null. reference() pages content. verbosity='full' adds context_summary?, scope, tags, version. supersede_candidate (suggestion): update_memory(accept_supersede_candidate=true) or dismiss_supersede_candidate=true. superseded_by: the later memory that updates it; this earlier state may still matter. load_pinned()/recall_upcoming(): deterministic. Manual: guide(["recall"]).""",
+Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, date_source?, summary, summary_cut?, content?, content_truncated?, content_next_offset?, observed_at?, observed_weekday?, event_start?, event_end?, event_weekday?, superseded_by?, contradicts?, supersede_candidate?, ...}], count, order?, user_facts?, full_applied?, related_tags?: [{tag, count}], hint?, ...}. Optional keys omitted: absent, never null. reference() pages content. verbosity='full' adds context_summary?, scope, tags, version; 'minimal' drops score, importance, created_at/updated_at, context_*, related_tags. supersede_candidate (suggestion): update_memory(accept_supersede_candidate=true) or dismiss_supersede_candidate=true. superseded_by: the later memory that updates it; this earlier state may still matter. load_pinned()/recall_upcoming(): deterministic. Manual: guide(["recall"]).""",
             "inputSchema": {
                 "type": "object",
                 # ``query`` is the only unconditional requirement. The handler
@@ -332,7 +332,7 @@ Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, date_so
                     },
                     "max_chars": {
                         "type": "integer",
-                        "minimum": 10000,
+                        "minimum": 2000,
                         "maximum": 100000,
                         "description": "Default 20000.",
                     },
@@ -383,7 +383,7 @@ Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, date_so
                     },
                     "verbosity": {
                         "type": "string",
-                        "enum": ["compact", "full"],
+                        "enum": ["compact", "minimal", "full"],
                         "default": "compact",
                         "description": "See Returns.",
                     },

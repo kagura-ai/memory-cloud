@@ -17,7 +17,9 @@ from utils.observed_at import observed_fields
 
 # #2002: recall's ``verbosity`` values. "compact" is the default — a cheap
 # first pass an agent can afford without certainty, then reference(memory_id).
-RECALL_VERBOSITIES = ("compact", "full")
+# #3155: "minimal" is compact without the per-row metadata (opt-in only; the
+# deployment default MCP_RECALL_DEFAULT_VERBOSITY stays compact or full).
+RECALL_VERBOSITIES = ("compact", "minimal", "full")
 # Characters of ``summary`` a compact item carries, the ellipsis included.
 COMPACT_SUMMARY_CHARS = 160
 # #2126: the same cut for a bootstrap index row (guardrails, upcoming, changes).
@@ -134,6 +136,24 @@ def _compact_recall_item(r: Any) -> dict[str, Any]:
     return item
 
 
+def _minimal_recall_item(r: Any) -> dict[str, Any]:
+    """The ``verbosity="minimal"`` projection of one recall result (#3155).
+
+    The compact row without ``score``, ``importance``, ``created_at`` and
+    ``updated_at``: id, the summary head (``summary_cut``), the content keys on
+    the top rows, type, the observed/event days and the annotations.
+    """
+    summary, cut = compact_summary(r.summary)
+    item: dict[str, Any] = {"memory_id": str(r.memory_id), "summary": summary}
+    if cut:
+        item["summary_cut"] = True
+    _add_content(item, r)
+    item["type"] = r.type
+    _add_observed_at(item, r)
+    _add_recall_annotations(item, r)
+    return item
+
+
 def _add_observed_at(item: dict[str, Any], r: Any) -> None:
     """#2330: when the fact held (a date or a UTC datetime); absent when unset.
 
@@ -185,13 +205,16 @@ def recall_result_item(r: Any, verbosity: str = "full") -> dict[str, Any]:
 
     Args:
         r: A ``MemoryResponse`` from ``RecallResponse.results``.
-        verbosity: ``"full"`` (every Layer 1-2 field) or ``"compact"`` (#2002).
+        verbosity: ``"full"`` (every Layer 1-2 field), ``"compact"`` (#2002) or
+            ``"minimal"`` (#3155; the MCP recall tool only).
 
     Returns:
         The result item, Layers 1-2 only.
     """
     if verbosity == "compact":
         return _compact_recall_item(r)
+    if verbosity == "minimal":
+        return _minimal_recall_item(r)
     item: dict[str, Any] = {"memory_id": str(r.memory_id), "summary": r.summary}
     _add_content(item, r)
     # Truthiness, like the annotations below: a stored "" (remember() has no
