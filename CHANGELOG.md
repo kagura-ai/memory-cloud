@@ -4,6 +4,29 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.202.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.202.0) — 2026-12-11
+
+MCP `recall` can now answer in a smaller shape and within a smaller budget. Both are opt-in: the default reply is unchanged.
+
+### Added
+- **A minimal recall reply and a lower `max_chars` floor** ([#3155](https://github.com/kagura-ai/memory-cloud/issues/3155)).
+  - `verbosity="minimal"` on MCP `recall`:
+    - rows keep `memory_id`, `summary`, the content of the top `full` rows, `type`, the observed and event dates and the annotations; they leave out `score`, `importance`, `created_at` and `updated_at`;
+    - the reply keeps `confidence` as `{level}` only and leaves out the `context_*` fields, `related_tags` and `hint`;
+    - `user_facts` rows come without content.
+  - `max_chars` on MCP `recall` now accepts 2,000 to 100,000 (was 10,000 to 100,000). `verbosity="full"` still needs 10,000 or more; below that it answers `validation_error`.
+  - Measured on the same five results: 2,595 → 1,362 characters without content (−47.5%), 6,234 → 5,001 with content on the top three (−19.8%).
+
+### Fixed
+- **A recall reply that could exceed `max_chars`** ([#3155](https://github.com/kagura-ai/memory-cloud/issues/3155)).
+  - When not one result fitted, the reply came back over the budget with `results: []`. It now leaves out `related_tags`, `hint`, `explore_hints` and `user_facts`, in that order, and after that keeps the top result.
+  - A `verbosity="full"` reply that was cut could end up to 16 characters over the budget. It now gives up one more result instead.
+
+### Notes
+- No migration, no new environment variables, no operator action.
+- A deployment with `MCP_RECALL_DEFAULT_VERBOSITY=full` refuses a recall that omits `verbosity` and sends `max_chars` under 10,000. Callers pass `compact` or `minimal` for small budgets.
+- REST recall and public recall are unchanged. The Python and TypeScript SDKs still refuse `max_chars` under 10,000 on the client side until their next releases.
+
 ## [v0.201.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.201.0) — 2026-12-11
 
 The admin workspace list now shows how many public contexts each workspace has, and can be filtered to the workspaces with or without one.
