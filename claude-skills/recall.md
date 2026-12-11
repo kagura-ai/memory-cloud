@@ -34,7 +34,7 @@ Use `recall` with the resolved context_id:
 recall(context_id=..., query="$ARGUMENTS", k=10)
 ```
 
-The reply is compact by default: each result carries `memory_id`, the first 160 characters of `summary` (`summary_cut: true` when it was shortened), `type`, `importance`, `score`, `created_at` and `updated_at`. The top three results also carry their `content` (up to 1,500 characters each; `full=N` sets how many, `full=0` none), so answer from it — no `reference()` call is needed for those. Call `reference(memory_id)` only for a lower-ranked hit, or for one marked `content_truncated: true` (pass `content_offset=<content_next_offset>` to read on). Decide the shape before the first call: use `verbosity="full"` when the display needs each result's `tags` or `context_summary` — a second recall for the same query is billed again and, where the deployment enables it, strengthens associations again.
+The reply is compact by default: each result carries `memory_id`, the first 160 characters of `summary` (`summary_cut: true` when it was shortened), `type`, `importance`, `score`, `created_at` and `updated_at`. The top three results also carry their `content` (up to 1,500 characters each; `full=N` sets how many, `full=0` none), so answer from it — no `reference()` call is needed for those. Call `reference(memory_id)` only for a lower-ranked hit, or for one marked `content_truncated: true` (pass `content_offset=<content_next_offset>` to read on). Decide the shape before the first call: use `verbosity="full"` when the display needs each result's `tags` or `context_summary`, and `verbosity="minimal"` for the smallest reply (no `importance`, `score`, `created_at`, `updated_at`, `context_*` or `related_tags`; `max_chars` from 2,000, where `full` needs 10,000) — a second recall for the same query is billed again and, where the deployment enables it, strengthens associations again.
 
 **Query technique** — a question often matches better as a hypothetical answer (HyDE): for "how to fix auth errors?" search `"Auth errors are caused by expired JWT tokens. Use the refresh token to re-authenticate..."` (typically 3-10% better, up to 25%). Expand with related terms ("認証エラー" → also `OAuth2`, `JWT`, `401 error`) and combine the searches when you need coverage.
 
@@ -124,7 +124,7 @@ One `recall(k=5)` ranks by similarity and its rows carry no `details`. Choose th
 
 ### 4. Display results
 
-Show results in a table: memory_id, summary, type, importance (plus a tags column when you called with `verbosity="full"`). List the reply's `related_tags` below it. When a recall reply carries `hint`, follow it for every-item questions: it names the `list` call that returns every memory with a tag the page under-shows.
+Show results in a table: memory_id, summary, type, importance (plus a tags column when you called with `verbosity="full"`; no importance column with `verbosity="minimal"`). List the reply's `related_tags` below it. When a recall reply carries `hint`, follow it for every-item questions: it names the `list` call that returns every memory with a tag the page under-shows.
 
 ### 5. Follow up
 
