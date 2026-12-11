@@ -347,6 +347,28 @@ class TestSmallBudgetFit:
         assert "related_tags" in reply
         assert len(_dumps(reply)) <= 4_000
 
+    def test_a_full_cut_never_overshoots_and_keeps_the_shell(self):
+        # A full reply that both omits context_summary and cuts rows used to
+        # end up to 16 characters over max_chars (the bound reserved room for
+        # context_summary_omitted, not for truncated). That overshoot must be
+        # met by cutting one more row, never by trimming the shell.
+        rows = [_memory(i, summary="s" * 300, context_summary="c" * 200) for i in range(1, 101)]
+        facts = [_memory(90 + i, type="fact", summary="u" * 200) for i in (0, 1, 2)]
+        for with_tags in (True, False):
+            result = RecallResponse(
+                results=rows,
+                user_facts=facts,
+                related_tags=_related_tags() if with_tags else [],
+            )
+            for budget in range(20_000, 20_800, 7):
+                reply = mcp_memory._recall_reply(result, _context(), "full", budget)
+                assert len(_dumps(reply)) <= budget, (with_tags, budget)
+                assert reply["truncated"] is True and reply["results"], budget
+                assert reply["count"] == len(reply["results"])
+                assert "user_facts" in reply, (with_tags, budget)
+                if with_tags:
+                    assert "related_tags" in reply, budget
+
 
 # ============================================================================
 # The size of minimal against compact, for the same rows (#3155 Done-when)

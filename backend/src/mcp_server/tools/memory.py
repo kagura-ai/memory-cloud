@@ -1453,6 +1453,25 @@ def _bound_recall_envelope(envelope: dict[str, Any], max_chars: int) -> dict[str
     return bounded
 
 
+# The cut flag _bound_recall_envelope adds after it has counted the rows.
+_TRUNCATED_RESERVE = len('"truncated":true,')
+
+
+def _cut_recall_envelope(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """:func:`_bound_recall_envelope`, without the overshoot of its cut flag (#3155).
+
+    The bound keeps back room for ``context_summary_omitted`` but not for
+    ``truncated``, so a cut that also omits context_summary could end up to
+    16 characters over ``max_chars`` with rows left. Such a reply is cut once
+    more with the flag's room kept back: one row fewer, never a shell part.
+    A reply that fits is returned as the bound made it.
+    """
+    reply = _bound_recall_envelope(envelope, max_chars)
+    if reply.get("truncated") and reply["results"] and json_chars(reply) > max_chars:
+        reply = _bound_recall_envelope(envelope, max_chars - _TRUNCATED_RESERVE)
+    return reply
+
+
 def _recall_reply(
     result: Any,
     context: Any,
@@ -1471,9 +1490,9 @@ def _recall_reply(
     ranks lowest, never because of its day); only then are the rows sorted by
     day. Sorting moves no character, so the reply still fits ``max_chars``.
 
-    #3155: when the cut leaves the reply over ``max_chars``, or leaves no row
-    of a recall that found some, :func:`_fit_recall_shell` trims the shell. A
-    reply that fits with its rows is never touched by it.
+    #3155: only when the cut leaves no row of a recall that found some, or a
+    recall that found none is over ``max_chars``, does :func:`_fit_recall_shell`
+    trim the shell. A reply with rows left is never touched by it.
     """
     fitted = _fit_recall_content(
         _recall_envelope(result, context, verbosity, explore_hints_omitted, order),
@@ -1483,8 +1502,8 @@ def _recall_reply(
     # theirs up; when that is not enough they lose it too, then results are cut.
     if "user_facts" in fitted and json_chars(fitted) > max_chars - _RECALL_BOUND_RESERVE:
         fitted["user_facts"] = [_without_content(item) for item in fitted["user_facts"]]
-    reply = _bound_recall_envelope(fitted, max_chars)
-    if json_chars(reply) > max_chars or (fitted["results"] and not reply["results"]):
+    reply = _cut_recall_envelope(fitted, max_chars)
+    if not reply["results"] and (fitted["results"] or json_chars(reply) > max_chars):
         reply = _fit_recall_shell(fitted, max_chars)
     if order == "date":
         reply["results"] = sorted(reply["results"], key=lambda item: item["date"])
@@ -1497,7 +1516,7 @@ _RECALL_SHELL_TRIM_ORDER = ("related_tags", "hint", "explore_hints", "user_facts
 
 
 def _fit_recall_shell(fitted: dict[str, Any], max_chars: int) -> dict[str, Any]:
-    """Fit a reply whose shell leaves no room for a row, or is over ``max_chars`` (#3155).
+    """Fit a reply whose shell leaves no room for a row (#3155).
 
     From ``fitted`` (content already fitted), the shell parts of
     ``_RECALL_SHELL_TRIM_ORDER`` are left out one at a time, each followed by
@@ -1508,12 +1527,12 @@ def _fit_recall_shell(fitted: dict[str, Any], max_chars: int) -> dict[str, Any]:
     follow the rows returned.
     """
     shell = dict(fitted)
-    reply = _bound_recall_envelope(shell, max_chars)
+    reply = _cut_recall_envelope(shell, max_chars)
     for key in _RECALL_SHELL_TRIM_ORDER:
         if key not in shell:
             continue
         del shell[key]
-        reply = _bound_recall_envelope(shell, max_chars)
+        reply = _cut_recall_envelope(shell, max_chars)
         if json_chars(reply) <= max_chars and (reply["results"] or not shell["results"]):
             return reply
     if shell["results"] and not reply["results"]:
