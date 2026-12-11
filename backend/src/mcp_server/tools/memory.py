@@ -44,6 +44,7 @@ from mcp_server.tools._helpers import (
 )
 from mcp_server.tools._profiles import is_google_view, not_listed_reason
 from mcp_server.tools._reference_adoption import mark_first_read, unmark_read
+from models.schemas import RecallHybridWeights
 from services.memory_cap_refusal import is_memory_cap, memory_cap_fields, refusal_message
 from services.memory_service import (
     DEDUPE_MODES,
@@ -66,6 +67,7 @@ from utils.exceptions import (
     SupersedeEdgeConflictError,
     VersionConflictError,
 )
+from utils.hybrid_weights import validate_hybrid_weights
 from utils.logger import get_logger
 from utils.observed_at import observed_fields
 from utils.recall_order import RECALL_ORDERS, row_date
@@ -1310,6 +1312,10 @@ def _recall_envelope(
     }
     if order == "date":
         response_data["order"] = "date"
+    # #3149: the request's own weights and the fusion they ran; absent without.
+    hybrid_weights = getattr(result, "hybrid_weights", None)
+    if isinstance(hybrid_weights, RecallHybridWeights):
+        response_data["hybrid_weights"] = hybrid_weights.model_dump()
     # #3014: the user facts lane's rows, after count (which counts results
     # only); present, possibly empty, when the lane ran. The type check keeps a
     # loose stand-in result (a bare mock) from inventing one.
@@ -1543,6 +1549,15 @@ async def handle_recall(
             "invalid_argument", "order must be 'relevance' or 'date'", received=order
         )
 
+    # #3149: this call's own hybrid weights; checked here so a bad pair is an
+    # invalid_argument, not a RecallRequest validation error.
+    try:
+        validate_hybrid_weights(
+            args.get("semantic_weight"), args.get("bm25_weight"), args.get("search_mode")
+        )
+    except ValueError as exc:
+        return _error_response("invalid_argument", str(exc))
+
     # #2470: a hint is a seed for explore(), so a URL that does not list explore
     # gets a reason instead of seeds its model cannot follow up.
     include_explore_hints = args.get("include_explore_hints", False)
@@ -1569,6 +1584,8 @@ async def handle_recall(
         # includes superseded rows unless the caller says otherwise.
         include_superseded=args.get("include_superseded", order == "date"),
         order=order,
+        semantic_weight=args.get("semantic_weight"),
+        bm25_weight=args.get("bm25_weight"),
     )
 
     start_time = time.time()

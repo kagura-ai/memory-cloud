@@ -58,7 +58,9 @@ from mcp_server.tools._profiles import (
 # 41,891.
 # #3091 (the store_turns arguments, include_turns, store_turns in get_context_info's
 # Returns line, paid for by trimming context-field and list_tags text): 41,895.
-CORE_CHAR_BUDGET = 42_000  # (#3013, #3015) 21 core tools
+# #3149 (recall's semantic_weight / bm25_weight, the owner's decision to take
+# per-request hybrid weights on MCP recall): 42,040.
+CORE_CHAR_BUDGET = 42_100  # (#3149) was 42,000 (#3013, #3015); 21 core tools
 # #3107: the ``write`` profile (remember, remember_batch, update_memory, forget)
 # measured 12,624 on the wire; the budget is that plus a little headroom.
 WRITE_CHAR_BUDGET = 13_000  # (#3107) 4 write tools

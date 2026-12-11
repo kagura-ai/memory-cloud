@@ -37,6 +37,7 @@ from utils.content_chunks import (
     collapse_chunk_hits,
 )
 from utils.exceptions import ExternalServiceError, OpenAIError, SelfHostedUnreachableError
+from utils.hybrid_weights import REQUEST_WEIGHTS_FUSION
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -220,6 +221,7 @@ class SearchService:
         *,
         search_mode_explicit: bool = True,
         query_vectors: MutableMapping[tuple[str, str, int], list[float]] | None = None,
+        hybrid_weights: tuple[float, float] | None = None,
     ) -> list[dict]:
         """Search with configurable mode: hybrid, semantic, or keyword.
 
@@ -278,6 +280,10 @@ class SearchService:
                 facts lane's). A hit skips the embedding call; a miss embeds
                 once and stores the vector. With a cache the search writes no
                 llm_call_log row of its own.
+            hybrid_weights: #3149 the request's own ``(semantic_weight,
+                bm25_weight)``, validated by the caller. When given, this
+                search uses them with the weighted fusion in place of the
+                context's weights and fusion; the config is not written.
 
         Returns:
             List of search results with scores
@@ -314,6 +320,14 @@ class SearchService:
         # HYBRID_FUSION. Everything below — the merge, the floor mark, the
         # rerank pool, the recall_completed line — follows this value.
         fusion = resolve_fusion(config, get_settings().hybrid_fusion)
+        # #3149: weights on the request rank this one search with the weighted
+        # fusion (rrf would ignore them); the stored config is only read.
+        if hybrid_weights is not None:
+            semantic_weight, bm25_weight = hybrid_weights
+            fusion = REQUEST_WEIGHTS_FUSION
+        else:
+            semantic_weight = float(config.semantic_weight)
+            bm25_weight = float(config.bm25_weight)
         # #2015: a context with content chunk vectors returns chunk points from
         # the dense arm; several of one memory collapse into one, so that arm
         # oversamples and collapses back to fetch_size. `is True`: a duck-typed
@@ -439,8 +453,9 @@ class SearchService:
         logger.debug(
             "hybrid_search_config",
             context_id=context_id,
-            semantic_weight=float(config.semantic_weight),
-            bm25_weight=float(config.bm25_weight),
+            semantic_weight=semantic_weight,
+            bm25_weight=bm25_weight,
+            request_weights=hybrid_weights is not None,
             fetch_factor=config.fetch_factor,
             fetch_size=fetch_size,
             fusion=fusion,
@@ -666,8 +681,8 @@ class SearchService:
             merged_results = self._merge_results(
                 semantic_results,
                 fulltext_results,
-                semantic_weight=float(config.semantic_weight),
-                keyword_weight=float(config.bm25_weight),
+                semantic_weight=semantic_weight,
+                keyword_weight=bm25_weight,
             )
             # #2958: HYBRID_FUSION. ``weighted`` (the default) keeps the list
             # above as it is; ``rrf`` re-scores it from the legs' ranks.

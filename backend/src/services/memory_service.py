@@ -78,6 +78,7 @@ from models.schemas import (
     PatchMemoryRequest,
     PinnedMemoryItem,
     RecallConfidence,
+    RecallHybridWeights,
     RecallRequest,
     RecallResponse,
     ReferenceResponse,
@@ -5357,7 +5358,11 @@ class MemoryService:
         """
         requested_mode = request.search_mode
         default_mode = requested_mode or "hybrid"
-        if cross_context or requested_mode is not None:
+        # #3149: per-request weights pin the hybrid lane (the router never
+        # picks another one for a request that weights its two legs).
+        # ``getattr``: internal callers may pass a duck-typed request.
+        weighted = getattr(request, "hybrid_weights", None) is not None
+        if cross_context or requested_mode is not None or weighted:
             return default_mode
 
         routing_mode = getattr(config, "routing_mode", None) if config else None
@@ -7420,12 +7425,22 @@ class MemoryService:
         is_shared_context_read = plan.is_shared_context_read
         neural_enabled = plan.neural_enabled
         search_config = plan.search_config
+        # #3149: the request's own hybrid weights (None without them).
+        request_weights: tuple[float, float] | None = getattr(request, "hybrid_weights", None)
 
         async def with_user_facts(response: RecallResponse) -> RecallResponse:
-            """#3014: ``response`` with the user facts lane, where it applies."""
+            """#3014: ``response`` with the user facts lane, where it applies.
+
+            #3149: every recall answer passes here, so the request's own
+            hybrid weights (and the weighted fusion they run) are stamped on it.
+            """
             from services import user_fact_mark_policy
             from services.user_facts_lane import attach_user_facts, lane_applies
 
+            if request_weights is not None:
+                response.hybrid_weights = RecallHybridWeights(
+                    semantic_weight=request_weights[0], bm25_weight=request_weights[1]
+                )
             if not user_facts_lane or not lane_applies(
                 request,
                 search_config=search_config,
@@ -7585,6 +7600,7 @@ class MemoryService:
             degradation=degradation,
             timings=timings,
             search_mode_explicit=search_mode_explicit,
+            hybrid_weights=request_weights,
         )
 
         if not search_results:

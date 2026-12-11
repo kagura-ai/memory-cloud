@@ -937,3 +937,45 @@ async def test_neighbour_query_reads_the_gated_feed_content() -> None:
         "edge_type",
         "type",
     ]
+
+
+# ----------------------------------------------------------------------------
+# recall: per-request hybrid weights (#3149)
+# ----------------------------------------------------------------------------
+
+
+async def test_recall_weights_reach_the_search_and_the_reply(session, search) -> None:
+    body = _body(
+        await tools.public_recall(
+            ENDPOINT, {"query": "q", "semantic_weight": 0.2, "bm25_weight": 0.8}
+        )
+    )
+    assert search.await_args.kwargs["hybrid_weights"] == (0.2, 0.8)
+    assert body["hybrid_weights"] == {
+        "semantic_weight": 0.2,
+        "bm25_weight": 0.8,
+        "fusion": "weighted",
+    }
+
+
+async def test_recall_without_weights_adds_nothing(session, search) -> None:
+    body = _body(await tools.public_recall(ENDPOINT, {"query": "q"}))
+    assert search.await_args.kwargs["hybrid_weights"] is None
+    assert "hybrid_weights" not in body
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"semantic_weight": 0.8},
+        {"bm25_weight": 0.2},
+        {"semantic_weight": 0.8, "bm25_weight": 0.3},
+        {"semantic_weight": 2, "bm25_weight": -1},
+        {"semantic_weight": "0.8", "bm25_weight": "0.2"},
+        {"semantic_weight": 0.8, "bm25_weight": 0.2, "search_mode": "keyword"},
+    ],
+)
+async def test_recall_refuses_a_bad_weight_pair(args, session, search) -> None:
+    with pytest.raises(PublicArgumentError):
+        await tools.public_recall(ENDPOINT, {"query": "q", **args})
+    search.assert_not_awaited()
