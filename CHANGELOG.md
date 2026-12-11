@@ -4,6 +4,41 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.200.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.200.0) — 2026-12-11
+
+The plan comparison now shows the user-fact mark, content chunk vectors and the stored-turn limits. Recall and search can also take hybrid weights per request, so a context whose search settings are locked by a sync feed can still lean on keywords or meaning per call.
+
+### Added
+- **Per-request hybrid weights** ([#3149](https://github.com/kagura-ai/memory-cloud/issues/3149)).
+  - Where: `semantic_weight` / `bm25_weight` are optional on `POST /api/v1/memory/recall`, `POST /api/v1/share/recall`, `POST /api/v1/public/{context_id}/search`, MCP `recall` and public MCP `recall`.
+  - Rules:
+    - give both or neither;
+    - each is between 0 and 1, and the two sum to 1;
+    - hybrid search mode only;
+    - REST answers a bad pair with 422 `VAL-001`, MCP with `invalid_argument`.
+  - Effect:
+    - A request with weights uses weighted fusion with those weights, for that request only, whatever the context's stored fusion is.
+    - The response reports them as `hybrid_weights` (`semantic_weight`, `bm25_weight`, `fusion`).
+    - Nothing is written, so a sync-managed context accepts the weights while its search config stays locked.
+  - A request without weights is unchanged.
+- **Plan comparison rows** ([#3147](https://github.com/kagura-ai/memory-cloud/issues/3147)).
+  - The workspace Plan page lists four new rows: the user-fact mark, content chunk vectors, stored turns, and stored turns per day.
+  - Each row appears only where the deployment provides the feature. When the deployment does not gate a feature by plan, every tier shows ✓.
+  - `GET /api/v1/workspaces/plans/tiers` and `GET /api/v1/admin/plans/tiers` serve `turn_memory_limit` and `turns_per_day` per tier.
+  - `/api/v1/system/info` adds three default-off flags: `features.user_fact_mark`, `features.store_turns` and `features.content_chunks`.
+
+### Changed
+- **The turn pool is offered only where turns can be stored** ([#3147](https://github.com/kagura-ai/memory-cloud/issues/3147)).
+  - Turns can be stored only where all four hold:
+    - turn storage is switched on;
+    - the retention job runs;
+    - the user-fact mark runs;
+    - the workspace's plan includes the mark, if the mark is plan-gated.
+  - Where they do not hold, the plan page's `store_turns_available` is false and MCP `get_usage` leaves out `turn_memories`, unless the workspace already holds turns.
+
+### Notes
+- No migration, no new environment variables, no operator action. The api and web images both change.
+
 ## [v0.199.1](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.199.1) — 2026-12-10
 
 A patch release: the context Settings tab ends with the delete zone again, and three locked dependencies with open security alerts are bumped.
