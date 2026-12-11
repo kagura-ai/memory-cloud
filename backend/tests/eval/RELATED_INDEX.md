@@ -68,8 +68,9 @@ Create a local configuration file **outside the checkout**, for example:
 ```
 
 These are example tolerances: choose and freeze yours **before running**.
-`max_chars` takes the recall tool's own range (10,000 to 100,000): the
-evidence is the reply that tool sends, and it refuses a smaller budget.
+`max_chars` takes the recall tool's own range (2,000 to 100,000; 10,000 or
+more when the deployment's default verbosity is `full`): the evidence is the
+reply that tool sends, and it refuses a smaller budget.
 Zero rates mean zero declared marginal inference cost, not free hardware or
 electricity. Provider-reported token usage may be absent; serialized response
 tokens are always counted by the supplied tokenizer and reported separately.

@@ -731,7 +731,7 @@ class TestHandlerVerbosity:
             )
             payload = json.loads(result[0].text)
             assert payload["error"] == "validation_error", bad
-            assert "verbosity must be 'compact' or 'full'" in payload["message"]
+            assert "verbosity must be 'compact', 'minimal' or 'full'" in payload["message"]
 
 
 # ============================================================================
@@ -846,7 +846,7 @@ class TestToolDescription:
     def test_returns_describes_both_verbosities(self):
         tool = self._recall_tool()
         prop = tool["inputSchema"]["properties"]["verbosity"]
-        assert prop["enum"] == ["compact", "full"]
+        assert prop["enum"] == ["compact", "minimal", "full"]  # #3155: minimal
         assert prop["default"] == "compact"
         returns = tool["description"].rsplit("Returns: {", 1)[1]
         assert returns.startswith("confidence")

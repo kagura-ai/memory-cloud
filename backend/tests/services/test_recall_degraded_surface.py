@@ -82,8 +82,10 @@ class TestMcpEnvelope:
         # Pins the wiring itself: the handler must call the helper these tests
         # exercise, or they would be testing an unused function. #1599 moved
         # the envelope assembly out of the handler into _recall_envelope and
-        # #2728 put the reply's three steps into _recall_reply, so the chain is
-        # handler -> _recall_reply -> _recall_envelope -> _degraded_response_fields.
+        # #2728 put the reply's three steps into _recall_reply, and #3155 moved the
+        # tail every verbosity keeps into _recall_signals, so the chain is
+        # handler -> _recall_reply -> _recall_envelope -> _recall_signals ->
+        # _degraded_response_fields.
         import inspect
 
         from mcp_server.tools import memory as mcp_memory
@@ -93,7 +95,9 @@ class TestMcpEnvelope:
             "_recall_envelope(result, context, verbosity, explore_hints_omitted, order)"
             in inspect.getsource(mcp_memory._recall_reply)
         )
-        src = inspect.getsource(mcp_memory._recall_envelope)
+        envelope_src = inspect.getsource(mcp_memory._recall_envelope)
+        assert envelope_src.count("_recall_signals(result, explore_hints_omitted)") == 2
+        src = inspect.getsource(mcp_memory._recall_signals)
         assert "_degraded_response_fields(result)" in src, (
             "the recall envelope must render the degraded flag through "
             "_degraded_response_fields — MCP clients do not inherit new "

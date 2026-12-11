@@ -2,6 +2,7 @@
 
 import subprocess
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -156,7 +157,16 @@ def test_protocol_records_hashes_and_rejects_unbalanced_or_git_output(tmp_path):
         validate_config({**config, "repetitions": 3}, tmp_path / "output")
     # Below the recall tool's own floor no MCP client can ask for the reply.
     with pytest.raises(ValueError, match="retrieval budget"):
-        validate_config({**config, "max_chars": 6000}, tmp_path / "output")
+        validate_config({**config, "max_chars": 1999}, tmp_path / "output")
+    # #3155: recall's floor is 2,000, except for verbosity="full" (10,000).
+    assert validate_config({**config, "max_chars": 2000}, tmp_path / "output")["max_chars"] == 2000
+    with patch.object(
+        runner,
+        "recall_parameters",
+        return_value={"full": 3, "verbosity": "full", "use_rerank": False},
+    ):
+        with pytest.raises(ValueError, match="verbosity 'full'"):
+            validate_config({**config, "max_chars": 9999}, tmp_path / "output")
     with pytest.raises(ValueError, match="tolerance"):
         validate_config(
             {**config, "tolerances": {**config["tolerances"], "coverage_drop": float("nan")}},

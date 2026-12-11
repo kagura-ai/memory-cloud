@@ -81,6 +81,8 @@ from utils.recall_projection import (
 )
 from utils.response_budget import (
     DEFAULT_MAX_CHARS,
+    MIN_MAX_CHARS,
+    RECALL_MIN_MAX_CHARS,
     BudgetArgumentError,
     fit_items,
     fit_lanes,
@@ -1284,7 +1286,9 @@ def _recall_envelope(
     Args:
         result: The ``RecallResponse`` from ``MemoryService.recall``.
         context: The resolved primary context.
-        verbosity: ``"full"`` or ``"compact"`` (#2002).
+        verbosity: ``"full"``, ``"compact"`` (#2002) or ``"minimal"`` (#3155:
+            minimal rows; ``confidence`` is its level only; no ``context_*``,
+            ``related_tags`` or ``hint``; lane rows without content).
         explore_hints_omitted: Why hints were not generated, when asked for (#2470).
         order: ``"relevance"`` or ``"date"`` (#3004). With ``"date"`` each item
             carries ``date`` / ``date_source`` right after ``memory_id`` and the
@@ -1303,8 +1307,11 @@ def _recall_envelope(
     # Issue #1047: top-level relevance confidence (level=none → the agent
     # can stop probing early / go external instead of hallucinating). #2002:
     # the first key, so the verdict is read before the hits.
+    minimal = verbosity == "minimal"
     if result.confidence is not None:
-        response_data["confidence"] = result.confidence.model_dump()
+        response_data["confidence"] = (
+            {"level": result.confidence.level} if minimal else result.confidence.model_dump()
+        )
     response_data |= {
         "status": "success",
         "results": results_data,
@@ -1321,7 +1328,17 @@ def _recall_envelope(
     # loose stand-in result (a bare mock) from inventing one.
     user_facts = getattr(result, "user_facts", None)
     if isinstance(user_facts, list):
-        response_data["user_facts"] = [recall_result_item(r, verbosity) for r in user_facts]
+        response_data["user_facts"] = [
+            _without_content(recall_result_item(r, verbosity))
+            if minimal
+            else recall_result_item(r, verbosity)
+            for r in user_facts
+        ]
+    if minimal:
+        # #3155: the caller named the context; related_tags and the hint are
+        # suggestions a minimal reply leaves out.
+        response_data |= _recall_signals(result, explore_hints_omitted)
+        return response_data
     response_data |= _context_response_fields(context)
     # #1599: tag + count only. ``RelatedTagItem.sample_summary`` (still served
     # over REST) repeats, in full, a summary that is already in ``results`` —
@@ -1337,7 +1354,13 @@ def _recall_envelope(
     hint = getattr(result, "hint", None)
     if isinstance(hint, str):
         response_data["hint"] = hint
+    response_data |= _recall_signals(result, explore_hints_omitted)
+    return response_data
 
+
+def _recall_signals(result: Any, explore_hints_omitted: str | None) -> dict[str, Any]:
+    """The tail of a recall envelope every verbosity keeps: hints, suggestions, degraded."""
+    response_data: dict[str, Any] = {}
     if result.explore_hints is not None:
         response_data["explore_hints"] = [
             {"memory_id": str(h.memory_id), "reason": h.reason} for h in result.explore_hints
@@ -1357,6 +1380,11 @@ def _recall_envelope(
     # was impaired", not "nothing relevant is stored".
     response_data.update(_degraded_response_fields(result))
     return response_data
+
+
+def _without_content(item: dict[str, Any]) -> dict[str, Any]:
+    """``item`` without its content keys (``RECALL_CONTENT_KEYS``)."""
+    return {key: value for key, value in item.items() if key not in RECALL_CONTENT_KEYS}
 
 
 def _dated_item(item: dict[str, Any], r: Any) -> dict[str, Any]:
@@ -1425,6 +1453,25 @@ def _bound_recall_envelope(envelope: dict[str, Any], max_chars: int) -> dict[str
     return bounded
 
 
+# The cut flag _bound_recall_envelope adds after it has counted the rows.
+_TRUNCATED_RESERVE = len('"truncated":true,')
+
+
+def _cut_recall_envelope(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """:func:`_bound_recall_envelope`, without the overshoot of its cut flag (#3155).
+
+    The bound keeps back room for ``context_summary_omitted`` but not for
+    ``truncated``, so a cut that also omits context_summary could end up to
+    16 characters over ``max_chars`` with rows left. Such a reply is cut once
+    more with the flag's room kept back: one row fewer, never a shell part.
+    A reply that fits is returned as the bound made it.
+    """
+    reply = _bound_recall_envelope(envelope, max_chars)
+    if reply.get("truncated") and reply["results"] and json_chars(reply) > max_chars:
+        reply = _bound_recall_envelope(envelope, max_chars - _TRUNCATED_RESERVE)
+    return reply
+
+
 def _recall_reply(
     result: Any,
     context: Any,
@@ -1442,6 +1489,10 @@ def _recall_reply(
     relevance order, as without it (a row loses content or is cut because it
     ranks lowest, never because of its day); only then are the rows sorted by
     day. Sorting moves no character, so the reply still fits ``max_chars``.
+
+    #3155: only when the cut leaves no row of a recall that found some, or a
+    recall that found none is over ``max_chars``, does :func:`_fit_recall_shell`
+    trim the shell. A reply with rows left is never touched by it.
     """
     fitted = _fit_recall_content(
         _recall_envelope(result, context, verbosity, explore_hints_omitted, order),
@@ -1450,13 +1501,46 @@ def _recall_reply(
     # #3014: the user facts rows keep their content while results can give
     # theirs up; when that is not enough they lose it too, then results are cut.
     if "user_facts" in fitted and json_chars(fitted) > max_chars - _RECALL_BOUND_RESERVE:
-        fitted["user_facts"] = [
-            {key: value for key, value in item.items() if key not in RECALL_CONTENT_KEYS}
-            for item in fitted["user_facts"]
-        ]
-    reply = _bound_recall_envelope(fitted, max_chars)
+        fitted["user_facts"] = [_without_content(item) for item in fitted["user_facts"]]
+    reply = _cut_recall_envelope(fitted, max_chars)
+    if not reply["results"] and (fitted["results"] or json_chars(reply) > max_chars):
+        reply = _fit_recall_shell(fitted, max_chars)
     if order == "date":
         reply["results"] = sorted(reply["results"], key=lambda item: item["date"])
+    return reply
+
+
+# #3155: the shell parts a small-budget reply gives up, in this order, before
+# it gives up its top row.
+_RECALL_SHELL_TRIM_ORDER = ("related_tags", "hint", "explore_hints", "user_facts")
+
+
+def _fit_recall_shell(fitted: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """Fit a reply whose shell leaves no room for a row (#3155).
+
+    From ``fitted`` (content already fitted), the shell parts of
+    ``_RECALL_SHELL_TRIM_ORDER`` are left out one at a time, each followed by
+    the usual cut, until the reply fits with at least one row (or, for a
+    recall that found none, just fits). When even the bare shell leaves no room,
+    the top row is kept anyway, over budget, as public recall does: one row
+    the agent can read beats ``results: []``. ``count`` and ``truncated``
+    follow the rows returned.
+    """
+    shell = dict(fitted)
+    reply = _cut_recall_envelope(shell, max_chars)
+    for key in _RECALL_SHELL_TRIM_ORDER:
+        if key not in shell:
+            continue
+        del shell[key]
+        reply = _cut_recall_envelope(shell, max_chars)
+        if json_chars(reply) <= max_chars and (reply["results"] or not shell["results"]):
+            return reply
+    if shell["results"] and not reply["results"]:
+        top = {k: v for k, v in shell["results"][0].items() if k != "context_summary"}
+        reply["results"] = [top]
+        reply["count"] = 1
+        if len(shell["results"]) == 1:
+            reply.pop("truncated", None)
     return reply
 
 
@@ -1504,20 +1588,34 @@ async def handle_recall(
     from models.schemas import RecallRequest
     from services.memory_service import MemoryService
 
-    max_chars, arg_error = _parse_max_chars_arg(args)
-    if arg_error:
-        return arg_error
+    # #3155: recall's own floor (2,000); verbosity="full" is checked below.
+    try:
+        max_chars = parse_max_chars(args.get("max_chars"), minimum=RECALL_MIN_MAX_CHARS)
+    except BudgetArgumentError as e:
+        return _error_response("validation_error", e.message, received=e.received)
     # #2002: an omitted (or null) verbosity follows the deployment default,
     # "compact" unless MCP_RECALL_DEFAULT_VERBOSITY says otherwise.
     from config.settings import get_settings
 
     settings = get_settings()
     verbosity = args.get("verbosity")
-    if verbosity is None:
+    defaulted = verbosity is None
+    if defaulted:
         verbosity = settings.mcp_recall_default_verbosity
     if verbosity not in RECALL_VERBOSITIES:
         return _error_response(
-            "validation_error", "verbosity must be 'compact' or 'full'", received=verbosity
+            "validation_error",
+            "verbosity must be 'compact', 'minimal' or 'full'",
+            received=verbosity,
+        )
+    # #3155: as bootstrap refuses format="full" under 10,000 (#2126).
+    if verbosity == "full" and max_chars < MIN_MAX_CHARS:
+        which = "verbosity 'full' (this deployment's default)" if defaulted else "verbosity 'full'"
+        return _error_response(
+            "validation_error",
+            f"{which} needs max_chars of at least {MIN_MAX_CHARS}; pass verbosity "
+            "'compact' or 'minimal', or raise max_chars.",
+            received=max_chars,
         )
 
     # #2124: how many of the top results carry content. ``type(x) is int`` so

@@ -122,7 +122,11 @@ WRITE_LIST_BUDGET = 12_400  # (#3107) 4 write tools
 # and order parameter): recall is 4,398 under its unchanged ceiling.
 # #3149 added semantic_weight / bm25_weight (+222, schema bounds and one short
 # line; the Returns line does not name hybrid_weights?): recall is 4,620.
-RECALL_BUDGET = 4_650  # (#3149) was 4,400 (#3015, #3014), 4,200 (#2755), 4,000 (#1850)
+# #3155 added verbosity='minimal' (one enum value and one Returns clause naming
+# what it drops; max_chars' minimum 10000 -> 2000). The rest of the text is pinned
+# by the tests below, so the ceiling moved by what it costs: recall is 4,712 and
+# the core list 40,499, under its unchanged ceiling.
+RECALL_BUDGET = 4_720  # (#3155) was 4,650 (#3149), 4,400 (#3015, #3014), 4,200 (#2755)
 # #3013 added the user-conversation line (+198): remember is 4,938.
 REMEMBER_BUDGET = 5_000  # (#3013) was 4,800 (#1853)
 PER_TOOL_BUDGET = 5_000  # (#3013) the largest definition (remember)

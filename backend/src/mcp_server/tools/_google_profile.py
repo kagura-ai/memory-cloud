@@ -203,7 +203,7 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "recall": {
         _D: (
-            "f057c31bbc741732",
+            "e6bc3da40f578a35",
             "Search by meaning and keywords. Read-only here: a search changes no memory and no "
             "association. confidence.level (high|moderate|low|none): none/low suggests an "
             "external source; degraded=true: no semantic search. The store is the authority, "
@@ -233,7 +233,8 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "contradicts?, supersede_candidate?, ...}], count, order?, user_facts?, full_applied?, related_tags?: "
             "[{tag, count}], ...}. Optional keys omitted: absent, never null. "
             "content_next_offset marks where cut content continues. verbosity='full' adds "
-            "context_summary?, scope, tags, version. supersede_candidate: an older "
+            "context_summary?, scope, tags, version; 'minimal' drops score, importance, "
+            "created_at/updated_at, context_*, related_tags. supersede_candidate: an older "
             "near-duplicate (a suggestion). superseded_by: the later memory that updates "
             "it; this earlier state may still matter.",
         ),
