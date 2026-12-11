@@ -18,8 +18,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import AfterValidator, BaseModel, Field, field_validator
+from sqlalchemy import ColumnElement, and_, func, select
 from sqlalchemy import delete as sql_delete
-from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -84,6 +84,8 @@ class AdminWorkspacePlanInfo(BaseModel):
     # #3114: whether a granted Max plan counts for ``eligible_for=kagura-public``
     # (not consulted while the plan comes from billing).
     eligible_on_grant: bool
+    # #3152: live (not soft-deleted) contexts of the workspace with ``is_public``.
+    public_context_count: int
 
 
 class AdminWorkspaceListResponse(BaseModel):
@@ -431,14 +433,34 @@ def _known_plan_filter(value: str | None) -> str | None:
     return value
 
 
+def _live_public_contexts() -> ColumnElement[bool]:
+    """Live (not soft-deleted) public contexts, as a WHERE clause (#3152)."""
+    return and_(Context.deleted_at.is_(None), Context.is_public.is_(True))
+
+
+async def _public_context_counts(
+    db: AsyncSession, workspace_ids: Sequence[UUID]
+) -> dict[UUID, int]:
+    """Live public contexts per workspace in one grouped query (#3152).
+
+    Workspaces with none are absent (callers use ``.get(ws_id, 0)``).
+    """
+    result = await db.execute(
+        select(Context.workspace_id, func.count(Context.id))
+        .where(Context.workspace_id.in_(list(workspace_ids)), _live_public_contexts())
+        .group_by(Context.workspace_id)
+    )
+    return {workspace_id: int(count) for workspace_id, count in result.all()}
+
+
 async def _workspace_plan_rows(
     db: AsyncSession, workspaces: Sequence[Workspace]
 ) -> list[AdminWorkspacePlanInfo]:
     """The list rows of ``workspaces``, in their order (#2841).
 
-    Two lookups for the whole sequence, each bound to its workspaces only: the
-    owners (each owner once) and one grouped memory count (the shared
-    predicate, #1946).
+    Three lookups for the whole sequence, each bound to its workspaces only: the
+    owners (each owner once), one grouped memory count (the shared predicate,
+    #1946) and one grouped count of live public contexts (#3152).
     """
     if not workspaces:
         return []
@@ -450,6 +472,7 @@ async def _workspace_plan_rows(
     memory_counts = await live_memory_counts_by_workspace(
         db, [workspace.id for workspace in workspaces]
     )
+    public_counts = await _public_context_counts(db, [workspace.id for workspace in workspaces])
 
     rows = []
     for workspace in workspaces:
@@ -468,6 +491,7 @@ async def _workspace_plan_rows(
                 mcp_calls_per_week=workspace.effective_mcp_calls_per_week,
                 entitlement_source=workspace.entitlement_source,
                 eligible_on_grant=workspace.eligible_on_grant,
+                public_context_count=public_counts.get(workspace.id, 0),
             )
         )
     return rows
@@ -493,6 +517,11 @@ async def list_workspaces_with_plans(
         Query(description="Exact plan key"),
     ] = None,
     owner_user_id: str | None = Query(None, min_length=1, max_length=255, pattern=NO_NUL_PATTERN),
+    has_public: bool | None = Query(
+        None,
+        description="true: only workspaces with at least one live public context; "
+        "false: only those with none",
+    ),
 ) -> AdminWorkspaceListResponse:
     """List the live workspaces with plan info and usage, one page at a time.
 
@@ -505,6 +534,8 @@ async def list_workspaces_with_plans(
             no filter; ``\\``, ``%`` and ``_`` match literally.
         plan: Exact plan key.
         owner_user_id: Exact owner.
+        has_public: ``true`` keeps the workspaces with at least one live
+            public context, ``false`` those with none (#3152).
 
     Returns:
         ``{items, total, limit, offset}``: the page, oldest workspace first
@@ -519,6 +550,13 @@ async def list_workspaces_with_plans(
             filters.append(Workspace.plan_name == plan)
         if owner_user_id is not None:
             filters.append(Workspace.owner_user_id == owner_user_id)
+        if has_public is not None:
+            any_public = (
+                select(Context.id)
+                .where(Context.workspace_id == Workspace.id, _live_public_contexts())
+                .exists()
+            )
+            filters.append(any_public if has_public else ~any_public)
 
         total = (
             await db.execute(select(func.count()).select_from(Workspace).where(*filters))
@@ -544,6 +582,7 @@ async def list_workspaces_with_plans(
             search_length=len(search) if search is not None else 0,
             plan=plan,
             owner_filter=owner_user_id is not None,
+            has_public=has_public,
         )
         return AdminWorkspaceListResponse(items=items, total=total, limit=limit, offset=offset)
 
