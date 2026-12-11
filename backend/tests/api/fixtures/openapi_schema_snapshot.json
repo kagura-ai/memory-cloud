@@ -681,6 +681,9 @@
           "plan_name": {
             "type": "string"
           },
+          "public_context_count": {
+            "type": "integer"
+          },
           "total_memories": {
             "type": "integer"
           }
@@ -695,6 +698,7 @@
           "name",
           "owner_user_id",
           "plan_name",
+          "public_context_count",
           "total_memories"
         ],
         "type": "object"
@@ -19948,6 +19952,21 @@
                   "minLength": 1,
                   "pattern": "^[^\\x00]*$",
                   "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "has_public",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
                 },
                 {
                   "type": "null"

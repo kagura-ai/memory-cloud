@@ -53,6 +53,8 @@ def client():
         {"search": "a\x7fb"},
         {"owner_user_id": ""},
         {"owner_user_id": "u" * 256},
+        {"has_public": "maybe"},
+        {"has_public": ""},
     ],
     ids=lambda params: "&".join(f"{key}={value!r:.12}" for key, value in params.items()),
 )

@@ -37,6 +37,7 @@ ROW_KEYS = {
     "mcp_calls_per_week",
     "entitlement_source",
     "eligible_on_grant",
+    "public_context_count",
 }
 
 
@@ -231,9 +232,13 @@ async def test_page_lookups_bind_at_most_limit_ids(db_session: AsyncSession) -> 
     assert response.json()["total"] == 5
     owner_lookups = [count for sql, count in statements if "FROM users" in sql]
     memory_counts = [count for sql, count in statements if "FROM memories" in sql]
+    # #3152: one grouped public-context count for the page, bound to its ids.
+    context_counts = [count for sql, count in statements if "FROM contexts" in sql]
     assert owner_lookups and memory_counts
+    assert len(context_counts) == 1
     assert max(owner_lookups) <= 2
     assert max(memory_counts) <= 2
+    assert max(context_counts) <= 2
 
 
 async def test_one_owner_of_a_whole_page_is_looked_up_once(db_session: AsyncSession) -> None:
@@ -296,6 +301,7 @@ async def test_one_workspace_read_answers_the_list_item(db_session: AsyncSession
     assert item["entitlement_source"] == "admin_grant"
     assert item["eligible_on_grant"] is False
     assert item["total_memories"] == 1
+    assert item["public_context_count"] == 0
 
 
 async def test_one_workspace_read_is_404_for_unknown_and_soft_deleted(
@@ -377,3 +383,82 @@ async def test_the_largest_allowed_values_are_accepted(db_session: AsyncSession)
     assert len(smallest.json()["items"]) == 1
     assert longest_owner.status_code == 200, longest_owner.text
     assert longest_owner.json() == {"items": [], "total": 0, "limit": 50, "offset": 0}
+
+
+def _context(workspace: Workspace, owner: User, *, public: bool, deleted: bool = False):
+    context = make_context(workspace_id=workspace.id, created_by=owner.user_id)
+    context.is_public = public
+    if deleted:
+        context.deleted_at = func.now()
+    return context
+
+
+async def _public_fixture(db_session: AsyncSession) -> tuple[User, dict[str, Workspace]]:
+    """Four workspaces of one owner: two, one, zero (a private one and a
+    deleted public one only) and zero (no context at all) live public contexts."""
+    owner = await _owner(db_session)
+    start = datetime(2010, 3, 3)
+    workspaces = {
+        name: _workspace(owner, name, created_at=start + timedelta(minutes=index))
+        for index, name in enumerate(["two", "one", "hidden", "empty"])
+    }
+    db_session.add_all(workspaces.values())
+    await db_session.flush()
+    db_session.add_all(
+        [
+            _context(workspaces["two"], owner, public=True),
+            _context(workspaces["two"], owner, public=True),
+            _context(workspaces["two"], owner, public=False),
+            _context(workspaces["one"], owner, public=True),
+            _context(workspaces["one"], owner, public=True, deleted=True),
+            _context(workspaces["hidden"], owner, public=False),
+            _context(workspaces["hidden"], owner, public=True, deleted=True),
+        ]
+    )
+    await db_session.commit()
+    return owner, workspaces
+
+
+async def test_public_context_count_counts_live_public_contexts_only(
+    db_session: AsyncSession,
+) -> None:
+    """#3152: soft-deleted and private contexts do not count; the one-workspace
+    read answers the same count."""
+    owner, workspaces = await _public_fixture(db_session)
+
+    async with admin_http(db_session) as client:
+        listing = await client.get(LIST, params={"owner_user_id": owner.user_id})
+        single = await client.get(f"{LIST}/{workspaces['two'].id}")
+
+    assert listing.status_code == 200, listing.text
+    counts = {item["name"]: item["public_context_count"] for item in listing.json()["items"]}
+    assert counts == {"two": 2, "one": 1, "hidden": 0, "empty": 0}
+    assert single.status_code == 200, single.text
+    assert single.json()["public_context_count"] == 2
+
+
+async def test_has_public_filter_combines_with_the_others_and_the_pages(
+    db_session: AsyncSession,
+) -> None:
+    """#3152: ``has_public`` narrows ``items`` and ``total`` alike, ANDed with
+    the other filters, and pages as before."""
+    owner, _ = await _public_fixture(db_session)
+
+    async def found(**params: str | int) -> tuple[list[str], int]:
+        response = await client.get(LIST, params={"owner_user_id": owner.user_id, **params})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        return [item["name"] for item in body["items"]], body["total"]
+
+    async with admin_http(db_session) as client:
+        assert await found(has_public="true") == (["two", "one"], 2)
+        assert await found(has_public="false") == (["hidden", "empty"], 2)
+        assert await found(has_public="true", search="ONE") == (["one"], 1)
+        assert await found(has_public="false", search="one") == ([], 0)
+        assert await found(has_public="true", plan="free") == ([], 0)
+        # total counts the filtered rows, not the page.
+        assert await found(has_public="true", limit=1) == (["two"], 2)
+        assert await found(has_public="true", limit=1, offset=1) == (["one"], 2)
+        assert await found(has_public="false", limit=1, offset=1) == (["empty"], 2)
+        # Without the parameter: every workspace.
+        assert (await found())[1] == 4
