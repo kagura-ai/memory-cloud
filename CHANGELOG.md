@@ -4,6 +4,20 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.201.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.201.0) — 2026-12-11
+
+The admin workspace list now shows how many public contexts each workspace has, and can be filtered to the workspaces with or without one.
+
+### Added
+- **Public contexts on the admin workspace list** ([#3152](https://github.com/kagura-ai/memory-cloud/issues/3152)).
+  - Each item of `GET /api/v1/admin/plans/workspaces` and of `GET /api/v1/admin/plans/workspaces/{workspace_id}` gains `public_context_count`: the workspace's live contexts with `is_public` set, those that Kagura Public syncs included.
+  - The list takes an optional `has_public` filter: `true` keeps the workspaces with at least one such context, `false` those with none. It is ANDed with the other filters and narrows `total` as well; any other value answers `422`.
+  - The count is taken for the whole page in one grouped query.
+
+### Notes
+- No migration, no new environment variables, no operator action. The change is additive: existing fields and parameters are unchanged.
+- `public_context_count` counts the contexts set public (live, not soft-deleted), not whether they are being served publicly at the moment. The admin CLI kagura-adm reads it from its next release (v0.13.0).
+
 ## [v0.200.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.200.0) — 2026-12-11
 
 The plan comparison now shows the user-fact mark, content chunk vectors and the stored-turn limits. Recall and search can also take hybrid weights per request, so a context whose search settings are locked by a sync feed can still lean on keywords or meaning per call.
