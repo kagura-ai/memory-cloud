@@ -73,6 +73,7 @@ from auth.sign_in_policy import (
     enforcement_mode,
     enrolment_route_allows,
     load_account_state,
+    policy_unavailable_error,
     session_verdict,
     sign_in_plan,
 )
@@ -2706,11 +2707,19 @@ async def _mfa_gate_keys(request: Request, user: dict, db: AsyncSession) -> dict
             "mfa_password_removal_allowed": False,
         }
     held = getattr(request.state, "mfa_gate", None) == "enrol"
-    removal = (
-        held
-        and enrolment_route_allows("DELETE", "/api/v1/me/password", user)
-        and await _has_sign_in_provider(db, user.get("user_id") or user.get("sub") or "")
-    )
+    removal = False
+    if held and enrolment_route_allows("DELETE", "/api/v1/me/password", user):
+        # In a SAVEPOINT, as the policy's own reads: a failed statement leaves
+        # the request's transaction usable, and the answer is the one an
+        # ``unavailable`` verdict gets here (503 ``AUTH-304``), not a 500.
+        try:
+            async with db.begin_nested():
+                removal = await _has_sign_in_provider(
+                    db, user.get("user_id") or user.get("sub") or ""
+                )
+        except Exception as exc:
+            logger.error("sign_in_policy_read_failed", error_type=type(exc).__name__)
+            raise policy_unavailable_error() from exc
     return {
         "mfa_enrolment_required": held,
         "mfa_enforced": check.verdict.in_scope,

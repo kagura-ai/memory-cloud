@@ -36,6 +36,7 @@ from auth.sign_in_policy import (
 from models.auth import User, UserOAuthProvider, WebAuthnCredential, Workspace
 from tests.api.test_system_info import info_with  # noqa: F401  (fixture)
 from tests.auth._mfa_policy import set_policy
+from utils.exceptions import MemoryCloudException
 
 KEYS = ("mfa_enrolment_required", "mfa_enforced", "mfa_password_removal_allowed")
 STATE = AccountState(has_password=True, has_totp=False, role="user", has_passkey=False)
@@ -109,6 +110,51 @@ async def test_the_keys_with_the_mode_on(
     assert tuple(body["user"][key] for key in KEYS) == expected
     assert exists.await_count == (1 if probed else 0)
     assert "amr" not in json.dumps(body, default=str)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_provider_read_answers_503_and_is_logged(monkeypatch):
+    """The one ``/auth/me`` read of its own answers as an unavailable verdict does."""
+    import structlog
+
+    set_policy(monkeypatch, "all")
+    failing = AsyncMock(side_effect=RuntimeError("db down"))
+    monkeypatch.setattr(auth_routes, "linked_user_ids", AsyncMock(return_value=set()))
+    monkeypatch.setattr(auth_routes, "_has_sign_in_provider", failing)
+    user = {"sub": "u-1", "user_id": "u-1", "email": "a@example.test", "amr": "oauth"}
+    with structlog.testing.capture_logs() as logs, pytest.raises(MemoryCloudException) as failed:
+        await auth_routes.get_current_user_info(
+            request=_request("enrol", "oauth"), user=user, db=_db()
+        )
+    assert (failed.value.status_code, failed.value.error_code) == (503, "AUTH-304")
+    assert [e for e in logs if e["event"] == "sign_in_policy_read_failed"] == [
+        {
+            "event": "sign_in_policy_read_failed",
+            "log_level": "error",
+            "error_type": "RuntimeError",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_provider_read_leaves_the_callers_session_usable(db_session, monkeypatch):
+    """The probe runs in a SAVEPOINT on the request's session."""
+    from sqlalchemy import select, text
+
+    async def _failing(db, user_id):
+        await db.execute(text("SELECT 1 / 0"))
+
+    account = User(user_id=uuid4().hex, email=f"{uuid4().hex}@example.org")
+    db_session.add(account)
+    await db_session.commit()
+    monkeypatch.setattr(auth_routes, "_has_sign_in_provider", _failing)
+    with pytest.raises(MemoryCloudException):
+        await auth_routes._mfa_gate_keys(
+            _request("enrol", "oauth"), {"user_id": account.user_id, "amr": "oauth"}, db_session
+        )
+    again = await db_session.scalar(select(User.user_id).where(User.user_id == account.user_id))
+    assert again == account.user_id
+    await db_session.rollback()
 
 
 @pytest.mark.asyncio

@@ -400,12 +400,20 @@ def refuse_gated_request(request: Request) -> None:
     middleware withheld the user (``request.state.mfa_gate``), the refusal
     says why (403 ``AUTH-311``, 401 ``AUTH-313`` or 503 ``AUTH-304``);
     otherwise this returns and the caller answers as it always has.
+
+    One log line per refusal: ``mfa_gate_refused`` at info for ``AUTH-311``
+    and ``AUTH-313`` (the handler skips its own), the exception handler's
+    line for ``AUTH-304``.
     """
     gate = getattr(request.state, "mfa_gate", None)
     if gate not in ("enrol", "reauth", "unavailable"):
         return
+    if gate == "unavailable":
+        # The exception handler's line (at error) is the one line: the read
+        # failure itself was logged where it happened.
+        raise policy_unavailable_error()
     check = getattr(request.state, "mfa_check", None)
-    logger.warning(
+    logger.info(
         "mfa_gate_refused",
         path=request.url.path,
         method=request.method,
@@ -413,11 +421,12 @@ def refuse_gated_request(request: Request) -> None:
         amr=check.amr if isinstance(check, RequestCheck) else None,
         amr_recorded=check.amr_recorded if isinstance(check, RequestCheck) else None,
     )
-    if gate == "enrol":
-        raise MfaEnrolmentRequiredError()
-    if gate == "reauth":
-        raise SignInAgainRequiredError()
-    raise policy_unavailable_error()
+    error: MemoryCloudException = (
+        MfaEnrolmentRequiredError() if gate == "enrol" else SignInAgainRequiredError()
+    )
+    # The line above is the one line: the exception handler adds none.
+    error.logged = True
+    raise error
 
 
 # --- the password sign-in ------------------------------------------------------
@@ -466,12 +475,18 @@ async def provider_link_refusal(db: AsyncSession, user: User) -> str | None:
     and it has a passkey: an OAuth sign-in never asks for the passkey, as it
     never asks for TOTP (which ``email_account_link_refusal`` refuses already).
     None otherwise, with no I/O while the mode is ``off``. Reads in the
-    caller's database session.
+    caller's database session, inside a SAVEPOINT: a failed read is logged
+    and refuses the link (``policy_unavailable``), and the caller's
+    transaction (and its row lock) stays usable.
     """
     mode = enforcement_mode()
     if mode == "off":
         return None
-    state = await load_account_state(db, user.user_id, mode)
+    try:
+        state = await _read_account_state(db, user.user_id, mode)
+    except Exception as exc:
+        logger.error("sign_in_policy_read_failed", error_type=type(exc).__name__)
+        return "policy_unavailable"
     if state is not None and state.has_passkey and applies(mode, state):
         return "second_factor_enrolled"
     return None
