@@ -303,6 +303,42 @@ async def test_purge_plan_counts_per_action_and_deletes_nothing(purge_db):
     assert await _remaining(db) == before
 
 
+async def test_rows_of_an_erased_account_are_never_purged(purge_db):
+    """The erasure re-run starts an erased account's tenure at its first
+    audit row (tests/integration/test_audit_log_purge_erasure_db.py): its own
+    rows (pseudonym ``user_id``) and rows about it (``user:<pseudonym>``)
+    stay, whatever their action and age."""
+    db = purge_db
+    pseudonym = "ab" * 32
+    rows = [
+        (pseudonym, "x@example.test", "workspace:w"),  # its own row
+        ("admin-1", "admin@example.test", f"user:{pseudonym}"),  # about it
+        ("admin-1", "admin@example.test", f"user:{pseudonym}x"),  # not a pseudonym
+        ("ab" * 31, "admin@example.test", "workspace:w"),  # 62 hex: not one either
+    ]
+    await db.execute(
+        insert(AuditLog),
+        [
+            {
+                "user_id": user_id,
+                "user_email": email,
+                "action": "member_add",
+                "resource": resource,
+                "created_at": _naive(400),
+            }
+            for user_id, email, resource in rows
+        ],
+    )
+    await db.commit()
+
+    plan = await audit_log_purge_plan(db, NOW, days=90)
+    assert (plan.purgeable, plan.kept) == ({"member_add": 2}, {"member_add": 2})
+    assert (await purge_audit_logs(db, NOW, days=90))["deleted"] == 2
+
+    left = (await db.execute(select(AuditLog.user_id, AuditLog.resource))).all()
+    assert sorted(left) == sorted([(pseudonym, "workspace:w"), ("admin-1", f"user:{pseudonym}")])
+
+
 # ---------------------------------------------------------------------------
 # The command: python -m src.cli.audit_log_purge
 # ---------------------------------------------------------------------------

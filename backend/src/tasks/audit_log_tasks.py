@@ -13,6 +13,12 @@ erasure rebuilds a subject's former addresses from the e-mail sync rows, the
 actions (``AUDIT_PURGE_KEPT_ACTIONS``) are never purged;
 ``tests/tasks/test_audit_log_purge_keep_list.py`` walks ``backend/src`` and
 fails on a new reader of an action that is neither kept nor display-only.
+The rows of an erased account are never purged either, whatever their action:
+its own rows (its pseudonym in ``user_id``) and rows about it
+(``user:<pseudonym>`` in ``resource``). An erasure re-run starts the account's
+tenure at its first audit row (``erasure_details._first_activity``); without
+it a younger mention of the account's address would be left raw. They hold no
+personal data.
 
 ``AUDIT_RETENTION_PURGES_SUSPENDED`` holds the job (it skips its runs).
 ``python -m src.cli.audit_log_purge --dry-run`` counts what it would delete.
@@ -31,7 +37,7 @@ from datetime import UTC, datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import ColumnElement, delete, func, select
+from sqlalchemy import ColumnElement, and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.retention import AUDIT_LOG_MIN_RETENTION_DAYS
@@ -41,6 +47,7 @@ from models.auth import AuditLog
 from services.erasure_details import EMAIL_SYNC_ACTION, ERASURE_WRITER_ACTIONS
 from tasks.job_runs import JobResult, job_failed
 from tasks.single_flight import single_flight
+from utils.hashing import SHA256_HEX_PATTERN
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -56,6 +63,9 @@ AUDIT_PURGE_KEPT_ACTIONS: tuple[str, ...] = (
     # ``cli.delegated_credentials --mark`` (``db.key_issuer_backfill``)
     "member_api_key_provisioned",
 )
+
+# ``resource`` of a row about an erased account (``erasure_pseudonym`` is 64 hex).
+ERASED_ACCOUNT_RESOURCE_PATTERN = "^user:" + SHA256_HEX_PATTERN.removeprefix("^")
 
 PURGE_BATCH_SIZE = 5_000
 # Wall-clock budget of one run; the rest waits for the next day.
@@ -87,13 +97,29 @@ def _check_days(days: int) -> None:
         )
 
 
+def erased_account_row() -> ColumnElement[bool]:
+    """A row of an erased account: its own (pseudonym ``user_id``) or about it
+    (``user:<pseudonym>`` resource). Kept by the purge (module docstring)."""
+    return AuditLog.user_id.regexp_match(SHA256_HEX_PATTERN) | AuditLog.resource.regexp_match(
+        ERASED_ACCOUNT_RESOURCE_PATTERN
+    )
+
+
 def _purgeable(cutoff: datetime) -> tuple[ColumnElement[bool], ...]:
-    return (AuditLog.created_at < cutoff, AuditLog.action.not_in(AUDIT_PURGE_KEPT_ACTIONS))
+    return (
+        AuditLog.created_at < cutoff,
+        AuditLog.action.not_in(AUDIT_PURGE_KEPT_ACTIONS),
+        ~erased_account_row(),
+    )
 
 
 @dataclass(frozen=True)
 class AuditLogPurgePlan:
-    """What a purge at ``cutoff`` would delete and keep, per action; counts only."""
+    """What a purge at ``cutoff`` would delete and keep, per action; counts only.
+
+    ``kept``: the rows older than the cut-off the purge leaves, the keep-list
+    actions and the rows of erased accounts.
+    """
 
     cutoff: datetime
     purgeable: dict[str, int]
@@ -115,16 +141,18 @@ async def audit_log_purge_plan(
     """
     _check_days(days)
     cutoff = audit_log_cutoff(now or datetime.now(UTC), days)
+    purge = and_(*_purgeable(cutoff)).label("purge")
     rows = await db.execute(
-        select(AuditLog.action, func.count())
+        select(AuditLog.action, purge, func.count())
         .where(AuditLog.created_at < cutoff)
-        .group_by(AuditLog.action)
+        .group_by(AuditLog.action, purge)
         .order_by(AuditLog.action)
     )
     purgeable: dict[str, int] = {}
     kept: dict[str, int] = {}
-    for action, count in rows.all():
-        (kept if action in AUDIT_PURGE_KEPT_ACTIONS else purgeable)[action] = int(count)
+    for action, purged, count in rows.all():
+        bucket = purgeable if purged else kept
+        bucket[action] = bucket.get(action, 0) + int(count)
     return AuditLogPurgePlan(cutoff, purgeable, kept)
 
 

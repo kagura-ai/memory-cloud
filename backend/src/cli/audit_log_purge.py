@@ -12,7 +12,7 @@ e.g. inside the API container, from ``backend/``::
 setting: ``AUDIT_LOG_RETENTION_DAYS`` or ``OPERATION_HISTORY_RETENTION_DAYS``)
 per action or operation and deletes nothing; it prints action and operation
 names and counts only. The ``audit_logs`` keep-list (rows code reads back as
-state) is counted apart and never deleted. Before lowering a retention, export
+state, and the rows of erased accounts) is counted apart and never deleted. Before lowering a retention, export
 the rows below the new cut-off, then lower the setting: the next daily run
 deletes them.
 
@@ -73,7 +73,11 @@ async def _dry_run(db, args: argparse.Namespace, days: int) -> None:
             plan.purgeable,
         )
         if plan.kept:
-            _print_counts("kept whatever their age (keep-list):", plan.kept, suffix="  (kept)")
+            _print_counts(
+                "kept whatever their age (keep-list actions, rows of erased accounts):",
+                plan.kept,
+                suffix="  (kept)",
+            )
         print(f"would delete {sum(plan.purgeable.values())} row(s)")
     else:
         from tasks.operation_history_tasks import count_expired_operation_history

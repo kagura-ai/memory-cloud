@@ -43,10 +43,9 @@ DISPLAY_ONLY_READS: dict[tuple[str, str], str] = {
 ANY_ACTION_READS: dict[tuple[str, str], str] = {
     ("tasks/audit_log_tasks.py", "_purgeable"): "the purge itself",
     ("services/erasure_details.py", "_first_activity"): (
-        "the start of a re-run tenure: the subject's first row; a purged row moves "
-        "it later, which leaves a mention older than the new start raw and counted "
-        "(fail closed). tests/integration/test_audit_log_purge_erasure_db.py checks "
-        "that no surviving mention keeps a former address"
+        "the start of a re-run tenure, the account's first audit row: the purge keeps "
+        "every row of an erased account (pseudonym user_id or user:<pseudonym> "
+        "resource); tests/integration/test_audit_log_purge_erasure_db.py"
     ),
 }
 
