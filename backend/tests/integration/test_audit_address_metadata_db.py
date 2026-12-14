@@ -1,0 +1,478 @@
+"""#3168: e-mail addresses at audit metadata keys follow the erasure.
+
+``workspace_invitation_created`` rows written before v0.203.0 hold the
+invitee's address, as typed, at ``target``; ``promoted_by``, ``demoted_by``
+and ``assigned_by`` hold the acting admin's address (the row's
+``user_email``); a dual-control force transfer holds its initiator's at
+``initiated_by_email``. The live erasure
+(``AccountErasureService._pseudonymize_audit_logs``) and the re-run
+(``cli.reprocess_erasures``) rewrite them to the address's pseudonym while
+the subject held the address, the invitee key also before (an invitation is
+normally written before the invitee signs up). The rows are written at
+fixed times (``World`` of ``test_audit_email_holdings_db``).
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import Text, cast, delete, func, select, update
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from cli import reprocess_erasures as cli
+from models.auth import AuditLog, User
+from models.erasure import ErasureRequest
+from services.erasure_details import erasure_pseudonym
+from tests.integration.test_audit_email_holdings_db import (
+    _SALT,
+    World,
+    _lines,
+    _p,
+    _run,
+    at,
+)
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+INVITE = "workspace_invitation_created"
+FORCE = "workspace_ownership_force_transfer"
+ADMIN_EMAIL = "admin@example.com"
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def world(async_engine: AsyncEngine) -> AsyncIterator[World]:
+    """``test_audit_email_holdings_db``'s world: its rows removed afterwards."""
+    w = World(async_engine, uuid.uuid4().hex[:8])
+    try:
+        with patch("services.account_erasure_service._audit_salt", return_value=_SALT):
+            yield w
+    finally:
+        with patch("services.account_erasure_service._audit_salt", return_value=_SALT):
+            pseudonyms = [erasure_pseudonym(s) for s in w.subs]
+        async with async_engine.connect() as conn:
+            await conn.execute(
+                delete(AuditLog).where(
+                    AuditLog.id.in_(w.rows)
+                    | AuditLog.user_id.in_(pseudonyms)
+                    | AuditLog.user_id.in_(w.subs)
+                )
+            )
+            await conn.execute(delete(ErasureRequest).where(ErasureRequest.id.in_(w.requests)))
+            await conn.execute(delete(User).where(User.user_id.in_(w.users)))
+            await conn.commit()
+
+
+def _invite(target: str) -> dict[str, Any]:
+    """An API-key principal's invitation row before v0.203.0 (#1164)."""
+    return {
+        "workspace_id": "ws-3168",
+        "target": target,
+        "via": "api_key",
+        "key_prefix": "kgr_3168",
+        "role": "member",
+    }
+
+
+def _force(initiator: str, email: str, approver: str) -> dict[str, Any]:
+    """``WorkspaceOwnershipService.approve_force_transfer``'s row."""
+    return {
+        "break_glass": True,
+        "previous_owner_id": "owner-3168",
+        "new_owner_id": "new-owner-3168",
+        "dual_control": True,
+        "force_transfer_request_id": "req-3168",
+        "initiated_by_user_id": initiator,
+        "initiated_by_email": email,
+        "approved_by_user_id": approver,
+    }
+
+
+async def _rows(world: World, *ids: int) -> list[AuditLog]:
+    async with world.engine.connect() as conn:
+        found = {
+            row.id: row
+            for row in (await conn.execute(select(AuditLog.__table__).where(AuditLog.id.in_(ids))))
+        }
+    return [found[i] for i in ids]
+
+
+async def _carriers(world: World, address: str) -> list[int]:
+    """The rows of the test whose columns or JSON text contain ``address``,
+    in any casing (the issue's acceptance check)."""
+    needle = f"%{address.lower()}%"
+    columns = (
+        AuditLog.user_id,
+        AuditLog.user_email,
+        AuditLog.resource,
+        AuditLog.ip_address,
+        AuditLog.user_agent,
+        AuditLog.old_value_hash,
+        AuditLog.new_value_hash,
+        cast(AuditLog.user_metadata, Text),
+    )
+    async with world.engine.connect() as conn:
+        return list(
+            (
+                await conn.execute(
+                    select(AuditLog.id).where(
+                        AuditLog.id.in_(world.rows),
+                        func.lower(func.concat_ws("|", *columns)).like(needle),
+                    )
+                )
+            ).scalars()
+        )
+
+
+# ---------------------------------------------------------------------------
+# the live erasure
+# ---------------------------------------------------------------------------
+
+
+async def test_the_live_erasure_leaves_the_address_in_no_audit_row(world: World) -> None:
+    """(a) an invitation before sign-up, typed in another casing, (b) the
+    force-transfer initiator, (c) promote / demote / role_assign by the
+    subject, and (f) afterwards no column and no JSON text of any row
+    contains the address. Everything else on the rows stays."""
+    s, inviter, approver, member = (
+        world.sub("s"),
+        world.sub("inviter"),
+        world.sub("approver"),
+        world.sub("member"),
+    )
+    x = world.email("x")
+    typed = x.upper()
+    await world.user(s, x, at(5))
+    invited = await world.row(
+        inviter,
+        ADMIN_EMAIL,
+        "workspace:ws-3168",
+        at(1),
+        action=INVITE,
+        user_metadata=_invite(typed),
+    )
+    own = await world.row(s, x, "workspace:w", at(6), action="member_add")
+    forced = await world.row(
+        approver,
+        "approver@example.com",
+        "workspace:ws-3168",
+        at(8),
+        action=FORCE,
+        user_metadata=_force(s, x, approver),
+    )
+    promote = await world.row(
+        member,
+        x,
+        f"user:{world.email('member')}",
+        at(9),
+        action="system_admin_promote",
+        user_metadata={"promoted_by": x, "is_initial_admin": False},
+    )
+    demote = await world.row(
+        member,
+        x,
+        f"user:{world.email('member')}",
+        at(10),
+        action="system_admin_demote",
+        user_metadata={"demoted_by": x, "was_initial_admin": False},
+    )
+    assign = await world.row(
+        member,
+        x,
+        f"user:{world.email('member')}",
+        at(11),
+        action="role_assign",
+        user_metadata={"assigned_by": x},
+    )
+
+    counts = await world.live_erasure(s)
+
+    # the own row, then 5 mentions: 3 by user_email (and their key), 2 by key alone
+    assert counts == {
+        "audit_logs_pseudonymized": 1,
+        "audit_mentions_pseudonymized": 5,
+        "audit_mentions_kept": 0,
+        "audit_addresses_not_recovered": 0,
+    }
+    invited_row, forced_row, promote_row, demote_row, assign_row = await _rows(
+        world, invited, forced, promote, demote, assign
+    )
+    # (a) the canonical address's pseudonym, not the typed casing's
+    assert invited_row.user_metadata == {**_invite(typed), "target": _p(x)}
+    assert (invited_row.user_id, invited_row.user_email) == (inviter, ADMIN_EMAIL)
+    assert (invited_row.ip_address, invited_row.user_agent) == ("192.0.2.9", "agent")
+    # (b) the initiator's id and address; the approver's columns stay
+    assert forced_row.user_metadata == {
+        **_force(s, x, approver),
+        "initiated_by_user_id": _p(s),
+        "initiated_by_email": _p(x),
+    }
+    assert (forced_row.user_id, forced_row.user_email) == (approver, "approver@example.com")
+    assert (forced_row.ip_address, forced_row.user_agent) == ("192.0.2.9", "agent")
+    # (c) one pseudonym in user_email and in the key; the subject acted there
+    for row, key in ((promote_row, "promoted_by"), (demote_row, "demoted_by")):
+        assert row.user_email == row.user_metadata[key] == _p(x)
+        assert row.ip_address is None and row.user_agent is None
+    assert assign_row.user_email == assign_row.user_metadata["assigned_by"] == _p(x)
+    # (f) the issue's acceptance check
+    assert await _carriers(world, x) == []
+    assert (await _rows(world, own))[0].user_email == _p(x)
+
+    # a second pass finds nothing and changes nothing
+    async with world.engine.connect() as conn:
+        before = (
+            await conn.execute(select(AuditLog.__table__).where(AuditLog.id.in_(world.rows)))
+        ).all()
+    again = await world.live_erasure(s)
+    assert (again["audit_logs_pseudonymized"], again["audit_mentions_pseudonymized"]) == (0, 0)
+    async with world.engine.connect() as conn:
+        after = (
+            await conn.execute(select(AuditLog.__table__).where(AuditLog.id.in_(world.rows)))
+        ).all()
+    assert before == after
+
+
+async def test_a_row_inside_another_holding_is_left_raw_and_counted_once(world: World) -> None:
+    """(d) Q held x until it synced away, after S signed up with x (an
+    estimate overlapping S's holding): a promote row naming x by
+    ``user_email`` and ``promoted_by`` in the overlap is left raw and counted
+    once; an invitation to x in the overlap is left raw and counted too."""
+    s, q, member, inviter = (
+        world.sub("s"),
+        world.sub("q"),
+        world.sub("member"),
+        world.sub("inviter"),
+    )
+    x = world.email("x")
+    await world.user(q, world.email("q2"), at(0))
+    await world.user(s, x, at(5))
+    await world.sync(q, x, world.email("q2"), at(7))
+    promote = await world.row(
+        member,
+        x,
+        f"user:{world.email('member')}",
+        at(6),
+        action="system_admin_promote",
+        user_metadata={"promoted_by": x, "is_initial_admin": False},
+    )
+    invited = await world.row(
+        inviter, ADMIN_EMAIL, "workspace:w", at(6.5), action=INVITE, user_metadata=_invite(x)
+    )
+    # before S signed up, while Q held x: no span (Q's holding is open then)
+    early = await world.row(
+        inviter, ADMIN_EMAIL, "workspace:w", at(3), action=INVITE, user_metadata=_invite(x)
+    )
+
+    counts = await world.live_erasure(s)
+
+    assert counts["audit_mentions_kept"] == 2
+    assert counts["audit_mentions_pseudonymized"] == 0
+    promote_row, invited_row, early_row = await _rows(world, promote, invited, early)
+    assert promote_row.user_email == promote_row.user_metadata["promoted_by"] == x
+    assert invited_row.user_metadata["target"] == x
+    assert early_row.user_metadata["target"] == x
+
+
+async def test_rows_that_name_someone_else_are_left_raw(world: World) -> None:
+    """(d) An invitation to S's former address after S changed it, one older
+    than an earlier holder's holding, an ``operator:<address>`` initiator and
+    a new-style invitation id stay as they are; an invitation between the
+    earlier holder and S's sign-up is S's. (e) A member row's ``target`` =
+    S's account id still becomes the sub's pseudonym."""
+    s, k, inviter, approver = (
+        world.sub("s"),
+        world.sub("k"),
+        world.sub("inviter"),
+        world.sub("approver"),
+    )
+    x, y = world.email("x"), world.email("y")
+    # K held x by sync rows, well before S
+    await world.user(k, world.email("k2"), at(-10))
+    await world.sync(k, world.email("k1"), x, at(-3))
+    await world.sync(k, x, world.email("k2"), at(-2))
+    await world.user(s, y, at(0))
+    await world.row(s, x, "workspace:w", at(1), action="member_add")
+    await world.sync(s, x, y, at(10))
+
+    def invite(day: float, target: str) -> Any:
+        return world.row(
+            inviter,
+            ADMIN_EMAIL,
+            "workspace:w",
+            at(day),
+            action=INVITE,
+            user_metadata=_invite(target),
+        )
+
+    older = await invite(-4, x)  # before K's holding ended: K's or earlier
+    between = await invite(-1, x)  # after K, before S: S's
+    after_change = await invite(15, x)  # S holds y by then
+    new_style = await invite(5, "inv_3168abcdef")
+    operator = await world.row(
+        approver,
+        "approver@example.com",
+        "workspace:w",
+        at(4),
+        action=FORCE,
+        user_metadata=_force(s, f"operator:{x}", approver),
+    )
+    member = await world.row(
+        inviter,
+        ADMIN_EMAIL,
+        "workspace:w",
+        at(6),
+        action="workspace_member_removed",
+        user_metadata={"workspace_id": "w", "target": s, "via": "session"},
+    )
+
+    counts = await world.live_erasure(s)
+
+    assert counts["audit_mentions_kept"] == 0
+    rows = await _rows(world, older, between, after_change, new_style, operator, member)
+    assert [r.user_metadata["target"] for r in rows[:4]] == [x, _p(x), x, "inv_3168abcdef"]
+    assert rows[4].user_metadata["initiated_by_email"] == f"operator:{x}"
+    assert rows[4].user_metadata["initiated_by_user_id"] == _p(s)
+    assert rows[5].user_metadata["target"] == _p(s)
+
+
+# ---------------------------------------------------------------------------
+# the re-run
+# ---------------------------------------------------------------------------
+
+
+async def _erased_since_v0134(world: World, sub: str, email: str) -> None:
+    """What an erasure since v0.134.0 and before #3168 left: the user row
+    gone, the scalar columns pseudonymized, the address keys raw."""
+    p = _p(sub)
+    async with world.engine.connect() as conn:
+        await conn.execute(delete(User).where(User.user_id == sub))
+        await conn.execute(
+            update(AuditLog)
+            .where(AuditLog.user_id == sub)
+            .values(user_id=p, user_email=_p(email), ip_address=None, user_agent=None)
+        )
+        await conn.commit()
+    async with world.engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                select(AuditLog.id, AuditLog.user_metadata).where(
+                    AuditLog.id.in_(world.rows), AuditLog.action == FORCE
+                )
+            )
+        ).all()
+        for row_id, metadata in rows:
+            if metadata.get("initiated_by_user_id") == sub:
+                await conn.execute(
+                    update(AuditLog)
+                    .where(AuditLog.id == row_id)
+                    .values(user_metadata={**metadata, "initiated_by_user_id": p})
+                )
+        await conn.commit()
+
+
+async def _residue(world: World, name: str) -> tuple[str, str, list[int]]:
+    """An account whose address survives only at ``target`` (typed in
+    another casing) and ``initiated_by_email``, erased before the fix."""
+    s, inviter, approver = world.sub(name), world.sub(f"{name}-inv"), world.sub(f"{name}-appr")
+    x = world.email(name)
+    await world.user(s, x, at(5))
+    invited = await world.row(
+        inviter, ADMIN_EMAIL, "workspace:w", at(1), action=INVITE, user_metadata=_invite(x.title())
+    )
+    await world.row(s, x, "workspace:w", at(6), action="member_add")
+    forced = await world.row(
+        approver,
+        "approver@example.com",
+        "workspace:w",
+        at(8),
+        action=FORCE,
+        user_metadata=_force(s, x, approver),
+    )
+    await _erased_since_v0134(world, s, x)
+    return s, x, [invited, forced]
+
+
+async def _reprocess_rows(world: World, pseudonym: str) -> int:
+    async with world.engine.connect() as conn:
+        return (
+            await conn.execute(
+                select(func.count()).where(
+                    AuditLog.user_id == pseudonym, AuditLog.action == cli.AUDIT_ACTION
+                )
+            )
+        ).scalar_one()
+
+
+async def test_the_rerun_rewrites_an_address_left_only_in_metadata(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The plaintext is recovered from the metadata values (the request's
+    sha256), the plan counts what the apply changes, ``--request`` touches
+    only its account, and a second run changes nothing and writes no row."""
+    s, x, (invited, forced) = await _residue(world, "s")
+    other, ox, other_rows = await _residue(world, "o")
+    request = await world.request(s, x, at(30))
+    await world.request(other, ox, at(31))
+
+    assert await _run(world.engine, ["--request", str(request)]) == 0
+    plan = capsys.readouterr().out
+    assert await _run(world.engine, ["--request", str(request), "--apply", "--yes"]) == 0
+    out = capsys.readouterr().out
+    line = f"audit mentions  {request}  2 row(s)"
+    assert _lines(plan, f"would pseudonymize {line}") and _lines(out, f"pseudonymized {line}")
+    for text_ in (plan, out):
+        assert x not in text_ and x.title() not in text_ and s not in text_
+        assert "kept" not in text_ and "not recovered" not in text_
+
+    invited_row, forced_row = await _rows(world, invited, forced)
+    assert invited_row.user_metadata["target"] == _p(x)
+    assert forced_row.user_metadata["initiated_by_email"] == _p(x)
+    assert forced_row.user_email == "approver@example.com"
+    assert forced_row.user_metadata["initiated_by_user_id"] == _p(s)
+    assert await _carriers(world, x) == []
+    # the other account's request was not processed: its rows stay raw
+    assert sorted(await _carriers(world, ox)) == sorted(other_rows)
+
+    written = await _reprocess_rows(world, _p(s))
+    assert await _run(world.engine, ["--request", str(request), "--apply", "--yes"]) == 0
+    assert "would change 0" in capsys.readouterr().out
+    assert await _reprocess_rows(world, _p(s)) == written
+    assert await _carriers(world, x) == []
+
+
+async def test_the_rerun_of_every_request_is_idempotent(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--all``: both accounts' address keys, the plan's count the apply's;
+    the second apply changes 0 rows."""
+    s, x, _ = await _residue(world, "s")
+    other, ox, _ = await _residue(world, "o")
+    first = await world.request(s, x, at(30))
+    second = await world.request(other, ox, at(31))
+
+    assert await _run(world.engine, ["--all"]) == 0
+    plan = capsys.readouterr().out
+    assert await _run(world.engine, ["--all", "--apply", "--yes"]) == 0
+    out = capsys.readouterr().out
+    for request in (first, second):
+        line = f"audit mentions  {request}  2 row(s)"
+        assert _lines(plan, f"would pseudonymize {line}") and _lines(out, f"pseudonymized {line}")
+    assert await _carriers(world, x) == [] and await _carriers(world, ox) == []
+
+    async with world.engine.connect() as conn:
+        before = (
+            await conn.execute(select(AuditLog.__table__).where(AuditLog.id.in_(world.rows)))
+        ).all()
+    rows = await _reprocess_rows(world, _p(s)) + await _reprocess_rows(world, _p(other))
+    assert await _run(world.engine, ["--all", "--apply", "--yes"]) == 0
+    capsys.readouterr()
+    async with world.engine.connect() as conn:
+        after = (
+            await conn.execute(select(AuditLog.__table__).where(AuditLog.id.in_(world.rows)))
+        ).all()
+    assert before == after
+    assert await _reprocess_rows(world, _p(s)) + await _reprocess_rows(world, _p(other)) == rows

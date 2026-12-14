@@ -441,6 +441,12 @@ async def recover_addresses(
     resources of ``audit_logs`` whose ``AUDIT_HMAC_KEY`` HMAC is in ``hmacs``
     (an email sync's ``old_value_hash`` / ``new_value_hash``) or whose
     unsalted sha256 is in ``sha256s`` (a request's ``user_email_hash``).
+    When a digest is still missing after those, the values at the address
+    keys of ``user_metadata`` (#3168: ``AUDIT_ADDRESS_METADATA_KEYS``,
+    ``AUDIT_INVITEE_METADATA_KEYS``), each as stored and lower-cased, the
+    form whose digest matched kept; a value with U+0000 or that does not
+    encode as UTF-8 is skipped. Only then: the common live erasure finds
+    every address among the scalar values and reads no JSON.
 
     The values are streamed distinct (the HMAC needs the key, so it is
     computed here, not in SQL); only matches are kept, nothing is logged. A
@@ -474,7 +480,47 @@ async def recover_addresses(
                 by_hmac[digest] = value
             if sha256s and (digest := sha256_hex(value)) in sha256s:
                 by_sha256[digest] = value
+    if not (set(by_hmac) >= hmacs and set(by_sha256) >= sha256s):
+        # #3168: an address that survives only at a metadata key (the
+        # scalar values of an account erased since v0.134.0 are pseudonyms)
+        async for value in _audit_metadata_address_values(db):
+            # as stored, then lower-cased (an invitation's target is typed)
+            for form in dict.fromkeys((value, value.lower())):
+                if hmacs and (digest := hmac_sha256_hex(form, key)) in hmacs:
+                    by_hmac.setdefault(digest, form)
+                if sha256s and (digest := sha256_hex(form)) in sha256s:
+                    by_sha256.setdefault(digest, form)
     return AddressRecovery(by_hmac, by_sha256)
+
+
+def _text_value(value: str) -> bool:
+    """``value`` can be an account's address or sub: legacy JSON accepts
+    U+0000 and lone surrogates, a UTF-8 ``VARCHAR`` holds neither."""
+    if "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+async def _audit_metadata_address_values(db: AsyncSession) -> AsyncIterator[str]:
+    """The distinct values at the address keys (``AUDIT_ADDRESS_METADATA_KEYS``,
+    ``AUDIT_INVITEE_METADATA_KEYS``) of their actions' rows: action-scoped on
+    the indexed column, whole JSON read in Python (#2348)."""
+    rows = await db.stream(
+        select(AuditLog.action, AuditLog.user_metadata).where(
+            AuditLog.action.in_(AUDIT_ADDRESS_ACTIONS), AuditLog.user_metadata.is_not(None)
+        ),
+        execution_options={"yield_per": 500},
+    )
+    seen: set[str] = set()
+    async for action, metadata in rows:
+        for value, _invitee in audit_metadata_addresses(action, metadata):
+            if value and value not in seen and _text_value(value):
+                seen.add(value)
+                yield value
 
 
 async def _audit_values(db: AsyncSession, scope: ColumnElement[bool] | None) -> AsyncIterator[str]:
@@ -1007,6 +1053,10 @@ AUDIT_SUBJECT_METADATA_KEYS = (
     # The two admins of a dual-control force transfer.
     "initiated_by_user_id",
     "approved_by_user_id",
+    # The initiator's address, or their account id when the session had
+    # none (``api/routes/admin.py``: ``admin.get("email") or admin_id``);
+    # the address is matched by ``AUDIT_ADDRESS_METADATA_KEYS`` (#3168).
+    "initiated_by_email",
     # ``context_restore``: who deleted the context (a sub, or a
     # ``system:`` actor that never equals one).
     "deleted_by",
@@ -1016,6 +1066,210 @@ AUDIT_SUBJECT_METADATA_KEYS = (
 # Subjects inside a list of objects: ``(list key, item key)``. The
 # ``signup_admitted`` row names each invitation's inviter (#2785).
 AUDIT_SUBJECT_METADATA_LISTS = (("invitations", "invited_by"),)
+
+# #3168: the ``user_metadata`` keys that hold an e-mail address, per action.
+# The address an admin acted under: on promote, demote and role_assign rows
+# the same string as the row's ``user_email`` (both are rewritten or left
+# together: the same ``held_at`` rule); on a dual-control force transfer the
+# initiator's, while the row's columns are the approver's. Matched exactly:
+# service mode stores ``operator:<address>``, which never equals one.
+AUDIT_ADDRESS_METADATA_KEYS: Mapping[str, tuple[str, ...]] = {
+    "role_assign": ("assigned_by",),
+    "system_admin_promote": ("promoted_by",),
+    "system_admin_demote": ("demoted_by",),
+    "workspace_ownership_force_transfer": ("initiated_by_email",),
+}
+# The invitee's address as typed, in any casing, on the invitation rows
+# written before v0.203.0 (since #3163 they store the invitation's id).
+# Matched ignoring case (``WorkspaceInvitation.addressed_to``) and, since an
+# invitation is normally written before the invitee's account exists, also
+# before a holding (``invitee_spans``).
+AUDIT_INVITEE_METADATA_KEYS: Mapping[str, tuple[str, ...]] = {
+    "workspace_invitation_created": ("target",),
+}
+AUDIT_ADDRESS_ACTIONS: tuple[str, ...] = tuple(
+    sorted({*AUDIT_ADDRESS_METADATA_KEYS, *AUDIT_INVITEE_METADATA_KEYS})
+)
+
+
+def audit_metadata_addresses(action: str | None, metadata: object) -> list[tuple[str, bool]]:
+    """The values ``metadata`` holds at the address keys of ``action``, each
+    with whether it is the invitee key (matched ignoring case)."""
+    if not isinstance(metadata, dict) or action is None:
+        return []
+    found = [
+        (value, False)
+        for key in AUDIT_ADDRESS_METADATA_KEYS.get(action, ())
+        if isinstance(value := metadata.get(key), str)
+    ]
+    found.extend(
+        (value, True)
+        for key in AUDIT_INVITEE_METADATA_KEYS.get(action, ())
+        if isinstance(value := metadata.get(key), str)
+    )
+    return found
+
+
+def replace_audit_metadata_addresses(
+    metadata: dict[str, Any], action: str | None, emails: Collection[str]
+) -> dict[str, Any] | None:
+    """``metadata`` with each address key of ``action`` that holds one of
+    ``emails`` (the invitee key in any casing) set to the address's
+    pseudonym; the other keys as read. ``None`` when nothing changes.
+
+    The pseudonym is the canonical address's (``users.email``), not the typed
+    casing, so it equals the one ``user_email`` gets.
+    """
+    if action is None:
+        return None
+    exact = set(emails)
+    folded = {email.lower(): email for email in sorted(exact, reverse=True)}
+    changes: dict[str, Any] = {}
+    for key in AUDIT_ADDRESS_METADATA_KEYS.get(action, ()):
+        value = metadata.get(key)
+        if isinstance(value, str) and value in exact:
+            changes[key] = erasure_pseudonym(value)
+    for key in AUDIT_INVITEE_METADATA_KEYS.get(action, ()):
+        value = metadata.get(key)
+        if isinstance(value, str) and (email := folded.get(value.lower())) is not None:
+            changes[key] = erasure_pseudonym(email)
+    if not changes:
+        return None
+    return {**metadata, **changes}
+
+
+def invitee_spans(address: HeldAddress) -> tuple[Interval, ...]:
+    """Where an invitation to ``address`` names the subject outside a
+    holding window (#3168): the span before each window back to the latest
+    end of any other known holding (another account's ``excluded``
+    interval, or another window of the subject) that ends before it,
+    unbounded without one. An invitation is normally written before the
+    invitee's account exists, and the live tenure starts at
+    ``users.created_at``: an old invitation names whoever next held the
+    address. No span when a holding of unknown or earlier start is still
+    open when the window starts (fail closed), and none before a window
+    with no start (the window covers it).
+    """
+    spans: list[Interval] = []
+    for index, (start, _end) in enumerate(address.windows):
+        if start is None:
+            continue
+        if any(
+            (other_start is None or other_start < start)
+            and (other_end is None or other_end >= start)
+            for other_start, other_end in address.excluded
+        ):
+            continue
+        others = [*address.excluded, *address.windows[:index], *address.windows[index + 1 :]]
+        floor = max(
+            (end for _start, end in others if end is not None and end < start), default=None
+        )
+        spans.append((floor, start))
+    return tuple(spans)
+
+
+def _invitee_at(row: Any, address: HeldAddress) -> ColumnElement[bool]:
+    """``row`` (an invitation to ``address``) names the subject: inside a
+    holding window or ``invitee_spans``, and outside every interval another
+    account held the address (no ``owners`` exception: the row is the
+    inviter's)."""
+    predicate = _within(row.created_at, (*address.windows, *invitee_spans(address)))
+    if address.excluded:
+        predicate = predicate & ~_within(row.created_at, address.excluded)
+    return predicate
+
+
+def _address_kept(row: Any, address: HeldAddress) -> ColumnElement[bool]:
+    """A row naming ``address`` left raw because it may be another
+    account's (``count_audit_mentions_kept``: ``user_email``, ``user:`` and,
+    #3168, the admin-address keys): inside a holding window and inside an
+    interval another account held it (not the subject's own rows,
+    ``owners``), or in an ``uncertain`` span outside both."""
+    overlap = _within(row.created_at, address.windows) & _within(row.created_at, address.excluded)
+    if address.owners:
+        overlap = overlap & row.user_id.not_in(address.owners)
+    # a row a known other holder wrote while it held the address is that
+    # holder's, not an unknown one: only the rest is uncertain
+    before = _within(row.created_at, address.uncertain) & ~_within(row.created_at, address.windows)
+    if address.excluded:
+        before = before & ~_within(row.created_at, address.excluded)
+    return overlap | before
+
+
+def _invitee_kept(row: Any, address: HeldAddress) -> ColumnElement[bool]:
+    """An invitation left raw: inside a window and another account's holding."""
+    return _within(row.created_at, address.windows) & _within(row.created_at, address.excluded)
+
+
+def _ids_in(row: Any, ids: Collection[int]) -> ColumnElement[bool]:
+    return cast(ColumnElement[bool], row.id == any_(type_coerce(sorted(ids), ARRAY(BigInteger))))
+
+
+async def _address_metadata_candidates(
+    db: AsyncSession, held: Sequence[HeldAddress], *, exclude_user_id: str | None = None
+) -> tuple[dict[str, set[int]], dict[str, set[int]]]:
+    """The rows whose address keys hold one of ``held``'s addresses, by
+    address: ``(admin keys, invitee key)``. Action-scoped on the indexed
+    ``action`` column; whole JSON compared in Python (#2348: SQL JSON
+    extraction rejects an escaped U+0000 of legacy JSON)."""
+    exact = {address.email for address in held}
+    folded: dict[str, list[str]] = defaultdict(list)
+    for address in held:
+        folded[address.email.lower()].append(address.email)
+    stmt = select(AuditLog.id, AuditLog.action, AuditLog.user_metadata).where(
+        AuditLog.action.in_(AUDIT_ADDRESS_ACTIONS), AuditLog.user_metadata.is_not(None)
+    )
+    if exclude_user_id is not None:
+        stmt = stmt.where(AuditLog.user_id != exclude_user_id)
+    admin: dict[str, set[int]] = defaultdict(set)
+    invitee: dict[str, set[int]] = defaultdict(set)
+    rows = await db.stream(stmt, execution_options={"yield_per": 500})
+    async for row_id, action, metadata in rows:
+        for value, is_invitee in audit_metadata_addresses(action, metadata):
+            if is_invitee:
+                for email in folded.get(value.lower(), ()):
+                    invitee[email].add(row_id)
+            elif value in exact:
+                admin[value].add(row_id)
+    return admin, invitee
+
+
+async def _address_metadata_ids(
+    db: AsyncSession,
+    addresses: Collection[HeldAddress],
+    *,
+    exclude_user_id: str | None = None,
+    kept: bool = False,
+) -> dict[int, set[str]]:
+    """The rows whose address keys name one of the subject's ``addresses``
+    while it was theirs (#3168), each with the addresses it names: the
+    candidates of ``_address_metadata_candidates``, then the time rule in SQL
+    (``held_at`` for the admin keys, ``_invitee_at`` for the invitee key).
+    ``kept``: instead, the candidates left raw because another account held,
+    or may have held, the address then (``count_audit_mentions_kept``)."""
+    held = merged_addresses(addresses)
+    if not held:
+        return {}
+    admin, invitee = await _address_metadata_candidates(db, held, exclude_user_id=exclude_user_id)
+    matched: dict[int, set[str]] = defaultdict(set)
+    for address in held:
+        arms: list[ColumnElement[bool]] = []
+        if (ids := admin.get(address.email)) and (
+            not kept or address.excluded or address.uncertain
+        ):
+            admin_rule = _address_kept if kept else held_at
+            arms.append(_ids_in(AuditLog, ids) & admin_rule(AuditLog, address))
+        if (ids := invitee.get(address.email)) and (not kept or address.excluded):
+            invitee_rule = _invitee_kept if kept else _invitee_at
+            arms.append(_ids_in(AuditLog, ids) & invitee_rule(AuditLog, address))
+        if not arms:
+            continue
+        stmt = select(AuditLog.id).where(or_(*arms))
+        if exclude_user_id is not None:
+            stmt = stmt.where(AuditLog.user_id != exclude_user_id)
+        for row_id in (await db.execute(stmt)).scalars():
+            matched[row_id].add(address.email)
+    return dict(matched)
 
 
 def audit_metadata_subjects(
@@ -1132,31 +1386,52 @@ async def _audit_metadata_ids(
 
 
 async def _pseudonymize_audit_metadata(
-    db: AsyncSession, ids: Collection[int], subs: Collection[str], *, orphaned_only: bool
+    db: AsyncSession,
+    ids: Collection[int],
+    subs: Collection[str],
+    *,
+    orphaned_only: bool,
+    addresses: Mapping[int, Collection[str]] | None = None,
 ) -> set[int]:
-    """Patch fresh metadata under the caller's union lock, preserving unknown JSON."""
+    """Patch fresh metadata under the caller's union lock, preserving unknown JSON.
+
+    The sub keys by ``subs``; the address keys (#3168) of the rows in
+    ``addresses`` (row id to the addresses ``_address_metadata_ids`` found
+    there while the subject held them), re-checked on the value read under
+    the lock. Runs whenever either has something to match: the re-run
+    passes no sub for every erasure since v0.125.0.
+    """
     if not ids:
         return set()
+    by_row = addresses or {}
     active = await _active_audit_subs(db, subs, orphaned_only=orphaned_only)
-    if not active:
+    if not active and not by_row:
         return set()
     changed: set[int] = set()
     ordered = sorted(ids)
     for offset in range(0, len(ordered), 500):
         rows = await db.execute(
-            select(AuditLog.id, AuditLog.user_metadata)
+            select(AuditLog.id, AuditLog.action, AuditLog.user_metadata)
             .where(AuditLog.id.in_(ordered[offset : offset + 500]))
             .order_by(AuditLog.id)
         )
-        for row_id, metadata in rows:
+        for row_id, action, metadata in rows:
             if not isinstance(metadata, dict):
                 continue
-            patched = replace_audit_metadata_subjects(
-                metadata, lambda value: erasure_pseudonym(value) if value in active else None
-            )
-            if patched is None:
+            new_metadata: dict[str, Any] = metadata
+            used_subs: set[str] = set()
+            if active:
+                patched = replace_audit_metadata_subjects(
+                    metadata, lambda value: erasure_pseudonym(value) if value in active else None
+                )
+                if patched is not None:
+                    new_metadata, used_subs = patched
+            if emails := by_row.get(row_id):
+                new_metadata = (
+                    replace_audit_metadata_addresses(new_metadata, action, emails) or new_metadata
+                )
+            if new_metadata is metadata:
                 continue
-            new_metadata, used_subs = patched
             result = await db.execute(
                 update(AuditLog)
                 .where(
@@ -1322,12 +1597,15 @@ async def count_audit_mentions(
     exclude_user_id: str | None = None,
     orphaned_only: bool = False,
 ) -> int:
-    """The trail's scalar and metadata mention rows (a dry run, no lock). ``exclude_user_id``: the rows the own-row
-    UPDATE rewrites before the mentions (``pseudonymize_audit_trail``), so
-    a dry run does not count them twice."""
+    """The trail's scalar and metadata mention rows (a dry run, no lock):
+    the sub keys, and the address keys while the subject held the address
+    (#3168, ``_address_metadata_ids``). ``exclude_user_id``: the rows the
+    own-row UPDATE rewrites before the mentions (``pseudonymize_audit_trail``),
+    so a dry run does not count them twice."""
     matched = await _audit_metadata_ids(
         db, subs, orphaned_only=orphaned_only, exclude_user_id=exclude_user_id
     )
+    matched.update(await _address_metadata_ids(db, addresses, exclude_user_id=exclude_user_id))
     predicate = audit_mention_predicate(AuditLog, addresses, subs, orphaned_only=orphaned_only)
     if predicate is not None:
         if exclude_user_id is not None:
@@ -1348,7 +1626,15 @@ async def count_audit_mentions_kept(
     an interval another account held it (not the subject's own rows,
     ``owners``), or in a span before the tenure's first audit row
     (``uncertain``) outside every window. ``exclude_user_id``: the rows of
-    the own-row UPDATE (the plan counts what the apply leaves)."""
+    the own-row UPDATE (the plan counts what the apply leaves).
+
+    #3168: also the rows whose address keys name one of ``addresses`` and
+    are left raw for the same reasons (the invitee key: inside a window and
+    another account's holding). Counted by id: a promote row named by both
+    ``user_email`` and ``promoted_by`` is one row."""
+    kept = set(
+        await _address_metadata_ids(db, addresses, exclude_user_id=exclude_user_id, kept=True)
+    )
     arms: list[ColumnElement[bool]] = []
     for address in merged_addresses(addresses):
         if not address.excluded and not address.uncertain:
@@ -1356,25 +1642,13 @@ async def count_audit_mentions_kept(
         named = (AuditLog.user_email == address.email) | (
             AuditLog.resource == f"{USER_RESOURCE_PREFIX}{address.email}"
         )
-        overlap = _within(AuditLog.created_at, address.windows) & _within(
-            AuditLog.created_at, address.excluded
-        )
-        if address.owners:
-            overlap = overlap & AuditLog.user_id.not_in(address.owners)
-        # a row a known other holder wrote while it held the address is that
-        # holder's, not an unknown one: only the rest is uncertain
-        before = _within(AuditLog.created_at, address.uncertain) & ~_within(
-            AuditLog.created_at, address.windows
-        )
-        if address.excluded:
-            before = before & ~_within(AuditLog.created_at, address.excluded)
-        arms.append(named & (overlap | before))
-    if not arms:
-        return 0
-    predicate = or_(*arms)
-    if exclude_user_id is not None:
-        predicate &= AuditLog.user_id != exclude_user_id
-    return (await db.execute(select(func.count(AuditLog.id)).where(predicate))).scalar_one()
+        arms.append(named & _address_kept(AuditLog, address))
+    if arms:
+        predicate = or_(*arms)
+        if exclude_user_id is not None:
+            predicate &= AuditLog.user_id != exclude_user_id
+        kept.update((await db.execute(select(AuditLog.id).where(predicate))).scalars())
+    return len(kept)
 
 
 async def pseudonymize_audit_trail(
@@ -1418,6 +1692,9 @@ async def pseudonymize_audit_trail(
     mentioned = tuple(addresses) if mention_addresses is None else tuple(mention_addresses)
 
     metadata_ids = await _audit_metadata_ids(db, subs, orphaned_only=orphaned_only)
+    # #3168: whenever addresses are given, whatever ``subs`` is
+    address_ids = await _address_metadata_ids(db, mentioned)
+    metadata_ids |= set(address_ids)
 
     def union(row: Any) -> tuple[ColumnElement[bool], ...]:
         arms: list[ColumnElement[bool]] = []
@@ -1448,7 +1725,7 @@ async def pseudonymize_audit_trail(
         db, mentioned, subs=subs, orphaned_only=orphaned_only, _changed_ids=mention_ids
     )
     patched = await _pseudonymize_audit_metadata(
-        db, metadata_ids, subs, orphaned_only=orphaned_only
+        db, metadata_ids, subs, orphaned_only=orphaned_only, addresses=address_ids
     )
     return own, mentions + len(patched - own_ids - mention_ids)
 
