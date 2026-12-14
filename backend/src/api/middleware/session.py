@@ -27,6 +27,7 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from auth.session import SESSION_COOKIE_NAME, SessionManager
+from auth.sign_in_policy import RequestCheck, check_request, enforcement_mode, unavailable_check
 
 logger = logging.getLogger(__name__)
 
@@ -120,8 +121,18 @@ class SessionMiddleware(BaseHTTPMiddleware):
             session_data = self.session_manager.get_session(session_id)
 
             if session_data:
-                # Inject user into request state
-                request.state.user = session_data
+                # Inject user into request state, unless the sign-in policy
+                # holds this session (#3162). With REQUIRE_MFA_FOR_PASSWORD
+                # off this is the one settings read and nothing else.
+                if enforcement_mode() == "off":
+                    request.state.user = session_data
+                else:
+                    check = await _policy_check(request, session_data)
+                    request.state.mfa_check = check
+                    if check.gate is not None:
+                        request.state.mfa_gate = check.gate
+                    if check.admitted:
+                        request.state.user = session_data
 
                 # Set user_id for RequestLoggingMiddleware (Issue #93-1)
                 request.state.user_id = (
@@ -143,6 +154,26 @@ class SessionMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
 
         return response
+
+
+async def _policy_check(request: Request, session_data: dict) -> RequestCheck:
+    """The sign-in policy's verdict on the active identity, for this request (#3162).
+
+    Only the user is withheld: ``request.state.user`` stays unassigned for a
+    session held at the gate (``mfa_gate`` "enrol" off the allow-list) or
+    asked to sign in again ("reauth"), and the routes that need a user answer
+    with the typed refusal. The middleware never answers itself: it runs
+    outside CORS, so the browser could not read its response. For the same
+    reason nothing may escape from here: a failure is "unavailable" (503
+    ``AUTH-304`` where a user is needed). The verdict's database session is
+    closed before this returns. The session record is neither deleted nor
+    rewritten (it may hold other accounts).
+    """
+    try:
+        return await check_request(request.method, request.url.path, session_data)
+    except Exception as exc:
+        logger.error("mfa_gate_check_failed: %s", type(exc).__name__)
+        return unavailable_check(session_data)
 
 
 def get_session_user(request: Request) -> dict | None:

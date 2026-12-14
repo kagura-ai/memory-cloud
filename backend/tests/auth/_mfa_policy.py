@@ -1,9 +1,8 @@
 """Test helpers for ``REQUIRE_MFA_FOR_PASSWORD`` (#3162).
 
-``set_policy`` swaps ``config.settings.get_settings`` for a copy of the real
-settings with the mode (and ``SYSTEM_ADMIN_MODE``) given; ``sign_in_policy``
-and ``system_admin_mode`` both look the settings up at call time, so both see
-it. ``state`` builds an ``AccountState``; ``patch_state`` makes the verdict
+``set_policy`` sets the mode (and ``SYSTEM_ADMIN_MODE``) on the cached
+settings object for the test, so every reader sees it, whichever way it
+imported ``get_settings``. ``state`` builds an ``AccountState``; ``patch_state`` makes the verdict
 read answer with one, without a database.
 """
 
@@ -19,10 +18,9 @@ from auth.sign_in_policy import AccountState
 
 
 def set_policy(monkeypatch, mode: str, *, admin_mode: str = "session") -> None:
-    settings = config_settings.get_settings().model_copy(
-        update={"require_mfa_for_password": mode, "system_admin_mode": admin_mode}
-    )
-    monkeypatch.setattr(config_settings, "get_settings", lambda: settings)
+    settings = config_settings.get_settings()
+    monkeypatch.setattr(settings, "require_mfa_for_password", mode)
+    monkeypatch.setattr(settings, "system_admin_mode", admin_mode)
 
 
 def state(**kw: Any) -> AccountState:

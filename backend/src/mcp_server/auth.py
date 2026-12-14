@@ -560,6 +560,16 @@ async def _verify_session_cookie(cookie_header: bytes) -> str | None:
             logger.warning(f"Session missing valid user_id: {session_id[:8]}...")
             return None
 
+        # #3162: a session the sign-in policy holds (set up a second step,
+        # sign in again, or the check failed) is no MCP credential. With
+        # REQUIRE_MFA_FOR_PASSWORD off this reads settings only.
+        from auth.sign_in_policy import session_verdict
+
+        verdict = await session_verdict(session_data)
+        if not verdict.full:
+            logger.info(f"Session held by the sign-in policy ({verdict.verdict})")
+            return None
+
         logger.debug(f"Session cookie auth: user={user_id}")
         return user_id
 
