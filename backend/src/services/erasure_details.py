@@ -1237,23 +1237,47 @@ class _AddressCandidates:
     admin: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
     # admin keys on a row that identifies the subject (``_address_identified``)
     identified: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
+    # ... by the subject's raw sub: only up to the end of its last tenure
+    by_sub: dict[str, set[int]] = field(default_factory=lambda: defaultdict(set))
     # the invitee key: row id to the value as typed
     invitee: dict[str, dict[int, str]] = field(default_factory=lambda: defaultdict(dict))
 
 
+# ``_address_identified``: the row names the subject whenever it was
+# written, or (by the raw sub) only up to the end of the subject's last tenure
+IDENTIFIED_ALWAYS = "always"
+IDENTIFIED_BY_SUB = "sub"
+
+
 def _address_identified(
     action: str, metadata: Mapping[str, Any], user_email: str | None, value: str, subjects: set[str]
-) -> bool:
-    """A row whose admin address key holds ``value`` names the subject
-    whenever it was written (#3168): its ``user_email`` is already
-    ``value``'s pseudonym where the key holds the row's ``user_email``
-    (``AUDIT_ADDRESS_IS_USER_EMAIL``), or the same admin's id beside it is
-    one of ``subjects`` (the subject's ids and their pseudonyms)."""
-    if action in AUDIT_ADDRESS_IS_USER_EMAIL and user_email == erasure_pseudonym(value):
-        return True
+) -> str | None:
+    """Whether a row whose admin address key holds ``value`` (one of the
+    subject's addresses) names the subject outside the time rule (#3168).
+
+    ``IDENTIFIED_ALWAYS``: where the key holds the row's ``user_email``
+    (``AUDIT_ADDRESS_IS_USER_EMAIL``, the same string when written), that
+    column is already a pseudonym: an erasure took the address there. Any
+    pseudonym, not only the current salt's of ``value``: after a salt
+    rotation and ``cli.rekey_erasure_pseudonyms`` it is the re-keyed one.
+    Also where the same admin's id beside it is a pseudonym among
+    ``subjects`` (the subject's ids and their pseudonyms).
+
+    ``IDENTIFIED_BY_SUB``: that id is the subject's raw sub, which names the
+    subject only up to the end of its last tenure: an account re-created
+    under the same sub afterwards is another holder (``_address_metadata_ids``
+    bounds these rows). ``None``: neither."""
+    if (
+        action in AUDIT_ADDRESS_IS_USER_EMAIL
+        and user_email is not None
+        and is_pseudonym(user_email)
+    ):
+        return IDENTIFIED_ALWAYS
     key = AUDIT_ADDRESS_ACTOR_ID_KEYS.get(action)
     actor = metadata.get(key) if key is not None else None
-    return isinstance(actor, str) and actor in subjects
+    if not isinstance(actor, str) or actor not in subjects:
+        return None
+    return IDENTIFIED_ALWAYS if is_pseudonym(actor) else IDENTIFIED_BY_SUB
 
 
 def _subject_ids(held: Sequence[HeldAddress]) -> set[str]:
@@ -1287,8 +1311,11 @@ async def _address_metadata_candidates(
                 for email in folded.get(value.lower(), ()):
                     found.invitee[email][row_id] = value
             elif value in exact:
-                if _address_identified(action, metadata, user_email, value, subjects):
+                identified = _address_identified(action, metadata, user_email, value, subjects)
+                if identified == IDENTIFIED_ALWAYS:
                     found.identified[value].add(row_id)
+                elif identified == IDENTIFIED_BY_SUB:
+                    found.by_sub[value].add(row_id)
                 else:
                     found.admin[value].add(row_id)
     return found
@@ -1303,10 +1330,13 @@ async def _case_variant_holdings(
     unique only as typed (#1678), so such an invitation may be theirs.
 
     The variants are the live ``users.email`` values equal to the address
-    ignoring case and the values the invitations hold as typed, less the
-    subject's own addresses; their holdings are ``_other_holdings``' (a live
-    holder from its ``users.created_at``, sync rows, erasures). Only for the
-    addresses an invitation names."""
+    ignoring case and the values the invitations hold as typed; their
+    holdings are ``_other_holdings``' (a live holder from its
+    ``users.created_at``, sync rows, erasures; never the subject's own). A
+    spelling the subject also held stays a variant of its other spellings:
+    another account may hold it after the subject did. Each address gets
+    the holdings of the other spellings only: its own are its ``excluded``
+    already. Only for the addresses an invitation names."""
     named = [address for address in held if invitee.get(address.email)]
     if not named:
         return {}
@@ -1317,7 +1347,13 @@ async def _case_variant_holdings(
     if owners:
         live = live.where(User.user_id.not_in(owners))
     variants.update(email for email in (await db.execute(live)).scalars() if email)
-    variants -= {address.email for address in held}
+    # the spellings that are another spelling of a named address
+    variants = {
+        variant
+        for variant in variants
+        for address in named
+        if variant != address.email and variant.lower() == address.email.lower()
+    }
     if not variants:
         return {}
     own_syncs: set[int] = set()
@@ -1342,7 +1378,7 @@ async def _case_variant_holdings(
     out: dict[str, list[Interval]] = defaultdict(list)
     for variant, intervals in holdings.items():
         for address in named:
-            if intervals and address.email.lower() == variant.lower():
+            if intervals and variant != address.email and address.email.lower() == variant.lower():
                 out[address.email].extend(intervals)
     return dict(out)
 
@@ -1359,45 +1395,75 @@ async def _address_metadata_ids(
     candidates of ``_address_metadata_candidates``, then the time rule in SQL
     (``held_at`` for the admin keys, ``_invitee_at`` for the invitee key).
     An admin key on a row that identifies the subject
-    (``_address_identified``) matches whenever it was written.
+    (``_address_identified``) matches whenever it was written, by the raw
+    sub up to the end of the subject's last holding.
 
     The invitee key while another account is known to hold a case variant of
     the address (``_case_variant_holdings``): only as typed, and outside
     that account's holdings too (fail closed); one typed another way is left
-    raw, and counted where the time rule would have taken it.
+    raw, and counted where the time rule would have taken it, unless it is
+    typed as another of the subject's addresses whose own rule takes it.
+
+    A row identified by the subject's raw sub (``IDENTIFIED_BY_SUB``) only up
+    to the end of the subject's last tenure (``_subject_until``): an account
+    re-created under the same sub later is another holder, outside every
+    holding window, so its rows are neither taken nor counted.
 
     ``kept``: instead, the candidates left raw because another account held,
     or may have held, the address then (``count_audit_mentions_kept``)."""
     held = merged_addresses(addresses)
     if not held:
         return {}
+    until = _subject_until(held)
     found = await _address_metadata_candidates(db, held, exclude_user_id=exclude_user_id)
     variants = await _case_variant_holdings(db, held, found.invitee)
+    # each address with the other accounts' holdings of its case variants
+    invitee_addresses = {
+        address.email: (
+            replace(address, excluded=(*address.excluded, *variants[address.email]))
+            if address.email in variants
+            else address
+        )
+        for address in held
+    }
     matched: dict[int, set[str]] = defaultdict(set)
     for address in held:
-        if not kept:
-            for row_id in found.identified.get(address.email, ()):
-                matched[row_id].add(address.email)
         arms: list[ColumnElement[bool]] = []
+        by_sub = found.by_sub.get(address.email, set())
+        if not kept:
+            identified = found.identified.get(address.email, set())
+            if until is None:
+                identified = identified | by_sub
+            elif by_sub:
+                arms.append(_ids_in(AuditLog, by_sub) & (AuditLog.created_at <= until))
+            for row_id in identified:
+                matched[row_id].add(address.email)
         if (ids := found.admin.get(address.email)) and (
             not kept or address.excluded or address.uncertain
         ):
             admin_rule = _address_kept if kept else held_at
             arms.append(_ids_in(AuditLog, ids) & admin_rule(AuditLog, address))
         typed = found.invitee.get(address.email, {})
-        invitee_address = address
-        other_typed: set[int] = set()
+        invitee_address = invitee_addresses[address.email]
+        other_typed: dict[int, str] = {}
         if address.email in variants:
-            invitee_address = replace(
-                address, excluded=(*address.excluded, *variants[address.email])
-            )
-            other_typed = {row_id for row_id, value in typed.items() if value != address.email}
-        if (ids := set(typed) - other_typed) and (not kept or invitee_address.excluded):
+            other_typed = {
+                row_id: value for row_id, value in typed.items() if value != address.email
+            }
+        if (ids := set(typed) - set(other_typed)) and (not kept or invitee_address.excluded):
             invitee_rule = _invitee_kept if kept else _invitee_at
             arms.append(_ids_in(AuditLog, ids) & invitee_rule(AuditLog, invitee_address))
         if kept and other_typed:
             spans = (*address.windows, *invitee_spans(address))
-            arms.append(_ids_in(AuditLog, other_typed) & _within(AuditLog.created_at, spans))
+            by_value: dict[str, set[int]] = defaultdict(set)
+            for row_id, value in other_typed.items():
+                by_value[value].add(row_id)
+            for value, value_ids in by_value.items():
+                arm = _ids_in(AuditLog, value_ids) & _within(AuditLog.created_at, spans)
+                if (own := invitee_addresses.get(value)) is not None:
+                    # typed as another address of the subject: taken there
+                    arm = arm & ~_invitee_at(AuditLog, own)
+                arms.append(arm)
         if not arms:
             continue
         stmt = select(AuditLog.id).where(or_(*arms))
@@ -1406,6 +1472,17 @@ async def _address_metadata_ids(
         for row_id in (await db.execute(stmt)).scalars():
             matched[row_id].add(address.email)
     return dict(matched)
+
+
+def _subject_until(held: Sequence[HeldAddress]) -> datetime | None:
+    """The end of the subject's last holding: ``None`` while one is open
+    (the live erasure's current address), else the latest window end (a
+    re-run: its last tenure's end, or earlier where that tenure's last
+    address is not known — the bound is then tighter, fail closed)."""
+    ends = [end for address in held for _start, end in address.windows]
+    if not ends or any(end is None for end in ends):
+        return None
+    return max(end for end in ends if end is not None)
 
 
 def audit_metadata_subjects(

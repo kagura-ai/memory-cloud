@@ -1522,27 +1522,49 @@ async def test_the_address_matched_ids_join_the_ordered_lock() -> None:
 
 def test_an_admin_address_row_that_identifies_the_subject() -> None:
     """#3168: a promote / demote / role_assign row whose ``user_email`` is
-    already the address's pseudonym, or a force transfer initiated by one of
-    the subject's ids, names the subject whenever it was written; a raw
-    ``user_email``, another initiator or a non-string id does not."""
-    from services.erasure_details import _address_identified
+    already a pseudonym (the current salt's of the address, or a re-keyed
+    one after a salt rotation), or a force transfer initiated by the
+    subject's pseudonym, names the subject whenever it was written; one
+    initiated by the raw sub only up to the end of the subject's last tenure
+    (``IDENTIFIED_BY_SUB``); a raw ``user_email``, another initiator or a
+    non-string id does not."""
+    from services.erasure_details import (
+        IDENTIFIED_ALWAYS,
+        IDENTIFIED_BY_SUB,
+        _address_identified,
+    )
 
-    subjects = {"sub-s", "pseudonym-s"}
+    pseudonym = _salted("sub-s")
+    subjects = {"sub-s", pseudonym}
+    from utils.hashing import sha256_hex
+
+    rekeyed = sha256_hex(_salted("a@x.io"), salt="rotated")
     with patch("services.account_erasure_service._audit_salt", return_value="salt"):
         for action in ("system_admin_promote", "system_admin_demote", "role_assign"):
-            assert _address_identified(action, {}, _salted("a@x.io"), "a@x.io", subjects)
-            assert not _address_identified(action, {}, "a@x.io", "a@x.io", subjects)
-            assert not _address_identified(action, {}, _salted("b@x.io"), "a@x.io", subjects)
+            for stored in (_salted("a@x.io"), rekeyed):
+                assert (
+                    _address_identified(action, {}, stored, "a@x.io", subjects) == IDENTIFIED_ALWAYS
+                )
+            assert _address_identified(action, {}, "a@x.io", "a@x.io", subjects) is None
+            assert _address_identified(action, {}, None, "a@x.io", subjects) is None
         force = "workspace_ownership_force_transfer"
-        for initiator in ("sub-s", "pseudonym-s"):
-            assert _address_identified(
-                force, {"initiated_by_user_id": initiator}, None, "a@x.io", subjects
+        for initiator, kind in (("sub-s", IDENTIFIED_BY_SUB), (pseudonym, IDENTIFIED_ALWAYS)):
+            assert (
+                _address_identified(
+                    force, {"initiated_by_user_id": initiator}, None, "a@x.io", subjects
+                )
+                == kind
             )
-        assert not _address_identified(
-            force, {"initiated_by_user_id": "sub-o"}, _salted("a@x.io"), "a@x.io", subjects
+        # the force transfer's columns are the approver's: never evidence
+        assert (
+            _address_identified(
+                force, {"initiated_by_user_id": "sub-o"}, _salted("a@x.io"), "a@x.io", subjects
+            )
+            is None
         )
-        assert not _address_identified(
-            force, {"initiated_by_user_id": {"x": 1}}, None, "a@x.io", subjects
+        assert (
+            _address_identified(force, {"initiated_by_user_id": {"x": 1}}, None, "a@x.io", subjects)
+            is None
         )
 
 
