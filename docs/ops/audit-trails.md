@@ -188,7 +188,10 @@ python -m src.cli.audit_export --trail access_events \
   `audit_read`.
 - `--max-rows N`: rows per run, 1 to 100,000 (default 10,000).
 - `--cursor <c>`: resume after this cursor.
-- `--output FILE`: the event lines go there instead of stdout.
+- `--output FILE`: the event lines go there instead of stdout. With `--cursor`
+  they are appended to FILE (which must end with a complete line); without it
+  FILE must be missing or empty, so a fresh run never overwrites an earlier
+  export. A run refused for its arguments leaves FILE as it was.
 
 Each event line carries `"type": "event"` and a `cursor`, the position after
 that row. The closing line goes to stderr, so stdout stays pure JSON lines:
@@ -202,6 +205,21 @@ the same `--from` / `--to` and `--cursor <next_cursor>`), `2` bad arguments (a
 cursor of another trail or window, `--workspace` with `audit_logs`), `1` an
 error. A run that stopped half way resumes with the `cursor` of the last
 complete line in its output.
+
+Resume into the same output: `--output` appends when `--cursor` is given, and
+a shell redirect needs `>>` (a `>` truncates the file before the command runs):
+
+```bash
+python -m src.cli.audit_export --trail audit_logs \
+    --from 2026-11-01T00:00:00Z --to 2026-12-01T00:00:00Z \
+    --cursor <next_cursor> --output audit-2026-11.jsonl
+python -m src.cli.audit_export --trail access_events \
+    --from 2026-11-01T00:00:00Z --to 2026-12-01T00:00:00Z \
+    --cursor <next_cursor> >> access.jsonl
+```
+
+If a run was cut off in the middle of a line, delete that partial line first:
+the resume refuses a file that does not end with a complete line.
 
 **The window end is settled.** Every trail takes its time before the row
 commits (the start of the writing transaction, or a time set by the API during

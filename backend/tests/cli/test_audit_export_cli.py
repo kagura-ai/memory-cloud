@@ -198,6 +198,104 @@ class TestExport:
         assert await _reads(maker, before) == []
 
 
+class TestOutputFile:
+    """``--output`` never loses lines already exported: a resume appends, a fresh
+    run refuses a non-empty file, and a refused run leaves the file as it was."""
+
+    async def _first_page(
+        self, maker: async_sessionmaker, day: datetime, target: Path
+    ) -> tuple[list[int], str, str]:
+        ids = await _rows(maker, day, 5)
+        code, _, err = await _run([*_window_args(day), "--max-rows", "3", "--output", str(target)])
+        assert code == 3
+        (end,) = _lines(err)
+        return ids, end["next_cursor"], target.read_text()
+
+    async def test_resume_into_the_same_file_appends(
+        self, maker: async_sessionmaker, day: datetime, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "audit.jsonl"
+        ids, cursor, _ = await self._first_page(maker, day, target)
+        code, out, _ = await _run(
+            [*_window_args(day), "--max-rows", "3", "--cursor", cursor, "--output", str(target)]
+        )
+        assert code == 0
+        assert out == ""
+        assert [int(event["id"]) for event in _lines(target.read_text())] == ids
+
+    async def test_fresh_run_refuses_a_non_empty_file(
+        self, maker: async_sessionmaker, day: datetime, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "audit.jsonl"
+        _, _, written = await self._first_page(maker, day, target)
+        before = await _max_id(maker)
+        code, _, err = await _run([*_window_args(day), "--output", str(target)])
+        assert code == 2
+        assert "not empty" in err
+        assert target.read_text() == written
+        assert await _reads(maker, before) == []
+
+    async def test_fresh_run_writes_into_an_empty_file(
+        self, maker: async_sessionmaker, day: datetime, tmp_path: Path
+    ) -> None:
+        ids = await _rows(maker, day, 2)
+        target = tmp_path / "audit.jsonl"
+        target.write_text("")
+        code, _, _ = await _run([*_window_args(day), "--output", str(target)])
+        assert code == 0
+        assert [int(event["id"]) for event in _lines(target.read_text())] == ids
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            ["--cursor", "garbage"],
+            ["--max-rows", "0"],
+            ["--workspace", "11111111-1111-1111-1111-111111111111"],
+        ],
+        ids=["bad-cursor", "max-rows-0", "workspace-with-audit-logs"],
+    )
+    async def test_refused_resume_leaves_the_file(
+        self, maker: async_sessionmaker, day: datetime, tmp_path: Path, extra: list[str]
+    ) -> None:
+        target = tmp_path / "audit.jsonl"
+        _, cursor, written = await self._first_page(maker, day, target)
+        argv = [*_window_args(day), "--output", str(target)]
+        if extra[0] != "--cursor":
+            argv += ["--cursor", cursor]
+        code, _, _ = await _run([*argv, *extra])
+        assert code == 2
+        assert target.read_text() == written
+
+    async def test_failed_resume_leaves_the_file(
+        self, maker: async_sessionmaker, day: datetime, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "audit.jsonl"
+        _, cursor, written = await self._first_page(maker, day, target)
+
+        async def broken(*args: Any, **kwargs: Any) -> bool:
+            raise RuntimeError("database gone")
+
+        with patch.object(audit_export, "has_rows", broken):
+            code, _, _ = await _run(
+                [*_window_args(day), "--cursor", cursor, "--output", str(target)]
+            )
+        assert code == 1
+        assert target.read_text() == written
+
+    async def test_resume_refuses_a_file_ending_in_a_partial_line(
+        self, maker: async_sessionmaker, day: datetime, tmp_path: Path
+    ) -> None:
+        target = tmp_path / "audit.jsonl"
+        _, cursor, written = await self._first_page(maker, day, target)
+        target.write_text(written + '{"type":"ev')
+        before = await _max_id(maker)
+        code, _, err = await _run([*_window_args(day), "--cursor", cursor, "--output", str(target)])
+        assert code == 2
+        assert "complete line" in err
+        assert target.read_text() == written + '{"type":"ev'
+        assert await _reads(maker, before) == []
+
+
 class TestExitCodes:
     async def test_bad_cursor_is_a_usage_error(
         self, maker: async_sessionmaker, day: datetime

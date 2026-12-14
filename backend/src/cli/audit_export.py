@@ -10,9 +10,14 @@ DATABASE_URL, AUDIT_HMAC_KEY), e.g. inside the API container::
     python -m src.cli.audit_export --trail operation_history --workspace <uuid> \\
         --from 2026-11-01T00:00:00Z --to 2026-12-01T00:00:00Z
 
-Event lines go to ``--output`` (default: stdout). The closing line goes to
-stderr: ``{"type":"end","window_end":...,"next_cursor":...,"complete":...,
-"rows":...}``. ``window_end`` is the end actually exported: at most ``--to``,
+Event lines go to ``--output`` (default: stdout). A run with ``--cursor``
+appends to ``--output``; a run without one refuses a non-empty file, so a
+resume into the same file keeps the pages already exported (with stdout, resume
+with ``>>``). Everything that can refuse a run is checked before the file is
+opened.
+
+The closing line goes to stderr: ``{"type":"end","window_end":...,
+"next_cursor":...,"complete":...,"rows":...}``. ``window_end`` is the end actually exported: at most ``--to``,
 held back while a transaction that may still write into the window is open.
 Start the next window there. When ``complete`` is false, ``--max-rows`` was
 reached: run again with the same ``--from`` / ``--to`` and
@@ -90,8 +95,46 @@ async def _record_read(window: audit_export.ExportWindow, args: argparse.Namespa
             break
 
 
-async def export(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
-    """Run one export; event lines to ``out``, the end line to ``err``.
+class _OutputRefused(Exception):
+    """``--output`` cannot take this run's lines without losing earlier ones."""
+
+
+def _open_output(path: str, *, resume: bool) -> TextIO:
+    """Open ``--output`` without losing lines an earlier run wrote there.
+
+    A resume (``--cursor``) appends, onto a file that ends with a complete line;
+    a fresh run writes only into a file that is missing or empty.
+    """
+    target = Path(path)
+    size = target.stat().st_size if target.is_file() else 0
+    if resume:
+        if size:
+            with target.open("rb") as existing:
+                existing.seek(-1, 2)
+                if existing.read(1) != b"\n":
+                    raise _OutputRefused(
+                        f"{path} does not end with a complete line: cut it after the last "
+                        "complete line and resume with that line's cursor"
+                    )
+        return target.open("a", encoding="utf-8")
+    if size:
+        raise _OutputRefused(
+            f"{path} is not empty: write a new export to a new file, or pass --cursor "
+            "to append to it"
+        )
+    return target.open("w", encoding="utf-8")
+
+
+async def export(
+    args: argparse.Namespace,
+    out: TextIO | None,
+    err: TextIO,
+) -> int:
+    """Run one export; event lines to ``out`` (``--output`` when None), the end line to ``err``.
+
+    Everything that can refuse the run (the window, ``--max-rows``, the cursor)
+    is checked before ``--output`` is opened, so a refused run leaves the file
+    as it was.
 
     Returns:
         The exit code.
@@ -109,6 +152,27 @@ async def export(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
         if args.cursor is not None
         else None
     )
+    if out is not None:
+        return await _write(window, after, args, out, err)
+    try:
+        opened = _open_output(args.output, resume=args.cursor is not None)
+    except _OutputRefused as exc:
+        err.write(f"error: {exc}\n")
+        return EXIT_USAGE
+    except OSError as exc:
+        err.write(f"error: cannot open {args.output}: {exc.strerror}\n")
+        return EXIT_USAGE
+    with opened:
+        return await _write(window, after, args, opened, err)
+
+
+async def _write(
+    window: audit_export.ExportWindow,
+    after: audit_export.Cursor | None,
+    args: argparse.Namespace,
+    out: TextIO,
+    err: TextIO,
+) -> int:
     if not await audit_export.has_rows(window, after=after):
         err.write(
             _line(
@@ -142,21 +206,10 @@ async def export(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
 async def _main(
     args: argparse.Namespace, *, stdout: TextIO | None = None, stderr: TextIO | None = None
 ) -> int:
-    out_default = stdout or sys.stdout
     err = stderr or sys.stderr
     configure_logging(args.log_level)
     require_settings()
-    out: TextIO
-    if args.output in (None, "-"):
-        out = out_default
-        close = False
-    else:
-        try:
-            out = open(args.output, "w", encoding="utf-8")  # noqa: SIM115 - closed below
-        except OSError as exc:
-            err.write(f"error: cannot open {args.output}: {exc.strerror}\n")
-            return EXIT_USAGE
-        close = True
+    out = (stdout or sys.stdout) if args.output in (None, "-") else None
     try:
         return await export(args, out, err)
     except ValidationError as exc:
@@ -165,9 +218,6 @@ async def _main(
     except Exception as exc:  # noqa: BLE001 - CLI boundary: report and exit non-zero
         err.write(f"error: {type(exc).__name__}: {exc}\n")
         return EXIT_ERROR
-    finally:
-        if close:
-            out.close()
 
 
 def _parse(argv: list[str] | None = None) -> argparse.Namespace:
@@ -207,7 +257,10 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
         f"(default {audit_export.DEFAULT_MAX_ROWS})",
     )
     parser.add_argument(
-        "--output", default=None, help="file for the event lines (default or '-': stdout)"
+        "--output",
+        default=None,
+        help="file for the event lines (default or '-': stdout); with --cursor the lines "
+        "are appended, without it the file must be missing or empty",
     )
     add_log_level_argument(parser)
     args = parser.parse_args(argv)
