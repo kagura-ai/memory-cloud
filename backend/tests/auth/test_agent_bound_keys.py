@@ -206,8 +206,12 @@ class TestAgentScopePropagation:
         # #1286 (P0-5): the scope carries the credential's workspace so
         # deny-capture can stamp the audit row's workspace_id from the CALLER
         # scope (never from the requested, unverified identifier).
+        # #3163: and the key's prefix, for the access events' api_key_prefix.
         assert scope == AgentScope(
-            agent_id=AGENT_ID, enforcement_mode="enforce", workspace_id=WORKSPACE_ID
+            agent_id=AGENT_ID,
+            enforcement_mode="enforce",
+            workspace_id=WORKSPACE_ID,
+            key_prefix="kagura_test_pref",
         )
 
     def test_unbound_key_clears_scope(self):
@@ -260,6 +264,10 @@ class TestAgentScopePropagation:
         )
         set_agent_scope_from_verified(verified)
         scope = get_agent_scope()
+        # #3163: and the key's prefix, for the access events' api_key_prefix.
         assert scope == AgentScope(
-            agent_id=AGENT_ID, enforcement_mode="enforce", workspace_id=WORKSPACE_ID
+            agent_id=AGENT_ID,
+            enforcement_mode="enforce",
+            workspace_id=WORKSPACE_ID,
+            key_prefix="kagura_test_pref",
         )
