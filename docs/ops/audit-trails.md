@@ -303,7 +303,9 @@ typed text, in any field: the request metadata columns (`user_email`,
 `ip_address`, `user_agent`; `session_id`, `run_id` and `auth_session_ref` of an
 access event) are not exported, and every id and every string in `details` passes one rule:
 
-- `operator:<address>` becomes `operator:h:<16 hex>`;
+- `operator:<address>` becomes `h:<16 hex>` of the address, the same value as the
+  bare address (`actor.kind` is `operator`; no line carries the reserved
+  `operator:` prefix);
 - `cli:<OS user>` becomes `cli:h:<16 hex>` (the fixed command actors such as
   `cli:audit-export` and `cli:transfer_context_creator` stay readable);
 - any other value with an `@` becomes `h:<16 hex>`;

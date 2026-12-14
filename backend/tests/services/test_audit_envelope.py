@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import pytest
 
+from auth import system_admin_mode as sam
 from config.settings import get_settings
 from models.auth import AuditLog
 from models.memory_access_event import MAE_METADATA_KEYS, MemoryAccessEvent
@@ -128,7 +129,20 @@ def line(event: dict[str, Any]) -> str:
 
 class TestValueRule:
     def test_operator_address_is_hashed(self) -> None:
-        assert env.value_rule(OPERATOR) == "operator:h:" + h16("op@b.example")
+        assert env.value_rule(OPERATOR) == "h:" + h16("op@b.example")
+
+    def test_operator_pseudonym_is_the_address_pseudonym(self) -> None:
+        # One person, one pseudonym: ``operator:<address>`` in service mode and
+        # the bare address in session mode (as ``operator_address`` compares).
+        assert env.value_rule(OPERATOR) == env.value_rule("op@b.example")
+
+    def test_no_value_leaves_in_the_reserved_operator_namespace(self) -> None:
+        # ``operator:`` ids are minted only by ``auth.system_admin_mode``; an
+        # export line must not carry a value that reads as one.
+        for value in (OPERATOR, "operator:", "operator:x", "operator:h:abc", CLI_USER, ADDRESS):
+            assert not env.value_rule(value).startswith(sam.RESERVED_USER_ID_PREFIXES), value
+            ruled = env.id_value(value)
+            assert ruled is None or not ruled.startswith(sam.RESERVED_USER_ID_PREFIXES), value
 
     def test_os_user_is_hashed_known_cli_actor_kept(self) -> None:
         assert env.value_rule(CLI_USER) == "cli:h:" + h16("alice")
@@ -338,7 +352,8 @@ class TestRoleActions:
         event = env.audit_log_event(
             audit_row(action="system_admin_promote", user_id="target-1", user_email=OPERATOR)
         )
-        assert event["actor"] == {"kind": "operator", "id": "operator:h:" + h16("op@b.example")}
+        assert event["actor"] == {"kind": "operator", "id": "h:" + h16("op@b.example")}
+        assert "operator:" not in line(event)
 
     def test_system_actor(self) -> None:
         event = env.audit_log_event(

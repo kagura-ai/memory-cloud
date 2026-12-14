@@ -17,7 +17,9 @@ typed text, in any field. Three rules enforce it:
 - ``value_rule`` on every id and every string in ``details``: an operator's
   address, an OS user name and any value with an ``@`` become a keyed hash
   (``hmac16``); an id field whose value has whitespace or is longer than 255
-  characters is dropped.
+  characters is dropped. No exported value starts with a reserved
+  ``operator:`` prefix (``auth.system_admin_mode`` alone mints those); an
+  operator actor is told apart by ``actor.kind``.
 - ``details`` of an ``audit_logs`` row carry only the keys of
   ``ENVELOPE_METADATA_KEYS`` for its action, each with a kind its value must
   match; ``ENVELOPE_DROPPED_KEYS`` (addresses, names, typed reasons, client
@@ -115,14 +117,17 @@ def hmac16(value: str) -> str:
 def value_rule(value: str) -> str:
     """One string as the envelope may carry it.
 
-    1. ``operator:<address>`` → ``operator:h:<hmac16(address)>``;
+    1. ``operator:<address>`` → ``h:<hmac16(address)>``, the pseudonym of the
+       bare address (the value a session admin's stored address gets), so
+       no exported value carries the reserved ``operator:`` prefix
+       (``actor.kind`` says ``operator``);
     2. ``cli:<rest>`` with ``rest`` not in ``KNOWN_CLI_ACTORS`` →
        ``cli:h:<hmac16(rest)>``;
     3. any other value with an ``@`` → ``h:<hmac16(value)>``;
     4. anything else unchanged.
     """
     if value.startswith(OPERATOR_PRINCIPAL_PREFIX):
-        return "operator:h:" + hmac16(value[len(OPERATOR_PRINCIPAL_PREFIX) :])
+        return "h:" + hmac16(value[len(OPERATOR_PRINCIPAL_PREFIX) :])
     if value.startswith("cli:"):
         rest = value[len("cli:") :]
         return value if rest in KNOWN_CLI_ACTORS else "cli:h:" + hmac16(rest)
