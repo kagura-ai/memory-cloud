@@ -44,6 +44,35 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * #3162: the two refusals of the sign-in policy (`REQUIRE_MFA_FOR_PASSWORD`).
+ * `AUTH-311`: the session is held at the second-step set-up page.
+ * `AUTH-313`: the active account must sign in again with its second step.
+ */
+export type SignInPolicyRefusal = "AUTH-311" | "AUTH-313";
+
+type SignInPolicyListener = (code: SignInPolicyRefusal, endpoint: string) => void;
+
+let signInPolicyListener: SignInPolicyListener | null = null;
+
+/**
+ * Register the one listener (`AuthProvider`) told about a sign-in policy
+ * refusal; `null` unregisters it. Never called for `GET /auth/me` itself (the
+ * listener's answer re-reads it), and never for a plain 401: a wrong code at
+ * the second-step set-up is a 401 too.
+ */
+export function setSignInPolicyListener(listener: SignInPolicyListener | null): void {
+  signInPolicyListener = listener;
+}
+
+const AUTH_ME_PATH = "/api/v1/auth/me";
+
+function notifySignInPolicy(endpoint: string, errorCode: unknown): void {
+  if (errorCode !== "AUTH-311" && errorCode !== "AUTH-313") return;
+  if (endpoint.split("?")[0] === AUTH_ME_PATH) return;
+  signInPolicyListener?.(errorCode, endpoint);
+}
+
 export class ApiClient {
   private baseUrl: string;
 
@@ -158,6 +187,11 @@ export class ApiClient {
             ? (details as Record<string, unknown>)
             : undefined,
         );
+
+        // #3162: tell AuthProvider, which re-reads the user (AUTH-311 shows the
+        // set-up page) or signs the held account out (AUTH-313). The request
+        // itself still fails as before.
+        notifySignInPolicy(endpoint, errorCode);
 
         throw new ApiError({
           error: errorCode,

@@ -72,6 +72,13 @@ export interface User {
   // Issue #2918: owned workspaces were suspended without a saved choice; the
   // layout sends the owner to Workspace management once per browser session.
   workspace_selection_required?: boolean;
+  // Issue #3162 (REQUIRE_MFA_FOR_PASSWORD): the session is held at the
+  // second-step set-up page; the deployment requires a second step of this
+  // account; the set-up page may offer "Remove password". All false (or
+  // absent on an older backend) while the requirement is off.
+  mfa_enrolment_required?: boolean;
+  mfa_enforced?: boolean;
+  mfa_password_removal_allowed?: boolean;
 }
 
 /**
@@ -168,6 +175,9 @@ export async function handleAuthCallback(
  * Public contract (depended on by `AuthContext.refetchUser`, issue #678):
  * - 200 → returns the User
  * - 401 → returns null (caller treats null as "session ended, go to /login")
+ * - 401 `AUTH-313` (#3162: the active account must sign in again with its
+ *   second step) → throws the error, status kept: the caller signs only that
+ *   account out of the browser session instead of ending it
  * - other errors (5xx, network) → throws (caller preserves current user state)
  *
  * The 401-returns-null branch is the primary in-session logout path. As of
@@ -183,11 +193,17 @@ export async function getCurrentUser(): Promise<User | null> {
     return response.user;
   } catch (error) {
     if ((error as { status?: number }).status === 401) {
+      if (isSignInAgainRequired(error)) throw error;
       return null;
     }
     console.error("Failed to get current user:", error);
     throw error;
   }
+}
+
+/** #3162: the active account must sign in again with its second step (401 `AUTH-313`). */
+export function isSignInAgainRequired(error: unknown): boolean {
+  return (error as { error?: unknown } | null | undefined)?.error === "AUTH-313";
 }
 
 /**

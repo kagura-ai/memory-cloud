@@ -242,7 +242,11 @@ To be finalized and rehearsed in the escalation issue; the fixed points are:
    net for clock skew, not a working partition.
 6. **Partitioning deletes nothing.** Dropping/detaching partitions begins only if and when a
    deletion window is adopted (governance + privacy review, out of scope here). Until then the
-   table keeps everything; each month is simply a separately manageable slice.
+   table keeps everything; each month is simply a separately manageable slice. A job that
+   drops or detaches partitions MUST honour `AUDIT_RETENTION_PURGES_SUSPENDED` (#3166): while
+   it is on, the job skips its run with a `<job>_skipped reason=suspended` log line, like the
+   other retention purges of the audit trails
+   ([Retention and holds](audit-trails.md#retention-and-holds)).
 
 ### Execution sketch — TTL-sweep branch (only if flipped)
 
@@ -253,7 +257,8 @@ To be finalized and rehearsed in the escalation issue; the fixed points are:
    or application-supplied value, so no compromised session or app bug can widen it. All other
    DELETEs and all UPDATEs outside the D22 carve-out columns remain blocked.
 3. Nightly APScheduler job (off-peak, the `file_tasks.py` 03:xx UTC precedent), deleting in
-   bounded batches with a commit per batch and structured-log counts.
+   bounded batches with a commit per batch and structured-log counts, and skipping its run
+   while `AUDIT_RETENTION_PURGES_SUSPENDED` is on (#3166).
 4. Vacuum/bloat monitoring becomes part of the monthly measurement check — the sweep turns an
    append-only table into a high-churn one, which is precisely why this branch is not the
    default.

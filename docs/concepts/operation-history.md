@@ -4,7 +4,10 @@ Operation history is a read-only page under **Workspace settings → Operation h
 It is recorded and viewable only for workspaces entitled to the `operation_history`
 feature: the `pro` and `promax` tiers (Pro and Max; the OSS default labels are L and
 XL) and any tier whose feature set includes it (`PLAN_<KEY>_FEATURES`). Free and
-Starter (`free`, `basic`) workspaces record nothing. The page is available to the
+Starter (`free`, `basic`) workspaces record nothing, unless the deployment sets
+`OPERATION_HISTORY_ALL_WORKSPACES=true`, which gives every tier the feature
+([Recording operation history for every workspace](../ops/audit-trails.md#recording-operation-history-for-every-workspace)).
+The page is available to the
 selected workspace's owners and admins, with a browser session only. Personal
 subscriptions and other workspaces do not grant access. The API rechecks
 membership and entitlement on every request. The
@@ -118,9 +121,9 @@ an actual history constraint failure and verify the source change rolls back.
 
 ## Retention, downgrade and export
 
-Every entitled workspace keeps its history for **90 days**
-(`config.retention.OPERATION_HISTORY_RETENTION_DAYS`). A workspace add-on extends
-it: the effective retention is 90 days plus
+Every entitled workspace keeps its history for **90 days** by default; a
+deployment sets the base with `OPERATION_HISTORY_RETENTION_DAYS` (30 to 36500,
+#3166). A workspace add-on extends it: the effective retention is the base plus
 `workspaces.addon_history_retention_days_bonus`, at most 3650 extra days. Billing
 sets the bonus with the `history_retention_days` add-on dimension of the internal
 plan push; admins grant it under **Admin → Users → the workspace owner → Quotas →
@@ -132,7 +135,11 @@ only return events inside the window, so an expired event disappears at once. A
 daily job at 05:10 UTC (`tasks/operation_history_tasks.py`, leader-only and
 single-flight) then deletes expired rows in batches of at most 5,000 until none
 are left or its time budget is spent. Rows whose workspace row no longer exists
-use the 90-day base. Extending the retention applies from then on; rows already
+use the base. `AUDIT_RETENTION_PURGES_SUSPENDED=true` holds the job (expired
+rows stay hidden but are kept), and
+`python -m src.cli.audit_log_purge --trail operation_history --dry-run --days N`
+counts what a base of N days would delete
+([Retention and holds](../ops/audit-trails.md#retention-and-holds)). Extending the retention applies from then on; rows already
 deleted do not come back. Removing the add-on shortens the window at once.
 
 A downgrade deletes nothing: the rows stay and expire by retention like any
