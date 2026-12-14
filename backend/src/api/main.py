@@ -306,6 +306,12 @@ async def lifespan(app: FastAPI):
 
     await stop_usage_writer(timeout=5.0)
 
+    # Wait briefly for this worker's pending sign-in rows (#3164); they use
+    # Redis and the database, both closed below.
+    from services.sign_in_records import stop_writes
+
+    await stop_writes(timeout=5.0)
+
     # Stop this worker's MCP session cleanup loop (#1980).
     cleanup_task = getattr(app.state, "mcp_session_cleanup_task", None)
     if cleanup_task is not None and not cleanup_task.done():

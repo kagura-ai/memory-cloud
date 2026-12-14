@@ -600,13 +600,15 @@ class SignInSink:
 
     ``rows`` are the inserted ``AuditLog`` objects (each with its fake id),
     ``updates`` the ``(row id, metadata, count)`` of each count raise, and
-    ``redis`` the coalescing counters.
+    ``redis`` the coalescing counters and row keys, ``real`` the seams the
+    fixture replaced.
     """
 
     def __init__(self) -> None:
         self.rows: list = []
         self.updates: list[tuple[int, dict, int]] = []
         self.redis: dict[str, str] = {}
+        self.real: dict = {}
 
     def actions(self) -> list[str]:
         return [row.action for row in self.rows]
@@ -653,11 +655,33 @@ def sign_in_sink(monkeypatch) -> SignInSink:
     async def set_(key, value):
         sink.redis[key] = value
 
+    async def claim(key):
+        if key in sink.redis:
+            return False
+        sink.redis[key] = sign_in_records._PENDING
+        return True
+
+    async def release(key):
+        sink.redis.pop(key, None)
+
+    async def inline(job):
+        await job()
+
+    # The real seams, for a test that runs them against a fake Redis.
+    sink.real = {
+        name: getattr(sign_in_records, name)
+        for name in ("_incr", "_get", "_set", "_claim", "_release", "_schedule")
+    }
     monkeypatch.setattr(sign_in_records, "_insert", insert)
     monkeypatch.setattr(sign_in_records, "_raise_count", raise_count)
     monkeypatch.setattr(sign_in_records, "_incr", incr)
     monkeypatch.setattr(sign_in_records, "_get", get)
     monkeypatch.setattr(sign_in_records, "_set", set_)
+    monkeypatch.setattr(sign_in_records, "_claim", claim)
+    monkeypatch.setattr(sign_in_records, "_release", release)
+    # The writes run inline: a test reads its rows right after the call.
+    # ``sign_in_records._run_later`` is the real scheduler.
+    monkeypatch.setattr(sign_in_records, "_schedule", inline)
     return sink
 
 
