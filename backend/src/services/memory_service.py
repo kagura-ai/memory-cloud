@@ -138,6 +138,7 @@ from utils.event_dates import (
     normalize_event_dates,
 )
 from utils.exceptions import (
+    AuthorizationError,
     ConfigurationError,
     EmbeddingSpendCapExceeded,
     ExternalServiceError,
@@ -851,27 +852,37 @@ class MemoryService:
         if not context_id:
             return None, None, None
 
-        # The slot gate runs below, after the key's workspace and the agent
-        # binding confine the caller.
-        context = await self.context_service.get_context(user_id, context_id, slot=None)
+        try:
+            # The slot gate runs below, after the key's workspace and the agent
+            # binding confine the caller.
+            context = await self.context_service.get_context(user_id, context_id, slot=None)
 
-        if key_workspace_id is not None and context.workspace_id != key_workspace_id:
-            raise NotFoundException("Context", str(context_id))
+            if key_workspace_id is not None and context.workspace_id != key_workspace_id:
+                raise NotFoundException("Context", str(context_id))
 
-        from services.agent_binding_service import agent_binding_permits
+            from services.agent_binding_service import agent_binding_permits
 
-        if not await agent_binding_permits(
-            self.db, context_id, access, operation=operation, user_id=user_id
-        ):
-            raise NotFoundException("Context", str(context_id))
+            if not await agent_binding_permits(
+                self.db, context_id, access, operation=operation, user_id=user_id
+            ):
+                raise NotFoundException("Context", str(context_id))
 
-        if access == ACCESS_WRITE:
-            # A write needs the member role or higher on the context's own
-            # workspace. Last, after every reach check above, so the 403 only
-            # answers for a context the caller can read.
-            from services.permission_service import PermissionService
+            if access == ACCESS_WRITE:
+                # A write needs the member role or higher on the context's own
+                # workspace. Last, after every reach check above, so the 403 only
+                # answers for a context the caller can read.
+                from services.permission_service import PermissionService
 
-            await PermissionService(self.db).ensure_memory_write_role(user_id, context.workspace_id)
+                await PermissionService(self.db).ensure_memory_write_role(
+                    user_id, context.workspace_id
+                )
+        except (NotFoundException, AuthorizationError):
+            # #3165 (D6): a refused write (or pinned read) into a named
+            # context writes the request's one deny row, the same for every
+            # branch: the named context and the access.
+            if operation is not None:
+                await emit_request_deny(operation, user_id, access=access, context_id=context_id)
+            raise
 
         # #2918: the slot gate, after every confinement and authorization step.
         from services.workspace_slot_gate import ensure_slot_active
