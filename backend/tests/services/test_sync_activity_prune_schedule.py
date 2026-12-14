@@ -120,3 +120,24 @@ async def test_failing_prune_is_logged_and_the_same_tick_still_processes_queued_
     assert [entry["event"] for entry in logs if entry["event"].startswith("sync_activity")] == [
         "sync_activity_prune_failed"
     ]
+
+
+@pytest.mark.asyncio
+async def test_suspended_purges_skip_the_prune_once_an_interval(clock, prune, monkeypatch):
+    """#3166: AUDIT_RETENTION_PURGES_SUSPENDED holds the sync activity prune
+    (its audit rows and its manual requests, one call) with one log line an
+    interval; the tick goes on."""
+    monkeypatch.setattr(get_settings(), "audit_retention_purges_suspended", True)
+    db = _session()
+    with structlog.testing.capture_logs() as logs:
+        for _tick in range(3):
+            await maintain_sync_runs(db)
+            clock[0] += 300
+    prune.assert_not_awaited()
+    db.commit.assert_not_awaited()
+    skipped = [entry for entry in logs if entry["event"] == "sync_activity_prune_skipped"]
+    assert [(entry["log_level"], entry["reason"]) for entry in skipped] == [("info", "suspended")]
+    monkeypatch.setattr(get_settings(), "audit_retention_purges_suspended", False)
+    clock[0] += 3600
+    await maintain_sync_runs(_session())
+    prune.assert_awaited_once()

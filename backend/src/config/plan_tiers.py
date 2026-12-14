@@ -5,7 +5,7 @@ Issue #149: Plan tier enforcement (Free/Basic/Pro)
 Defines quota limits and feature access for each plan tier.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -452,7 +452,8 @@ FEATURE_ENFORCEMENT: dict[str, FeatureGate] = {
         "services/operation_history_writer.py inserts an event only while the event's "
         "workspace is on a tier with the feature, and api/routes/operation_history.py "
         "checks the entitlement on every read. A downgrade keeps the recorded rows until "
-        "they expire.",
+        "they expire. OPERATION_HISTORY_ALL_WORKSPACES (#3166) gives every tier the "
+        "feature, and the writer then records a workspace whatever its plan name.",
     ),
     "api_keys": FeatureGate(
         FeatureEnforcement.ADVERTISED,
@@ -747,7 +748,18 @@ def _apply_settings_overrides(
             # Reconstruct frozen dataclass with overrides
             tiers[plan_name] = PlanTier(**original_dict)
 
-    if features_by_plan:
+    all_workspaces_history = bool(settings.operation_history_all_workspaces)
+    if all_workspaces_history:
+        # #3166: OPERATION_HISTORY_ALL_WORKSPACES records and shows operation
+        # history on every tier, a PLAN_<KEY>_FEATURES override without it
+        # included. The writer, the read route, the add-on check, the plan
+        # listing and the web UI's gate all read the effective tiers.
+        for plan_name in PLAN_ORDER:
+            tier = tiers[plan_name]
+            if "operation_history" not in tier.features:
+                tiers[plan_name] = replace(tier, features=tier.features | {"operation_history"})
+
+    if features_by_plan or all_workspaces_history:
         # In place: ``feature_denied_message`` / ``get_required_plan_for_feature``
         # read the module global, and the matrix must follow the EFFECTIVE tiers.
         feature_min_plans.clear()
@@ -756,6 +768,7 @@ def _apply_settings_overrides(
     logger.info(
         "plan_tier_features_effective",
         overridden=sorted(features_by_plan, key=plan_rank),
+        operation_history_all_workspaces=all_workspaces_history,
         **{plan_name: sorted(tiers[plan_name].features) for plan_name in PLAN_ORDER},
     )
 

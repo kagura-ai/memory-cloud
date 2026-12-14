@@ -17,6 +17,8 @@ Implements scheduled tasks for:
 - Public MCP usage event retention (daily 04:50 UTC) — Issue #2678
 - Public MCP usage day counts: close the finished days (hourly at :20) — Issue #3053
 - Expired operation history purge (daily 05:10 UTC) — Issue #2739
+- audit_logs retention purge (daily 05:25 UTC, only with AUDIT_LOG_RETENTION_DAYS
+  set) — Issue #3166
 - Operations status: LLM lane snapshot (every 5 minutes) and the opt-in
   LLM lane probe — Issue #2768
 - Public MCP custom domains: checks and housekeeping (every 15 minutes,
@@ -45,6 +47,7 @@ lifespan).
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+from .audit_log_tasks import schedule_audit_log_tasks
 from .bm25_drift_tasks import schedule_bm25_drift_tasks
 from .capacity_purge_tasks import schedule_capacity_purge_tasks
 from .credentials_tasks import schedule_credentials_tasks
@@ -98,6 +101,7 @@ def register_scheduled_jobs(scheduler: AsyncIOScheduler) -> None:
     schedule_referral_tasks(scheduler)
     schedule_public_mcp_usage_tasks(scheduler)
     schedule_operation_history_tasks(scheduler)
+    schedule_audit_log_tasks(scheduler)
     schedule_operations_probe_tasks(scheduler)
     schedule_public_mcp_domain_tasks(scheduler)
     schedule_turn_retention_tasks(scheduler)
@@ -130,6 +134,7 @@ __all__ = [
     "schedule_referral_tasks",
     "schedule_public_mcp_usage_tasks",
     "schedule_operation_history_tasks",
+    "schedule_audit_log_tasks",
     "schedule_operations_probe_tasks",
     "schedule_public_mcp_domain_tasks",
     "schedule_turn_retention_tasks",

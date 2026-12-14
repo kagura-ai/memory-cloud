@@ -5524,6 +5524,37 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    the backfill again over every recorded issue, so a connector key another administrator
    rotated under the new code is marked then: rotate it again.
 
+## Audit trail retention — Issue #3166
+
+Retention of `audit_logs` and `workspace_operation_history`, a hold on their
+purges, and operation history for every workspace. All four default to the
+behaviour of earlier releases and need a restart to change. Details, the
+keep-list and the dry run: [Audit trails → Retention and holds](ops/audit-trails.md#retention-and-holds).
+
+| Variable | Default | Effect |
+|---|---|---|
+| `OPERATION_HISTORY_RETENTION_DAYS` | `90` | Days every workspace keeps its operation history, before the per-workspace `history_retention_days` add-on. 30 to 36500; anything else stops startup. A shorter value hides older rows at once and the 05:10 UTC job deletes them. |
+| `AUDIT_LOG_RETENTION_DAYS` | `0` | `0` keeps every `audit_logs` row. 90 to 36500 (1 to 89 stops startup) turns on a daily 05:25 UTC purge of older rows, except the actions code reads back as state and the rows of erased accounts. |
+| `AUDIT_RETENTION_PURGES_SUSPENDED` | `false` | `true` holds the operation history purge, the `audit_logs` purge and the sync activity prune (a legal hold). It does not stop account erasure. |
+| `OPERATION_HISTORY_ALL_WORKSPACES` | `false` | `true` records and shows operation history for every workspace, whatever its plan: every tier gets the `operation_history` feature ([Feature set override](#feature-set-override-plan_key_features) is not needed). Recording starts with the next change after the restart. |
+
+Before setting or lowering a retention, export what you must keep and count
+what would go: `python -m src.cli.audit_log_purge --dry-run --days N` (add
+`--trail operation_history` for the history); the next daily run deletes. No
+migration: the settings only change what the jobs and the read route do.
+
+**An older release ignores the hold and the history retention.** v0.203.0 and
+earlier know neither `AUDIT_RETENTION_PURGES_SUSPENDED` nor
+`OPERATION_HISTORY_RETENTION_DAYS`, and their own purges keep running: the
+scheduler leader deletes operation history older than 90 days at 05:10 UTC, and
+every process prunes `sync.*` `audit_logs` rows older than 90 days. A hold, or a
+history retention above 90 days, is honoured only once no older process is left:
+set it after a blue/green switch has finished, not while an older instance may
+still hold the scheduler leadership. A rollback lifts both: the older processes
+delete the held rows at their next run, for good. Export what a hold protects
+before rolling back. (`AUDIT_LOG_RETENTION_DAYS` simply stops on a rollback;
+what it deleted stays deleted.)
+
 ## Observability API — Issue #2679
 
 An internal, read-only API under `/api/v1/observability/*` for a self-hosted dashboard ([Observability API](observability-api.md)). It is read only with a scoped **observation credential** (`kagura_obs_…`) that the workspace owner issues at `/api/v1/observation-credentials`; sessions and owner API keys are refused there, and the credential is refused everywhere else.
@@ -6639,6 +6670,11 @@ and `shared_contexts` read the per-tier booleans from
 `GET /api/v1/workspaces/plans/tiers` rather than ranking tier names
 (`frontend/src/hooks/usePlanFeatures.ts`). Surfaces that still pre-check a tier
 rank rather than the matrix are being migrated in #1645.
+
+To record operation history on every tier, set
+`OPERATION_HISTORY_ALL_WORKSPACES=true` instead of listing `operation_history` in
+each `PLAN_<KEY>_FEATURES`: it adds the feature to every tier, overridden or not
+([Audit trail retention](#audit-trail-retention--issue-3166)).
 
 ### What a feature entry does at runtime (enforcement modes)
 

@@ -1,6 +1,7 @@
 """Data retention policies for Kagura Memory Cloud.
 
-Defines the operation history retention and the Working → Persistent
+Defines the operation history retention, the bounds of the audit trail
+retention settings (#3166) and the Working → Persistent
 promotion rule. A memory, working or persistent, is kept until its owner or
 writer deletes it (#3021): no age-based clean-up of working memories exists.
 There is no per-plan retention here (plan tiers live in
@@ -13,14 +14,36 @@ Issue #2 - Phase 1: データ保持期間要件定義
 # Workspace operation history retention (#2739)
 # ============================================================================
 
-# Every entitled workspace keeps its operation history for this many days. The
-# ``history_retention_days`` add-on (``Workspace.addon_history_retention_days_bonus``)
-# adds to it. The read API hides older rows and the daily purge deletes them.
-OPERATION_HISTORY_RETENTION_DAYS = 90
+# Every entitled workspace keeps its operation history for the base number of
+# days, ``OPERATION_HISTORY_RETENTION_DAYS`` (#3166; this default when unset).
+# The ``history_retention_days`` add-on
+# (``Workspace.addon_history_retention_days_bonus``) adds to it. The read API
+# hides older rows and the daily purge deletes them.
+DEFAULT_OPERATION_HISTORY_RETENTION_DAYS = 90
 # Upper bound of the add-on bonus (about ten years), checked by the billing push
 # and the admin quota endpoint and applied again when the retention is computed,
 # so a sum of several add-on rows cannot exceed it either.
 OPERATION_HISTORY_MAX_RETENTION_BONUS_DAYS = 3650
+
+# Bounds of the retention settings (#3166). Each minimum is one day above the
+# window the append-only triggers hard-code (operation history: rows newer than
+# 29 days of a live workspace; ``audit_logs``: rows newer than 89 days), so no
+# configured purge reaches a row the database refuses to delete. ``audit_logs``
+# also stays above the sync prune's 90 days. 0 keeps every ``audit_logs`` row.
+OPERATION_HISTORY_MIN_RETENTION_DAYS = 30
+AUDIT_LOG_MIN_RETENTION_DAYS = 90
+AUDIT_TRAIL_MAX_RETENTION_DAYS = 36500
+
+
+def operation_history_base_days() -> int:
+    """The configured base retention of operation history (#3166).
+
+    Returns:
+        ``OPERATION_HISTORY_RETENTION_DAYS`` (default 90).
+    """
+    from config.settings import get_settings
+
+    return get_settings().operation_history_retention_days
 
 
 def operation_history_retention_days(bonus_days: int | None) -> int:
@@ -31,10 +54,10 @@ def operation_history_retention_days(bonus_days: int | None) -> int:
             (a workspace row that no longer exists) reads as no bonus.
 
     Returns:
-        Days, at least ``OPERATION_HISTORY_RETENTION_DAYS``.
+        Days, at least the base (``operation_history_base_days``).
     """
     bonus = min(max(bonus_days or 0, 0), OPERATION_HISTORY_MAX_RETENTION_BONUS_DAYS)
-    return OPERATION_HISTORY_RETENTION_DAYS + bonus
+    return operation_history_base_days() + bonus
 
 
 # ============================================================================
