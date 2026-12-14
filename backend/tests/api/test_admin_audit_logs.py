@@ -181,6 +181,26 @@ NEW_METADATA_KEYS = {
         "before_id",
         "count",
     },
+    # #3165: the access-event readers' own reads
+    "access_events_read": {
+        "workspace_id",
+        "context_id",
+        "memory_id",
+        "agent_id",
+        "operation",
+        "outcome",
+        "principal_type",
+        "surface",
+        "since",
+        "until",
+        "limit",
+        "cursor_set",
+        "count",
+        "user_id_filter",
+        "credential_id_filter",
+        "client_id_filter",
+        "auth_session_ref_filter",
+    },
 }
 # Keys that hold a value the read must never answer, per action.
 NEVER_ANSWERED = {
@@ -197,6 +217,8 @@ NEVER_ANSWERED = {
     "context_creator_transferred": {"from_user_id", "to_user_id"},
     # the assigning admin's address: the row's user_email already says it
     "role_assign": {"assigned_by"},
+    # a keyed hash of the user_id filter (operator SQL only)
+    "access_events_read": {"user_id_filter_hash"},
 }
 # Writers that store a keyed hash in a value column: never plain.
 HASHED_VALUE_ACTIONS = {
@@ -418,7 +440,9 @@ def test_the_allow_list_keeps_the_eighteen_and_adds_the_rest() -> None:
     assert not HASHED_VALUE_ACTIONS & module.PLAIN_VALUE_ACTIONS
     # every category has an action, every action one category
     assert {spec.category for spec in AUDIT_ACTIONS.values()} == set(AUDIT_CATEGORIES)
-    assert {AUDIT_ACTIONS[a].category for a in ("audit_log_read",)} == {"audit_read"}
+    assert {AUDIT_ACTIONS[a].category for a in ("audit_log_read", "access_events_read")} == {
+        "audit_read"
+    }
     assert AUDIT_ACTIONS["context_exported"].category == "export"
 
 
