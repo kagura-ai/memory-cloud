@@ -140,7 +140,11 @@ deleted do not come back. Removing the add-on shortens the window at once.
 A downgrade deletes nothing: the rows stay and expire by retention like any
 other row, nothing new is recorded while the workspace is not entitled, and
 viewing needs an entitled plan again. Upgrading shows the retained rows that are
-still inside the window. There is no download or export.
+still inside the window. Workspace members have no download or export; an
+operator can export the rows the table holds with the audit export CLI
+(`python -m src.cli.audit_export --trail operation_history`, see
+[Audit trails](../ops/audit-trails.md#export)), rows past the read window but not
+yet purged included.
 
 Account erasure and admin/CLI user deletion replace actor, affected-user,
 context-owner and member target identifiers with the existing salted pseudonym,

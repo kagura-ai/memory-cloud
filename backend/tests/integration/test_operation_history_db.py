@@ -394,6 +394,10 @@ async def test_erasure_scrubs_actor_subject_owner_and_live_name(history_db):
     assert (await page(db, s, actor=s.other))["total"] == 0
 
 
+# Indexes of the model added by revisions after f33 (f83, #3166).
+_INDEXES_OF_LATER_REVISIONS = frozenset({"idx_operation_history_time"})
+
+
 async def test_migration_roundtrip_matches_model_and_keeps_existing_tables(history_db):
     import importlib.util
     from pathlib import Path
@@ -417,9 +421,10 @@ async def test_migration_roundtrip_matches_model_and_keeps_existing_tables(histo
             assert {c["name"] for c in inspector.get_columns(Event.__tablename__)} == set(
                 Event.__table__.columns.keys()
             )
+            # f33 alone: the indexes later revisions add are not built here.
             assert {i["name"] for i in inspector.get_indexes(Event.__tablename__)} == {
                 i.name for i in Event.__table__.indexes
-            }
+            } - _INDEXES_OF_LATER_REVISIONS
 
     await history_db.run_sync(roundtrip)
     await history_db.commit()
