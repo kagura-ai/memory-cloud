@@ -2575,6 +2575,32 @@ class Settings(BaseSettings):
             "features.email_signup."
         ),
     )
+    # Issue #3162: which password accounts must have a second step (TOTP or a
+    # passkey). "off" = nobody, as before; "admins" = system admins and the
+    # owners and admins of a live workspace; "all" = every account with a
+    # password. An account in scope without a second step can only set one
+    # up. Not in the Environment console: a sign-in policy is not edited from
+    # a session it governs. See docs/deployment.md, "Requiring a second step
+    # for password sign-in".
+    require_mfa_for_password: Literal["off", "admins", "all"] = Field(
+        default="off",
+        description=(
+            "Which accounts with a password must use a second step (TOTP or a "
+            "passkey): off (nobody, default), admins (system admins and the owners "
+            "and admins of a live workspace) or all"
+        ),
+    )
+
+    @field_validator("require_mfa_for_password", mode="before")
+    @classmethod
+    def _strip_require_mfa_for_password(cls, v: Any) -> Any:
+        """Trim whitespace only; the ``Literal`` does the refusing (#3162).
+
+        A blank value refuses startup instead of meaning ``off``, and case is
+        not folded (``All`` refuses): a typo must not switch enforcement off.
+        """
+        return v.strip() if isinstance(v, str) else v
+
     # Issue #2786: a GitHub sign-in (or a Google one without authority over
     # the mailbox) with the address of an email sign-up account.
     enable_provider_link_confirmation: bool = Field(
@@ -3613,6 +3639,23 @@ class Settings(BaseSettings):
                 "ENABLE_EMAIL_SIGNUP is on but EMAIL_PROVIDER=logging: sign-up links are "
                 "never delivered, so nobody can finish an email sign-up. Set "
                 "EMAIL_PROVIDER=resend (docs/deployment.md, 'Email sign-up')."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _warn_mfa_admins_without_session_admin(self) -> "Settings":
+        """Warn when ``admins`` cannot cover system admins (#3162).
+
+        Outside ``SYSTEM_ADMIN_MODE=session`` no session is a system admin, so
+        ``admins`` covers workspace owners and admins only. A warning, never a
+        refusal: the recovery CLIs must always start.
+        """
+        if self.require_mfa_for_password == "admins" and self.system_admin_mode != "session":  # noqa: S105
+            logger.warning(
+                "REQUIRE_MFA_FOR_PASSWORD=admins while SYSTEM_ADMIN_MODE="
+                f"{self.system_admin_mode}: no session is a system admin on this "
+                "process, so only the owners and admins of a workspace are covered "
+                "(docs/deployment.md, 'Requiring a second step for password sign-in')."
             )
         return self
 

@@ -218,6 +218,16 @@ def session_amr(identity: dict[str, Any]) -> SessionAmr:
     return "pwd"
 
 
+def amr_recorded(identity: dict[str, Any]) -> bool:
+    """Whether ``identity`` carries one of the four sign-in methods (#3162).
+
+    False for a session written before the method was recorded, and for an
+    unknown value. For logs only: every rule reads ``session_amr``.
+    """
+    value = identity.get(_AMR)
+    return isinstance(value, str) and value in _AMR_VALUES
+
+
 def _identity_with_amr(user_info: dict[str, Any], amr: SessionAmr | None) -> dict[str, Any]:
     """Copy ``user_info`` for storage, with ``amr`` taken from the keyword only (#3162)."""
     if amr is not None and amr not in _AMR_VALUES:

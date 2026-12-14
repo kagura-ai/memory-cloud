@@ -18,6 +18,11 @@ from auth.session import SESSION_COOKIE_NAME, SessionManager
 from tests.auth.test_session_container import FakeRedis
 
 
+def _no_gate() -> SimpleNamespace:
+    """A request the session middleware let through with no sign-in policy (#3162)."""
+    return SimpleNamespace(state=SimpleNamespace())
+
+
 @pytest.fixture
 def manager(monkeypatch) -> SessionManager:
     fake = FakeRedis()
@@ -56,7 +61,7 @@ async def test_auth_me_does_not_return_amr(manager):
     result.scalar_one_or_none.return_value = None
     db.execute.return_value = result
 
-    body = await auth_routes.get_current_user_info(user=user, db=db)
+    body = await auth_routes.get_current_user_info(request=_no_gate(), user=user, db=db)
 
     assert "amr" not in json.dumps(body, default=str)
     assert "passkey" not in json.dumps(body, default=str)

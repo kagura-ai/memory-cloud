@@ -30,6 +30,8 @@ Enabling or disabling MFA signs out the account's other browser sessions and sen
 
 A pending step completes once, by either factor. Failed attempts of both share the account's password sign-in budget. Recovery codes work at `POST /api/v1/auth/mfa/verify` only. OAuth sign-in continues to use the provider's authentication. A password reset retains MFA, removes the account's passkeys (#2660) and disconnects its Google / GitHub sign-ins (#2676), so an account with MFA still needs its authenticator or a recovery code afterwards. Disable MFA before removing the password. For lockouts, an operator can run `python -m src.cli.reset_password` with the login ID or user ID and choose “Disable MFA only”.
 
+With `REQUIRE_MFA_FOR_PASSWORD` set to `admins` or `all` (#3162; [deployment](deployment.md#requiring-a-second-step-for-password-sign-in-issue-3162)), an account it covers must have TOTP or a passkey. A password login of such an account whose only factor is a passkey returns `mfa_methods: ["passkey"]` (`POST /api/v1/auth/mfa/verify` refuses that token). One without a factor gets its session, but until it sets one up the session reaches only `GET /auth/me`, `GET /auth/accounts`, `POST /auth/accounts/switch`, `POST /auth/mfa/setup`, `POST /auth/mfa/enable`, `GET /auth/passkeys`, `POST /auth/passkeys/register/options`, `POST /auth/passkeys/register/verify`, logout, and `DELETE /me/password` from a session not opened with the password alone; anything else answers `403 AUTH-311`. A session opened with the password alone on a covered account that has a factor answers `401 AUTH-313` (sign in again); a failed check answers `503 AUTH-304`. `GET /api/v1/auth/me` reports `user.mfa_enrolment_required` (held at the set-up routes), `user.mfa_enforced` (the account is covered) and `user.mfa_password_removal_allowed` (held, the session was not opened with the password alone, and a Google or GitHub sign-in is attached); all `false` while the setting is off. Setting up the account's first factor marks the session it was done in as having passed a second step. `POST /api/v1/auth/mfa/enable` counts its own attempts (five per account per five minutes), not the sign-in budget.
+
 Successful recovery-code sign-ins consume one code, append a `recovery_code_used` audit entry and notify the account owner. A failed sign-in releases its reservation. If a worker stops mid-sign-in, the reservation expires after five minutes. Code regeneration also writes an audit entry and notifies the owner. Creating an admin with MFA or re-enabling MFA in the operator CLI displays a new recovery set after the change commits.
 
 All API requests require authentication using one of the following methods:
@@ -2364,6 +2366,7 @@ System information. Public (no authentication): the version plus non-sensitive d
     "open_registration": false,
     "provider_link_confirmation": false,
     "public_mcp_domains": false,
+    "require_mfa_for_password": false,
     "reranking": true
   }
 }
@@ -2372,6 +2375,8 @@ System information. Public (no authentication): the version plus non-sensitive d
 `features.email_signup` is `ENABLE_EMAIL_SIGNUP` and `features.open_registration` is `ALLOW_REGISTRATION` as configured (it is ignored while the signup gate is on) — see [Email + password sign-up](#email--password-sign-up).
 
 `features.provider_link_confirmation` is `ENABLE_PROVIDER_LINK_CONFIRMATION` while a mail backend other than `logging` is configured: when true, a sign-in that ends at `email_in_use` may have mailed a confirmation link to an email sign-up account — see [Provider link confirmation](#provider-link-confirmation). It is per deployment and says nothing about any address.
+
+`features.require_mfa_for_password` is `true` while `REQUIRE_MFA_FOR_PASSWORD` is `admins` or `all` ([#3162](https://github.com/kagura-ai/memory-cloud/issues/3162)); the value itself is not published.
 
 `features.public_mcp_domains` is `MCP_PUBLIC_DOMAINS_ENABLED`: when true, owners may bind verified custom domains to their public MCP endpoints ([#2809](https://github.com/kagura-ai/memory-cloud/issues/2809), [Custom domains of a public MCP endpoint](#custom-domains-of-a-public-mcp-endpoint)). It says nothing about the deployment's hosts.
 

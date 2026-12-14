@@ -1280,6 +1280,9 @@ only the completed sign-in clears it. A code that signed the account in is not
 accepted again, and the wrong code that spends the budget emails the account
 owner (a wrong password does not: anyone who knows a login ID can send one).
 
+To require a second step for password sign-in, see
+[Requiring a second step for password sign-in](#requiring-a-second-step-for-password-sign-in-issue-3162).
+
 An account with MFA and a passkey can also finish that second step with the
 passkey (#3162): `POST /api/v1/auth/passkeys/mfa/options` and
 `POST /api/v1/auth/passkeys/mfa/verify`. This step draws on the same password
@@ -1492,6 +1495,149 @@ password reset (the emailed link or `python -m src.cli.reset_password`, choices
 1 and 3) removes every passkey of the account and disconnects its Google / GitHub
 sign-ins, which the owner connects again from Profile; "Disable MFA only" keeps
 them. The CLI prints how many providers it disconnected.
+
+With `REQUIRE_MFA_FOR_PASSWORD` on, a passkey counts as the second step of a
+password sign-in; see the next section.
+
+## Requiring a second step for password sign-in (Issue #3162)
+
+`REQUIRE_MFA_FOR_PASSWORD` makes accounts with a password use a second step:
+an authenticator app (TOTP) or a passkey. It is off by default, and set per
+API process like any other setting (not in the Environment console: a
+sign-in policy is not edited from a session it governs).
+
+| Value | Accounts it covers ("in scope") |
+|---|---|
+| `off` (default) | none: password sign-in works as before |
+| `admins` | accounts with a password that are a system admin (`SYSTEM_ADMIN_MODE=session` only), an owner or admin of a workspace that is not deleted, or the owner of record of such a workspace |
+| `all` | every account with a password |
+
+A blank or mis-cased value refuses to start (`All`, `ADMINS`, an empty
+`REQUIRE_MFA_FOR_PASSWORD=`). With `admins` outside `SYSTEM_ADMIN_MODE=session`
+the API logs a warning at startup: no session is a system admin there, so only
+workspace owners and admins are covered. On a deployment with open
+registration `admins` is close to `all`: a first sign-in without an invitation
+creates a personal workspace that the account owns.
+
+Set the same value on every API process and restart them all: a process still
+on `off` treats every session as it did before. `GET /api/v1/system/info`
+reports `features.require_mfa_for_password` (true for `admins` and `all`; the
+exact value is not published, the endpoint is anonymous). While the setting is
+on, startup logs one `mfa_enforcement_enabled` line with the value and how
+many accounts it covers have no second step yet.
+
+**What happens, for an account in scope.**
+
+- A password sign-in asks for the second step: the TOTP code (or a recovery
+  code), or a passkey. An account whose only second step is a passkey is asked
+  for the passkey (with the setting off it is asked for nothing).
+- An account without a second step signs in and lands on a set-up page that it
+  cannot leave until it sets one up (TOTP or a passkey), whichever way the
+  session was opened: password, Google or GitHub, a passkey. The page also
+  offers Sign out and, when the browser holds several accounts, the switch to
+  another one. A password sign-in that lands there writes one
+  `mfa_enrolment_required` audit row: "a password sign-in was held for
+  enrolment". It is not a list of the accounts without a second step (a first
+  sign-in under `admins`, an email sign-up, a provider or passkey session, and
+  a session held later write none; the `mfa_gate_refused` log line records
+  each refused request).
+- A person who signs in with Google or GitHub and does not need the password
+  can remove it on that page instead: the account then leaves the scope. The
+  page offers this only to a session opened with the provider (or a passkey,
+  or the password and a second step), and only when a provider is attached.
+  A session opened with the password alone cannot remove it there.
+- Removing the last second step from Profile is allowed; the set-up page comes
+  back at once. This is also how TOTP moves to a new phone on a deployment
+  without passkeys: turn it off (password and a code or a recovery code), then
+  set it up again.
+- While held at the set-up page, a person cannot delete the account or cancel
+  a pending deletion: they set up a second step first. Anyone who knows only
+  the password must not be able to start a deletion.
+- A Google or GitHub sign-in is not linked by address to an account in scope
+  that has a passkey (it never asks for the passkey), as it is already refused
+  for an account with TOTP.
+
+API answers: a request off the set-up routes from a session at the set-up
+page answers `403 AUTH-311`; a session that must sign in again answers
+`401 AUTH-313`; when the check cannot read the account, `503 AUTH-304`
+([error codes](api-surface-1.0/error-responses.md)). `GET /api/v1/auth/me`
+reports `mfa_enrolment_required`, `mfa_enforced` (the account is in scope) and
+`mfa_password_removal_allowed`.
+
+**Not covered, not revoked.**
+
+- Sign-in with Google, GitHub or a passkey is not asked for a second step.
+  Require MFA at the provider for those accounts.
+- API keys, OAuth and MCP grants, identity links and sign-in providers attached
+  earlier are kept, including ones created from a session opened with the
+  password alone before the setting was on. Review them for the accounts in
+  scope.
+- Until an account in scope sets up a second step, its password alone is
+  enough to set one up on it. Someone who knows only the password can do that
+  at the set-up page; see the recovery table below.
+
+**Sessions at switch-on.** How a session was opened is recorded from version
+0.203.0 on. This setting, and the rule that setting up a first second step
+upgrades the session it was set up in, come with version 0.204.0. When the
+setting is turned on, existing sessions are judged on their next request:
+
+- Out of scope: nothing changes.
+- In scope without a second step: the set-up page, whichever way the session
+  was opened.
+- In scope with a second step, and the session was opened with Google or
+  GitHub, a passkey, or the password and the second step on version 0.203.0 or
+  later: nothing changes.
+- In scope with a second step, the person **signs in again once** in three
+  cases:
+  1. the session was opened **before version 0.203.0**, whichever way (Google
+     or GitHub, a passkey, the password and a code). Those sessions carry no
+     record of how they were opened. A session lasts 7 days from its last use
+     and every request renews it, so one used every week is still there months
+     after the upgrade: running 0.203.0 for a while does not mean they are gone;
+  2. the session was opened with **the password alone on an account whose
+     second step is a passkey**. With the setting off a password sign-in asks
+     for a second step only when the account has TOTP, so this is what such an
+     account gets on every version until the setting is on; adding a passkey
+     does not sign the account's other sessions out;
+  3. the session was opened with the password alone on 0.203.x and the second
+     step was set up **from that same session**, before the upgrade to
+     0.204.0.
+- A browser session that holds several accounts: when the active one must
+  sign in again, the web UI signs only that account out of the browser session
+  and continues as another account it holds. Signing that account in again
+  with the password replaces the browser session, so the other accounts are
+  signed out at that sign-in.
+- What avoids the prompt: for cases 1 and 3, sign out and in once after the
+  upgrade; for case 2, sign in with the passkey itself (a password sign-in with
+  the setting off opens another password-only session).
+- Setting the value in the same restart as the upgrade is safe; it only means
+  more people sign in again.
+
+A second step set up on version 0.204.0 or later upgrades the session it was
+set up in, so that session is not asked to sign in again. The upgrade fails
+safe: if it cannot be written, the session signs in again.
+
+**Rollout.**
+
+1. Upgrade with `REQUIRE_MFA_FOR_PASSWORD` unset.
+2. Tell the people in scope. They set up a second step from Profile; from
+   0.204.0 on the session they do it in is not asked to sign in again. Review
+   the API keys, grants, identity links and providers of the accounts in scope.
+3. Set `admins` or `all` and restart every API process.
+
+**Recovery with the setting on.**
+
+| Situation | Way back in |
+|---|---|
+| Lost authenticator, has recovery codes | A recovery code at the second step |
+| Lost authenticator, has a passkey | The passkey at the second step, or a passkey sign-in |
+| Lost the only passkey | The emailed reset (it removes passkeys and keeps TOTP), then the set-up page. The mailbox is this account's recovery factor. |
+| Passkeys stopped working after an RP ID change | The emailed reset or the operator CLI, then the set-up page |
+| No second step left, no mail, or a `@local` admin | The operator: `python -m src.cli.reset_password`, then the set-up page |
+| Moving TOTP to a new phone | Turn TOTP off (password and a code or a recovery code), then set it up again on the set-up page |
+| Signs in with a provider, forgot the unused password, held at the set-up page | The emailed reset (it unlinks the provider), sign in with the new password, set up a second step, connect the provider again. Without mail: the operator CLI. |
+| Someone else set up a second step on my account | Known limit of this version: someone who knew the password before the account had a second step can set one up at the set-up page. Setting up TOTP signs the account's other browser sessions out, and the emailed reset keeps TOTP, so the owner cannot get back in by themselves. The "two-factor authentication turned on" notice sent to the account's address is the signal. Ask the operator, who turns the second step off with `python -m src.cli.reset_password` (choice 3 also resets the password); then reset the password and set up a second step. |
+| The setting was turned on by mistake | Set it back to `off` and restart: every session works again at once |
 
 ## Email sign-up (Issue #1734)
 

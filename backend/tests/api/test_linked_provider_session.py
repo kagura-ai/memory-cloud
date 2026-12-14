@@ -290,7 +290,9 @@ async def test_add_account_through_a_linked_provider_adds_the_owner(
     # container being added to survives the #114 sweep.
     request.getfixturevalue(idp)
     monkeypatch.setattr(
-        auth_routes, "_take_add_account_intent", lambda _state, _req: ("add", "sess-A")
+        auth_routes,
+        "_take_add_account_intent",
+        lambda _state, _req: auth_routes.AddAccountIntent("add", "sess-A"),
     )
     manager.add_account.return_value = True
 
