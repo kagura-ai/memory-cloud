@@ -33,9 +33,12 @@ class MemoryCloudException(Exception):
             subclass that replaces a raw ``HTTPException`` keeps that
             handler's ``warning``; ``info`` for an expected refusal of client
             input that has a rate-limited warning of its own.
+        logged: Set on an instance by a raiser that already wrote the
+            request's log line; the API's exception handler then adds none.
     """
 
     log_level: ClassVar[Literal["error", "warning", "info"]] = "error"
+    logged: bool = False
 
     def __init__(
         self,
