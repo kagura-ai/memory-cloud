@@ -171,7 +171,9 @@ A refused request writes one row, for people and agents alike: the operation,
 `outcome="denied"`, the ids the caller sent (`requested_memory_id` or
 `requested_context_id` in `event_metadata`) and `access`, never the reason and
 never an id read from the database, so a missing target and a refused one look
-the same. The row's workspace is the caller's: the key's workspace, the
+the same (an agent binding's refusal of a named memory included: it is stored as
+`rbac_denied`). A refusal because the workspace's slot is suspended writes
+nothing. The row's workspace is the caller's: the key's workspace, the
 workspace an MCP connection is bound to, else the account's current workspace.
 Each MCP tool call is a request of its own, also inside a JSON-RPC batch.
 Deny rows are capped at 60 per account (agents: per agent) per minute and API
@@ -324,7 +326,9 @@ actions whose value columns hold a role, a number or a state; for operation
 history `count`, `changed_fields`, `subject_user_id` and `context_private`;
 for access events `policy_decision`, `policy_revision_id`, `result_count`,
 `latency_ms`, `trace_id`, `span_id`, `context_private`, `query_hash` and
-`metadata` (the ids, counts and enum values the writers store). An access event
+`metadata` (the ids, counts and enum values the writers store; a deny row that
+names a memory never exports a `requested_context_id` next to it, which rows
+written before v0.204.0 may hold). An access event
 with the key's public id (#3165) carries it as `credential.id`, as operation
 history does, and the key prefix in `details.api_key_prefix`; a row without one
 keeps the prefix as `credential.id`.

@@ -318,6 +318,16 @@ startup rather than meaning `off`.
   one row. So the memory-level gate (`PermissionService.can_access_memory`,
   which writes agent denies) and the operation's raise site never both write, and a
   per-group gate (forget_bulk, session rollback) writes once.
+- **Binding refusals of a memory.** An agent binding that refuses a named memory
+  (context level or the per-memory type/source filter) writes the missing memory's row:
+  `rbac_denied` with `{"requested_memory_id", "access"}`, without the memory's context or
+  `filter_kind`, both read from the stored row. Context-level binding refusals keep
+  `binding_denied` with the context the caller named, and shadow `would_deny` rows are
+  unchanged. The export drops `requested_context_id` from any row that holds
+  `requested_memory_id`.
+- **Slot refusals write nothing.** `can_access_memory` answers `False` for a
+  slot-suspended workspace after authorization passed; `last_refusal_was_slot` tells the
+  operation sites, which then write no row.
 - **The gate is silent for people.** `can_access_memory` also filters the candidates of
   successful reads (related memories of a recall, readable revisions), so a person's
   memory deny is written only at the operation sites above. Agents keep their gate rows,
