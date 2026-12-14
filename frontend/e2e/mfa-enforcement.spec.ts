@@ -21,6 +21,18 @@ import {
  * virtual authenticator; Continue; sign out; password sign-in again, finished
  * with the passkey at the second step; the passkey is removed on the profile,
  * and the set-up page comes back with no navigation in between.
+ *
+ * Two things in this run are not the app's doing and are held still:
+ *
+ * - `next dev` compiles a route on its first request. Compiled while the test
+ *   waits, /workspace/dashboard takes most of the 5 s an assertion has (and
+ *   HMR reloads the open /login page meanwhile), so the routes are compiled
+ *   before the browser opens, as warmup.setup.ts does for the authed project.
+ * - Once it holds a passkey, the virtual authenticator answers the login
+ *   page's passkey autofill request (conditional mediation) by itself, which a
+ *   person only does by picking the passkey from the list. It then signs in
+ *   with the passkey before the password is sent. User presence is switched
+ *   off while the password form is filled in and back on for the second step.
  */
 test.use({ trace: "off", locale: "en-US" });
 // Only where the API was started for it (E2E_REQUIRE_MFA=1, the CI step), so
@@ -31,6 +43,16 @@ test.skip(
 );
 
 const GATE = /set up a second sign-in step/i;
+
+/** Every route the test opens, compiled once and in turn (no session needed). */
+const ROUTES = ["/login", "/workspace/dashboard", "/profile"];
+
+test.beforeAll(async ({ request }) => {
+  for (const route of ROUTES) {
+    const response = await request.get(route);
+    expect(response.status(), `compile ${route}`).toBeLessThan(500);
+  }
+});
 
 async function passwordSignIn(page: Page) {
   await page.goto("/login");
@@ -60,6 +82,13 @@ test("password sign-in is held until a passkey is set up, then needs it", async 
       automaticPresenceSimulation: true,
     },
   });
+  // Whether the authenticator answers without a person: off while the
+  // password form is on screen, so the autofill request is left unanswered.
+  const presence = (enabled: boolean) =>
+    cdp.send("WebAuthn.setAutomaticPresenceSimulation", {
+      authenticatorId: device.authenticatorId,
+      enabled,
+    });
   try {
     const features = await (await context.request.get(API_URL + "/api/v1/system/info")).json();
     expect(
@@ -87,8 +116,12 @@ test("password sign-in is held until a passkey is set up, then needs it", async 
     // 3. Sign out; the password now stops at the passkey step.
     await context.request.post(API_URL + "/api/v1/auth/logout?scope=all");
     await context.clearCookies();
+    await presence(false);
     await passwordSignIn(page);
-    await page.getByRole("button", { name: /use a passkey/i }).click();
+    const usePasskey = page.getByRole("button", { name: /use a passkey/i });
+    await expect(usePasskey).toBeVisible();
+    await presence(true);
+    await usePasskey.click();
     await expect(page).toHaveURL(/\/workspace\//);
     await expect(page.getByRole("heading", { name: GATE })).toHaveCount(0);
 
