@@ -25,7 +25,7 @@ from auth.sign_in_policy import provider_link_refusal
 from models.auth import User, WebAuthnCredential
 from services import provider_link_confirmation_service as svc
 from tests.auth._mfa_policy import set_policy
-from tests.integration.test_email_signup_db import (  # noqa: F401
+from tests.integration.test_email_signup_db import (  # noqa: F401  (env, maker, someone: fixtures)
     _email_account,
     _gate,
     env,
@@ -39,7 +39,7 @@ from tests.integration.test_provider_link_confirm_db import (
     _github_links,
     _offer,
     _sub,
-    redis,  # noqa: F401
+    redis,  # noqa: F401  (fixture)
 )
 from utils.exceptions import ConflictError, PasswordLinkInvalidError, ProviderLinkConfirmable
 from utils.hashing import sha256_hex
