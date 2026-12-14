@@ -308,6 +308,25 @@ is re-opened. Concretely, before flipping the setting:
    sign-off discipline). Enabling the extension without that addendum violates the RFC's
    sizing MUST.
 
+### Addendum 2026-12-15: people at `denies` (#3165)
+
+`MEMORY_ACCESS_EVENTS_PEOPLE=denies` is the first part of the extension. It adds, for
+people, only refused operations and completed context exports; successful reads and writes
+add nothing, so legacy recalls gain no hot-path INSERT.
+
+- **Volume bound.** Deny rows are bounded by refusals: one row per refused request (never
+  one per filtered candidate or per refused group) and at most 60 per account per minute
+  and API process, after which one `deny_rows_capped` row marks the drop. Export rows are
+  bounded by export frequency (one per export, which also writes an `audit_logs` row).
+  Refusals become routine when clients hold stale ids; such a mix is a source problem.
+- **Method.** Run measurement query 4 (operation/outcome mix) and query 3 before enabling
+  and again a week after. The 100M / 12-month clock is unchanged unless `denied` rows
+  exceed 10 % of the trailing week's rows; if they do, find the client producing them
+  (query 4 grouped by `principal_type`, `credential_id` or `client_id`) and fix it at the
+  source before any storage escalation.
+- **Not covered here.** Success rows for people (`all`) and agent read-lane rows need their
+  own addendum, with the projection of step 1, before they may be enabled.
+
 ## Migration reality notes
 
 - The RFC sketch's revision-id guidance ("chain from head `e60_1228_read_attributions` as

@@ -453,6 +453,62 @@ keeps working while its key is in `API_KEY_SECRET_PREVIOUS`; once that key is
 removed, the link still answers but does nothing, and the person turns the
 emails off in account settings instead.
 
+## Access events for people (Issue #3165)
+
+`memory_access_events` always records the memory operations of agent-bound API
+keys. `MEMORY_ACCESS_EVENTS_PEOPLE` adds people: requests made with a browser
+session, an OAuth token or a plain API key.
+
+| Value | Recorded for people |
+|---|---|
+| `off` (default) | Nothing |
+| `denies` | Every refused operation (one row per refused request) and every completed context export |
+
+A row holds identifiers only: the account id, the principal type, the key's
+public id and prefix or the OAuth client, a keyed hash of the browser session
+(never the cookie), the workspace, the operation, the outcome and, on a deny,
+the ids the caller sent. Memory content, summaries, query text, addresses, IP
+addresses and user agents are never stored. Account erasure pseudonymizes the
+account id and clears the session hash.
+
+- **A private `AUDIT_HMAC_KEY` is required.** Any value other than `off` refuses
+  startup while `AUDIT_HMAC_KEY` is a shipped placeholder, in every environment,
+  not only production (the default key is public). Moving an existing
+  deployment off the default key has the side effects listed under
+  [Production secrets](#production-secrets-issue-2225). Rotating the key later
+  breaks the link between session hashes written before and after it.
+- **When to set it.** Set it after every API process runs this release (after
+  the blue/green switch). Values are matched exactly: an unknown, empty or
+  differently cased value refuses startup. A release that adds a level refuses
+  to start under an older build that does not know it, so set `off` or `denies`
+  before rolling back past such a release.
+- **Tell your users.** Refused requests and exports by members are recorded, and
+  a later release lets workspace owners and admins read them. Say so in your
+  terms or member notice before enabling it.
+- **Which workspace a row lands in.** A refused request is recorded in the
+  caller's scope, never the target's: the workspace of a workspace-scoped key,
+  else the workspace an MCP connection is bound to (URL, key or default
+  context), else the account's current workspace. An account that is a member
+  of several workspaces and refuses an id of workspace B while its scope is A
+  is recorded in A (with the id it sent, which a later reader route shows only
+  to system admins).
+- **Growth.** Deny rows cannot be deleted (the table is append-only), so they
+  are capped at 60 per account per minute and API process; the cap is per
+  process, so the effective cap is that times the number of API workers. Before
+  enabling, follow the `denies` addendum in
+  [memory_access_events retention](ops/memory-access-events-retention.md).
+- **Lost rows.** Each row is written on a second pooled connection within
+  0.5 s. A row that fails or misses that deadline is dropped with the ERROR
+  line `memory_access_event_write_failed`; alert on it. At `denies` only
+  refusals and exports write, so the pool (`DB_POOL_SIZE` /
+  `DB_MAX_OVERFLOW` / `DB_POOL_TIMEOUT`) needs no change.
+- **`local:` accounts.** An admin created with the CLI has the account id
+  `local:<login ID>`, and that id is stored on its rows as issued. Use a
+  role-like login ID (`ops-admin`), not a person's name or address.
+
+Rows are read with SQL until the reader routes land; see
+[Audit trails](ops/audit-trails.md#memory_access_events).
+
 ## Frontend Environment Variables
 
 Copy `frontend/.env.example` to `frontend/.env.local` and configure:
