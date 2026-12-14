@@ -133,12 +133,12 @@ CredentialKind = Literal["api_key", "oauth_bearer"]
 CredentialSurface = Literal["rest", "mcp"]
 
 # The actions an account owner reads through ``GET /me/sign-ins``. Token
-# issuance is left out: a client refreshes its token every hour.
+# issuance is left out (a client refreshes its token every hour), and so are
+# rejected credentials (stored without an account).
 OWNER_ACTIONS: tuple[str, ...] = (
     SIGN_IN_SUCCEEDED_ACTION,
     SIGN_IN_FAILED_ACTION,
     SIGN_IN_LOCKED_ACTION,
-    CREDENTIAL_REJECTED_ACTION,
 )
 
 

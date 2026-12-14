@@ -2392,6 +2392,17 @@ Issue #1665. Everything below is inert while the deployment's `TERMS_VERSION` is
 - `POST /api/v1/auth/login` accepts an optional `"accepted_terms": "<version>"` in the body; it is recorded on success (after `POST /api/v1/auth/mfa/verify` when MFA is on).
 - `GET /api/v1/auth/me` → `user.terms_acceptance_required`: `true` when a version is configured and the user's latest accepted version differs; `user.terms_version`: the current version (`null` when off). An acceptance from an OAuth sign-in is recorded for the account that owns the identity — for a provider linked to another account, that account.
 
+### GET /api/v1/me/sign-ins
+
+Issue #3164. Session cookie only (an API key or an OAuth token is refused). The signed-in user's own sign-in rows of the last 30 days, newest first: `{"entries": [...], "next_before_id": <id or null>}`.
+
+| Parameter | Meaning |
+|-----------|---------|
+| `limit` | 1 to 100 (default 50). |
+| `before_id` | Cursor: rows with a smaller `id`; pass the previous answer's `next_before_id`. |
+
+An entry: `{"id", "created_at", "outcome", "method", "reason", "count", "last_at", "held", "ip_address", "user_agent"}`. `outcome` is `succeeded`, `failed` (one entry per 15-minute window, `count` attempts; exact up to 16, then updated at each power of two) or `locked` (the attempt that spent a sign-in budget). `method` and `reason` use the vocabulary of [Sign-in records](ops/audit-trails.md#sign-in-records). OAuth token issuance, rejected credentials and failed attempts that named no account are not listed. `user_agent`: its first 512 characters.
+
 ### POST /api/v1/me/terms-acceptance
 
 Session cookie only. Records that the signed-in user accepts the current terms version (source `reaccept`) and writes a `terms.accepted` audit row naming the version.
@@ -2787,7 +2798,7 @@ Query parameters, all optional and combined with AND. A value outside these rule
 | Parameter | Meaning |
 |-----------|---------|
 | `action` | Repeatable. Each value must be a listed action (the API description lists them by category). Without it the route returns every listed action. |
-| `category` | Repeatable. `admin`, `signup`, `account`, `account_security`, `workspace`, `workspace_membership`, `credentials`, `agent_registry`, `public_mcp`, `sync`, `feedback`, `export` or `audit_read`: only the actions of these categories. With `action`, an action must match both. |
+| `category` | Repeatable. `admin`, `signup`, `account`, `account_security`, `workspace`, `workspace_membership`, `credentials`, `agent_registry`, `public_mcp`, `sync`, `feedback`, `export`, `audit_read` or `sign_in`: only the actions of these categories. With `action`, an action must match both. |
 | `user_id`, `user_email`, `resource` | 1-255 characters without a NUL, compared exactly with the stored value (no trimming, no case folding, no wildcard). |
 | `from`, `to` | Bounds on `created_at`: `from` inclusive, `to` exclusive. ISO 8601 with a zone (`2026-11-15T09:00:00Z`; percent-encode the `+` of an offset as `%2B`). A value without a zone, a time whose UTC value is outside the years 1 to 9999, and `from` later than `to`, are refused. |
 | `limit` | 1 to 100 (default 50). |
@@ -2827,6 +2838,11 @@ Some actions and what their three columns hold:
 | `member_api_key_provisioned`, `member_api_key_revoked` | the actor | the actor | `api_key:<public id>` | `workspace_id`, `target`, `via`, `key_prefix`; a mint `minted_key_prefix`, `expires_days`, `agent_id`; a revoke `revoked_key_prefix`, `self_revoke` |
 | `context_exported` | the caller | the caller | `context:<id>` | `workspace_id`, `memory_count`, `via` (`session`, `api_key` or `oauth_bearer`), `key_prefix` |
 | `audit_log_read` | the reader | the reader | `audit_logs` | see above |
+| `sign_in_succeeded` | the account | `self-service` | `sign_in:<method>` | `method`, `held`, `added_to_session`, `client_id` (device flow) |
+| `sign_in_failed` | the account, or `anonymous` (the typed identifier's keyed hash is in `new_value_hash`, never answered) | `self-service` | `sign_in:<method>` | `method`, `reason`, `count`, `window_start`, `last_at`, `overflow` |
+| `sign_in_locked` | the account, or `anonymous` | `self-service` | `sign_in:<method>` | `method` |
+| `oauth_token_issued` | the token's user | `self-service` | `oauth_client:<client id>` | `client_id`, `grant_type` (`authorization_code`, `refresh_token`, `device_code`) |
+| `credential_rejected` (with `AUDIT_REJECTED_CREDENTIALS=true`) | `anonymous` | `self-service` | `credential:<api_key or oauth_bearer>` | `method`, `surface` (`rest`, `mcp`), `count`, `window_start`, `last_at`, `overflow` |
 
 - `old_value` and `new_value` are the stored values for `system_role_update`, `system_admin_promote`, `system_admin_demote`, `role_assign`, `workspace_slot_bonus_update` and `referral_grant_revoke` (roles and numbers) and for `agent_updated` and `agent_enforcement_widened` (the old and new agent status or enforcement mode), and `null` for every other action: their writers store nothing there or a keyed hash.
 - `metadata` holds the keys listed for the row's action that the row has, each as stored when it is a string, a number, a boolean or null (`plans`, `changed_fields`, `suspended_agent_ids`, `reowned_agent_ids`, `actions` and `categories` also a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none. `backend/src/services/audit_log_catalog.py` lists every action's keys; keys that hold free text, names, addresses or keyed hashes are never answered.

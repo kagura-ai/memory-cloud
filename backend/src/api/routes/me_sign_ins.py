@@ -2,10 +2,10 @@
 
 ``GET /api/v1/me/sign-ins`` lists the ``audit_logs`` rows of the caller's
 account from the last ``SIGN_IN_LIST_DAYS`` days, newest first: successful
-sign-ins, failed attempts (one row per window with a count), lockouts and,
-when the operator records them, rejected API keys and Bearer tokens. OAuth
-token issuance is not listed (a client refreshes every hour); a system admin
-reads it through ``GET /admin/audit-logs?category=sign_in``.
+sign-ins, failed attempts (one row per window with a count) and lockouts.
+OAuth token issuance is not listed (a client refreshes every hour), nor are
+rejected credentials (stored without an account); a system admin reads both
+through ``GET /admin/audit-logs?category=sign_in``.
 
 Session-only, like the other account-security pages: an API key or an OAuth
 token cannot read where its owner signed in from. Only rows whose
@@ -29,7 +29,6 @@ from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from models.auth import AuditLog
 from services.audit_log_catalog import (
-    CREDENTIAL_REJECTED_ACTION,
     SIGN_IN_FAILED_ACTION,
     SIGN_IN_LOCKED_ACTION,
     SIGN_IN_SUCCEEDED_ACTION,
@@ -47,7 +46,6 @@ _OUTCOMES = {
     SIGN_IN_SUCCEEDED_ACTION: "succeeded",
     SIGN_IN_FAILED_ACTION: "failed",
     SIGN_IN_LOCKED_ACTION: "locked",
-    CREDENTIAL_REJECTED_ACTION: "rejected",
 }
 
 
@@ -56,20 +54,19 @@ class SignInEntry(TZAwareBaseModel):
 
     id: int = Field(..., description="The row's id; pass it as before_id for the next page")
     created_at: datetime = Field(..., description="When the row was written (UTC)")
-    outcome: str = Field(..., description="succeeded, failed, locked or rejected")
+    outcome: str = Field(..., description="succeeded, failed or locked")
     method: str | None = Field(
         None,
         description=(
             "password, password_totp, password_recovery_code, password_passkey, passkey, "
-            "google, github, device_flow, email_signup; api_key or oauth_bearer for a "
-            "rejected credential"
+            "google, github, device_flow or email_signup"
         ),
     )
     reason: str | None = Field(None, description="Why an attempt failed (failed rows)")
     count: int | None = Field(
         None,
         description=(
-            "Failed and rejected rows: the attempts counted in the window "
+            "Failed rows: the attempts counted in the window "
             "(exact up to 16, then updated at each power of two)"
         ),
     )
@@ -96,13 +93,12 @@ def _entry(row: Any) -> SignInEntry:
         return value if isinstance(value, str) else None
 
     count = metadata.get("count")
-    reason = text("reason") or text("surface")
     return SignInEntry(
         id=row.id,
         created_at=row.created_at,
         outcome=_OUTCOMES[row.action],
         method=text("method"),
-        reason=reason,
+        reason=text("reason"),
         count=count if isinstance(count, int) and not isinstance(count, bool) else None,
         last_at=text("last_at"),
         held=metadata.get("held") is True,
