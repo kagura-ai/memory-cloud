@@ -41,7 +41,14 @@ import {
   loginWithPassword,
   verifyMfa,
   type AuthConfig,
+  type MfaMethod,
 } from "@/lib/auth/auth";
+import {
+  MfaPasskeyError,
+  mfaPasskeyStepEnded,
+  verifyMfaWithPasskey,
+  type MfaPasskeyFailure,
+} from "@/lib/auth/passkeys";
 import { safeReturnTo } from "@/lib/auth/safeReturnTo";
 import { buildOAuthRedirect } from "@/lib/auth/buildOAuthRedirect";
 import { resolveForwardTarget } from "@/lib/auth/resolveForwardTarget";
@@ -131,6 +138,9 @@ function LoginContent() {
   const [mfaRequired, setMfaRequired] = useState(false);
   const [mfaSessionToken, setMfaSessionToken] = useState("");
   const [totpCode, setTotpCode] = useState("");
+  // #3162: the factors that finish the pending step. A server that does not
+  // name them offers TOTP only.
+  const [mfaMethods, setMfaMethods] = useState<MfaMethod[]>(["totp"]);
   // Synchronous guard: setLoadingAction is batched, so rapid Enter key
   // auto-repeat could fire submitMfa() multiple times before the state
   // re-renders. A ref flag is set/read atomically within the same tick.
@@ -294,6 +304,11 @@ function LoginContent() {
       if (result.mfa_required && result.mfa_session_token) {
         setMfaRequired(true);
         setMfaSessionToken(result.mfa_session_token);
+        setMfaMethods(
+          result.mfa_methods && result.mfa_methods.length > 0
+            ? result.mfa_methods
+            : ["totp"],
+        );
         setLoadingAction(null);
         return;
       }
@@ -331,6 +346,57 @@ function LoginContent() {
       submittingMfaRef.current = false;
     }
   };
+
+  // #3162: the pending step ended (expired, refused, or did not finish):
+  // back to the password form, which starts a new one.
+  const backToPasswordForm = () => {
+    setMfaRequired(false);
+    setMfaSessionToken("");
+    setTotpCode("");
+    setMfaMethods(["totp"]);
+    setPassword("");
+  };
+
+  const passkeyStepMessage: Record<MfaPasskeyFailure, string> = {
+    cancelled: t("mfaPasskeyCancelled"),
+    unavailable: t("mfaPasskeyUnavailable"),
+    expired: t("mfaStepExpired"),
+    rejected: t("mfaPasskeyRejected"),
+    rateLimited: t("mfaTooManyAttempts"),
+    incomplete: t("mfaPasskeyIncomplete"),
+  };
+
+  // Started only from the button: a passkey prompt the person did not ask
+  // for would be dismissed, and a dismissal is not a failed check.
+  const submitPasskeyStep = async () => {
+    if (submittingMfaRef.current) return;
+    submittingMfaRef.current = true;
+    setLoadingAction("mfaPasskey");
+    setError(null);
+
+    try {
+      const target = await verifyMfaWithPasskey(mfaSessionToken, returnTo);
+      if (target) {
+        window.location.href = target;
+      } else {
+        router.push("/workspace/dashboard");
+      }
+    } catch (err) {
+      const reason: MfaPasskeyFailure =
+        err instanceof MfaPasskeyError ? err.reason : "unavailable";
+      setLoadingAction(null);
+      submittingMfaRef.current = false;
+      if (mfaPasskeyStepEnded(reason)) backToPasswordForm();
+      setError(passkeyStepMessage[reason]);
+    }
+  };
+
+  const offersTotp = mfaMethods.includes("totp");
+  const offersPasskey = mfaMethods.includes("passkey");
+  // Read only once the step is shown, which never happens on the server
+  // render, so the markup cannot differ at hydration.
+  const webAuthnSupported =
+    mfaRequired && typeof PublicKeyCredential !== "undefined";
 
   const handleMfaVerify = (e: React.FormEvent) => {
     e.preventDefault();
@@ -477,7 +543,11 @@ function LoginContent() {
                 {mfaRequired ? t("mfaRequired") : t("signInToAccount")}
               </h1>
               <p className="text-gray-600">
-                {mfaRequired ? t("enterTotpCode") : t("accessPlatform")}
+                {mfaRequired
+                  ? offersTotp
+                    ? t("enterTotpCode")
+                    : t("mfaConfirmWithPasskey")
+                  : t("accessPlatform")}
               </p>
             </div>
 
@@ -496,44 +566,93 @@ function LoginContent() {
             <ErrorBanner error={error} lightSurface />
 
             {mfaRequired ? (
-              /* MFA Form */
-              <form onSubmit={handleMfaVerify} className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="totpCode" className="text-gray-700">
-                    {t("totpCode")}
-                  </Label>
-                  <MfaCodeInput
-                    id="totpCode"
-                    allowRecovery
-                    value={totpCode}
-                    onChange={(e) => setTotpCode(e.target.value)}
-                    onKeyDown={(e) => {
-                      // Implicit form submit can be suppressed when the submit
-                      // button is disabled at the keypress moment; handle Enter
-                      // explicitly once the TOTP code is complete.
-                      if (
-                        e.key === "Enter" &&
-                        !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 &&
-                        codeComplete &&
-                        loadingAction === null
-                      ) {
-                        e.preventDefault();
-                        void submitMfa();
-                      }
+              /* MFA step (#3162: a code, a passkey, or both) */
+              <div className="space-y-4">
+                {offersTotp && (
+                  <form onSubmit={handleMfaVerify} className="space-y-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="totpCode" className="text-gray-700">
+                        {t("totpCode")}
+                      </Label>
+                      <MfaCodeInput
+                        id="totpCode"
+                        allowRecovery
+                        value={totpCode}
+                        onChange={(e) => setTotpCode(e.target.value)}
+                        onKeyDown={(e) => {
+                          // Implicit form submit can be suppressed when the submit
+                          // button is disabled at the keypress moment; handle Enter
+                          // explicitly once the TOTP code is complete.
+                          if (
+                            e.key === "Enter" &&
+                            !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 &&
+                            codeComplete &&
+                            loadingAction === null
+                          ) {
+                            e.preventDefault();
+                            void submitMfa();
+                          }
+                        }}
+                        placeholder="000000"
+                        className="bg-white text-gray-900 text-center text-2xl tracking-widest"
+                        autoFocus
+                      />
+                    </div>
+                    <Button
+                      type="submit"
+                      disabled={loadingAction !== null || !codeComplete}
+                      className="h-12 w-full rounded-full text-base font-semibold"
+                    >
+                      {loadingAction === "mfa" ? t("verifying") : t("verify")}
+                    </Button>
+                  </form>
+                )}
+                {offersPasskey && webAuthnSupported && (
+                  <>
+                    {offersTotp && (
+                      <p className="text-center text-sm text-gray-500">
+                        {t("mfaOr")}
+                      </p>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-12 w-full rounded-full border-[#9abcb1] bg-[#e6f0ec] text-base font-semibold text-[#174f40] shadow-none hover:bg-[#d5e7df] hover:text-[#123e32] focus-visible:ring-kagura-tokiwa disabled:opacity-70"
+                      disabled={loadingAction !== null}
+                      onClick={() => void submitPasskeyStep()}
+                    >
+                      <KeyRound aria-hidden="true" />
+                      {loadingAction === "mfaPasskey"
+                        ? t("mfaWaitingForPasskey")
+                        : t("mfaUsePasskey")}
+                    </Button>
+                  </>
+                )}
+                {offersPasskey && !webAuthnSupported && !offersTotp && (
+                  <p role="status" className="text-sm text-gray-700">
+                    {t("mfaPasskeyUnsupported")}{" "}
+                    <Link
+                      href="/password/forgot"
+                      className="text-gray-600 underline hover:text-gray-900"
+                    >
+                      {t("forgotPassword")}
+                    </Link>
+                  </p>
+                )}
+                <p className="text-center text-sm">
+                  <button
+                    type="button"
+                    className="text-gray-600 underline hover:text-gray-900 disabled:opacity-70"
+                    disabled={loadingAction !== null}
+                    onClick={() => {
+                      backToPasswordForm();
+                      setError(null);
                     }}
-                    placeholder="000000"
-                    className="bg-white text-gray-900 text-center text-2xl tracking-widest"
-                    autoFocus
-                  />
-                </div>
-                <Button
-                  type="submit"
-                  disabled={loadingAction !== null || !codeComplete}
-                  className="h-12 w-full rounded-full text-base font-semibold"
-                >
-                  {loadingAction === "mfa" ? t("verifying") : t("verify")}
-                </Button>
-              </form>
+                  >
+                    {t("mfaBackToSignIn")}
+                  </button>
+                </p>
+              </div>
             ) : (
               <>
                 {/* Password sign-in form (hidden by default when OAuth is on) */}
