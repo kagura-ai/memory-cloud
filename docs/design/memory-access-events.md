@@ -294,7 +294,9 @@ and no session ref is computed by the authentication adapters.
   the erasure's UPDATE. The lock conflicts only with erasure's `FOR UPDATE` / `DELETE`.
 - **Bounded, loud loss.** Every write (agent rows too) runs under a 0.5 s deadline around
   checkout, guard, insert and commit, because it holds a second pooled connection while
-  the request holds its own. A lost row is the ERROR line
+  the request holds its own. The write is a task of its own: past the deadline it is
+  cancelled and unwinds (rollback, connection close) without the request waiting for
+  it. A lost row is the ERROR line
   `memory_access_event_write_failed` (`error_type="deadline"` for the deadline) and
   increments `dropped_row_count()`; that line is the alert signal for lost rows. A durable
   marker in the same database would fail together with the write, so none is attempted.

@@ -21,7 +21,9 @@ RFC-0002 backward-compatibility contract.
 
 **Bounded and loud** (#3165): a write runs under a 0.5 s deadline
 (:data:`MAE_WRITE_DEADLINE_S`) around checkout, guard, insert and commit, so a
-starved pool costs a request at most that long. A lost row is an ERROR line
+starved pool costs a request at most that long. The write is a task of its
+own: past the deadline it is cancelled and unwinds (rollback, connection
+close) without the request waiting for it. A lost row is an ERROR line
 ``memory_access_event_write_failed`` (``error_type="deadline"`` for the
 deadline) and increments :func:`dropped_row_count`; that line is the alert
 signal for lost rows.
@@ -77,6 +79,17 @@ MAE_WRITE_DEADLINE_S = 0.5
 
 # #3165 (G9 item 3): rows lost to a failed or late write, in this process.
 _dropped_rows = 0
+
+# #3165: writes still running, held so a write cancelled at the deadline is not
+# garbage-collected while it unwinds (rollback, session close) on its own.
+_write_tasks: set[asyncio.Task[None]] = set()
+
+
+def _write_task_done(task: asyncio.Task[None]) -> None:
+    """Release a finished write; retrieve the error a detached unwind raised."""
+    _write_tasks.discard(task)
+    if not task.cancelled():
+        task.exception()  # marks it retrieved; the caller already logged the drop
 
 
 def people_level() -> PeopleLevel:
@@ -264,9 +277,23 @@ async def record_memory_access_event(
                 await db.commit()
                 break
 
+    # The write runs as its own task so the caller waits for the deadline only:
+    # asyncio.timeout() around an awaited _write() would also wait for the
+    # cancelled write to unwind (rollback, session.close()), however long that
+    # takes. Past the deadline the task is cancelled and left to unwind on its own.
+    task = asyncio.create_task(_write())
+    _write_tasks.add(task)
+    task.add_done_callback(_write_task_done)
     try:
-        async with asyncio.timeout(MAE_WRITE_DEADLINE_S):
-            await _write()
+        try:
+            done, _ = await asyncio.wait({task}, timeout=MAE_WRITE_DEADLINE_S)
+        except BaseException:
+            task.cancel()  # the caller was cancelled: so is its write
+            raise
+        if not done:
+            task.cancel()
+            raise TimeoutError
+        task.result()
     except Exception as exc:  # fail-open — never break the caller's path
         global _dropped_rows
         _dropped_rows += 1

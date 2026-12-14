@@ -331,11 +331,20 @@ class _FakeDb:
         self.committed += 1
 
 
-def _patch_get_db(stack: ExitStack, db: _FakeDb) -> None:
+def _patch_get_db(stack: ExitStack, db: _FakeDb, *, close_delay: float = 0.0) -> list[bool]:
+    """Patch ``get_db``; the returned list gets ``True`` once its teardown ends."""
+    closed: list[bool] = []
+
     async def gen():
-        yield db
+        try:
+            yield db
+        finally:
+            if close_delay:
+                await asyncio.sleep(close_delay)  # a slow rollback / session.close()
+            closed.append(True)
 
     stack.enter_context(patch("db.base.get_db", new=gen))
+    return closed
 
 
 async def _record(**overrides) -> None:
@@ -477,6 +486,47 @@ class TestDeadline:
         assert db.committed == 0
         assert error.call_args.kwargs["error_type"] == "deadline"
         assert dropped_row_count() == before + 1
+
+    @pytest.mark.asyncio
+    async def test_a_slow_teardown_does_not_extend_the_deadline(self):
+        # Cancelling the write still unwinds get_db() (rollback, session.close());
+        # the caller must not wait for that unwind (Copilot review, PR #3179).
+        db = _FakeDb(live=(WS_CURRENT,), commit_delay=5.0)
+        before = dropped_row_count()
+        with ExitStack() as stack:
+            closed = _patch_get_db(stack, db, close_delay=1.5)
+            error = stack.enter_context(patch(f"{WRITER}.logger.error"))
+            started = time.monotonic()
+            await _record()
+            elapsed = time.monotonic() - started
+            assert elapsed < 0.6 + 0.4  # not 0.5 s + the 1.5 s teardown
+            assert closed == []  # the teardown is still running, detached
+            assert error.call_args.kwargs["error_type"] == "deadline"
+            assert dropped_row_count() == before + 1
+            # The detached write is still referenced and finishes its teardown.
+            pending = set(writer._write_tasks)
+            assert pending
+            await asyncio.gather(*pending, return_exceptions=True)
+        assert closed == [True]
+        assert db.committed == 0
+        assert not (pending & writer._write_tasks)
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_caller_cancels_the_write(self):
+        db = _FakeDb(live=(WS_CURRENT,), commit_delay=5.0)
+        with ExitStack() as stack:
+            closed = _patch_get_db(stack, db)
+            stack.enter_context(patch(f"{WRITER}.logger.error"))
+            caller = asyncio.create_task(_record())
+            await asyncio.sleep(0.05)
+            pending = set(writer._write_tasks)
+            caller.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+            await asyncio.gather(*pending, return_exceptions=True)
+        assert all(t.cancelled() for t in pending)
+        assert closed == [True]
+        assert db.committed == 0
 
     @pytest.mark.asyncio
     async def test_the_caller_of_emit_returns_within_the_deadline(self):
