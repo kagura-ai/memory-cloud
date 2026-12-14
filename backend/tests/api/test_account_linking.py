@@ -52,6 +52,15 @@ from utils.datetime import utcnow
 from utils.exceptions import AuthorizationError, ConflictError, NotFoundException
 
 
+@pytest.fixture(autouse=True)
+def _providers_configured(monkeypatch):
+    """Both providers configured unless a test says otherwise: a linked provider
+    counts as a way in only while its client id is set (#3162)."""
+    from tests.auth._mfa_policy import set_providers
+
+    set_providers(monkeypatch, "google", "github")
+
+
 async def _make_user(
     db: AsyncSession,
     *,
@@ -749,6 +758,53 @@ async def test_unlink_last_provider_allowed_when_oauth_user_added_a_password(
     await svc.unlink(user_id=user.user_id, provider="google")
 
     assert await svc.list_providers(user.user_id) == []
+
+
+@pytest.mark.asyncio
+async def test_unlink_last_provider_refused_with_password_sign_in_off(
+    db_session: AsyncSession, monkeypatch
+):
+    """#3162: with password sign-in off a password is no way in, so the provider stays."""
+    from tests.auth._mfa_policy import set_password_login
+
+    set_password_login(monkeypatch, False)
+    suffix = uuid4().hex[:8]
+    user = await _make_user(db_session, suffix=suffix, password_hash="hashed")
+    svc = AccountLinkingService(db_session)
+    await svc.link(
+        user_id=user.user_id, provider="google", oauth_sub=f"g-{suffix}", email=user.email
+    )
+
+    with pytest.raises(ConflictError):
+        await svc.unlink(user_id=user.user_id, provider="google")
+
+    assert [row.provider for row in await svc.list_providers(user.user_id)] == ["google"]
+
+
+@pytest.mark.asyncio
+async def test_unlink_refused_when_only_an_unconfigured_provider_would_remain(
+    db_session: AsyncSession, monkeypatch
+):
+    """#3162: a provider whose client id is unset is no way in, so it is not a survivor."""
+    from tests.auth._mfa_policy import set_providers
+
+    set_providers(monkeypatch, "google")
+    suffix = uuid4().hex[:8]
+    user = await _make_user(db_session, suffix=suffix, auth_provider="google")
+    svc = AccountLinkingService(db_session)
+    await svc.link(
+        user_id=user.user_id, provider="google", oauth_sub=f"g-{suffix}", email=user.email
+    )
+    await svc.link(
+        user_id=user.user_id, provider="github", oauth_sub=f"h-{suffix}", email=user.email
+    )
+
+    with pytest.raises(ConflictError):
+        await svc.unlink(user_id=user.user_id, provider="google")
+
+    # The unconfigured one can go: the configured provider remains.
+    await svc.unlink(user_id=user.user_id, provider="github")
+    assert [row.provider for row in await svc.list_providers(user.user_id)] == ["google"]
 
 
 @pytest.mark.asyncio

@@ -47,7 +47,7 @@ from api.routes.me_oauth import (
 from api.routes.passkeys import Proof, _owner, _prove
 from auth.dependencies import SessionUser
 from auth.session import SESSION_COOKIE_NAME
-from auth.sign_in_policy import SessionVerdict, enforcement_mode, session_verdict
+from auth.sign_in_policy import SessionVerdict, session_verdict, verdict_needed
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
@@ -602,7 +602,7 @@ async def list_identity_links(
     # read marks that account only ("unavailable": neither flag), and the list
     # still answers. Nothing is read while the setting is off.
     verdicts: dict[str, SessionVerdict] = {}
-    if enforcement_mode() != "off":
+    if verdict_needed():
         for account_id, _account in linkable_accounts:
             verdicts[account_id] = await session_verdict(
                 auth_module._session_manager.account_identity(session_id, account_id), db
@@ -679,7 +679,7 @@ async def link_identity(
         # target is another identity of this session and is judged on its
         # own: held at the gate, asked to sign in again, a failed read, or
         # gone from the session, and it is not linked.
-        if enforcement_mode() != "off":
+        if verdict_needed():
             target = manager.account_identity(session_id, body.user_id)
             if not (await session_verdict(target, db)).full:
                 logger.warning(

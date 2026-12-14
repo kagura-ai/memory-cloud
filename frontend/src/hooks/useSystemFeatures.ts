@@ -119,3 +119,12 @@ export function useSystemFeatures(): Features | null {
 export function useSystemInfo(): SystemInfo | null {
   return useCachedSystemInfo();
 }
+
+/**
+ * #3162: password sign-in is switched off on this deployment
+ * (`PASSWORD_LOGIN_ENABLED=false`). Default ON: true only for an explicit
+ * `false`, so a loading or failed fetch keeps the password surfaces.
+ */
+export function usePasswordLoginOff(): boolean {
+  return useSystemFeatures()?.password_login === false;
+}
