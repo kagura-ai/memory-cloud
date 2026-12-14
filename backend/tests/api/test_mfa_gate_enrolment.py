@@ -91,8 +91,12 @@ def totp(monkeypatch, sessions, fernet_api_key_secret) -> SimpleNamespace:
         env.counts[key] = env.counts.get(key, 0) + 1
         return env.counts[key]
 
+    async def _delete(key):
+        env.counts.pop(key, None)
+
     monkeypatch.setattr(routes, "locked_account_state", _state)
     monkeypatch.setattr(routes, "increment_counter", _incr)
+    monkeypatch.setattr(routes, "delete_cache", _delete)
     return env
 
 
@@ -263,6 +267,21 @@ async def test_the_sixth_wrong_code_in_the_window_is_429(monkeypatch, sessions, 
     with pytest.raises(RateLimitError):
         await _enrol(totp, sid, session_user, code="000000")
     assert totp.counts == {"mfa_enroll_attempts:u-enrol": 6}
+
+
+@pytest.mark.asyncio
+async def test_a_successful_enable_clears_the_counter(monkeypatch, sessions, totp):
+    """The budget a set-up drew on is given back once it succeeds."""
+    set_policy(monkeypatch, "all")
+    sid = sessions.create_session(ENROLLER, amr="pwd")
+    session_user = sessions.get_session(sid)
+    for _ in range(4):
+        with pytest.raises(AuthenticationError):
+            await _enrol(totp, sid, session_user, code="000000")
+    assert totp.counts == {"mfa_enroll_attempts:u-enrol": 4}
+    codes = await _enrol(totp, sid, session_user)
+    assert len(codes.recovery_codes) == 8
+    assert totp.counts == {}
 
 
 def test_the_counter_is_a_fixed_window_of_its_own():
