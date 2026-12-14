@@ -27,8 +27,11 @@ the read that shows whether it took effect. A few writes are safe to repeat
 from __future__ import annotations
 
 import functools
+import json
+import re
 import secrets
 import socket
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -621,3 +624,91 @@ def _tool_exception_response(
     return describe_tool_exception(
         tool_name, exc, error=error, echo_value_error=echo_value_error
     ).response()
+
+
+# ============================================================================
+# #3172: one log line per error result
+# ============================================================================
+
+# Level rule for ``mcp_tool_error``: info when the caller caused the error
+# (invalid or missing argument, not found, refused, over a limit), warning when
+# the server failed. A server failure is an envelope that carries a ``cause``
+# (``describe_tool_exception`` adds one to every server failure, also under a
+# handler's legacy ``<tool>_error`` code), one of the codes below that handlers
+# and the public endpoint return for their own failures, any ``*_unavailable``
+# code (a dependency could not be used), or a code that cannot be read (an
+# envelope the server built wrong). Everything else is a caller error.
+_SERVER_FAILURE_CODES = frozenset(
+    {
+        CAUSE_INTERNAL_ERROR,
+        CAUSE_TIMEOUT,
+        CAUSE_SERVICE_UNAVAILABLE,
+        "server_error",
+        "db_error",
+        "unknown",
+    }
+)
+_SERVER_FAILURE_CAUSES = frozenset({CAUSE_INTERNAL_ERROR, CAUSE_TIMEOUT, CAUSE_SERVICE_UNAVAILABLE})
+
+# An error code as the envelopes write them. Anything else is logged as
+# ``unknown``, so the line never carries text that is not a code.
+_LOGGABLE_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+
+def is_server_failure_code(code: str, *, cause: object) -> bool:
+    """Whether an error result reports a server failure (warning) or a caller error (info).
+
+    Args:
+        code: The envelope's ``error`` code (``"unknown"`` when unreadable).
+        cause: The envelope's ``cause``, or ``None`` when it has none.
+    """
+    return (
+        cause in _SERVER_FAILURE_CAUSES
+        or code in _SERVER_FAILURE_CODES
+        or code.endswith("_unavailable")
+    )
+
+
+def _envelope_code(result: Sequence[Any]) -> tuple[str, object]:
+    """The error code and ``cause`` of a one-item error envelope; ``"unknown"`` if unreadable."""
+    try:
+        payload = json.loads(result[0].text)
+    except Exception:  # noqa: BLE001 - logging must never change the reply
+        return "unknown", None
+    if not isinstance(payload, dict):
+        return "unknown", None
+    code = payload.get("error")
+    if not isinstance(code, str) or not _LOGGABLE_CODE.fullmatch(code):
+        return "unknown", payload.get("cause")
+    return code, payload.get("cause")
+
+
+def log_tool_error(tool_name: object, result: Sequence[Any], *, profile: str | None) -> None:
+    """Write the ``mcp_tool_error`` line for a ``tools/call`` result flagged ``isError``.
+
+    Called once per result, where the transports send it (``_tool_call_result``),
+    so no error path can skip it; a success result writes nothing. The line
+    carries the tool name (``"unknown"`` for a name the registry does not hold:
+    the client chose it), the envelope's error code and the URL's tool profile
+    when the caller has one. Never arguments, messages, ids or other user data.
+    The lines the error paths write themselves (``mcp_tool_refused``,
+    ``mcp_tool_failed`` …) stay.
+
+    Args:
+        tool_name: ``params.name`` as sent (client-supplied).
+        result: The tool result content.
+        profile: The tool profile label, or ``None`` to leave the field out.
+    """
+    if getattr(result, "is_error", False) is not True:
+        return
+    code, cause = _envelope_code(result)
+    fields: dict[str, Any] = {
+        "tool": tool_name if is_known_tool(tool_name) else "unknown",
+        "error": code,
+    }
+    if profile is not None:
+        fields["profile"] = profile
+    if is_server_failure_code(code, cause=cause):
+        logger.warning("mcp_tool_error", **fields)
+    else:
+        logger.info("mcp_tool_error", **fields)
