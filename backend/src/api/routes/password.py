@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.routes import auth as auth_module
 from auth.dependencies import SessionUser
 from auth.session import SESSION_COOKIE_NAME
+from auth.sign_in_policy import require_password_login
 from db.base import get_db
 from db.redis import increment_counter
 from services.email_service import redact_recipient
@@ -59,7 +60,14 @@ from utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-router = APIRouter(prefix="/auth/password", tags=["authentication"])
+# #3162: ``PASSWORD_LOGIN_ENABLED=false`` refuses the emailed password links
+# (403 ``AUTH-312``) before anything is read: a link sent earlier must not set
+# a password nobody can sign in with. Settings only (no database parameter).
+router = APIRouter(
+    prefix="/auth/password",
+    tags=["authentication"],
+    dependencies=[Depends(require_password_login)],
+)
 me_router = APIRouter(prefix="/me/password", tags=["account-password"])
 
 # Rate limits (fixed windows, via ``increment_counter``). A Redis outage lets
@@ -280,7 +288,12 @@ async def setup_password(
 # ---------------------------------------------------------------------------
 
 
-@me_router.post("/setup-request", status_code=202, response_model=PasswordSetupRequestedResponse)
+@me_router.post(
+    "/setup-request",
+    status_code=202,
+    response_model=PasswordSetupRequestedResponse,
+    dependencies=[Depends(require_password_login)],
+)
 async def request_password_setup(
     request: Request,
     user: SessionUser,

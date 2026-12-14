@@ -73,9 +73,12 @@ from auth.sign_in_policy import (
     enforcement_mode,
     enrolment_route_allows,
     load_account_state,
+    password_login_enabled,
     policy_unavailable_error,
+    require_password_login,
     session_verdict,
     sign_in_plan,
+    verdict_needed,
 )
 from auth.totp import verify_totp
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
@@ -852,7 +855,7 @@ async def _maybe_link_redirect(
             # completes on a public path, so the pinned identity's verdict is
             # taken again here, under the lock. Not full (held at the gate,
             # asked to sign in again, or the read failed): nothing is attached.
-            if enforcement_mode() != "off":
+            if verdict_needed():
                 pinned = _session_manager.account_identity(expected_session, user_id)
                 if not (await session_verdict(pinned, db)).full:
                     await db.rollback()
@@ -1869,9 +1872,10 @@ async def _session_may_add_account(active: dict[str, Any] | None) -> bool:
     An account is added only from a session whose active identity is full
     under the sign-in policy: a session held at the gate (or asked to sign in
     again, or whose check failed) must not gain an account through the
-    public callback. With the mode off this reads settings only.
+    public callback. With the mode off and password sign-in on this reads
+    settings only.
     """
-    if enforcement_mode() == "off":
+    if not verdict_needed():
         return True
     verdict = await session_verdict(active)
     if verdict.full:
@@ -4148,9 +4152,13 @@ async def _open_password_session(user: User, fingerprint: str | None, *, amr: Se
 
 @router.get("/config")
 async def get_auth_config():
-    """Get authentication configuration (public)."""
+    """Get authentication configuration (public).
+
+    ``password_login_enabled`` is ``PASSWORD_LOGIN_ENABLED`` (#3162): the web
+    UI hides the password form and the forgot-password link when it is false.
+    """
     return AuthConfigResponse(
-        password_login_enabled=True,
+        password_login_enabled=password_login_enabled(),
         google_oauth_enabled=bool(os.getenv("GOOGLE_CLIENT_ID")),
         github_oauth_enabled=bool(os.getenv("GITHUB_CLIENT_ID")),
     )
@@ -4170,7 +4178,11 @@ async def password_login(
     an unknown identifier costs the same bcrypt work as a wrong password.
     Failures count per resolved account, or per normalized identifier when
     nothing resolves.
+
+    ``PASSWORD_LOGIN_ENABLED=false`` (#3162): 403 ``AUTH-312`` before any
+    lookup, password check or attempt budget.
     """
+    require_password_login()
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Session manager not initialized")
 
@@ -4255,7 +4267,12 @@ async def mfa_verify(
     request: Request,
     return_to: str | None = Query(None),
 ):
-    """Verify TOTP code and create session."""
+    """Verify TOTP code and create session.
+
+    ``PASSWORD_LOGIN_ENABLED=false`` (#3162): 403 ``AUTH-312`` first, so a
+    pending step issued before the restart cannot finish.
+    """
+    require_password_login()
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Session manager not initialized")
 

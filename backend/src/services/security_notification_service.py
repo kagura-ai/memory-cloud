@@ -676,7 +676,19 @@ def render_security_notification(
         ]
 
     lines.append("Wasn't you?")
-    if event in _LOCKOUT_EVENTS:
+    # #3162: with password sign-in switched off there is no "Forgot
+    # password?" to point at; the owner secures the provider account, reviews
+    # the sign-in methods and asks the operator.
+    password_login = get_settings().password_login_enabled
+    if not password_login:
+        lines += [
+            "If you sign in with Google or GitHub, secure that account first — its",
+            "password and its sessions. Then review your sign-in methods (passkeys",
+            "and connected Google / GitHub accounts) on your profile page, and your",
+            "keys and apps under Integrations > API Keys and OAuth Apps in your",
+            "workspace. Remove anything you do not recognize:",
+        ]
+    elif event in _LOCKOUT_EVENTS:
         lines += [
             "Then someone else may know your password. Change it from your profile page",
             'once you can sign in, or use "Forgot password?" on the sign-in page (a',
@@ -706,9 +718,19 @@ def render_security_notification(
         "",
         f"  {profile_page_url}",
         "",
-        "Type the address yourself or use a bookmark if you prefer. If you cannot",
-        'sign in, use "Forgot password?" on the sign-in page to reset your',
-        "password. We never ask for your password or keys by email.",
+        *(
+            [
+                "Type the address yourself or use a bookmark if you prefer. If you cannot",
+                'sign in, use "Forgot password?" on the sign-in page to reset your',
+                "password. We never ask for your password or keys by email.",
+            ]
+            if password_login
+            else [
+                "Type the address yourself or use a bookmark if you prefer. If you cannot",
+                "sign in, ask the administrator of this service. We never ask for your",
+                "password or keys by email.",
+            ]
+        ),
         "",
         "You receive this notice for every security-sensitive change to your",
         "account and every sign-in from an unrecognized device; it cannot be",

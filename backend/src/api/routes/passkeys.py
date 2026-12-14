@@ -43,7 +43,12 @@ from api.routes import auth
 from auth.dependencies import SessionUser
 from auth.password import verify_password
 from auth.session import SESSION_COOKIE_NAME, browser_cookie_attrs, session_amr
-from auth.sign_in_policy import enforcement_mode, locked_account_state, refuses_enrolment
+from auth.sign_in_policy import (
+    enforcement_mode,
+    locked_account_state,
+    refuses_enrolment,
+    require_password_login,
+)
 from config.settings import get_settings
 from db.base import get_db
 from db.redis import get_redis_client, increment_counter
@@ -587,7 +592,10 @@ async def second_step_options(
     spend the owner's passkey counter. Every passkey is discoverable
     (``register_options`` requires a resident key), so the browser offers it
     without a list; one of another account is refused at verify.
+
+    ``PASSWORD_LOGIN_ENABLED=false``: 403 ``AUTH-312`` first.
     """
+    require_password_login()
     ip = auth._login_client_ip(request)
     if await increment_counter(f"webauthn_options:{ip}", ttl=60) > 60:
         raise RateLimitError("Too many sign-in requests")
@@ -620,7 +628,11 @@ async def second_step_verify(
     The same pending step as ``POST /auth/mfa/verify``, the same budget and
     the same single-use guard: a token completes once, by either factor.
     Answers ``{"redirect_url": ...}`` and sets the session cookie.
+
+    ``PASSWORD_LOGIN_ENABLED=false``: 403 ``AUTH-312`` first, so a pending
+    step issued before the restart cannot finish.
     """
+    require_password_login()
     if not auth._session_manager:
         raise AuthenticationError("Invalid or expired MFA session")
     token = body.mfa_session_token
