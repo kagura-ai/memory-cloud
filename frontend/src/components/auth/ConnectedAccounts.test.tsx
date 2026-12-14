@@ -42,6 +42,12 @@ vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ user: mockUser }),
 }));
 
+// #3162: the deployment's password switch (absent = on).
+let passwordLoginOff = false;
+vi.mock("@/hooks/useSystemFeatures", () => ({
+  usePasswordLoginOff: () => passwordLoginOff,
+}));
+
 const mockToast = vi.fn();
 vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: mockToast }),
@@ -79,6 +85,7 @@ vi.mock("@/lib/auth/passkeys", () => ({
 
 beforeEach(() => {
   mockUser = { auth_method: "password", auth_provider: null };
+  passwordLoginOff = false;
   mockToast.mockClear();
   mockApiGet.mockReset();
   mockApiPost.mockReset();
@@ -366,6 +373,26 @@ describe("ConnectedAccounts — disconnect", () => {
   it("disables Disconnect (with a hint) when the provider is the only sign-in method", async () => {
     // OAuth-only user with a single linked provider must keep it.
     mockUser = { auth_method: "oauth", auth_provider: "google" };
+    mockApiGet.mockResolvedValueOnce({
+      providers: [{ provider: "google" }],
+    });
+
+    render(<ConnectedAccounts />);
+
+    const disconnectBtn = await screen.findByRole("button", {
+      name: /^disconnectButton\|google$/,
+    });
+    expect((disconnectBtn as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("lastMethodHint")).toBeTruthy();
+  });
+
+  it("disables Disconnect of the last provider while password sign-in is off (#3162)", async () => {
+    passwordLoginOff = true;
+    mockUser = {
+      auth_method: "oauth",
+      auth_provider: "google",
+      has_password: true,
+    };
     mockApiGet.mockResolvedValueOnce({
       providers: [{ provider: "google" }],
     });

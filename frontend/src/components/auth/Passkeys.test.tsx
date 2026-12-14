@@ -611,4 +611,12 @@ describe("password sign-in switched off (#3162)", () => {
       await screen.findByRole("button", { name: "setupPassword" }),
     ).toBeEnabled();
   });
+
+  it("keeps the only passkey of an account with a password: it is no way in", async () => {
+    user.has_password = true;
+    render(<PasskeySettings onAvailabilityChange={vi.fn()} />);
+    const remove = await screen.findByRole("button", { name: "remove" });
+    expect(remove).toBeDisabled();
+    expect(remove).toHaveAccessibleDescription("onlyKeyAddAnother");
+  });
 });

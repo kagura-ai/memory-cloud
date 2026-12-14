@@ -46,6 +46,7 @@ from auth.session import SESSION_COOKIE_NAME, browser_cookie_attrs, session_amr
 from auth.sign_in_policy import (
     enforcement_mode,
     locked_account_state,
+    password_login_enabled,
     refuses_enrolment,
     require_password_login,
 )
@@ -724,7 +725,8 @@ async def remove_passkey(
     key = next((k for k in keys if k.id == key_id), None)
     if not key:
         raise NotFoundException("Passkey")
-    if len(keys) == 1 and not account.password_hash:
+    # A password is a way back in only while password sign-in is on (#3162).
+    if len(keys) == 1 and not (account.password_hash and password_login_enabled()):
         has_provider = await db.scalar(
             select(UserOAuthProvider.id)
             .where(UserOAuthProvider.user_id == account.user_id)
@@ -732,11 +734,14 @@ async def remove_passkey(
         )
         if not has_provider:
             raise ConflictError("Cannot remove the only remaining sign-in method")
-        raise AuthorizationError(
-            "Set up a password using the email link in Profile > Password, then "
-            "enter it in Profile > Passkeys to remove this key. You can also add "
-            "a different passkey and use it to confirm removal."
-        )
+        # With password sign-in off, a password still proves this removal (it
+        # is not a sign-in); the provider is the way back in.
+        if not account.password_hash:
+            raise AuthorizationError(
+                "Set up a password using the email link in Profile > Password, then "
+                "enter it in Profile > Passkeys to remove this key. You can also add "
+                "a different passkey and use it to confirm removal."
+            )
     await _prove(db, account, request, body, f"remove:{key_id}", excluding=key_id)
     await db.delete(key)
     _audit(db, account, SecurityEvent.PASSKEY_REMOVED)

@@ -752,6 +752,27 @@ async def test_unlink_last_provider_allowed_when_oauth_user_added_a_password(
 
 
 @pytest.mark.asyncio
+async def test_unlink_last_provider_refused_with_password_sign_in_off(
+    db_session: AsyncSession, monkeypatch
+):
+    """#3162: with password sign-in off a password is no way in, so the provider stays."""
+    from tests.auth._mfa_policy import set_password_login
+
+    set_password_login(monkeypatch, False)
+    suffix = uuid4().hex[:8]
+    user = await _make_user(db_session, suffix=suffix, password_hash="hashed")
+    svc = AccountLinkingService(db_session)
+    await svc.link(
+        user_id=user.user_id, provider="google", oauth_sub=f"g-{suffix}", email=user.email
+    )
+
+    with pytest.raises(ConflictError):
+        await svc.unlink(user_id=user.user_id, provider="google")
+
+    assert [row.provider for row in await svc.list_providers(user.user_id)] == ["google"]
+
+
+@pytest.mark.asyncio
 async def test_unlink_last_provider_refused_for_password_primary_without_hash(
     db_session: AsyncSession,
 ):

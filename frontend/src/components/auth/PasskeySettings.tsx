@@ -85,7 +85,9 @@ export default function PasskeySettings({
       user?.email &&
       !user.email.toLowerCase().endsWith("@local"),
   );
-  const needsRemovalMethod = !hasPassword && keys.length === 1;
+  // #3162: with password sign-in off a password is no way back in.
+  const needsRemovalMethod =
+    (!hasPassword || passwordLoginOff) && keys.length === 1;
   if (!supported) return null;
   function showError(description: string) {
     toast({ title: tCommon("error"), description, variant: "destructive" });

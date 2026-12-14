@@ -26,6 +26,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth.sign_in_policy import password_login_enabled
 from config.settings import get_settings
 from models.auth import AuditLog, User, UserOAuthProvider, WebAuthnCredential
 from utils.datetime import utcnow
@@ -165,8 +166,10 @@ class AccountLinkingService:
             raise NotFoundException("OAuth provider", resource_id=provider)
 
         # #1678: any account with a password can sign in with it (by login id
-        # or verified email), whatever its original ``auth_method``.
-        has_password = user.password_hash is not None
+        # or verified email), whatever its original ``auth_method``; while
+        # password sign-in is on (#3162), as with it off the password is no
+        # way in.
+        has_password = user.password_hash is not None and password_login_enabled()
         # As of #938 the ensure_user legacy ``users.user_id``-as-sub fallback is
         # gone (the e37_517 backfill saturated — a prod probe confirmed 0
         # un-migrated google/github users), so every usable OAuth sign-in method
