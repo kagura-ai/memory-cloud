@@ -188,6 +188,7 @@ class TestValueRule:
             (None, "unknown"),
             ("", "unknown"),
             ("google-123", "user"),
+            ("anonymous", "anonymous"),
             (ADDRESS, "user"),
         ],
     )
@@ -227,6 +228,12 @@ class TestAllowLists:
 
     def test_access_event_metadata_kinds(self) -> None:
         assert set(MAE_METADATA_KEYS.values()) <= env.KINDS
+
+    @pytest.mark.parametrize("action", sorted(env.CLOSED_VALUE_KEYS))
+    def test_closed_value_keys_are_answered_by_the_catalog(self, action: str) -> None:
+        keys = set(env.CLOSED_VALUE_KEYS[action])
+        assert keys <= AUDIT_ACTIONS[action].metadata_keys
+        assert not keys & set(env.ENVELOPE_METADATA_KEYS[action])
 
     def test_export_read_action_is_in_the_catalog(self) -> None:
         spec = AUDIT_ACTIONS[AUDIT_EXPORT_READ_ACTION]
@@ -331,6 +338,114 @@ class TestAuditLogMapping:
             audit_row(action="agent_registered", user_metadata={"via": "mcp"})
         )
         assert event["credential"]["kind"] == "unknown"
+
+
+class TestSignInRows:
+    """#3164: sign-in rows carry ids, enum values and the window; never the
+    identifier hash, the address, the IP address or the user agent."""
+
+    def test_anonymous_failure(self) -> None:
+        identifier_hash = "ab" * 32
+        event = env.audit_log_event(
+            audit_row(
+                action="sign_in_failed",
+                user_id="anonymous",
+                user_email="self-service",
+                resource="sign_in:password",
+                new_value_hash=identifier_hash,
+                user_metadata={
+                    "method": "password",
+                    "reason": "invalid_credentials",
+                    "count": 3,
+                    "window_start": "2026-12-01T09:30:00Z",
+                    "last_at": "2026-12-01T09:31:00Z",
+                },
+                ip_address="192.0.2.1",
+                user_agent="Browser/1.0",
+            )
+        )
+        assert event["actor"] == {"kind": "anonymous", "id": None}
+        assert event["target"]["type"] == "sign_in"
+        assert event["target"]["id"] == "password"
+        assert event["category"] == "sign_in"
+        assert event["details"] == {
+            "method": "password",
+            "reason": "invalid_credentials",
+            "count": 3,
+            "window_start": "2026-12-01T09:30:00Z",
+            "last_at": "2026-12-01T09:31:00Z",
+        }
+        serialized = line(event)
+        for left_out in (identifier_hash, "self-service", "192.0.2.1", "Browser/1.0"):
+            assert left_out not in serialized
+        env.AuditEvent.model_validate(event)
+
+    def test_reason_outside_the_vocabulary_is_dropped(self) -> None:
+        event = env.audit_log_event(
+            audit_row(
+                action="sign_in_failed",
+                resource="sign_in:password",
+                user_metadata={"method": "password", "reason": "typed by someone"},
+            )
+        )
+        assert "reason" not in event["details"]
+
+    def test_reason_only_for_failed_sign_ins(self) -> None:
+        event = env.audit_log_event(
+            audit_row(action="account_erasure", user_metadata={"reason": "invalid_credentials"})
+        )
+        assert "reason" not in event["details"]
+
+    def test_account_success(self) -> None:
+        event = env.audit_log_event(
+            audit_row(
+                action="sign_in_succeeded",
+                user_id="google-123",
+                user_email="self-service",
+                resource="sign_in:device_flow",
+                user_metadata={"method": "device_flow", "client_id": "client-1", "held": True},
+            )
+        )
+        assert event["actor"] == {"kind": "user", "id": "google-123"}
+        assert event["details"] == {"method": "device_flow", "client_id": "client-1", "held": True}
+
+    def test_token_issued_targets_the_client(self) -> None:
+        event = env.audit_log_event(
+            audit_row(
+                action="oauth_token_issued",
+                user_id="google-123",
+                resource="oauth_client:client-1",
+                user_metadata={"client_id": "client-1", "grant_type": "refresh_token"},
+            )
+        )
+        assert event["target"]["type"] == "oauth_client"
+        assert event["target"]["id"] == "client-1"
+        assert event["details"] == {"client_id": "client-1", "grant_type": "refresh_token"}
+
+    def test_rejected_credential(self) -> None:
+        credential_hash = "cd" * 32
+        event = env.audit_log_event(
+            audit_row(
+                action="credential_rejected",
+                user_id="anonymous",
+                resource="credential:api_key",
+                new_value_hash=credential_hash,
+                user_metadata={
+                    "method": "api_key",
+                    "surface": "mcp",
+                    "count": 1,
+                    "window_start": "2026-12-01T09:30:00Z",
+                    "last_at": "2026-12-01T09:30:00Z",
+                    "overflow": True,
+                },
+            )
+        )
+        assert event["actor"]["kind"] == "anonymous"
+        assert event["target"]["type"] == "credential"
+        assert event["target"]["id"] == "api_key"
+        assert event["details"]["surface"] == "mcp"
+        assert event["details"]["overflow"] is True
+        assert credential_hash not in line(event)
 
 
 class TestRoleActions:

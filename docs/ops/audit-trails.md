@@ -179,6 +179,13 @@ credentials, which are stored without an account) through `GET /api/v1/me/sign-i
 session: the last 30 days, newest first, pages of at most 100. Anonymous rows
 are never listed, not even those whose hash matches the owner's address.
 
+**Export.** The [export](#export) of `audit_logs` carries the metadata above
+(a failed sign-in's `reason` only when it is one of the values listed) and
+the target `sign_in` with the method, `oauth_client` with the client id or
+`credential` with the credential kind. An anonymous row's actor is
+`{"kind": "anonymous", "id": null}`; its keyed hash, `user_email`, the IP
+address and the user agent are not exported.
+
 **Erasure.** The account's own sign-in rows go through the erasure like every
 row of the account (pseudonymized `user_id`, IP address and user agent
 cleared). Anonymous failed attempts whose keyed hash is that of one of the
@@ -360,7 +367,7 @@ Every exported line is one JSON object (schema `kagura-audit-event/1`):
 | `id` | The row's id in its trail, as text (`(trail, id)` is unique) |
 | `occurred_at` | UTC, ISO 8601 with `Z` |
 | `workspace_id` | The workspace, or null (an `audit_logs` row with no workspace) |
-| `actor` | `kind` (`user`, `operator`, `system`, `audit_reader`, `cli`, `unknown`) and `id` |
+| `actor` | `kind` (`user`, `operator`, `system`, `audit_reader`, `cli`, `anonymous`, `unknown`) and `id` (none for `anonymous`, a sign-in attempt that named no account) |
 | `credential` | `kind` (`session`, `api_key`, `oauth`, an operation history principal kind, `cli`, `unknown` or null), `id` (an API key prefix or public credential id), `client_id`, `agent_id` |
 | `target` | `type` (the resource type, the operation history target type, `context` or `memory`), `id`, `context_id`, `memory_id` |
 | `operation` | The `audit_logs` action or the operation |
@@ -401,7 +408,8 @@ apart from `query_hash`: a search for an address does not share its first 16
 hex with that address's `h:` id. Keys
 that hold an address, a name or a typed reason (`promoted_by`, `demoted_by`,
 `initiated_by_email`, `name`, `renamed_from`, `reason`, `aborted_reason`) and
-client-supplied tokens (`run_id`, `issuer`) are never exported, and a value is
+client-supplied tokens (`run_id`, `issuer`) are never exported (a failed
+sign-in's `reason` is, when it is one of the values its writer picks), and a value is
 kept only when it has the kind its key expects (an id, a list of ids, an enum
 value, a number, a boolean or a time). Addresses, IP addresses and user agents
 stay readable through `GET /api/v1/admin/audit-logs`.
