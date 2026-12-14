@@ -727,14 +727,15 @@ async def memory_cloud_exception_handler(
     request: Request, exc: MemoryCloudException
 ) -> JSONResponse:
     """Handle MemoryCloudException."""
-    log = {"warning": logger.warning, "info": logger.info}.get(exc.log_level, logger.error)
-    log(
-        "exception_occurred",
-        error=exc.error_code,
-        message=exc.message,
-        status_code=exc.status_code,
-        path=request.url.path,
-    )
+    if not exc.logged:
+        log = {"warning": logger.warning, "info": logger.info}.get(exc.log_level, logger.error)
+        log(
+            "exception_occurred",
+            error=exc.error_code,
+            message=exc.message,
+            status_code=exc.status_code,
+            path=request.url.path,
+        )
 
     # CWE-639 defense in depth: deny-class exceptions carry log-only
     # ``reason`` on a private attribute and must never leak forensics

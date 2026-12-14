@@ -467,3 +467,33 @@ async def test_the_verdict_on_a_passed_session_reads_the_real_rows(db_session, m
     await db_session.commit()
     assert (await session_verdict(identity, db_session)).verdict == "reauth"
     assert (await session_verdict({**identity, "amr": "passkey"}, db_session)).verdict == "full"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_provider_link_read_refuses_and_leaves_the_session_usable(
+    db_session, monkeypatch
+):
+    """The provider-link read runs in a SAVEPOINT too, and a failure refuses the link."""
+    import structlog
+
+    from auth.sign_in_policy import provider_link_refusal
+
+    set_policy(monkeypatch, "all")
+    user = await _account(db_session, password_hash="h")
+    locked = await db_session.scalar(
+        select(User).where(User.user_id == user.user_id).with_for_update()
+    )
+    assert locked is not None
+
+    async def _failing(db, user_id, mode):
+        await db.execute(text("SELECT 1 / 0"))
+
+    monkeypatch.setattr(sign_in_policy, "load_account_state", _failing)
+    with structlog.testing.capture_logs() as logs:
+        assert await provider_link_refusal(db_session, locked) == "policy_unavailable"
+    assert [e["event"] for e in logs] == ["sign_in_policy_read_failed"]
+
+    # The caller's next statement on the same session still works.
+    again = await db_session.scalar(select(User.user_id).where(User.user_id == user.user_id))
+    assert again == user.user_id
+    await db_session.rollback()

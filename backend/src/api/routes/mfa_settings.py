@@ -19,7 +19,7 @@ from auth.session import SESSION_COOKIE_NAME, session_amr
 from auth.sign_in_policy import enforcement_mode, locked_account_state, refuses_enrolment
 from auth.totp import generate_totp_secret, get_provisioning_uri, verify_totp
 from db.base import get_db
-from db.redis import increment_counter
+from db.redis import delete_cache, increment_counter
 from models.auth import AuditLog, User
 from services.password_account_service import credential_fingerprint
 from services.security_notification_service import SecurityEvent, schedule_security_notification
@@ -41,7 +41,8 @@ router = APIRouter(prefix="/auth/mfa", tags=["authentication"])
 # #3162: confirming a TOTP set-up counts on a fixed window of its own, not on
 # the sign-in budget wrong passwords spend: the code belongs to a secret this
 # session was just shown, and a session held at the gate must always be able
-# to enrol.
+# to enrol. A successful set-up clears it, as it cleared the sign-in budget
+# it drew on before.
 _ENROLL_ATTEMPTS_KEY = "mfa_enroll_attempts:{user_id}"
 _ENROLL_ATTEMPTS = 5
 _ENROLL_WINDOW_SECONDS = 300
@@ -206,6 +207,9 @@ async def enable_mfa(
     account.totp_enabled = True
     await asyncio.to_thread(manager._redis.delete, key)
     await _commit_change(account, db, request, tasks, SecurityEvent.MFA_ENABLED)
+    # The set-up succeeded: give back the budget it drew on (a failed delete
+    # is logged by ``delete_cache`` and only leaves the window to expire).
+    await delete_cache(attempts_key)
     if first_factor and session_amr(user) == "pwd":
         # The session that set up the account's first factor is upgraded, by
         # the locked row's id (not by whichever account is active now). A

@@ -736,3 +736,45 @@ async def test_the_mcp_cookie_reader_does_no_io_with_the_mode_off(monkeypatch, m
     no_policy_db(monkeypatch)
     sid = manager.create_session(GATED, amr="pwd")
     assert await _verify_session_cookie(f"{SESSION_COOKIE_NAME}={sid}".encode()) == "u-gated"
+
+
+# --- one log line per refusal ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("gate", "status", "code", "expected"),
+    [
+        # The policy's own line at info carries the verdict and the method;
+        # the exception handler adds none.
+        ("enrol", 403, "AUTH-311", [("mfa_gate_refused", "info")]),
+        ("reauth", 401, "AUTH-313", [("mfa_gate_refused", "info")]),
+        # A failed read: the handler's line only.
+        ("unavailable", 503, "AUTH-304", [("exception_occurred", "error")]),
+    ],
+)
+def test_a_refusal_is_logged_once(gate, status, code, expected):
+    import structlog
+
+    from api.main import memory_cloud_exception_handler
+    from auth.sign_in_policy import RequestCheck, SessionVerdict, refuse_gated_request
+
+    probe = FastAPI()
+    probe.add_exception_handler(MemoryCloudException, memory_cloud_exception_handler)  # type: ignore[arg-type]
+
+    @probe.get("/probe")
+    async def _probe(request: Request) -> dict:
+        request.state.mfa_gate = gate
+        request.state.mfa_check = RequestCheck(
+            verdict=SessionVerdict(gate),  # type: ignore[arg-type]
+            amr="pwd",
+            amr_recorded=True,
+            admitted=False,
+        )
+        refuse_gated_request(request)
+        return {}
+
+    client = TestClient(probe, raise_server_exceptions=False)
+    with structlog.testing.capture_logs() as logs:
+        response = client.get("/probe")
+    assert (response.status_code, response.json()["error"]) == (status, code)
+    assert [(e["event"], e["log_level"]) for e in logs] == expected

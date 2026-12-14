@@ -1574,7 +1574,7 @@ reports `mfa_enrolment_required`, `mfa_enforced` (the account is in scope) and
 
 **Sessions at switch-on.** How a session was opened is recorded from version
 0.203.0 on. This setting, and the rule that setting up a first second step
-upgrades the session it was set up in, come with a later release. When the
+upgrades the session it was set up in, come with version 0.204.0. When the
 setting is turned on, existing sessions are judged on their next request:
 
 - Out of scope: nothing changes.
@@ -1596,8 +1596,8 @@ setting is turned on, existing sessions are judged on their next request:
      account gets on every version until the setting is on; adding a passkey
      does not sign the account's other sessions out;
   3. the session was opened with the password alone on 0.203.x and the second
-     step was set up **from that same session**, before the upgrade to the
-     release that adds this setting.
+     step was set up **from that same session**, before the upgrade to
+     0.204.0.
 - A browser session that holds several accounts: when the active one must
   sign in again, the web UI signs only that account out of the browser session
   and continues as another account it holds. Signing that account in again
@@ -1609,16 +1609,16 @@ setting is turned on, existing sessions are judged on their next request:
 - Setting the value in the same restart as the upgrade is safe; it only means
   more people sign in again.
 
-A second step set up on the release that adds this setting or later upgrades
-the session it was set up in, so that session is not asked to sign in again.
-The upgrade fails safe: if it cannot be written, the session signs in again.
+A second step set up on version 0.204.0 or later upgrades the session it was
+set up in, so that session is not asked to sign in again. The upgrade fails
+safe: if it cannot be written, the session signs in again.
 
 **Rollout.**
 
 1. Upgrade with `REQUIRE_MFA_FOR_PASSWORD` unset.
-2. Tell the people in scope. They set up a second step from Profile; on this
-   release the session they do it in is not asked to sign in again. Review the
-   API keys, grants, identity links and providers of the accounts in scope.
+2. Tell the people in scope. They set up a second step from Profile; from
+   0.204.0 on the session they do it in is not asked to sign in again. Review
+   the API keys, grants, identity links and providers of the accounts in scope.
 3. Set `admins` or `all` and restart every API process.
 
 **Recovery with the setting on.**
