@@ -238,6 +238,14 @@ def encode_cursor(trail: Trail, at: datetime, id: int | UUID) -> str:
     return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
 
 
+# The range of the id column the cursor id is bound to: ``audit_logs.id`` is
+# INTEGER, ``memory_access_events.id`` BIGINT (``operation_history`` ids are UUIDs).
+_ID_RANGES: dict[str, tuple[int, int]] = {
+    "audit_logs": (-(2**31), 2**31 - 1),
+    "access_events": (-(2**63), 2**63 - 1),
+}
+
+
 def _cursor_error() -> ValidationError:
     return ValidationError("cursor is not a cursor of this export", field="cursor")
 
@@ -262,12 +270,16 @@ def decode_cursor(value: str, trail: Trail, *, start: datetime | None = None) ->
         raise _cursor_error()
     try:
         at = datetime.fromisoformat(parsed[2])
+        if at.tzinfo is None:
+            raise _cursor_error()
+        at = at.astimezone(UTC)
         row_id: int | UUID = UUID(parsed[3]) if trail == "operation_history" else int(parsed[3])
-    except ValueError:
+    except (ValueError, OverflowError):
         raise _cursor_error() from None
-    if at.tzinfo is None:
-        raise _cursor_error()
-    at = at.astimezone(UTC)
+    if isinstance(row_id, int):
+        low, high = _ID_RANGES[trail]
+        if not low <= row_id <= high:
+            raise _cursor_error()
     if start is not None and at < _aware(start):
         raise _cursor_error()
     return Cursor(trail=trail, at=at, id=row_id)

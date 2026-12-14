@@ -9,6 +9,8 @@ test.
 
 from __future__ import annotations
 
+import base64
+import json
 import random
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -340,6 +342,34 @@ class TestValidation:
         history = audit_export.encode_cursor("operation_history", at, uid)
         assert audit_export.decode_cursor(history, "operation_history").id == uid
         assert len(history) <= audit_export.MAX_CURSOR_CHARS
+
+    @pytest.mark.parametrize(
+        ("trail", "at", "row_id"),
+        [
+            # astimezone overflows past year 1 / 9999
+            ("audit_logs", "0001-01-01T00:00:00+05:00", "1"),
+            ("audit_logs", "9999-12-31T23:00:00-05:00", "1"),
+            # outside INTEGER (audit_logs.id) / BIGINT (memory_access_events.id)
+            ("audit_logs", "2001-01-01T00:00:00+00:00", str(2**31)),
+            ("audit_logs", "2001-01-01T00:00:00+00:00", str(-(2**31) - 1)),
+            ("access_events", "2001-01-01T00:00:00+00:00", str(2**63)),
+            ("access_events", "2001-01-01T00:00:00+00:00", "9" * 40),
+        ],
+    )
+    def test_out_of_range_cursor_is_a_validation_error(
+        self, trail: str, at: str, row_id: str
+    ) -> None:
+        raw = json.dumps([audit_export.CURSOR_VERSION, trail, at, row_id]).encode()
+        cursor = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+        with pytest.raises(ValidationError):
+            audit_export.decode_cursor(cursor, trail)  # type: ignore[arg-type]
+
+    def test_cursor_at_the_id_limits_decodes(self) -> None:
+        at = datetime(2001, 1, 1, tzinfo=UTC)
+        top = audit_export.encode_cursor("audit_logs", at, 2**31 - 1)
+        assert audit_export.decode_cursor(top, "audit_logs").id == 2**31 - 1
+        big = audit_export.encode_cursor("access_events", at, 2**63 - 1)
+        assert audit_export.decode_cursor(big, "access_events").id == 2**63 - 1
 
     async def test_cursor_at_or_past_the_end_yields_nothing(
         self, maker: async_sessionmaker, day: datetime
