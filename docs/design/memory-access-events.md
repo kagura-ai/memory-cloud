@@ -141,9 +141,14 @@ CREATE TABLE memory_access_events (
     query_hash         VARCHAR(64) NULL,             -- HMAC-SHA256 of query text (dedicated key, see Privacy rules);
                                                      -- raw query NEVER stored
     event_metadata     JSONB NULL,
+    -- #3165 (f82_3165_mae_people): the person columns; nullable, no default
+    credential_id      VARCHAR(64)  NULL,            -- api_keys.public_id of the verified key (agent and key rows)
+    client_id          VARCHAR(48)  NULL,            -- registered OAuth client (history_client_id form)
+    auth_session_ref   VARCHAR(32)  NULL,            -- keyed hash of the browser session, never the cookie
+    context_private    BOOLEAN      NULL,            -- contexts.is_private when the row was written
     CONSTRAINT valid_mae_operation CHECK (operation IN
         ('recall','reference','remember','update','forget','load_pinned','bootstrap','feedback','explore',
-         'load_guardrails','list','changes_since','recall_upcoming','recall_nearby')),
+         'load_guardrails','list','changes_since','recall_upcoming','recall_nearby','export')),
     CONSTRAINT valid_mae_outcome   CHECK (outcome IN ('success','denied','error','partial')),
     CONSTRAINT valid_mae_surface   CHECK (surface IN ('mcp','rest')),
     CONSTRAINT valid_mae_principal CHECK (principal_type IN ('api_key','oauth','session')),
@@ -158,7 +163,8 @@ CREATE INDEX idx_mae_agent_occurred     ON memory_access_events (agent_id, occur
     WHERE agent_id IS NOT NULL;          -- partial: agent_id is non-NULL on every P0 row (D34); the partial form
                                          -- anticipates the P1 unbound-traffic extension, whose rows are agent-less
 -- + BEFORE UPDATE OR DELETE trigger raising, per e50_1128 precedent
---   (UPDATE permitted only on user_id, session_id, run_id, event_metadata — the erasure carve-out, D22)
+--   (UPDATE permitted only on user_id, session_id, run_id, event_metadata, auth_session_ref —
+--    the erasure carve-out, D22; auth_session_ref added by f82_3165)
 ```
 
 Schema notes:
@@ -180,6 +186,22 @@ Schema notes:
   of the P1 unbound-traffic extension).
 - For recall, up to 32 result `memory_ids` go in `event_metadata` under the 4 KB cap;
   identifiers are permitted payload, content is not.
+- **Person columns (#3165, `f82_3165_mae_people`)**, written once access events for people
+  are turned on (see "People (P1 extension, #3165)"):
+  - `credential_id`: the verified key's `api_keys.public_id`, on agent rows too. A random
+    public id, not personal data; kept on erasure.
+  - `client_id`: the registered OAuth client, stored as operation history stores it
+    (`services.public_mcp_text.history_client_id`: as is up to 48 characters, else a
+    `sha256:` digest prefix).
+  - `auth_session_ref`: `auth.session_ref.session_ref_for`, an HMAC of the browser session
+    id under `audit_hmac_key` cut to 32 hex characters. Never the cookie. Joins the rows of
+    one browser session; rotating the key breaks joins across the rotation. Set to NULL on
+    erasure (carve-out column).
+  - `context_private`: the context's `is_private` when the row was written, filled by the
+    INSERT from `contexts` when the caller does not pass it (agent rows too). It keeps the
+    private-context visibility rule applicable after a context is purged.
+  - `operation = 'export'`: a completed or refused context export (appended to the
+    vocabulary).
 - **Migration reality**: RFC-0002's sketch names an older head. F1/P0-2 landed as
   `e63_1274_agents` → `e64_1275_agent_bindings` → `e65_1275_api_keys_agent`; P0-5 landed as
   `e66_1278_memory_access_events`, followed by the `e67_1281_agent_key_workspace` invariant.
@@ -218,14 +240,17 @@ Schema notes:
 `secret_access_log_append_only` / `secret_access_log_no_mutate()` in
 `backend/alembic/versions/e50_1128_secret_store.py`, whose stated rationale is that
 application discipline alone is not trusted — blocks **all DELETEs** and blocks **any
-UPDATE that changes a column other than `user_id`, `session_id`, `run_id`, or
-`event_metadata`**. The e50 precedent also adds a `BEFORE TRUNCATE` statement trigger;
+UPDATE that changes a column other than `user_id`, `session_id`, `run_id`,
+`event_metadata`, or `auth_session_ref`** (the fifth since `f82_3165_mae_people`, #3165). The e50 precedent also adds a `BEFORE TRUNCATE` statement trigger;
 P0-5 mirrors that.
 
-The carve-out is exactly those four columns, and exists solely so GDPR/APPI erasure can
+The carve-out is exactly those five columns, and exists solely so GDPR/APPI erasure can
 pseudonymize and scrub:
 
 - `user_id` is an OAuth sub (personal data) stored without FK;
+- `auth_session_ref` links the rows of one browser session (#3165); erasure sets it to
+  NULL. The other person columns (`credential_id`, `client_id`, `context_private`) are not
+  personal and stay immutable;
 - `session_id` / `run_id` are stored verbatim on the strength of a contractual MUST NOT
   (charset validation does not stop a client embedding a person's name);
 - `event_metadata.unverified_agent_claim` originates from client-controlled input even
@@ -236,6 +261,41 @@ feedback lane); the full secret-store HMAC chain with per-workspace anti-fork (i
 advisory-lock serialization is unacceptable on a path that fires on every `recall` and
 every `load_pinned` turn, and memory access does not carry secret-fetch threat levels —
 the chain remains the designated P1 upgrade).
+
+## People (P1 extension, #3165)
+
+The P1 extension records people (session, OAuth and plain-key principals with no agent
+binding) in this table. It lands in steps; this section grows with them.
+
+**Plumbing (inert).** The schema columns above, the `export` operation, the fifth
+carve-out column and the writer's person branch exist, but
+`memory_access_event_writer.people_level()` returns `"off"` and nothing calls the writer
+with a person row yet, so no row is written for a person in any configuration. At `off`
+an emit for a person costs one function call and one contextvar read: no I/O, no HMAC,
+and no session ref is computed by the authentication adapters.
+
+- **Principal.** The per-request `HistoryPrincipal` (`auth/history_principal.py`) carries
+  the key's public prefix, the keyed session ref and the bound workspace
+  (`scope_workspace_id`: a workspace-scoped key's workspace on REST and MCP, or the
+  workspace of an MCP connection bound by URL, key or default context). Recorded kinds:
+  `session`, `api_key`, `oauth`. Resource tokens, management grants, operators, system
+  jobs and unknown principals write nothing.
+- **Caller scope (deny rows).** A deny row is attributed to the caller's scope, never the
+  target's: the agent key's workspace; for a person the bound workspace, else the
+  account's current workspace; with none of them no row is written.
+- **Query hash.** A person's row hashes the query per account
+  (`HMAC("kagura-mae-q:v2:" + user_id + NUL + query)`), so hashes do not correlate across
+  accounts. Agent rows keep the deployment-keyed hash.
+- **Live-user guard.** A person row first locks the account row `FOR KEY SHARE`
+  (`lock_timeout` 500 ms) in the writer's independent session. No row means the account is
+  gone or being erased, and nothing is written, so no row with a raw account id lands after
+  the erasure's UPDATE. The lock conflicts only with erasure's `FOR UPDATE` / `DELETE`.
+- **Bounded, loud loss.** Every write (agent rows too) runs under a 0.5 s deadline around
+  checkout, guard, insert and commit, because it holds a second pooled connection while
+  the request holds its own. A lost row is the ERROR line
+  `memory_access_event_write_failed` (`error_type="deadline"` for the deadline) and
+  increments `dropped_row_count()`; that line is the alert signal for lost rows. A durable
+  marker in the same database would fail together with the write, so none is attempted.
 
 ## Data-boundary classification + erasure lane (normative)
 

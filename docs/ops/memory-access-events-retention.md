@@ -263,7 +263,8 @@ To be finalized and rehearsed in the escalation issue; the fixed points are:
 These rules hold on both branches, from P0-5 day one:
 
 1. **Erasure is pseudonymize-and-keep and rides the carve-out.** The only row UPDATEs the
-   trigger permits touch `user_id`, `session_id`, `run_id`, `event_metadata` — and the only
+   trigger permits touch `user_id`, `session_id`, `run_id`, `event_metadata`,
+   `auth_session_ref` (the fifth since `f82_3165_mae_people`, #3165) — and the only
    legitimate writer of those UPDATEs is the account-erasure lane
    (`backend/src/services/account_erasure_service.py`; operator procedure in
    `docs/ops/erasure-runbook.md`). Retention, cleanup, or backfill machinery MUST NOT
@@ -314,6 +315,13 @@ is re-opened. Concretely, before flipping the setting:
   `e66_1278_memory_access_events`, and the agent-key invariant followed as `e67`. A later
   escalation migration chains from the then-current head — revision ids ≤ 32 chars, linear
   chain, symmetric downgrade.
+- **Exception to the symmetric downgrade: `f82_3165_mae_people` (#3165).** Its downgrade
+  restores the four-column trigger function and the previous operation CHECK (`NOT VALID`
+  while an `export` row exists) but **keeps the four columns it added**
+  (`credential_id`, `client_id`, `auth_session_ref`, `context_private`) and their data: the
+  table is append-only, and the previous release ignores extra nullable columns. An erasure
+  run by the previous release on the downgraded function leaves `auth_session_ref` set on
+  rows written by the newer release (a keyed hash; `user_id` is still pseudonymized).
 - Both integration gates must pass for every migration in this lane:
   `backend/tests/integration/test_alembic_migrations.py` (round-trip incl. `downgrade -1`) and
   `backend/tests/integration/test_create_all_vs_alembic_drift.py`. The partitioned shape will
