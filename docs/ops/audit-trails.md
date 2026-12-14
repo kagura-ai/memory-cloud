@@ -167,8 +167,7 @@ written in a savepoint of the token's transaction.
 lockouts; not token issuance, which a client repeats every hour, nor rejected
 credentials, which are stored without an account) through `GET /api/v1/me/sign-ins` in a browser
 session: the last 30 days, newest first, pages of at most 100. Anonymous rows
-are never listed, not even those whose hash matches the owner's address. The
-account settings page shows them under "Recent sign-ins".
+are never listed, not even those whose hash matches the owner's address.
 
 **Erasure.** The account's own sign-in rows go through the erasure like every
 row of the account (pseudonymized `user_id`, IP address and user agent
