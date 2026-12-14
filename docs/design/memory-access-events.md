@@ -303,9 +303,13 @@ and no session ref is computed by the authentication adapters.
 
 ## Readers (#3165, normative)
 
-Two routes read this table, both through `services/memory_access_event_reader.py` (the
-one place the visibility rule and the answered fields live; any later reader or export
-uses it):
+Two routes read this table, both through `services/memory_access_event_reader.py`, where
+their visibility rule and answered fields live. The operator export of #3166
+(`services/audit_envelope.py`, `services/audit_export.py`) does not use this module: it
+builds its access-event lines itself, with its own metadata allow-list
+(`models.memory_access_event.MAE_METADATA_KEYS`), no visibility rule, and `query_hash`
+included ([Audit trails](../ops/audit-trails.md#export)). A new reader that is not
+operator-only goes through this module or applies the same rules:
 
 - `GET /api/v1/workspaces/{workspace_id}/access-events`: an owner or admin of the
   workspace, browser session only, no plan gate. Rows are filtered by the caller-attributed
@@ -325,7 +329,7 @@ What a row answers, on both routes:
 
 - `query_hash` is never answered; `has_query` says whether the row holds one. A workspace
   admin could otherwise confirm a guessed query against a member's rows, and a system
-  admin one account at a time. The column is for operator SQL only.
+  admin one account at a time. The column is for operators only (SQL and the export).
 - `event_metadata` passes an allow-list (ids, enum values, counts, booleans). The ids a
   refused caller named (`requested_context_id`, `requested_memory_id`) are answered on the
   system-admin route only, and `requested_context_id` is dropped whenever
@@ -344,7 +348,8 @@ What a row answers, on both routes:
   and the count, whether each of `user_id`, `credential_id`, `client_id` and
   `auth_session_ref` was given, and `user_id_filter_hash`, a keyed hash of the `user_id`
   filter (`HMAC("kagura-aer-user:v1:" + user_id)`, 32 hex characters) that the audit-log
-  read does not answer. A read whose row cannot be stored answers an error and no rows.
+  read and the audit export do not answer. A read whose row cannot be stored answers an
+  error and no rows.
 
 ## Data-boundary classification + erasure lane (normative)
 

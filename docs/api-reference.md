@@ -2847,7 +2847,7 @@ Query parameters, all optional and combined with AND. A value outside these rule
 
 | Parameter | Meaning |
 |-----------|---------|
-| `since`, `until` | The window `[since, until)`, ISO 8601 with a zone (percent-encode the `+` of an offset as `%2B`). `until` defaults to now, `since` to `until` minus 7 days. At most 31 days; a value without a zone is refused. |
+| `since`, `until` | The window `[since, until)`, ISO 8601 with a zone (percent-encode the `+` of an offset as `%2B`). `until` defaults to now, `since` to `until` minus 7 days. At most 31 days; a value without a zone, or a window that would start before year 1, is refused. |
 | `limit` | 1 to 100 (default 50). |
 | `cursor` | The previous answer's `next_cursor` (at most 512 characters); send the same filters and window. |
 | `workspace_id` | System-admin route only: one workspace. |
@@ -2864,7 +2864,7 @@ The answer: `{"items": [...], "next_cursor": <string or null>, "since", "until"}
 
 A page that takes longer than 5 seconds answers `503` with `"error": "access_events_query_timeout"`: ask for a narrower window or more filters. The answer carries `Cache-Control: no-store`.
 
-Every read writes one `audit_logs` row `access_events_read` (category `audit_read`), committed before the answer; a read whose row cannot be stored answers an error and no rows. Its `metadata`: `workspace_id`, `context_id`, `memory_id`, `agent_id`, `operation`, `outcome`, `principal_type`, `surface`, `since`, `until`, `limit`, `cursor_set`, `count`, and `user_id_filter`, `credential_id_filter`, `client_id_filter`, `auth_session_ref_filter` (whether the filter was given, never its value). The row also stores `user_id_filter_hash`, a keyed hash of the `user_id` filter, which `GET /api/v1/admin/audit-logs` does not answer.
+Every read writes one `audit_logs` row `access_events_read` (category `audit_read`), committed before the answer; a read whose row cannot be stored answers an error and no rows. Its `metadata`: `workspace_id`, `context_id`, `memory_id`, `agent_id`, `operation`, `outcome`, `principal_type`, `surface`, `since`, `until`, `limit`, `cursor_set`, `count`, and `user_id_filter`, `credential_id_filter`, `client_id_filter`, `auth_session_ref_filter` (whether the filter was given, never its value). The row also stores `user_id_filter_hash`, a keyed hash of the `user_id` filter, which neither `GET /api/v1/admin/audit-logs` nor the audit export answers.
 
 ### Service notices over MCP
 

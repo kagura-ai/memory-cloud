@@ -47,7 +47,7 @@ address or name outside the actor columns, and no IP address or user agent.
 | `sync` | Synchronization activity (high volume) |
 | `feedback` | Host feedback on a memory |
 | `export` | A completed context export (`context_exported`): the context, its workspace and the memory count |
-| `audit_read` | Each read of the audit log (`audit_log_read`) and each export of an audit trail that wrote rows (`audit_export_read`) |
+| `audit_read` | Each read of the audit log (`audit_log_read`) and of the access events (`access_events_read`), and each export of an audit trail that wrote rows (`audit_export_read`) |
 
 The full list of actions is in the API description of
 `GET /api/v1/admin/audit-logs` and in [the API reference](../api-reference.md#audit-log).
@@ -161,7 +161,8 @@ rows; `explore`, `list`, `changes_since`, `recall_upcoming` and `recall_nearby`
 write deny rows only.
 
 **Who reads it.** Since #3165, two routes, both session or system-admin only, with a
-time window of at most 31 days (default the last 7) and 50 rows a page:
+time window of at most 31 days (default the last 7) and 1 to 100 rows a page (`limit`,
+default 50):
 
 - a workspace owner or admin reads their workspace's rows
   (`GET /api/v1/workspaces/{id}/access-events`). A private context's rows are answered
@@ -174,7 +175,12 @@ time window of at most 31 days (default the last 7) and 50 rows a page:
 
 Neither answers `query_hash` (`has_query` instead). Each read writes an
 `access_events_read` row to `audit_logs` (category `audit_read`): the filters, never the
-rows, and the `user_id` filter only as a keyed hash. `query_hash` stays SQL only.
+rows, and the `user_id` filter only as a keyed hash (the [export](#export) carries the
+boolean beside it only). `query_hash` stays with operators: SQL and the export.
+
+The export below does not go through these routes: it builds its access-event lines
+itself (`backend/src/services/audit_envelope.py`, with the metadata allow-list
+`MAE_METADATA_KEYS`), for operators, with no visibility rule.
 
 **Kept.** Without limit. Database triggers refuse `UPDATE`, `DELETE` and
 `TRUNCATE`, except on the five columns account erasure rewrites. See
