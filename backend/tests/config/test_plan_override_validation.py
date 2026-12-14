@@ -64,6 +64,7 @@ def test_a_zero_storage_override_reaches_the_tier():
         **{name: None for name in Settings.model_fields if name.startswith("plan_")}
     )
     settings.plan_free_storage_limit_bytes = 0
+    settings.operation_history_all_workspaces = False  # #3166, read beside the plan_* values
     plan_tiers._apply_settings_overrides(
         settings, tiers=tiers, feature_min_plans=dict(plan_tiers.FEATURE_MIN_PLANS)
     )

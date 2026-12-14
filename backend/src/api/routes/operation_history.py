@@ -94,8 +94,9 @@ async def get_operation_history(
 
     Authorization and the selected workspace's effective entitlement are checked
     on every request, including pagination and requests after a downgrade. Only
-    events inside the workspace's retention (90 days plus its add-on) are
-    returned; ``retention_days`` reports that window.
+    events inside the workspace's retention (``OPERATION_HISTORY_RETENTION_DAYS``,
+    default 90, plus its add-on) are returned; ``retention_days`` reports that
+    window.
     """
     response.headers["Cache-Control"] = "no-store"
     await PermissionService(db).check_workspace_admin(user["user_id"], workspace_id)

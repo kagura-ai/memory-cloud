@@ -15,8 +15,8 @@ retention guarantee.
 
 | Trail | Records | Who can read it | Kept | Changed by |
 |---|---|---|---|---|
-| `audit_logs` | Admin actions, sign-up decisions, sign-ins and OAuth token issuance, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log | A system admin, `GET /api/v1/admin/audit-logs`; an account owner, their own sign-ins (`GET /api/v1/me/sign-ins`) | Without limit; sync activity 90 days | Account erasure (pseudonyms), the sync prune |
-| `workspace_operation_history` | Changes to memories, contexts, members, credentials, integrations and Sleep runs, with changed field names only | A workspace owner or admin, in a browser session, on a plan with `operation_history` | 90 days, plus a per-workspace add-on | Account erasure (pseudonyms), the daily retention purge |
+| `audit_logs` | Admin actions, sign-up decisions, sign-ins and OAuth token issuance, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log | A system admin, `GET /api/v1/admin/audit-logs`; an account owner, their own sign-ins (`GET /api/v1/me/sign-ins`) | Without limit by default (`AUDIT_LOG_RETENTION_DAYS`); sync activity 90 days | Account erasure (pseudonyms), the sync prune, the retention purge when set |
+| `workspace_operation_history` | Changes to memories, contexts, members, credentials, integrations and Sleep runs, with changed field names only | A workspace owner or admin, in a browser session, on a plan with `operation_history` (every plan with `OPERATION_HISTORY_ALL_WORKSPACES`) | 90 days by default (`OPERATION_HISTORY_RETENTION_DAYS`), plus a per-workspace add-on | Account erasure (pseudonyms), the daily retention purge |
 | `memory_access_events` | Memory operations of requests made with an agent-bound API key | Nobody through the product (SQL) | Without limit | Account erasure, on five columns only |
 
 ## `audit_logs`
@@ -69,11 +69,13 @@ Each read stores one `audit_log_read` row with the filters used: the actions and
 categories, the time range, the page size and cursor, the number of rows
 answered, and whether `user_id`, `user_email` or `resource` was given (never
 their values). The row is committed before the answer is returned: a read whose
-row cannot be stored answers an error. These rows are kept without limit. Every
-read therefore finds the previous one; a script that polls for new rows asks for
+row cannot be stored answers an error. These rows are kept like every other
+row. Every read therefore finds the previous one; a script that polls for new rows asks for
 every category except `audit_read`.
 
-**Kept.** Without limit, except sync activity (`sync.*`): rows older than 90 days are deleted.
+**Kept.** Without limit by default, except sync activity (`sync.*`): rows older
+than 90 days are deleted. `AUDIT_LOG_RETENTION_DAYS` sets a retention for the
+other rows; see [Retention and holds](#retention-and-holds).
 
 **Erasure.** Account erasure rewrites the subject's id and address to their
 salted pseudonym in `user_id`, `user_email` (including the `<id>@api` and
@@ -199,9 +201,11 @@ is not recorded.
 **Recorded only on a plan with the `operation_history` feature.** By default the
 `pro` and `promax` tiers have it and `free` and `basic` do not, so on a default
 self-hosted install a workspace on a lower tier records no operation history.
-To record it there, add `operation_history` to the tier's feature set. The
-variable replaces the tier's whole set, so list every feature it keeps, for
-example for `basic` with its defaults:
+To record it for every workspace, set `OPERATION_HISTORY_ALL_WORKSPACES=true`
+(see [Recording operation history for every workspace](#recording-operation-history-for-every-workspace)).
+To record it on one more tier only, add `operation_history` to the tier's
+feature set. The variable replaces the tier's whole set, so list every feature
+it keeps, for example for `basic` with its defaults:
 
 ```bash
 PLAN_BASIC_FEATURES=api_keys,oauth,reranking,managed_embeddings,secret_store,content_chunks,user_fact_mark,operation_history
@@ -215,8 +219,10 @@ nothing earlier is recorded. See
 refused), under **Workspace settings → Operation history**. Events of a private
 context: only its creator.
 
-**Kept.** 90 days, plus up to 3650 days per workspace through the
-`history_retention_days` add-on. Expired rows are deleted daily.
+**Kept.** 90 days by default (`OPERATION_HISTORY_RETENTION_DAYS`, 30 to 36500),
+plus up to 3650 days per workspace through the `history_retention_days` add-on.
+Expired rows are hidden at once and deleted daily; see
+[Retention and holds](#retention-and-holds).
 
 **Erasure.** Actor, affected user, context owner and member target ids become the
 salted pseudonym.
@@ -241,6 +247,105 @@ write deny rows only.
 `event_metadata`, `auth_session_ref`). The API key prefix and the key's public
 id (`credential_id`, on agent rows) are not among them: both stay on the row
 after the key's owner is erased.
+
+## Retention and holds
+
+| Setting | Default | Effect |
+|---|---|---|
+| `OPERATION_HISTORY_RETENTION_DAYS` | `90` | Days every workspace keeps its operation history, before its add-on. 30 to 36500; any other value stops startup. Reads hide older rows at once; the daily job at 05:10 UTC deletes them. |
+| `AUDIT_LOG_RETENTION_DAYS` | `0` | `0` keeps every `audit_logs` row. Otherwise 90 to 36500 (1 to 89 stops startup): a daily job at 05:25 UTC deletes rows older than that many days, in batches of 5,000 for at most 10 minutes a day, except the rows below. |
+| `AUDIT_RETENTION_PURGES_SUSPENDED` | `false` | `true` holds every retention purge of the audit trails: the operation history purge, the `audit_logs` purge and the sync activity prune skip their runs (`operation_history_purge_skipped`, `audit_log_purge_skipped`, `sync_activity_prune_skipped`, `reason=suspended`). Rows past their retention stay in the table; operation history rows past their window stay hidden from members. |
+
+**What the `audit_logs` purge never deletes.** Code reads some rows back as state,
+so the purge keeps them whatever their age:
+
+- `account_erasure` and `account_erasure_reprocess`: the erasure re-run
+  (`cli.reprocess_erasures`) and the pseudonym re-key
+  (`cli.rekey_erasure_pseudonyms`) find an erasure by its own row;
+- `oauth_user_email_synced`: the erasure rebuilds which addresses an account
+  held, and when, from these rows (one per address change);
+- `context_creator_transferred`: the repair pass of `cli.transfer_context_creator`
+  finds what an earlier run moved;
+- `member_api_key_provisioned`: `cli.delegated_credentials --mark` finds which
+  keys a workspace owner provisioned;
+- every row of an erased account: its own rows (its pseudonym in `user_id`) and
+  rows about it (`user:<pseudonym>`). The erasure re-run starts the account's
+  holdings at its first audit row. The account's own rows hold its pseudonyms
+  and no IP address or user agent (the erasure cleared them). A row about it
+  written by another actor, such as an admin who disabled the account, still
+  holds that actor's address, IP address and user agent, and is kept past
+  `AUDIT_LOG_RETENTION_DAYS` like the rest. An erasure interrupted after its
+  database step and before its audit-log step (v0.124.x or before) left the
+  account's id on its rows until `cli.reprocess_erasures` pseudonymizes them:
+  rows that still carry such an id in `user_id` or as `user:<id>` are kept as
+  well. Each run finds those ids from the erasure requests (one read of the
+  distinct ids older than the cut-off); an account re-created under such an id
+  keeps its older rows too.
+
+A run reads the table once: each batch starts after the last row the run
+selected. A row another transaction holds (an erasure rewriting it) is skipped
+and deleted by the next day's run.
+
+Rows only shown (the admin read, the sync activity feed) are not kept, nor the
+rows whose address keys an erasure rewrites (`promoted_by`, `target`, ...): a
+purged row needs no rewrite, and an address's plaintext is recovered from the
+rows that still name it. A test fails when code starts reading another action
+back as state without adding it to the list or saying why it need not.
+
+**Before lowering a retention**, export the rows below the new cut-off, then
+count what would go and lower the setting; the next daily run deletes them:
+
+```bash
+# inside the API container, from backend/
+python -m src.cli.audit_log_purge --dry-run --days 365                            # audit_logs: per action, nothing deleted
+python -m src.cli.audit_log_purge --trail operation_history --dry-run --days 60   # operation history: per operation
+python -m src.cli.audit_log_purge                                                 # run the audit_logs purge once now (the setting, not --days)
+```
+
+The dry run prints action or operation names and counts only, and runs while
+purges are held. Without `--dry-run` the command runs the job's code once with
+the configured retention: nothing while `AUDIT_RETENTION_PURGES_SUSPENDED` is
+on, or for `audit_logs` while `AUDIT_LOG_RETENTION_DAYS` is `0`.
+
+**Holds.** `AUDIT_RETENTION_PURGES_SUSPENDED` does not stop account erasure,
+which rewrites rows in place and deletes the operation history of workspaces it
+purges. A hold that must stop erasures is a matter for the erasure process (do
+not run them while it lasts), not a setting.
+
+**Older releases ignore the hold.** v0.203.0 and earlier know neither
+`AUDIT_RETENTION_PURGES_SUSPENDED` nor `OPERATION_HISTORY_RETENTION_DAYS`, and
+their purges keep running: the scheduler leader deletes operation history older
+than 90 days at 05:10 UTC, and every process prunes `sync.*` rows older than 90
+days. Set a hold, or a history retention above 90 days, only once no older
+process is left (after a blue/green switch has finished, not during it). A
+rollback to an older release lifts both, and the rows the hold protected are
+deleted at the next run: export them before rolling back. `memory_access_events` has no
+retention setting: its triggers refuse every delete (see
+[memory_access_events retention](memory-access-events-retention.md)).
+
+**Volume.** A retention longer than 90 days grows `workspace_operation_history`
+in proportion. Check its size with
+`SELECT pg_size_pretty(pg_total_relation_size('workspace_operation_history'));`.
+
+## Recording operation history for every workspace
+
+`OPERATION_HISTORY_ALL_WORKSPACES=true` gives every plan tier the
+`operation_history` feature, also a tier whose `PLAN_<KEY>_FEATURES` leaves it
+out. The writer records every workspace's changes, the read route and the web
+UI's **Workspace settings → Operation history** page open for owners and admins
+of every workspace, the plan listing shows the feature on every tier, and the
+`history_retention_days` add-on applies everywhere. The effective sets are
+logged at startup (`plan_tier_features_effective`, with
+`operation_history_all_workspaces`).
+
+Recording starts with the next change after the API restarts with the new value;
+nothing earlier is recorded. Each covered change then costs one more `INSERT` in
+its transaction, as on an entitled plan today. To estimate the volume, count
+the memory changes of a day:
+`SELECT count(*) FROM memory_revisions WHERE at > now() - interval '1 day';`.
+Turning it off again stops recording on the tiers without the feature; the rows
+stay and expire by retention, and members of those workspaces no longer see
+them.
 
 ## Other records
 
