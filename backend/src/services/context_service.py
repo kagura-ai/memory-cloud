@@ -1973,6 +1973,10 @@ class ContextService:
                 return total, False
             # A leftover batch may span private/deleted contexts. Keep each
             # context's count behind its own historical/current boundary.
+            # Stamped when written, not at ``deleted_at``: this chunk's
+            # transaction starts after the earlier chunks committed, and a row
+            # stamped before its transaction can commit behind an audit export
+            # that already passed its time (#3166).
             for context_id, count in boundaries.items():
                 record_operation(
                     self.db,
@@ -1982,7 +1986,6 @@ class ContextService:
                     workspace_id=workspace_id,
                     context_id=context_id,
                     count=count,
-                    at=deleted_at,
                 )
             await self.db.commit()
             total += done
@@ -2060,7 +2063,8 @@ class ContextService:
             surface="system" if actor in SYSTEM_DELETE_ACTORS else None,
             context=context,
             target_id=context.id,
-            at=deleted_at,
+            # Stamped when written: after a chunked purge, ``deleted_at`` is
+            # older than this transaction (see ``_tombstone_chunked``).
             event_key=f"context-delete:{context.id}:{deleted_at!s}",
         )
         # Remove context from all members' allowed_context_ids

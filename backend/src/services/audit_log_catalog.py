@@ -67,6 +67,9 @@ CONTEXT_EXPORTED_ACTION = "context_exported"
 INVITATION_ACCEPTED_ACTION = "workspace_invitation_accepted"
 # Each read of ``GET /admin/audit-logs``: the filters, never the rows.
 AUDIT_LOG_READ_ACTION = "audit_log_read"
+# Each export of an audit trail that disclosed rows (#3166, the
+# ``audit_export`` CLI): the window and filters, never the rows.
+AUDIT_EXPORT_READ_ACTION = "audit_export_read"
 
 
 @dataclass(frozen=True)
@@ -451,6 +454,20 @@ AUDIT_ACTIONS: dict[str, AuditActionSpec] = {
         "limit",
         "before_id",
         "count",
+    ),
+    # ``to`` is the settled end of the window actually exported; ``via`` is
+    # the principal's kind (``cli``, later ``session``, ``operator`` or
+    # ``audit_reader``).
+    AUDIT_EXPORT_READ_ACTION: _spec(
+        "audit_read",
+        "trail",
+        "workspace_id",
+        "categories",
+        "from",
+        "to",
+        "cursor_given",
+        "max_rows",
+        "via",
     ),
 }
 

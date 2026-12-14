@@ -8,8 +8,8 @@ it is kept and what account erasure does to it. Since v0.203.0 (#3163) every
 
 None of the three is an immutable external ledger. A database role that can
 update or delete rows, or drop triggers, can change them; back them up and ship
-copies off the host if you need that guarantee. This is not a certified audit
-retention guarantee.
+copies off the host if you need that guarantee ([Export](#export) writes them as
+JSON lines). This is not a certified audit retention guarantee.
 
 ## Summary
 
@@ -47,7 +47,7 @@ address or name outside the actor columns, and no IP address or user agent.
 | `sync` | Synchronization activity (high volume) |
 | `feedback` | Host feedback on a memory |
 | `export` | A completed context export (`context_exported`): the context, its workspace and the memory count |
-| `audit_read` | Each read of the audit log (`audit_log_read`) |
+| `audit_read` | Each read of the audit log (`audit_log_read`) and each export of an audit trail that wrote rows (`audit_export_read`) |
 
 The full list of actions is in the API description of
 `GET /api/v1/admin/audit-logs` and in [the API reference](../api-reference.md#audit-log).
@@ -196,6 +196,172 @@ that fails or misses that deadline is not retried: the API logs
 id (`credential_id`, on agent rows) are not among them: both stay on the row
 after the key's owner is erased.
 
+## Export
+
+`python -m src.cli.audit_export` writes the rows of one trail in a time window
+as JSON lines, oldest first, in the [event envelope](#the-event-envelope). Run
+it where the API runs (same environment: `DATABASE_URL`, `AUDIT_HMAC_KEY`), for
+example inside the API container:
+
+```bash
+python -m src.cli.audit_export --trail audit_logs \
+    --from 2026-11-01T00:00:00Z --to 2026-12-01T00:00:00Z --output audit-2026-11.jsonl
+python -m src.cli.audit_export --trail operation_history --workspace <uuid> \
+    --from 2026-11-01T00:00:00Z --to 2026-12-01T00:00:00Z > history.jsonl
+python -m src.cli.audit_export --trail access_events \
+    --from 2026-11-01T00:00:00Z --to 2026-12-01T00:00:00Z > access.jsonl
+```
+
+- `--trail`: `audit_logs`, `operation_history` or `access_events`.
+- `--from` (inclusive) and `--to` (exclusive): ISO 8601 with a zone.
+- `--workspace <uuid>`: one workspace (`operation_history` and `access_events`
+  only; without it every workspace).
+- `--category <c>`: repeatable, `audit_logs` only: the catalog categories of the
+  table above. To leave out the export's own read rows, list every category but
+  `audit_read`.
+- `--max-rows N`: rows per run, 1 to 100,000 (default 10,000).
+- `--cursor <c>`: resume after this cursor.
+- `--output FILE`: the event lines go there instead of stdout. With `--cursor`
+  they are appended to FILE (which must end with a complete line); without it
+  FILE must be missing or empty, so a fresh run never overwrites an earlier
+  export. FILE is never truncated, is created readable by its owner only, and
+  is locked for the run: a second run on the same FILE is refused while the
+  first one writes. A run refused for its arguments leaves FILE as it was.
+
+Each event line carries `"type": "event"` and a `cursor`, the position after
+that row. The closing line goes to stderr, so stdout stays pure JSON lines:
+
+```json
+{"type":"end","window_end":"2026-12-01T00:00:00Z","next_cursor":null,"complete":true,"rows":5120}
+```
+
+Exit codes: `0` complete, `3` incomplete (`--max-rows` reached: run again with
+the same `--from` / `--to` and `--cursor <next_cursor>`), `2` bad arguments (a
+cursor of another trail or window, `--workspace` with `audit_logs`), `1` an
+error. A run that stopped half way resumes with the `cursor` of the last
+complete line in its output.
+
+Resume into the same output: `--output` appends when `--cursor` is given, and
+a shell redirect needs `>>` (a `>` truncates the file before the command runs):
+
+```bash
+python -m src.cli.audit_export --trail audit_logs \
+    --from 2026-11-01T00:00:00Z --to 2026-12-01T00:00:00Z \
+    --cursor <next_cursor> --output audit-2026-11.jsonl
+python -m src.cli.audit_export --trail access_events \
+    --from 2026-11-01T00:00:00Z --to 2026-12-01T00:00:00Z \
+    --cursor <next_cursor> >> access.jsonl
+```
+
+If a run was cut off in the middle of a line, delete that partial line first:
+the resume refuses a file that does not end with a complete line.
+
+**The window end is settled.** Every trail takes its time before the row
+commits (the start of the writing transaction, or a time set by the API during
+it), so a row of a long transaction (an erasure, a workspace purge, a CLI run)
+can commit after a reader passed its time. The export therefore never reads
+past 5 minutes before the database clock, nor past 5 minutes before the oldest
+transaction still open under the application's database role (the same margin,
+for an API clock behind the database's): no row below that end can still
+commit. Writers stamp a row with the time they write it, never with an earlier
+time carried over from a transaction that already committed (a workspace purge
+commits per chunk and stamps each chunk's history rows when it writes them). `window_end` is the end actually used, at most
+`--to`. A consumer that exports windows back to back starts the next window at
+`window_end`; it needs no overlap and no de-duplication (`(trail, id)` is
+unique if it overlaps anyway). A session left idle in a transaction holds the
+end back; the export logs `audit_export_window_held` with the age when that
+hold is over 15 minutes. Transactions of another database role are not visible
+to the export; only the 5-minute margin covers them, so run every API, worker
+and CLI process under the same role.
+
+**Recorded as a read.** An export that writes at least one row first stores one
+`audit_export_read` row (category `audit_read`) and commits it: the actor
+(`cli:audit-export` for the CLI), the trail, the workspace and categories asked
+for, `from`, the `to` actually used, whether a cursor was given, `max_rows` and
+`via`. An export that finds nothing to write stores no row, so polling an empty
+window does not grow `audit_logs`. These rows come back in the next
+`audit_logs` export; ask for the other categories to leave them out.
+
+**What it reads.** What the tables hold: retention is not applied, so
+operation history rows past their read window but not yet purged are exported.
+`audit_logs` rows of an action the catalog does not list (a removed writer, a
+row written by hand) are left out, as in the admin read.
+`workspace_operation_history` has an index on `(occurred_at, id)` since
+v0.204.0 for the export of every workspace; the export of one workspace and of
+the other trails reads the existing indexes. Each batch of 1,000 rows runs in a
+short session of its own: no transaction stays open while the file is written.
+
+**Copies are outside erasure.** An exported line keeps the account ids as they
+were at export time and the keyed hash of any address. A later account erasure
+does not reach it: lines exported before the erasure carry the raw account id,
+lines exported after it the pseudonym. An operator who must honour erasure in
+copies deletes them where they are kept.
+
+## The event envelope
+
+Every exported line is one JSON object (schema `kagura-audit-event/1`):
+
+| Field | Meaning |
+|---|---|
+| `schema` | `kagura-audit-event/1` |
+| `trail` | `audit_logs`, `operation_history` or `access_events` |
+| `id` | The row's id in its trail, as text (`(trail, id)` is unique) |
+| `occurred_at` | UTC, ISO 8601 with `Z` |
+| `workspace_id` | The workspace, or null (an `audit_logs` row with no workspace) |
+| `actor` | `kind` (`user`, `operator`, `system`, `audit_reader`, `cli`, `unknown`) and `id` |
+| `credential` | `kind` (`session`, `api_key`, `oauth`, an operation history principal kind, `cli`, `unknown` or null), `id` (an API key prefix or public credential id), `client_id`, `agent_id` |
+| `target` | `type` (the resource type, the operation history target type, `context` or `memory`), `id`, `context_id`, `memory_id` |
+| `operation` | The `audit_logs` action or the operation |
+| `category` | The `audit_logs` category, the operation history target type, `memory_access` |
+| `outcome` | `success`, `failure`, `denied`, `error`, `partial`, or null for `audit_logs` |
+| `surface` | `web`, `api`, `mcp`, `rest`, `system`, `unknown`, or null for `audit_logs` |
+| `details` | The trail's extra values (below) |
+
+`details` holds, for `audit_logs`, the metadata keys the export lists for the
+action (`backend/src/services/audit_envelope.py`, `ENVELOPE_METADATA_KEYS`, a
+subset of what the admin read answers) and `old_value` / `new_value` for the
+actions whose value columns hold a role, a number or a state; for operation
+history `count`, `changed_fields`, `subject_user_id` and `context_private`;
+for access events `policy_decision`, `policy_revision_id`, `result_count`,
+`latency_ms`, `trace_id`, `span_id`, `context_private`, `query_hash` and
+`metadata` (the ids, counts and enum values the writers store). An access event
+with the key's public id (#3165) carries it as `credential.id`, as operation
+history does, and the key prefix in `details.api_key_prefix`; a row without one
+keeps the prefix as `credential.id`.
+
+**What a line never holds.** No e-mail address, IP address, user agent, name or
+typed text, in any field: the request metadata columns (`user_email`,
+`ip_address`, `user_agent`; `session_id`, `run_id` and `auth_session_ref` of an
+access event) are not exported, and every id and every string in `details` passes one rule:
+
+- `operator:<address>` becomes `h:<16 hex>` of the address, the same value as the
+  bare address (`actor.kind` is `operator`; no line carries the reserved
+  `operator:` prefix);
+- `cli:<OS user>` becomes `cli:h:<16 hex>` (the fixed command actors such as
+  `cli:audit-export` and `cli:transfer_context_creator` stay readable);
+- any other value with an `@` becomes `h:<16 hex>`;
+- an id with whitespace or longer than 255 characters is dropped.
+
+The 16 hex are the start of an HMAC-SHA256 under `AUDIT_HMAC_KEY` of
+`kagura-audit-event/1:` followed by the value, so the same address gives the
+same value across lines and exports of one deployment. The prefix keeps it
+apart from `query_hash`: a search for an address does not share its first 16
+hex with that address's `h:` id. Keys
+that hold an address, a name or a typed reason (`promoted_by`, `demoted_by`,
+`initiated_by_email`, `name`, `renamed_from`, `reason`, `aborted_reason`) and
+client-supplied tokens (`run_id`, `issuer`) are never exported, and a value is
+kept only when it has the kind its key expects (an id, a list of ids, an enum
+value, a number, a boolean or a time). Addresses, IP addresses and user agents
+stay readable through `GET /api/v1/admin/audit-logs`.
+
+For promote, demote and role assignment rows, whose `user_id` holds the account
+the role was given to, `actor` is the acting admin from `user_email` (as a hash,
+an operator hash or `system`) and `target` is the account. An operation history
+row of an operator or the system has no actor id. `query_hash` (a keyed hash of
+the query text, one key per deployment) is in the operator export only: anyone
+who can both query the deployment and read export files can test guessed
+queries against it, so keep the files as private as the database.
+
 ## Retention and holds
 
 | Setting | Default | Effect |
@@ -306,5 +472,6 @@ them.
 - Application logs: JSON on stdout with `LOG_COLORIZE=false`, kept by the
   container log driver.
 
-Sign-in records (#3164) and access records for people (#3165) are planned, as is
-export and forwarding of these trails (#3166).
+Sign-in records (#3164) and access records for people (#3165) are planned, as
+are an export API, forwarding and retention settings for these trails (#3166).
+The [export CLI](#export) is available.
