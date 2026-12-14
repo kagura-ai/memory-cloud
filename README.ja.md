@@ -197,6 +197,19 @@ FC・LongMemEvalの結果や比較条件は[公開レポート](https://www.kagu
 
 標準の`/mcp`は基本ツールを一覧に表示します。全ツールを使うなら`?profile=full`、グラフ探索を追加するなら`?add_tools=explore`を付けます。ツールの表示とアクセス権限は別で、ワークスペース・コンテキストの権限は引き続き適用されます。[ツール一覧とロール](docs/mcp-tools.md#tool-profiles)を参照してください。
 
+#### ツールが変更できること
+
+ほとんどのツールは、記憶を読むか追加するだけです。次の表のツールは、データの削除や上書き、コンテキストの公開や外部システムとの接続、アクセス権の変更ができます。すべてのツールの定義には MCP の標準アノテーション（`readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`）が付いているので、クライアントは実行前に確認を求められます。誰がどのツールを呼べるかは、引き続きワークスペースとコンテキストの権限で決まります。全ツールの分類は [`_annotations.py`](backend/src/mcp_server/tools/_annotations.py)、各ツールの説明は [MCPツール](docs/mcp-tools.md) にあります。
+
+| 種類 | ツール | 何が起きるか |
+|---|---|---|
+| **削除** | `forget`、`delete_context`、`delete_file`、`delete_edge`、`delete_agent`、`merge_contexts`（`delete_source=true` のとき）、`ingest_events`（削除イベント）、`rollback_session`、`rollback_sleep_run` | 記憶、記憶ごとのコンテキスト、ファイル、記憶どうしのつながり、エージェントを削除する。または以前の書き込みを取り消す。削除した記憶は、保持期間が過ぎてから完全に消去される。 |
+| **上書き** | `update_memory`、`update_context`、`update_search_config`、`create_edge` / `update_edge`、`set_state`、`update_agent`、`secret_put`、`ingest_events`（upsert） | 保存済みの値を置き換える。記憶の本文や項目、コンテキストの設定、検索設定、つながりの種類や重み、エージェントの状態や登録内容、保存したシークレット。`recall` と `get_agent_bootstrap` も、検索の副作用として記憶グラフのつながりの重みを調整する。 |
+| **公開・外部との接続** | `update_context`（`is_public`）、`setup_resource`、`setup_connector` | `is_public` は、コンテキストを公開用の読み取り専用エンドポイントから誰でも読めるようにする。`setup_resource` は、公開コンテキストと、外部システムがそこへ文書を書き込むためのトークンを作る。`setup_connector` は、チャット（Slack、Discord、Microsoft Teams）の OAuth トークンを保存して、追加されたチャンネルを読むチャットワーカーとつなぐ。 |
+| **アクセス権の変更** | `register_agent`、`bind_agent_context`、`update_agent_binding`、`unbind_agent_context`、`secret_register_pubkey`、`secret_put`（付与）、`secret_revoke_grant` | エージェントを登録し、エージェントのキーが届くコンテキストを決め、シークレットを受け取る公開鍵を登録し、保存したシークレットへのアクセスを付与・取り消す（`secret_put` は、指定しなかった付与を取り消す）。 |
+
+支払いやメール送信をするツールはありません。
+
 ### Claude Codeプラグイン
 
 MCP接続後、任意のプラグインでセッション管理と記憶操作の手順を追加できます。Claude Code内で実行します。
