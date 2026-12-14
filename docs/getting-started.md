@@ -335,6 +335,11 @@ docker compose exec api python3 -m src.cli.reset_password
 # Choose option 2 (Disable MFA) or 3 (Both)
 ```
 
+With `REQUIRE_MFA_FOR_PASSWORD` set to `admins` or `all`, an account it covers
+lands on the set-up page at its next password sign-in after MFA is turned off,
+and sets up a new second step there. See
+[Requiring a second step for password sign-in](deployment.md#requiring-a-second-step-for-password-sign-in-issue-3162).
+
 ## Support
 
 - **GitHub Issues**: [Report bugs](https://github.com/kagura-ai/memory-cloud/issues)
