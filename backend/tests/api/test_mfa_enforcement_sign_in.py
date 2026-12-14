@@ -29,6 +29,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from api.main import app
 from api.routes import auth as auth_routes
@@ -39,7 +40,6 @@ from auth.sign_in_policy import SignInPlan, session_verdict
 from models.auth import AuditLog, User, WebAuthnCredential
 from tests.api.test_mfa_passkey_step import finish, pending, snapshot, step  # noqa: F401
 from tests.api.test_passkeys import (  # noqa: F401  (fixtures)
-    Authenticator,
     attempts,
     ceremony,
     enrolled,
@@ -53,7 +53,7 @@ from tests.api.test_session_mfa_gate import (  # noqa: F401
 )
 from tests.auth._mfa_policy import set_policy
 from tests.redis_fake_ops import SessionFakeOps
-from utils.exceptions import AuthenticationError
+from utils.exceptions import AuthenticationError, MemoryCloudException
 
 PASSWORD = "Correct-Horse-1!"
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
@@ -212,6 +212,40 @@ async def test_a_failed_insert_does_not_fail_the_sign_in(monkeypatch, redis, sig
     response = await _login(monkeypatch, user)
     assert response.status_code == 200
     assert signed_in.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [SQLAlchemyError("database down"), RuntimeError("boom")])
+async def test_a_failed_policy_read_is_503_and_opens_nothing(monkeypatch, redis, signed_in, error):
+    """A failed plan read answers 503 ``AUTH-304``, not ``DB-002`` or a 500.
+
+    No session opens, no pending step is written and the budget is not cleared.
+    """
+    set_policy(monkeypatch, "all")
+    monkeypatch.setattr(auth_routes, "load_account_state", AsyncMock(side_effect=error))
+
+    async def _db():
+        yield MagicMock()
+
+    monkeypatch.setattr(auth_routes, "get_db", _db)
+    user = SimpleNamespace(
+        user_id="u-1",
+        email="p@example.test",
+        name="P",
+        role="user",
+        password_hash=hash_password(PASSWORD),
+        totp_enabled=False,
+        totp_secret=None,
+        mfa_generation=None,
+    )
+    redis.store["login_attempts:sentinel"] = 1
+
+    with pytest.raises(MemoryCloudException) as failed:
+        await _login(monkeypatch, user)
+
+    assert (failed.value.status_code, failed.value.error_code) == (503, "AUTH-304")
+    assert signed_in.await_count == 0
+    assert list(redis.store) == ["login_attempts:sentinel"]
 
 
 # --- the passkey plan row ---------------------------------------------------------------

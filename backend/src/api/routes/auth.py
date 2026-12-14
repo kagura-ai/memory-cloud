@@ -4015,13 +4015,21 @@ async def _second_factor_plan(user: User) -> SignInPlan:
     the sign-in is exactly what it was. Otherwise one statement. Should the
     row be gone by then, an account that had TOTP still stops at the TOTP
     step (the next request finds no account and refuses).
+
+    Raises:
+        MemoryCloudException: 503 ``AUTH-304`` when that read fails, before
+            any session or pending step is written (as the policy's other reads).
     """
     mode = enforcement_mode()
     had_totp = bool(user.totp_enabled and user.totp_secret)
     if mode == "off" and not had_totp:
         return SignInPlan([])
-    async with asynccontextmanager(get_db)() as db:
-        state = await load_account_state(db, user.user_id, mode)
+    try:
+        async with asynccontextmanager(get_db)() as db:
+            state = await load_account_state(db, user.user_id, mode)
+    except Exception as exc:
+        logger.error("sign_in_policy_read_failed", error_type=type(exc).__name__)
+        raise policy_unavailable_error() from exc
     if state is None:
         return SignInPlan(["totp"] if had_totp else [])
     plan = sign_in_plan(mode, state)
