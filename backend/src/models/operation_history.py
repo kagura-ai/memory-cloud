@@ -46,6 +46,9 @@ class OperationHistory(Base):
             name="operation_history_surface",
         ),
         Index("idx_operation_history_workspace_time", "workspace_id", "occurred_at", "id"),
+        # #3166 (f83): the all-workspace export keysets on (occurred_at, id),
+        # and the daily purge reads by occurred_at.
+        Index("idx_operation_history_time", "occurred_at", "id"),
         Index("idx_operation_history_context", "workspace_id", "context_id", "occurred_at"),
         Index("idx_operation_history_actor", "actor_user_id"),
         Index("idx_operation_history_subject", "subject_user_id"),

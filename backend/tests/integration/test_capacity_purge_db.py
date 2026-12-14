@@ -137,6 +137,84 @@ async def test_chunked_history_preserves_each_context_privacy(db_session, free_w
 
 
 @pytest.mark.asyncio
+async def test_chunked_history_is_stamped_when_each_chunk_is_written(db_session, free_ws) -> None:
+    """PR #3181 review: a purge commits per chunk, so a history row stamped with
+    the purge's start would sit below the transaction that writes it, and the
+    audit export, which settles its window end by open transactions, could pass
+    it before it commits. Each chunk's rows carry the time they are written;
+    the memories keep the purge's ``deleted_at`` (the restore matches on it)."""
+    from datetime import UTC, datetime
+
+    from models.operation_history import OperationHistory
+
+    ws, ctx, owner = free_ws
+    ws.plan_name = "pro"
+    for _ in range(3):
+        db_session.add(_memory(ws, ctx, owner.user_id))
+    await db_session.flush()
+    purge_started = utcnow() - timedelta(hours=1)
+    before = datetime.now(UTC)
+
+    total, _ = await ContextService(db_session)._tombstone_chunked(
+        [Memory.workspace_id == ws.id],
+        workspace_id=ws.id,
+        actor=CAPACITY_PURGE_ACTOR,
+        deleted_at=purge_started,
+        chunk=1,
+    )
+    assert total == 3
+    rows = list(
+        (
+            await db_session.scalars(
+                select(OperationHistory).where(
+                    OperationHistory.workspace_id == ws.id,
+                    OperationHistory.operation == "memory.deleted",
+                )
+            )
+        ).all()
+    )
+    assert sum(row.count for row in rows) == 3
+    assert all(row.occurred_at >= before for row in rows)
+    memories = (await db_session.scalars(select(Memory).where(Memory.context_id == ctx.id))).all()
+    for memory in memories:
+        await db_session.refresh(memory)
+        assert memory.deleted_at == purge_started
+
+
+@pytest.mark.asyncio
+async def test_context_deleted_history_is_stamped_when_written(db_session, free_ws) -> None:
+    """The context row keeps the purge's ``deleted_at``; its history row, written
+    after the memory chunks committed, carries the time it is written."""
+    from datetime import UTC, datetime
+
+    from models.operation_history import OperationHistory
+
+    ws, _, owner = free_ws
+    ws.plan_name = "pro"
+    other = make_context(workspace_id=ws.id, created_by=owner.user_id)
+    db_session.add(other)
+    await db_session.flush()
+    purge_started = utcnow() - timedelta(hours=1)
+    before = datetime.now(UTC)
+
+    await ContextService(db_session)._detach_context(
+        other, actor=CAPACITY_PURGE_ACTOR, deleted_at=purge_started
+    )
+    await db_session.flush()
+    row = (
+        await db_session.scalars(
+            select(OperationHistory).where(
+                OperationHistory.workspace_id == ws.id,
+                OperationHistory.operation == "context.deleted",
+                OperationHistory.target_id == str(other.id),
+            )
+        )
+    ).one()
+    assert row.occurred_at >= before
+    assert other.deleted_at == purge_started
+
+
+@pytest.mark.asyncio
 async def test_stamp_sets_once_and_keeps_the_first_date(db_session, free_ws) -> None:
     ws, ctx, owner = free_ws
     await _over_cap(db_session, ws, ctx, owner)
