@@ -420,14 +420,12 @@ def test_the_user_filter_hash_is_keyed_and_short(monkeypatch: pytest.MonkeyPatch
 
 @pytest.mark.asyncio
 async def test_a_limit_outside_1_to_100_is_refused_before_any_statement() -> None:
-    class NoDb:
-        def __getattr__(self, name: str) -> object:
-            raise AssertionError(f"db.{name} used")
-
+    # A plain object: any statement would be an AttributeError, not the 422.
+    no_db = object()
     for limit in (0, 101):
         with pytest.raises(ValidationError):
             await reader.read_access_events(
-                NoDb(),  # type: ignore[arg-type]
+                no_db,  # type: ignore[arg-type]
                 viewer=Viewer(kind="system_admin", user_id="u"),
                 filters=reader.AccessEventFilters(),
                 limit=limit,
