@@ -101,6 +101,27 @@ MAE_METADATA_MAX_BYTES = 4096
 MAE_MUTABLE_COLUMNS: tuple[str, ...] = ("user_id", "session_id", "run_id", "event_metadata")
 
 
+# The ``event_metadata`` keys the writers store, with the kind of each value,
+# as the audit export (``services.audit_envelope``, #3166) carries them;
+# any other key is left out of the export. Writers: the binding row filter and
+# denies (``agent_binding_service``), RBAC denies (``permission_service``),
+# recall / bulk forget (``memory_service``), session rollback and the erasure
+# marker.
+MAE_METADATA_KEYS: dict[str, str] = {
+    "memory_ids": "id_list",
+    "content_memory_ids": "id_list",
+    "content_count": "int",
+    "filter_kind": "enum",
+    "binding_row_filtered_count": "int",
+    "would_deny_count": "int",
+    "requested_context_id": "id",
+    "requested_memory_id": "id",
+    "access": "enum",
+    "rollback_id": "id",
+    "redacted": "enum",
+}
+
+
 def _in_list(values: tuple[str, ...]) -> str:
     return ", ".join(repr(v) for v in values)
 
