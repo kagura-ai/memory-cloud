@@ -225,7 +225,7 @@ class TestPasskeySecondStep:
         request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 80)})
         body = routes.pk.MfaOptions.model_construct(mfa_session_token="\ud800")
         with pytest.raises(auth_routes.AuthenticationError, match="Invalid or expired"):
-            await routes.pk.mfa_passkey_options(body, request, routes.db)
+            await routes.pk.second_step_options(body, request, routes.db)
         # The per-client counter only; nothing keyed by the token.
         assert [c.args[0] for c in routes.counter.await_args_list] == ["webauthn_options:127.0.0.1"]
         assert sorted(redis.keys("*")) == [
@@ -242,7 +242,7 @@ class TestPasskeySecondStep:
             mfa_session_token="\ud800", challenge="abcdefghijklmnop", credential={}
         )
         with pytest.raises(auth_routes.AuthenticationError, match="Invalid or expired"):
-            await routes.pk.mfa_passkey_verify(body, request, Response(), None, routes.db)
+            await routes.pk.second_step_verify(body, request, Response(), None, routes.db)
         self._untouched(redis, routes)
 
     def test_the_bodies_are_bounded(self, client, routes) -> None:

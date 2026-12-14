@@ -130,6 +130,7 @@ def ceremony(monkeypatch):
             webauthn_rp_id=None,
             webauthn_origins=None,
             webauthn_rp_name="Test",
+            audit_hmac_key="test-audit-hmac-key",
         ),
     )
     monkeypatch.setattr(pk, "increment_counter", AsyncMock(return_value=1))

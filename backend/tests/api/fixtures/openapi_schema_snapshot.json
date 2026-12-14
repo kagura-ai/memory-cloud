@@ -24041,7 +24041,7 @@
     },
     "/api/v1/auth/passkeys/mfa/options": {
       "post": {
-        "operationId": "mfa_passkey_options_api_v1_auth_passkeys_mfa_options_post",
+        "operationId": "second_step_options_api_v1_auth_passkeys_mfa_options_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -24077,7 +24077,7 @@
     },
     "/api/v1/auth/passkeys/mfa/verify": {
       "post": {
-        "operationId": "mfa_passkey_verify_api_v1_auth_passkeys_mfa_verify_post",
+        "operationId": "second_step_verify_api_v1_auth_passkeys_mfa_verify_post",
         "parameters": [
           {
             "in": "query",

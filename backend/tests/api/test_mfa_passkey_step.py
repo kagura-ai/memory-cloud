@@ -48,15 +48,22 @@ from tests.api.test_passkeys import (  # noqa: F401  (fixtures)
     stored_sign_count,
 )
 from utils.exceptions import MemoryCloudException, RateLimitError
+from utils.hashing import hmac_sha256_hex
 
 # The real budget helpers; the ``ceremony`` fixture replaces them with mocks.
 _RESERVE = pk.auth._reserve_login_attempt
 _CLEAR = pk.auth._clear_login_failures
-_CHECK = pk.auth._check_login_rate_limit
 _REAL_CREATE = pk.auth._create_password_session
 _REAL_COMPLETE = pk.auth._complete_password_sign_in
 MAX = pk.auth._MAX_LOGIN_ATTEMPTS
 TERMS = "2026-01-01"
+
+
+def keyed(*parts: str) -> str:
+    """What the step derives from a pending token: an HMAC under a server key."""
+    return hmac_sha256_hex(
+        json.dumps(["passkey-second-step", *parts]), pk.get_settings().audit_hmac_key
+    )
 
 
 @pytest.fixture
@@ -105,7 +112,7 @@ def pending(redis, account, token="tok-1", terms=None) -> str:
 
 
 async def options_for(db, token):
-    return await pk.mfa_passkey_options(pk.MfaOptions(mfa_session_token=token), request(), db)
+    return await pk.second_step_options(pk.MfaOptions(mfa_session_token=token), request(), db)
 
 
 async def finish(db, account, device, token, *, options=None, **kwargs):
@@ -115,7 +122,7 @@ async def finish(db, account, device, token, *, options=None, **kwargs):
         challenge=options["challenge"],
         credential=device.response(options["challenge"], pk._handle(account), **kwargs),
     )
-    return await pk.mfa_passkey_verify(body, request(), Response(), "/profile", db)
+    return await pk.second_step_verify(body, request(), Response(), "/profile", db)
 
 
 def step_keys(redis, token) -> set[str]:
@@ -165,7 +172,7 @@ async def test_options_name_no_credential_and_keep_the_step(db_session, step):
     assert bytes_to_base64url(step.device.credential_id) not in json.dumps(options)
     assert options["userVerification"] == "required"
     assert step.redis.store == before
-    binding = hashlib.sha256(json.dumps(["mfa", token, owner.user_id]).encode()).hexdigest()
+    binding = keyed("challenge", token, owner.user_id)
     assert step.attempts.values[f"webauthn:{binding}:{options['challenge']}"] == "mfa"
 
 
@@ -183,7 +190,7 @@ async def test_another_accounts_passkey_is_refused(db_session, step):
     )
 
     with pytest.raises(MemoryCloudException, match="Passkey not accepted") as denied:
-        await pk.mfa_passkey_verify(body, request(), Response(), None, db_session)
+        await pk.second_step_verify(body, request(), Response(), None, db_session)
 
     assert denied.value.status_code == 401
     assert step_keys(step.redis, token) == set()
@@ -209,7 +216,7 @@ async def test_a_challenge_is_bound_to_its_token_and_purpose(db_session, step):
 
     # A second-step challenge is not a sign-in challenge either, even under
     # its own binding sent as the browser cookie.
-    binding = hashlib.sha256(json.dumps(["mfa", first, owner.user_id]).encode()).hexdigest()
+    binding = keyed("challenge", first, owner.user_id)
     signin = pk.SignIn(
         challenge=options["challenge"],
         credential=step.device.response(options["challenge"], pk._handle(owner), count=2),
@@ -343,12 +350,32 @@ async def test_options_refusals(db_session, step, monkeypatch):
         await options_for(db_session, token)
     with pytest.raises(RateLimitError):
         await options_for(db_session, token)
-    digest = hashlib.sha256(b"tok-limit").hexdigest()
-    assert (f"webauthn_mfa_options:{digest}", 300) in step.attempts.calls
+    assert (f"webauthn_mfa_options:{keyed('options', 'tok-limit')}", 300) in step.attempts.calls
     # An unknown token never gets a counter.
-    assert not [
-        k for k, _ in step.attempts.calls if k.endswith(hashlib.sha256(b"never-issued").hexdigest())
-    ]
+    assert not [k for k, _ in step.attempts.calls if k.endswith(keyed("options", "never-issued"))]
+
+
+@pytest.mark.asyncio
+async def test_token_keys_are_keyed_by_a_server_secret(db_session, step, monkeypatch):
+    """Redis holds no digest of the token that checks out without the server key."""
+    owner = snapshot(await password_account(db_session, step.device))
+    token = pending(step.redis, owner, token="tok-keyed")
+    first = await options_for(db_session, token)
+    rotated = SimpleNamespace(**{**vars(pk.get_settings()), "audit_hmac_key": "another-key"})
+    monkeypatch.setattr(pk, "get_settings", lambda: rotated)
+    second = await options_for(db_session, token)
+
+    counters = [k for k, _ in step.attempts.calls if k.startswith("webauthn_mfa_options:")]
+    assert len(set(counters)) == 2
+    challenges = {k: v for k, v in step.attempts.values.items() if k.startswith("webauthn:")}
+    bindings = {k.split(":")[1] for k in challenges}
+    assert len(bindings) == 2
+    assert set(challenges.values()) == {"mfa"}
+    assert {k.rsplit(":", 1)[1] for k in challenges} == {first["challenge"], second["challenge"]}
+    bare = hashlib.sha256(b"tok-keyed").hexdigest()
+    assert not [k for k in step.attempts.values if bare in k]
+    # A counter and a binding of one token are not the same value either.
+    assert not bindings & {k.split(":", 1)[1] for k in counters}
 
 
 @pytest.mark.asyncio

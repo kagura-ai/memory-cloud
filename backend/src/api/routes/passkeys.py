@@ -61,6 +61,7 @@ from utils.exceptions import (
     RateLimitError,
     ValidationError,
 )
+from utils.hashing import hmac_sha256_hex
 
 router = APIRouter(prefix="/auth/passkeys", tags=["authentication"])
 _TTL = 300
@@ -522,13 +523,22 @@ async def authenticate_verify(
     return {"redirect_url": auth._safe_redirect_url(return_to)}
 
 
-def _mfa_binding(mfa_token: str, user_id: str) -> str:
-    """Bind a second-step challenge to its pending step and account (#3162)."""
-    return hashlib.sha256(json.dumps(["mfa", mfa_token, user_id]).encode()).hexdigest()
+def _step_key(*parts: str) -> str:
+    """Derive a value of the passkey second step from its pending token (#3162).
+
+    The options counter and the challenge binding are both keyed this way: an
+    HMAC under a server secret (``Settings.audit_hmac_key``, domain-separated
+    by the first list item, as for the consent CSRF token), so Redis holds no
+    digest of the token that can be checked without the key. The parts go in
+    as one JSON list, so no two inputs share a digest.
+    """
+    return hmac_sha256_hex(
+        json.dumps(["passkey-second-step", *parts]), get_settings().audit_hmac_key
+    )
 
 
 @router.post("/mfa/options")
-async def mfa_passkey_options(
+async def second_step_options(
     body: MfaOptions, request: Request, db: AsyncSession = Depends(get_db)
 ):
     """Begin the passkey second step of a password sign-in (#3162).
@@ -548,8 +558,7 @@ async def mfa_passkey_options(
     # Before anything is keyed by the token: an unencodable one (#1718) or
     # one that was never issued gets no counter.
     user_id = await asyncio.to_thread(auth._pending_user_id, body.mfa_session_token)
-    digest = hashlib.sha256(body.mfa_session_token.encode()).hexdigest()
-    key = _MFA_OPTIONS_KEY.format(digest=digest)
+    key = _MFA_OPTIONS_KEY.format(digest=_step_key("options", body.mfa_session_token))
     if await increment_counter(key, ttl=_TTL) > _MFA_OPTIONS_PER_TOKEN:
         raise RateLimitError("Too many passkey requests for this sign-in", retry_after=_TTL)
     await asyncio.to_thread(auth._check_login_rate_limit, auth._account_rate_key(user_id))
@@ -558,11 +567,12 @@ async def mfa_passkey_options(
     options = generate_authentication_options(
         rp_id=_rp()[0], user_verification=UserVerificationRequirement.REQUIRED
     )
-    return await _issue(options, _mfa_binding(body.mfa_session_token, user_id), _MFA_STATE)
+    binding = _step_key("challenge", body.mfa_session_token, user_id)
+    return await _issue(options, binding, _MFA_STATE)
 
 
 @router.post("/mfa/verify")
-async def mfa_passkey_verify(
+async def second_step_verify(
     body: MfaPasskeyVerify,
     request: Request,
     response: Response,
@@ -585,7 +595,8 @@ async def mfa_passkey_verify(
     verified = await asyncio.to_thread(auth._take_pending_fingerprint, token)
     accepted_terms = await asyncio.to_thread(auth._take_mfa_accepted_terms, token)
     try:
-        expected = await _consume(body.challenge, _mfa_binding(token, user_id), _MFA_STATE)
+        binding = _step_key("challenge", token, user_id)
+        expected = await _consume(body.challenge, binding, _MFA_STATE)
         account, _ = await _assertion(
             db, body.credential, expected, owner=user_id, count_attempt=False
         )
