@@ -147,6 +147,12 @@ export type SystemFeatures = Record<string, boolean> & {
    */
   require_mfa_for_password?: boolean;
   /**
+   * #3162: `PASSWORD_LOGIN_ENABLED`. Default ON: read it as
+   * `password_login !== false`, so an absent flag (an older backend, or the
+   * hook's failure fallback) keeps the password surfaces.
+   */
+  password_login?: boolean;
+  /**
    * #2918: owned workspaces over the allowance are suspended, and the account
    * page Workspace management is served. Absent ⇒ off.
    */

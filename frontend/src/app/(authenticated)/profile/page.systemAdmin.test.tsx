@@ -30,6 +30,7 @@ vi.mock("@/hooks/useSystemFeatures", () => ({
   useSystemFeatures: () => mockFeatures,
   useSystemInfo: () => (mockFeatures ? { features: mockFeatures } : null),
   isSystemInfoUnavailable: () => false,
+  usePasswordLoginOff: () => mockFeatures?.password_login === false,
 }));
 
 vi.mock("@/lib/api/base", () => {

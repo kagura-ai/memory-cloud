@@ -40,6 +40,16 @@ vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ user, refetchUser }),
 }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
+// #3162: the deployment's password switch (absent = on).
+let passwordLoginOff = false;
+vi.mock("@/hooks/useSystemFeatures", () => ({
+  usePasswordLoginOff: () => passwordLoginOff,
+}));
+// #3162: the providers configured here (null = not known yet).
+let configuredProviders: ("google" | "github")[] | null = null;
+vi.mock("@/hooks/useConfiguredSignInProviders", () => ({
+  useConfiguredSignInProviders: () => configuredProviders,
+}));
 vi.mock("@/lib/api/base", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/base")>()),
   apiClient: {
@@ -80,6 +90,8 @@ beforeEach(() => {
   user.auth_provider = "google";
   user.mfa_enforced = false;
   user.mfa_enabled = false;
+  passwordLoginOff = false;
+  configuredProviders = null;
   del.mockReset().mockResolvedValue(undefined);
   get.mockReset().mockResolvedValue([]);
   post.mockReset();
@@ -570,5 +582,74 @@ describe("with a second step required (#3162)", () => {
     get.mockResolvedValue(keyRows(1));
     await renderCard();
     expect(screen.queryByText("enforcedLastKey")).toBeNull();
+  });
+});
+
+describe("password sign-in switched off (#3162)", () => {
+  beforeEach(() => {
+    user.has_password = false;
+    user.auth_provider = "github";
+    get.mockResolvedValue(keyRows(1));
+    passwordLoginOff = true;
+  });
+
+  it("offers no set-up link on either card and says to add another passkey", async () => {
+    render(
+      <>
+        <PasskeySettings onAvailabilityChange={vi.fn()} />
+        <PasswordSettings />
+      </>,
+    );
+    const remove = await screen.findByRole("button", { name: "remove" });
+    expect(remove).toHaveAccessibleDescription("onlyKeyAddAnother");
+    await screen.findByText("passwordSettings.loginOff");
+    expect(screen.queryByRole("button", { name: "setupPassword" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "passwordSettings.setupButton" }),
+    ).toBeNull();
+    expect(setupRequest).not.toHaveBeenCalled();
+  });
+
+  it("keeps the set-up link while the switch is on", async () => {
+    passwordLoginOff = false;
+    render(<PasskeySettings onAvailabilityChange={vi.fn()} />);
+    expect(
+      await screen.findByRole("button", { name: "setupPassword" }),
+    ).toBeEnabled();
+  });
+
+  it("keeps the only passkey of an account with a password: it is no way in", async () => {
+    user.has_password = true;
+    render(<PasskeySettings onAvailabilityChange={vi.fn()} />);
+    const remove = await screen.findByRole("button", { name: "remove" });
+    expect(remove).toBeDisabled();
+    expect(remove).toHaveAccessibleDescription("onlyKeyAddAnother");
+  });
+
+  it("lets the only passkey go when a configured provider remains", async () => {
+    user.has_password = true;
+    configuredProviders = ["google"];
+    render(
+      <PasskeySettings
+        onAvailabilityChange={vi.fn()}
+        linkedProviders={["google"]}
+      />,
+    );
+    const remove = await screen.findByRole("button", { name: "remove" });
+    expect(remove).toBeEnabled();
+    expect(screen.queryByText("onlyKeyAddAnother")).toBeNull();
+  });
+
+  it("keeps it when the linked provider is not configured here", async () => {
+    user.has_password = true;
+    configuredProviders = ["google"];
+    render(
+      <PasskeySettings
+        onAvailabilityChange={vi.fn()}
+        linkedProviders={["github"]}
+      />,
+    );
+    const remove = await screen.findByRole("button", { name: "remove" });
+    expect(remove).toBeDisabled();
   });
 });

@@ -2597,6 +2597,21 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Issue #3162: the switch for password sign-in. False refuses the password
+    # step, both second steps of a password sign-in and the emailed password
+    # links (403 AUTH-312), ends every session opened with a password, and
+    # turns email sign-up off with it. Passkeys, Google and GitHub keep
+    # working. The recovery CLIs still write passwords. See
+    # docs/deployment.md, "Turning password sign-in off".
+    password_login_enabled: bool = Field(
+        default=True,
+        description=(
+            "Allow sign-in with a password (default true). False refuses the password "
+            "step, its second steps and the emailed password links (403 AUTH-312), "
+            "ends the sessions opened with a password, and turns email sign-up off"
+        ),
+    )
+
     @field_validator("require_mfa_for_password", mode="before")
     @classmethod
     def _strip_require_mfa_for_password(cls, v: Any) -> Any:
@@ -3714,6 +3729,33 @@ class Settings(BaseSettings):
                 f"{self.system_admin_mode}: no session is a system admin on this "
                 "process, so only the owners and admins of a workspace are covered "
                 "(docs/deployment.md, 'Requiring a second step for password sign-in')."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _warn_password_login_disabled(self) -> "Settings":
+        """Warn about the settings ``PASSWORD_LOGIN_ENABLED=false`` overrides (#3162).
+
+        Email sign-up creates a password account, so it is treated as off;
+        ``REQUIRE_MFA_FOR_PASSWORD`` governs password sign-in, so it has no
+        effect. Warnings, never a refusal: the recovery CLIs must always start.
+        """
+        if self.password_login_enabled:
+            return self
+        if self.enable_email_signup:
+            logger.warning(
+                "PASSWORD_LOGIN_ENABLED=false with ENABLE_EMAIL_SIGNUP=true: email sign-up "
+                "creates a password account, so it is treated as off "
+                "(docs/deployment.md, 'Turning password sign-in off')."
+            )
+        if self.require_mfa_for_password != "off":  # noqa: S105 - a mode, not a secret
+            # The message names the mode by a fixed literal, not the setting's
+            # value, so code scanning does not read it as a logged password.
+            mode = "admins" if self.require_mfa_for_password == "admins" else "all"  # noqa: S105
+            logger.warning(
+                f"PASSWORD_LOGIN_ENABLED=false with REQUIRE_MFA_FOR_PASSWORD={mode}: nobody "
+                "signs in with a password, so the requirement has no effect "
+                "(docs/deployment.md, 'Turning password sign-in off')."
             )
         return self
 

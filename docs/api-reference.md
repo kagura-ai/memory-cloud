@@ -32,6 +32,8 @@ A pending step completes once, by either factor. Failed attempts of both share t
 
 With `REQUIRE_MFA_FOR_PASSWORD` set to `admins` or `all` (#3162; [deployment](deployment.md#requiring-a-second-step-for-password-sign-in-issue-3162)), an account it covers must have TOTP or a passkey. A password login of such an account whose only factor is a passkey returns `mfa_methods: ["passkey"]` (`POST /api/v1/auth/mfa/verify` refuses that token). One without a factor gets its session, but until it sets one up the session reaches only `GET /auth/me`, `GET /auth/accounts`, `POST /auth/accounts/switch`, `POST /auth/mfa/setup`, `POST /auth/mfa/enable`, `GET /auth/passkeys`, `POST /auth/passkeys/register/options`, `POST /auth/passkeys/register/verify`, logout, and `DELETE /me/password` from a session not opened with the password alone; anything else answers `403 AUTH-311`. A session opened with the password alone on a covered account that has a factor answers `401 AUTH-313` (sign in again); a failed check answers `503 AUTH-304`. `GET /api/v1/auth/me` reports `user.mfa_enrolment_required` (held at the set-up routes), `user.mfa_enforced` (the account is covered) and `user.mfa_password_removal_allowed` (held, the session was not opened with the password alone, and a Google or GitHub sign-in is attached); all `false` while the setting is off. Setting up the account's first factor marks the session it was done in as having passed a second step. `POST /api/v1/auth/mfa/enable` counts its own attempts (five per account per five minutes), not the sign-in budget.
 
+With `PASSWORD_LOGIN_ENABLED=false` (#3162; [deployment](deployment.md#turning-password-sign-in-off-issue-3162)), `POST /api/v1/auth/login`, `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/passkeys/mfa/options`, `POST /api/v1/auth/passkeys/mfa/verify`, `POST /api/v1/auth/password/reset-request`, `/reset`, `/setup` and `POST /api/v1/me/password/setup-request` answer `403 AUTH-312` before anything is read; `GET /api/v1/auth/config` returns `password_login_enabled: false`; the email sign-up routes answer `404`; a session opened with a password answers `401 AUTH-313` (sign in with a passkey, Google or GitHub). Changing or removing a password from a session is unchanged.
+
 Successful recovery-code sign-ins consume one code, append a `recovery_code_used` audit entry and notify the account owner. A failed sign-in releases its reservation. If a worker stops mid-sign-in, the reservation expires after five minutes. Code regeneration also writes an audit entry and notifies the owner. Creating an admin with MFA or re-enabling MFA in the operator CLI displays a new recovery set after the change commits.
 
 All API requests require authentication using one of the following methods:
@@ -2372,11 +2374,13 @@ System information. Public (no authentication): the version plus non-sensitive d
 }
 ```
 
-`features.email_signup` is `ENABLE_EMAIL_SIGNUP` and `features.open_registration` is `ALLOW_REGISTRATION` as configured (it is ignored while the signup gate is on) — see [Email + password sign-up](#email--password-sign-up).
+`features.email_signup` is `ENABLE_EMAIL_SIGNUP` (and `false` while `PASSWORD_LOGIN_ENABLED` is `false`) and `features.open_registration` is `ALLOW_REGISTRATION` as configured (it is ignored while the signup gate is on) — see [Email + password sign-up](#email--password-sign-up).
 
 `features.provider_link_confirmation` is `ENABLE_PROVIDER_LINK_CONFIRMATION` while a mail backend other than `logging` is configured: when true, a sign-in that ends at `email_in_use` may have mailed a confirmation link to an email sign-up account — see [Provider link confirmation](#provider-link-confirmation). It is per deployment and says nothing about any address.
 
-`features.require_mfa_for_password` is `true` while `REQUIRE_MFA_FOR_PASSWORD` is `admins` or `all` ([#3162](https://github.com/kagura-ai/memory-cloud/issues/3162)); the value itself is not published.
+`features.require_mfa_for_password` is `true` while `REQUIRE_MFA_FOR_PASSWORD` is `admins` or `all` and password sign-in is on ([#3162](https://github.com/kagura-ai/memory-cloud/issues/3162)); the value itself is not published.
+
+`features.password_login` is `PASSWORD_LOGIN_ENABLED` (default `true`, [#3162](https://github.com/kagura-ai/memory-cloud/issues/3162)). Read it as `password_login !== false`: an older backend does not send it. While it is `false`, `features.email_signup` is `false` too.
 
 `features.public_mcp_domains` is `MCP_PUBLIC_DOMAINS_ENABLED`: when true, owners may bind verified custom domains to their public MCP endpoints ([#2809](https://github.com/kagura-ai/memory-cloud/issues/2809), [Custom domains of a public MCP endpoint](#custom-domains-of-a-public-mcp-endpoint)). It says nothing about the deployment's hosts.
 

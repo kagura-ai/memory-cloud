@@ -93,6 +93,18 @@ We aim to acknowledge reports within 48 hours and provide a fix within 7 days fo
   identity links and providers attached earlier are kept. Until an account in
   scope sets up a second step, its password alone is enough to set one up on
   it; see `docs/deployment.md` for this and the recovery paths.
+  `python -m src.cli.sign_in_status` (read-only) lists the accounts a value
+  covers, with their API keys, grants, linked accounts and providers, and
+  `--check` exits 1 while one of them has no second step.
+- **Switching password sign-in off** (`PASSWORD_LOGIN_ENABLED=false`, #3162):
+  the password step, both second steps of a password sign-in and the emailed
+  password links answer `403 AUTH-312` before any lookup, password check or
+  attempt counter; every session opened with a password must sign in again
+  (`AUTH-313`); email sign-up is off with it. Passkey, Google and GitHub
+  sign-ins are unaffected, and `REQUIRE_MFA_FOR_PASSWORD` has no effect. The
+  recovery CLI still writes passwords and asks before it removes the passkeys
+  and providers that are the account's only ways in; security notices then
+  point at the administrator instead of "Forgot password?".
 - **Security-change notification emails** — the account owner is emailed
   (mandatory, no opt-out) when:
   - a password is set, changed or reset with an emailed link;
