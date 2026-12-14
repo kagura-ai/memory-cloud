@@ -857,17 +857,30 @@ async def export_context(
     from services.erasure_write_guard import hold_remember_author
 
     await hold_remember_author(service.db, user_id)
+    export_workspace_id = await service.db.scalar(
+        select(Context.workspace_id).where(Context.id == context_id)
+    )
     add_context_export_row(
         service.db,
         user,
         actor_id=user_id,
         context_id=context_id,
-        workspace_id=await service.db.scalar(
-            select(Context.workspace_id).where(Context.id == context_id)
-        ),
+        workspace_id=export_workspace_id,
         memory_count=export.memory_count,
     )
     await service.db.commit()
+    # #3165 (D4): the completed export's access event (agents always; people
+    # at MEMORY_ACCESS_EVENTS_PEOPLE=denies). Fail-open, after the commit.
+    from services.memory_access_event_writer import emit_memory_access_event
+
+    await emit_memory_access_event(
+        operation="export",
+        outcome="success",
+        workspace_id=export_workspace_id,
+        user_id=user_id,
+        context_id=context_id,
+        result_count=export.memory_count,
+    )
     return export
 
 

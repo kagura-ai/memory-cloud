@@ -843,10 +843,26 @@ class _WriteCheck:
         self._workspace_id = workspace_id
         self._context_id = context_id
         self._decided: dict[tuple[str, str, str | None], bool] = {}
+        self._deny_recorded = False
 
     async def __call__(self, memory: Any, memory_type: str | None) -> bool:
         """Whether the caller may write ``memory`` as a memory of ``memory_type``
-        (an unknown type, None, is refused)."""
+        (an unknown type, None, is refused).
+
+        #3165 (D6): the first refusal writes the request's one deny row,
+        naming the rolled-back context.
+        """
+        ok = await self._decide(memory, memory_type)
+        if not ok and not self._deny_recorded:
+            self._deny_recorded = True
+            from services.memory_access_event_writer import emit_request_deny
+
+            await emit_request_deny(
+                "update", self._user_id, access="write", context_id=self._context_id
+            )
+        return ok
+
+    async def _decide(self, memory: Any, memory_type: str | None) -> bool:
         from services.permission_service import CallerId, MemoryAuthorId
 
         if memory_type is None:

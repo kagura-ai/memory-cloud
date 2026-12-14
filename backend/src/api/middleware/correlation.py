@@ -18,6 +18,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from api.correlation import build_correlation_from_headers, set_correlation
 from auth.history_principal import set_history_principal
+from services.memory_access_event_writer import reset_request_deny_claim
 
 
 class CorrelationMiddleware(BaseHTTPMiddleware):
@@ -28,6 +29,7 @@ class CorrelationMiddleware(BaseHTTPMiddleware):
         # then parse (advisory — never raises).
         set_correlation(None)
         set_history_principal()
+        reset_request_deny_claim()  # #3165: one deny row per request
         try:
             ctx = build_correlation_from_headers(
                 traceparent=request.headers.get("traceparent"),

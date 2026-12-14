@@ -326,11 +326,26 @@ class TestWouldDenyDedup:
         assert recorder.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_hard_denies_never_deduped(self):
+    async def test_one_hard_deny_per_request(self):
+        # #3165 (D6): a refused request writes exactly one deny row — a gate
+        # and the operation's raise site never both write, whatever the key.
+        recorder = AsyncMock()
+        await self._emit(recorder, policy="binding_denied", ctx=str(uuid.uuid4()))
+        await self._emit(recorder, policy="rbac_denied", ctx=str(uuid.uuid4()))
+        assert recorder.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_hard_deny_claim_is_per_request(self):
+        import asyncio
+
         recorder = AsyncMock()
         ctx = str(uuid.uuid4())
-        await self._emit(recorder, policy="binding_denied", ctx=ctx)
-        await self._emit(recorder, policy="binding_denied", ctx=ctx)
+
+        async def _one_request():
+            await self._emit(recorder, policy="binding_denied", ctx=ctx)
+
+        await asyncio.create_task(_one_request())
+        await asyncio.create_task(_one_request())
         assert recorder.await_count == 2
 
     @pytest.mark.asyncio

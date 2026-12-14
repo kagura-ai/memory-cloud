@@ -739,6 +739,8 @@ class ContextService:
             key_workspace_id=key_workspace_id,
             capacity=CapacityPolicy.ALLOWED,  # export is the way out of the lock
             slot=SlotPolicy.OWNER_MANAGEMENT,  # and of a slot suspension (#2918)
+            # #3165: a refused export writes its access-event deny row.
+            operation="export",
         )
 
         # Read-parity with GET /memory/list: private context => creator-only.

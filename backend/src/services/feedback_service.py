@@ -88,6 +88,13 @@ class FeedbackService:
             )
         ).one_or_none()
         if existing is None:
+            # #3165 (D6): the request's one deny row (a missing memory and one
+            # of another context answer alike; audited on the agent path only,
+            # as the success row below).
+            if provenance == FEEDBACK_PROVENANCE_AGENT:
+                from services.memory_access_event_writer import emit_request_deny
+
+                await emit_request_deny("feedback", user_id, access="write", memory_id=memory_id)
             raise NotFoundException("Memory")
 
         # NOT NULL by schema since e95 (#1951): the audit attribution below can

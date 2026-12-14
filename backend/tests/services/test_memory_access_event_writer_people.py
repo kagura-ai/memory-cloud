@@ -1,8 +1,7 @@
 """Unit tests for the person branch of the memory_access_events writer (#3165).
 
-The person branch is inert until the setting that chooses the people level
-exists: :func:`people_level` returns ``"off"``. These tests patch it to reach
-the branch, and pin the field mapping per principal kind, the per-account
+The person branch writes at the level ``MEMORY_ACCESS_EVENTS_PEOPLE`` chooses
+(default ``off``). These tests patch :func:`people_level` to reach the branch, and pin the field mapping per principal kind, the per-account
 query hash, the caller-scope workspace order, the live-user guard, the write
 deadline and the lost-row ERROR line. DB access is mocked; the integration
 tests run the guard and the INSERT against Postgres.
@@ -72,7 +71,7 @@ async def _emit(**overrides) -> None:
 
 class TestInertByDefault:
     def test_people_level_is_off(self):
-        # No setting yet: the person branch is unreachable in every configuration.
+        # The default setting: the person branch writes nothing.
         assert people_level() == "off"
 
     @pytest.mark.asyncio
