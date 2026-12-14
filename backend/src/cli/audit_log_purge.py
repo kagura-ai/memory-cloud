@@ -20,8 +20,9 @@ Without ``--dry-run`` the command runs one purge now, with the configured
 retention and the job's code (``tasks.audit_log_tasks`` /
 ``tasks.operation_history_tasks``): nothing while
 ``AUDIT_RETENTION_PURGES_SUSPENDED`` is on, or for ``audit_logs`` while
-``AUDIT_LOG_RETENTION_DAYS`` is 0. It may run beside the daily job: both skip
-rows the other holds.
+``AUDIT_LOG_RETENTION_DAYS`` is 0. It may run beside the daily job: a row is
+deleted once (the ``audit_logs`` purge skips rows the other run holds, the
+operation history purge waits for them).
 
 Exit codes: 0 done (or a dry run, or nothing to do) · 1 error · 2 usage.
 """
