@@ -176,6 +176,7 @@ async def complete_provider_link(
                 "role": confirmed.role.value,
             },
             proven_at=None,
+            amr="oauth",
         )
         try:
             unchanged = await account_stamp_unchanged(

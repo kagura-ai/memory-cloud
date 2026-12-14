@@ -60,11 +60,13 @@ from auth.recovery_codes import RecoveryClaim, claim_login_code, is_recovery_cod
 from auth.roles import get_role_manager
 from auth.session import (
     SESSION_COOKIE_NAME,
+    SessionAmr,
     SessionManager,
     SweepLeaseLostError,
     browser_cookie_attrs,
     set_session_manager,
 )
+from auth.sign_in_policy import SecondStepMethod, load_account_state, second_step_methods
 from auth.totp import verify_totp
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
 from config.settings import TERMS_VERSION_RE
@@ -1516,7 +1518,9 @@ async def google_callback(
             )
 
         if intent == "add" and add_to_session:
-            if not _session_manager.add_account(add_to_session, session_data, proven_at=proven_at):
+            if not _session_manager.add_account(
+                add_to_session, session_data, proven_at=proven_at, amr="oauth"
+            ):
                 # The session died between the check and the write. Refuse for
                 # the same reason — better a retryable error than a silent loss.
                 logger.warning("add_account_write_failed")
@@ -1524,7 +1528,9 @@ async def google_callback(
             session_id = add_to_session
             logger.info(f"Added account to existing session: {owner_email}")
         else:
-            session_id = _session_manager.create_session(session_data, proven_at=proven_at)
+            session_id = _session_manager.create_session(
+                session_data, proven_at=proven_at, amr="oauth"
+            )
 
         # Issue #212: Auto-create personal workspace on first login
         # Skip if user has pending invitations (they'll get workspace via invitation)
@@ -3195,13 +3201,17 @@ async def github_callback(
         if _identity_can_prove(owner, user_info["sub"]):
             proven_at = _oauth_proven_at(None)
         if intent == "add" and add_to_session:
-            if not _session_manager.add_account(add_to_session, session_data, proven_at=proven_at):
+            if not _session_manager.add_account(
+                add_to_session, session_data, proven_at=proven_at, amr="oauth"
+            ):
                 logger.warning("add_account_write_failed")
                 return _oauth_error_redirect("github", "add_account_failed")
             session_id = add_to_session
             logger.info(f"Added account to existing session: {db_email}")
         else:
-            session_id = _session_manager.create_session(session_data, proven_at=proven_at)
+            session_id = _session_manager.create_session(
+                session_data, proven_at=proven_at, amr="oauth"
+            )
 
         # 6. Auto-create personal workspace
         try:
@@ -3304,6 +3314,18 @@ class PasswordLoginResponse(BaseModel):
     redirect_url: str | None = None
 
 
+class PasswordLoginStep(PasswordLoginResponse):
+    """The body of a password sign-in that stops at a second step (#3162).
+
+    ``mfa_methods`` names the factors that finish it: ``totp`` (a code or a
+    recovery code, ``POST /auth/mfa/verify``) and ``passkey``
+    (``POST /auth/passkeys/mfa/options`` then ``/mfa/verify``). A sign-in
+    without a step keeps the plain ``PasswordLoginResponse`` body.
+    """
+
+    mfa_methods: list[SecondStepMethod]
+
+
 class MfaVerifyRequest(BaseModel):
     """MFA verification request."""
 
@@ -3325,13 +3347,16 @@ async def _create_password_session(
     name: str | None,
     role: str,
     picture: str | None = None,
+    *,
+    amr: SessionAmr,
 ) -> str:
     """Write the session of a password (or password + MFA) sign-in, nothing else.
 
     The account's other sessions, its personal workspace and ``last_login_at``
     are left to ``_complete_password_sign_in``, which runs only once the
     password re-check has accepted the sign-in (#1878). The OAuth callbacks
-    build their own session.
+    build their own session. ``amr`` says how the sign-in authenticated
+    (#3162): ``pwd``, ``pwd+mfa`` or, for a passkey sign-in, ``passkey``.
     """
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Session manager not initialized")
@@ -3345,7 +3370,7 @@ async def _create_password_session(
         "role": role,
     }
     # #1818: a password (and MFA) sign-in proves the account here and now.
-    return _session_manager.create_session(session_data, proven_at=utcnow())
+    return _session_manager.create_session(session_data, proven_at=utcnow(), amr=amr)
 
 
 # Two sign-ins of one account that overlap must not sweep each other's new
@@ -3803,24 +3828,85 @@ def _claim_totp_code(user_id: str, code: str) -> bool:
     return bool(_session_manager._redis.set(key, "1", nx=True, ex=_MFA_USED_CODE_TTL_SECONDS))
 
 
-def _refuse_totp_code(user: User, mfa_token: str, request: Request, attempt: int) -> NoReturn:
-    """Answer a wrong (or already used) second-factor code.
+def _pending_user_id(mfa_token: str) -> str:
+    """The account a pending second step belongs to, without consuming it.
+
+    #1718: a token that cannot be UTF-8 encoded was never issued, and it
+    would raise as a Redis key, so it is refused before the read.
+
+    Raises:
+        AuthenticationError: The token is unencodable, unknown or expired.
+    """
+    if not is_utf8_encodable(mfa_token):
+        raise AuthenticationError("Invalid or expired MFA session")
+    user_id = _session_manager._redis.get(f"mfa_pending:{mfa_token}") if _session_manager else None
+    if not isinstance(user_id, str) or not user_id:
+        raise AuthenticationError("Invalid or expired MFA session")
+    return user_id
+
+
+def _take_pending_fingerprint(mfa_token: str) -> str:
+    """Take the password fingerprint of a pending step: its single-use guard (#1809).
+
+    Of two requests racing on one token, whichever factor each presents,
+    only the one whose DELETE removed the key goes on. A step written without
+    a fingerprint (before #1809 shipped) is refused: sign in again. The loser
+    deletes the pending token and nothing else: the terms key is left to the
+    winner.
+
+    Raises:
+        AuthenticationError: The fingerprint is missing or another request took it.
+    """
+    if not _session_manager:
+        raise AuthenticationError("Invalid or expired MFA session")
+    cred_key = _MFA_PENDING_CRED_KEY.format(token=mfa_token)
+    verified = _session_manager._redis.get(cred_key)
+    taken = _session_manager._redis.delete(cred_key)
+    if not isinstance(verified, str) or not verified or not taken:
+        _session_manager._redis.delete(f"mfa_pending:{mfa_token}")
+        raise AuthenticationError("Invalid or expired MFA session")
+    return verified
+
+
+def _refuse_second_factor(
+    user_id: str, mfa_token: str, request: Request, attempt: int, message: str
+) -> NoReturn:
+    """Answer a second factor that was not accepted: a wrong (or used) code, or a passkey.
 
     The pending step is consumed. The attempt was taken from the account's
-    sign-in budget — the one wrong passwords draw on — before the code was
+    sign-in budget — the one wrong passwords draw on — before the factor was
     checked (``_reserve_login_attempt``), so nothing is counted here. The
     attempt that spends the budget tells the owner, and only that one (its
     ``INCR`` result is the limit itself): unlike a wrong password, which
-    anyone can send, a wrong code was sent by someone who had the password.
+    anyone can send, a refused second factor was sent by someone who had the
+    password.
     """
     if _session_manager:
         _session_manager._redis.delete(f"mfa_pending:{mfa_token}")
     if attempt == _MAX_LOGIN_ATTEMPTS:
-        logger.warning("mfa_second_factor_locked", user_id=user.user_id)
+        logger.warning("mfa_second_factor_locked", user_id=user_id)
         spawn_security_notification(
-            user_id=user.user_id, event=SecurityEvent.SECOND_FACTOR_LOCKED, request=request
+            user_id=user_id, event=SecurityEvent.SECOND_FACTOR_LOCKED, request=request
         )
-    raise AuthenticationError("Invalid TOTP code. Please login again.")
+    raise AuthenticationError(message)
+
+
+async def _second_factor_plan(user: User) -> list[SecondStepMethod]:
+    """The second step a verified password sign-in stops at, or ``[]`` for none (#3162).
+
+    An account with TOTP switched on stops at a pending step, as it always
+    has; the step also accepts a passkey when the account has one. Without
+    TOTP there is no step and no database read: the sign-in is exactly what
+    it was. With TOTP the passkey is probed in one statement. Should the row
+    be gone by then, the step is still the TOTP one (the next request finds
+    no account and refuses).
+    """
+    if not (user.totp_enabled and user.totp_secret):
+        return []
+    async with asynccontextmanager(get_db)() as db:
+        state = await load_account_state(db, user.user_id)
+    methods = second_step_methods(state) if state is not None else []
+    return methods or ["totp"]
 
 
 async def _password_still_current(user_id: str, fingerprint: str | None) -> bool:
@@ -3844,7 +3930,7 @@ class _SignInDisplacedError(Exception):
     """The session a sign-in wrote was swept before the sign-in completed."""
 
 
-async def _open_password_session(user: User, fingerprint: str | None) -> str:
+async def _open_password_session(user: User, fingerprint: str | None, *, amr: SessionAmr) -> str:
     """Write the session for a verified password sign-in, then re-check the password.
 
     A password reset, set-up, change or removal signs the account out BEFORE
@@ -3862,7 +3948,7 @@ async def _open_password_session(user: User, fingerprint: str | None) -> str:
     the other is told to try again (see ``_complete_password_sign_in``).
     """
     session_id = await _create_password_session(
-        user_id=user.user_id, email=user.email, name=user.name, role=user.role
+        user_id=user.user_id, email=user.email, name=user.name, role=user.role, amr=amr
     )
     # One fail-closed path for both steps: without the re-check's answer, or
     # with the other sessions not swept, the new session cannot be kept. A
@@ -3961,9 +4047,10 @@ async def password_login(
     verified = credential_fingerprint(user.password_hash, getattr(user, "mfa_generation", None))
 
     # MFA check. The budget is NOT cleared here: the second factor draws on it
-    # (see ``_refuse_totp_code``), and a correct password must not refill it —
-    # someone who has the password would otherwise get unlimited code guesses.
-    if user.totp_enabled and user.totp_secret:
+    # (see ``_refuse_second_factor``), and a correct password must not refill
+    # it — someone who has the password would otherwise get unlimited guesses.
+    methods = await _second_factor_plan(user)
+    if methods:
         mfa_token = secrets.token_urlsafe(32)
         _session_manager._redis.setex(f"mfa_pending:{mfa_token}", 300, user.user_id)
         # #1809: the second step re-checks the password this step verified.
@@ -3972,11 +4059,13 @@ async def password_login(
         # recorded only once the second factor succeeds.
         _remember_mfa_accepted_terms(mfa_token, body.accepted_terms)
 
-        return PasswordLoginResponse(success=True, mfa_required=True, mfa_session_token=mfa_token)
+        return PasswordLoginStep(
+            success=True, mfa_required=True, mfa_session_token=mfa_token, mfa_methods=methods
+        )
 
     # No MFA — create session. The budget is cleared only once the sign-in
     # stands (a superseded password is refused above as a wrong one).
-    session_id = await _open_password_session(user, verified)
+    session_id = await _open_password_session(user, verified, amr="pwd")
     _clear_login_failures(rate_key)
     await _record_terms_acceptance(
         user_id=user.user_id,
@@ -4010,15 +4099,10 @@ async def mfa_verify(
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Session manager not initialized")
 
-    # #1718: a token that cannot be UTF-8 encoded was never issued, and it
-    # would raise as a Redis key. A wrong ``totp_code`` of that kind is handled
-    # by ``verify_totp`` (a wrong code, so the pending token is deleted).
-    if not is_utf8_encodable(body.mfa_session_token):
-        raise AuthenticationError("Invalid or expired MFA session")
-
-    user_id = _session_manager._redis.get(f"mfa_pending:{body.mfa_session_token}")
-    if not user_id:
-        raise AuthenticationError("Invalid or expired MFA session")
+    # #1718: an unencodable token is refused in ``_pending_user_id``. A wrong
+    # ``totp_code`` of that kind is handled by ``verify_totp`` (a wrong code,
+    # so the pending token is deleted).
+    user_id = _pending_user_id(body.mfa_session_token)
 
     async for db in get_db():
         result = await db.execute(select(User).where(User.user_id == user_id))
@@ -4040,17 +4124,10 @@ async def mfa_verify(
     except Exception as e:
         raise HTTPException(status_code=500, detail="Failed to decrypt MFA secret") from e
 
-    # #1809: the password the first step verified. A pending step written
-    # without one (before this shipped) is refused: sign in again. The key is
-    # also the step's single-use guard: of two requests racing on one token,
-    # only the one whose DELETE removed it goes on. Taken FIRST, before the
+    # #1809: the password the first step verified, and the step's single-use
+    # guard (shared with the passkey step, #3162). Taken FIRST, before the
     # TOTP check and the terms key, so the loser consumes nothing.
-    cred_key = _MFA_PENDING_CRED_KEY.format(token=body.mfa_session_token)
-    verified = _session_manager._redis.get(cred_key)
-    taken = _session_manager._redis.delete(cred_key)
-    if not isinstance(verified, str) or not verified or not taken:
-        _session_manager._redis.delete(f"mfa_pending:{body.mfa_session_token}")
-        raise AuthenticationError("Invalid or expired MFA session")
+    verified = _take_pending_fingerprint(body.mfa_session_token)
 
     # #1665: single-use like the pending token itself — taken (and deleted) on
     # the success and the failure path alike.
@@ -4069,12 +4146,18 @@ async def mfa_verify(
             user.user_id, body.totp_code
         )
     if not accepted:
-        _refuse_totp_code(user, body.mfa_session_token, request, attempt)
+        _refuse_second_factor(
+            user.user_id,
+            body.mfa_session_token,
+            request,
+            attempt,
+            "Invalid TOTP code. Please login again.",
+        )
 
     session_id: str | None = None
     try:
         _session_manager._redis.delete(f"mfa_pending:{body.mfa_session_token}")
-        session_id = await _open_password_session(user, verified)
+        session_id = await _open_password_session(user, verified, amr="pwd+mfa")
         response = Response(
             content=PasswordLoginResponse(
                 success=True, mfa_required=False, redirect_url=_safe_redirect_url(return_to)

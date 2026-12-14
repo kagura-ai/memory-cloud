@@ -130,6 +130,7 @@ def ceremony(monkeypatch):
             webauthn_rp_id=None,
             webauthn_origins=None,
             webauthn_rp_name="Test",
+            audit_hmac_key="test-audit-hmac-key",
         ),
     )
     monkeypatch.setattr(pk, "increment_counter", AsyncMock(return_value=1))
@@ -225,6 +226,7 @@ async def test_register_cap_authenticate_remove_and_erasure(db_session, ceremony
     await authenticate(count=2)
     assert key.sign_count == 2 and key.last_used_at
     assert pk.auth._create_password_session.await_count == 1
+    assert pk.auth._create_password_session.await_args.kwargs == {"amr": "passkey"}
     for bad in [
         {"count": 1},
         {"count": 3, "origin": "https://other.example"},

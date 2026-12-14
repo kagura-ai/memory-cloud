@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.routes import auth as auth_routes
 from auth.password import hash_password
 from models.auth import User
+from tests.api._sign_in_plan import totp_only_plan
 from tests.redis_fake_ops import SessionFakeOps
 from utils.datetime import utcnow
 from utils.exceptions import InvalidCredentialsError
@@ -209,6 +210,7 @@ def resolver(monkeypatch) -> AsyncMock:
         yield MagicMock()
 
     monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+    monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
     monkeypatch.setattr(auth_routes, "_create_password_session", AsyncMock(return_value="sess-1"))
     monkeypatch.setattr(auth_routes, "_complete_password_sign_in", AsyncMock())
     monkeypatch.setattr(auth_routes, "_record_terms_acceptance", AsyncMock())

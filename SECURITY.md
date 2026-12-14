@@ -118,8 +118,12 @@ We aim to acknowledge reports within 48 hours and provide a fix within 7 days fo
     covered;
   - a password sign-in with MFA fails the second factor until the account's
     sign-in budget (5 failures per 5 minutes, shared by the password and the
-    TOTP step) is spent: whoever sent the codes had the password. Wrong
-    passwords alone send nothing — anyone who knows a login ID can send them.
+    second step, whether a code or a passkey) is spent: whoever sent the codes
+    or the passkey had the password. Wrong passwords alone send nothing —
+    anyone who knows a login ID can send them. The passkey second step
+    (#3162) is offered to an account that has MFA and a passkey; it takes its
+    attempt from that budget, not from the passkey sign-in counter, and a
+    pending step completes once, by either factor.
 
   Each email lists the UTC time, IP address, user agent and the key or client
   name. A notice about a change a workspace administrator made to a member's

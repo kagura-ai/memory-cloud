@@ -1,4 +1,4 @@
-import { apiClient } from "@/lib/api/base";
+import { ApiError, apiClient } from "@/lib/api/base";
 
 export const passkeyPath = "/api/v1/auth/passkeys";
 export type Passkey = {
@@ -105,6 +105,108 @@ export async function signInWithPasskey(
     { signal },
   );
   return result.redirect_url;
+}
+
+/**
+ * Why the passkey second step of a password sign-in did not finish (#3162),
+ * told apart by where it stopped and the HTTP status — never by server text:
+ *
+ * - `cancelled`: the browser prompt was dismissed or timed out
+ *   (`NotAllowedError` / `AbortError`). The step is still usable.
+ * - `unavailable`: the options request or the authenticator failed for
+ *   another reason. The step is still usable.
+ * - `expired`: `mfa/options` answered 401; the step is gone.
+ * - `rejected`: `mfa/verify` answered 401; the step is gone.
+ * - `rateLimited`: 429 from either request; the step is kept.
+ * - `incomplete`: `mfa/verify` failed otherwise (e.g. 503); the step is gone.
+ */
+export type MfaPasskeyFailure =
+  | "cancelled"
+  | "unavailable"
+  | "expired"
+  | "rejected"
+  | "rateLimited"
+  | "incomplete";
+
+export class MfaPasskeyError extends Error {
+  readonly reason: MfaPasskeyFailure;
+
+  constructor(reason: MfaPasskeyFailure, cause?: unknown) {
+    super(reason, { cause });
+    this.name = "MfaPasskeyError";
+    this.reason = reason;
+  }
+}
+
+/** True when the failure ended the pending step: back to the password form. */
+export function mfaPasskeyStepEnded(reason: MfaPasskeyFailure): boolean {
+  return reason === "expired" || reason === "rejected" || reason === "incomplete";
+}
+
+function httpStatus(error: unknown): number | undefined {
+  return error instanceof ApiError ? error.status : undefined;
+}
+
+/**
+ * Finish a password sign-in's pending second step with a passkey (#3162).
+ * Resolves to the server's `redirect_url`; throws `MfaPasskeyError`.
+ */
+export async function verifyMfaWithPasskey(
+  mfaSessionToken: string,
+  returnTo?: string,
+): Promise<string> {
+  let options: RequestOptions;
+  try {
+    options = await apiClient.post<RequestOptions>(
+      passkeyPath + "/mfa/options",
+      { mfa_session_token: mfaSessionToken },
+    );
+  } catch (error) {
+    const status = httpStatus(error);
+    throw new MfaPasskeyError(
+      status === 401
+        ? "expired"
+        : status === 429
+          ? "rateLimited"
+          : "unavailable",
+      error,
+    );
+  }
+  let credential: Awaited<ReturnType<typeof getAssertion>>;
+  try {
+    credential = await getAssertion(options);
+  } catch (error) {
+    const name = error instanceof Error ? error.name : undefined;
+    throw new MfaPasskeyError(
+      name === "NotAllowedError" || name === "AbortError"
+        ? "cancelled"
+        : "unavailable",
+      error,
+    );
+  }
+  try {
+    const result = await apiClient.post<{ redirect_url: string }>(
+      passkeyPath +
+        "/mfa/verify" +
+        (returnTo ? "?return_to=" + encodeURIComponent(returnTo) : ""),
+      {
+        mfa_session_token: mfaSessionToken,
+        challenge: options.challenge,
+        credential,
+      },
+    );
+    return result.redirect_url;
+  } catch (error) {
+    const status = httpStatus(error);
+    throw new MfaPasskeyError(
+      status === 401
+        ? "rejected"
+        : status === 429
+          ? "rateLimited"
+          : "incomplete",
+      error,
+    );
+  }
 }
 
 export async function managementProof(

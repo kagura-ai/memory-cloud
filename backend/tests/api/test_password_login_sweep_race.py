@@ -27,6 +27,7 @@ from api.routes import auth as auth_routes
 from auth.password import hash_password
 from auth.session import SessionManager
 from services.password_account_service import credential_fingerprint
+from tests.api._sign_in_plan import totp_only_plan
 from tests.redis_fake_ops import SessionFakeOps
 from utils.exceptions import AuthenticationError, InvalidCredentialsError
 
@@ -107,6 +108,7 @@ def wired(monkeypatch, manager) -> SimpleNamespace:
 
     user = _user()
     monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+    monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
     monkeypatch.setattr(auth_routes, "_create_password_session", _create)
     monkeypatch.setattr(auth_routes, "_complete_password_sign_in", _complete)
     monkeypatch.setattr(auth_routes, "_record_terms_acceptance", AsyncMock())
@@ -331,6 +333,7 @@ class TestARefusedSignInHasNoSideEffects:
         workspaces.return_value.ensure_personal_workspace = AsyncMock()
         recheck = AsyncMock(return_value=True)
         monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+        monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
         monkeypatch.setattr(auth_routes, "WorkspaceService", workspaces)
         monkeypatch.setattr(auth_routes, "_record_terms_acceptance", AsyncMock())
         monkeypatch.setattr(auth_routes, "note_browser_sign_in", AsyncMock())

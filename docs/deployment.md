@@ -1279,19 +1279,36 @@ does not reset the counter, and the budget spent both endpoints answer `429` —
 only the completed sign-in clears it. A code that signed the account in is not
 accepted again, and the wrong code that spends the budget emails the account
 owner (a wrong password does not: anyone who knows a login ID can send one).
-Deployments that also rate-limit `/api/v1/auth/login` and
-`/api/v1/auth/mfa/verify` per client address at the reverse proxy may keep
-doing so; the API's counter is per account and ignores the client address.
+
+An account with MFA and a passkey can also finish that second step with the
+passkey (#3162): `POST /api/v1/auth/passkeys/mfa/options` and
+`POST /api/v1/auth/passkeys/mfa/verify`. This step draws on the same password
+budget, taken before the assertion is checked, and not on the passkey counter
+below: someone who has the password cannot spend the owner's passkey sign-ins
+with it, nor alternate between two counters. A refused passkey counts like a
+wrong code, ends the pending step, and the refusal that spends the budget
+emails the owner. A pending step completes once, by a code or by a passkey.
+The options request is also limited to five per pending step, and names no
+credential ID: the browser offers the passkeys it holds for this site, so the
+password alone does not tell anyone which credentials the account has. Picking
+another account's passkey there is refused like a wrong code.
+
+Deployments that also rate-limit `/api/v1/auth/login`,
+`/api/v1/auth/mfa/verify` and `/api/v1/auth/passkeys/mfa/verify` per client
+address at the reverse proxy may keep doing so; the API's counter is per
+account and ignores the client address.
 
 Passkey sign-ins (`POST /api/v1/auth/passkeys/authenticate/verify`) and the
 passkey proofs on the profile draw on a counter of their own,
 `webauthn_signin:<user_id>` in Redis: five assertions per account per five
 minutes, taken before the assertion is checked. Password and TOTP failures do
-not refuse a passkey sign-in, and a failed assertion does not count against the
-password budget; a completed passkey sign-in clears both counters. Since
-v0.148.0 this replaces the #2645 rule under which passkey assertions shared the
-password budget. The per-client limit on
-`POST /api/v1/auth/passkeys/authenticate/options` (60 per minute) is unchanged.
+not refuse a passkey sign-in, and a failed passkey sign-in does not count
+against the password budget; a completed passkey sign-in clears both counters.
+Since v0.148.0 this replaces the #2645 rule under which passkey assertions
+shared the password budget. The passkey second step above is the exception:
+it is part of a password sign-in and counts on the password budget. The
+per-client limit on `POST /api/v1/auth/passkeys/authenticate/options` (60 per
+minute) is unchanged, and `POST /api/v1/auth/passkeys/mfa/options` shares it.
 
 **Links and endpoints.**
 

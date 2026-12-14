@@ -56,6 +56,9 @@ help:
 	@echo ""
 	@echo "MCP:"
 	@echo "  make mcp-test    - Test MCP server connection"
+	@echo ""
+	@echo "Integrations:"
+	@echo "  make m365-package - Build the Microsoft 365 Copilot app package (needs MCP_SERVER_URL, OAUTH_REGISTRATION_ID, APP_ID, APP_VERSION; M365_ARGS='--variant agent --offline')"
 
 # ============================================================================
 # Docker Operations
@@ -403,6 +406,17 @@ migrate-status:
 	@echo ""
 	@echo "Migration history:"
 	cd $(BACKEND_DIR) && alembic history --verbose
+
+# ============================================================================
+# Integrations
+# ============================================================================
+
+# Microsoft 365 Copilot app package (#3167): substitutes the build inputs,
+# validates against Microsoft's schemas and writes the zip to
+# integrations/microsoft-365/build/. See integrations/microsoft-365/README.md.
+.PHONY: m365-package
+m365-package:
+	integrations/microsoft-365/build.sh $(M365_ARGS)
 
 # ============================================================================
 # Cleanup

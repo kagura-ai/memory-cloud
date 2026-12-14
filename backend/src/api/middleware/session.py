@@ -65,6 +65,9 @@ class SessionMiddleware(BaseHTTPMiddleware):
         "/api/v1/auth/passkeys/authenticate/options",
         "/api/v1/auth/passkeys/authenticate/verify",
         "/api/v1/auth/mfa/verify",
+        # #3162: the passkey second step; the pending token is the credential.
+        "/api/v1/auth/passkeys/mfa/options",
+        "/api/v1/auth/passkeys/mfa/verify",
         # Issue #1678: the emailed link is the credential.
         "/api/v1/auth/password/reset-request",
         "/api/v1/auth/password/reset",
