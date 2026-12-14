@@ -456,3 +456,307 @@ class TestTheProfileLabel:
     )
     def test_labels(self, query, label) -> None:
         assert tool_profile_label(query) == label
+
+
+# ----------------------------------------------------------------------------
+# PR #3173 review: REST-family codes and aggregate envelopes
+# ----------------------------------------------------------------------------
+
+
+def _seat_cap_refusal() -> list[TextContent]:
+    """The envelope ``setup_connector`` sends for the seat cap (``CONNECTOR-001``)."""
+    from services.connector_provisioning import ConnectorProvisioningService
+    from utils.exceptions import MemoryCloudException
+
+    with pytest.raises(MemoryCloudException) as caught:
+        ConnectorProvisioningService._raise_seat_cap(2, 2, "free")
+    exc = caught.value
+    return _error_response(exc.error_code, exc.message, **exc.details)
+
+
+def _remember_batch_failed(*failures: BaseException | dict) -> list[TextContent]:
+    """``remember_batch``'s ``batch_failed`` envelope: an exception is an item
+    whose write raised it, a dict an item refused before the write."""
+    from mcp_server.tools.batch import _envelope, _finish, item_error
+
+    results = [
+        _finish(i, failure if isinstance(failure, dict) else item_error(failure))
+        for i, failure in enumerate(failures)
+    ]
+    return _envelope(results, {})
+
+
+def _forget_batch_failed(*rows: dict) -> list[TextContent]:
+    """``forget(memory_ids=[...])``'s ``batch_failed`` envelope with these rows."""
+    return _error_response(
+        "batch_failed",
+        "No id was deleted; see results.",
+        results=list(rows),
+        count=len(rows),
+        succeeded=0,
+        skipped=0,
+        failed=len(rows),
+    )
+
+
+def _forget_server_failure_row() -> dict:
+    from mcp_server.tools._errors import describe_tool_exception
+    from mcp_server.tools.memory import _forget_error_row
+
+    failure = describe_tool_exception("forget", RuntimeError(f"db down {_SECRET_QUERY}"))
+    return _forget_error_row(uuid4(), failure)
+
+
+def _forget_not_found_row() -> dict:
+    return {
+        "memory_id": str(uuid4()),
+        "status": "error",
+        "error": "memory_not_found",
+        "message": f"Memory not found {_SECRET_QUERY}",
+    }
+
+
+class TestRestFamilyCodes:
+    @pytest.mark.asyncio
+    async def test_seat_cap_refusal_keeps_its_code_at_info(self) -> None:
+        async def setup_connector(args, user_id, workspace_id):
+            return _seat_cap_refusal()
+
+        with (
+            _handler("setup_connector", setup_connector),
+            _view(b"profile=full"),
+            structlog.testing.capture_logs() as logs,
+        ):
+            result = await _legacy_call(
+                "setup_connector", {"connector_type": "slack", "resource_id": "team-a"}
+            )
+
+        assert result["isError"] is True
+        assert json.loads(result["content"][0]["text"])["error"] == "CONNECTOR-001"
+        _assert_one_line(
+            logs, tool="setup_connector", error="CONNECTOR-001", profile="full", log_level="info"
+        )
+
+    @pytest.mark.parametrize(
+        "code",
+        ["CONNECTOR-001", "REQ-101", "WS-OWNER-DUAL-001", "SYNC-LOCKED", "AUTH-204", "VAL-001"],
+    )
+    def test_rest_family_caller_codes_are_logged_at_info(self, code: str) -> None:
+        with structlog.testing.capture_logs() as logs:
+            log_tool_error("setup_connector", _error_response(code, "x"), profile=None)
+
+        _assert_one_line(logs, tool="setup_connector", error=code, log_level="info")
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "CONNECTOR-002",
+            "CONNECTOR-003",
+            "DB-001",
+            "DB-002",
+            "EXT-001",
+            "EXT-205",
+            "INT-001",
+            "CFG-001",
+            "HTTP-503",
+            "SYSADMIN-001",
+            "WORKER-APP-004",
+            "ERASURE-007",
+            "DEPLOY-001",
+            "SYNC_SETUP_UNAVAILABLE",
+            "MemoryCloudException",
+        ],
+    )
+    def test_rest_family_server_codes_are_warnings(self, code: str) -> None:
+        with structlog.testing.capture_logs() as logs:
+            log_tool_error("setup_connector", _error_response(code, "x"), profile=None)
+
+        _assert_one_line(logs, tool="setup_connector", error=code, log_level="warning")
+
+    @pytest.mark.parametrize(
+        "code",
+        ["Bad Code!", "CONNECTOR 001", "a1b2c3d4-e5f6-7890-abcd-ef1234567890", "X" * 65],
+    )
+    def test_text_that_is_not_a_code_is_still_unknown(self, code: str) -> None:
+        with structlog.testing.capture_logs() as logs:
+            log_tool_error("recall", _error_response(code, "x"), profile=None)
+
+        _assert_one_line(logs, tool="recall", error="unknown", log_level="warning")
+
+
+class TestAggregateEnvelopes:
+    @pytest.mark.asyncio
+    async def test_remember_batch_with_a_failed_write_is_a_warning(self) -> None:
+        async def remember_batch(args, user_id, workspace_id):
+            return _remember_batch_failed(
+                RuntimeError(f"vector store down {_SECRET_QUERY}"), ValueError("bad")
+            )
+
+        with (
+            _handler("remember_batch", remember_batch),
+            _view(b"profile=full"),
+            structlog.testing.capture_logs() as logs,
+        ):
+            result = await _legacy_call(
+                "remember_batch", {"context_id": str(uuid4()), "items": [{"summary": "s"}]}
+            )
+
+        assert result["isError"] is True
+        assert json.loads(result["content"][0]["text"])["error"] == "batch_failed"
+        _assert_one_line(
+            logs, tool="remember_batch", error="batch_failed", profile="full", log_level="warning"
+        )
+
+    @pytest.mark.asyncio
+    async def test_remember_batch_of_caller_errors_only_stays_info(self) -> None:
+        from utils.exceptions import NotFoundException
+
+        async def remember_batch(args, user_id, workspace_id):
+            return _remember_batch_failed(
+                NotFoundException("Memory", _SECRET_QUERY),
+                {"error": "validation_error", "message": "item must be an object"},
+                {"error": "missing_fields", "message": "Missing: summary"},
+            )
+
+        with (
+            _handler("remember_batch", remember_batch),
+            _view(b"profile=full"),
+            structlog.testing.capture_logs() as logs,
+        ):
+            await _legacy_call(
+                "remember_batch", {"context_id": str(uuid4()), "items": [{"summary": "s"}]}
+            )
+
+        _assert_one_line(
+            logs, tool="remember_batch", error="batch_failed", profile="full", log_level="info"
+        )
+
+    @pytest.mark.asyncio
+    async def test_forget_batch_with_a_server_failure_row_is_a_warning(self) -> None:
+        async def forget(args, user_id, workspace_id):
+            return _forget_batch_failed(_forget_not_found_row(), _forget_server_failure_row())
+
+        with (
+            _handler("forget", forget),
+            _view(b"profile=full"),
+            structlog.testing.capture_logs() as logs,
+        ):
+            result = await _legacy_call(
+                "forget", {"context_id": str(uuid4()), "memory_ids": [str(uuid4())]}
+            )
+
+        assert result["isError"] is True
+        _assert_one_line(
+            logs, tool="forget", error="batch_failed", profile="full", log_level="warning"
+        )
+        assert _SECRET_QUERY not in json.dumps(_error_lines(logs))
+
+    def test_forget_batch_of_not_found_rows_stays_info(self) -> None:
+        with structlog.testing.capture_logs() as logs:
+            log_tool_error(
+                "forget",
+                _forget_batch_failed(_forget_not_found_row(), _forget_not_found_row()),
+                profile=None,
+            )
+
+        _assert_one_line(logs, tool="forget", error="batch_failed", log_level="info")
+
+    def test_forget_batch_with_not_attempted_rows_is_a_warning(self) -> None:
+        from mcp_server.tools.memory import _FORGET_NOT_ATTEMPTED_GATE, _forget_not_attempted
+
+        with structlog.testing.capture_logs() as logs:
+            log_tool_error(
+                "forget",
+                _forget_batch_failed(_forget_not_attempted(uuid4(), _FORGET_NOT_ATTEMPTED_GATE)),
+                profile=None,
+            )
+
+        _assert_one_line(logs, tool="forget", error="batch_failed", log_level="warning")
+
+    @pytest.mark.asyncio
+    async def test_partial_rollback_after_a_failed_undo_is_a_warning(self) -> None:
+        async def rollback_sleep_run(args, user_id, workspace_id):
+            return _error_response(
+                "partial_rollback",
+                "Rollback completed with 1 error(s).",
+                retryable=False,
+                report_id=str(uuid4()),
+                rollback_summary={"errors": ["Action 1 (merge) failed: internal_error"]},
+                correlation_id="0123456789abcdef",
+            )
+
+        with (
+            _handler("rollback_sleep_run", rollback_sleep_run),
+            _view(b"profile=full"),
+            structlog.testing.capture_logs() as logs,
+        ):
+            result = await _legacy_call("rollback_sleep_run", {"report_id": str(uuid4())})
+
+        assert result["isError"] is True
+        _assert_one_line(
+            logs,
+            tool="rollback_sleep_run",
+            error="partial_rollback",
+            profile="full",
+            log_level="warning",
+        )
+
+    def test_partial_rollback_without_a_failure_stays_info(self) -> None:
+        """An unreversible merge (a later writer changed the edge) is no server failure."""
+        result = _error_response(
+            "partial_rollback",
+            "Rollback completed with 1 error(s).",
+            retryable=False,
+            rollback_summary={"merges_unreversible": 1, "errors": ["shadow merge not reversed"]},
+        )
+        with structlog.testing.capture_logs() as logs:
+            log_tool_error("rollback_sleep_run", result, profile=None)
+
+        _assert_one_line(
+            logs, tool="rollback_sleep_run", error="partial_rollback", log_level="info"
+        )
+
+    def test_an_item_with_a_server_cause_is_a_warning(self) -> None:
+        result = _forget_batch_failed(
+            {"memory_id": "m", "status": "error", "error": "forget_error", "cause": "timeout"}
+        )
+        with structlog.testing.capture_logs() as logs:
+            log_tool_error("forget", result, profile=None)
+
+        _assert_one_line(logs, tool="forget", error="batch_failed", log_level="warning")
+
+
+class TestTheLogCallNeverRaises:
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"cause": {"not": "hashable"}},
+            {"cause": ["internal_error"]},
+            {"results": [{"error": ["x"], "cause": {"a": 1}}, "not a row", None]},
+            {"results": "not a list"},
+            {"items": [{"correlation_id": None, "error": 3}]},
+        ],
+    )
+    def test_odd_shapes_still_write_one_line(self, fields: dict) -> None:
+        with structlog.testing.capture_logs() as logs:
+            log_tool_error(
+                "recall", _error_response("invalid_argument", "x", **fields), profile=None
+            )
+
+        (line,) = _error_lines(logs)
+        assert line["tool"] == "recall"
+        assert line["error"] == "invalid_argument"
+
+    def test_a_failing_logger_does_not_reach_the_reply(self) -> None:
+        with patch("mcp_server.tools._errors.logger") as broken:
+            broken.info.side_effect = RuntimeError("log sink down")
+            broken.warning.side_effect = RuntimeError("log sink down")
+            log_tool_error("recall", _error_response("invalid_argument", "x"), profile=None)
+
+    def test_a_result_whose_flag_cannot_be_read_does_not_raise(self) -> None:
+        class Odd(list):
+            @property
+            def is_error(self) -> bool:
+                raise RuntimeError("boom")
+
+        log_tool_error("recall", Odd(), profile=None)
