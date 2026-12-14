@@ -92,7 +92,6 @@ NON_ACCOUNT_ACTOR_PREFIXES: tuple[str, ...] = (
 ACCOUNT_ID_PREFIXES: tuple[str, ...] = ("local:",)
 # Ids longer than this, or holding whitespace, are not ids: dropped.
 MAX_ID_CHARS = 255
-MAX_ID_LIST = 32
 _ENUM_PATTERN = re.compile(r"^[a-z0-9_.:-]{1,64}$")
 _UUID_PATTERN = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -188,8 +187,10 @@ def kind_value(kind: str, value: object) -> object | None:
     if kind == "id_list":
         if not isinstance(value, list):
             return None
+        # Whole: a stored list is audit evidence (``departed_member_credentials``
+        # names every agent it suspended). The access-event writers cap theirs.
         items = [id_value(item) for item in value if isinstance(item, str)]
-        return [item for item in items if item is not None][:MAX_ID_LIST]
+        return [item for item in items if item is not None]
     if kind == "enum":
         if not isinstance(value, str):
             return None

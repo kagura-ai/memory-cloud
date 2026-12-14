@@ -192,7 +192,9 @@ class TestValueRule:
         assert env.kind_value("time", "2026-12-01T00:00:00Z") == "2026-12-01T00:00:00Z"
         assert env.kind_value("time", "yesterday") is None
         assert env.kind_value("id_list", ["a", NAME, ADDRESS, 3]) == ["a", "h:" + h16(ADDRESS)]
-        assert len(env.kind_value("id_list", [str(i) for i in range(50)])) == env.MAX_ID_LIST
+        # a stored list is exported whole (PR #3181 review: a departure
+        # affecting 40 agents names all 40)
+        assert env.kind_value("id_list", [str(i) for i in range(50)]) == [str(i) for i in range(50)]
 
 
 # --- the allow-lists ----------------------------------------------------------------------
