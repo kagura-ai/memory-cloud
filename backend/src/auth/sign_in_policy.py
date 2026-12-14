@@ -267,6 +267,44 @@ async def session_verdict(
     return SessionVerdict("reauth", state, True)
 
 
+async def locked_account_state(
+    db: AsyncSession, user_id: str, mode: EnforcementMode
+) -> AccountState:
+    """The state of an account whose ``users`` row the caller has locked.
+
+    For the enrolment handlers, under their row lock: one statement, in a
+    SAVEPOINT on the caller's session so a failure leaves the caller's
+    transaction (and its lock) usable. A failed read raises 503
+    ``AUTH-304`` before the caller counts an attempt or writes anything.
+    """
+    try:
+        async with db.begin_nested():
+            state = await load_account_state(db, user_id, mode)
+    except Exception as exc:
+        logger.error("sign_in_policy_read_failed", error_type=type(exc).__name__)
+        raise policy_unavailable_error() from exc
+    if state is None:
+        # The caller holds the row's lock, so this does not happen; fail closed.
+        raise policy_unavailable_error()
+    return state
+
+
+def refuses_enrolment(
+    mode: str, state: AccountState, session: Mapping[str, Any], *, first_factor: bool
+) -> bool:
+    """Whether a session may not add a factor here (#3162).
+
+    Under the enrolment handler's row lock: a session opened with the password
+    alone may add only the account's first factor while the mode covers the
+    account. Someone else gave the account a factor since the middleware's
+    read (a passkey added does not rotate anything the TOTP set-up checks),
+    so this session must sign in again with it instead.
+    """
+    if mode == "off" or first_factor or session_amr(dict(session)) != "pwd":
+        return False
+    return applies(mode, state, session.get("role"))
+
+
 # --- what a held session may still reach --------------------------------------
 
 # The set-up routes a session at the gate (verdict ``enrol``) may reach,

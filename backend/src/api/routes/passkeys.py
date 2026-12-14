@@ -42,7 +42,8 @@ from webauthn.helpers.structs import (
 from api.routes import auth
 from auth.dependencies import SessionUser
 from auth.password import verify_password
-from auth.session import SESSION_COOKIE_NAME, browser_cookie_attrs
+from auth.session import SESSION_COOKIE_NAME, browser_cookie_attrs, session_amr
+from auth.sign_in_policy import enforcement_mode, locked_account_state, refuses_enrolment
 from config.settings import get_settings
 from db.base import get_db
 from db.redis import get_redis_client, increment_counter
@@ -59,9 +60,13 @@ from utils.exceptions import (
     ConflictError,
     NotFoundException,
     RateLimitError,
+    SignInAgainRequiredError,
     ValidationError,
 )
 from utils.hashing import hmac_sha256_hex
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 router = APIRouter(prefix="/auth/passkeys", tags=["authentication"])
 _TTL = 300
@@ -392,9 +397,24 @@ async def register_verify(
     background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ):
-    """Verify registration and persist the attested public key."""
+    """Verify registration and persist the attested public key.
+
+    #3162, under the ``users`` row lock: whether this is the account's first
+    factor comes from the key list and the locked row (no new statement). A
+    session opened with the password alone may add only the first factor
+    while ``REQUIRE_MFA_FOR_PASSWORD`` covers the account (401 ``AUTH-313``;
+    the scope read takes one statement, and a failed read answers 503
+    ``AUTH-304``), before the challenge is consumed. After the commit, a first
+    factor upgrades this session to ``pwd+mfa``, in every mode.
+    """
     account = await _owner(db, user["user_id"])
     keys = await _keys(db, account.user_id)
+    first_factor = not keys and not (account.totp_enabled and account.totp_secret)
+    mode = enforcement_mode()
+    if mode != "off" and not first_factor and session_amr(user) == "pwd":
+        state = await locked_account_state(db, account.user_id, mode)
+        if refuses_enrolment(mode, state, user, first_factor=first_factor):
+            raise SignInAgainRequiredError()
     expected = await _consume(
         body.challenge,
         _binding(request, account.user_id, "register"),
@@ -442,6 +462,22 @@ async def register_verify(
         event=SecurityEvent.PASSKEY_ADDED,
         request=request,
     )
+    if first_factor and session_amr(user) == "pwd":
+        # The session that registered the account's first factor is upgraded,
+        # by the locked row's id. A failure only means it signs in again later.
+        manager = auth._session_manager
+        cookie = request.cookies.get(SESSION_COOKIE_NAME, "")
+        try:
+            lifted = bool(manager) and await asyncio.to_thread(
+                manager.mark_second_factor, cookie, account.user_id
+            )
+        except Exception as exc:
+            logger.warning(
+                "mfa_gate_lift_failed", user_id=account.user_id, error_type=type(exc).__name__
+            )
+        else:
+            log = logger.info if lifted else logger.warning
+            log("mfa_gate_lifted" if lifted else "mfa_gate_lift_failed", user_id=account.user_id)
     return key
 
 
