@@ -24,15 +24,15 @@ typed text, in any field. Three rules enforce it:
   tokens) are never exported. Access-event metadata goes through
   ``models.memory_access_event.MAE_METADATA_KEYS`` the same way.
 - The request metadata columns (``user_email``, ``ip_address``,
-  ``user_agent``; ``session_id`` and ``run_id`` of an access event) are not
-  read, except ``user_email`` as the actor of ``ACTOR_FROM_EMAIL_ACTIONS``,
-  through the value rule. They stay readable through
-  ``GET /api/v1/admin/audit-logs``.
+  ``user_agent``; ``session_id``, ``run_id`` and ``auth_session_ref`` of an
+  access event) are not read, except ``user_email`` as the actor of
+  ``ACTOR_FROM_EMAIL_ACTIONS``, through the value rule. Those of ``audit_logs``
+  stay readable through ``GET /api/v1/admin/audit-logs``.
 
 **Coverage.** Every column of the three models is either read by its builder
 (``*_COLUMNS_MAPPED``) or left out on purpose (``*_COLUMNS_LEFT_OUT``); a test
-fails on a column in neither, so a new column (#3165 adds four to
-``memory_access_events``) is a reviewed decision. A new ``audit_logs`` action
+fails on a column in neither, so a new column (such as the four #3165 added
+to ``memory_access_events``) is a reviewed decision. A new ``audit_logs`` action
 fails a test until ``ENVELOPE_METADATA_KEYS`` lists it.
 """
 
@@ -755,10 +755,21 @@ ACCESS_EVENT_COLUMNS_MAPPED: frozenset[str] = frozenset(
         # operator export only (``include_query_hash``)
         "query_hash",
         "event_metadata",
+        # #3165 person columns: the key's public id (``credential.id``, as in
+        # operation history), the registered OAuth client and the private flag.
+        "credential_id",
+        "client_id",
+        "context_private",
     }
 )
-# Client-supplied tokens the erasure does not trust to be free of personal data.
-ACCESS_EVENT_COLUMNS_LEFT_OUT: frozenset[str] = frozenset({"session_id", "run_id"})
+# ``session_id``, ``run_id``: client-supplied tokens the erasure does not trust
+# to be free of personal data. ``auth_session_ref`` (#3165): a keyed hash of a
+# browser session that joins one person's rows; account erasure sets it to
+# NULL in the table but cannot reach an export copy, and the actor id already
+# names the account, so the session link is not exported.
+ACCESS_EVENT_COLUMNS_LEFT_OUT: frozenset[str] = frozenset(
+    {"session_id", "run_id", "auth_session_ref"}
+)
 
 # The credential kind of an ``audit_logs`` row, from its ``metadata.via``.
 _VIA_CREDENTIAL: dict[str, str] = {
@@ -950,6 +961,7 @@ _ACCESS_DETAIL_KINDS: dict[str, Kind] = {
     "latency_ms": "int",
     "trace_id": "id",
     "span_id": "id",
+    "context_private": "bool",
 }
 
 
@@ -970,9 +982,17 @@ def access_event_event(row: Any, *, include_query_hash: bool) -> dict[str, Any]:
             "latency_ms": row.latency_ms,
             "trace_id": row.trace_id,
             "span_id": row.span_id,
+            "context_private": row.context_private,
         },
         _ACCESS_DETAIL_KINDS,
     )
+    # The key's public id (#3165) is the credential id, as in operation
+    # history; rows without one (before f82_3165) keep the key prefix there.
+    # With both, the prefix moves to ``details``.
+    credential_id = id_value(row.credential_id)
+    api_key_prefix = id_value(row.api_key_prefix)
+    if credential_id is not None and api_key_prefix is not None:
+        details["api_key_prefix"] = api_key_prefix
     query_hash = row.query_hash
     if include_query_hash and isinstance(query_hash, str) and query_hash:
         details["query_hash"] = query_hash
@@ -989,7 +1009,8 @@ def access_event_event(row: Any, *, include_query_hash: bool) -> dict[str, Any]:
         actor={"kind": "user", "id": id_value(row.user_id)},
         credential=_credential(
             kind=row.principal_type,
-            id=row.api_key_prefix,
+            id=credential_id if credential_id is not None else api_key_prefix,
+            client_id=row.client_id,
             agent_id=row.agent_id,
         ),
         target={

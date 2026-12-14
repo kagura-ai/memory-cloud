@@ -287,13 +287,16 @@ subset of what the admin read answers) and `old_value` / `new_value` for the
 actions whose value columns hold a role, a number or a state; for operation
 history `count`, `changed_fields`, `subject_user_id` and `context_private`;
 for access events `policy_decision`, `policy_revision_id`, `result_count`,
-`latency_ms`, `trace_id`, `span_id`, `query_hash` and `metadata` (the ids,
-counts and enum values the writers store).
+`latency_ms`, `trace_id`, `span_id`, `context_private`, `query_hash` and
+`metadata` (the ids, counts and enum values the writers store). An access event
+with the key's public id (#3165) carries it as `credential.id`, as operation
+history does, and the key prefix in `details.api_key_prefix`; a row without one
+keeps the prefix as `credential.id`.
 
 **What a line never holds.** No e-mail address, IP address, user agent, name or
 typed text, in any field: the request metadata columns (`user_email`,
-`ip_address`, `user_agent`; `session_id` and `run_id` of an access event) are
-not exported, and every id and every string in `details` passes one rule:
+`ip_address`, `user_agent`; `session_id`, `run_id` and `auth_session_ref` of an
+access event) are not exported, and every id and every string in `details` passes one rule:
 
 - `operator:<address>` becomes `operator:h:<16 hex>`;
 - `cli:<OS user>` becomes `cli:h:<16 hex>` (the fixed command actors such as

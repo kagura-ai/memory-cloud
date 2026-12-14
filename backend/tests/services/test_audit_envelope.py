@@ -109,6 +109,11 @@ def access_row(**overrides: Any) -> SimpleNamespace:
         "latency_ms": 12,
         "query_hash": "f" * 64,
         "event_metadata": None,
+        # #3165 person columns (NULL on rows written before f82_3165)
+        "credential_id": None,
+        "client_id": None,
+        "auth_session_ref": None,
+        "context_private": None,
     }
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -427,6 +432,39 @@ class TestAccessEventMapping:
             assert forbidden not in serialized
         env.AuditEvent.model_validate(event)
 
+    def test_person_columns(self) -> None:
+        """#3165: the key's public id is the credential id (as in operation
+        history), the prefix moves to details; the OAuth client and the private
+        flag are carried; the browser session ref never is."""
+        row = access_row(
+            principal_type="session",
+            credential_id="pk_0123456789abcdef",
+            client_id="claude-desktop",
+            auth_session_ref="a" * 32,
+            context_private=True,
+        )
+        event = env.access_event_event(row, include_query_hash=False)
+        assert event["credential"] == {
+            "kind": "session",
+            "id": "pk_0123456789abcdef",
+            "client_id": "claude-desktop",
+            "agent_id": str(row.agent_id),
+        }
+        assert event["details"]["api_key_prefix"] == "kmc_abcd"
+        assert event["details"]["context_private"] is True
+        assert "a" * 32 not in line(event)
+        env.AuditEvent.model_validate(event)
+
+    def test_rows_before_f82_keep_the_prefix_as_credential_id(self) -> None:
+        event = env.access_event_event(access_row(), include_query_hash=False)
+        assert event["credential"]["id"] == "kmc_abcd"
+        assert event["credential"]["client_id"] is None
+        assert "context_private" not in event["details"]
+
+    def test_context_private_false_is_kept(self) -> None:
+        event = env.access_event_event(access_row(context_private=False), include_query_hash=False)
+        assert event["details"]["context_private"] is False
+
     def test_query_hash_only_when_asked(self) -> None:
         event = env.access_event_event(access_row(), include_query_hash=False)
         assert "query_hash" not in event["details"]
@@ -494,6 +532,9 @@ class TestPrivacyWalk:
             session_id=seed,
             run_id=seed,
             trace_id=seed,
+            credential_id=seed,
+            client_id=seed,
+            auth_session_ref=seed,
             event_metadata={
                 **{key: _seeded(kind, seed) for key, kind in MAE_METADATA_KEYS.items()},
                 "note": seed,
