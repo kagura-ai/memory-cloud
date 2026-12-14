@@ -10,7 +10,12 @@ unreadable. Adding to any table here is a reviewed change:
 - A metadata key is listed only when its writers store an id, an enum value,
   a count, a boolean or a time there: never memory content, query text, a
   secret, an e-mail address, a person's name, a user-entered label or a value
-  a client sends unchecked.
+  a client sends unchecked. The exceptions are ``promoted_by``,
+  ``demoted_by`` and ``initiated_by_email``: they hold the acting admin's
+  address (the row's ``user_email`` on promote / demote rows, a force
+  transfer's initiator), which account erasure rewrites to its pseudonym
+  (#3168, ``erasure_details.AUDIT_ADDRESS_METADATA_KEYS``). A key that holds
+  an address is answered only if it is listed there.
 - ``plain_values`` is set only for writers that store a role, a number or a
   state in ``old_value_hash`` / ``new_value_hash``. A writer that stores a
   keyed hash there (an address, a provider, an identity) never gets it.
@@ -203,8 +208,9 @@ AUDIT_ACTIONS: dict[str, AuditActionSpec] = {
     "system_admin_promote": _spec("admin", "promoted_by", "is_initial_admin", plain_values=True),
     "system_admin_demote": _spec("admin", "demoted_by", "was_initial_admin", plain_values=True),
     # The old and the new role. ``assigned_by`` holds the assigning admin's
-    # address (``RoleManager.assign_role``), which the erasure does not
-    # rewrite there: not answered (#3168).
+    # address (``RoleManager.assign_role``, the row's ``user_email``, which
+    # erasure rewrites since #3168); not answered: the read answers the
+    # same value as ``user_email``.
     "role_assign": _spec("admin", plain_values=True),
     "workspace_slot_bonus_update": _spec(
         "admin",
