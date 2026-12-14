@@ -43,6 +43,12 @@ API keys and OAuth client secrets are not revoked; the CLI says so. No audit
 row and no notification email are written (operator CLI actions run outside
 the API).
 
+With password sign-in switched off (``PASSWORD_LOGIN_ENABLED=false``, #3162)
+the CLI still writes the password, but says first that it cannot sign in
+until the switch is on again and the API restarted, with the break-glass
+order. Choices 1 and 3 then ask before they remove the passkeys and the
+Google / GitHub sign-ins, which are the only ways in while the switch is off.
+
 Decision — "Disable MFA only" (choice 2) revokes nothing. It is the recovery
 for a lost authenticator, not for a leaked credential: the password, and
 with it everything a session or grant was obtained with, stays the same, so
@@ -61,7 +67,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from sqlalchemy import create_engine, delete, select  # noqa: E402
+from sqlalchemy import create_engine, delete, func, select  # noqa: E402
 from sqlalchemy.engine import CursorResult  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
@@ -133,6 +139,43 @@ def _session_store_or_exit() -> SessionManager:
         raise _refusal(f"Could not open the session store ({type(exc).__name__}).") from exc
 
 
+def _print_password_login_off() -> None:
+    """Say what a reset means while password sign-in is switched off (#3162)."""
+    print("\n  ⚠ Password sign-in is turned off on this deployment (PASSWORD_LOGIN_ENABLED=false).")
+    print("    A password set here cannot sign in until PASSWORD_LOGIN_ENABLED=true and")
+    print("    the API is restarted. Break-glass order: set PASSWORD_LOGIN_ENABLED=true,")
+    print("    restart the API, run this command, sign in, add a passkey or connect")
+    print("    Google / GitHub, then set it back to false and restart again.")
+
+
+def _confirm_removal(db: Session, user_id: str) -> bool:
+    """Ask before choices 1 and 3 remove the ways in left with password sign-in off."""
+    passkeys = int(
+        db.scalar(
+            select(func.count())
+            .select_from(WebAuthnCredential)
+            .where(WebAuthnCredential.user_id == user_id)
+        )
+        or 0
+    )
+    providers = int(
+        db.scalar(
+            select(func.count())
+            .select_from(UserOAuthProvider)
+            .where(UserOAuthProvider.user_id == user_id)
+        )
+        or 0
+    )
+    print(
+        f"\n  ⚠ This removes {passkeys} passkey(s) and disconnects {providers}"
+        " Google / GitHub sign-in(s)."
+    )
+    print("    With password sign-in off, the account is left with NO usable sign-in")
+    print("    method until PASSWORD_LOGIN_ENABLED=true and the API is restarted.")
+    answer = input("  Remove them and continue? [y/N]: ").strip().lower()
+    return answer in ("y", "yes")
+
+
 def reset_password():
     print("=" * 50)
     print("Kagura Memory Cloud - Reset Password / MFA")
@@ -168,6 +211,9 @@ def reset_password():
             sys.exit(1)
 
         print(f"\n  Current MFA: {'enabled' if user.totp_enabled else 'disabled'}")
+        password_login = bool(getattr(settings, "password_login_enabled", True))
+        if not password_login:
+            _print_password_login_off()
         print("\n  What do you want to reset?")
         print("  1) Password only")
         print("  2) Disable MFA only")
@@ -176,6 +222,12 @@ def reset_password():
 
         if choice not in ("1", "2", "3"):
             print("✗ Invalid choice.")
+            sys.exit(1)
+
+        # #3162: with password sign-in off, the passkeys and the provider
+        # sign-ins choices 1 and 3 remove are the account's only ways in.
+        if choice in ("1", "3") and not password_login and not _confirm_removal(db, user.user_id):
+            print("  Cancelled. Nothing was changed.")
             sys.exit(1)
 
         # Reset password. The session store is probed before the prompt: without it there is
