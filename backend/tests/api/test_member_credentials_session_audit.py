@@ -3,9 +3,10 @@
 The programmatic (API-key owner) paths wrote ``member_api_key_*`` rows since
 #1164/#1165; a session wrote none. Now a session's self-mint writes
 ``api_key_created`` (one row per key: a public-bound key keeps
-``public_bound_key_created``), a session delete writes
-``member_api_key_revoked`` with ``via=session``, and the row never holds the
-key's name or secret.
+``public_bound_key_created``), a session delete or an admin's revoke-only
+regenerate writes ``member_api_key_revoked`` with ``via=session``, the owner's
+own workspace rotation writes ``api_key_regenerated``, and the row never holds
+the key's name or secret.
 
 Membership, permission and slot checks and the key manager are mocked; no DB.
 """
@@ -165,3 +166,67 @@ def test_session_delete_of_another_members_key_writes_the_row(client, fake_db) -
     assert row.user_metadata["via"] == "session"
     assert row.user_metadata["self_revoke"] is False
     assert row.user_metadata["revoked_key_prefix"] == "kagura_otherkey"
+
+
+def _regenerate(client, fake_db, monkeypatch, key, target: str):
+    monkeypatch.setattr(mc, "lock_key_rotation", AsyncMock(return_value=True))
+    _returns(fake_db, key)
+    return client.post(
+        f"/api/v1/workspaces/{_WS}/members/{target}/credentials/api-key/regenerate",
+        params={"key_id": PID},
+    )
+
+
+def test_session_regenerate_of_another_members_key_writes_the_revoke_row(
+    client, fake_db, monkeypatch
+) -> None:
+    """An admin's revoke-only regenerate writes ``member_api_key_revoked``."""
+    key = _key(user_id="member-2", key_prefix="kagura_otherkey")
+    manager = MagicMock()
+    manager.create_key = AsyncMock()
+    monkeypatch.setattr(mc, "APIKeyManager", lambda db: manager)
+
+    response = _regenerate(client, fake_db, monkeypatch, key, "member-2")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "revoked"
+    manager.create_key.assert_not_awaited()
+    [row] = _audit_rows(fake_db)
+    assert row.action == "member_api_key_revoked"
+    assert (row.user_id, row.resource) == ("member-1", f"api_key:{PID}")
+    assert row.user_metadata == {
+        "workspace_id": str(_WS),
+        "target": "member-2",
+        "via": "session",
+        "revoked_key_prefix": "kagura_otherkey",
+        "self_revoke": False,
+    }
+    assert "laptop-key-name" not in repr(row.user_metadata)
+
+
+def test_session_regenerate_of_own_key_writes_api_key_regenerated(
+    client, fake_db, monkeypatch
+) -> None:
+    """The owner's rotation writes one ``api_key_regenerated`` row naming the old key."""
+    old_key = _key()
+    new_pid = "akey_" + "6" * 22
+    new_key = _key(id=6, public_id=new_pid, key_prefix="kagura_newkey00")
+    manager = MagicMock()
+    manager.create_key = AsyncMock(return_value=("kagura_PLAINTEXT_SECRET", new_key))
+    monkeypatch.setattr(mc, "APIKeyManager", lambda db: manager)
+
+    response = _regenerate(client, fake_db, monkeypatch, old_key, "member-1")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "regenerated"
+    [row] = _audit_rows(fake_db)
+    assert row.action == "api_key_regenerated"
+    assert (row.user_id, row.resource) == ("member-1", f"api_key:{new_pid}")
+    assert row.user_metadata == {
+        "workspace_id": str(_WS),
+        "agent_id": None,
+        "minted_key_prefix": "kagura_newkey00",
+        "via": "session",
+        "expires_at": "2027-01-01T00:00:00Z",
+        "replaced_key_id": PID,
+    }
+    text = repr(row.user_metadata)
+    assert "laptop-key-name" not in text and "PLAINTEXT" not in text
