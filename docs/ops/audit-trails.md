@@ -120,7 +120,7 @@ category `sign_in`. There is nothing to turn on; there is no backfill.
 
 | Action | Written | `metadata` |
 |---|---|---|
-| `sign_in_succeeded` | One row per sign-in that opened a session; for the device flow, per approved device | `method`; `held` (a password sign-in held at the second-step set-up page by `REQUIRE_MFA_FOR_PASSWORD`; the `mfa_enrolment_required` row is written too); `added_to_session` (Google or GitHub "add another account"); `client_id` (device flow) |
+| `sign_in_succeeded` | One row per sign-in that opened a session; for the device flow, per approved device | `method`; `held` (a password sign-in or an e-mail sign-up held at the second-step set-up page by `REQUIRE_MFA_FOR_PASSWORD`; for a password sign-in the `mfa_enrolment_required` row is written too); `added_to_session` (Google or GitHub "add another account"); `client_id` (device flow); `provider` (`google` or `github`, for `provider_link_confirm`) |
 | `sign_in_failed` | One row per account (or typed identifier), method and reason per 15-minute window, however many attempts fail in it | `method`, `reason`, `count`, `window_start`, `last_at`; `overflow` on the shared row described below |
 | `sign_in_locked` | One row for the failed attempt that spent a sign-in budget: five wrong passwords or second factors per account in 5 minutes, or five refused passkeys | `method` |
 | `oauth_token_issued` | One row per token the OAuth token endpoint issues (authorization code, refresh, device code), in the token's transaction | `client_id`, `grant_type` |
@@ -128,15 +128,17 @@ category `sign_in`. There is nothing to turn on; there is no backfill.
 
 `method` is one of `password`, `password_totp`, `password_recovery_code`,
 `password_passkey` (the second step of a password sign-in), `passkey`,
-`google`, `github`, `device_flow` and `email_signup` (the completion of an
-e-mail sign-up). `reason` is one of `invalid_credentials`, `invalid_code`,
+`google`, `github`, `device_flow`, `email_signup` (the completion of an
+e-mail sign-up) and `provider_link_confirm` (the e-mailed confirmation that
+connects a Google or GitHub account to an e-mail sign-up account and signs
+the browser in). `reason` is one of `invalid_credentials`, `invalid_code`,
 `invalid_passkey`, `password_changed` (the password changed between the check
 and the session), `cancelled`, `oauth_failed`, `oauth_expired`,
 `oauth_other_browser`, `provider_unlinked`, `email_in_use`,
 `registration_disabled`, `terms_required` (the `error` the login page shows
 after a Google or GitHub sign-in), `denied`, `invalid_user_code` (device flow),
-`invalid_link`, `signup_refused`, `invalid_request` (e-mail sign-up) and
-`other`. A password step that stops at the second step writes nothing until
+`invalid_link`, `signup_refused`, `email_in_use` (the address has an
+account), `invalid_request` (e-mail sign-up) and `other`. A password step that stops at the second step writes nothing until
 the second step ends.
 
 **Who.** `user_id` is the account. A failed attempt that named no account (an
@@ -152,13 +154,19 @@ agent cut to 512 characters); MCP credential rejections have none.
 **Coalescing.** The first failure of a window inserts the row; the next ones
 raise its `count` and `last_at`, on every failure up to 16 and then at each
 power of two (so past 16 the count is a lower bound, at most half below the
-true number). The counters live in Redis for two windows. At most 1,000
+true number). Failures that arrive while the row is being inserted are added
+once it is stored, and a row whose insert failed is inserted by the window's
+next failure with the whole count. The counters live in Redis for two windows. At most 1,000
 anonymous rows of each action are started per window; past that, new identifiers count in one
 shared row per method and reason without a hash (`overflow: true`). Attempts
 refused with 429 while a budget is spent write no row: the lockout row covers
 them.
 
-**Writes never fail a sign-in.** A row that cannot be written is logged
+**Writes never fail or slow a sign-in.** The rows (all but the token's) are
+written by a task of the API process after the request has its answer: at
+most 4 at a time, 1,000 waiting; past that a row is dropped and the
+`sign_in_records_dropped` line counts it. At shutdown the process waits up to
+5 seconds for them. A row that cannot be written is logged
 (`sign_in_record_failed`, `credential_rejection_record_failed`,
 `oauth_token_issued_row_failed`) and the sign-in goes on. A token's row is
 written in a savepoint of the token's transaction.

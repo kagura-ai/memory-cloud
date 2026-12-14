@@ -2838,7 +2838,7 @@ Some actions and what their three columns hold:
 | `member_api_key_provisioned`, `member_api_key_revoked` | the actor | the actor | `api_key:<public id>` | `workspace_id`, `target`, `via`, `key_prefix`; a mint `minted_key_prefix`, `expires_days`, `agent_id`; a revoke `revoked_key_prefix`, `self_revoke` |
 | `context_exported` | the caller | the caller | `context:<id>` | `workspace_id`, `memory_count`, `via` (`session`, `api_key` or `oauth_bearer`), `key_prefix` |
 | `audit_log_read` | the reader | the reader | `audit_logs` | see above |
-| `sign_in_succeeded` | the account | `self-service` | `sign_in:<method>` | `method`, `held`, `added_to_session`, `client_id` (device flow) |
+| `sign_in_succeeded` | the account | `self-service` | `sign_in:<method>` | `method`, `held`, `added_to_session`, `client_id` (device flow), `provider` (`provider_link_confirm`) |
 | `sign_in_failed` | the account, or `anonymous` (the typed identifier's keyed hash is in `new_value_hash`, never answered) | `self-service` | `sign_in:<method>` | `method`, `reason`, `count`, `window_start`, `last_at`, `overflow` |
 | `sign_in_locked` | the account, or `anonymous` | `self-service` | `sign_in:<method>` | `method` |
 | `oauth_token_issued` | the token's user | `self-service` | `oauth_client:<client id>` | `client_id`, `grant_type` (`authorization_code`, `refresh_token`, `device_code`) |
