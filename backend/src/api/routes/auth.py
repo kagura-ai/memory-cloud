@@ -38,7 +38,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
-from sqlalchemy import or_, select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,12 +66,22 @@ from auth.session import (
     browser_cookie_attrs,
     set_session_manager,
 )
-from auth.sign_in_policy import SecondStepMethod, load_account_state, second_step_methods
+from auth.sign_in_policy import (
+    RequestCheck,
+    SecondStepMethod,
+    SignInPlan,
+    enforcement_mode,
+    enrolment_route_allows,
+    load_account_state,
+    policy_unavailable_error,
+    session_verdict,
+    sign_in_plan,
+)
 from auth.totp import verify_totp
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
 from config.settings import TERMS_VERSION_RE
 from db.base import get_db
-from models.auth import AuditLog, User
+from models.auth import AuditLog, User, UserOAuthProvider
 from services.account_linking_service import AccountLinkingService
 from services.announcement_consent_service import (
     SignupAnnouncementConsent,
@@ -838,6 +848,21 @@ async def _maybe_link_redirect(
                     _safe_redirect_url(f"{frontend_url}/profile?error=link_failed"),
                     status_code=303,
                 )
+            # #3162: the link was authorized by a request up to 300 s ago and
+            # completes on a public path, so the pinned identity's verdict is
+            # taken again here, under the lock. Not full (held at the gate,
+            # asked to sign in again, or the read failed): nothing is attached.
+            if enforcement_mode() != "off":
+                pinned = _session_manager.account_identity(expected_session, user_id)
+                if not (await session_verdict(pinned, db)).full:
+                    await db.rollback()
+                    logger.warning(
+                        "mfa_link_refused_gated_identity", user_id=user_id, provider=provider
+                    )
+                    return RedirectResponse(
+                        _safe_redirect_url(f"{frontend_url}/profile?error=link_failed"),
+                        status_code=303,
+                    )
             newly_linked = await AccountLinkingService(db).link(
                 user_id=user_id,
                 provider=provider,
@@ -1461,8 +1486,11 @@ async def google_callback(
         # An intent that cannot be honoured must NOT fall through to
         # create_session: that replaces the cookie and discards every other
         # account already signed in, which is the opposite of what was asked.
-        intent, add_to_session = _take_add_account_intent(state, request)
+        intent, add_to_session, active = _take_add_account_intent(state, request)
         if intent == "unusable":
+            return _oauth_error_redirect("google", "add_account_failed")
+        # #3162: before the sweep below, so a refusal deletes nothing.
+        if intent == "add" and not await _session_may_add_account(active):
             return _oauth_error_redirect("google", "add_account_failed")
 
         # Issue #114: Invalidate old sessions before creating new one
@@ -1787,10 +1815,20 @@ def _remember_add_account_intent(state: str, session_id: str) -> None:
         )
 
 
-def _take_add_account_intent(state: str, request: Request) -> tuple[str, str | None]:
+class AddAccountIntent(NamedTuple):
+    """What ``_take_add_account_intent`` found (#1488, #3162)."""
+
+    status: str
+    session_id: str | None
+    # The session's active identity as read for the liveness check, so the
+    # callback can take its verdict without reading the session again.
+    active: dict[str, Any] | None = None
+
+
+def _take_add_account_intent(state: str, request: Request) -> AddAccountIntent:
     """Classify this callback: normal login, add-to-session, or refuse.
 
-    Returns ``(status, session_id)`` where status is one of:
+    Returns ``(status, session_id, active)`` where status is one of:
 
     - ``"none"``     — no intent recorded; this is an ordinary login.
     - ``"add"``      — append to ``session_id``.
@@ -1805,11 +1843,11 @@ def _take_add_account_intent(state: str, request: Request) -> tuple[str, str | N
     Consumes the key on every path — an intent is single-use, like the state.
     """
     if not _session_manager:
-        return ("none", None)
+        return AddAccountIntent("none", None)
     key = _ADD_ACCOUNT_KEY.format(state=state)
     intended = _session_manager._redis.get(key)
     if not intended:
-        return ("none", None)
+        return AddAccountIntent("none", None)
     _session_manager._redis.delete(key)
 
     # Possession of `state` is not authority: the callback must arrive from the
@@ -1817,11 +1855,29 @@ def _take_add_account_intent(state: str, request: Request) -> tuple[str, str | N
     cookie_session = request.cookies.get(SESSION_COOKIE_NAME)
     if not cookie_session or cookie_session != intended:
         logger.warning("add_account_intent_rejected_cookie_mismatch")
-        return ("unusable", None)
-    if _session_manager.get_session(cookie_session, update_access=False) is None:
+        return AddAccountIntent("unusable", None)
+    active = _session_manager.get_session(cookie_session, update_access=False)
+    if active is None:
         logger.warning("add_account_intent_rejected_dead_session")
-        return ("unusable", None)
-    return ("add", cookie_session)
+        return AddAccountIntent("unusable", None)
+    return AddAccountIntent("add", cookie_session, active)
+
+
+async def _session_may_add_account(active: dict[str, Any] | None) -> bool:
+    """Whether the session's active identity may grow the session (#3162).
+
+    An account is added only from a session whose active identity is full
+    under the sign-in policy: a session held at the gate (or asked to sign in
+    again, or whose check failed) must not gain an account through the
+    public callback. With the mode off this reads settings only.
+    """
+    if enforcement_mode() == "off":
+        return True
+    verdict = await session_verdict(active)
+    if verdict.full:
+        return True
+    logger.warning("add_account_refused_gated_session", verdict=verdict.verdict)
+    return False
 
 
 # --- Identity-link proof (#1818) -------------------------------------------
@@ -2625,8 +2681,55 @@ async def switch_active_account(
     return {"success": True, "active_user_id": body.user_id}
 
 
+async def _has_sign_in_provider(db: AsyncSession, user_id: str) -> bool:
+    """Whether the account has a Google or GitHub sign-in attached (one EXISTS)."""
+    return bool(await db.scalar(select(exists().where(UserOAuthProvider.user_id == user_id))))
+
+
+async def _mfa_gate_keys(request: Request, user: dict, db: AsyncSession) -> dict[str, bool]:
+    """The three ``/auth/me`` keys of ``REQUIRE_MFA_FOR_PASSWORD`` (#3162).
+
+    Read from what the session middleware kept for this request: all false,
+    with no statement, while the mode is off.
+
+    - ``mfa_enrolment_required``: the session is held at the set-up page.
+    - ``mfa_enforced``: the mode covers this account.
+    - ``mfa_password_removal_allowed``: held at the gate, the session was not
+      opened with the password alone, and a provider is attached (removing
+      the password needs one to remain; an account at the gate has no
+      passkey). One EXISTS, only in that case.
+    """
+    check = getattr(request.state, "mfa_check", None)
+    if not isinstance(check, RequestCheck):
+        return {
+            "mfa_enrolment_required": False,
+            "mfa_enforced": False,
+            "mfa_password_removal_allowed": False,
+        }
+    held = getattr(request.state, "mfa_gate", None) == "enrol"
+    removal = False
+    if held and enrolment_route_allows("DELETE", "/api/v1/me/password", user):
+        # In a SAVEPOINT, as the policy's own reads: a failed statement leaves
+        # the request's transaction usable, and the answer is the one an
+        # ``unavailable`` verdict gets here (503 ``AUTH-304``), not a 500.
+        try:
+            async with db.begin_nested():
+                removal = await _has_sign_in_provider(
+                    db, user.get("user_id") or user.get("sub") or ""
+                )
+        except Exception as exc:
+            logger.error("sign_in_policy_read_failed", error_type=type(exc).__name__)
+            raise policy_unavailable_error() from exc
+    return {
+        "mfa_enrolment_required": held,
+        "mfa_enforced": check.verdict.in_scope,
+        "mfa_password_removal_allowed": bool(removal),
+    }
+
+
 @router.get("/me")
 async def get_current_user_info(
+    request: Request,
     user: SessionUser,
     db: AsyncSession = Depends(get_db),
 ):
@@ -2726,6 +2829,10 @@ async def get_current_user_info(
             "workspace_selection_required": (
                 await owner_selection_required(db, user_id) if user_id else False
             ),
+            # Issue #3162: REQUIRE_MFA_FOR_PASSWORD. The web UI shows the
+            # set-up page while ``mfa_enrolment_required``; all false while the
+            # setting is off.
+            **await _mfa_gate_keys(request, user, db),
         }
     }
 
@@ -3166,8 +3273,11 @@ async def github_callback(
         # otherwise mint a fresh one. See the Google callback for why the intent
         # is read BEFORE the #114 invalidation, and why an unusable intent
         # refuses instead of falling back to a replacing login.
-        intent, add_to_session = _take_add_account_intent(state, request)
+        intent, add_to_session, active = _take_add_account_intent(state, request)
         if intent == "unusable":
+            return _oauth_error_redirect("github", "add_account_failed")
+        # #3162: before the sweep below, so a refusal deletes nothing.
+        if intent == "add" and not await _session_may_add_account(active):
             return _oauth_error_redirect("github", "add_account_failed")
 
         # 5. Create session for the account that owns the GitHub identity
@@ -3891,22 +4001,68 @@ def _refuse_second_factor(
     raise AuthenticationError(message)
 
 
-async def _second_factor_plan(user: User) -> list[SecondStepMethod]:
-    """The second step a verified password sign-in stops at, or ``[]`` for none (#3162).
+async def _second_factor_plan(user: User) -> SignInPlan:
+    """The second step a verified password sign-in stops at (#3162).
 
     An account with TOTP switched on stops at a pending step, as it always
-    has; the step also accepts a passkey when the account has one. Without
-    TOTP there is no step and no database read: the sign-in is exactly what
-    it was. With TOTP the passkey is probed in one statement. Should the row
-    be gone by then, the step is still the TOTP one (the next request finds
-    no account and refuses).
+    has; the step also accepts a passkey when the account has one. With
+    ``REQUIRE_MFA_FOR_PASSWORD`` on, an account it covers whose only factor
+    is a passkey stops at the passkey step, and one without a factor gets
+    its session with ``enrolment_required`` (the gate holds it). See
+    ``sign_in_policy.sign_in_plan`` for the table.
+
+    With the mode ``off`` and no TOTP there is no step and no database read:
+    the sign-in is exactly what it was. Otherwise one statement. Should the
+    row be gone by then, an account that had TOTP still stops at the TOTP
+    step (the next request finds no account and refuses).
+
+    Raises:
+        MemoryCloudException: 503 ``AUTH-304`` when that read fails, before
+            any session or pending step is written (as the policy's other reads).
     """
-    if not (user.totp_enabled and user.totp_secret):
-        return []
-    async with asynccontextmanager(get_db)() as db:
-        state = await load_account_state(db, user.user_id)
-    methods = second_step_methods(state) if state is not None else []
-    return methods or ["totp"]
+    mode = enforcement_mode()
+    had_totp = bool(user.totp_enabled and user.totp_secret)
+    if mode == "off" and not had_totp:
+        return SignInPlan([])
+    try:
+        async with asynccontextmanager(get_db)() as db:
+            state = await load_account_state(db, user.user_id, mode)
+    except Exception as exc:
+        logger.error("sign_in_policy_read_failed", error_type=type(exc).__name__)
+        raise policy_unavailable_error() from exc
+    if state is None:
+        return SignInPlan(["totp"] if had_totp else [])
+    plan = sign_in_plan(mode, state)
+    if had_totp and not plan.methods:
+        # TOTP was switched off between the lookup and this read: keep the step.
+        return SignInPlan(["totp"])
+    return plan
+
+
+async def _record_enrolment_required(user_id: str, request: Request) -> None:
+    """Audit a password sign-in held for enrolment (#3162), in its own session.
+
+    One ``mfa_enrolment_required`` row: the account was in scope of
+    ``REQUIRE_MFA_FOR_PASSWORD`` without a second step when the sign-in plan
+    ran. Not a list of the accounts held at the gate: sessions held later, or
+    opened another way, write none (the ``mfa_gate_refused`` log covers
+    them). A failed insert is logged and does not fail the sign-in: the gate
+    holds the session either way.
+    """
+    try:
+        async with asynccontextmanager(get_db)() as db:
+            db.add(
+                AuditLog(
+                    action="mfa_enrolment_required",
+                    resource="user:mfa",
+                    user_id=user_id,
+                    user_email="self-service",
+                    ip_address=_login_client_ip(request),
+                    user_agent=request.headers.get("user-agent"),
+                )
+            )
+    except Exception as exc:
+        logger.error("mfa_enrolment_audit_failed", user_id=user_id, error_type=type(exc).__name__)
 
 
 async def _password_still_current(user_id: str, fingerprint: str | None) -> bool:
@@ -4049,8 +4205,8 @@ async def password_login(
     # MFA check. The budget is NOT cleared here: the second factor draws on it
     # (see ``_refuse_second_factor``), and a correct password must not refill
     # it — someone who has the password would otherwise get unlimited guesses.
-    methods = await _second_factor_plan(user)
-    if methods:
+    plan = await _second_factor_plan(user)
+    if plan.methods:
         mfa_token = secrets.token_urlsafe(32)
         _session_manager._redis.setex(f"mfa_pending:{mfa_token}", 300, user.user_id)
         # #1809: the second step re-checks the password this step verified.
@@ -4060,13 +4216,17 @@ async def password_login(
         _remember_mfa_accepted_terms(mfa_token, body.accepted_terms)
 
         return PasswordLoginStep(
-            success=True, mfa_required=True, mfa_session_token=mfa_token, mfa_methods=methods
+            success=True, mfa_required=True, mfa_session_token=mfa_token, mfa_methods=plan.methods
         )
 
     # No MFA — create session. The budget is cleared only once the sign-in
     # stands (a superseded password is refused above as a wrong one).
     session_id = await _open_password_session(user, verified, amr="pwd")
     _clear_login_failures(rate_key)
+    if plan.enrolment_required:
+        # #3162: the session opens and the gate holds it; the response says
+        # nothing about the gate (``/auth/me`` is the one source).
+        await _record_enrolment_required(user.user_id, request)
     await _record_terms_acceptance(
         user_id=user.user_id,
         email=user.email,

@@ -23,6 +23,11 @@ import pytest
 from api.routes.auth import get_current_user_info
 
 
+def _no_gate() -> SimpleNamespace:
+    """A request the session middleware let through with no sign-in policy (#3162)."""
+    return SimpleNamespace(state=SimpleNamespace())
+
+
 def _session(*, user_id: str = "u-1", email: str = "u@example.com") -> dict:
     """Minimal SessionUser dict — only the keys the handler reads."""
     return {
@@ -74,7 +79,7 @@ class TestAuthMeSignInMethod:
     async def test_oauth_google_user_exposes_provider(self):
         """Google OAuth user → auth_method='oauth', auth_provider='google'."""
         db = _mock_db(_db_user(auth_method="oauth", auth_provider="google"))
-        result = await get_current_user_info(user=_session(), db=db)
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
 
         assert result["user"]["auth_method"] == "oauth"
         assert result["user"]["auth_provider"] == "google"
@@ -84,7 +89,7 @@ class TestAuthMeSignInMethod:
     async def test_oauth_github_user_exposes_provider(self):
         """GitHub OAuth user → auth_method='oauth', auth_provider='github'."""
         db = _mock_db(_db_user(auth_method="oauth", auth_provider="github"))
-        result = await get_current_user_info(user=_session(), db=db)
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
 
         assert result["user"]["auth_method"] == "oauth"
         assert result["user"]["auth_provider"] == "github"
@@ -100,7 +105,7 @@ class TestAuthMeSignInMethod:
         accidentally fills it in for password users.
         """
         db = _mock_db(_db_user(auth_method="password", auth_provider=None))
-        result = await get_current_user_info(user=_session(), db=db)
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
 
         assert result["user"]["auth_method"] == "password"
         assert result["user"]["auth_provider"] is None
@@ -116,7 +121,7 @@ class TestAuthMeSignInMethod:
         can render the "Other" fallback rather than guessing a provider.
         """
         db = _mock_db(_db_user(auth_method="oauth", auth_provider=None))
-        result = await get_current_user_info(user=_session(), db=db)
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
 
         assert result["user"]["auth_method"] == "oauth"
         assert result["user"]["auth_provider"] is None
@@ -130,7 +135,7 @@ class TestAuthMeSignInMethod:
         well-formed rather than 5xx-ing on a phantom session.
         """
         db = _mock_db(None)
-        result = await get_current_user_info(user=_session(), db=db)
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
 
         assert result["user"]["auth_method"] == "oauth"
         assert result["user"]["auth_provider"] is None
@@ -150,7 +155,7 @@ class TestAuthMeSignInMethod:
                 is_initial_admin=False,
             )
         )
-        result = await get_current_user_info(user=_session(), db=db)
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
 
         assert result["user"]["locale"] == "ja"
 
@@ -169,13 +174,17 @@ class TestAuthMeSignInMethod:
             totp_recovery_hashes=["stored-digest"],
             is_initial_admin=True,
         )
-        result = await get_current_user_info(user=_session(), db=_mock_db(protected))
+        result = await get_current_user_info(
+            request=_no_gate(), user=_session(), db=_mock_db(protected)
+        )
         assert result["user"]["is_initial_admin"] is True
         assert result["user"]["mfa_enabled"] is True
         assert result["user"]["mfa_recovery_codes_remaining"] == 1
 
         normal = _db_user(auth_method="oauth", auth_provider="google")
-        result2 = await get_current_user_info(user=_session(), db=_mock_db(normal))
+        result2 = await get_current_user_info(
+            request=_no_gate(), user=_session(), db=_mock_db(normal)
+        )
         assert result2["user"]["is_initial_admin"] is False
         assert result2["user"]["mfa_enabled"] is False
 
@@ -186,24 +195,24 @@ class TestAuthMeHasPassword:
     @pytest.mark.asyncio
     async def test_oauth_user_with_a_password(self):
         db = _mock_db(_db_user(auth_method="oauth", auth_provider="google", password_hash="h"))
-        result = await get_current_user_info(user=_session(), db=db)
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
         assert result["user"]["auth_method"] == "oauth"
         assert result["user"]["has_password"] is True
 
     @pytest.mark.asyncio
     async def test_oauth_user_without_a_password(self):
         db = _mock_db(_db_user(auth_method="oauth", auth_provider="github"))
-        result = await get_current_user_info(user=_session(), db=db)
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
         assert result["user"]["has_password"] is False
 
     @pytest.mark.asyncio
     async def test_password_admin(self):
         db = _mock_db(_db_user(auth_method="password", auth_provider=None, password_hash="h"))
-        result = await get_current_user_info(user=_session(), db=db)
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
         assert result["user"]["has_password"] is True
 
     @pytest.mark.asyncio
     async def test_missing_row(self):
         db = _mock_db(None)
-        result = await get_current_user_info(user=_session(), db=db)
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
         assert result["user"]["has_password"] is False

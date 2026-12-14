@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from auth.sign_in_policy import SignInPlan
 
-async def totp_only_plan(user: Any) -> list[str]:
-    return ["totp"] if user.totp_enabled and user.totp_secret else []
+
+async def totp_only_plan(user: Any) -> SignInPlan:
+    return SignInPlan(["totp"] if user.totp_enabled and user.totp_secret else [])

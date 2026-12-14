@@ -618,7 +618,9 @@ class TestAuthMe:
         )
 
         result = await auth_routes.get_current_user_info(
-            user={"user_id": "u1", "email": "u@example.test"}, db=db
+            request=SimpleNamespace(state=SimpleNamespace()),  # type: ignore[arg-type]
+            user={"user_id": "u1", "email": "u@example.test"},
+            db=db,
         )
 
         assert result["user"]["terms_acceptance_required"] is True

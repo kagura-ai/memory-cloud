@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.api_keys import VerifiedKey
 from auth.oauth2_bearer import is_oauth_bearer_token, verify_oauth_bearer_token
+from auth.sign_in_policy import refuse_gated_request
 from auth.single_authorization import sole_authorization
 from auth.system_admin_mode import (
     OPERATOR_EMAIL_HEADER,
@@ -138,6 +139,10 @@ def _session_user_or_401(request: Request, user: dict | None) -> dict:
 
     Shared by ``get_current_user`` and the ``session`` branch of
     ``require_admin`` so the two cannot drift (#2767).
+
+    A session the sign-in policy holds (#3162) has no user here; the refusal
+    then says why (``refuse_gated_request``): 403 ``AUTH-311`` (set up a
+    second step), 401 ``AUTH-313`` (sign in again) or 503 ``AUTH-304``.
     """
     # Issue #1281 item 3: symmetric agent-scope reset (mirrors the MCP transport
     # and get_user_from_api_key_or_session). Session auth never carries an agent
@@ -149,6 +154,7 @@ def _session_user_or_401(request: Request, user: dict | None) -> dict:
     set_history_principal()
 
     if user is None:
+        refuse_gated_request(request)
         logger.warning("unauthorized_access_attempt", path=request.url.path)
         raise HTTPException(status_code=401, detail="Not authenticated")
 
