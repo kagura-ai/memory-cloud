@@ -140,8 +140,18 @@ and the session), `cancelled`, `oauth_failed`, `oauth_expired`,
 `registration_disabled`, `terms_required` (the `error` the login page shows
 after a Google or GitHub sign-in), `denied`, `invalid_user_code` (device flow),
 `invalid_link`, `signup_refused`, `email_in_use` (the address has an
-account), `invalid_request` (e-mail sign-up) and `other`. A password step that stops at the second step writes nothing until
+account), `invalid_request` (e-mail sign-up), `password_login_disabled` and
+`other`. A password step that stops at the second step writes nothing until
 the second step ends.
+
+`password_login_disabled`: with `PASSWORD_LOGIN_ENABLED=false` the password
+step is refused (403 `AUTH-312`) before any account is looked up, so its row
+is anonymous, keyed by the hash of the typed identifier and coalesced like
+other anonymous failures (a login id that cannot be hashed counts in the
+shared anonymous row); it spends no sign-in budget and writes no
+`sign_in_locked` row. The refused second steps (TOTP and passkey, which carry
+only a pending token) and the e-mailed password links write no row: the
+account behind a pending token is not read while the switch is off.
 
 **Who.** `user_id` is the account. A failed attempt that named no account (an
 unknown login id or address, an address not yet verified, a passkey nobody

@@ -149,6 +149,9 @@ FailureReason = Literal[
     "invalid_link",
     "signup_refused",
     "invalid_request",
+    # ``PASSWORD_LOGIN_ENABLED=false`` refused the password step (#3162); an
+    # anonymous row keyed by the typed identifier, as nothing is looked up.
+    "password_login_disabled",
     "other",
 ]
 FAILURE_REASONS: tuple[str, ...] = get_args(FailureReason)

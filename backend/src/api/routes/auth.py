@@ -117,6 +117,7 @@ from utils.exceptions import (
     AuthenticationError,
     ConflictError,
     InvalidCredentialsError,
+    PasswordLoginDisabledError,
     ProviderLinkConfirmable,
     UnlinkedProviderSignInError,
 )
@@ -4262,6 +4263,24 @@ async def _record_password_failure(
         )
 
 
+async def _record_password_login_disabled(request: Request, login_id: str) -> None:
+    """Record a password step refused by ``PASSWORD_LOGIN_ENABLED=false`` (#3164).
+
+    Nothing is looked up while the switch is off, so the row is anonymous,
+    keyed by the typed identifier's hash and coalesced like any anonymous
+    failure; a login id that cannot be hashed (#1718) counts in the shared
+    anonymous row. No attempt budget is spent, so there is no lockout row.
+    The second steps (a pending token only) and the emailed password links
+    write no row: the account behind a pending token is not read either.
+    """
+    await sign_in_records.record_failure(
+        request,
+        method="password",
+        reason="password_login_disabled",
+        identifier=login_id if is_utf8_encodable(login_id) else None,
+    )
+
+
 async def record_second_factor_refusal(
     request: Request,
     user_id: str,
@@ -4311,9 +4330,15 @@ async def password_login(
     nothing resolves.
 
     ``PASSWORD_LOGIN_ENABLED=false`` (#3162): 403 ``AUTH-312`` before any
-    lookup, password check or attempt budget.
+    lookup, password check or attempt budget. The refusal is a
+    ``sign_in_failed`` row with reason ``password_login_disabled`` (#3164),
+    anonymous and keyed by the typed identifier's hash (no account is read).
     """
-    require_password_login()
+    try:
+        require_password_login()
+    except PasswordLoginDisabledError:
+        await _record_password_login_disabled(request, body.login_id)
+        raise
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Session manager not initialized")
 
