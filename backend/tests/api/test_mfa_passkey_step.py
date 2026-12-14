@@ -52,6 +52,8 @@ from utils.exceptions import MemoryCloudException, RateLimitError
 _RESERVE = pk.auth._reserve_login_attempt
 _CLEAR = pk.auth._clear_login_failures
 _CHECK = pk.auth._check_login_rate_limit
+_REAL_CREATE = pk.auth._create_password_session
+_REAL_COMPLETE = pk.auth._complete_password_sign_in
 MAX = pk.auth._MAX_LOGIN_ATTEMPTS
 TERMS = "2026-01-01"
 
@@ -411,3 +413,55 @@ async def test_any_failure_after_the_session_deletes_it(db_session, step):
     with pytest.raises(asyncio.CancelledError):
         await finish(db_session, owner, step.device, token, count=3)
     assert pk.auth._session_manager.delete_session.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_the_real_completion_does_not_wait_on_the_steps_own_locks(
+    db_session, async_engine, step, monkeypatch
+):
+    """The completion stamps ``last_login_at`` in another database session.
+
+    Run for real (session store, sweep, personal workspace, ``last_login_at``)
+    against the test database: had the route not committed its row locks
+    first, that write would wait on the request's own ``FOR UPDATE``.
+    """
+    from contextlib import suppress
+
+    import fakeredis
+
+    from auth.session import SessionManager, session_amr
+
+    account = await password_account(db_session, step.device)
+    owner = snapshot(account)
+    fake = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(
+        SessionManager, "_get_or_create_redis_client", staticmethod(lambda _url: fake)
+    )
+    manager = SessionManager(redis_url="redis://fake:6379")
+    monkeypatch.setattr(pk.auth, "_session_manager", manager)
+    monkeypatch.setattr(pk.auth, "_create_password_session", _REAL_CREATE)
+    monkeypatch.setattr(pk.auth, "_complete_password_sign_in", _REAL_COMPLETE)
+    sessions = async_sessionmaker(async_engine, expire_on_commit=False)
+
+    async def _db():
+        async with sessions() as db:
+            try:
+                yield db
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                raise
+
+    monkeypatch.setattr(pk.auth, "get_db", _db)
+    token = pending(fake, owner)
+
+    await asyncio.wait_for(finish(db_session, owner, step.device, token, count=2), timeout=30)
+
+    sid = pk.auth._set_session_cookie.call_args.args[1]
+    stored = manager.get_session(sid)
+    assert stored is not None and session_amr(stored) == "pwd+mfa"
+    async with sessions() as db:
+        stamped = await db.scalar(select(User.last_login_at).where(User.user_id == owner.user_id))
+    assert stamped is not None
+    with suppress(Exception):
+        await db_session.rollback()
