@@ -90,6 +90,9 @@ export function MfaSettings() {
         <DialogContent>
           <DialogTitle>{step === "codes" ? t("codesTitle") : t("title")}</DialogTitle>
           <DialogDescription>{step ? t(step + "Hint") : ""}</DialogDescription>
+          {step === "disable" && user?.mfa_enforced && (
+            <p className="text-sm">{t("enforcedDisableHint")}</p>
+          )}
           {step === "codes" ? <>
             <ul className="grid gap-1 font-mono text-sm">{codes.map(value => <li key={value}>{value}</li>)}</ul>
             <Button onClick={close}>{t("saved")}</Button>

@@ -830,10 +830,32 @@ jobs:
       - name: Run passkey E2E with a Chromium virtual authenticator
         run: cd frontend && npx playwright test --project=passkey
 
+      # #3162: the last browser step. The same API, restarted with the second
+      # step required for password sign-in; the e2e admin has no second step.
+      - name: Restart the API with REQUIRE_MFA_FOR_PASSWORD=all
+        run: |
+          kill "$API_PID"
+          for _ in $(seq 1 30); do kill -0 "$API_PID" 2>/dev/null || break; sleep 1; done
+          cd backend
+          REQUIRE_MFA_FOR_PASSWORD=all python -m uvicorn src.api.main:app --host 0.0.0.0 --port 8080 \
+            --log-level warning > "$RUNNER_TEMP/api-mfa.log" 2>&1 &
+          echo "API_PID=$!" >> "$GITHUB_ENV"
+
+      - name: Wait for the restarted API
+        id: wait_api_mfa
+        run: .github/scripts/wait-for-api.sh "$API_PID" "$RUNNER_TEMP/api-mfa.log"
+
+      - name: Run MFA enforcement E2E
+        env:
+          E2E_REQUIRE_MFA: "1"
+        run: cd frontend && npx playwright test --project=mfa-enforcement
+
       - name: Show API log
-        # The readiness step already dumps the log when it is the one failing.
-        if: ${{ failure() && steps.wait_api.outcome != 'failure' }}
-        run: tail -n 100 "$RUNNER_TEMP/api.log" || true
+        # The readiness steps already dump the log when they are the one failing.
+        if: ${{ failure() && steps.wait_api.outcome != 'failure' && steps.wait_api_mfa.outcome != 'failure' }}
+        run: |
+          tail -n 100 "$RUNNER_TEMP/api.log" || true
+          tail -n 100 "$RUNNER_TEMP/api-mfa.log" 2>/dev/null || true
 
       - name: Upload Playwright report
         if: ${{ failure() }}

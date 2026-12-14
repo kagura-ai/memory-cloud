@@ -76,6 +76,9 @@ interface IdentityAccount {
   // #1833: how the account can sign in ("google", "github", "password").
   // Absent on an older backend: then nothing is known and every option stays.
   providers?: string[];
+  // #3162: linkable rows only. The deployment requires a second step that
+  // this account has not set up; it cannot be linked until it has one.
+  second_step_required?: boolean;
 }
 
 interface IdentityLinksResponse {
@@ -317,7 +320,9 @@ export default function LinkedAccounts() {
           )}
           {needsSignIn && (
             <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">
-              {t("signInAgainHint", { minutes: windowMinutes })}
+              {account.second_step_required
+                ? t("secondStepRequiredHint")
+                : t("signInAgainHint", { minutes: windowMinutes })}
             </p>
           )}
         </div>
@@ -359,9 +364,15 @@ export default function LinkedAccounts() {
   // #1833: offer "Confirm with Google" only when one of the accounts that
   // still needs a proof can sign in with Google. A GitHub-only or
   // password-only account gains nothing from the Google round trip.
+  // #3162: an account held for a second-step set-up gains nothing from it.
   const googleCanHelp =
     (!selfSignedInRecently && googleCanProve(selfProviders)) ||
-    linkable.some((a) => !a.signed_in_recently && googleCanProve(a.providers));
+    linkable.some(
+      (a) =>
+        !a.signed_in_recently &&
+        !a.second_step_required &&
+        googleCanProve(a.providers),
+    );
   const linkLabel = linkTarget ? accountLabel(linkTarget) : "";
   const unlinkLabel = unlinkTarget ? accountLabel(unlinkTarget) : "";
 
