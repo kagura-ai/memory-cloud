@@ -1,39 +1,52 @@
-"""Admin read of the audit log (Issue #2835).
+"""Admin read of the audit log (Issue #2835, #3163).
 
-``GET /api/v1/admin/audit-logs`` — the ``audit_logs`` rows that admin actions
-and sign-up decisions write, newest first, behind the system-admin gate in
-every ``SYSTEM_ADMIN_MODE`` (``AdminUser``: a system admin in ``session``
-mode, an operator principal in ``service`` mode; ``off`` is 404).
+``GET /api/v1/admin/audit-logs`` — the ``audit_logs`` rows, newest first,
+behind the system-admin gate in every ``SYSTEM_ADMIN_MODE`` (``AdminUser``: a
+system admin in ``session`` mode, an operator principal in ``service`` mode;
+``off`` is 404).
 
-Three constants decide what the route answers. Adding to any of them is a
-reviewed change:
+``services.audit_log_catalog`` decides what the route answers, per action:
+its category, the ``user_metadata`` keys answered and whether the two value
+columns are answered. Every action a writer stores is listed there (a test
+walks the writers), so the route reads every action. Adding to the catalog
+is a reviewed change. The names below are the catalog's, for the route and
+its tests:
 
 - ``AUDIT_LOG_ACTIONS``: the actions the route returns. Every query carries
-  them (``_action_predicate``), narrowed by the ``action`` parameter.
+  them (``_action_predicate``), narrowed by ``action`` and ``category``.
 - ``PLAIN_VALUE_ACTIONS``: the actions whose writer stores plain values in
   the two value columns; only they answer ``old_value`` / ``new_value``.
 - ``AUDIT_METADATA_KEYS``: per action, the ``user_metadata`` keys answered.
 
-The route only reads: one session, no write, no audit row for the read.
+Each read writes one ``audit_log_read`` row (the filters used, never the
+rows), committed before the answer is returned: a read whose row cannot be
+stored is answered with an error, not with rows.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import AwareDatetime, BeforeValidator, ConfigDict
 from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.routes.admin_sleep import SLEEP_RUN_TRIGGER_AUDIT_ACTION
 from auth.dependencies import AdminUser
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from models.auth import AuditLog
-from services.sleep.undo import SLEEP_MERGE_UNDO_AUDIT_ACTION
+from services.audit_log_catalog import (
+    AUDIT_ACTIONS,
+    AUDIT_CATEGORIES,
+    AUDIT_LOG_READ_ACTION,
+    STRING_LIST_KEYS,
+    AuditCategory,
+    actions_of,
+)
+from utils.datetime import to_utc_iso
 from utils.exceptions import ValidationError
 from utils.logger import get_logger
 from utils.query_bounds import MAX_INT32, NO_NUL_PATTERN
@@ -42,118 +55,32 @@ logger = get_logger(__name__)
 
 router = APIRouter(prefix="/admin/audit-logs", tags=["admin"])
 
-AuditLogAction = Literal[
-    "system_role_update",
-    "system_admin_promote",
-    "system_admin_demote",
-    "workspace_slot_bonus_update",
-    "referral_grant_revoke",
-    "workspace_ownership_force_transfer",
-    "workspace_ownership_transfer",
-    "workspace_purged",
-    "account_erasure",
-    "context_restore",
-    "bm25_drift_reveal_terms",
-    "mcp_notice.created",
-    "mcp_notice.withdrawn",
-    "signup_blocked",
-    "signup_admitted",
-    "beta_invite.redeemed",
-    # #2838: the run and the merge undo an admin or operator starts for a user
-    # (``SLEEP_RUN_TRIGGER_AUDIT_ACTION``, ``SLEEP_MERGE_UNDO_AUDIT_ACTION``).
-    "sleep_run_trigger",
-    "sleep_merge_undo",
-]
+# The actions this route returns: every action a writer stores.
+AUDIT_LOG_ACTIONS: frozenset[str] = frozenset(AUDIT_ACTIONS)
 
-# The actions this route returns: admin actions and sign-up decisions.
-AUDIT_LOG_ACTIONS: frozenset[str] = frozenset(get_args(AuditLogAction))
+if TYPE_CHECKING:
+    AuditLogAction = str
+else:
+    # A literal of every listed action: an unlisted value is a 422 and the
+    # OpenAPI schema enumerates them.
+    AuditLogAction = Literal[tuple(sorted(AUDIT_LOG_ACTIONS))]
 
-# The ids the two Sleep writers store; neither stores a value column.
-_SLEEP_RUN_KEYS: frozenset[str] = frozenset(
-    {"target_user_id", "workspace_id", "context_id", "report_id"}
-)
-
-# The actions whose writer stores plain values (roles, numbers) in
+# The actions whose writer stores plain values (roles, numbers, states) in
 # ``old_value_hash`` / ``new_value_hash``.
 PLAIN_VALUE_ACTIONS: frozenset[str] = frozenset(
-    {
-        "system_role_update",
-        "system_admin_promote",
-        "system_admin_demote",
-        "workspace_slot_bonus_update",
-        "referral_grant_revoke",
-    }
+    action for action, spec in AUDIT_ACTIONS.items() if spec.plain_values
 )
 
 # The ``user_metadata`` keys answered, per action: what its writer stores.
 AUDIT_METADATA_KEYS: dict[str, frozenset[str]] = {
-    "system_role_update": frozenset({"actor_user_id", "target_user_id", "old_role", "new_role"}),
-    "system_admin_promote": frozenset({"promoted_by", "is_initial_admin"}),
-    "system_admin_demote": frozenset({"demoted_by", "was_initial_admin"}),
-    "workspace_slot_bonus_update": frozenset(
-        {"actor_user_id", "target_user_id", "before_value", "after_value", "delta", "reason"}
-    ),
-    "referral_grant_revoke": frozenset(
-        {
-            "actor_user_id",
-            "referrer_user_id",
-            "referred_user_id",
-            "referrer_bonus_memories",
-            "referred_bonus_memories",
-            "reason",
-        }
-    ),
-    "workspace_ownership_force_transfer": frozenset(
-        {
-            "break_glass",
-            "reason",
-            "previous_owner_id",
-            "new_owner_id",
-            "ownership_epoch",
-            "target_was_member",
-            "self_transfer",
-            "dual_control",
-            "force_transfer_request_id",
-            "initiated_by_user_id",
-            "initiated_by_email",
-            "approved_by_user_id",
-        }
-    ),
-    "workspace_ownership_transfer": frozenset(
-        {"previous_owner_id", "new_owner_id", "ownership_epoch"}
-    ),
-    "workspace_purged": frozenset(
-        {"previous_owner_id", "soft_deleted", "contexts", "memories", "billing_contract_active"}
-    ),
-    "account_erasure": frozenset({"request_id", "is_self_service", "initiated_by", "reason_code"}),
-    "context_restore": frozenset(
-        {
-            "workspace_id",
-            "name",
-            "renamed_from",
-            "deleted_at",
-            "deleted_by",
-            "memories_restored",
-            "memories_left_deleted",
-            "files_restored",
-            "file_bytes_restored",
-        }
-    ),
-    "bm25_drift_reveal_terms": frozenset(
-        {"outcome", "context_id", "reason", "num_terms_resolved", "num_terms_total"}
-    ),
-    "mcp_notice.created": frozenset({"text_chars", "starts_at", "expires_at", "plans"}),
-    "mcp_notice.withdrawn": frozenset({"text_chars"}),
-    "signup_blocked": frozenset({"provider"}),
-    "signup_admitted": frozenset({"provider", "admission", "invitations", "invitation_count"}),
-    "beta_invite.redeemed": frozenset({"provider", "inviter_user_id", "allowlist_entry_id"}),
-    SLEEP_RUN_TRIGGER_AUDIT_ACTION: _SLEEP_RUN_KEYS,
-    SLEEP_MERGE_UNDO_AUDIT_ACTION: _SLEEP_RUN_KEYS
-    | {"action_id", "restored_memory_id", "winner_id"},
+    action: spec.metadata_keys for action, spec in AUDIT_ACTIONS.items()
 }
 
-# The two listed keys that hold a list.
-_PLANS_KEY = "plans"
+# ``user_agent`` is an unbounded column holding the raw header: the answer
+# carries its first characters only.
+USER_AGENT_MAX_CHARS = 512
+
+# The listed key that holds a list of objects.
 _INVITATIONS_KEY = "invitations"
 _INVITATION_KEYS = ("id", "workspace_id", "invited_by")
 
@@ -166,12 +93,15 @@ class AuditLogEntry(TZAwareBaseModel):
     id: int
     created_at: datetime
     action: str
+    category: AuditCategory
     user_id: str
     user_email: str
     resource: str
     old_value: str | None
     new_value: str | None
     metadata: dict[str, Any] | None
+    ip_address: str | None
+    user_agent: str | None
 
 
 class AuditLogListResponse(TZAwareBaseModel):
@@ -200,8 +130,8 @@ def audit_metadata_of(action: str, stored: Any) -> dict[str, Any] | None:
     Returns:
         None when nothing or no object is stored. Else the keys listed for
         the action in ``AUDIT_METADATA_KEYS`` whose value is a string, a
-        number, a boolean or null; ``plans`` also as a list of strings, and
-        ``invitations`` as a list of objects reduced to ``id``,
+        number, a boolean or null; a key of ``STRING_LIST_KEYS`` also as a
+        list of strings, and ``invitations`` as a list of objects reduced to ``id``,
         ``workspace_id`` and ``invited_by``. Every other key, object or list
         is left out.
     """
@@ -214,21 +144,25 @@ def audit_metadata_of(action: str, stored: Any) -> dict[str, Any] | None:
             continue
         if value is None or isinstance(value, str | int | float | bool):
             answered[key] = value
-        elif key == _PLANS_KEY and isinstance(value, list):
-            if all(isinstance(plan, str) for plan in value):
+        elif key in STRING_LIST_KEYS and isinstance(value, list):
+            if all(isinstance(item, str) for item in value):
                 answered[key] = list(value)
         elif key == _INVITATIONS_KEY and isinstance(value, list):
             answered[key] = [_invitation(entry) for entry in value if isinstance(entry, dict)]
     return answered
 
 
-def _action_predicate(asked: Collection[str] | None) -> ColumnElement[bool]:
+def _action_predicate(
+    asked: Collection[str] | None, categories: Collection[str] | None = None
+) -> ColumnElement[bool]:
     """The one place the ``action`` condition is built: never absent.
 
-    Without ``asked`` it is every listed action; with it, the listed actions
-    that were asked for.
+    Without ``asked`` and ``categories`` it is every listed action; each
+    narrows it to the listed actions asked for, or of the categories asked for.
     """
     actions = AUDIT_LOG_ACTIONS if asked is None else AUDIT_LOG_ACTIONS.intersection(asked)
+    if categories is not None:
+        actions = actions & actions_of(list(categories))
     return AuditLog.action.in_(sorted(actions))
 
 
@@ -268,7 +202,8 @@ class AuditLogRangeError(ValidationError):
 
 
 # The columns the read selects. The two value columns are answered for
-# ``PLAIN_VALUE_ACTIONS`` only, ``user_metadata`` through ``audit_metadata_of``.
+# ``PLAIN_VALUE_ACTIONS`` only, ``user_metadata`` through ``audit_metadata_of``,
+# ``user_agent`` cut to ``USER_AGENT_MAX_CHARS``.
 _COLUMNS = (
     AuditLog.id,
     AuditLog.created_at,
@@ -279,6 +214,8 @@ _COLUMNS = (
     AuditLog.old_value_hash,
     AuditLog.new_value_hash,
     AuditLog.user_metadata,
+    AuditLog.ip_address,
+    AuditLog.user_agent,
 )
 
 
@@ -295,18 +232,74 @@ def _entry(row: Any) -> AuditLogEntry:
         old_value=row.old_value_hash if plain else None,
         new_value=row.new_value_hash if plain else None,
         metadata=audit_metadata_of(row.action, row.user_metadata),
+        ip_address=row.ip_address,
+        user_agent=row.user_agent[:USER_AGENT_MAX_CHARS] if row.user_agent else row.user_agent,
+        category=AUDIT_ACTIONS[row.action].category,
     )
+
+
+def _description() -> str:
+    """The route's description, with the catalog's actions per category."""
+    lines = [
+        "The audit rows, newest first.",
+        "",
+        "The filters combine with AND. Page with `before_id`: pass the "
+        "`next_before_id` of the previous answer; it is null on the last page. "
+        "`action` and `category` are repeatable; with both, an action must "
+        "match each.",
+        "",
+        "Each entry answers `id`, `created_at` (UTC), `action`, its `category`, "
+        "`user_id`, `user_email` and `resource` as stored, so a row shows what "
+        "an account erasure left of it. `user_id` and `user_email` are the "
+        "actor (the subject for sign-up rows and for `account_erasure`, a fixed "
+        "actor string for system rows); `resource` names the object, e.g. "
+        "`workspace:<id>`, `context:<id>`, `api_key:<public id>` or "
+        "`user:<id>`. In `service` mode an actor is stored as "
+        "`operator:<address>`. `ip_address` and `user_agent` are answered where "
+        f"the writer stored them (`user_agent`: the first {USER_AGENT_MAX_CHARS} "
+        "characters), else null.",
+        "",
+        "`old_value` and `new_value` are answered for "
+        + ", ".join(f"`{action}`" for action in sorted(PLAIN_VALUE_ACTIONS))
+        + ", and are null for every other action (whose writers store nothing "
+        "or a keyed hash there). `metadata` holds the keys listed for the "
+        "row's action: ids, enum values, counts, booleans and times, never "
+        "content, addresses or names.",
+        "",
+        "Every read stores one `audit_log_read` row (category `audit_read`) "
+        "with the filters used: the actions and categories asked for, the "
+        "range, the page and the count answered; whether `user_id`, "
+        "`user_email` or `resource` was given, never their values. To poll for "
+        "new rows without reading your own reads, ask for the other categories.",
+        "",
+        "| `category` | `action` |",
+        "|---|---|",
+    ]
+    for category in AUDIT_CATEGORIES:
+        actions = sorted(actions_of([category]))
+        lines.append(f"| `{category}` | " + ", ".join(f"`{a}`" for a in actions) + " |")
+    return "\n".join(lines)
+
+
+def _iso(value: datetime | None) -> str | None:
+    """An asked time as stored on the read's row: UTC, ``Z``-suffixed."""
+    return to_utc_iso(_naive_utc(value)) if value is not None else None
 
 
 @router.get(
     "",
     response_model=AuditLogListResponse,
-    summary="Read the audit log of admin actions and sign-up decisions",
+    summary="Read the audit log",
+    description=_description(),
 )
 async def list_audit_logs(
     admin: AdminUser,
     action: list[AuditLogAction] | None = Query(
         default=None, description="Repeatable. Only the listed actions; another value is a 422."
+    ),
+    category: list[AuditCategory] | None = Query(
+        default=None,
+        description="Repeatable. Only the actions of these categories; another value is a 422.",
     ),
     user_id: str | None = Query(
         default=None,
@@ -343,45 +336,10 @@ async def list_audit_logs(
     ),
     db: AsyncSession = Depends(get_db),
 ) -> AuditLogListResponse:
-    """The audit rows of admin actions and sign-up decisions, newest first.
-
-    The filters combine with AND. Page with `before_id`: pass the
-    `next_before_id` of the previous answer; it is null on the last page.
-
-    Each entry answers `id`, `created_at` (UTC), `action`, `user_id`,
-    `user_email` and `resource` as stored, so a row shows what an account
-    erasure left of it. In `service` mode an actor is stored as
-    `operator:<address>`.
-
-    | `action` | `user_id` | `user_email` | `resource` |
-    |---|---|---|---|
-    | `system_role_update` | the actor | the actor | `user:<target id>` |
-    | `system_admin_promote`, `system_admin_demote` | the target | the actor | `user:<target address>` |
-    | `workspace_slot_bonus_update` | the actor | the actor | `user:<target address>` |
-    | `referral_grant_revoke` | the actor | the actor | `referral_grant:<id>` |
-    | `workspace_ownership_force_transfer` | the actor | the actor | `workspace:<id>` |
-    | `workspace_ownership_transfer` | the actor: the owner handing on, an admin or a CLI run | the actor | `workspace:<id>` |
-    | `workspace_purged` | the actor or the owner | the actor | `workspace:<id>` |
-    | `account_erasure` | the subject's pseudonym | the pseudonym of the subject's address | `user_pseudonym:<prefix>` |
-    | `context_restore` | the actor | the actor | `context:<id>` |
-    | `bm25_drift_reveal_terms` | the actor | the actor | `bm25_drift_log:<id>` |
-    | `mcp_notice.created`, `mcp_notice.withdrawn` | the actor | the actor | `mcp_notice:<id>` |
-    | `signup_blocked` | the subject | `oauth-callback` | `signup_gate:<provider>` |
-    | `signup_admitted` | the subject | the sign-up path | `signup_gate:<provider>` |
-    | `beta_invite.redeemed` | the subject | `email-signup` or `oauth-callback` | `beta_invite:<id>` |
-    | `sleep_run_trigger` | the actor | the actor | `context:<id>` |
-    | `sleep_merge_undo` | the actor | the actor | `sleep_report:<id>` |
-
-    `old_value` and `new_value` are answered for `system_role_update`,
-    `system_admin_promote`, `system_admin_demote`,
-    `workspace_slot_bonus_update` and `referral_grant_revoke`, and are null
-    for every other action. `metadata` holds the keys listed for the row's
-    action.
-    """
     if from_ is not None and to is not None and from_ > to:
         raise AuditLogRangeError()
 
-    conditions: list[ColumnElement[bool]] = [_action_predicate(action)]
+    conditions: list[ColumnElement[bool]] = [_action_predicate(action, category)]
     if user_id is not None:
         conditions.append(AuditLog.user_id == user_id)
     if user_email is not None:
@@ -403,12 +361,41 @@ async def list_audit_logs(
     entries = [_entry(row) for row in rows[:limit]]
     next_before_id = entries[-1].id if len(rows) > limit else None
 
+    actions = sorted(set(action)) if action is not None else None
+    categories = sorted(set(category)) if category is not None else None
+    # The read's own row, committed before the answer leaves (fail closed).
+    # The three exact-match filters can hold another person's id or address:
+    # only whether they were given is stored, as on the log line.
+    actor_id = str(admin["user_id"])
+    db.add(
+        AuditLog(
+            user_id=actor_id,
+            user_email=admin.get("email") or actor_id,
+            action=AUDIT_LOG_READ_ACTION,
+            resource="audit_logs",
+            user_metadata={
+                "actions": actions,
+                "categories": categories,
+                "user_id_filter": user_id is not None,
+                "user_email_filter": user_email is not None,
+                "resource_filter": resource is not None,
+                "from": _iso(from_),
+                "to": _iso(to),
+                "limit": limit,
+                "before_id": before_id,
+                "count": len(entries),
+            },
+        )
+    )
+    await db.commit()
+
     logger.info(
         "audit_logs_listed",
         admin_user=admin["user_id"],
         count=len(entries),
         limit=limit,
-        actions=sorted(set(action)) if action is not None else None,
+        actions=actions,
+        categories=categories,
         user_id_filter=user_id is not None,
         user_email_filter=user_email is not None,
         resource_filter=resource is not None,

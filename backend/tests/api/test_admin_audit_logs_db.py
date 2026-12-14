@@ -1,12 +1,15 @@
-"""Admin read of the audit log against Postgres (#2835).
+"""Admin read of the audit log against Postgres (#2835, #3163).
 
 ``api.main.app`` with ``get_db`` on the test database and real ``audit_logs``
-rows, one per listed action as its writer stores it. Every column the route
-does not answer is seeded with a unique token, and each test reads the raw
-response body for it.
+rows, one per action of #2835 as its writer stores it (#3163 lists every
+written action; ``test_audit_log_writers.py`` checks the list against the
+writers). Every column the route does not answer is seeded with a unique
+token, and each test reads the raw response body for it. ``ip_address`` and
+``user_agent`` are answered since #3163 and hold fixed values.
 
 The seeded rows are the newest of the table (the highest ids), so they lead
-every answer whatever other tests left behind, and are removed afterwards.
+every answer whatever other tests left behind, and are removed afterwards
+with the ``audit_log_read`` rows the reads wrote.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from auth.system_admin_mode import build_operator_principal
 from config.settings import get_settings
 from db.base import get_db
 from models.auth import AuditLog
+from services.audit_log_catalog import AUDIT_CATEGORIES, AUDIT_LOG_READ_ACTION
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -40,20 +44,26 @@ ENTRY_KEYS = {
     "id",
     "created_at",
     "action",
+    "category",
     "user_id",
     "user_email",
     "resource",
     "old_value",
     "new_value",
     "metadata",
+    "ip_address",
+    "user_agent",
 }
+# Actions no writer stores (rows of a removed writer, or written by hand).
 UNLISTED = [
-    "terms.accepted",
-    "user.signed_up",
-    "role_assign",
-    "capacity_purge",
-    "public_bound_key_created",
+    "not_an_action",
+    "legacy.removed_action",
+    "terms.accepted.v0",
+    "api_key_deleted",
+    "SIGNUP_BLOCKED",
 ]
+SEED_IP = "198.51.100.7"
+SEED_AGENT = "pytest-agent/1.0"
 
 # One row per listed action, as its writer stores it:
 # (user_id, user_email, resource, old value, new value, user_metadata).
@@ -318,7 +328,7 @@ class World:
         return value
 
     async def seed(self, action: str, **overrides: Any) -> int:
-        """Insert one row; ``ip_address`` and ``user_agent`` hold their own tokens."""
+        """Insert one row; ``ip_address`` and ``user_agent`` hold the fixed seed values."""
         user_id, user_email, resource, old, new, metadata = STORED.get(
             action, ("local:x", "x@example.com", "thing:1", None, None, {})
         )
@@ -330,8 +340,8 @@ class World:
             "old_value_hash": old,
             "new_value_hash": new,
             "user_metadata": copy.deepcopy(metadata),
-            "ip_address": self.token(),
-            "user_agent": self.token(),
+            "ip_address": SEED_IP,
+            "user_agent": SEED_AGENT,
         }
         values.update(overrides)
         async with self.factory() as db:
@@ -363,11 +373,10 @@ class World:
             cursor = {"before_id": following}
 
     def assert_no_token(self, *responses: httpx.Response) -> None:
-        assert self.tokens
         for response in responses:
             for token in self.tokens:
                 assert token not in response.text
-            for name in ("ip_address", "user_agent", "_hash", "user_metadata"):
+            for name in ("_hash", "user_metadata"):
                 assert name not in response.text
 
 
@@ -383,6 +392,8 @@ async def world(async_engine, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         return dict(ADMIN_SESSION)
 
     monkeypatch.setattr(get_settings(), "system_admin_mode", "session")
+    async with maker() as db:
+        start = await db.scalar(select(func.coalesce(func.max(AuditLog.id), 0)))
     app.dependency_overrides[get_db] = _db
     app.dependency_overrides[get_current_user_optional] = _admin
     transport = httpx.ASGITransport(app=app)
@@ -393,19 +404,26 @@ async def world(async_engine, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             yield state
     finally:
         app.dependency_overrides.clear()
-        if state is not None and state.ids:
-            async with maker() as db:
+        async with maker() as db:
+            if state is not None and state.ids:
                 await db.execute(delete(AuditLog).where(AuditLog.id.in_(state.ids)))
-                await db.commit()
+            # #3163: the rows the reads wrote
+            await db.execute(
+                delete(AuditLog).where(
+                    AuditLog.id > start, AuditLog.action == AUDIT_LOG_READ_ACTION
+                )
+            )
+            await db.commit()
 
 
-def test_the_fixture_covers_the_allow_list() -> None:
-    assert set(STORED) == AUDIT_LOG_ACTIONS
+def test_the_fixture_covers_the_eighteen_actions_of_2835() -> None:
+    assert len(STORED) == 18
+    assert set(STORED) < AUDIT_LOG_ACTIONS
     assert not set(UNLISTED) & AUDIT_LOG_ACTIONS
 
 
 async def test_each_listed_action_is_answered_as_stored(world: World) -> None:
-    # N1: a token in ``ip_address`` and ``user_agent`` of a row of every listed action
+    # N1: a row of every action of #2835, answered with its request metadata (#3163)
     seeded = await world.seed_each_listed()
     response = await world.get(params={"limit": 100})
     assert response.status_code == 200, response.text
@@ -425,6 +443,7 @@ async def test_each_listed_action_is_answered_as_stored(world: World) -> None:
             resource,
         )
         assert entry["metadata"] == _answered_metadata(action)
+        assert (entry["ip_address"], entry["user_agent"]) == (SEED_IP, SEED_AGENT)
         if action in PLAIN_VALUE_ACTIONS:
             assert (entry["old_value"], entry["new_value"]) == (old, new)
         else:
@@ -435,7 +454,7 @@ async def test_each_listed_action_is_answered_as_stored(world: World) -> None:
     world.assert_no_token(response)
     assert "deleted_data_summary" not in response.text
     # the sign-up rows' HMACs and the notice rows' digest
-    for action in sorted(AUDIT_LOG_ACTIONS - PLAIN_VALUE_ACTIONS):
+    for action in sorted(set(STORED) - PLAIN_VALUE_ACTIONS):
         stored_value = STORED[action][4]
         assert stored_value is None or stored_value not in response.text, action
 
@@ -444,20 +463,23 @@ async def test_the_value_columns_of_the_other_actions_are_never_answered(world: 
     # N2: a token in both value columns of every action that is not a plain-value one
     for action in sorted(AUDIT_LOG_ACTIONS - PLAIN_VALUE_ACTIONS):
         await world.seed(action, old_value_hash=world.token(), new_value_hash=world.token())
-    plain = {action: await world.seed(action) for action in sorted(PLAIN_VALUE_ACTIONS)}
-    response = await world.get(params={"limit": 100})
-    assert response.status_code == 200, response.text
-    entries = {entry["id"]: entry for entry in response.json()["entries"]}
+    plain = {
+        action: await world.seed(action, old_value_hash="user", new_value_hash="admin")
+        for action in sorted(PLAIN_VALUE_ACTIONS)
+    }
+    pages = await world.pages(limit=100)
+    entries = {entry["id"]: entry for page in pages for entry in page.json()["entries"]}
     for row_id in world.ids:
         entry = entries[row_id]
         if row_id in plain.values():
-            assert (entry["old_value"], entry["new_value"]) == STORED[entry["action"]][3:5]
+            assert (entry["old_value"], entry["new_value"]) == ("user", "admin")
         else:
             assert (entry["old_value"], entry["new_value"]) == (None, None)
     answered_null = {entries[i]["action"] for i in world.ids if i not in plain.values()}
     assert {"signup_blocked", "signup_admitted", "beta_invite.redeemed"} <= answered_null
     assert {"mcp_notice.created", "mcp_notice.withdrawn"} <= answered_null
-    world.assert_no_token(response)
+    assert {"oauth_user_email_synced", "identity_linked", "user.signed_up"} <= answered_null
+    world.assert_no_token(*pages)
 
 
 async def test_metadata_is_answered_through_the_key_list(world: World) -> None:
@@ -551,19 +573,21 @@ async def test_an_action_outside_the_allow_list_is_never_returned(world: World) 
         assert not set(hidden) & set(ids(response)), params
         world.assert_no_token(response)
 
-    # ``before_id`` paging to the end, with no filter at all
-    pages = await world.pages(limit=100)
-    seen = [row_id for page in pages for row_id in ids(page)]
-    assert control in seen
-    assert not set(hidden) & set(seen)
-    assert len(seen) == len(set(seen))
-    world.assert_no_token(*pages)
+    # ``before_id`` paging to the end, with no filter at all. Each read stores
+    # a row (#3163) newer than every page that follows it, so the count is
+    # taken before the first page.
     async with world.factory() as db:
         listed_rows = await db.scalar(
             select(func.count())
             .select_from(AuditLog)
             .where(AuditLog.action.in_(sorted(AUDIT_LOG_ACTIONS)))
         )
+    pages = await world.pages(limit=100)
+    seen = [row_id for page in pages for row_id in ids(page)]
+    assert control in seen
+    assert not set(hidden) & set(seen)
+    assert len(seen) == len(set(seen))
+    world.assert_no_token(*pages)
     assert len(seen) == listed_rows
 
     # asking for one is refused
@@ -616,7 +640,7 @@ async def test_before_id_pages_through_the_matching_rows_once_newest_first(world
     actions = ["signup_blocked", "system_role_update", "signup_blocked", "account_erasure"] * 2
     seeded = [await world.seed(action, user_id=actor) for action in actions[:7]]
     await world.seed("signup_blocked")  # another actor's row, newer than all of them
-    await world.seed("terms.accepted", user_id=actor)  # the same actor, not listed
+    await world.seed("not_an_action", user_id=actor)  # the same actor, not listed
 
     pages = await world.pages(user_id=actor, limit=3)
     assert [[e["id"] for e in page.json()["entries"]] for page in pages] == [
@@ -727,15 +751,52 @@ async def test_a_value_the_database_would_refuse_is_422_and_the_bounds_are_answe
     world.assert_no_token(answered)
 
 
-async def test_the_read_writes_no_audit_row(world: World) -> None:
+async def test_each_read_writes_one_row_that_the_next_read_returns(world: World) -> None:
+    """#3163: a read is recorded; a refused read is not."""
     await world.seed("signup_blocked")
 
-    async def count() -> int:
+    async def reads() -> list[AuditLog]:
         async with world.factory() as db:
-            return (await db.scalar(select(func.count()).select_from(AuditLog))) or 0
+            return list(
+                (
+                    await db.execute(
+                        select(AuditLog)
+                        .where(AuditLog.action == AUDIT_LOG_READ_ACTION)
+                        .order_by(AuditLog.id)
+                    )
+                ).scalars()
+            )
 
-    before = await count()
+    before = len(await reads())
+    secret_filter = "user:" + world.token() + "@example.com"
     assert (await world.get()).status_code == 200
-    assert (await world.get(params={"action": "signup_blocked", "limit": 1})).status_code == 200
-    assert (await world.get(params={"action": "terms.accepted"})).status_code == 422
-    assert await count() == before
+    answered = await world.get(
+        params={"action": "signup_blocked", "resource": secret_filter, "limit": 1}
+    )
+    assert answered.status_code == 200
+    assert (await world.get(params={"action": "not_an_action"})).status_code == 422
+    assert (await world.get(params={"category": "nope"})).status_code == 422
+    rows = (await reads())[before:]
+    assert len(rows) == 2
+    first, second = rows
+    assert (second.user_id, second.user_email, second.resource) == (
+        "1001",
+        "admin@example.com",
+        "audit_logs",
+    )
+    assert second.user_metadata["actions"] == ["signup_blocked"]
+    assert second.user_metadata["resource_filter"] is True
+    assert secret_filter not in repr(second.user_metadata)
+    assert second.ip_address is None and second.user_agent is None
+
+    # the next unfiltered read returns the reads, newest first, in ``audit_read``
+    latest = (await world.get(params={"limit": 2})).json()["entries"]
+    assert [e["id"] for e in latest] == [second.id, first.id]
+    assert {e["category"] for e in latest} == {"audit_read"}
+    # the filtered read matched nothing; the unfiltered one answered rows
+    assert latest[0]["metadata"]["count"] == 0
+    assert latest[1]["metadata"]["count"] >= 1
+    # asking for the other categories leaves them out
+    others = [c for c in AUDIT_CATEGORIES if c != "audit_read"]
+    polled = (await world.get(params={"category": others, "limit": 100})).json()["entries"]
+    assert all(e["action"] != AUDIT_LOG_READ_ACTION for e in polled)
