@@ -849,7 +849,20 @@ class AgentBindingService:
         """
         if operation is None or user_id is None:
             return
-        from services.memory_access_event_writer import emit_memory_access_event
+        from services.memory_access_event_writer import (
+            emit_memory_access_event,
+            emit_request_deny,
+        )
+
+        if decision == DECISION_BINDING_DENIED and requested_memory_id is not None:
+            # #3165 (D6): a hard deny of a named memory writes the row a
+            # missing memory writes (rbac_denied, the requested id and the
+            # access). The context and filter_kind come from the stored row,
+            # so they would tell a refused memory from a missing one.
+            await emit_request_deny(
+                operation, user_id, access=access, memory_id=requested_memory_id
+            )
+            return
 
         metadata: dict[str, str] = {
             "requested_context_id": str(context_id),

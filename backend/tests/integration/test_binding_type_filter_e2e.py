@@ -366,10 +366,13 @@ async def test_reference_denied_type_uniform_404_with_audit(env, db_session):
         .all()
     )
     assert len(rows) == 1
-    meta = rows[0].event_metadata
-    assert rows[0].policy_decision == "binding_denied"
-    assert meta["filter_kind"] == ROW_FILTER_KIND
-    assert meta["requested_memory_id"] == str(env["mem_time"])
+    # #3165 (D6): the row a missing memory writes. The type filter and the
+    # memory's context come from the stored row, so the row holds neither.
+    assert rows[0].policy_decision == "rbac_denied"
+    assert rows[0].event_metadata == {
+        "requested_memory_id": str(env["mem_time"]),
+        "access": "read",
+    }
     assert rows[0].memory_id is None  # claim rides metadata only
 
 
@@ -407,7 +410,8 @@ async def test_forget_by_id_denied_source_stays_silent_empty(env, db_session):
         .all()
     )
     assert len(rows) == 1
-    assert rows[0].event_metadata["filter_kind"] == ROW_FILTER_KIND
+    # #3165 (D6): the missing memory's row, without the filter cause.
+    assert rows[0].event_metadata == {"requested_memory_id": str(env["mem_api"]), "access": "write"}
 
 
 @pytest.mark.asyncio(loop_scope="session")
