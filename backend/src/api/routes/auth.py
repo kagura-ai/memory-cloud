@@ -3927,6 +3927,32 @@ async def _second_factor_plan(user: User) -> SignInPlan:
     return plan
 
 
+async def _record_enrolment_required(user_id: str, request: Request) -> None:
+    """Audit a password sign-in held for enrolment (#3162), in its own session.
+
+    One ``mfa_enrolment_required`` row: the account was in scope of
+    ``REQUIRE_MFA_FOR_PASSWORD`` without a second step when the sign-in plan
+    ran. Not a list of the accounts held at the gate: sessions held later, or
+    opened another way, write none (the ``mfa_gate_refused`` log covers
+    them). A failed insert is logged and does not fail the sign-in: the gate
+    holds the session either way.
+    """
+    try:
+        async with asynccontextmanager(get_db)() as db:
+            db.add(
+                AuditLog(
+                    action="mfa_enrolment_required",
+                    resource="user:mfa",
+                    user_id=user_id,
+                    user_email="self-service",
+                    ip_address=_login_client_ip(request),
+                    user_agent=request.headers.get("user-agent"),
+                )
+            )
+    except Exception as exc:
+        logger.error("mfa_enrolment_audit_failed", user_id=user_id, error_type=type(exc).__name__)
+
+
 async def _password_still_current(user_id: str, fingerprint: str | None) -> bool:
     """Is the password a sign-in verified still the committed one? (#1809)
 
@@ -4085,6 +4111,10 @@ async def password_login(
     # stands (a superseded password is refused above as a wrong one).
     session_id = await _open_password_session(user, verified, amr="pwd")
     _clear_login_failures(rate_key)
+    if plan.enrolment_required:
+        # #3162: the session opens and the gate holds it; the response says
+        # nothing about the gate (``/auth/me`` is the one source).
+        await _record_enrolment_required(user.user_id, request)
     await _record_terms_acceptance(
         user_id=user.user_id,
         email=user.email,

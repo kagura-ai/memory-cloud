@@ -18201,6 +18201,7 @@
                       "member_api_key_revoked",
                       "mfa_disabled",
                       "mfa_enabled",
+                      "mfa_enrolment_required",
                       "oauth_provider_auto_linked",
                       "oauth_provider_link_confirmation_declined",
                       "oauth_provider_link_confirmation_sent",

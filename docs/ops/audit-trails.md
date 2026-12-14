@@ -38,7 +38,7 @@ address or name outside the actor columns, and no IP address or user agent.
 | `admin` | Role changes, system admin promotion and demotion, slot bonuses, referral grant revocations, forced ownership transfers, context restores, BM25 drift term reveals, MCP notices, Sleep runs and merge undos started for a user, context creator transfers (CLI), user deletion by an admin (`user_deleted`) |
 | `signup` | Sign-ups blocked and admitted, e-mail sign-ups, beta invites created, revoked and redeemed, sign-up gate changes (`signup_gate.config_updated`, `signup_gate.allowlist_added`, `signup_gate.allowlist_removed`) |
 | `account` | Account erasure and its re-runs, terms acceptance |
-| `account_security` | Password, MFA, passkey and recovery code changes, sign-in provider links and unlinks, identity links |
+| `account_security` | Password, MFA, passkey and recovery code changes, sign-in provider links and unlinks, identity links, a password sign-in held until a second step is set up (`mfa_enrolment_required`, with `REQUIRE_MFA_FOR_PASSWORD`; not a list of the accounts without one) |
 | `workspace` | Ownership transfers, workspace purges, capacity purges, turn storage settings of a context |
 | `workspace_membership` | Members added, removed, re-roled or given context access; invitations created, revoked and accepted. From v0.203.0 these are recorded for browser sessions too (`metadata.via`: `session` or `api_key`) |
 | `credentials` | Personal API keys created or rotated (`api_key_created`, `api_key_regenerated`, from v0.203.0), member keys provisioned or revoked (from a session too since v0.203.0), public-bound keys, credentials of a departed member |

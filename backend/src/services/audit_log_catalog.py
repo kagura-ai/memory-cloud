@@ -181,6 +181,8 @@ _ACCOUNT_SECURITY_ACTIONS = (
     "mfa_disabled",
     "recovery_codes_replaced",
     "recovery_code_used",
+    # #3162: a password sign-in held until a second step is set up.
+    "mfa_enrolment_required",
     "oauth_provider_linked",
     "oauth_provider_auto_linked",
     "oauth_provider_link_confirmed",
