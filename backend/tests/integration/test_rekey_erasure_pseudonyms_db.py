@@ -777,3 +777,71 @@ async def test_two_subjects_naming_each_other_are_re_keyed_once_per_value(
         ).all()
     )
     assert erasure_rows == {b(p_x): b(e_x), b(p_y): b(e_y)}
+
+
+@pytest.mark.asyncio
+async def test_an_email_pseudonym_at_an_address_key_is_re_keyed(
+    db_session: AsyncSession, subject: dict[str, Any], stores: None
+) -> None:
+    """#3168: the erasure writes the address's pseudonym at ``promoted_by``,
+    ``initiated_by_email`` and an old invitation's ``target``; the re-key
+    moves it there to the new salt with the subject's other values."""
+    sub, email = subject["sub"], subject["email"]
+    other = f"approver-{uuid4().hex[:8]}"
+    rows = [
+        AuditLog(
+            user_email=email,
+            user_id=other,
+            action="system_admin_promote",
+            resource=f"user:{other}@example.com",
+            user_metadata={"promoted_by": email, "is_initial_admin": False},
+        ),
+        AuditLog(
+            user_email="approver@example.com",
+            user_id=other,
+            action="workspace_ownership_force_transfer",
+            resource="workspace",
+            user_metadata={"initiated_by_user_id": sub, "initiated_by_email": email},
+        ),
+        AuditLog(
+            user_email="inviter@example.com",
+            user_id=other,
+            action="workspace_invitation_created",
+            resource="workspace",
+            user_metadata={"workspace_id": "w", "target": email.upper(), "via": "api_key"},
+        ),
+    ]
+    db_session.add_all(rows)
+    await db_session.commit()
+    ids = [row.id for row in rows]
+    subject["audit"] += ids
+    salt_a = _audit_salt()
+    p_a, e_a = sha256_hex(sub, salt=salt_a), sha256_hex(email, salt=salt_a)
+
+    async def metadata() -> list[dict[str, Any]]:
+        found = {
+            r.id: r.user_metadata
+            for r in (
+                await db_session.execute(
+                    select(AuditLog)
+                    .where(AuditLog.id.in_(ids))
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars()
+        }
+        return [found[i] for i in ids]
+
+    await _erase(db_session, subject, sub)
+    promote, forced, invited = await metadata()
+    assert promote["promoted_by"] == forced["initiated_by_email"] == invited["target"] == e_a
+    assert forced["initiated_by_user_id"] == p_a
+
+    await _rekey(db_session, _Vectors({subject["authored"]: p_a}), dry_run=False)
+
+    p_b, e_b = sha256_hex(p_a, salt=SALT_B), sha256_hex(e_a, salt=SALT_B)
+    promote, forced, invited = await metadata()
+    assert promote == {"promoted_by": e_b, "is_initial_admin": False}
+    assert forced == {"initiated_by_user_id": p_b, "initiated_by_email": e_b}
+    assert invited == {"workspace_id": "w", "target": e_b, "via": "api_key"}
+    for value in (email, e_a):
+        assert "audit_logs.user_metadata" not in await _carriers(db_session, value)
