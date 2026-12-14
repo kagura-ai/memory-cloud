@@ -1495,7 +1495,7 @@ async def test_the_address_matched_ids_join_the_ordered_lock() -> None:
     from services.erasure_details import pseudonymize_audit_trail
 
     metadata = {"promoted_by": "a@x.io", "is_initial_admin": False}
-    db = _streams([(4242, "system_admin_promote", metadata)])
+    db = _streams([(4242, "system_admin_promote", "a@x.io", metadata)])
     result = MagicMock(rowcount=0)
     result.scalars.side_effect = lambda: iter([4242])
     result.__iter__ = lambda self: iter([(4242, "system_admin_promote", dict(metadata))])
@@ -1518,6 +1518,32 @@ async def test_the_address_matched_ids_join_the_ordered_lock() -> None:
     assert patch_params["user_metadata"]["promoted_by"] == _salted("a@x.io")
     assert patch_params["user_metadata"]["is_initial_admin"] is False
     assert (own, mentions) == (0, 1)
+
+
+def test_an_admin_address_row_that_identifies_the_subject() -> None:
+    """#3168: a promote / demote / role_assign row whose ``user_email`` is
+    already the address's pseudonym, or a force transfer initiated by one of
+    the subject's ids, names the subject whenever it was written; a raw
+    ``user_email``, another initiator or a non-string id does not."""
+    from services.erasure_details import _address_identified
+
+    subjects = {"sub-s", "pseudonym-s"}
+    with patch("services.account_erasure_service._audit_salt", return_value="salt"):
+        for action in ("system_admin_promote", "system_admin_demote", "role_assign"):
+            assert _address_identified(action, {}, _salted("a@x.io"), "a@x.io", subjects)
+            assert not _address_identified(action, {}, "a@x.io", "a@x.io", subjects)
+            assert not _address_identified(action, {}, _salted("b@x.io"), "a@x.io", subjects)
+        force = "workspace_ownership_force_transfer"
+        for initiator in ("sub-s", "pseudonym-s"):
+            assert _address_identified(
+                force, {"initiated_by_user_id": initiator}, None, "a@x.io", subjects
+            )
+        assert not _address_identified(
+            force, {"initiated_by_user_id": "sub-o"}, _salted("a@x.io"), "a@x.io", subjects
+        )
+        assert not _address_identified(
+            force, {"initiated_by_user_id": {"x": 1}}, None, "a@x.io", subjects
+        )
 
 
 def _salted(value: str) -> str:

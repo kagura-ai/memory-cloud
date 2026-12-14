@@ -476,3 +476,136 @@ async def test_the_rerun_of_every_request_is_idempotent(
         ).all()
     assert before == after
     assert await _reprocess_rows(world, _p(s)) + await _reprocess_rows(world, _p(other)) == rows
+
+
+# ---------------------------------------------------------------------------
+# second review pass: case variants, rows that identify the subject
+# ---------------------------------------------------------------------------
+
+
+async def test_an_invitation_to_a_live_case_variant_stays_with_that_account(
+    world: World,
+) -> None:
+    """``users.email`` is unique only case-sensitively (#1678): L holds x in
+    lower case and was invited before signing up, S signed up earlier as X
+    (another casing). S's erasure leaves every invitation typed in another
+    casing than X raw (it can be L's) and counts it; one typed X before
+    anyone held the address is S's; one typed X while both are live stays
+    raw too (fail closed)."""
+    s, l_sub, inviter = world.sub("s"), world.sub("l"), world.sub("inviter")
+    x = world.email("x")
+    big = x.upper()
+    await world.user(s, big, at(5))
+    await world.user(l_sub, x, at(7))
+
+    def invite(day: float, target: str) -> Any:
+        return world.row(
+            inviter,
+            ADMIN_EMAIL,
+            "workspace:w",
+            at(day),
+            action=INVITE,
+            user_metadata=_invite(target),
+        )
+
+    l_before = await invite(1, x)  # L's, before L (and S) signed up
+    s_before = await invite(2, big)  # typed as S's address, before S signed up
+    l_after = await invite(8, x)  # both live
+    s_after = await invite(9, big)  # both live: ambiguous
+    await world.row(s, big, "workspace:w", at(6), action="member_add")
+
+    counts = await world.live_erasure(s)
+
+    rows = await _rows(world, l_before, s_before, l_after, s_after)
+    assert [r.user_metadata["target"] for r in rows] == [x, _p(big), x, big]
+    assert counts["audit_mentions_pseudonymized"] == 1
+    assert counts["audit_mentions_kept"] == 3
+
+
+async def test_the_rerun_leaves_an_invitation_typed_as_a_live_variant(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The re-run: S erased before the fix; its invitation was typed in
+    another casing, which a live account L now holds exactly. It stays raw
+    and is counted; the force-transfer address is still S's."""
+    s, x, (invited, forced) = await _residue(world, "s")
+    await world.user(world.sub("l"), x.title(), at(20))
+    request = await world.request(s, x, at(30))
+
+    assert await _run(world.engine, ["--request", str(request), "--apply", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert _lines(out, f"pseudonymized audit mentions  {request}  1 row(s)")
+    assert _lines(out, "1 row(s) kept: another account held")
+    invited_row, forced_row = await _rows(world, invited, forced)
+    assert invited_row.user_metadata["target"] == x.title()
+    assert forced_row.user_metadata["initiated_by_email"] == _p(x)
+
+
+async def test_the_rerun_rewrites_admin_rows_before_the_first_own_row(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An admin erased before the fix whose promote row (its ``user_email``
+    already the address's pseudonym) and force transfer (initiated by its
+    id) were written before its first own audit row: the re-run tenure
+    starts at that row, the rows are in its ``uncertain`` span, but each
+    identifies the subject, so its address key follows."""
+    s, member, approver = world.sub("s"), world.sub("member"), world.sub("approver")
+    x = world.email("x")
+    await world.user(s, x, at(0))
+    promote = await world.row(
+        member,
+        _p(x),
+        f"user:{world.email('member')}",
+        at(2),
+        action="system_admin_promote",
+        user_metadata={"promoted_by": x, "is_initial_admin": True},
+    )
+    forced = await world.row(
+        approver,
+        "approver@example.com",
+        "workspace:w",
+        at(3),
+        action=FORCE,
+        user_metadata=_force(s, x, approver),
+    )
+    await world.row(s, x, "workspace:w", at(6), action="member_add")
+    await _erased_since_v0134(world, s, x)
+    request = await world.request(s, x, at(30))
+
+    assert await _run(world.engine, ["--request", str(request)]) == 0
+    plan = capsys.readouterr().out
+    assert await _run(world.engine, ["--request", str(request), "--apply", "--yes"]) == 0
+    out = capsys.readouterr().out
+    line = f"audit mentions  {request}  2 row(s)"
+    assert _lines(plan, f"would pseudonymize {line}") and _lines(out, f"pseudonymized {line}")
+    assert "kept" not in plan and "kept" not in out
+    promote_row, forced_row = await _rows(world, promote, forced)
+    assert promote_row.user_metadata["promoted_by"] == _p(x)
+    assert forced_row.user_metadata["initiated_by_email"] == _p(x)
+    assert await _carriers(world, x) == []
+
+
+async def test_a_force_transfer_initiated_before_an_address_change(world: World) -> None:
+    """The live erasure: S initiated a force transfer under x, then its
+    address synced to y before the approval; the approval row (written in
+    y's window) holds x and S's id: x is S's there."""
+    s, approver = world.sub("s"), world.sub("approver")
+    x, y = world.email("x"), world.email("y")
+    await world.user(s, y, at(0))
+    await world.row(s, x, "workspace:w", at(1), action="member_add")
+    await world.sync(s, x, y, at(4))
+    forced = await world.row(
+        approver,
+        "approver@example.com",
+        "workspace:w",
+        at(6),
+        action=FORCE,
+        user_metadata=_force(s, x, approver),
+    )
+
+    counts = await world.live_erasure(s)
+
+    (forced_row,) = await _rows(world, forced)
+    assert forced_row.user_metadata["initiated_by_email"] == _p(x)
+    assert forced_row.user_metadata["initiated_by_user_id"] == _p(s)
+    assert counts["audit_mentions_kept"] == 0
