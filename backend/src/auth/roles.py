@@ -1075,6 +1075,13 @@ class RoleManager:
         refusal = email_account_link_refusal(candidate, address=email)
         if refusal is not None:
             raise _refuse(refusal)
+        # #3162: REQUIRE_MFA_FOR_PASSWORD makes a passkey a required second
+        # factor; a provider sign-in never asks for it. No I/O while it is off.
+        from auth.sign_in_policy import provider_link_refusal
+
+        refusal = await provider_link_refusal(db, candidate)
+        if refusal is not None:
+            raise _refuse(refusal)
         already = (
             await db.execute(
                 select(UserOAuthProvider.id)

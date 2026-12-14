@@ -55,6 +55,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import auth.oauth_browser as oauth_browser
 from auth.roles import Role, email_account_link_refusal, stage_address_link
 from auth.roles import account_stamp as compute_account_stamp
+from auth.sign_in_policy import provider_link_refusal
 from config.settings import get_settings
 from models.auth import AuditLog, User, UserOAuthProvider
 from services.email_service import EMAIL_SEND_TIMEOUT_SECONDS, EmailService, get_email_service
@@ -461,6 +462,9 @@ async def process_link_offer(
             if user is None:
                 return
             refusal = email_account_link_refusal(user, address=identity_address)
+            if refusal is None:
+                # #3162: a passkey the mode requires; a provider never asks for it.
+                refusal = await provider_link_refusal(db, user)
             if refusal is None and not hmac.compare_digest(
                 compute_account_stamp(user), stamp_at_offer
             ):
@@ -705,6 +709,10 @@ class ProviderLinkConfirmationService:
         if not hmac.compare_digest(_address_hmac(user.email), record.email_hmac):
             raise await self._refuse(record, "address_changed")
         refusal = email_account_link_refusal(user, address=user.email)
+        if refusal is None:
+            # #3162: the account stamp does not cover passkeys, so a passkey
+            # registered after the offer is caught here.
+            refusal = await provider_link_refusal(db, user)
         if refusal is not None:
             raise await self._refuse(record, refusal)
         if not hmac.compare_digest(compute_account_stamp(user), record.account_stamp):
