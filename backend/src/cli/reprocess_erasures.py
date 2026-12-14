@@ -109,11 +109,32 @@ email-sync audit rows (``oauth_user_email_synced``: the HMACs of the old and
 the new address, kept by erasure) give each address's holding; the plaintext
 is recovered from the table's ``user_email`` values and ``user:`` resources
 by HMAC (``AUDIT_HMAC_KEY``), the last address by the request's
-``user_email_hash``. A row naming an address is rewritten only when it was
+``user_email_hash`` — and, when those name it no more (an account erased
+since v0.134.0 has pseudonyms there), from the values at the address keys of
+``user_metadata`` below, each as stored and lower-cased (#3168). A row naming an address is rewritten only when it was
 written inside the account's holding and outside every interval another
 account is known to have held the address (its sync rows, a user row that
 holds it now — from its creation —, another erasure request carrying the
 address — to its end); an instant both share goes to the other account.
+
+Addresses at ``user_metadata`` keys (#3168, ``erasure_details.
+AUDIT_ADDRESS_METADATA_KEYS`` / ``AUDIT_INVITEE_METADATA_KEYS``): the
+address an admin acted under (``promoted_by``, ``demoted_by``,
+``assigned_by``, a dual-control force transfer's ``initiated_by_email``)
+becomes the address's pseudonym by the rule of ``user_email`` (on promote,
+demote and role_assign rows the two hold the same value and change
+together); ``operator:<address>`` is never matched. The ``target`` of a
+``workspace_invitation_created`` row written before v0.203.0 (the invitee's
+address as typed) is matched ignoring case, inside the account's holding
+and also before it, back to the latest end of another known holding of the
+address (an invitation is normally written before the invitee's account
+exists: an old invitation names whoever next held the address), never
+inside another account's holding, and never when another holding of unknown
+or earlier start is still open when the account's holding starts. Nothing
+else on such a row changes (a force transfer's IP and user agent are the
+approver's). Erasures before the fix left these keys raw: one run with
+``--apply`` after the upgrade rewrites them, and they are counted among the
+mentions. No separate pass and no flag: the same once-per-pseudonym sweep.
 
 Limits — fail closed, counts only (never an address, a hash or an id):
 
@@ -139,6 +160,13 @@ Limits — fail closed, counts only (never an address, a hash or an id):
 - A request with no usable end (no ``memory_scrub_at``, ``completed_at`` or
   ``started_at``) is not a tenure of its own: its holdings fall into the
   next request's, of the same account.
+- An address at a metadata key typed in another casing than ``users.email``
+  whose hash matches neither the stored nor the lower-cased form is not
+  recovered, stays raw and is not counted; a tenure with no audit row of
+  the account still has no window (its holding is ``not recovered``).
+  A row inside another account's holding that names the address at an
+  admin key, or an invitation there, is left raw and counted with the
+  ``kept`` rows above.
 - Rows an erasure or a re-run before v0.134.0 rewrote by address without a
   time bound — possibly another holder's — carry the pseudonym and cannot
   be told apart any more: they stay as they are.

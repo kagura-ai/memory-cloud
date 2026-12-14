@@ -195,7 +195,7 @@ NEVER_ANSWERED = {
     "public_mcp_domain.attached": {"hostname_sha256"},
     "account_erasure": {"deleted_data_summary"},
     "context_creator_transferred": {"from_user_id", "to_user_id"},
-    # the assigning admin's address, which the erasure does not rewrite there
+    # the assigning admin's address: the row's user_email already says it
     "role_assign": {"assigned_by"},
 }
 # Writers that store a keyed hash in a value column: never plain.
@@ -420,6 +420,32 @@ def test_the_allow_list_keeps_the_eighteen_and_adds_the_rest() -> None:
     assert {spec.category for spec in AUDIT_ACTIONS.values()} == set(AUDIT_CATEGORIES)
     assert {AUDIT_ACTIONS[a].category for a in ("audit_log_read",)} == {"audit_read"}
     assert AUDIT_ACTIONS["context_exported"].category == "export"
+
+
+# #3168: the answered keys that hold an e-mail address (the acting admin's)
+ADDRESS_KEYS = {"promoted_by", "demoted_by", "initiated_by_email", "assigned_by"}
+
+
+def test_every_answered_address_key_is_rewritten_by_erasure() -> None:
+    """A key that holds an address is answered only where account erasure
+    rewrites it (``AUDIT_ADDRESS_METADATA_KEYS``), and the invitation
+    ``target`` of rows before v0.203.0 is never answered (#3168)."""
+    from services.audit_log_catalog import AUDIT_ACTIONS
+    from services.erasure_details import AUDIT_ADDRESS_METADATA_KEYS
+
+    answered = {
+        (action, key)
+        for action, spec in AUDIT_ACTIONS.items()
+        for key in spec.metadata_keys & ADDRESS_KEYS
+    }
+    assert answered == {
+        ("system_admin_promote", "promoted_by"),
+        ("system_admin_demote", "demoted_by"),
+        ("workspace_ownership_force_transfer", "initiated_by_email"),
+    }
+    for action, key in answered:
+        assert key in AUDIT_ADDRESS_METADATA_KEYS.get(action, ()), (action, key)
+    assert "target" not in AUDIT_ACTIONS["workspace_invitation_created"].metadata_keys
 
 
 def test_no_listed_key_names_a_secret_an_address_or_free_text() -> None:

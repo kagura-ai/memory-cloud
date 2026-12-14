@@ -81,10 +81,34 @@ salted pseudonym in `user_id`, `user_email` (including the `<id>@api` and
 `new_owner_id`, `previous_owner_id`, `assigned_by`, `promoted_by`,
 `demoted_by`, `inviter_user_id`, `actor_user_id`, `referrer_user_id`,
 `referred_user_id`, `from_user_id`, `to_user_id`, `initiated_by_user_id`,
-`approved_by_user_id`, `deleted_by`, `on_behalf_of`, invitation inviters),
-and clears the IP address and user agent of the rows the subject
-acted on. The re-run (`cli.reprocess_erasures`) and the pseudonym re-key
-(`cli.rekey_erasure_pseudonyms`) cover the same keys. The re-run also rewrites
+`approved_by_user_id`, `initiated_by_email`, `deleted_by`, `on_behalf_of`,
+invitation inviters), and clears the IP address and user agent of the rows the
+subject acted on. Four keys hold the address an admin acted under:
+`promoted_by`, `demoted_by`, `assigned_by` and the `initiated_by_email` of a
+dual-control force transfer. They become the address's pseudonym on the rows
+written while the subject held the address, by the same rule as `user_email`
+(on promote, demote and role assignment rows the two hold the same value), and
+whenever the row itself names the subject: a promote, demote or role
+assignment row whose `user_email` is already a pseudonym (also one re-keyed
+after a salt rotation), or a force transfer the subject initiated
+(`initiated_by_user_id`; by the raw account id only up to the end of the
+subject's last holding, since an account re-created under the same id later is
+another holder). An
+`operator:<address>` value is never matched, and a force transfer's IP address
+and user agent stay: they are the approver's. Invitation rows written before
+v0.203.0 hold the invitee's address, as typed, at `target`. It is matched in
+any casing, also before the subject's account existed, back to the previous
+known holder of the address, and becomes the pseudonym of the account's address.
+While another account is known to hold the address in another casing (account
+addresses are unique only as typed), only an invitation typed exactly as the
+subject's address, outside that account's holding, is rewritten; the others
+stay raw and are counted.
+A row written while another account held the address is left raw and counted
+(`audit_mentions_kept`). The re-run (`cli.reprocess_erasures`) and the pseudonym
+re-key (`cli.rekey_erasure_pseudonyms`) cover the same keys. After upgrading
+to the release that rewrites these address keys, run the re-run once
+(`python -m src.cli.reprocess_erasures --all`, then `--all --apply --yes`):
+it rewrites the addresses that erasures before the fix left at these keys. The re-run also rewrites
 `user:<id>` and `target_user_id` of an account that no longer exists, such as
 the subject of a `user_deleted` row.
 
