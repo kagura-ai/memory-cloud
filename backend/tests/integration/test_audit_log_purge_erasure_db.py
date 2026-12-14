@@ -4,7 +4,8 @@ The purge deletes rows older than ``AUDIT_LOG_RETENTION_DAYS``. The erasure
 reads old rows to rebuild which addresses a subject held and when (#2359):
 the e-mail sync rows (kept by the purge), the plaintext of former addresses,
 and, for a re-run, the subject's first audit row as the start of a tenure.
-These tests purge first and then erase, and check that no row the purge left
+Addresses at audit metadata keys (#3168) are found and recovered from the
+rows that hold them; a purged row has nothing left to rewrite. These tests purge first and then erase, and check that no row the purge left
 still names an address of the subject: the purge may remove old mentions, it
 must not leave younger ones raw.
 
@@ -23,6 +24,15 @@ from sqlalchemy import select
 
 from models.auth import AuditLog
 from tasks.audit_log_tasks import purge_audit_logs
+from tests.integration.test_audit_address_metadata_db import (
+    FORCE,
+    INVITE,
+    _carriers,
+    _erased_since_v0134,
+    _force,
+    _invite,
+    _rows,
+)
 from tests.integration.test_audit_email_holdings_db import (  # noqa: F401
     World,
     _maker,
@@ -113,3 +123,92 @@ async def test_rerun_after_a_purge_finds_the_tenure_start(
     survivors = await _surviving(world)
     assert survivors[about][1:] == ("admin@example.com", f"user:{_p(y)}")
     assert not any(_names(values, y, s) for values in survivors.values())
+
+
+async def _metadata_world(world: World) -> tuple[str, str, int, int, int]:
+    """S held x from day 0. An invitation typed as ``X`` (day 1) and a
+    force transfer S initiated (day 8) are older than the cut-off; a second
+    invitation (day 240) and force transfer (day 250) are younger. Only the
+    address keys name x on the admin rows."""
+    s, inviter, approver = world.sub("s"), world.sub("inviter"), world.sub("approver")
+    x = world.email("x")
+    await world.user(s, x, at(0))
+    await world.row(
+        inviter,
+        "admin@example.com",
+        "workspace:w",
+        at(1),
+        action=INVITE,
+        user_metadata=_invite(x.upper()),
+    )
+    own = await world.row(s, x, "workspace:w", at(5), action="member_add")
+    await world.row(
+        approver,
+        "approver@example.com",
+        "workspace:w",
+        at(8),
+        action=FORCE,
+        user_metadata=_force(s, x, approver),
+    )
+    invited = await world.row(
+        inviter,
+        "admin@example.com",
+        "workspace:w",
+        at(240),
+        action=INVITE,
+        user_metadata=_invite(x.upper()),
+    )
+    forced = await world.row(
+        approver,
+        "approver@example.com",
+        "workspace:w",
+        at(250),
+        action=FORCE,
+        user_metadata=_force(s, x, approver),
+    )
+    return s, x, own, invited, forced
+
+
+async def test_live_erasure_after_a_purge_rewrites_the_younger_metadata_addresses(
+    world: World,
+) -> None:
+    """The purge removed the old invitation, force transfer and S's own row
+    (S is not erased yet); the erasure rewrites the younger admin rows and
+    counts nothing as kept."""
+    s, x, _own, invited, forced = await _metadata_world(world)
+
+    await _purge(world)
+    assert set(await _surviving(world)) == {invited, forced}
+
+    counts = await world.live_erasure(s)
+
+    assert counts["audit_mentions_pseudonymized"] == 2
+    assert counts["audit_mentions_kept"] == 0
+    invited_row, forced_row = await _rows(world, invited, forced)
+    assert invited_row.user_metadata["target"] == _p(x)
+    assert forced_row.user_metadata["initiated_by_email"] == _p(x)
+    assert await _carriers(world, x) == []
+
+
+async def test_rerun_after_a_purge_recovers_an_address_from_a_younger_metadata_row(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An erasure since v0.134.0 and before #3168 left x only at the address
+    keys. The purge removed the old rows that held it; the re-run recovers
+    the plaintext from the younger rows (the request's sha256) and rewrites
+    them: a purge removes a plaintext only with the rows it would rewrite."""
+    s, x, own, invited, forced = await _metadata_world(world)
+    await _erased_since_v0134(world, s, x)
+    request = await world.request(s, x, at(280))
+
+    await _purge(world)
+    assert set(await _surviving(world)) == {own, invited, forced}
+
+    assert await _run(world.engine, ["--request", str(request), "--apply", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "not recovered" not in out and "kept" not in out
+
+    invited_row, forced_row = await _rows(world, invited, forced)
+    assert invited_row.user_metadata["target"] == _p(x)
+    assert forced_row.user_metadata["initiated_by_email"] == _p(x)
+    assert await _carriers(world, x) == []

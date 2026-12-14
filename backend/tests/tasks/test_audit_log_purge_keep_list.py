@@ -9,7 +9,8 @@ pass, ...) would silently lose them to the purge. This test walks
 
 - a read of actions that are not all kept, unless the reading function is
   listed in ``DISPLAY_ONLY_READS`` (it only shows the rows, so a purged row
-  just is not shown);
+  just is not shown) or in ``ROW_BOUND_READS`` (what it does is bound to the
+  rows it reads, so a purged row leaves it nothing to do);
 - a read of every action but some (``!=`` / ``not_in``), unless the function
   is listed in ``ANY_ACTION_READS`` with why the purge does not harm it;
 - an entry of either list that no longer matches a read (a stale exemption).
@@ -38,6 +39,18 @@ DISPLAY_ONLY_READS: dict[tuple[str, str], str] = {
     ),
     ("api/routes/admin_audit_logs.py", "_action_predicate"): (
         "GET /admin/audit-logs shows what the table holds"
+    ),
+}
+ROW_BOUND_READS: dict[tuple[str, str], str] = {
+    ("services/erasure_details.py", "_address_metadata_candidates"): (
+        "the rows whose address keys the erasure rewrites (#3168): a purged row has "
+        "nothing left to rewrite; tests/integration/test_audit_log_purge_erasure_db.py"
+    ),
+    ("services/erasure_details.py", "_audit_metadata_address_values"): (
+        "a plaintext source of recover_addresses (#3168), like the user_email and "
+        "user:<address> values it reads from every action: a row still naming the "
+        "address is itself a source, so the purge removes a plaintext only with the "
+        "rows that would need it; tests/integration/test_audit_log_purge_erasure_db.py"
     ),
 }
 ANY_ACTION_READS: dict[tuple[str, str], str] = {
@@ -187,12 +200,13 @@ def test_every_reader_of_audit_state_is_kept_or_exempt() -> None:
             continue
         if read.actions is not None and read.actions <= kept:
             continue
-        if site in DISPLAY_ONLY_READS:
+        if site in DISPLAY_ONLY_READS or site in ROW_BOUND_READS:
             continue
         missing = sorted(read.actions - kept) if read.actions is not None else ["<not resolved>"]
         problems.append(
             f"{where} reads {missing}: add the action to AUDIT_PURGE_KEPT_ACTIONS "
-            "(tasks/audit_log_tasks.py) or list the function in DISPLAY_ONLY_READS"
+            "(tasks/audit_log_tasks.py) or list the function in DISPLAY_ONLY_READS "
+            "or ROW_BOUND_READS"
         )
     assert not problems, "\n".join(problems)
 
@@ -200,4 +214,5 @@ def test_every_reader_of_audit_state_is_kept_or_exempt() -> None:
 def test_no_stale_exemption() -> None:
     sites = {(read.path, read.function) for read in _reads()}
     assert set(DISPLAY_ONLY_READS) <= sites
+    assert set(ROW_BOUND_READS) <= sites
     assert set(ANY_ACTION_READS) <= sites
