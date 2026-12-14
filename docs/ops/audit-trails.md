@@ -89,8 +89,11 @@ dual-control force transfer. They become the address's pseudonym on the rows
 written while the subject held the address, by the same rule as `user_email`
 (on promote, demote and role assignment rows the two hold the same value), and
 whenever the row itself names the subject: a promote, demote or role
-assignment row whose `user_email` is already that address's pseudonym, or a
-force transfer the subject initiated (`initiated_by_user_id`). An
+assignment row whose `user_email` is already a pseudonym (also one re-keyed
+after a salt rotation), or a force transfer the subject initiated
+(`initiated_by_user_id`; by the raw account id only up to the end of the
+subject's last holding, since an account re-created under the same id later is
+another holder). An
 `operator:<address>` value is never matched, and a force transfer's IP address
 and user agent stay: they are the approver's. Invitation rows written before
 v0.203.0 hold the invitee's address, as typed, at `target`. It is matched in
