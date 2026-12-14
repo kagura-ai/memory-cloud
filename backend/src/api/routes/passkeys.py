@@ -44,6 +44,7 @@ from auth.dependencies import SessionUser
 from auth.password import verify_password
 from auth.session import SESSION_COOKIE_NAME, browser_cookie_attrs, session_amr
 from auth.sign_in_policy import (
+    configured_sign_in_providers,
     enforcement_mode,
     locked_account_state,
     password_login_enabled,
@@ -725,11 +726,15 @@ async def remove_passkey(
     key = next((k for k in keys if k.id == key_id), None)
     if not key:
         raise NotFoundException("Passkey")
-    # A password is a way back in only while password sign-in is on (#3162).
+    # A password is a way back in only while password sign-in is on, and a
+    # provider only while it is configured here (#3162).
     if len(keys) == 1 and not (account.password_hash and password_login_enabled()):
         has_provider = await db.scalar(
             select(UserOAuthProvider.id)
-            .where(UserOAuthProvider.user_id == account.user_id)
+            .where(
+                UserOAuthProvider.user_id == account.user_id,
+                UserOAuthProvider.provider.in_(configured_sign_in_providers()),
+            )
             .limit(1)
         )
         if not has_provider:
