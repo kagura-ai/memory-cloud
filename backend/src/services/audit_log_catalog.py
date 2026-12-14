@@ -471,7 +471,9 @@ AUDIT_ACTIONS: dict[str, AuditActionSpec] = {
     # failure rows' ``count`` / ``window_start`` / ``last_at`` describe the
     # coalescing window. ``new_value_hash`` of an anonymous row is a keyed hash
     # of the typed identifier: never answered.
-    SIGN_IN_SUCCEEDED_ACTION: _spec("sign_in", "method", "held", "added_to_session", "client_id"),
+    SIGN_IN_SUCCEEDED_ACTION: _spec(
+        "sign_in", "method", "held", "added_to_session", "client_id", "provider"
+    ),
     SIGN_IN_FAILED_ACTION: _spec(
         "sign_in", "method", "reason", "count", "window_start", "last_at", "overflow"
     ),

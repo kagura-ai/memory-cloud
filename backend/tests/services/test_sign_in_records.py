@@ -276,3 +276,167 @@ async def test_each_action_has_its_own_anonymous_cap(sign_in_sink, clock, monkey
     )
     (failed,) = sign_in_sink.of(SIGN_IN_FAILED_ACTION)
     assert failed.new_value_hash == sir.identifier_hash("someone")
+
+
+# --- concurrent failures and failed inserts ----------------------------------------------
+
+
+def _held_insert(sign_in_sink, monkeypatch):
+    """``_insert`` that waits for ``release`` (an insert in flight)."""
+    import asyncio
+
+    release = asyncio.Event()
+    stored = sir._insert  # the sink's
+
+    async def insert(row):
+        await release.wait()
+        return await stored(row)
+
+    monkeypatch.setattr(sir, "_insert", insert)
+    return release
+
+
+async def test_failures_racing_the_first_insert_are_counted(sign_in_sink, clock, monkeypatch):
+    import asyncio
+
+    release = _held_insert(sign_in_sink, monkeypatch)
+    attempts = [
+        asyncio.create_task(
+            sir.record_failure(
+                _request(), method="password", reason="invalid_credentials", user_id="u-par"
+            )
+        )
+        for _ in range(5)
+    ]
+    # Attempts 2-5 run while the first one's insert is in flight.
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert sign_in_sink.rows == []
+    release.set()
+    await asyncio.gather(*attempts)
+
+    (row,) = sign_in_sink.rows
+    assert row.user_metadata["count"] == 5
+    assert row.user_metadata["method"] == "password"
+
+
+async def test_the_shared_overflow_row_counts_racing_attempts(sign_in_sink, clock, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(sir, "ANONYMOUS_ROWS_PER_WINDOW", 0)
+    release = _held_insert(sign_in_sink, monkeypatch)
+    attempts = [
+        asyncio.create_task(
+            sir.record_failure(
+                _request(), method="password", reason="invalid_credentials", identifier=f"n-{n}"
+            )
+        )
+        for n in range(4)
+    ]
+    for _ in range(10):
+        await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(*attempts)
+
+    (row,) = sign_in_sink.rows
+    assert row.user_metadata["overflow"] is True
+    assert row.user_metadata["count"] == 4
+
+
+async def test_a_failed_first_insert_leaves_the_row_to_the_next_failure(
+    sign_in_sink, clock, monkeypatch
+):
+    stored = sir._insert
+    calls = {"n": 0}
+
+    async def flaky(row):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("pool timeout")
+        return await stored(row)
+
+    monkeypatch.setattr(sir, "_insert", flaky)
+    for _ in range(5):
+        await sir.record_failure(
+            _request(), method="password", reason="invalid_credentials", user_id="u-lost"
+        )
+
+    (row,) = sign_in_sink.rows
+    # The lost first attempt is in the count of the row the second one inserted.
+    assert row.user_metadata["count"] == 5
+
+
+# --- off the request path ----------------------------------------------------------------
+
+
+async def test_writes_run_after_the_call_returns(sign_in_sink, monkeypatch):
+    monkeypatch.setattr(sir, "_schedule", sir._run_later)
+
+    await sir.record_success(_request(), user_id="u-later", method="password")
+    await sir.record_failure(
+        _request(), method="password", reason="invalid_credentials", user_id="u-later"
+    )
+    # Nothing was written while the caller waited.
+    assert sign_in_sink.rows == []
+
+    await sir.stop_writes(timeout=5)
+    assert sorted(sign_in_sink.actions()) == [SIGN_IN_FAILED_ACTION, SIGN_IN_SUCCEEDED_ACTION]
+    # The request's address and agent were read before the write.
+    assert {row.ip_address for row in sign_in_sink.rows} == {IP}
+    assert not sir._pending
+
+
+async def test_writes_past_the_waiting_cap_are_dropped(sign_in_sink, monkeypatch):
+    monkeypatch.setattr(sir, "_schedule", sir._run_later)
+    monkeypatch.setattr(sir, "MAX_PENDING_WRITES", 1)
+
+    await sir.record_success(_request(), user_id="a", method="password")
+    await sir.record_success(_request(), user_id="b", method="password")
+    await sir.stop_writes(timeout=5)
+
+    assert [row.user_id for row in sign_in_sink.rows] == ["a"]
+
+
+async def test_stop_writes_cancels_what_does_not_finish(sign_in_sink, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(sir, "_schedule", sir._run_later)
+    _held_insert(sign_in_sink, monkeypatch)  # never released
+
+    await sir.record_success(_request(), user_id="stuck", method="password")
+    await sir.stop_writes(timeout=0.05)
+    await asyncio.sleep(0)  # the done callbacks
+
+    assert sign_in_sink.rows == []
+    assert not sir._pending
+
+
+async def test_the_real_redis_seams_claim_once(sign_in_sink, clock, monkeypatch):
+    import fakeredis.aioredis as fakeaioredis
+
+    import db.redis as redis_mod
+
+    monkeypatch.setattr(redis_mod, "_redis_client", fakeaioredis.FakeRedis(decode_responses=True))
+    for name in ("_incr", "_get", "_set", "_claim", "_release"):
+        monkeypatch.setattr(sir, name, sign_in_sink.real[name])
+
+    for _ in range(3):
+        await sir.record_failure(
+            _request(), method="password", reason="invalid_credentials", user_id="u-redis"
+        )
+
+    (row,) = sign_in_sink.rows
+    assert row.user_metadata["count"] == 3
+    assert await sir._claim("sign_in_audit:test:claim") is True
+    assert await sir._claim("sign_in_audit:test:claim") is False
+    await sir._release("sign_in_audit:test:claim")
+    assert await sir._claim("sign_in_audit:test:claim") is True
+
+
+async def test_a_provider_link_success_names_the_provider(sign_in_sink):
+    await sir.record_success(
+        _request(), user_id="u", method="provider_link_confirm", provider="github"
+    )
+    (row,) = sign_in_sink.rows
+    assert row.resource == "sign_in:provider_link_confirm"
+    assert row.user_metadata == {"method": "provider_link_confirm", "provider": "github"}

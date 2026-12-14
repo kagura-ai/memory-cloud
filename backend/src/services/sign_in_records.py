@@ -15,15 +15,27 @@ rows hash the address), never the identifier itself.
 
 Failures are coalesced: one row per account (or keyed identifier) per method
 and reason per ``WINDOW_SECONDS`` window, carrying a ``count`` and
-``last_at``. The first failure inserts the row; the next ones raise its
-count, up to ``EXACT_COUNT_UP_TO`` on every failure and then at each power of
-two, so a flood costs a few updates of one row, not a row per attempt. The
-number of anonymous rows per action and window is capped (``ANONYMOUS_ROWS_PER_WINDOW``):
-past the cap, new identifiers share one row without a hash.
+``last_at``. The attempt that claims the window's row (``SET NX`` in Redis)
+inserts it; the next ones raise its count, up to ``EXACT_COUNT_UP_TO`` on
+every failure and then at each power of two, so a flood costs a few updates
+of one row, not a row per attempt. Attempts that arrive while the row is
+being inserted are counted by its writer, which re-reads the counter once the
+row id is stored; an insert that fails gives the claim back, so the next
+attempt inserts the row with the window's whole count. The number of
+anonymous rows per action and window is capped (``ANONYMOUS_ROWS_PER_WINDOW``):
+past the cap, new identifiers share one row without a hash (its count is
+approximate when attempts of one identifier race its first one).
 
-Writes never fail or slow a sign-in beyond one round trip: every helper here
-logs and swallows its own errors, as the account-security rows of the sign-in
-routes do (``_record_enrolment_required``). The Redis counters that drive the
+Writes are off the request path: a writer builds the row's values (the client
+address, the user agent, the keyed hash) and schedules the write as a task of
+this process, at most ``WRITE_CONCURRENCY`` at a time and ``MAX_PENDING_WRITES``
+waiting (past that a write is dropped and counted in a log line). So the
+request never waits on Redis or the database for its row, never holds its own
+database connection while the row takes a second one, and a refused sign-in
+does no database or Redis work for its row whether or not its account
+exists. Every write logs and swallows its own errors, as the account-security
+rows of the sign-in routes do (``_record_enrolment_required``); ``stop_writes``
+waits for the pending ones at shutdown. The Redis counters that drive the
 coalescing hold an account id or a keyed hash and live two windows.
 
 OAuth token issuance (``token_issued_row``) is written by the grant in the
@@ -35,9 +47,11 @@ account drive their volume.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, get_args
 
@@ -77,6 +91,14 @@ _KEY_PREFIX = "sign_in_audit"
 _IDENTIFIER_DOMAIN = "sign-in-identifier:"
 _CREDENTIAL_DOMAIN = "rejected-credential:"
 _OVERFLOW = "overflow"
+# The value of a row key while its claimant inserts the row, and how long the
+# claim holds if that writer dies before it stores the row id or gives it back.
+_PENDING = "pending"
+_CLAIM_SECONDS = 60
+# Writes run as tasks of this process: this many at a time, this many waiting.
+WRITE_CONCURRENCY = 4
+MAX_PENDING_WRITES = 1000
+_DROP_LOG_SECONDS = 60.0
 
 SignInMethod = Literal[
     "password",
@@ -88,6 +110,8 @@ SignInMethod = Literal[
     "github",
     "device_flow",
     "email_signup",
+    # The emailed confirmation of a Google / GitHub link opens a session (#2786).
+    "provider_link_confirm",
 ]
 SIGN_IN_METHODS: tuple[str, ...] = get_args(SignInMethod)
 
@@ -113,8 +137,9 @@ FailureReason = Literal[
     # Device flow: the person denied the device, or the code was unknown or used.
     "denied",
     "invalid_user_code",
-    # Email sign-up: the link is not live, the controls refuse it, the address
-    # has an account, or the password or terms were refused.
+    # Email sign-up: the link is not live, the controls refuse it, or the
+    # password or terms were refused. An address that has an account is
+    # ``email_in_use`` (above).
     "invalid_link",
     "signup_refused",
     "invalid_request",
@@ -189,6 +214,76 @@ async def _set(key: str, value: str) -> None:
     await redis_ops.set_cache(key, value, ttl=2 * WINDOW_SECONDS)
 
 
+async def _claim(key: str) -> bool:
+    """Claim a window's row key for its insert; False when another holds it."""
+    return await redis_ops.set_if_absent(key, _PENDING, ttl=_CLAIM_SECONDS)
+
+
+async def _release(key: str) -> None:
+    await redis_ops.delete_cache(key)
+
+
+# --- scheduling --------------------------------------------------------------------------
+
+_pending: set[asyncio.Task[None]] = set()
+_gate: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+_dropped = 0
+_dropped_logged_at = 0.0
+
+
+def _semaphore() -> asyncio.Semaphore:
+    """The write gate of the running event loop (a test may run several loops)."""
+    global _gate
+    loop = asyncio.get_running_loop()
+    if _gate is None or _gate[0] is not loop:
+        _gate = (loop, asyncio.Semaphore(WRITE_CONCURRENCY))
+    return _gate[1]
+
+
+async def _run_later(job: Callable[[], Awaitable[None]]) -> None:
+    """Start ``job`` as a task of this process and return at once.
+
+    ``job`` logs and swallows its own errors (``_guarded``). Past
+    ``MAX_PENDING_WRITES`` waiting jobs it is dropped and counted.
+    """
+    global _dropped, _dropped_logged_at
+    if len(_pending) >= MAX_PENDING_WRITES:
+        _dropped += 1
+        now = time.monotonic()
+        if now - _dropped_logged_at >= _DROP_LOG_SECONDS:
+            logger.warning("sign_in_records_dropped", dropped=_dropped, pending=len(_pending))
+            _dropped_logged_at = now
+        return
+    gate = _semaphore()
+
+    async def run() -> None:
+        async with gate:
+            await job()
+
+    task = asyncio.get_running_loop().create_task(run())
+    _pending.add(task)
+    task.add_done_callback(_pending.discard)
+
+
+# The seam the writers call (tests/conftest.py runs the job inline).
+_schedule: Callable[[Callable[[], Awaitable[None]]], Awaitable[None]] = _run_later
+
+
+async def stop_writes(timeout: float = 5.0) -> None:
+    """Wait up to ``timeout`` seconds for this process's pending writes; cancel the rest."""
+    tasks = [task for task in _pending if not task.done()]
+    if not tasks:
+        return
+    _, late = await asyncio.wait(tasks, timeout=timeout)
+    if not late:
+        return
+    for task in late:
+        task.cancel()
+    # Let the cancellations land (a claim being given back), briefly.
+    await asyncio.wait(late, timeout=1.0)
+    logger.warning("sign_in_records_cancelled_on_shutdown", cancelled=len(late))
+
+
 # --- values ------------------------------------------------------------------------------
 
 
@@ -198,6 +293,18 @@ def _now() -> float:
 
 def _iso(epoch: float) -> str:
     return datetime.fromtimestamp(int(epoch), UTC).isoformat().replace("+00:00", "Z")
+
+
+@dataclass(frozen=True)
+class _Origin:
+    """What a row keeps of the request, read before the write is scheduled."""
+
+    ip_address: str | None
+    user_agent: str | None
+
+
+def _origin(request: _Request | None) -> _Origin:
+    return _Origin(_client_ip(request), _user_agent(request))
 
 
 def _client_ip(request: _Request | None) -> str | None:
@@ -239,7 +346,7 @@ def grant_type_of(raw: str | None) -> GrantType | None:
 
 
 def _row(
-    request: _Request | None,
+    origin: _Origin,
     *,
     action: str,
     user_id: str | None,
@@ -254,8 +361,8 @@ def _row(
         resource=f"sign_in:{method}",
         new_value_hash=value_hash,
         user_metadata={"method": method, **metadata},
-        ip_address=_client_ip(request),
-        user_agent=_user_agent(request),
+        ip_address=origin.ip_address,
+        user_agent=origin.user_agent,
     )
 
 
@@ -263,6 +370,18 @@ async def _guarded(event: str, write: Callable[[], Awaitable[None]], **log: Any)
     """Run a write; log and swallow any failure (the sign-in stands)."""
     try:
         await write()
+    except Exception as exc:
+        logger.error(event, error_type=type(exc).__name__, **log)
+
+
+async def _submit(event: str, write: Callable[[], Awaitable[None]], **log: Any) -> None:
+    """Schedule a guarded write off the request path. Never raises."""
+
+    async def job() -> None:
+        await _guarded(event, write, **log)
+
+    try:
+        await _schedule(job)
     except Exception as exc:
         logger.error(event, error_type=type(exc).__name__, **log)
 
@@ -278,6 +397,7 @@ async def record_success(
     held: bool = False,
     added_to_session: bool = False,
     client_id: str | None = None,
+    provider: str | None = None,
 ) -> None:
     """One ``sign_in_succeeded`` row.
 
@@ -289,6 +409,7 @@ async def record_success(
         added_to_session: Google / GitHub "add another account": the account
             joined the browser's existing session.
         client_id: Device flow: the OAuth client the device runs.
+        provider: Provider-link confirmation: ``google`` or ``github``.
     """
     metadata: dict[str, Any] = {}
     if held:
@@ -297,14 +418,20 @@ async def record_success(
         metadata["added_to_session"] = True
     if client_id:
         metadata["client_id"] = client_id
+    if provider:
+        metadata["provider"] = provider
     row = _row(
-        request, action=SIGN_IN_SUCCEEDED_ACTION, user_id=user_id, method=method, metadata=metadata
+        _origin(request),
+        action=SIGN_IN_SUCCEEDED_ACTION,
+        user_id=user_id,
+        method=method,
+        metadata=metadata,
     )
 
     async def write() -> None:
         await _insert(row)
 
-    await _guarded("sign_in_record_failed", write, method=method, outcome="succeeded")
+    await _submit("sign_in_record_failed", write, method=method, outcome="succeeded")
 
 
 async def record_failure(
@@ -325,18 +452,20 @@ async def record_failure(
         identifier: What was typed when no account was found; stored only as
             a keyed hash. Neither: one anonymous row per method and reason.
     """
+    origin = _origin(request)
+    value_hash = identifier_hash(identifier) if identifier and not user_id else None
 
     async def write() -> None:
         await _coalesce(
-            request,
+            origin,
             action=SIGN_IN_FAILED_ACTION,
             method=method,
             reason=reason,
             user_id=user_id,
-            value_hash=identifier_hash(identifier) if identifier and not user_id else None,
+            value_hash=value_hash,
         )
 
-    await _guarded("sign_in_record_failed", write, method=method, outcome="failed")
+    await _submit("sign_in_record_failed", write, method=method, outcome="failed")
 
 
 async def record_lockout(
@@ -352,13 +481,15 @@ async def record_lockout(
     limit). An anonymous lockout past the window's anonymous cap is not written.
     """
 
+    origin = _origin(request)
+    value_hash = identifier_hash(identifier) if identifier and not user_id else None
+
     async def write() -> None:
-        value_hash = identifier_hash(identifier) if identifier and not user_id else None
         if not user_id and not await _anonymous_row_allowed(SIGN_IN_LOCKED_ACTION):
             return
         await _insert(
             _row(
-                request,
+                origin,
                 action=SIGN_IN_LOCKED_ACTION,
                 user_id=user_id,
                 method=method,
@@ -367,7 +498,7 @@ async def record_lockout(
             )
         )
 
-    await _guarded("sign_in_record_failed", write, method=method, outcome="locked")
+    await _submit("sign_in_record_failed", write, method=method, outcome="locked")
 
 
 async def record_rejected_credential(
@@ -385,20 +516,22 @@ async def record_rejected_credential(
     """
     if not get_settings().audit_rejected_credentials:
         return
+    origin = _origin(request)
+    value_hash = credential_hash(credential)
 
     async def write() -> None:
         await _coalesce(
-            request,
+            origin,
             action=CREDENTIAL_REJECTED_ACTION,
             method=kind,
             reason=surface,
             user_id=None,
-            value_hash=credential_hash(credential),
+            value_hash=value_hash,
             resource=f"credential:{kind}",
             reason_key="surface",
         )
 
-    await _guarded("credential_rejection_record_failed", write, kind=kind, surface=surface)
+    await _submit("credential_rejection_record_failed", write, kind=kind, surface=surface)
 
 
 def token_issued_row(
@@ -440,7 +573,7 @@ def _counted(count: int) -> bool:
 
 
 async def _coalesce(
-    request: _Request | None,
+    origin: _Origin,
     *,
     action: str,
     method: str,
@@ -460,44 +593,92 @@ async def _coalesce(
         subject = ANONYMOUS_ACTOR
     key = f"{_KEY_PREFIX}:{action}:{subject}:{method}:{reason}:{window}"
     count = await _incr(key)
-    metadata: dict[str, Any] = {
+    row_key = f"{key}:row"
+    # The first attempt has nothing to read: no one claimed the row before it.
+    stored = None if count == 1 else await _get(row_key)
+    if stored == _OVERFLOW:
+        await _overflow(origin, action, method, reason, resource, reason_key)
+        return
+    if stored is not None:
+        await _raise_stored(stored, key, method, reason_key, reason, count, now)
+        return
+    if not await _claim(row_key):
+        # Its claimant counts this attempt when it re-reads the counter.
+        return
+    if value_hash and not await _anonymous_row_allowed(action):
+        # Past the cap: this identifier counts in the window's shared row.
+        await _set(row_key, _OVERFLOW)
+        await _overflow(origin, action, method, reason, resource, reason_key)
+        return
+    row = _row(
+        origin,
+        action=action,
+        user_id=user_id,
+        method=method,
+        metadata=_count_metadata(key, reason_key, reason, count, now),
+        value_hash=value_hash,
+    )
+    if resource:
+        row.resource = resource
+    await _insert_claimed(row, key, row_key, count)
+
+
+def _count_metadata(
+    key: str, reason_key: str, reason: str, count: int, now: float, **extra: Any
+) -> dict[str, Any]:
+    window = int(key.rsplit(":", 1)[1])
+    return {
         reason_key: reason,
         "count": count,
         "window_start": _iso(window * WINDOW_SECONDS),
         "last_at": _iso(now),
+        **extra,
     }
-    row_key = f"{key}:row"
-    if count == 1:
-        if value_hash and not await _anonymous_row_allowed(action):
-            # Past the cap: this identifier counts in the window's shared row.
-            await _set(row_key, _OVERFLOW)
-            await _overflow(request, action, method, reason, resource, reason_key)
-            return
-        row = _row(
-            request,
-            action=action,
-            user_id=user_id,
-            method=method,
-            metadata=metadata,
-            value_hash=value_hash,
-        )
-        if resource:
-            row.resource = resource
-        row_id = await _insert(row)
-        if row_id is not None:
-            await _set(row_key, str(row_id))
-        return
-    stored = await _get(row_key)
-    if stored == _OVERFLOW:
-        await _overflow(request, action, method, reason, resource, reason_key)
-        return
-    if stored and stored.isdigit() and _counted(count):
+
+
+async def _raise_stored(
+    stored: str,
+    key: str,
+    method: str,
+    reason_key: str,
+    reason: str,
+    count: int,
+    now: float,
+    **extra: Any,
+) -> None:
+    """Raise the stored row to ``count``; nothing while its claimant still inserts it."""
+    if stored.isdigit() and _counted(count):
         # The row's method is in its metadata too: the update keeps it.
+        metadata = _count_metadata(key, reason_key, reason, count, now, **extra)
         await _raise_count(int(stored), {"method": method, **metadata}, count)
 
 
+async def _insert_claimed(row: AuditLog, key: str, row_key: str, count: int) -> None:
+    """Insert the claimed row, store its id, then take in the attempts that raced it.
+
+    An attempt counted while the row was inserted found the claim (or no row
+    key) and wrote nothing: re-reading the counter after the id is stored
+    covers every attempt whose increment came before that. A failed insert
+    gives the claim back, so the window's next attempt inserts the row with
+    the whole count.
+    """
+    try:
+        row_id = await _insert(row)
+    except BaseException:
+        await _release(row_key)
+        raise
+    if row_id is None:
+        await _release(row_key)
+        return
+    await _set(row_key, str(row_id))
+    latest = await _get(key)
+    if latest is not None and latest.isdigit() and int(latest) > count:
+        metadata = {**(row.user_metadata or {}), "count": int(latest), "last_at": _iso(_now())}
+        await _raise_count(row_id, metadata, int(latest))
+
+
 async def _overflow(
-    request: _Request | None,
+    origin: _Origin,
     action: str,
     method: str,
     reason: str,
@@ -509,22 +690,20 @@ async def _overflow(
     window = int(now) // WINDOW_SECONDS
     key = f"{_KEY_PREFIX}:{action}:{_OVERFLOW}:{method}:{reason}:{window}"
     count = await _incr(key)
-    metadata: dict[str, Any] = {
-        reason_key: reason,
-        "count": count,
-        "window_start": _iso(window * WINDOW_SECONDS),
-        "last_at": _iso(now),
-        "overflow": True,
-    }
     row_key = f"{key}:row"
-    if count == 1:
-        row = _row(request, action=action, user_id=None, method=method, metadata=metadata)
-        if resource:
-            row.resource = resource
-        row_id = await _insert(row)
-        if row_id is not None:
-            await _set(row_key, str(row_id))
+    stored = None if count == 1 else await _get(row_key)
+    if stored is not None:
+        await _raise_stored(stored, key, method, reason_key, reason, count, now, overflow=True)
         return
-    stored = await _get(row_key)
-    if stored and stored.isdigit() and _counted(count):
-        await _raise_count(int(stored), {"method": method, **metadata}, count)
+    if not await _claim(row_key):
+        return
+    row = _row(
+        origin,
+        action=action,
+        user_id=None,
+        method=method,
+        metadata=_count_metadata(key, reason_key, reason, count, now, overflow=True),
+    )
+    if resource:
+        row.resource = resource
+    await _insert_claimed(row, key, row_key, count)

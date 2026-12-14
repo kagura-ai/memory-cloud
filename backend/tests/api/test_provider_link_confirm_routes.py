@@ -206,6 +206,31 @@ class TestComplete:
         assert confirmed.service.complete.await_args.kwargs["browser_nonce"] == NONCE
 
     @pytest.mark.asyncio
+    async def test_the_sign_in_writes_its_success_row(self, confirmed, sign_in_sink) -> None:
+        # #3164: the confirmation opens a session, so it is a sign-in.
+        await routes.complete_provider_link(
+            routes.ProviderLinkTokenBody(token=TOKEN), _request(), db=_db()
+        )
+
+        (row,) = sign_in_sink.rows
+        assert (row.action, row.user_id, row.resource) == (
+            "sign_in_succeeded",
+            "email:abc",
+            "sign_in:provider_link_confirm",
+        )
+        assert row.user_metadata == {"method": "provider_link_confirm", "provider": "github"}
+        assert (row.ip_address, row.user_agent) == ("192.0.2.10", "pytest")
+
+    @pytest.mark.asyncio
+    async def test_no_session_no_success_row(self, confirmed, sign_in_sink) -> None:
+        confirmed.sweep.return_value = False
+        with pytest.raises(SignupSessionUnavailableError):
+            await routes.complete_provider_link(
+                routes.ProviderLinkTokenBody(token=TOKEN), _request(), db=_db()
+            )
+        assert sign_in_sink.rows == []
+
+    @pytest.mark.asyncio
     async def test_an_account_changed_after_the_link_gets_no_session(self, confirmed) -> None:
         # A password reset (or role, MFA, address, block change) that commits
         # between the link and the session write: its sign-out sweep ran

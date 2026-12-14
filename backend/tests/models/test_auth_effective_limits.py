@@ -205,6 +205,15 @@ class TestEffectiveHistoryRetentionDays:
         ws.addon_history_retention_days_bonus = None
         assert Workspace.effective_history_retention_days.fget(ws) == 90
 
+    def test_base_follows_the_setting(self, monkeypatch):
+        """#3166: OPERATION_HISTORY_RETENTION_DAYS replaces the 90-day base."""
+        from config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "operation_history_retention_days", 400)
+        ws = MagicMock()
+        ws.addon_history_retention_days_bonus = 30
+        assert Workspace.effective_history_retention_days.fget(ws) == 430
+
 
 class TestEffectiveMaxConnectors:
     """Spec 2026-06-02: the ai-worker connector seat cap is plan tier base +

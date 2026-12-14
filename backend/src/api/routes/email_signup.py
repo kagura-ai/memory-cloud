@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes import auth as auth_module
+from auth.sign_in_policy import session_verdict
 from config.settings import get_settings
 from db.base import get_db
 from db.redis import increment_counter
@@ -303,8 +304,26 @@ async def complete_email_signup(
     await note_browser_sign_in(
         request, response, user_id=created.user_id, sign_in_method="Password"
     )
-    await sign_in_records.record_success(request, user_id=created.user_id, method="email_signup")
+    await sign_in_records.record_success(
+        request,
+        user_id=created.user_id,
+        method="email_signup",
+        held=await _held_at_enrolment(db, created.user_id, created.role.value),
+    )
     return response
+
+
+async def _held_at_enrolment(db: AsyncSession, user_id: str, role: str) -> bool:
+    """Whether the sign-up's password session is held at the MFA set-up page (#3164).
+
+    The verdict the gate gives this session on its next request: a new
+    account has a password and no second factor, so it is held whenever
+    ``REQUIRE_MFA_FOR_PASSWORD`` covers it. No statement while the mode is
+    off; otherwise one read in a SAVEPOINT on the request's session. A failed
+    read is not ``held`` (the row's flag only describes the sign-in).
+    """
+    verdict = await session_verdict({"user_id": user_id, "role": role, "amr": "pwd"}, db)
+    return verdict.verdict == "enrol"
 
 
 def _signup_failure_reason(exc: Exception) -> sign_in_records.FailureReason:

@@ -69,3 +69,68 @@ async def test_a_contended_tick_skips(monkeypatch: pytest.MonkeyPatch) -> None:
     await operation_history_tasks.purge_operation_history_task()
 
     db.execute.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# #3166: the base comes from OPERATION_HISTORY_RETENTION_DAYS; the purge can
+# be suspended. The SQL effect is in tests/integration/test_operation_history_db.py.
+# ---------------------------------------------------------------------------
+
+
+def test_expired_batch_uses_the_base_it_is_given():
+    from datetime import UTC, datetime
+
+    from sqlalchemy.dialects import postgresql
+
+    sql = str(
+        operation_history_tasks._expired_batch(datetime(2026, 1, 1, tzinfo=UTC), 10, 45).compile(
+            dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+        )
+    )
+    assert "make_interval(0, 0, 0, 45)" in sql
+    assert "make_interval(0, 0, 0, 45 + least(" in sql
+
+
+@pytest.mark.asyncio
+async def test_purge_reads_the_base_from_the_setting_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "operation_history_retention_days", 45)
+    seen: list[int] = []
+    real = operation_history_tasks._expired_batch
+
+    def spy(now, batch_size, base_days):
+        seen.append(base_days)
+        return real(now, batch_size, base_days)
+
+    monkeypatch.setattr(operation_history_tasks, "_expired_batch", spy)
+    db = MagicMock()
+    db.execute = AsyncMock(return_value=MagicMock(rowcount=0))
+    db.commit = AsyncMock()
+
+    counts = await operation_history_tasks.purge_operation_history(db)
+
+    assert counts == {"deleted": 0, "batches": 0, "budget_exhausted": 0}
+    assert seen == [45]
+
+
+@pytest.mark.asyncio
+async def test_suspended_purge_skips_and_touches_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    import structlog
+
+    from config.settings import get_settings
+
+    db = MagicMock()
+    db.execute = AsyncMock()
+    monkeypatch.setattr(operation_history_tasks, "get_db", mock_get_db_factory(db))
+    monkeypatch.setattr(operation_history_tasks, "single_flight", _single_flight(True))
+    monkeypatch.setattr(get_settings(), "audit_retention_purges_suspended", True)
+
+    with structlog.testing.capture_logs() as logs:
+        result = await operation_history_tasks.purge_operation_history_task()
+
+    assert result == {"skipped": 1}
+    db.execute.assert_not_awaited()
+    assert [(e["event"], e.get("reason")) for e in logs] == [
+        ("operation_history_purge_skipped", "suspended")
+    ]
