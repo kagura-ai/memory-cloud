@@ -313,7 +313,7 @@ class TestComplete:
         assert resp.status_code == 200
         assert b"evil.example" not in resp.body
         create_session.assert_awaited_once_with(
-            user_id="email:abc", email="a@example.test", name="A", role="user"
+            user_id="email:abc", email="a@example.test", name="A", role="user", amr="pwd"
         )
         cookie.assert_called_once_with(resp, "sess-1")
         created.workspace.assert_awaited_once()

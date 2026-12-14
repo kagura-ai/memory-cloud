@@ -473,7 +473,7 @@ async def authenticate_verify(
     # Write the session while the credential and user are still locked. Removing
     # a credential cannot race an in-flight assertion into creating a later session.
     sid = await auth._create_password_session(
-        account.user_id, account.email, account.name, account.role, account.picture
+        account.user_id, account.email, account.name, account.role, account.picture, amr="passkey"
     )
     try:
         await db.commit()

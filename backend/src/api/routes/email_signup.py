@@ -268,6 +268,7 @@ async def complete_email_signup(
             email=created.email,
             name=created.name,
             role=created.role.value,
+            amr="pwd",
         )
     except Exception as exc:
         logger.error(

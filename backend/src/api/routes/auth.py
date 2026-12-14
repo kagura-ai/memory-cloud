@@ -60,6 +60,7 @@ from auth.recovery_codes import RecoveryClaim, claim_login_code, is_recovery_cod
 from auth.roles import get_role_manager
 from auth.session import (
     SESSION_COOKIE_NAME,
+    SessionAmr,
     SessionManager,
     SweepLeaseLostError,
     browser_cookie_attrs,
@@ -1516,7 +1517,9 @@ async def google_callback(
             )
 
         if intent == "add" and add_to_session:
-            if not _session_manager.add_account(add_to_session, session_data, proven_at=proven_at):
+            if not _session_manager.add_account(
+                add_to_session, session_data, proven_at=proven_at, amr="oauth"
+            ):
                 # The session died between the check and the write. Refuse for
                 # the same reason — better a retryable error than a silent loss.
                 logger.warning("add_account_write_failed")
@@ -1524,7 +1527,9 @@ async def google_callback(
             session_id = add_to_session
             logger.info(f"Added account to existing session: {owner_email}")
         else:
-            session_id = _session_manager.create_session(session_data, proven_at=proven_at)
+            session_id = _session_manager.create_session(
+                session_data, proven_at=proven_at, amr="oauth"
+            )
 
         # Issue #212: Auto-create personal workspace on first login
         # Skip if user has pending invitations (they'll get workspace via invitation)
@@ -3195,13 +3200,17 @@ async def github_callback(
         if _identity_can_prove(owner, user_info["sub"]):
             proven_at = _oauth_proven_at(None)
         if intent == "add" and add_to_session:
-            if not _session_manager.add_account(add_to_session, session_data, proven_at=proven_at):
+            if not _session_manager.add_account(
+                add_to_session, session_data, proven_at=proven_at, amr="oauth"
+            ):
                 logger.warning("add_account_write_failed")
                 return _oauth_error_redirect("github", "add_account_failed")
             session_id = add_to_session
             logger.info(f"Added account to existing session: {db_email}")
         else:
-            session_id = _session_manager.create_session(session_data, proven_at=proven_at)
+            session_id = _session_manager.create_session(
+                session_data, proven_at=proven_at, amr="oauth"
+            )
 
         # 6. Auto-create personal workspace
         try:
@@ -3325,13 +3334,16 @@ async def _create_password_session(
     name: str | None,
     role: str,
     picture: str | None = None,
+    *,
+    amr: SessionAmr,
 ) -> str:
     """Write the session of a password (or password + MFA) sign-in, nothing else.
 
     The account's other sessions, its personal workspace and ``last_login_at``
     are left to ``_complete_password_sign_in``, which runs only once the
     password re-check has accepted the sign-in (#1878). The OAuth callbacks
-    build their own session.
+    build their own session. ``amr`` says how the sign-in authenticated
+    (#3162): ``pwd``, ``pwd+mfa`` or, for a passkey sign-in, ``passkey``.
     """
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Session manager not initialized")
@@ -3345,7 +3357,7 @@ async def _create_password_session(
         "role": role,
     }
     # #1818: a password (and MFA) sign-in proves the account here and now.
-    return _session_manager.create_session(session_data, proven_at=utcnow())
+    return _session_manager.create_session(session_data, proven_at=utcnow(), amr=amr)
 
 
 # Two sign-ins of one account that overlap must not sweep each other's new
@@ -3844,7 +3856,7 @@ class _SignInDisplacedError(Exception):
     """The session a sign-in wrote was swept before the sign-in completed."""
 
 
-async def _open_password_session(user: User, fingerprint: str | None) -> str:
+async def _open_password_session(user: User, fingerprint: str | None, *, amr: SessionAmr) -> str:
     """Write the session for a verified password sign-in, then re-check the password.
 
     A password reset, set-up, change or removal signs the account out BEFORE
@@ -3862,7 +3874,7 @@ async def _open_password_session(user: User, fingerprint: str | None) -> str:
     the other is told to try again (see ``_complete_password_sign_in``).
     """
     session_id = await _create_password_session(
-        user_id=user.user_id, email=user.email, name=user.name, role=user.role
+        user_id=user.user_id, email=user.email, name=user.name, role=user.role, amr=amr
     )
     # One fail-closed path for both steps: without the re-check's answer, or
     # with the other sessions not swept, the new session cannot be kept. A
@@ -3976,7 +3988,7 @@ async def password_login(
 
     # No MFA — create session. The budget is cleared only once the sign-in
     # stands (a superseded password is refused above as a wrong one).
-    session_id = await _open_password_session(user, verified)
+    session_id = await _open_password_session(user, verified, amr="pwd")
     _clear_login_failures(rate_key)
     await _record_terms_acceptance(
         user_id=user.user_id,
@@ -4074,7 +4086,7 @@ async def mfa_verify(
     session_id: str | None = None
     try:
         _session_manager._redis.delete(f"mfa_pending:{body.mfa_session_token}")
-        session_id = await _open_password_session(user, verified)
+        session_id = await _open_password_session(user, verified, amr="pwd+mfa")
         response = Response(
             content=PasswordLoginResponse(
                 success=True, mfa_required=False, redirect_url=_safe_redirect_url(return_to)
