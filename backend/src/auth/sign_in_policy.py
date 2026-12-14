@@ -38,6 +38,7 @@ database session.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -651,19 +652,46 @@ async def log_enforcement_at_startup() -> None:
 class PasswordOffCounts:
     """Who can still sign in while password sign-in is off (read at startup)."""
 
-    # Accounts with a password and neither a passkey nor a linked provider.
+    # Accounts with a password and neither a passkey nor a linked provider
+    # configured here (``configured_sign_in_providers``).
     password_only: int
     # System admins on this process, and those with a passkey or a provider.
     system_admins: int
     system_admins_who_can_sign_in: int
 
 
+# The client id that puts each provider's button on the login page.
+_PROVIDER_CLIENT_ID_ENV: Final[Mapping[str, str]] = MappingProxyType(
+    {"google": "GOOGLE_CLIENT_ID", "github": "GITHUB_CLIENT_ID"}
+)
+
+
+def configured_sign_in_providers() -> tuple[str, ...]:
+    """The providers a person can sign in with here: those whose client id is set.
+
+    The login page offers Google or GitHub only then (``/auth/config`` reads
+    the same variables), so a linked provider whose client id is unset is not
+    a way in.
+    """
+    return tuple(name for name, env in _PROVIDER_CLIENT_ID_ENV.items() if os.getenv(env))
+
+
 def usable_without_password() -> Any:
-    """SQL: the account has a passkey or a linked Google / GitHub sign-in."""
-    return or_(
-        exists().where(WebAuthnCredential.user_id == User.user_id),
-        exists().where(UserOAuthProvider.user_id == User.user_id),
-    )
+    """SQL: the account has a passkey or a linked provider configured here.
+
+    A passkey row counts as it is: one registered under an earlier RP ID
+    cannot be told apart from a working one.
+    """
+    methods: list[Any] = [exists().where(WebAuthnCredential.user_id == User.user_id)]
+    providers = configured_sign_in_providers()
+    if providers:
+        methods.append(
+            exists().where(
+                UserOAuthProvider.user_id == User.user_id,
+                UserOAuthProvider.provider.in_(providers),
+            )
+        )
+    return or_(*methods)
 
 
 async def count_password_off(db: AsyncSession) -> PasswordOffCounts:
@@ -695,9 +723,9 @@ async def log_password_login_at_startup() -> None:
 
     With the count of accounts whose only sign-in method is a password; at
     error level when there are system admins and none of them has a passkey
-    or a linked provider (nobody could sign in to the admin pages). Never
-    raises and never refuses startup: set ``PASSWORD_LOGIN_ENABLED=true`` and
-    restart to get back in.
+    or a linked provider configured here (nobody could sign in to the admin
+    pages). Never raises and never refuses startup: set
+    ``PASSWORD_LOGIN_ENABLED=true`` and restart to get back in.
     """
     if password_login_enabled():
         return
@@ -716,7 +744,8 @@ async def log_password_login_at_startup() -> None:
     if counts.system_admins and not counts.system_admins_who_can_sign_in:
         logger.error(
             "password_login_disabled",
-            problem="no system admin has a passkey or a linked Google / GitHub sign-in",
+            problem="no system admin has a passkey or a linked Google / GitHub sign-in"
+            " configured on this deployment",
             **fields,
         )
     else:

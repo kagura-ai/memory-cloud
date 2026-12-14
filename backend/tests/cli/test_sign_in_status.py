@@ -31,8 +31,14 @@ from models.auth import (
     Workspace,
     WorkspaceMember,
 )
-from tests.auth._mfa_policy import set_password_login, set_policy
+from tests.auth._mfa_policy import set_password_login, set_policy, set_providers
 from utils.datetime import utcnow
+
+
+@pytest.fixture(autouse=True)
+def _providers_configured(monkeypatch):
+    """Both providers configured unless a test says otherwise."""
+    set_providers(monkeypatch, "google", "github")
 
 
 def _passkey(user_id: str) -> WebAuthnCredential:
@@ -228,26 +234,47 @@ async def test_password_off_lists_password_only_accounts_admins_first(monkeypatc
     assert "Password is the only sign-in method of 3 account(s)" in text
 
 
+def _admin_row(**kw) -> sign_in_status.AccountRow:
+    base = {
+        "user_id": "u",
+        "label": "a",
+        "role": "admin",
+        "has_password": True,
+        "has_totp": True,
+        "passkeys": 0,
+        "providers": ("google",),
+        "linked_accounts": 0,
+        "api_keys": 0,
+        "api_key_oldest": None,
+        "grants": 0,
+        "grant_oldest": None,
+        "last_sign_in": None,
+        "manages_workspace": False,
+        "owns_workspace": False,
+    }
+    base.update(kw)
+    return sign_in_status.AccountRow(**base)
+
+
 def test_check_passes_when_nothing_is_exposed():
-    row = sign_in_status.AccountRow(
-        user_id="u",
-        label="a",
-        role="admin",
-        has_password=True,
-        has_totp=True,
-        passkeys=0,
-        providers=("google",),
-        linked_accounts=0,
-        api_keys=0,
-        api_key_oldest=None,
-        grants=0,
-        grant_oldest=None,
-        last_sign_in=None,
-        manages_workspace=False,
-        owns_workspace=False,
-    )
+    row = _admin_row()
     assert not _report([row], "all").exposed
     assert not _report([row], "all", password_login=False).exposed
+
+
+def test_a_provider_not_configured_here_is_no_way_in(monkeypatch):
+    """The login page offers a provider only with its client id set."""
+    row = _admin_row(providers=("github",))
+    set_providers(monkeypatch, "google")
+    assert not row.usable_without_password
+    report = _report([row], "off", password_login=False)
+    assert report.exposed and report.admins_without_a_way_in == [row]
+    text = sign_in_status.render(report)
+    assert "sign-in providers: github (not configured)" in text
+    assert "without a passkey or provider" in sign_in_status._check_line(report)
+    set_providers(monkeypatch, "google", "github")
+    assert row.usable_without_password
+    assert not _report([row], "off", password_login=False).exposed
 
 
 @pytest.mark.asyncio

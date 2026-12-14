@@ -70,6 +70,7 @@ from auth.sign_in_policy import (
     RequestCheck,
     SecondStepMethod,
     SignInPlan,
+    configured_sign_in_providers,
     enforcement_mode,
     enrolment_route_allows,
     load_account_state,
@@ -4157,10 +4158,11 @@ async def get_auth_config():
     ``password_login_enabled`` is ``PASSWORD_LOGIN_ENABLED`` (#3162): the web
     UI hides the password form and the forgot-password link when it is false.
     """
+    providers = configured_sign_in_providers()
     return AuthConfigResponse(
         password_login_enabled=password_login_enabled(),
-        google_oauth_enabled=bool(os.getenv("GOOGLE_CLIENT_ID")),
-        github_oauth_enabled=bool(os.getenv("GITHUB_CLIENT_ID")),
+        google_oauth_enabled="google" in providers,
+        github_oauth_enabled="github" in providers,
     )
 
 

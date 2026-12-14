@@ -44,6 +44,7 @@ from tests.auth._mfa_policy import (
     patch_state,
     set_password_login,
     set_policy,
+    set_providers,
     state,
 )
 from tests.auth.test_session_container import FakeRedis
@@ -346,6 +347,7 @@ async def test_the_startup_count_reads_the_database(monkeypatch, db_session):
     from models.auth import User, UserOAuthProvider
 
     set_policy(monkeypatch, "off")
+    set_providers(monkeypatch, "google", "github")
     before = await sign_in_policy.count_password_off(db_session)
     users = [
         User(user_id=f"u-{uuid4().hex[:8]}", email=f"{uuid4().hex[:8]}@example.org", **kw)
@@ -365,3 +367,60 @@ async def test_the_startup_count_reads_the_database(monkeypatch, db_session):
     assert after.password_only - before.password_only == 2
     assert after.system_admins - before.system_admins == 2
     assert after.system_admins_who_can_sign_in - before.system_admins_who_can_sign_in == 1
+
+
+@pytest.mark.asyncio
+async def test_the_startup_count_skips_a_provider_not_configured_here(monkeypatch, db_session):
+    """A link to a provider whose client id is unset is no way in: the login page hides it."""
+    from uuid import uuid4
+
+    from models.auth import User, UserOAuthProvider
+
+    set_policy(monkeypatch, "off")
+    admin = User(
+        user_id=f"u-{uuid4().hex[:8]}",
+        email=f"{uuid4().hex[:8]}@example.org",
+        password_hash="h",
+        role="admin",
+    )
+    db_session.add(admin)
+    await db_session.flush()
+    db_session.add(UserOAuthProvider(user_id=admin.user_id, provider="github", oauth_sub="s3"))
+    await db_session.flush()
+
+    from sqlalchemy import select
+
+    async def usable() -> bool:
+        statement = select(sign_in_policy.usable_without_password()).where(
+            User.user_id == admin.user_id
+        )
+        return bool(await db_session.scalar(statement))
+
+    set_providers(monkeypatch, "google", "github")
+    assert await usable()
+    set_providers(monkeypatch, "google")
+    assert not await usable()
+    set_providers(monkeypatch)
+    assert sign_in_policy.configured_sign_in_providers() == ()
+    assert not await usable()
+    db_session.add(_passkey_row(admin.user_id))
+    await db_session.flush()
+    assert await usable()
+
+
+def _passkey_row(user_id: str):
+    from uuid import uuid4
+
+    from models.auth import WebAuthnCredential
+
+    return WebAuthnCredential(
+        user_id=user_id,
+        credential_id=uuid4().bytes,
+        public_key=b"k",
+        sign_count=0,
+        transports=[],
+        aaguid="00000000-0000-0000-0000-000000000000",
+        backup_eligible=False,
+        backup_state=False,
+        name="Passkey",
+    )

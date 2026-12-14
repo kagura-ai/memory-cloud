@@ -25,7 +25,10 @@ cannot sign in until the switch is on again.
 
 ``--check`` exits 1 when an account in scope has no second step (while
 password sign-in is on), or, while password sign-in is off, when a system
-admin has neither a passkey nor a connected provider. Nothing is written.
+admin has neither a passkey nor a connected provider. A provider counts only
+while its client id (``GOOGLE_CLIENT_ID`` / ``GITHUB_CLIENT_ID``) is set, as
+the login page offers it only then; the account block marks the others
+``(not configured)``. Nothing is written.
 
 Exit codes: 0 nothing exposed (or no ``--check``) · 1 ``--check`` found
 accounts, or an error · 2 usage.
@@ -47,7 +50,11 @@ from sqlalchemy.orm import aliased
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from auth.sign_in_policy import AccountState, applies  # noqa: E402
+from auth.sign_in_policy import (  # noqa: E402
+    AccountState,
+    applies,
+    configured_sign_in_providers,
+)
 from auth.system_admin_mode import role_grants_system_admin  # noqa: E402
 from auth.workspace_roles import WorkspaceRole  # noqa: E402
 from cli._oneshot import add_log_level_argument, configure_logging  # noqa: E402
@@ -92,8 +99,14 @@ class AccountRow:
         return self.has_totp or self.passkeys > 0
 
     @property
+    def usable_providers(self) -> tuple[str, ...]:
+        """The linked providers configured here: a way in without a password."""
+        configured = configured_sign_in_providers()
+        return tuple(name for name in self.providers if name in configured)
+
+    @property
     def usable_without_password(self) -> bool:
-        return self.passkeys > 0 or bool(self.providers)
+        return self.passkeys > 0 or bool(self.usable_providers)
 
     @property
     def system_admin(self) -> bool:
@@ -269,7 +282,11 @@ def _account_block(row: AccountRow) -> list[str]:
     if not row.has_factor:
         flags.append("NO SECOND STEP")
     head = f"  {row.label}" + (f"  [{', '.join(flags)}]" if flags else "")
-    providers = ", ".join(row.providers) or "none"
+    usable = row.usable_providers
+    providers = (
+        ", ".join(name if name in usable else f"{name} (not configured)" for name in row.providers)
+        or "none"
+    )
     keys = f"{row.api_keys}" + (f" (oldest {_date(row.api_key_oldest)})" if row.api_keys else "")
     grants = f"{row.grants}" + (f" (oldest {_date(row.grant_oldest)})" if row.grants else "")
     return [
@@ -323,7 +340,8 @@ def render(report: Report) -> str:
             lines += [
                 "",
                 f"{len(report.admins_without_a_way_in)} system admin(s) have neither a passkey"
-                " nor a connected provider.",
+                " nor a connected provider configured here (GOOGLE_CLIENT_ID /"
+                " GITHUB_CLIENT_ID).",
             ]
     return "\n".join(lines)
 
