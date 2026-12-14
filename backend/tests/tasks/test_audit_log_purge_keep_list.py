@@ -40,6 +40,9 @@ DISPLAY_ONLY_READS: dict[tuple[str, str], str] = {
     ("api/routes/admin_audit_logs.py", "_action_predicate"): (
         "GET /admin/audit-logs shows what the table holds"
     ),
+    ("services/audit_export.py", "_conditions"): (
+        "the audit export (#3166) copies out what the table holds in a window; a purged row is just not exported"
+    ),
 }
 ROW_BOUND_READS: dict[tuple[str, str], str] = {
     ("services/erasure_details.py", "_address_metadata_candidates"): (
