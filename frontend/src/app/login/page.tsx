@@ -1005,7 +1005,13 @@ function LoginContent() {
               const hasOAuth =
                 authConfig.google_oauth_enabled ||
                 authConfig.github_oauth_enabled;
-              if (!hasOAuth || showPasswordLogin) return null;
+              // #3162: no toggle while password sign-in is switched off.
+              if (
+                !hasOAuth ||
+                showPasswordLogin ||
+                !authConfig.password_login_enabled
+              )
+                return null;
               return (
                 <button
                   onClick={() => setShowPasswordLogin(true)}

@@ -6,6 +6,8 @@ import { startAddAccount } from "@/hooks/useAccountSwitcher";
 import { useAuth } from "@/contexts/AuthContext";
 import { hasPasswordSignIn } from "@/lib/auth/auth";
 import { usePasswordSetup, type PasswordSetup } from "@/hooks/usePasswordSetup";
+import { useConfiguredSignInProviders } from "@/hooks/useConfiguredSignInProviders";
+import { usePasswordLoginOff } from "@/hooks/useSystemFeatures";
 import { apiClient, ApiError } from "@/lib/api/base";
 import {
   listPasskeys,
@@ -27,9 +29,15 @@ type Operation = "add" | "remove" | "rename";
 export default function PasskeySettings({
   onAvailabilityChange,
   passwordSetup,
+  linkedProviders = null,
 }: {
   onAvailabilityChange: (hasPasskey: boolean) => void;
   passwordSetup?: PasswordSetup;
+  /**
+   * The linked OAuth providers (`/me/account/providers`), when the page has
+   * read them. `null` = unknown: a provider is then no way back in (#3162).
+   */
+  linkedProviders?: readonly string[] | null;
 }) {
   const t = useTranslations("passkeys");
   const tPassword = useTranslations("passwordSettings");
@@ -48,6 +56,9 @@ export default function PasskeySettings({
   const localSetup = usePasswordSetup(user?.id);
   const setup = passwordSetup ?? localSetup;
   const setupEmail = setup.state;
+  // #3162: with password sign-in switched off no set-up link is offered; the
+  // card says to add another passkey instead.
+  const passwordLoginOff = usePasswordLoginOff();
   useEffect(() => {
     if (typeof PublicKeyCredential === "undefined" || !user?.id) return;
     setSupported(true);
@@ -77,9 +88,27 @@ export default function PasskeySettings({
   }, [keys.length, ready, onAvailabilityChange]);
   const hasPassword = hasPasswordSignIn(user);
   const canSetUpByEmail = Boolean(
-    user?.email && !user.email.toLowerCase().endsWith("@local"),
+    !passwordLoginOff &&
+      user?.email &&
+      !user.email.toLowerCase().endsWith("@local"),
   );
-  const needsRemovalMethod = !hasPassword && keys.length === 1;
+  // #3162: with password sign-in off a password is no way back in, but a
+  // linked provider configured here is; the password still proves the
+  // removal, as the backend allows.
+  const offWithPassword = passwordLoginOff && hasPassword && keys.length === 1;
+  const configured = useConfiguredSignInProviders(
+    offWithPassword && Boolean(linkedProviders?.length),
+  );
+  const hasUsableProvider = Boolean(
+    linkedProviders &&
+      configured &&
+      linkedProviders.some((p) =>
+        (configured as readonly string[]).includes(p),
+      ),
+  );
+  const needsRemovalMethod =
+    keys.length === 1 &&
+    (!hasPassword || (passwordLoginOff && !hasUsableProvider));
   if (!supported) return null;
   function showError(description: string) {
     toast({ title: tCommon("error"), description, variant: "destructive" });

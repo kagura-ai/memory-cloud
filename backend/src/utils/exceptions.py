@@ -1971,6 +1971,27 @@ class MfaEnrolmentRequiredError(MemoryCloudException):
         super().__init__(message, status_code=403, error_code="AUTH-311")
 
 
+class PasswordLoginDisabledError(MemoryCloudException):
+    """Password sign-in is switched off on this deployment (403, #3162).
+
+    ``PASSWORD_LOGIN_ENABLED=false``: the password step, both second steps
+    of a password sign-in and the emailed password links are refused before
+    any lookup, password check or attempt budget is touched. Sign in with a
+    passkey, Google or GitHub instead.
+    """
+
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "info"
+
+    def __init__(
+        self,
+        message: str = (
+            "Password sign-in is turned off on this deployment. Sign in with a passkey, "
+            "Google or GitHub"
+        ),
+    ) -> None:
+        super().__init__(message, status_code=403, error_code="AUTH-312")
+
+
 class SignInAgainRequiredError(MemoryCloudException):
     """The session must be opened again with the second step (401, #3162).
 

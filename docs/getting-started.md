@@ -340,6 +340,11 @@ lands on the set-up page at its next password sign-in after MFA is turned off,
 and sets up a new second step there. See
 [Requiring a second step for password sign-in](deployment.md#requiring-a-second-step-for-password-sign-in-issue-3162).
 
+With `PASSWORD_LOGIN_ENABLED=false` the password set by the CLI cannot sign
+in until the switch is `true` again and the API restarted; see the break-glass
+order in
+[Turning password sign-in off](deployment.md#turning-password-sign-in-off-issue-3162).
+
 ## Support
 
 - **GitHub Issues**: [Report bugs](https://github.com/kagura-ai/memory-cloud/issues)

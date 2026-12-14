@@ -12,6 +12,8 @@ import { render, screen } from "@testing-library/react";
 import ja from "@/messages/ja.json";
 
 const mockGetInvitationInfo = vi.fn();
+// #3162: the deployment's features (password_login absent = on).
+let mockFeatures: Record<string, boolean> = {};
 vi.mock("@/lib/api/invitations", () => ({
   getInvitationInfo: (...args: unknown[]) => mockGetInvitationInfo(...args),
   acceptInvitation: vi.fn(),
@@ -25,7 +27,7 @@ vi.mock("@/lib/api/base", async () => {
   };
 });
 vi.mock("@/hooks/useSystemFeatures", () => ({
-  useSystemInfo: () => ({ features: {}, terms_version: null }),
+  useSystemInfo: () => ({ features: mockFeatures, terms_version: null }),
 }));
 vi.mock("@/lib/auth/auth", () => ({ acceptTerms: vi.fn() }));
 vi.mock("next-intl", () => ({ useTranslations: () => (k: string) => k }));
@@ -91,6 +93,19 @@ describe("/invite/[token] — email sign-up (#1734)", () => {
     });
     await renderLoginRequired();
     expect(screen.queryByTestId("email-signup-form")).toBeNull();
+  });
+
+  it("offers no password link while password sign-in is switched off (#3162)", async () => {
+    mockFeatures = { password_login: false };
+    mockGetInvitationInfo.mockResolvedValue({
+      workspace_name: "Test Workspace",
+      email_restricted: false,
+    });
+    await renderLoginRequired();
+    expect(
+      screen.queryByRole("link", { name: "loginRequired.passwordSignIn" }),
+    ).toBeNull();
+    mockFeatures = {};
   });
 
   it("always links to the password sign-in, open and back to this invitation", async () => {
