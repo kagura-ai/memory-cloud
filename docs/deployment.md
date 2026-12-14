@@ -1631,10 +1631,15 @@ safe: if it cannot be written, the session signs in again.
    0.204.0 on the session they do it in is not asked to sign in again.
 4. Set `admins` or `all` and restart every API process. A process still on
    `off` treats every session as full.
-5. Run `python -m src.cli.sign_in_status --check` until it exits 0. For an
-   account that never comes back, reset its password with
-   `python -m src.cli.reset_password` (it then meets the set-up page at its
-   next sign-in) or delete the account.
+5. Run `python -m src.cli.sign_in_status --check`. It lists an account in
+   scope until the account sets up a second step, has no password left (its
+   owner removes it in Profile) or is deleted. For an account that never comes
+   back, `python -m src.cli.reset_password` closes the exposure of the old
+   password (the account meets the set-up page at its next sign-in), but the
+   account still has a password and no second step, so `--check` keeps listing
+   it and exits 1. Deleting the account is the only way to clear it without
+   its owner. The rollout is done when `--check` exits 0, or when it lists only
+   accounts whose password you have reset and that you keep.
 
 **Status report.** `python -m src.cli.sign_in_status` (read-only, run where
 the API runs, e.g. in the API container from `backend/`) prints the running
@@ -1698,7 +1703,15 @@ process and restart them all.
   only sign-in method is a password, and the system admins with a passkey or a
   connected provider. It is logged at error level when there are system admins
   and none of them could sign in. The API still starts: set the switch back to
-  `true` to get in.
+  `true` to get in. A connected Google or GitHub sign-in counts only while its
+  client ID (`GOOGLE_CLIENT_ID` / `GITHUB_CLIENT_ID`) is set, as the login page
+  offers the provider only then; the same rule applies to `sign_in_status`,
+  which marks the others `(not configured)`. A passkey counts as it is: one
+  registered under an earlier `WEBAUTHN_RP_ID` cannot be told apart.
+- **The last sign-in method stays.** Profile does not count the password as a
+  way in: removing the only passkey of an account without a connected
+  provider, or disconnecting the last provider of an account without a
+  passkey, answers `409`, as for an account without a password.
 - **The web UI** hides the password form, the "Sign in with password" toggle,
   the forgot-password page, the password link of the invitation page and the
   set-up-by-email controls of Profile.
@@ -1731,8 +1744,9 @@ passkey or a connected provider. Preview who would be left without a way in:
 python -m src.cli.sign_in_status --password-login off --check
 ```
 
-It exits 1 while a system admin has neither, and lists every account whose
-only method is a password.
+It exits 1 while a system admin has neither (a provider whose client ID is
+unset does not count), and lists every account whose only method is a
+password.
 
 **Recovery with password sign-in off.**
 
