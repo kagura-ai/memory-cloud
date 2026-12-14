@@ -15,9 +15,9 @@ retention guarantee.
 
 | Trail | Records | Who can read it | Kept | Changed by |
 |---|---|---|---|---|
-| `audit_logs` | Admin actions, sign-up decisions, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log | A system admin, `GET /api/v1/admin/audit-logs` | Without limit by default (`AUDIT_LOG_RETENTION_DAYS`); sync activity 90 days | Account erasure (pseudonyms), the sync prune, the retention purge when set |
+| `audit_logs` | Admin actions, sign-up decisions, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log and of the access events | A system admin, `GET /api/v1/admin/audit-logs` | Without limit by default (`AUDIT_LOG_RETENTION_DAYS`); sync activity 90 days | Account erasure (pseudonyms), the sync prune, the retention purge when set |
 | `workspace_operation_history` | Changes to memories, contexts, members, credentials, integrations and Sleep runs, with changed field names only | A workspace owner or admin, in a browser session, on a plan with `operation_history` (every plan with `OPERATION_HISTORY_ALL_WORKSPACES`) | 90 days by default (`OPERATION_HISTORY_RETENTION_DAYS`), plus a per-workspace add-on | Account erasure (pseudonyms), the daily retention purge |
-| `memory_access_events` | Memory operations of requests made with an agent-bound API key | Nobody through the product (SQL) | Without limit | Account erasure, on five columns only |
+| `memory_access_events` | Memory operations of requests made with an agent-bound API key | A workspace owner or admin (their workspace, private contexts only their own), `GET /api/v1/workspaces/{id}/access-events`; a system admin (every workspace), `GET /api/v1/admin/access-events` | Without limit | Account erasure, on five columns only |
 
 ## `audit_logs`
 
@@ -160,7 +160,21 @@ OAuth token or a key without an agent write no row. Nine operations write succes
 rows; `explore`, `list`, `changes_since`, `recall_upcoming` and `recall_nearby`
 write deny rows only.
 
-**Who reads it.** Nobody through the product: query the table with SQL.
+**Who reads it.** Since #3165, two routes, both session or system-admin only, with a
+time window of at most 31 days (default the last 7) and 50 rows a page:
+
+- a workspace owner or admin reads their workspace's rows
+  (`GET /api/v1/workspaces/{id}/access-events`). A private context's rows are answered
+  only to its creator (and accounts linked to the creator), as in operation history; rows
+  of a purged context only when they were recorded as shared. Refused requests are
+  answered without the ids the caller named, and a row without a context without its
+  memory id list.
+- a system admin reads every workspace's rows (`GET /api/v1/admin/access-events`),
+  soft-deleted and purged workspaces included, with the ids a refused caller named.
+
+Neither answers `query_hash` (`has_query` instead). Each read writes an
+`access_events_read` row to `audit_logs` (category `audit_read`): the filters, never the
+rows, and the `user_id` filter only as a keyed hash. `query_hash` stays SQL only.
 
 **Kept.** Without limit. Database triggers refuse `UPDATE`, `DELETE` and
 `TRUNCATE`, except on the five columns account erasure rewrites. See

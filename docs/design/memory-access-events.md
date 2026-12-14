@@ -301,6 +301,51 @@ and no session ref is computed by the authentication adapters.
   increments `dropped_row_count()`; that line is the alert signal for lost rows. A durable
   marker in the same database would fail together with the write, so none is attempted.
 
+## Readers (#3165, normative)
+
+Two routes read this table, both through `services/memory_access_event_reader.py` (the
+one place the visibility rule and the answered fields live; any later reader or export
+uses it):
+
+- `GET /api/v1/workspaces/{workspace_id}/access-events`: an owner or admin of the
+  workspace, browser session only, no plan gate. Rows are filtered by the caller-attributed
+  `workspace_id` column (the rule of the CSO review below), then by the operation-history
+  rule for private contexts: a row is answered when it has no context; or its context
+  still belongs to this workspace and is shared or created by the reader (or an account
+  linked to the reader), and the row was not recorded private unless the reader created
+  the context; or its context no longer exists and the row was recorded as shared
+  (`context_private` false). A moved context's rows are hidden from the old workspace. A
+  purged private context's rows, and rows of a purged context written before
+  `context_private` existed, are hidden from every workspace reader, the context's
+  creator included (the creator is not recorded on the row).
+- `GET /api/v1/admin/access-events`: the system admin, every workspace (soft-deleted and
+  purged ones included), no visibility condition.
+
+What a row answers, on both routes:
+
+- `query_hash` is never answered; `has_query` says whether the row holds one. A workspace
+  admin could otherwise confirm a guessed query against a member's rows, and a system
+  admin one account at a time. The column is for operator SQL only.
+- `event_metadata` passes an allow-list (ids, enum values, counts, booleans). The ids a
+  refused caller named (`requested_context_id`, `requested_memory_id`) are answered on the
+  system-admin route only, and `requested_context_id` is dropped whenever
+  `requested_memory_id` is present: agent rows written before #3165 stored the memory's
+  own context there, read from the database. On the workspace route the memory id lists
+  (`content_memory_ids`, `memory_ids`) are answered only on rows that have a context: a
+  row without one (a refused request, a shadow row-filter aggregate) can name memories of
+  a context the reader does not see. The `memory_id` filter follows the same rule.
+- Every read needs a time window (`since` defaults to `until` minus 7 days, `until` to
+  now, at most 31 days) and runs under a 5 s transaction-local `statement_timeout` (503
+  `access_events_query_timeout`), because the `credential_id`, `client_id`,
+  `auth_session_ref` and metadata filters have no index of their own. `context_id` uses
+  `idx_mae_context_occurred` (revision `f85_3165`).
+- Each read writes one `audit_logs` row `access_events_read` (category `audit_read`),
+  committed before the answer: the non-personal filter values, the window, the page size
+  and the count, whether each of `user_id`, `credential_id`, `client_id` and
+  `auth_session_ref` was given, and `user_id_filter_hash`, a keyed hash of the `user_id`
+  filter (`HMAC("kagura-aer-user:v1:" + user_id)`, 32 hex characters) that the audit-log
+  read does not answer. A read whose row cannot be stored answers an error and no rows.
+
 ## Data-boundary classification + erasure lane (normative)
 
 **Erasure = pseudonymize-and-keep, wired in from day one, for every new table**
@@ -371,7 +416,9 @@ and the deny-attribution rule):
 - **The audit read surface (P1 fleet dashboard) MUST be workspace-scoped** — filtered by
   the caller-attributed `workspace_id` column — so the table never becomes a cross-tenant
   existence oracle in the read direction either. This is a standing requirement on any
-  future read/export surface over this table, including the P1 OTel export.
+  future read/export surface over this table, including the P1 OTel export. The readers
+  of #3165 meet it: the workspace route filters on that column and answers no requested
+  id; only the system admin reads across workspaces ("Readers" above).
 - **Deny-capture layer (deferred question, settled here): service-layer post-resolve
   capture in P0.** RFC-0002 left "MCP dispatch pre-resolve vs service post-resolve" to F3.
   Decision: capture denies at the same service-layer chokepoints as success events.
