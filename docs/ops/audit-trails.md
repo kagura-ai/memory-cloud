@@ -173,9 +173,10 @@ A refused request writes one row, for people and agents alike: the operation,
 never an id read from the database, so a missing target and a refused one look
 the same. The row's workspace is the caller's: the key's workspace, the
 workspace an MCP connection is bound to, else the account's current workspace.
+Each MCP tool call is a request of its own, also inside a JSON-RPC batch.
 Deny rows are capped at 60 per account (agents: per agent) per minute and API
-process; a row with `deny_rows_capped` marks where the rest of the minute was
-dropped. A person row also stores the key's public id (`credential_id`), the
+process; a row with `deny_rows_capped` (at most one a minute) marks where the
+rest was dropped. A person row also stores the key's public id (`credential_id`), the
 OAuth client (`client_id`) or a keyed hash of the browser session
 (`auth_session_ref`), never the cookie. The level needs a private
 `AUDIT_HMAC_KEY`; see [Deployment](../deployment.md#access-events-for-people-issue-3165).

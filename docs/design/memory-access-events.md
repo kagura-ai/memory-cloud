@@ -298,6 +298,7 @@ startup rather than meaning `off`.
 | feedback (`feedback`, write) | `FeedbackService._stage_feedback` (agent provenance) | yes (missing, or another context) | context level |
 | context reads | every deny branch of `PermissionService.resolve_context_for_workspace_read` and `check_context_access` when the caller threads `operation` | yes | yes |
 | context writes and pinned reads | `MemoryService._get_context_isolation_params` (remember, forget, forget_bulk, load_pinned, load_guardrails) | yes | yes, the viewer write refusal included |
+| MCP context writes (`remember`, `update`, `forget`; write) | the MCP write pre-gate `_resolve_context` (remember, remember_batch, update_memory, forget by id and by `memory_ids`), which refuses before the service site above runs | yes | yes: another workspace than the key's, the viewer write refusal |
 | export (`export`, read) | the resolver of `ContextService.export_context` | yes | yes |
 
 - **Same row for missing and refused.** `policy_decision="rbac_denied"`, `context_id` and
@@ -307,9 +308,14 @@ startup rather than meaning `off`.
   line), and a memory deny never stores the memory's own context, which would come from
   the database (this applies to agent rows too; rows written before v0.204.0 may still
   hold it).
-- **The claim.** The first deny of a request claims it (a request-scoped contextvar, reset by
-  the REST correlation middleware and the MCP authentication); later denies in the same
-  request write nothing. So the memory-level gate (`PermissionService.can_access_memory`,
+- **The claim.** The first deny of a request claims it; later denies in the same request
+  write nothing. A request is one REST request or one MCP tool call: the REST correlation
+  middleware and the MCP authentication install a fresh claim per HTTP request, and
+  `execute_tool_call` one per tool call, so each element of a 2025-03-26 JSON-RPC batch
+  has its own. The contextvar holds a mutable claim that the request's child tasks share
+  (each MCP service call runs under `asyncio.wait_for`, which copies the context), so a
+  handler that makes several refused service calls (`forget` with `memory_ids`) writes
+  one row. So the memory-level gate (`PermissionService.can_access_memory`,
   which writes agent denies) and the operation's raise site never both write, and a
   per-group gate (forget_bulk, session rollback) writes once.
 - **The gate is silent for people.** `can_access_memory` also filters the candidates of
@@ -318,14 +324,17 @@ startup rather than meaning `off`.
   now one per request.
 - **The cap.** Deny rows are permanent (the trigger refuses `DELETE`), so the caller would
   otherwise decide how fast the table grows: at most 60 deny rows per account (agents: per
-  agent) per minute and process. When the cap is first hit in a window one more row is
-  written with `{"deny_rows_capped": true}`; the rest of the window is dropped with a debug
-  line `mae_deny_capped`. The effective cap is this times the worker count.
+  agent) per minute and process. When the cap is hit one more row is written with
+  `{"deny_rows_capped": true}`; the marker takes a place in the window and no other marker
+  is written while it is in it, so any 60 seconds hold at most 60 rows and one marker. The
+  rest is dropped with a debug line `mae_deny_capped`. The effective cap is this times the
+  worker count.
 - **Export.** `GET /api/v1/contexts/{id}/export` writes its row after the export's own
   `audit_logs` row commits: always for agents, at `denies` for people.
 
 **Not recorded at `denies`:** a refusal raised where the caller passes no `operation`
-(context metadata routes, statistics, tags), seat and slot refusals (`FEAT-001`,
+(context metadata routes, statistics, and the MCP context pre-gate of the edge tools,
+session rollback and sleep rollback), seat and slot refusals (`FEAT-001`,
 `SLOT-001`, raised after membership is established), the capacity lock, and refusals on
 the share-key and public surfaces, which never set a person principal.
 

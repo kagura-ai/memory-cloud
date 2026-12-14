@@ -320,8 +320,9 @@ people, only refused operations and completed context exports; successful reads 
 add nothing, so legacy recalls gain no hot-path INSERT.
 
 - **Volume bound.** Deny rows are bounded by refusals: one row per refused request (never
-  one per filtered candidate or per refused group) and at most 60 per account per minute
-  and API process, after which one `deny_rows_capped` row marks the drop. Export rows are
+  one per filtered candidate, per refused group or per id of a multi-id call; each MCP tool
+  call counts as one request) and at most 60 per account per minute and API process, after
+  which one `deny_rows_capped` row (at most one a minute) marks the drop. Export rows are
   bounded by export frequency (one per export, which also writes an `audit_logs` row).
   Refusals become routine when clients hold stale ids; such a mix is a source problem.
 - **Method.** Run measurement query 4 (operation/outcome mix) and query 3 before enabling
