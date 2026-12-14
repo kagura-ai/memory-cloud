@@ -533,9 +533,14 @@ async def mfa_passkey_options(
 ):
     """Begin the passkey second step of a password sign-in (#3162).
 
-    Reads the pending step without consuming it, and offers the account's
-    own passkeys. A few options per pending step; none once the account's
-    sign-in budget is spent.
+    Reads the pending step without consuming it. A few options per pending
+    step; none once the account's sign-in budget is spent.
+
+    The options name no credential: the caller has only the password, and a
+    credential ID would let it forge assertions at the passkey sign-in that
+    spend the owner's passkey counter. Every passkey is discoverable
+    (``register_options`` requires a resident key), so the browser offers it
+    without a list; one of another account is refused at verify.
     """
     ip = auth._login_client_ip(request)
     if await increment_counter(f"webauthn_options:{ip}", ttl=60) > 60:
@@ -548,13 +553,10 @@ async def mfa_passkey_options(
     if await increment_counter(key, ttl=_TTL) > _MFA_OPTIONS_PER_TOKEN:
         raise RateLimitError("Too many passkey requests for this sign-in", retry_after=_TTL)
     await asyncio.to_thread(auth._check_login_rate_limit, auth._account_rate_key(user_id))
-    keys = await _keys(db, user_id)
-    if not keys:
+    if not await _keys(db, user_id):
         raise ConflictError("No passkey is available for this account")
     options = generate_authentication_options(
-        rp_id=_rp()[0],
-        allow_credentials=[PublicKeyCredentialDescriptor(id=k.credential_id) for k in keys],
-        user_verification=UserVerificationRequirement.REQUIRED,
+        rp_id=_rp()[0], user_verification=UserVerificationRequirement.REQUIRED
     )
     return await _issue(options, _mfa_binding(body.mfa_session_token, user_id), _MFA_STATE)
 

@@ -14,7 +14,8 @@ authenticator of ``test_passkeys``:
   passwords and wrong codes count against) and never on the passkey sign-in
   counter; the fifth refusal tells the owner, the sixth is 429 with the
   pending step left in place;
-- the options route reads the pending step without consuming it.
+- the options route reads the pending step without consuming it, and names
+  no credential ID (the password alone does not disclose them).
 """
 
 from __future__ import annotations
@@ -150,16 +151,18 @@ async def test_success_opens_a_pwd_mfa_session(db_session, step, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_options_name_the_accounts_keys_and_keep_the_step(db_session, step):
+async def test_options_name_no_credential_and_keep_the_step(db_session, step):
     owner = snapshot(await password_account(db_session, step.device))
     token = pending(step.redis, owner)
     before = dict(step.redis.store)
 
     options = await options_for(db_session, token)
 
-    assert [item["id"] for item in options["allowCredentials"]] == [
-        bytes_to_base64url(step.device.credential_id)
-    ]
+    # The password alone does not disclose the account's credential IDs: with
+    # one, a forged assertion at the passkey sign-in spends that counter.
+    # Every passkey is discoverable, so the browser finds it without a list.
+    assert not options.get("allowCredentials")
+    assert bytes_to_base64url(step.device.credential_id) not in json.dumps(options)
     assert options["userVerification"] == "required"
     assert step.redis.store == before
     binding = hashlib.sha256(json.dumps(["mfa", token, owner.user_id]).encode()).hexdigest()

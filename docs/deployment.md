@@ -1287,7 +1287,10 @@ below: someone who has the password cannot spend the owner's passkey sign-ins
 with it, nor alternate between two counters. A refused passkey counts like a
 wrong code, ends the pending step, and the refusal that spends the budget
 emails the owner. A pending step completes once, by a code or by a passkey.
-The options request is also limited to five per pending step.
+The options request is also limited to five per pending step, and names no
+credential ID: the browser offers the passkeys it holds for this site, so the
+password alone does not tell anyone which credentials the account has. Picking
+another account's passkey there is refused like a wrong code.
 
 Deployments that also rate-limit `/api/v1/auth/login`,
 `/api/v1/auth/mfa/verify` and `/api/v1/auth/passkeys/mfa/verify` per client

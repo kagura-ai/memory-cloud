@@ -25,7 +25,7 @@ Enabling or disabling MFA signs out the account's other browser sessions and sen
 
 | Endpoint | Request | Result |
 |---|---|---|
-| `POST /api/v1/auth/passkeys/mfa/options` | `mfa_session_token` | WebAuthn request options listing the account's passkeys, with user verification required. The pending step is not consumed. 401 when the step is unknown or expired, 409 when the account has no passkey, 429 when the sign-in budget is spent or after five requests for one step. |
+| `POST /api/v1/auth/passkeys/mfa/options` | `mfa_session_token` | WebAuthn request options with user verification required and no credential list: the browser offers the passkeys it holds for this site, and one of another account is refused at verify. The pending step is not consumed. 401 when the step is unknown or expired, 409 when the account has no passkey, 429 when the sign-in budget is spent or after five requests for one step. |
 | `POST /api/v1/auth/passkeys/mfa/verify?return_to=` | `mfa_session_token`, `challenge`, `credential` | `{"redirect_url": ...}` and the session cookie. 401 ends the pending step (sign in with the password again); 429 leaves it in place. |
 
 A pending step completes once, by either factor. Failed attempts of both share the account's password sign-in budget. Recovery codes work at `POST /api/v1/auth/mfa/verify` only. OAuth sign-in continues to use the provider's authentication. A password reset retains MFA, removes the account's passkeys (#2660) and disconnects its Google / GitHub sign-ins (#2676), so an account with MFA still needs its authenticator or a recovery code afterwards. Disable MFA before removing the password. For lockouts, an operator can run `python -m src.cli.reset_password` with the login ID or user ID and choose “Disable MFA only”.
