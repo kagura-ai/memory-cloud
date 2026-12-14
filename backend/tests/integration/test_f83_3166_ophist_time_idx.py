@@ -70,7 +70,7 @@ class TestF83OperationHistoryTimeIndex:
     def test_revision_ids(self) -> None:
         assert F83_REV == "f83_3166_ophist_time_idx"
         assert len(F83_REV) <= 32
-        assert PRIOR_REV == "f81_3118_resource_rows"
+        assert PRIOR_REV == "f82_3165_mae_people"
 
     def test_upgrade_rerun_downgrade_round_trip(self) -> None:
         _reset_alembic_state()

@@ -18,7 +18,7 @@ offline (``--sql``): the probe needs a live connection.
 Blue/green: additive; the previous release ignores the index.
 
 Revision ID: f83_3166_ophist_time_idx
-Revises: f81_3118_resource_rows
+Revises: f82_3165_mae_people
 """
 
 import sqlalchemy as sa
@@ -28,7 +28,7 @@ from db.migration_helpers import check_downgrade_floors, index_is_invalid
 
 # revision identifiers, used by Alembic.
 revision: str = "f83_3166_ophist_time_idx"
-down_revision: str | None = "f81_3118_resource_rows"
+down_revision: str | None = "f82_3165_mae_people"
 branch_labels: str | None = None
 depends_on: str | None = None
 
