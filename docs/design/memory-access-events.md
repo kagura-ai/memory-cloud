@@ -343,7 +343,16 @@ What a row answers, on both routes:
   own context there, read from the database. On the workspace route the memory id lists
   (`content_memory_ids`, `memory_ids`) are answered only on rows that have a context: a
   row without one (a refused request, a shadow row-filter aggregate) can name memories of
-  a context the reader does not see. The `memory_id` filter follows the same rule.
+  a context the reader does not see. On a row with a context, each listed id is answered
+  only when its memory is, at read time, in the row's own context or in another context
+  the reader may see (in the workspace, shared or created by the reader or a linked
+  account): a cross-context recall records its first context but lists the content ids of
+  every context it read, and a context can turn private, or a memory move, after the row
+  was written. One query per page looks up the listed ids' memory rows (soft-deleted rows
+  included). An id with no memory row left is dropped from a `recall` row, whose context
+  cannot be established, and kept on the other writers' rows, which list memories of the
+  row's own context only. A list left empty is left out. The `memory_id` filter follows
+  the same rules, so a row is not found through an id it would not answer.
 - Every read needs a time window (`since` defaults to `until` minus 7 days, `until` to
   now, at most 31 days) and runs under a 5 s transaction-local `statement_timeout` (503
   `access_events_query_timeout`), because the `credential_id`, `client_id`,

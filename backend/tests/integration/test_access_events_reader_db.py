@@ -28,6 +28,7 @@ from auth.dependencies import get_current_user_optional, require_session_auth
 from config.settings import get_settings
 from db.base import get_db
 from models.auth import AuditLog, Context, IdentityLink, User, Workspace, WorkspaceMember
+from models.memory import Memory
 from models.memory_access_event import MemoryAccessEvent as Event
 from services import memory_access_event_reader as reader
 from services.audit_envelope import ENVELOPE_METADATA_KEYS
@@ -98,6 +99,34 @@ class World:
             )
             await db.commit()
         return context_id
+
+    async def memory(self, context_id: uuid.UUID) -> str:
+        """A memory row in ``context_id`` (removed with its context)."""
+        memory_id = uuid.uuid4()
+        async with self.factory() as db:
+            context = await db.get(Context, context_id)
+            assert context is not None
+            db.add(
+                Memory(
+                    id=memory_id,
+                    user_id=context.created_by,
+                    workspace_id=context.workspace_id,
+                    context_id=context_id,
+                    summary=f"m-{memory_id.hex[:6]}",
+                    content="x",
+                    type="note",
+                    client="test",
+                )
+            )
+            await db.commit()
+        return str(memory_id)
+
+    async def make_private(self, context_id: uuid.UUID) -> None:
+        async with self.factory() as db:
+            await db.execute(
+                update(Context).where(Context.id == context_id).values(is_private=True)
+            )
+            await db.commit()
 
     async def link(self, *user_ids: str) -> None:
         group = uuid.uuid4()
@@ -178,6 +207,7 @@ async def world(async_engine, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
                         AuditLog.user_id.in_([*state.users, SYSTEM_ADMIN["user_id"]]),
                     )
                 )
+                await db.execute(delete(Memory).where(Memory.workspace_id.in_(state.workspaces)))
                 await db.execute(delete(Context).where(Context.workspace_id.in_(state.workspaces)))
                 await db.execute(
                     delete(WorkspaceMember).where(
@@ -345,7 +375,8 @@ async def test_requested_ids_query_hash_and_unknown_keys(world: World) -> None:
     owner = await world.user("owner")
     workspace = await world.workspace(owner, {})
     shared = await world.context(workspace, owner, private=False)
-    memory, named_context, legacy_context = (str(uuid.uuid4()) for _ in range(3))
+    memory = await world.memory(shared)
+    named_context, legacy_context = (str(uuid.uuid4()) for _ in range(2))
     legacy = await world.event(
         workspace,
         operation="reference",
@@ -473,7 +504,7 @@ async def test_the_memory_filter(world: World) -> None:
     owner = await world.user("owner")
     workspace = await world.workspace(owner, {})
     shared = await world.context(workspace, owner, private=False)
-    memory = uuid.uuid4()
+    memory = uuid.UUID(await world.memory(shared))
     by_column = await world.event(
         workspace, context_id=shared, context_private=False, memory_id=memory
     )
@@ -512,6 +543,158 @@ async def test_the_memory_filter(world: World) -> None:
     assert _ids(
         await world.client.get(ADMIN_URL, params={**params, "workspace_id": str(workspace)})
     ) == {by_column, by_content, by_forget, by_request, by_shadow}
+
+
+@dataclass
+class CrossContext:
+    reader: str
+    workspace: uuid.UUID
+    secondary: uuid.UUID
+    primary_memory: str
+    secondary_memory: str
+    recall: int
+
+
+async def _cross_context_recall(w: World, *, secondary_private: bool) -> CrossContext:
+    """A recall row recorded on the shared primary context whose
+    ``content_memory_ids`` also name a memory of a second context (the
+    writer records the first context of ``context_ids`` only)."""
+    reader_id = await w.user("reader")
+    owner = await w.user("owner")
+    workspace = await w.workspace(owner, {reader_id: "admin"})
+    primary = await w.context(workspace, owner, private=False)
+    secondary = await w.context(workspace, owner, private=secondary_private)
+    primary_memory = await w.memory(primary)
+    secondary_memory = await w.memory(secondary)
+    recall = await w.event(
+        workspace,
+        operation="recall",
+        context_id=primary,
+        context_private=False,
+        event_metadata={
+            "content_memory_ids": [primary_memory, secondary_memory],
+            "content_count": 2,
+        },
+    )
+    return CrossContext(reader_id, workspace, secondary, primary_memory, secondary_memory, recall)
+
+
+async def _item(w: World, url: str, event_id: int, **params: str) -> dict[str, Any] | None:
+    response = await w.client.get(url, params=params)
+    assert response.status_code == 200, response.text
+    items = {item["id"]: item for item in response.json()["items"]}
+    return items.get(event_id)
+
+
+async def test_a_cross_context_recall_answers_the_ids_of_visible_contexts_only(
+    world: World,
+) -> None:
+    """Shared primary, private secondary: the workspace reader gets the
+    primary's id and not the secondary's, in the answer and in the filter.
+    The system admin gets both."""
+    c = await _cross_context_recall(world, secondary_private=True)
+
+    world.sign_in(c.reader)
+    item = await _item(world, _ws_url(c.workspace), c.recall)
+    assert item is not None
+    assert item["metadata"] == {"content_memory_ids": [c.primary_memory], "content_count": 2}
+    url = _ws_url(c.workspace)
+    assert await _item(world, url, c.recall, memory_id=c.primary_memory) is not None
+    assert await _item(world, url, c.recall, memory_id=c.secondary_memory) is None
+
+    world.sign_in(SYSTEM_ADMIN["user_id"], admin=True)
+    admin = await _item(world, ADMIN_URL, c.recall, workspace_id=str(c.workspace))
+    assert admin is not None
+    assert admin["metadata"]["content_memory_ids"] == [c.primary_memory, c.secondary_memory]
+    assert (
+        await _item(
+            world,
+            ADMIN_URL,
+            c.recall,
+            workspace_id=str(c.workspace),
+            memory_id=c.secondary_memory,
+        )
+        is not None
+    )
+
+
+async def test_a_secondary_context_turned_private_later_drops_its_ids(world: World) -> None:
+    """Both shared when the recall ran (the writer refuses mixed privacy):
+    both ids are answered; once the secondary is private, its id is not,
+    for a row already written."""
+    c = await _cross_context_recall(world, secondary_private=False)
+    url = _ws_url(c.workspace)
+    world.sign_in(c.reader)
+    item = await _item(world, url, c.recall)
+    assert item is not None
+    assert item["metadata"]["content_memory_ids"] == [c.primary_memory, c.secondary_memory]
+    assert await _item(world, url, c.recall, memory_id=c.secondary_memory) is not None
+
+    await world.make_private(c.secondary)
+
+    item = await _item(world, url, c.recall)
+    assert item is not None
+    assert item["metadata"] == {"content_memory_ids": [c.primary_memory], "content_count": 2}
+    assert await _item(world, url, c.recall, memory_id=c.secondary_memory) is None
+
+
+async def test_the_reader_s_own_private_secondary_keeps_its_ids(world: World) -> None:
+    reader_id = await world.user("reader")
+    owner = await world.user("owner")
+    workspace = await world.workspace(owner, {reader_id: "admin"})
+    primary = await world.context(workspace, reader_id, private=True)
+    secondary = await world.context(workspace, reader_id, private=True)
+    first, second = await world.memory(primary), await world.memory(secondary)
+    recall = await world.event(
+        workspace,
+        operation="recall",
+        context_id=primary,
+        context_private=True,
+        event_metadata={"content_memory_ids": [first, second]},
+    )
+    world.sign_in(reader_id)
+    item = await _item(world, _ws_url(workspace), recall, memory_id=second)
+    assert item is not None
+    assert item["metadata"] == {"content_memory_ids": [first, second]}
+
+
+async def test_an_id_without_a_memory_row(world: World) -> None:
+    """A recall row may span contexts: an id whose memory row is gone has no
+    context to check and is left out. Every other writer lists the row's own
+    context, so a forget row keeps the id of a purged memory."""
+    owner = await world.user("owner")
+    workspace = await world.workspace(owner, {})
+    shared = await world.context(workspace, owner, private=False)
+    purged = str(uuid.uuid4())
+    recall = await world.event(
+        workspace,
+        operation="recall",
+        context_id=shared,
+        context_private=False,
+        event_metadata={"content_memory_ids": [purged], "content_count": 1},
+    )
+    forget = await world.event(
+        workspace,
+        operation="forget",
+        context_id=shared,
+        context_private=False,
+        event_metadata={"memory_ids": [purged, str(uuid.uuid4())]},
+    )
+    url = _ws_url(workspace)
+    world.sign_in(owner)
+    response = await world.client.get(url)
+    assert response.status_code == 200, response.text
+    items = {item["id"]: item for item in response.json()["items"]}
+    assert items[recall]["metadata"] == {"content_count": 1}
+    assert purged in items[forget]["metadata"]["memory_ids"]
+    assert _ids(await world.client.get(url, params={"memory_id": purged})) == {forget}
+
+    world.sign_in(SYSTEM_ADMIN["user_id"], admin=True)
+    assert _ids(
+        await world.client.get(
+            ADMIN_URL, params={"memory_id": purged, "workspace_id": str(workspace)}
+        )
+    ) == {recall, forget}
 
 
 async def test_the_other_filters_are_exact(world: World) -> None:

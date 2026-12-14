@@ -169,7 +169,10 @@ default 50):
   only to its creator (and accounts linked to the creator), as in operation history; rows
   of a purged context only when they were recorded as shared. Refused requests are
   answered without the ids the caller named, and a row without a context without its
-  memory id list.
+  memory id list. On other rows a listed memory id is answered only when the memory is,
+  at read time, in the row's context or another context the reader may see (a
+  cross-context recall records its first context only); a recall row drops the id of a
+  memory that no longer exists.
 - a system admin reads every workspace's rows (`GET /api/v1/admin/access-events`),
   soft-deleted and purged workspaces included, with the ids a refused caller named.
 

@@ -17,10 +17,12 @@ import pytest
 from services import memory_access_event_reader as reader
 from services.memory_access_event_reader import (
     MAX_WINDOW,
+    MemoryPlace,
     Viewer,
     decode_cursor,
     encode_cursor,
     item_of,
+    listed_id_kept,
     metadata_of,
     resolve_window,
     user_filter_hash,
@@ -200,11 +202,86 @@ def test_a_value_of_the_wrong_kind_is_left_out() -> None:
 
 def test_id_lists_of_a_row_without_a_context_are_not_answered_to_a_workspace() -> None:
     stored = {"memory_ids": [MEMORY], "content_memory_ids": [MEMORY], "filter_kind": "row"}
-    assert metadata_of(stored, viewer_kind="workspace_admin", has_context=False) == {
-        "filter_kind": "row"
-    }
-    assert metadata_of(stored, viewer_kind="workspace_admin", has_context=True) == stored
+    assert metadata_of(
+        stored, viewer_kind="workspace_admin", has_context=False, memory_id_kept=lambda _: True
+    ) == {"filter_kind": "row"}
+    assert (
+        metadata_of(
+            stored, viewer_kind="workspace_admin", has_context=True, memory_id_kept=lambda _: True
+        )
+        == stored
+    )
     assert metadata_of(stored, viewer_kind="system_admin", has_context=False) == stored
+
+
+def test_a_workspace_reader_gets_only_the_ids_the_rule_keeps() -> None:
+    """Each listed id passes ``memory_id_kept``; a list left empty is left
+    out. Without the rule the workspace route answers no list at all."""
+    other = str(uuid.uuid4())
+    stored = {"content_memory_ids": [MEMORY, other], "memory_ids": [other], "content_count": 2}
+    assert metadata_of(
+        stored,
+        viewer_kind="workspace_admin",
+        has_context=True,
+        memory_id_kept=lambda memory_id: memory_id == MEMORY,
+    ) == {"content_memory_ids": [MEMORY], "content_count": 2}
+    assert metadata_of(stored, viewer_kind="workspace_admin", has_context=True) == {
+        "content_count": 2
+    }
+    # The system admin: every id, whatever the rule.
+    assert (
+        metadata_of(
+            stored,
+            viewer_kind="system_admin",
+            has_context=True,
+            memory_id_kept=lambda _: False,
+        )
+        == stored
+    )
+
+
+ROW_CONTEXT = uuid.uuid4()
+OTHER_CONTEXT = uuid.uuid4()
+
+
+@pytest.mark.parametrize(
+    ("place", "operation", "kept"),
+    [
+        # The memory is in the row's own context: the row is visible, so is the id.
+        (MemoryPlace(context_id=ROW_CONTEXT, visible=False), "recall", True),
+        # Another context the reader sees now (a cross-context recall's shared secondary).
+        (MemoryPlace(context_id=OTHER_CONTEXT, visible=True), "recall", True),
+        # Another context the reader does not see now (turned private, moved, another
+        # workspace): left out, on any operation.
+        (MemoryPlace(context_id=OTHER_CONTEXT, visible=False), "recall", False),
+        (MemoryPlace(context_id=OTHER_CONTEXT, visible=False), "forget", False),
+        (MemoryPlace(context_id=None, visible=False), "forget", False),
+        # No memory row: a recall row may span contexts, so its context cannot
+        # be established; every other writer lists ids of the row's context only.
+        (None, "recall", False),
+        (None, "forget", True),
+        (None, "update", True),
+    ],
+)
+def test_a_listed_id_is_kept_when_its_context_is_visible(
+    place: MemoryPlace | None, operation: str, kept: bool
+) -> None:
+    places = {MEMORY: place} if place is not None else {}
+    assert (
+        listed_id_kept(MEMORY, event_context_id=ROW_CONTEXT, operation=operation, places=places)
+        is kept
+    )
+
+
+def test_a_listed_id_is_matched_in_any_spelling() -> None:
+    places = {MEMORY: MemoryPlace(context_id=OTHER_CONTEXT, visible=False)}
+    assert not listed_id_kept(
+        MEMORY.upper(), event_context_id=ROW_CONTEXT, operation="forget", places=places
+    )
+    # Not a UUID: no memory row can have it.
+    assert not listed_id_kept(
+        "not-a-uuid", event_context_id=ROW_CONTEXT, operation="recall", places=places
+    )
 
 
 @pytest.mark.parametrize("stored", [None, [], "text", 3])

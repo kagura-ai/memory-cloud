@@ -33,6 +33,18 @@ out. A reader that is not operator-only applies the rules below:
 - On the workspace route the memory id lists are answered only on a row that
   has a context: a row without one (a refused request, a shadow row-filter
   aggregate) can name memories of a context the reader does not see.
+- On a row with a context, each listed id is answered to a workspace reader
+  only when its memory is in a context that reader may see now
+  (:func:`listed_id_kept`). A cross-context recall records its first context
+  but lists the content ids of every context it read, and a context can turn
+  private, or a memory move, after the row was written; the rule is checked
+  at read time, so rows already written follow it. One query per page looks
+  up the listed ids' memory rows (soft-deleted rows included) and their
+  contexts. An id with no memory row left has no context to check: it is
+  left out of a recall row (``CROSS_CONTEXT_OPERATIONS``) and kept on the
+  other writers' rows, which list memories of the row's own context only.
+  The ``memory_id`` filter applies the same rule to the lists, so a row is
+  not found through an id it would not answer.
 
 ``occurred_at`` is ``timestamp without time zone`` holding UTC. Every bound
 and the cursor's time are converted to naive UTC before binding; the answer
@@ -50,17 +62,19 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, exists, func, or_, select, tuple_
+from sqlalchemy import ColumnElement, and_, exists, false, func, or_, select, tuple_
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import get_settings
 from models.auth import AuditLog, Context
+from models.memory import Memory
 from models.memory_access_event import MAE_METADATA_KEYS
 from models.memory_access_event import MemoryAccessEvent as Event
 from services.audit_envelope import filtered
@@ -99,6 +113,9 @@ METADATA_KEYS: frozenset[str] = SYSTEM_ADMIN_METADATA_KEYS - REQUESTED_KEYS
 MEMORY_ID_LIST_KEYS: frozenset[str] = frozenset(
     key for key, kind in MAE_METADATA_KEYS.items() if kind == "id_list"
 )
+# The operations whose rows can list memories of more than the row's context:
+# a cross-context recall records its first context and the content ids of all.
+CROSS_CONTEXT_OPERATIONS: frozenset[str] = frozenset({"recall"})
 
 
 class AccessEventsQueryTimeoutError(MemoryCloudException):
@@ -126,6 +143,16 @@ class Viewer:
     def __post_init__(self) -> None:
         if self.kind == "workspace_admin" and self.workspace_id is None:
             raise ValueError("a workspace reader needs its workspace")
+
+
+@dataclass(frozen=True)
+class MemoryPlace:
+    """Where a listed memory is now: its context, and whether the workspace
+    reader may see that context (in the reader's workspace, and shared or
+    created by the reader or a linked account)."""
+
+    context_id: UUID | None
+    visible: bool
 
 
 @dataclass(frozen=True)
@@ -267,12 +294,76 @@ def visibility_conditions(
     ]
 
 
-def _memory_filter(memory_id: UUID, *, viewer: Viewer) -> ColumnElement[bool]:
+def _canonical(value: str) -> str | None:
+    """A listed id as ``str(UUID)``, or None when it is no UUID."""
+    try:
+        return str(UUID(value))
+    except ValueError:
+        return None
+
+
+def listed_id_kept(
+    memory_id: str,
+    *,
+    event_context_id: UUID | None,
+    operation: str,
+    places: Mapping[str, MemoryPlace],
+) -> bool:
+    """Whether a workspace reader gets one listed id of a row with a context.
+
+    ``places`` holds the listed ids that still have a memory row, by
+    ``str(UUID)``. Such an id is kept when its memory is in the row's own
+    context (the row is visible, so is the context) or in another context the
+    reader may see now. An id with no memory row is kept unless the row's
+    operation can span contexts (``CROSS_CONTEXT_OPERATIONS``): there its
+    context cannot be established.
+    """
+    key = _canonical(memory_id)
+    place = places.get(key) if key is not None else None
+    if place is None:
+        return operation not in CROSS_CONTEXT_OPERATIONS
+    return place.context_id is not None and (place.visible or place.context_id == event_context_id)
+
+
+async def memory_places(
+    db: AsyncSession, memory_ids: Iterable[str], *, workspace_id: UUID, owners: frozenset[str]
+) -> dict[str, MemoryPlace]:
+    """The listed ids that have a memory row (soft-deleted ones included),
+    with their context now and whether ``owners`` may see it in
+    ``workspace_id``. One query; ids that are no UUID are skipped."""
+    ids = {UUID(key) for value in memory_ids if (key := _canonical(value)) is not None}
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(
+            Memory.id,
+            Memory.context_id,
+            Context.workspace_id,
+            Context.is_private,
+            Context.created_by,
+        )
+        .outerjoin(Context, Context.id == Memory.context_id)
+        .where(Memory.id.in_(ids))
+    )
+    return {
+        str(memory_id): MemoryPlace(
+            context_id=context_id if context_workspace is not None else None,
+            visible=context_workspace == workspace_id
+            and (is_private is False or created_by in owners),
+        )
+        for memory_id, context_id, context_workspace, is_private, created_by in rows.all()
+    }
+
+
+def _memory_filter(
+    memory_id: UUID, *, viewer: Viewer, place: MemoryPlace | None = None
+) -> ColumnElement[bool]:
     """Rows about one memory: the column, or an id list of the metadata.
 
     The workspace route matches the id lists only on rows with a context
-    (the lists of a row without one are not answered there either), and never
-    ``requested_memory_id``.
+    (the lists of a row without one are not answered there either), only
+    where :func:`listed_id_kept` would answer the id (``place`` is the
+    memory's, None when it has no row), and never ``requested_memory_id``.
     """
     value = str(memory_id)
     lists = or_(
@@ -285,32 +376,76 @@ def _memory_filter(memory_id: UUID, *, viewer: Viewer) -> ColumnElement[bool]:
             lists,
             Event.event_metadata.contains({"requested_memory_id": value}),
         )
-    return or_(Event.memory_id == memory_id, and_(Event.context_id.isnot(None), lists))
+    kept: ColumnElement[bool]
+    if place is None:
+        kept = Event.operation.notin_(CROSS_CONTEXT_OPERATIONS)
+    elif place.context_id is None:
+        kept = false()
+    elif place.visible:
+        kept = Event.context_id.isnot(None)
+    else:
+        kept = Event.context_id == place.context_id
+    return or_(Event.memory_id == memory_id, and_(Event.context_id.isnot(None), lists, kept))
 
 
-def metadata_of(stored: Any, *, viewer_kind: ViewerKind, has_context: bool) -> dict | None:
+def metadata_of(
+    stored: Any,
+    *,
+    viewer_kind: ViewerKind,
+    has_context: bool,
+    memory_id_kept: Callable[[str], bool] | None = None,
+) -> dict | None:
     """The stored ``event_metadata`` through the reader's allow-list.
 
     The listed keys whose value matches its kind in ``MAE_METADATA_KEYS``, as
-    the export filters them (``audit_envelope.filtered``); the memory id lists
-    on the workspace route only for a row with a context. Every other key, and
-    a listed key holding another shape, is left out. ``requested_context_id``
-    is dropped whenever ``requested_memory_id`` is present.
+    the export filters them (``audit_envelope.filtered``). On the workspace
+    route the memory id lists are answered only for a row with a context, and
+    of them only the ids ``memory_id_kept`` keeps (no rule: no list); a list
+    left empty is left out. Every other key, and a listed key holding another
+    shape, is left out. ``requested_context_id`` is dropped whenever
+    ``requested_memory_id`` is present.
     """
     if not isinstance(stored, dict):
         return None
     listed = SYSTEM_ADMIN_METADATA_KEYS if viewer_kind == "system_admin" else METADATA_KEYS
-    if viewer_kind == "workspace_admin" and not has_context:
+    if viewer_kind == "workspace_admin" and (not has_context or memory_id_kept is None):
         listed = listed - MEMORY_ID_LIST_KEYS
     answered = filtered(stored, {key: MAE_METADATA_KEYS[key] for key in listed})
+    if viewer_kind == "workspace_admin" and memory_id_kept is not None:
+        for key in MEMORY_ID_LIST_KEYS & answered.keys():
+            kept = [memory_id for memory_id in answered[key] if memory_id_kept(memory_id)]
+            if kept:
+                answered[key] = kept
+            else:
+                del answered[key]
     if "requested_memory_id" in answered:
         answered.pop("requested_context_id", None)
     return answered or None
 
 
-def item_of(event: Event, *, viewer_kind: ViewerKind) -> dict[str, Any]:
+def item_of(
+    event: Event, *, viewer_kind: ViewerKind, places: Mapping[str, MemoryPlace] | None = None
+) -> dict[str, Any]:
     """One answered row. ``query_hash`` is never answered (``has_query``), nor
-    ``auth_session_ref``, ``session_id`` or ``run_id`` (as in the export)."""
+    ``auth_session_ref``, ``session_id`` or ``run_id`` (as in the export).
+
+    ``places`` (:func:`memory_places`) lets the workspace route answer the
+    listed ids :func:`listed_id_kept` keeps; without it no list is answered
+    there."""
+    memory_id_kept: Callable[[str], bool] | None = None
+    if places is not None:
+        known = places
+
+        def kept(memory_id: str) -> bool:
+            return listed_id_kept(
+                memory_id,
+                event_context_id=event.context_id,
+                operation=event.operation,
+                places=known,
+            )
+
+        memory_id_kept = kept
+
     return {
         "id": event.id,
         "occurred_at": event.occurred_at,
@@ -335,8 +470,24 @@ def item_of(event: Event, *, viewer_kind: ViewerKind) -> dict[str, Any]:
             event.event_metadata,
             viewer_kind=viewer_kind,
             has_context=event.context_id is not None,
+            memory_id_kept=memory_id_kept,
         ),
     }
+
+
+def _listed_ids(events: Iterable[Event]) -> set[str]:
+    """The memory ids listed on rows with a context (what a workspace reader
+    could be answered)."""
+    ids: set[str] = set()
+    for event in events:
+        stored = event.event_metadata
+        if event.context_id is None or not isinstance(stored, dict):
+            continue
+        for key in MEMORY_ID_LIST_KEYS:
+            value = stored.get(key)
+            if isinstance(value, list):
+                ids.update(item for item in value if isinstance(item, str))
+    return ids
 
 
 async def read_access_events(
@@ -366,6 +517,7 @@ async def read_access_events(
         Event.occurred_at >= _naive_utc(start),
         Event.occurred_at < _naive_utc(end),
     ]
+    owners: frozenset[str] = frozenset()
     if viewer.kind == "workspace_admin":
         assert viewer.workspace_id is not None  # __post_init__
         owners = await linked_user_ids(db, viewer.user_id)
@@ -387,7 +539,15 @@ async def read_access_events(
         if value is not None:
             conditions.append(column == value)
     if filters.memory_id is not None:
-        conditions.append(_memory_filter(filters.memory_id, viewer=viewer))
+        place = None
+        if viewer.kind == "workspace_admin":
+            assert viewer.workspace_id is not None
+            place = (
+                await memory_places(
+                    db, [str(filters.memory_id)], workspace_id=viewer.workspace_id, owners=owners
+                )
+            ).get(str(filters.memory_id))
+        conditions.append(_memory_filter(filters.memory_id, viewer=viewer, place=place))
     if cursor:
         at, event_id = decode_cursor(cursor)
         conditions.append(tuple_(Event.occurred_at, Event.id) < tuple_(at, event_id))
@@ -404,6 +564,15 @@ async def read_access_events(
             select(func.set_config("statement_timeout", str(STATEMENT_TIMEOUT_MS), True))
         )
         rows = list((await db.execute(statement)).scalars().all())
+        places: dict[str, MemoryPlace] | None = None
+        if viewer.kind == "workspace_admin":
+            assert viewer.workspace_id is not None
+            places = await memory_places(
+                db,
+                _listed_ids(rows[:limit]),
+                workspace_id=viewer.workspace_id,
+                owners=owners,
+            )
         # The rest of the request's transaction runs under its previous timeout.
         await db.execute(select(func.set_config("statement_timeout", previous, True)))
     except DBAPIError as exc:
@@ -418,7 +587,7 @@ async def read_access_events(
             raise AccessEventsQueryTimeoutError() from exc
         raise
     page = rows[:limit]
-    items = [item_of(event, viewer_kind=viewer.kind) for event in page]
+    items = [item_of(event, viewer_kind=viewer.kind, places=places) for event in page]
     next_cursor = encode_cursor(page[-1].occurred_at, page[-1].id) if len(rows) > limit else None
     return AccessEventPage(
         items=items, next_cursor=next_cursor, since=start, until=end, filters=filters
