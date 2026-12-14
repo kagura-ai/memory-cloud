@@ -35,6 +35,8 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from cli._oneshot import add_log_level_argument, configure_logging  # noqa: E402
@@ -64,7 +66,7 @@ def _print_counts(title: str, counts: dict[str, int], *, suffix: str = "") -> No
         print(f"  {name}  {count}{suffix}")
 
 
-async def _dry_run(db, args: argparse.Namespace, days: int) -> None:
+async def _dry_run(db: AsyncSession, args: argparse.Namespace, days: int) -> None:
     if args.trail == AUDIT_LOGS:
         from tasks.audit_log_tasks import audit_log_purge_plan
 
@@ -92,7 +94,7 @@ async def _dry_run(db, args: argparse.Namespace, days: int) -> None:
     print("dry run — nothing was deleted")
 
 
-async def _purge(db, args: argparse.Namespace, days: int) -> dict[str, int]:
+async def _purge(db: AsyncSession, args: argparse.Namespace, days: int) -> dict[str, int]:
     if args.trail == AUDIT_LOGS:
         from tasks.audit_log_tasks import purge_audit_logs
 

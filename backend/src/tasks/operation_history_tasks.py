@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
+from uuid import UUID
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import ColumnElement, DateTime, delete, func, literal, select
+from sqlalchemy import ColumnElement, DateTime, Join, Select, delete, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.retention import (
@@ -67,11 +68,11 @@ def _expired(now: datetime, base_days: int) -> tuple[ColumnElement[bool], ...]:
     )
 
 
-def _with_workspaces():
+def _with_workspaces() -> Join:
     return Event.__table__.outerjoin(Workspace, Workspace.id == Event.workspace_id)
 
 
-def _expired_batch(now: datetime, batch_size: int, base_days: int):
+def _expired_batch(now: datetime, batch_size: int, base_days: int) -> Select[UUID]:
     """Ids of at most ``batch_size`` rows older than their workspace's retention."""
     return (
         select(Event.id)
