@@ -165,7 +165,12 @@ async def world(async_engine, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         app.dependency_overrides.clear()
         if state is not None:
             async with maker() as db:
+                # An earlier migration test in the same run leaves the schema
+                # alembic built, with the append-only trigger: lift it for the
+                # cleanup only (a no-op on the create_all schema).
+                await db.execute(text("ALTER TABLE memory_access_events DISABLE TRIGGER USER"))
                 await db.execute(delete(Event).where(Event.workspace_id.in_(state.workspaces)))
+                await db.execute(text("ALTER TABLE memory_access_events ENABLE TRIGGER USER"))
                 await db.execute(
                     delete(AuditLog).where(
                         AuditLog.action.in_([ACCESS_EVENTS_READ_ACTION, AUDIT_LOG_READ_ACTION]),
