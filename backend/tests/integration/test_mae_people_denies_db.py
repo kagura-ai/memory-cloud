@@ -583,6 +583,57 @@ async def test_mcp_reference_miss_and_refused_context(world: World, mark: int) -
     assert a.surface == b.surface
 
 
+async def test_mcp_writes_refused_at_the_context_pre_gate(world: World, mark: int) -> None:
+    """remember / update_memory / forget on a context the caller cannot reach:
+    one row each, written by the MCP pre-gate. No reset between the calls:
+    each tool call starts its own claim."""
+    from mcp_server.tools import execute_tool_call
+
+    _as("oauth", client_id="client-write")
+    ctx = str(world.ctx_p)
+    calls = [
+        (
+            "remember",
+            {"context_id": ctx, "summary": "a refused note", "content": "c", "type": "note"},
+        ),
+        (
+            "update_memory",
+            {"context_id": ctx, "memory_id": str(world.m_private), "summary": "a refused edit"},
+        ),
+        ("forget", {"context_id": ctx, "memory_id": str(world.m_private)}),
+    ]
+    reset_request_deny_claim()
+    with ExitStack() as stack:
+        _level(stack)
+        for tool, args in calls:
+            result = await execute_tool_call(tool, args, world.member, world.ws)
+            assert json.loads(result[0].text)["error"] == "context_not_found", tool
+    rows = await _rows(world, mark)
+    assert [r.operation for r in rows] == ["remember", "update", "forget"]
+    for row in rows:
+        assert row.outcome == "denied"
+        assert row.event_metadata == {"requested_context_id": ctx, "access": "write"}
+        assert row.principal_type == "oauth"
+
+
+async def test_mcp_forget_of_many_stale_ids_writes_one_row(world: World, mark: int) -> None:
+    """Each id's forget runs under the handler's timeout (a child task): the
+    request still writes one row, for the first refused id."""
+    from mcp_server.tools import execute_tool_call
+
+    _as("session", session_ref="g" * 32)
+    ids = [str(uuid4()) for _ in range(5)]
+    with ExitStack() as stack:
+        _level(stack)
+        await execute_tool_call(
+            "forget", {"context_id": str(world.ctx_a), "memory_ids": ids}, world.member, world.ws
+        )
+    rows = await _rows(world, mark)
+    assert len(rows) == 1
+    assert rows[0].operation == "forget"
+    assert rows[0].event_metadata == {"requested_memory_id": ids[0], "access": "write"}
+
+
 async def test_related_memory_filter_writes_no_person_deny(world: World, mark: int) -> None:
     from services.permission_service import PermissionService
 
