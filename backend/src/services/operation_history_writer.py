@@ -60,11 +60,10 @@ def _insert_history_once(session: Session, _flush_context: Any, _instances: Any)
     only while its workspace is on a tier entitled to ``operation_history``
     (registry tiers, ``PLAN_<KEY>_FEATURES`` overrides included). With
     ``OPERATION_HISTORY_ALL_WORKSPACES`` (#3166) the plan is not checked: the
-    event is stored while its workspace row exists, also under a plan name the
-    registry does not know. Context-ID-only callers must reference a persisted
-    context; creation paths flush their context first or supply a concrete
-    privacy snapshot. Returned evidence objects are detached after flush and
-    must not be refreshed.
+    event is stored while its workspace row exists. Context-ID-only callers
+    must reference a persisted context; creation paths flush their context
+    first or supply a concrete privacy snapshot. Returned evidence objects are
+    detached after flush and must not be refreshed.
     """
     session.info.pop(_QUEUE_KEY, None)
     pending = [obj for obj in session.new if isinstance(obj, OperationHistory)]
