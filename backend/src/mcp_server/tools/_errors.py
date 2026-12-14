@@ -27,8 +27,11 @@ the read that shows whether it took effect. A few writes are safe to repeat
 from __future__ import annotations
 
 import functools
+import json
+import re
 import secrets
 import socket
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -621,3 +624,164 @@ def _tool_exception_response(
     return describe_tool_exception(
         tool_name, exc, error=error, echo_value_error=echo_value_error
     ).response()
+
+
+# ============================================================================
+# #3172: one log line per error result
+# ============================================================================
+
+# Level rule for ``mcp_tool_error``: info when the caller caused the error
+# (invalid or missing argument, not found, refused, over a limit), warning when
+# the server failed. A server failure is an envelope that carries a ``cause``
+# (``describe_tool_exception`` adds one to every server failure, also under a
+# handler's legacy ``<tool>_error`` code) or a ``correlation_id`` (only server
+# failures get one, e.g. ``partial_rollback`` after an undo raised), one of the
+# codes below that handlers and the public endpoint return for their own
+# failures, any ``*_unavailable`` code (a dependency could not be used), a code
+# that cannot be read (an envelope the server built wrong), or an aggregate
+# (``batch_failed``, ``partial_rollback``) one of whose items failed that way.
+# Everything else is a caller error.
+_SERVER_FAILURE_CODES = frozenset(
+    {
+        CAUSE_INTERNAL_ERROR,
+        CAUSE_TIMEOUT,
+        CAUSE_SERVICE_UNAVAILABLE,
+        "server_error",
+        "db_error",
+        "unknown",
+        # The REST family (``MemoryCloudException.error_code``), which
+        # ``setup_connector`` sends as its envelope code: the codes raised with
+        # a 5xx status. ``CONNECTOR-001`` (the seat cap, 403) is a refusal.
+        "CONNECTOR-002",
+        "CONNECTOR-003",
+        "SYSADMIN-001",
+        "WORKER-APP-004",
+        "HTTP-503",
+        "ERASURE-007",
+        "DEPLOY-001",
+        # A ``MemoryCloudException`` raised without a code (status 500).
+        "MemoryCloudException",
+    }
+)
+# REST-family prefixes whose every code is a server failure: database,
+# external service, internal and configuration errors.
+_SERVER_FAILURE_CODE_PREFIXES = ("DB-", "EXT-", "INT-", "CFG-")
+_SERVER_FAILURE_CAUSES = frozenset({CAUSE_INTERNAL_ERROR, CAUSE_TIMEOUT, CAUSE_SERVICE_UNAVAILABLE})
+# An item code of an aggregate envelope that reports a server failure: a
+# ``forget`` id left untried because the session failed or the time budget ran
+# out.
+_SERVER_FAILURE_ITEM_CODES = frozenset({"not_attempted"})
+# Where aggregate envelopes list their items (``remember_batch`` / ``forget``
+# ``results``, ``rollback_session`` ``items``).
+_ITEM_LISTS = ("results", "items")
+
+# An error code as the envelopes write them: snake_case (``invalid_argument``),
+# the REST family (``CONNECTOR-001``, ``WS-OWNER-DUAL-001``,
+# ``SYNC_SETUP_UNAVAILABLE``) or an exception class name (the
+# ``MemoryCloudException`` fallback). Anything else is logged as ``unknown``, so
+# the line never carries text that is not a code.
+_LOGGABLE_CODE = re.compile(
+    r"[a-z][a-z0-9_]*"
+    r"|[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+"
+    r"|[A-Z][a-zA-Z0-9]*"
+)
+_LOGGABLE_CODE_MAX = 64
+
+
+def is_server_failure_code(code: str, *, cause: object) -> bool:
+    """Whether an error result reports a server failure (warning) or a caller error (info).
+
+    Args:
+        code: The envelope's ``error`` code (``"unknown"`` when unreadable).
+        cause: The envelope's ``cause``, or ``None`` when it has none.
+    """
+    return (
+        (isinstance(cause, str) and cause in _SERVER_FAILURE_CAUSES)
+        or code in _SERVER_FAILURE_CODES
+        or code.startswith(_SERVER_FAILURE_CODE_PREFIXES)
+        or code.lower().endswith("_unavailable")
+    )
+
+
+def _is_server_failure_item(item: object) -> bool:
+    """Whether one item of an aggregate envelope reports a server failure."""
+    if not isinstance(item, dict):
+        return False
+    if item.get("correlation_id") is not None:
+        return True
+    code = item.get("error")
+    if not isinstance(code, str):
+        return False
+    return code in _SERVER_FAILURE_ITEM_CODES or is_server_failure_code(
+        code, cause=item.get("cause")
+    )
+
+
+def _is_server_failure_envelope(code: str, payload: dict[str, Any]) -> bool:
+    """Whether a readable error envelope reports a server failure.
+
+    Its own code and ``cause``, a ``correlation_id``, or any listed item.
+    """
+    if is_server_failure_code(code, cause=payload.get("cause")):
+        return True
+    if payload.get("correlation_id") is not None:
+        return True
+    for key in _ITEM_LISTS:
+        items = payload.get(key)
+        if isinstance(items, list) and any(_is_server_failure_item(item) for item in items):
+            return True
+    return False
+
+
+def _envelope_level(result: Sequence[Any]) -> tuple[str, bool]:
+    """The error code of a one-item error envelope (``"unknown"`` if unreadable)
+    and whether it reports a server failure."""
+    try:
+        payload = json.loads(result[0].text)
+    except Exception:  # noqa: BLE001 - logging must never change the reply
+        return "unknown", True
+    if not isinstance(payload, dict):
+        return "unknown", True
+    code = payload.get("error")
+    if (
+        not isinstance(code, str)
+        or len(code) > _LOGGABLE_CODE_MAX
+        or not _LOGGABLE_CODE.fullmatch(code)
+    ):
+        code = "unknown"
+    return code, _is_server_failure_envelope(code, payload)
+
+
+def log_tool_error(tool_name: object, result: Sequence[Any], *, profile: str | None) -> None:
+    """Write the ``mcp_tool_error`` line for a ``tools/call`` result flagged ``isError``.
+
+    Called once per result, where the transports send it (``_tool_call_result``),
+    so no error path can skip it; a success result writes nothing. The line
+    carries the tool name (``"unknown"`` for a name the registry does not hold:
+    the client chose it), the envelope's error code and the URL's tool profile
+    when the caller has one. Never arguments, messages, ids or other user data
+    (an aggregate's items only decide the level). The lines the error paths
+    write themselves (``mcp_tool_refused``, ``mcp_tool_failed`` …) stay. It
+    never raises: the reply goes out whatever the envelope holds.
+
+    Args:
+        tool_name: ``params.name`` as sent (client-supplied).
+        result: The tool result content.
+        profile: The tool profile label, or ``None`` to leave the field out.
+    """
+    try:
+        if getattr(result, "is_error", False) is not True:
+            return
+        code, server_failure = _envelope_level(result)
+        fields: dict[str, Any] = {
+            "tool": tool_name if is_known_tool(tool_name) else "unknown",
+            "error": code,
+        }
+        if profile is not None:
+            fields["profile"] = profile
+        if server_failure:
+            logger.warning("mcp_tool_error", **fields)
+        else:
+            logger.info("mcp_tool_error", **fields)
+    except Exception:  # noqa: BLE001 - logging must never change the reply
+        return
