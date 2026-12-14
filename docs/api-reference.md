@@ -2764,28 +2764,34 @@ A request:
 
 ### Audit log
 
-Issue #2835. Read-only: the `audit_logs` rows that admin actions and sign-up decisions write. The route answers a session admin in `session` and a service operator in `service`, and `404` in `off`, like every system-admin route. Reading writes no audit row.
+Issues #2835, #3163. Read-only: every action written to `audit_logs`. The route answers a session admin in `session` and a service operator in `service`, and `404` in `off`, like every system-admin route. What each trail records, who reads it and how long it is kept: [Audit trails](ops/audit-trails.md).
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET /api/v1/admin/audit-logs` | The rows of the actions listed below, newest first (`id` descending): `{"entries": [...], "next_before_id": <id or null>}`. |
+| `GET /api/v1/admin/audit-logs` | The rows, newest first (`id` descending): `{"entries": [...], "next_before_id": <id or null>}`. |
 
 Query parameters, all optional and combined with AND. A value outside these rules is a `422`:
 
 | Parameter | Meaning |
 |-----------|---------|
-| `action` | Repeatable. Each value must be one of the actions listed below. Without it the route returns every listed action. |
+| `action` | Repeatable. Each value must be a listed action (the API description lists them by category). Without it the route returns every listed action. |
+| `category` | Repeatable. `admin`, `signup`, `account`, `account_security`, `workspace`, `workspace_membership`, `credentials`, `agent_registry`, `public_mcp`, `sync`, `feedback`, `export` or `audit_read`: only the actions of these categories. With `action`, an action must match both. |
 | `user_id`, `user_email`, `resource` | 1-255 characters without a NUL, compared exactly with the stored value (no trimming, no case folding, no wildcard). |
 | `from`, `to` | Bounds on `created_at`: `from` inclusive, `to` exclusive. ISO 8601 with a zone (`2026-11-15T09:00:00Z`; percent-encode the `+` of an offset as `%2B`). A value without a zone, a time whose UTC value is outside the years 1 to 9999, and `from` later than `to`, are refused. |
 | `limit` | 1 to 100 (default 50). |
 | `before_id` | Cursor, 1 to 2147483647: rows with a smaller `id`. Pass the previous answer's `next_before_id`; it is `null` on the last page. |
 
-An entry: `{"id", "created_at", "action", "user_id", "user_email", "resource", "old_value", "new_value", "metadata"}`. `created_at` is UTC with its zone. `user_id`, `user_email` and `resource` are answered as stored, so after an account erasure a row shows what the erasure left (pseudonyms). In `service` mode a writer stores the actor as `operator:<address>`. What the three columns mean depends on the action:
+An entry: `{"id", "created_at", "action", "category", "user_id", "user_email", "resource", "old_value", "new_value", "metadata", "ip_address", "user_agent"}`. `created_at` is UTC with its zone. `user_id`, `user_email` and `resource` are answered as stored, so after an account erasure a row shows what the erasure left (pseudonyms). `user_id` and `user_email` are the actor, the subject on sign-up rows and `account_erasure`, or a fixed actor string for system and CLI rows; in `service` mode a writer stores the actor as `operator:<address>`. `ip_address` and `user_agent` are answered where the writer stored them (`user_agent`: its first 512 characters), else `null`.
+
+Reading writes one `audit_log_read` row (category `audit_read`), committed before the answer: `metadata` holds `actions`, `categories`, `from`, `to`, `limit`, `before_id`, the `count` of entries answered, and `user_id_filter`, `user_email_filter`, `resource_filter` (whether the filter was given, never its value). The next read returns it; to poll for new rows, ask for the other categories.
+
+Some actions and what their three columns hold:
 
 | `action` | `user_id` | `user_email` | `resource` | `metadata` keys |
 |----------|-----------|--------------|------------|-----------------|
 | `system_role_update` | the actor | the actor | `user:<target id>` | `actor_user_id`, `target_user_id`, `old_role`, `new_role` |
 | `system_admin_promote`, `system_admin_demote` | the target | the actor | `user:<target address>` | `promoted_by`, `is_initial_admin` / `demoted_by`, `was_initial_admin` |
+| `role_assign` | the target | the actor or `system` | `user:<target address>` | `assigned_by` |
 | `workspace_slot_bonus_update` | the actor | the actor | `user:<target address>` | `actor_user_id`, `target_user_id`, `before_value`, `after_value`, `delta`, `reason` |
 | `referral_grant_revoke` | the actor | the actor | `referral_grant:<id>` | `actor_user_id`, `referrer_user_id`, `referred_user_id`, `referrer_bonus_memories`, `referred_bonus_memories`, `reason` |
 | `workspace_ownership_force_transfer` | the actor | the actor | `workspace:<id>` | `break_glass`, `reason`, `previous_owner_id`, `new_owner_id`, `ownership_epoch`, `target_was_member`, `self_transfer`; with dual control also `dual_control`, `force_transfer_request_id`, `initiated_by_user_id`, `initiated_by_email`, `approved_by_user_id` |
@@ -2800,10 +2806,19 @@ An entry: `{"id", "created_at", "action", "user_id", "user_email", "resource", "
 | `beta_invite.redeemed` | the subject | `email-signup` or `oauth-callback` | `beta_invite:<id>` | `provider`, `inviter_user_id`, `allowlist_entry_id` |
 | `sleep_run_trigger` | the actor | the actor | `context:<id>` | `target_user_id`, `workspace_id`, `context_id`, `report_id` |
 | `sleep_merge_undo` | the actor | the actor | `sleep_report:<id>` | `target_user_id`, `workspace_id`, `context_id`, `report_id`, `action_id`, `restored_memory_id`, `winner_id` |
+| `user_deleted` | the admin | the admin | `user:<deleted id>` | `target_user_id` and the counts the deletion answers (`memories`, `api_keys`, `share_keys`, `contexts`, `agent_api_keys`, `bound_api_keys`, `connector_api_keys_reowned`, `agents_reowned`, `agents_suspended`, `workspaces_transferred`, `workspaces_purged`) |
+| `signup_gate.config_updated` | the admin | the admin | `signup_gate:config` | `enabled`, `mode`, `previous_enabled`, `previous_mode` |
+| `signup_gate.allowlist_added`, `signup_gate.allowlist_removed` | the admin | the admin | `signup_allowlist:<entry id>` | `allowlist_entry_id`, `provider`; an add also `pending` |
+| `api_key_created`, `api_key_regenerated` | the key's owner | the owner | `api_key:<public id>` | `workspace_id`, `agent_id`, `minted_key_prefix`, `via`, `expires_at`; a rotation also `replaced_key_id` |
+| `workspace_member_added`, `workspace_member_role_changed`, `workspace_member_context_access_set`, `workspace_member_removed`, `workspace_invitation_revoked`, `workspace_invitation_accepted` | the actor (the invitee for an acceptance) | the actor | `workspace:<id>` | `workspace_id`, `target` (the member's id, or the invitation's public id), `via` (`session` or `api_key`), `key_prefix` (the acting key); plus `role`, `new_role` or `context_count` |
+| `workspace_invitation_created` | the actor | the actor | `workspace:<id>` | `workspace_id`, `via`, `key_prefix`, `role` (`target` holds the invitation's public id from v0.203.0 and the invitee's address on older rows, so it is not answered) |
+| `member_api_key_provisioned`, `member_api_key_revoked` | the actor | the actor | `api_key:<public id>` | `workspace_id`, `target`, `via`, `key_prefix`; a mint `minted_key_prefix`, `expires_days`, `agent_id`; a revoke `revoked_key_prefix`, `self_revoke` |
+| `context_exported` | the caller | the caller | `context:<id>` | `workspace_id`, `memory_count`, `via` (`session`, `api_key` or `oauth_bearer`), `key_prefix` |
+| `audit_log_read` | the reader | the reader | `audit_logs` | see above |
 
-- `old_value` and `new_value` are the stored values for `system_role_update`, `system_admin_promote`, `system_admin_demote`, `workspace_slot_bonus_update` and `referral_grant_revoke` (roles and numbers), and `null` for every other action.
-- `metadata` holds the keys of the table that the row has, each as stored when it is a string, a number, a boolean or null (`plans` a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none.
-- Rows of other actions (a user's own account events, member and workspace events, system and CLI events) are not part of this read; asking for one with `action` is a `422`. Plan changes have their own read, `GET /api/v1/admin/plans/audit`.
+- `old_value` and `new_value` are the stored values for `system_role_update`, `system_admin_promote`, `system_admin_demote`, `role_assign`, `workspace_slot_bonus_update` and `referral_grant_revoke` (roles and numbers) and for `agent_updated` and `agent_enforcement_widened` (the old and new agent status or enforcement mode), and `null` for every other action: their writers store nothing there or a keyed hash.
+- `metadata` holds the keys listed for the row's action that the row has, each as stored when it is a string, a number, a boolean or null (`plans`, `changed_fields`, `suspended_agent_ids`, `reowned_agent_ids`, `actions` and `categories` also a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none. `backend/src/services/audit_log_catalog.py` lists every action's keys; keys that hold free text, names, addresses or keyed hashes are never answered.
+- A row of an action no writer stores (a removed writer, a row written by hand) is not returned; asking for one with `action` is a `422`. Plan changes have their own read, `GET /api/v1/admin/plans/audit`.
 
 ### Service notices over MCP
 

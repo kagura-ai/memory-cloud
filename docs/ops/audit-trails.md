@@ -1,0 +1,150 @@
+# Audit trails: what is recorded, who reads it, how long it is kept
+
+For operators of a self-hosted Kagura Memory Cloud. Three tables record who did
+what: `audit_logs`, `workspace_operation_history` and `memory_access_events`.
+This page says what each records, who can read it through the product, how long
+it is kept and what account erasure does to it. Since v0.203.0 (#3163) every
+`audit_logs` action is readable through the admin API.
+
+None of the three is an immutable external ledger. A database role that can
+update or delete rows, or drop triggers, can change them; back them up and ship
+copies off the host if you need that guarantee. This is not a certified audit
+retention guarantee.
+
+## Summary
+
+| Trail | Records | Who can read it | Kept | Changed by |
+|---|---|---|---|---|
+| `audit_logs` | Admin actions, sign-up decisions, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log | A system admin, `GET /api/v1/admin/audit-logs` | Without limit; sync activity 90 days | Account erasure (pseudonyms), the sync prune |
+| `workspace_operation_history` | Changes to memories, contexts, members, credentials, integrations and Sleep runs, with changed field names only | A workspace owner or admin, in a browser session, on a plan with `operation_history` | 90 days, plus a per-workspace add-on | Account erasure (pseudonyms), the daily retention purge |
+| `memory_access_events` | Memory operations of requests made with an agent-bound API key | Nobody through the product (SQL) | Without limit | Account erasure, on four columns only |
+
+## `audit_logs`
+
+**What a row holds.** `created_at` (UTC), `action`, the actor (`user_id`,
+`user_email`; an operator in `SYSTEM_ADMIN_MODE=service` is stored as
+`operator:<address>`, a system job as a fixed actor string), `resource` (the
+object, such as `workspace:<id>`, `api_key:<public id>`, `context:<id>` or
+`user:<id>`), two value columns and `user_metadata`. Rows of account-security
+changes, sign-up decisions and a few others also hold the request's IP address
+and user agent. Rows hold ids, the operation, its outcome and the time: never
+memory content, query text or secrets. Rows added in v0.203.0 hold no e-mail
+address or name outside the actor columns, and no IP address or user agent.
+
+**Actions**, by the `category` the API answers for each:
+
+| Category | What is recorded |
+|---|---|
+| `admin` | Role changes, system admin promotion and demotion, slot bonuses, referral grant revocations, forced ownership transfers, context restores, BM25 drift term reveals, MCP notices, Sleep runs and merge undos started for a user, context creator transfers (CLI), user deletion by an admin (`user_deleted`) |
+| `signup` | Sign-ups blocked and admitted, e-mail sign-ups, beta invites created, revoked and redeemed, sign-up gate changes (`signup_gate.config_updated`, `signup_gate.allowlist_added`, `signup_gate.allowlist_removed`) |
+| `account` | Account erasure and its re-runs, terms acceptance |
+| `account_security` | Password, MFA, passkey and recovery code changes, sign-in provider links and unlinks, identity links |
+| `workspace` | Ownership transfers, workspace purges, capacity purges, turn storage settings of a context |
+| `workspace_membership` | Members added, removed, re-roled or given context access; invitations created, revoked and accepted. From v0.203.0 these are recorded for browser sessions too (`metadata.via`: `session` or `api_key`) |
+| `credentials` | Personal API keys created or rotated (`api_key_created`, `api_key_regenerated`, from v0.203.0), member keys provisioned or revoked (from a session too since v0.203.0), public-bound keys, credentials of a departed member |
+| `agent_registry` | Agents and their context bindings created, changed and deleted |
+| `public_mcp` | Public MCP domain transitions and endpoint text changes |
+| `sync` | Synchronization activity (high volume) |
+| `feedback` | Host feedback on a memory |
+| `export` | A completed context export (`context_exported`): the context, its workspace and the memory count |
+| `audit_read` | Each read of the audit log (`audit_log_read`) |
+
+The full list of actions is in the API description of
+`GET /api/v1/admin/audit-logs` and in [the API reference](../api-reference.md#audit-log).
+`backend/src/services/audit_log_catalog.py` lists every action with what the API
+answers of it; a test fails when code writes an action that is not listed.
+
+**Who reads it.** A system admin through `GET /api/v1/admin/audit-logs`
+(`SYSTEM_ADMIN_MODE=session`: a signed-in system admin; `service`: the operator
+token; `off`: the route does not exist). Filters: `action`, `category`,
+`user_id`, `user_email`, `resource`, `from`, `to`; pages of at most 100 rows,
+newest first. Each entry answers the stored columns, `ip_address`, and
+`user_agent` cut to 512 characters. `metadata` carries only the keys listed for
+the row's action (ids, enum values, counts, booleans and times), and the value
+columns only for actions that store a role, a number or a state there. There is
+no page in the web UI.
+
+Each read stores one `audit_log_read` row with the filters used: the actions and
+categories, the time range, the page size and cursor, the number of rows
+answered, and whether `user_id`, `user_email` or `resource` was given (never
+their values). The row is committed before the answer is returned: a read whose
+row cannot be stored answers an error. These rows are kept without limit. Every
+read therefore finds the previous one; a script that polls for new rows asks for
+every category except `audit_read`.
+
+**Kept.** Without limit, except sync activity (`sync.*`): rows older than 90 days are deleted.
+
+**Erasure.** Account erasure rewrites the subject's id and address to their
+salted pseudonym in `user_id`, `user_email`, `resource` and the known metadata
+keys (`target_user_id`, `target`, `new_owner_id`, `previous_owner_id`,
+`assigned_by`, `promoted_by`, `demoted_by`, `inviter_user_id`, invitation
+inviters), and clears the IP address and user agent of the rows the subject
+acted on. The re-run (`cli.reprocess_erasures`) and the pseudonym re-key
+(`cli.rekey_erasure_pseudonyms`) cover the same keys. The re-run also rewrites
+`user:<id>` and `target_user_id` of an account that no longer exists, such as
+the subject of a `user_deleted` row.
+
+## `workspace_operation_history`
+
+Changes to memories, contexts, members, credentials, integrations and Sleep
+runs, as operation kinds with changed field names, never values. See
+[Workspace operation history](../concepts/operation-history.md) for what is and
+is not recorded.
+
+**Recorded only on a plan with the `operation_history` feature.** By default the
+`pro` and `promax` tiers have it and `free` and `basic` do not, so on a default
+self-hosted install a workspace on a lower tier records no operation history.
+To record it there, add `operation_history` to the tier's feature set. The
+variable replaces the tier's whole set, so list every feature it keeps, for
+example for `basic` with its defaults:
+
+```bash
+PLAN_BASIC_FEATURES=api_keys,oauth,reranking,managed_embeddings,secret_store,content_chunks,user_fact_mark,operation_history
+```
+
+Recording starts with the next change after the API restarts with the new value;
+nothing earlier is recorded. See
+[Feature set override](../deployment.md#feature-set-override-plan_key_features).
+
+**Who reads it.** A workspace owner or admin, in a browser session (API keys are
+refused), under **Workspace settings → Operation history**. Events of a private
+context: only its creator.
+
+**Kept.** 90 days, plus up to 3650 days per workspace through the
+`history_retention_days` add-on. Expired rows are deleted daily.
+
+**Erasure.** Actor, affected user, context owner and member target ids become the
+salted pseudonym.
+
+## `memory_access_events`
+
+One row per memory operation of a request made with an agent-bound API key: the
+account, principal type, the API key prefix (from v0.203.0; rows written before
+have none), agent, workspace, context, operation, outcome, policy decision and a
+keyed hash of the query, never the query text. Requests made with a session, an
+OAuth token or a key without an agent write no row. Nine operations write success
+rows; `explore`, `list`, `changes_since`, `recall_upcoming` and `recall_nearby`
+write deny rows only.
+
+**Who reads it.** Nobody through the product: query the table with SQL.
+
+**Kept.** Without limit. Database triggers refuse `UPDATE`, `DELETE` and
+`TRUNCATE`, except on the four columns account erasure rewrites. See
+[memory_access_events retention](memory-access-events-retention.md).
+
+**Erasure.** The four erasure columns only. The API key prefix is not one of
+them: it stays on the row after the key's owner is erased.
+
+## Other records
+
+- `secret_access_log`: reads of the secret store, append-only with a
+  per-workspace hash chain that workspace admins can verify.
+- `usage_stats`: one row per browser-session REST request (path, method, status)
+  and one per MCP tool call; a row names neither the memory nor the query.
+- `users.last_login_at`, `api_keys.last_used_at` (written at most once per
+  `API_KEY_LAST_USED_THROTTLE_SECONDS`) and known devices are overwritten in place.
+- Application logs: JSON on stdout with `LOG_COLORIZE=false`, kept by the
+  container log driver.
+
+Sign-in records (#3164) and access records for people (#3165) are planned, as is
+export and forwarding of these trails (#3166).

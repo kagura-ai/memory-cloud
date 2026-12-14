@@ -898,7 +898,7 @@ async def add_member(
 
     allowed_context_ids = await _validated_context_ids(db, workspace_id, body.allowed_context_ids)
 
-    # Issue #1164: audit programmatic mutations (no-op for session). Added
+    # Issue #1164 / #3163: audit the mutation (API key and session). Added
     # before the service call so it commits atomically with the membership.
     await audit_programmatic_workspace_action(
         db,
