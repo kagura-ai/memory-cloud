@@ -93,7 +93,7 @@ The client belongs to the operator account; everyone else signs in through it. B
 4. Ask Copilot to save a note. Copilot asks first; after approval, the memory appears in the test account's workspace in the web UI.
 5. Leave the connection for longer than an access token lives (one hour) and ask again: the call works, because Microsoft's token store refreshed the token. Each refresh issues a new refresh token (rotation).
 
-If the token exchange or a refresh fails with `invalid_client` although the client ID and secret are right, Microsoft sends the secret the other way than the client is registered for: switch `token_endpoint_auth_method` with `PUT /api/v1/oauth/clients/<client_id>` (section 2). `backend/tests/integration/test_oauth_cross_workspace_client_db.py` pins steps 2 to 5 on PostgreSQL for both authentication methods.
+If the token exchange or a refresh fails with `invalid_client` although the client ID and secret are right, Microsoft sends the secret the other way than the client is registered for: switch `token_endpoint_auth_method` with `PUT /api/v1/oauth/clients/<client_id>` (section 2). `backend/tests/integration/test_oauth_cross_workspace_client_db.py` pins the token part of steps 2, 3 and 5 on PostgreSQL for both authentication methods: the test account gets a token, a read-only call lists only its own contexts, and the refresh token rotates. It does not save a note or look at the consent page, so step 4 and the consent page check stay manual.
 
 ## 6. Tools Copilot asks to confirm
 

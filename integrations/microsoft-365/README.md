@@ -68,13 +68,14 @@ template, when a manifest names a file the package lacks, or when an icon has
 the wrong size or colours. It then downloads each file's `$schema` from
 `developer.microsoft.com` and validates the file against it, and writes
 `integrations/microsoft-365/build/kagura-memory-m365-<variant>-<version>.zip`
-(git-ignored) with every file at the zip root:
+(git-ignored) with every file at the zip root (the manifest's size depends on
+the inputs):
 
 ```
 schema validation: manifest.json: valid against https://developer.microsoft.com/json-schemas/teams/v1.30/MicrosoftTeams.schema.json
 wrote …/integrations/microsoft-365/build/kagura-memory-m365-connector-1.0.0.zip
       9383  color.png
-      2535  manifest.json
+      2522  manifest.json
        975  outline.png
 ```
 
