@@ -102,7 +102,8 @@ async def test_live_erasure_only_rewrites_exact_known_json_strings(
     sub, pseudonym = subject["sub"], subject["p"]
     own = [
         _audit(subject, sub, email=e, metadata=dict.fromkeys(AUDIT_SUBJECT_METADATA_KEYS, sub))
-        for e in (sub, f"{sub}@api")
+        # ``@oauth``: an OAuth bearer principal's email fallback (#3163)
+        for e in (sub, f"{sub}@api", f"{sub}@oauth")
     ]
     mentions = [
         _audit(
@@ -132,7 +133,7 @@ async def test_live_erasure_only_rewrites_exact_known_json_strings(
         before = await _snapshot(db, subject)
         n = len(AUDIT_SUBJECT_METADATA_KEYS)
         assert await count_audit_mentions(db, [], subs=[sub], exclude_user_id=sub) == n
-        assert await pseudonymize_audit_trail(db, sub, []) == (2, n)
+        assert await pseudonymize_audit_trail(db, sub, []) == (3, n)
         await db.commit()
         after = await _snapshot(db, subject)
         for row in own:
@@ -192,8 +193,19 @@ async def test_erasing_an_inviter_pseudonymizes_their_id_in_admission_records(
         assert await pseudonymize_audit_trail(db, sub, []) == (0, 0)
 
 
+# The actor email fallbacks a writer stores for a principal without an
+# address: the raw sub, an API key's ``<sub>@api`` and an OAuth bearer
+# token's ``<sub>@oauth`` (``auth.dependencies``, #3163).
+_FALLBACK_EMAILS = {
+    "email": lambda sub: sub,
+    "api_email": lambda sub: f"{sub}@api",
+    "oauth_email": lambda sub: f"{sub}@oauth",
+}
+
+
 @pytest.mark.parametrize(
-    "location", [*AUDIT_SUBJECT_METADATA_KEYS, "invitations", "email", "api_email", "resource"]
+    "location",
+    [*AUDIT_SUBJECT_METADATA_KEYS, "invitations", "email", "api_email", "oauth_email", "resource"],
 )
 async def test_historical_metadata_or_fallback_only_discovery(
     async_engine: AsyncEngine,
@@ -208,8 +220,8 @@ async def test_historical_metadata_or_fallback_only_discovery(
         row.user_metadata = {location: sub, "untouched": "other-member"}
     elif location == "invitations":
         row.user_metadata = _admission_metadata(sub)
-    elif location in {"email", "api_email"}:
-        row.user_email = sub if location == "email" else f"{sub}@api"
+    elif location in _FALLBACK_EMAILS:
+        row.user_email = _FALLBACK_EMAILS[location](sub)
     else:
         row.resource = f"user:{sub}"
     async with _maker(async_engine)() as db:
@@ -230,7 +242,7 @@ async def test_historical_metadata_or_fallback_only_discovery(
             assert row.user_metadata == {location: pseudonym, "untouched": "other-member"}
         elif location == "invitations":
             assert row.user_metadata == _admission_metadata(pseudonym)
-        elif location in {"email", "api_email"}:
+        elif location in _FALLBACK_EMAILS:
             assert row.user_email == pseudonym
         else:
             assert row.resource == f"user:{pseudonym}"
@@ -808,7 +820,9 @@ async def test_own_row_resource_is_unchanged_by_an_empty_address(
 @pytest.mark.parametrize("historical", [False, True])
 @pytest.mark.parametrize("target_location", ["none", "metadata", "resource", "both"])
 @pytest.mark.parametrize(
-    ("subject", "fallback"), [("email-sub", "bare"), ("normal-sub", "api")], indirect=["subject"]
+    ("subject", "fallback"),
+    [("email-sub", "bare"), ("normal-sub", "api"), ("normal-sub", "oauth")],
+    indirect=["subject"],
 )
 async def test_sub_fallback_cannot_claim_another_live_actors_email(
     async_engine: AsyncEngine,
@@ -819,7 +833,7 @@ async def test_sub_fallback_cannot_claim_another_live_actors_email(
 ) -> None:
     sub, pseudonym = subject["sub"], subject["p"]
     actor = f"live-actor-{uuid.uuid4().hex}"
-    email = sub if fallback == "bare" else f"{sub}@api"
+    email = sub if fallback == "bare" else f"{sub}@{fallback}"
     metadata = (
         {"target_user_id": sub, "keep": [1, None]}
         if target_location in {"metadata", "both"}

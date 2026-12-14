@@ -190,6 +190,7 @@ from models.erasure import (  # noqa: E402
 )
 from models.memory import Memory, MemoryRevision  # noqa: E402
 from services.erasure_details import (  # noqa: E402
+    AUDIT_SUB_EMAIL_SUFFIXES,
     ERASURE_AUDIT_ACTION,
     ERASURE_RESOURCE_PREFIX,
     REPROCESS_AUDIT_ACTION,
@@ -392,8 +393,11 @@ async def _audit_subs(db: AsyncSession, pseudonyms: Collection[str] | None = Non
     candidates = union(
         select(AuditLog.user_id.label("sub")),
         select(email.label("sub")),
-        select(func.left(email, func.length(email) - 4).label("sub")).where(
-            email.endswith("@api", autoescape=True)
+        *(
+            select(func.left(email, func.length(email) - len(suffix)).label("sub")).where(
+                email.endswith(suffix, autoescape=True)
+            )
+            for suffix in AUDIT_SUB_EMAIL_SUFFIXES
         ),
         select(named.label("sub")).where(
             AuditLog.resource.startswith(USER_RESOURCE_PREFIX, autoescape=True)
