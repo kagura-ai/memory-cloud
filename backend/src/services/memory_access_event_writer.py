@@ -66,18 +66,35 @@ MAX_METADATA_MEMORY_IDS = 32
 # context-level gate's would_deny for the same (operation, context, access) —
 # they are different ramp signals. Task-context isolation gives each ASGI
 # request a fresh empty set — the same per-request guarantee AgentScope
-# relies on. Hard denies are never deduped: they stop the request, so only
-# one gate can ever emit.
+# relies on. Hard denies are not deduped here: they go through the request's
+# one deny claim instead (#3165, :func:`_gate_deny`), which drops every deny
+# after the first of the operation and every one past the per-agent cap.
 _would_deny_emitted: ContextVar[frozenset[tuple[str, str | None, str | None, str | None]]] = (
     ContextVar("mae_would_deny_emitted", default=frozenset())
 )
 
 
-# #3165 (D6): whether this request already wrote (or dropped by the cap) its
-# one deny row. Per request because the contextvar is set inside the request's
-# task; the REST correlation middleware and the MCP authentication reset it
-# too (:func:`reset_request_deny_claim`), as they reset the principal.
-_request_deny_written: ContextVar[bool] = ContextVar("mae_request_deny_written", default=False)
+class _DenyClaim:
+    """Whether the current operation already wrote (or the cap dropped) its
+    one deny row. Mutated in place: the contextvar holds the same object in
+    the child tasks of the request (``asyncio.wait_for`` under
+    ``execute_with_timeout`` copies the context on Python 3.11), so a claim
+    taken in one is seen by the request and by the next."""
+
+    __slots__ = ("taken",)
+
+    def __init__(self) -> None:
+        self.taken = False
+
+
+# #3165 (D6): the current operation's deny claim. A fresh one is installed per
+# operation (:func:`reset_request_deny_claim`): by the REST correlation
+# middleware and the MCP authentication per HTTP request, and by
+# ``execute_tool_call`` per MCP tool call (a 2025-03-26 JSON-RPC batch runs
+# several in one request).
+_request_deny_claim: ContextVar[_DenyClaim | None] = ContextVar(
+    "mae_request_deny_claim", default=None
+)
 
 # #3165: deny rows per account (agents: per agent) and process in a sliding
 # window. Past the cap, one more row marks ``deny_rows_capped`` and the rest of
@@ -134,22 +151,32 @@ def people_level() -> PeopleLevel:
 
 
 def reset_request_deny_claim() -> None:
-    """Start a request with its deny row unclaimed (#3165)."""
-    _request_deny_written.set(False)
+    """Start a request (an MCP tool call) with its deny row unclaimed (#3165).
+
+    Call it in the task the operation's handler runs in or in a parent of it,
+    before any child task: the children share the claim installed here.
+    """
+    _request_deny_claim.set(_DenyClaim())
 
 
 def clear_deny_state() -> None:
     """Forget every deny window and the current request's claim (tests)."""
     _deny_windows.clear()
     _deny_capped_until.clear()
-    _request_deny_written.set(False)
+    reset_request_deny_claim()
 
 
 def _claim_request_deny() -> bool:
     """True once per request: the one deny row it may write (#3165, D6)."""
-    if _request_deny_written.get():
+    claim = _request_deny_claim.get()
+    if claim is None:
+        # Outside any request (a background task, a test): a claim for this
+        # task's context from here on.
+        claim = _DenyClaim()
+        _request_deny_claim.set(claim)
+    if claim.taken:
         return False
-    _request_deny_written.set(True)
+    claim.taken = True
     return True
 
 
@@ -159,6 +186,10 @@ DenyCapVerdict = Literal["write", "write_capped", "drop"]
 def _deny_cap(key: str) -> DenyCapVerdict:
     """The per-account deny cap (#3165): ``write`` under it; ``write_capped``
     for the one marker row when it is first hit in a window; ``drop`` after.
+
+    The marker counts in the window and no second marker is written within a
+    window of the first, so any 60 s hold at most :data:`DENY_CAP_PER_WINDOW`
+    rows plus one marker.
     """
     now = time.monotonic()
     if len(_deny_windows) >= _DENY_CAP_SWEEP_AT:
@@ -173,8 +204,11 @@ def _deny_cap(key: str) -> DenyCapVerdict:
         window.append(now)
         return "write"
     if _deny_capped_until.get(key, 0.0) <= now:
-        # Until the oldest row of the window leaves it, the rest is dropped.
-        _deny_capped_until[key] = window[0] + DENY_CAP_WINDOW_S
+        # One marker a window: it takes a place in the window, and no other
+        # marker is written until it has left it. Rows still go in as places
+        # free up; the rest is dropped.
+        window.append(now)
+        _deny_capped_until[key] = now + DENY_CAP_WINDOW_S
         return "write_capped"
     logger.debug("mae_deny_capped")
     return "drop"

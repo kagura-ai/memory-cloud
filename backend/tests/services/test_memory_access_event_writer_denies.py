@@ -113,11 +113,30 @@ class TestOneDenyPerRequest:
             recorder = _patches(stack)
 
             async def _request():
+                reset_request_deny_claim()  # what the middleware / MCP auth does
                 await emit_request_deny("reference", "p", access="read", memory_id=uuid.uuid4())
 
             await asyncio.create_task(_request())
             await asyncio.create_task(_request())
         assert recorder.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_the_claim_is_shared_with_child_tasks(self):
+        # asyncio.wait_for runs its coroutine in a task with a copy of the
+        # context (Python 3.11): a claim taken there still holds for the
+        # request, in the parent and in the next child.
+        set_history_principal("session")
+        reset_request_deny_claim()
+        with ExitStack() as stack:
+            recorder = _patches(stack)
+            for _ in range(3):
+                await asyncio.wait_for(
+                    emit_request_deny("forget", "p", access="write", memory_id=uuid.uuid4()),
+                    timeout=5,
+                )
+            await emit_request_deny("forget", "p", access="write", memory_id=uuid.uuid4())
+        assert recorder.await_count == 1
+        assert writer._claim_request_deny() is False
 
     @pytest.mark.asyncio
     async def test_reset_frees_the_claim(self):
@@ -137,7 +156,7 @@ class TestOneDenyPerRequest:
             recorder = _patches(stack, level="off")
             await emit_request_deny("reference", "p", access="read", memory_id=uuid.uuid4())
         recorder.assert_not_awaited()
-        assert writer._request_deny_written.get() is False
+        assert writer._claim_request_deny() is True
 
 
 class TestDenyCap:
@@ -181,6 +200,38 @@ class TestDenyCap:
             await self._refusals(1)
         assert recorder.await_count == DENY_CAP_PER_WINDOW + 2
         assert "deny_rows_capped" not in recorder.await_args.kwargs["event_metadata"]
+
+    @pytest.mark.asyncio
+    async def test_one_marker_per_window_under_a_sustained_flood(self):
+        # One refusal a second for a minute, then a flood: every 60 s window
+        # holds at most DENY_CAP_PER_WINDOW rows plus one marker row.
+        set_history_principal("session")
+        clock = [1000.0]
+        times: list[tuple[float, bool]] = []
+        with ExitStack() as stack:
+            recorder = _patches(stack)
+            stack.enter_context(patch(f"{WRITER}.time.monotonic", side_effect=lambda: clock[0]))
+
+            async def _record(**kw):
+                times.append((clock[0], "deny_rows_capped" in (kw["event_metadata"] or {})))
+
+            recorder.side_effect = _record
+            for _ in range(60):
+                await self._refusals(1)
+                clock[0] += 1.0
+            for _ in range(240 * 20):
+                await self._refusals(1)
+                clock[0] += 0.05
+        end = clock[0]
+        start = 1000.0
+        while start + writer.DENY_CAP_WINDOW_S <= end:
+            in_window = [m for t, m in times if start <= t < start + writer.DENY_CAP_WINDOW_S]
+            assert len(in_window) <= DENY_CAP_PER_WINDOW + 1, start
+            assert sum(in_window) <= 1, start
+            start += 5.0
+        # The flood is still answered: rows keep coming, one marker a minute.
+        flood_minutes = [(t, m) for t, m in times if t >= 1060.0 + writer.DENY_CAP_WINDOW_S]
+        assert flood_minutes and any(m for _, m in flood_minutes)
 
     @pytest.mark.asyncio
     async def test_agents_are_capped_per_agent(self):

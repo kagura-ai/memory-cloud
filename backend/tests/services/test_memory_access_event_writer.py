@@ -18,6 +18,7 @@ from services.memory_access_event_writer import (
     dropped_row_count,
     emit_memory_access_event,
     record_memory_access_event,
+    reset_request_deny_claim,
 )
 
 WORKSPACE_ID = uuid.uuid4()
@@ -342,6 +343,9 @@ class TestWouldDenyDedup:
         ctx = str(uuid.uuid4())
 
         async def _one_request():
+            # The REST middleware / MCP auth / execute_tool_call install the
+            # request's claim; its child tasks share it.
+            reset_request_deny_claim()
             await self._emit(recorder, policy="binding_denied", ctx=ctx)
 
         await asyncio.create_task(_one_request())
