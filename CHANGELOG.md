@@ -4,6 +4,43 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.203.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.203.0) — 2026-12-14
+
+A passkey can finish a password sign-in, every audit-log action is readable through the admin API, every MCP tool error is logged, and the source of a Microsoft 365 Copilot app package is in the repository.
+
+### Added
+- **Passkey as the second sign-in step** ([#3162](https://github.com/kagura-ai/memory-cloud/issues/3162)).
+  - An account with two-factor authentication and a passkey can finish a password sign-in with the passkey instead of a code. The sign-in page offers "Use a passkey" next to the code field.
+  - New public routes `POST /api/v1/auth/passkeys/mfa/options` and `POST /api/v1/auth/passkeys/mfa/verify`.
+  - The password sign-in response lists `mfa_methods` (`totp`, and `passkey` when the account has one) when a second step is pending. A sign-in without a second step returns the same body as before.
+  - The passkey step counts against the same five-attempts-per-five-minutes budget as wrong passwords and codes, completes once whichever factor is used, and names no credential id.
+  - Browser sessions record how they were signed in, on the server only.
+- **Every audit-log action is readable** ([#3163](https://github.com/kagura-ai/memory-cloud/issues/3163)).
+  - `GET /api/v1/admin/audit-logs` returns every action written to `audit_logs`, not only the 18 admin and sign-up actions. Each entry has a `category` (filterable, repeatable), the IP address and user agent where stored, and only the metadata keys listed for its action.
+  - New rows for: a personal API key created or rotated, a user deleted by a system admin, sign-up gate changes, completed context exports, accepted invitations, and member, invitation and member-key changes made from a browser session.
+  - Each read of the audit log stores an `audit_log_read` row with the filters used.
+  - Access events from agent-bound keys record the API key prefix.
+  - New operator page `docs/ops/audit-trails.md`: what each trail records, who reads it, how long it is kept, and how to turn on operation history for a self-hosted tier.
+- **One log line per MCP tool error** ([#3172](https://github.com/kagura-ai/memory-cloud/issues/3172)).
+  - Every tool call that returns an error result writes one `mcp_tool_error` line with the tool name, the error code and the tool profile. This includes paths that logged nothing before: `context_id_required`, `invalid_context_id_format`, `context_not_found`, capacity-lock refusals and handler-built errors.
+  - Caller errors log at info; server failures, including batch replies with a server-side item failure, log at warning. No arguments, messages, ids or user data are logged.
+- **Microsoft 365 Copilot app package source** ([#3167](https://github.com/kagura-ai/memory-cloud/issues/3167)).
+  - `integrations/microsoft-365/`: a federated-connector package (app manifest 1.30, remote MCP server, Teams Developer Portal OAuth registration), a declarative-agent alternative, icons and listing drafts.
+  - `make m365-package` takes the MCP URL, the registration id, the app id and the version as build inputs, validates against Microsoft's schemas and writes the zip.
+  - `docs/microsoft-365-copilot.md` covers building the package and checking the connection with a user of a second workspace.
+
+### Changed
+- The unfiltered audit-log list now includes sync activity and earlier reads of the log. Filter by `category` to leave `audit_read` out ([#3163](https://github.com/kagura-ai/memory-cloud/issues/3163)).
+- New invitation audit rows store the invitation id instead of the invitee's address ([#3163](https://github.com/kagura-ai/memory-cloud/issues/3163)).
+- A refused code or a server failure at the sign-in second step returns to the password form, because the step has already ended ([#3162](https://github.com/kagura-ai/memory-cloud/issues/3162)).
+
+### Fixed
+- **Account erasure left account ids in some audit rows** ([#3163](https://github.com/kagura-ai/memory-cloud/issues/3163)). Erasure now also rewrites the `<id>@oauth` actor of requests made with an OAuth token and nine more account-id metadata keys. `cli.reprocess_erasures` finds them on accounts erased earlier. Export and audit-read rows wait for a running erasure of the caller.
+
+### Notes
+- No migration, no new environment variables, no operator action.
+- A rollback to v0.202.0 is safe: no schema change, and v0.202.0 ignores the sign-in method stored on sessions.
+
 ## [v0.202.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.202.0) — 2026-12-11
 
 MCP `recall` can now answer in a smaller shape and within a smaller budget. Both are opt-in: the default reply is unchanged.
