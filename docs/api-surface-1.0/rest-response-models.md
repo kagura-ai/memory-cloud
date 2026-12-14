@@ -18,6 +18,7 @@
 > Changed by #3101: new `context_search_config.py` models (below) for `GET /api/v1/contexts/{context_id}/search-config/diagnosis`, what a context holds as counts: `SearchDiagnosisResponse`, `SearchDiagnosisOrigins`, `SearchDiagnosisTypeCount`, `SearchDiagnosisOtherTypes`, `SearchDiagnosisSample`.
 > Changed by #3022: new `NeverDeliveredCountResponse` (`contexts.py`, below) for `GET /api/v1/contexts/{context_id}/never-delivered-count`, how many of the caller's memories in the context were never delivered. The memory list's `never_delivered` filter is a query parameter (no model change).
 > Changed by #3019: `SleepReportSummary` gains the optional `budget_limited_phases` (`{phase: "skipped" | "cut"}`, derived from the stored phase results; `{}` for a report without such a phase), so the list and the detail (`SleepReportDetail` inherits it) carry it. The detail's `*_result` dicts (untyped pipeline internals) gain the per-phase keys `candidates_considered`, `no_action_reasons` and `budget_cut`, and `merge_retention_result` also holds the `forget_retention` and `measurement_retention` results.
+> Changed by #3162: the pending-step body of `POST /api/v1/auth/login` (the one with `mfa_required: true`, returned only for an account with MFA) gains `mfa_methods` (`["totp"]` or `["totp", "passkey"]`) through the subclass `PasswordLoginStep(PasswordLoginResponse)`; a sign-in without a second step keeps the plain `PasswordLoginResponse` body byte for byte. New `passkeys.py` request models `MfaOptions` and `MfaPasskeyVerify` (`CredentialResponse` plus `mfa_session_token`) for `POST /api/v1/auth/passkeys/mfa/options` and `/mfa/verify`; their responses are plain dicts (WebAuthn request options, `{"redirect_url"}`), outside this enumeration's scope. Browser sessions also record their sign-in method server-side; no response carries it.
 
 Notes:
 
@@ -446,6 +447,9 @@ Notes:
 - `mfa_required: bool` — optional (default `False`)
 - `mfa_session_token: str | None` — optional
 - `redirect_url: str | None` — optional
+
+`PasswordLoginStep(PasswordLoginResponse)` (#3162, the pending-step body only) adds:
+- `mfa_methods: list[Literal["totp", "passkey"]]` — required
 
 ### MfaVerifyRequest (BaseModel, L1309) (request model)
 > MFA verification request.
