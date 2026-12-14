@@ -38,6 +38,7 @@ def test_operation_tuple_is_the_audited_ops():
         "changes_since",  # #2007 (appended, never reordered)
         "recall_upcoming",  # #2007 (appended, never reordered)
         "recall_nearby",  # #2007 (appended, never reordered)
+        "export",  # #3165 (appended, never reordered)
     )
 
 
@@ -45,7 +46,7 @@ def test_check_literals_byte_identical_to_migration():
     assert _check("valid_mae_operation") == (
         "operation IN ('recall', 'reference', 'remember', 'update', 'forget', "
         "'load_pinned', 'bootstrap', 'feedback', 'explore', 'load_guardrails', 'list', "
-        "'changes_since', 'recall_upcoming', 'recall_nearby')"
+        "'changes_since', 'recall_upcoming', 'recall_nearby', 'export')"
     )
     assert _check("valid_mae_outcome") == "outcome IN ('success', 'denied', 'error', 'partial')"
     assert _check("valid_mae_surface") == "surface IN ('mcp', 'rest')"
@@ -73,7 +74,53 @@ def test_constant_value_sets():
 
 def test_erasure_carve_out_columns():
     # The ONLY columns the append-only trigger permits an UPDATE to touch.
-    assert MAE_MUTABLE_COLUMNS == ("user_id", "session_id", "run_id", "event_metadata")
+    # #3165 appended auth_session_ref (scrubbed to NULL on erasure).
+    assert MAE_MUTABLE_COLUMNS == (
+        "user_id",
+        "session_id",
+        "run_id",
+        "event_metadata",
+        "auth_session_ref",
+    )
+
+
+def test_check_literal_matches_the_f82_migration():
+    # The migration literal is byte-identical to the model's CHECK.
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "f82_3165_mae_people.py"
+    spec = importlib.util.spec_from_file_location("f82_3165_mae_people", path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    assert module._NEW_CHECK == _check("valid_mae_operation")
+    assert module._NEW_CARVE_OUT == ",".join(f"'{c}'" for c in MAE_MUTABLE_COLUMNS)
+
+
+def test_person_columns_are_nullable_without_default():
+    # #3165: four nullable additions with no default (metadata-only ALTER).
+    table = MemoryAccessEvent.__table__
+    for name, length in (("credential_id", 64), ("client_id", 48), ("auth_session_ref", 32)):
+        column = table.c[name]
+        assert column.nullable and column.server_default is None
+        assert column.type.length == length
+    assert table.c["context_private"].nullable
+    assert table.c["context_private"].server_default is None
+
+
+_FORBIDDEN_COLUMN_WORDS = ("content", "summary", "query", "email", "name", "ip", "user_agent")
+
+
+def test_privacy_column_scan():
+    """#3165 §5: no column that could hold content, query text or contact data."""
+    for column in MemoryAccessEvent.__table__.columns:
+        parts = column.name.split("_")
+        for word in _FORBIDDEN_COLUMN_WORDS:
+            if column.name == "query_hash":
+                continue
+            assert word not in parts and column.name != word, column.name
+        assert "user_agent" not in column.name
 
 
 def test_classified_operational():

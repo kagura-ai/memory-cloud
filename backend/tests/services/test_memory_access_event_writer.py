@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from services.memory_access_event_writer import (
+    dropped_row_count,
     emit_memory_access_event,
     record_memory_access_event,
 )
@@ -104,10 +105,11 @@ class TestRecordFailOpen:
 
         with ExitStack() as stack:
             _patch_db(stack, add_raises=RuntimeError("db down"))
-            warn = MagicMock()
+            error = MagicMock()
             stack.enter_context(
-                patch("services.memory_access_event_writer.logger.warning", new=warn)
+                patch("services.memory_access_event_writer.logger.error", new=error)
             )
+            before = dropped_row_count()
             # Must NOT raise (fail-open).
             await record_memory_access_event(
                 workspace_id=WORKSPACE_ID,
@@ -117,11 +119,15 @@ class TestRecordFailOpen:
                 outcome="success",
                 surface="mcp",
             )
-        warn.assert_called_once()
-        kwargs = warn.call_args.kwargs
+        # #3165 (G9 item 3): a lost row is an ERROR line and counts.
+        error.assert_called_once()
+        assert error.call_args.args[0] == "memory_access_event_write_failed"
+        kwargs = error.call_args.kwargs
         # error_type only — never str(exc) (credential-leak guard).
         assert kwargs["error_type"] == "RuntimeError"
+        assert kwargs["principal_type"] == "api_key"
         assert "db down" not in str(kwargs)
+        assert dropped_row_count() == before + 1
 
 
 class TestEmitGate:

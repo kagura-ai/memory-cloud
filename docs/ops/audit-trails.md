@@ -17,7 +17,7 @@ retention guarantee.
 |---|---|---|---|---|
 | `audit_logs` | Admin actions, sign-up decisions, sign-ins and OAuth token issuance, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log | A system admin, `GET /api/v1/admin/audit-logs`; an account owner, their own sign-ins (`GET /api/v1/me/sign-ins`) | Without limit; sync activity 90 days | Account erasure (pseudonyms), the sync prune |
 | `workspace_operation_history` | Changes to memories, contexts, members, credentials, integrations and Sleep runs, with changed field names only | A workspace owner or admin, in a browser session, on a plan with `operation_history` | 90 days, plus a per-workspace add-on | Account erasure (pseudonyms), the daily retention purge |
-| `memory_access_events` | Memory operations of requests made with an agent-bound API key | Nobody through the product (SQL) | Without limit | Account erasure, on four columns only |
+| `memory_access_events` | Memory operations of requests made with an agent-bound API key | Nobody through the product (SQL) | Without limit | Account erasure, on five columns only |
 
 ## `audit_logs`
 
@@ -227,11 +227,13 @@ write deny rows only.
 **Who reads it.** Nobody through the product: query the table with SQL.
 
 **Kept.** Without limit. Database triggers refuse `UPDATE`, `DELETE` and
-`TRUNCATE`, except on the four columns account erasure rewrites. See
+`TRUNCATE`, except on the five columns account erasure rewrites. See
 [memory_access_events retention](memory-access-events-retention.md).
 
-**Erasure.** The four erasure columns only. The API key prefix is not one of
-them: it stays on the row after the key's owner is erased.
+**Erasure.** The five erasure columns only (`user_id`, `session_id`, `run_id`,
+`event_metadata`, `auth_session_ref`). The API key prefix and the key's public
+id (`credential_id`, on agent rows) are not among them: both stay on the row
+after the key's owner is erased.
 
 ## Other records
 

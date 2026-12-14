@@ -4,7 +4,9 @@ Against a real Postgres test DB. ``create_all`` does not install triggers, so
 (like ``test_secret_store_integration``) we install the migration's DDL here,
 then assert: DELETE and TRUNCATE always raise; an UPDATE touching a
 non-carve-out column raises; an UPDATE limited to the carve-out
-(user_id, session_id, run_id, event_metadata) is permitted (the erasure lane).
+(user_id, session_id, run_id, event_metadata, auth_session_ref — the fifth
+since f82_3165) is permitted (the erasure lane); the other #3165 columns are
+immutable.
 """
 
 from __future__ import annotations
@@ -23,9 +25,11 @@ CREATE OR REPLACE FUNCTION memory_access_events_append_only()
 RETURNS trigger AS $$
 BEGIN
     IF TG_OP = 'UPDATE' THEN
-        IF (to_jsonb(OLD) - ARRAY['user_id','session_id','run_id','event_metadata'])
+        IF (to_jsonb(OLD) - ARRAY['user_id','session_id','run_id','event_metadata',
+                                  'auth_session_ref'])
            IS DISTINCT FROM
-           (to_jsonb(NEW) - ARRAY['user_id','session_id','run_id','event_metadata']) THEN
+           (to_jsonb(NEW) - ARRAY['user_id','session_id','run_id','event_metadata',
+                                  'auth_session_ref']) THEN
             RAISE EXCEPTION 'memory_access_events is append-only'
                 USING ERRCODE = 'restrict_violation';
         END IF;
@@ -90,6 +94,10 @@ async def _insert(db: AsyncSession) -> int:
         surface="mcp",
         operation="recall",
         outcome="success",
+        credential_id="akey_1",
+        client_id="client-1",
+        auth_session_ref="e" * 32,
+        context_private=False,
     )
     db.add(row)
     await db.commit()
@@ -139,3 +147,34 @@ async def test_carve_out_update_permitted(db_session: AsyncSession, mae_triggers
     row = await db_session.get(MemoryAccessEvent, rid)
     assert row.user_id == "pseudo"
     assert row.session_id is None
+
+
+@pytest.mark.asyncio
+async def test_session_ref_alone_may_be_scrubbed(db_session: AsyncSession, mae_triggers):
+    # #3165: erasure sets auth_session_ref to NULL.
+    rid = await _insert(db_session)
+    await db_session.execute(
+        text("UPDATE memory_access_events SET auth_session_ref = NULL WHERE id = :i"),
+        {"i": rid},
+    )
+    await db_session.commit()
+    row = await db_session.get(MemoryAccessEvent, rid)
+    await db_session.refresh(row)
+    assert row.auth_session_ref is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "assignment",
+    ["credential_id = 'akey_2'", "client_id = 'client-2'", "context_private = true"],
+)
+async def test_other_person_columns_are_immutable(
+    db_session: AsyncSession, mae_triggers, assignment: str
+):
+    rid = await _insert(db_session)
+    with pytest.raises(Exception, match="append-only"):
+        await db_session.execute(
+            text(f"UPDATE memory_access_events SET {assignment} WHERE id = :i"),  # noqa: S608 - fixed literals
+            {"i": rid},
+        )
+    await db_session.rollback()

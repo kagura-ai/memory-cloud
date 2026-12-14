@@ -804,3 +804,32 @@ describe("LinkedAccounts — i18n key coverage", () => {
     },
   );
 });
+
+// ---------- #3162: an account held for a second-step set-up -------------------
+
+describe("LinkedAccounts — second step required", () => {
+  it("says to switch and set up a second step, without Confirm with Google", async () => {
+    mockApiGet.mockResolvedValueOnce({
+      linked: [],
+      linkable: [
+        {
+          ...GOOGLE,
+          signed_in_recently: false,
+          second_step_required: true,
+          providers: ["google", "password"],
+        },
+      ],
+      signed_in_recently: true,
+      sign_in_window_minutes: 10,
+    });
+
+    render(<LinkedAccounts />);
+
+    expect(await screen.findByText("secondStepRequiredHint")).toBeTruthy();
+    expect(screen.queryByText("signInAgainHint")).toBeNull();
+    await waitFor(() => expect(mockGetAuthConfig).toHaveBeenCalled());
+    expect(
+      screen.queryByRole("button", { name: "confirmWithGoogle" }),
+    ).toBeNull();
+  });
+});
