@@ -24,7 +24,7 @@ Revises: f81_3118_resource_rows
 import sqlalchemy as sa
 
 from alembic import op
-from db.migration_helpers import index_is_invalid
+from db.migration_helpers import check_downgrade_floors, index_is_invalid
 
 # revision identifiers, used by Alembic.
 revision: str = "f83_3166_ophist_time_idx"
@@ -53,5 +53,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Drop the time index, again without a write lock."""
+    check_downgrade_floors()
     with op.get_context().autocommit_block():
         op.execute(sa.text(_DROP_DDL))
