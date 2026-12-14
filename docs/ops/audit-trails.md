@@ -75,10 +75,14 @@ every category except `audit_read`.
 **Kept.** Without limit, except sync activity (`sync.*`): rows older than 90 days are deleted.
 
 **Erasure.** Account erasure rewrites the subject's id and address to their
-salted pseudonym in `user_id`, `user_email`, `resource` and the known metadata
-keys (`target_user_id`, `target`, `new_owner_id`, `previous_owner_id`,
-`assigned_by`, `promoted_by`, `demoted_by`, `inviter_user_id`, invitation
-inviters), and clears the IP address and user agent of the rows the subject
+salted pseudonym in `user_id`, `user_email` (including the `<id>@api` and
+`<id>@oauth` stand-ins of a request made with an API key or an OAuth token),
+`resource` and the known metadata keys (`target_user_id`, `target`,
+`new_owner_id`, `previous_owner_id`, `assigned_by`, `promoted_by`,
+`demoted_by`, `inviter_user_id`, `actor_user_id`, `referrer_user_id`,
+`referred_user_id`, `from_user_id`, `to_user_id`, `initiated_by_user_id`,
+`approved_by_user_id`, `deleted_by`, `on_behalf_of`, invitation inviters),
+and clears the IP address and user agent of the rows the subject
 acted on. The re-run (`cli.reprocess_erasures`) and the pseudonym re-key
 (`cli.rekey_erasure_pseudonyms`) cover the same keys. The re-run also rewrites
 `user:<id>` and `target_user_id` of an account that no longer exists, such as
