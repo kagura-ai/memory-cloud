@@ -357,10 +357,14 @@ function LoginContent() {
       const status = err instanceof ApiError ? err.status : undefined;
       // #3162: a 401 means the server already ended the step (the code was
       // refused, or the step expired): every later code would be refused too.
-      // A 429 consumed nothing, so the step stays.
+      // A 5xx may come after the step was taken (the session write failed),
+      // as on the passkey path. A 429 consumed nothing, so the step stays.
       if (status === 401) {
         backToPasswordForm();
         setError(t("mfaCodeRejected"));
+      } else if (status !== undefined && status >= 500) {
+        backToPasswordForm();
+        setError(t("mfaPasskeyIncomplete"));
       } else {
         setError(
           t(status === 429 ? "mfaTooManyAttempts" : "invalidCredentials"),

@@ -207,8 +207,9 @@ describe("/login — second step methods (#3162)", () => {
 
 // The code branch of the same step: a 401 from `/auth/mfa/verify` means the
 // server already ended the step (the single-use key was taken and the pending
-// token deleted), so every later code would be refused too. A 429 consumes
-// nothing: the step stays.
+// token deleted), so every later code would be refused too. A 5xx may come
+// after the step was taken, so it ends there as well. A 429 consumes nothing:
+// the step stays.
 describe("/login — a refused code (#3162)", () => {
   async function submitCode(code: string) {
     fireEvent.change(screen.getByLabelText("totpCode"), {
@@ -228,6 +229,19 @@ describe("/login — a refused code (#3162)", () => {
     expect(screen.queryByLabelText("totpCode")).toBeNull();
     expect(screen.getByLabelText("loginId")).toBeTruthy();
     expect((screen.getByLabelText("password") as HTMLInputElement).value).toBe("");
+  });
+
+  it("returns to the password form after a 503", async () => {
+    // The server may have taken the step before the session write failed.
+    mockVerifyMfa.mockRejectedValue(
+      new ApiError({ message: "Sign in again", status: 503 }),
+    );
+    await reachSecondStep(["totp"]);
+    await submitCode("123456");
+
+    expect(await screen.findByText("mfaPasskeyIncomplete")).toBeTruthy();
+    expect(screen.queryByLabelText("totpCode")).toBeNull();
+    expect(screen.getByLabelText("loginId")).toBeTruthy();
   });
 
   it("keeps the step after a 429", async () => {
