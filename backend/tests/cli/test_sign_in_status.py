@@ -174,13 +174,13 @@ async def test_unrevoked_oauth_tokens_are_counted_with_the_oldest(monkeypatch, d
     assert row.grant_oldest is not None and row.grant_oldest.date() == old.date()
 
 
-def _report(rows, mode="off", password_login=True):
+def _report(rows, mode="off", local_sign_in=True):
     return sign_in_status.build_report(
         rows,
         mode=mode,
         mode_is_preview=False,
-        password_login=password_login,
-        password_login_is_preview=False,
+        local_sign_in=local_sign_in,
+        local_sign_in_is_preview=False,
     )
 
 
@@ -221,10 +221,10 @@ async def test_password_off_lists_password_only_accounts_admins_first(monkeypatc
     users = await _world(db_session)
     mine = {u.user_id for u in users.values()}
     rows = [r for r in await sign_in_status.load_accounts(db_session) if r.user_id in mine]
-    report = _report(rows, "all", password_login=False)
-    only = [row.user_id for row in report.password_only]
+    report = _report(rows, "all", local_sign_in=False)
+    only = [row.user_id for row in report.local_only]
     assert set(only) == {users[k].user_id for k in ("admin_plain", "admin_totp", "owner")}
-    assert report.password_only[0].system_admin and report.password_only[1].system_admin
+    assert report.local_only[0].system_admin and report.local_only[1].system_admin
     assert len(report.admins_without_a_way_in) == 2
     # The mode governs password sign-in: no effect while it is off.
     assert not report.mode_applies
@@ -259,7 +259,7 @@ def _admin_row(**kw) -> sign_in_status.AccountRow:
 def test_check_passes_when_nothing_is_exposed():
     row = _admin_row()
     assert not _report([row], "all").exposed
-    assert not _report([row], "all", password_login=False).exposed
+    assert not _report([row], "all", local_sign_in=False).exposed
 
 
 def test_a_provider_not_configured_here_is_no_way_in(monkeypatch):
@@ -267,14 +267,38 @@ def test_a_provider_not_configured_here_is_no_way_in(monkeypatch):
     row = _admin_row(providers=("github",))
     set_providers(monkeypatch, "google")
     assert not row.usable_without_password
-    report = _report([row], "off", password_login=False)
+    report = _report([row], "off", local_sign_in=False)
     assert report.exposed and report.admins_without_a_way_in == [row]
     text = sign_in_status.render(report)
     assert "sign-in providers: github (not configured)" in text
     assert "without a passkey or provider" in sign_in_status._check_line(report)
     set_providers(monkeypatch, "google", "github")
     assert row.usable_without_password
-    assert not _report([row], "off", password_login=False).exposed
+    assert not _report([row], "off", local_sign_in=False).exposed
+
+
+def test_an_admin_without_a_password_and_no_way_in_fails_the_check(monkeypatch):
+    """An OAuth-only admin whose only provider is not configured cannot sign in."""
+    set_providers(monkeypatch, "google")
+    row = _admin_row(has_password=False, has_totp=False, providers=("github",))
+    report = _report([row], "off", local_sign_in=False)
+    assert report.local_only == []
+    assert report.admins_without_a_way_in == [row]
+    assert report.exposed
+    assert "without a passkey or provider" in sign_in_status._check_line(report)
+    text = sign_in_status.render(report)
+    assert "1 system admin(s) have neither a passkey" in text
+    assert "sign-in providers: github (not configured)" in text
+    # Password sign-in on: the check is about the mode only.
+    assert not _report([row], "off").exposed
+
+
+def test_the_mode_reaches_the_report_as_one_of_the_modes():
+    assert [sign_in_status._mode_name(m) for m in sign_in_status.MODES] == list(
+        sign_in_status.MODES
+    )
+    with pytest.raises(ValueError):
+        sign_in_status._mode_name("sometimes")
 
 
 @pytest.mark.asyncio

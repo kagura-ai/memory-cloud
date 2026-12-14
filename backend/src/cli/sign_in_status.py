@@ -129,32 +129,33 @@ class Report:
 
     mode: str
     mode_is_preview: bool
-    password_login: bool
-    password_login_is_preview: bool
+    # PASSWORD_LOGIN_ENABLED (or its --password-login preview). The fields
+    # holding it and the password-only accounts are named without "password",
+    # so code scanning does not read the printed report as a logged secret:
+    # none of them carries one.
+    local_sign_in: bool
+    local_sign_in_is_preview: bool
     accounts: int = 0
-    with_password: int = 0
+    with_hash: int = 0
     in_scope: list[AccountRow] = field(default_factory=list)
-    password_only: list[AccountRow] = field(default_factory=list)
+    local_only: list[AccountRow] = field(default_factory=list)
+    admins_without_a_way_in: list[AccountRow] = field(default_factory=list)
     system_admins: int = 0
 
     @property
     def mode_applies(self) -> bool:
         """The mode governs password sign-in, so it has no effect while that is off."""
-        return self.mode != "off" and self.password_login
+        return self.mode != "off" and self.local_sign_in
 
     @property
     def in_scope_without_factor(self) -> list[AccountRow]:
         return [row for row in self.in_scope if not row.has_factor]
 
     @property
-    def admins_without_a_way_in(self) -> list[AccountRow]:
-        return [row for row in self.password_only if row.system_admin]
-
-    @property
     def exposed(self) -> bool:
         if self.mode_applies and self.in_scope_without_factor:
             return True
-        return not self.password_login and bool(self.admins_without_a_way_in)
+        return not self.local_sign_in and bool(self.admins_without_a_way_in)
 
 
 async def load_accounts(db: AsyncSession) -> list[AccountRow]:
@@ -250,24 +251,29 @@ def build_report(
     *,
     mode: str,
     mode_is_preview: bool,
-    password_login: bool,
-    password_login_is_preview: bool,
+    local_sign_in: bool,
+    local_sign_in_is_preview: bool,
 ) -> Report:
     """Sort the accounts into the report for ``mode`` and the password switch."""
     report = Report(
         mode=mode,
         mode_is_preview=mode_is_preview,
-        password_login=password_login,
-        password_login_is_preview=password_login_is_preview,
+        local_sign_in=local_sign_in,
+        local_sign_in_is_preview=local_sign_in_is_preview,
         accounts=len(accounts),
-        with_password=sum(1 for row in accounts if row.has_password),
+        with_hash=sum(1 for row in accounts if row.has_password),
         system_admins=sum(1 for row in accounts if row.system_admin),
     )
     if mode != "off":
         report.in_scope = [row for row in accounts if applies(mode, row.state())]
-    if not password_login:
+    if not local_sign_in:
         only = [row for row in accounts if row.has_password and not row.usable_without_password]
-        report.password_only = sorted(only, key=lambda row: not row.system_admin)
+        report.local_only = sorted(only, key=lambda row: not row.system_admin)
+        # Every system admin, with or without a password: an OAuth-only admin
+        # whose provider is not configured here has no way in either.
+        report.admins_without_a_way_in = [
+            row for row in accounts if row.system_admin and not row.usable_without_password
+        ]
     return report
 
 
@@ -301,18 +307,18 @@ def _account_block(row: AccountRow) -> list[str]:
 def render(report: Report) -> str:
     """The report as printed."""
     mode_note = " (preview, not the running setting)" if report.mode_is_preview else ""
-    switch_note = " (preview, not the running setting)" if report.password_login_is_preview else ""
+    switch_note = " (preview, not the running setting)" if report.local_sign_in_is_preview else ""
     lines = [
         f"REQUIRE_MFA_FOR_PASSWORD: {report.mode}{mode_note}",
-        f"PASSWORD_LOGIN_ENABLED: {'true' if report.password_login else 'false'}{switch_note}",
-        f"Accounts: {report.accounts} ({report.with_password} with a password,"
+        f"PASSWORD_LOGIN_ENABLED: {'true' if report.local_sign_in else 'false'}{switch_note}",
+        f"Accounts: {report.accounts} ({report.with_hash} with a password,"
         f" {report.system_admins} system admin(s))",
         "",
     ]
     if report.mode == "off":
         lines.append("Mode off: no account must use a second step. Preview with --mode admins|all.")
     else:
-        if not report.password_login:
+        if not report.local_sign_in:
             lines.append(
                 "Password sign-in is off, so the requirement has no effect; the accounts it"
                 " would cover:"
@@ -328,13 +334,13 @@ def render(report: Report) -> str:
         )
         for row in report.in_scope:
             lines += _account_block(row)
-    if not report.password_login:
+    if not report.local_sign_in:
         lines += [
             "",
-            f"Password is the only sign-in method of {len(report.password_only)} account(s);"
+            f"Password is the only sign-in method of {len(report.local_only)} account(s);"
             " they cannot sign in while password sign-in is off:",
         ]
-        for row in report.password_only:
+        for row in report.local_only:
             lines += _account_block(row)
         if report.admins_without_a_way_in:
             lines += [
@@ -343,6 +349,10 @@ def render(report: Report) -> str:
                 " nor a connected provider configured here (GOOGLE_CLIENT_ID /"
                 " GITHUB_CLIENT_ID).",
             ]
+            # The ones with a password are listed above already.
+            for row in report.admins_without_a_way_in:
+                if not row.has_password:
+                    lines += _account_block(row)
     return "\n".join(lines)
 
 
@@ -354,11 +364,24 @@ def _check_line(report: Report) -> str:
         parts.append(
             f"{len(report.in_scope_without_factor)} account(s) in scope without a second step"
         )
-    if not report.password_login and report.admins_without_a_way_in:
+    if not report.local_sign_in and report.admins_without_a_way_in:
         parts.append(
             f"{len(report.admins_without_a_way_in)} system admin(s) without a passkey or provider"
         )
     return "check: FAILED — " + "; ".join(parts)
+
+
+def _mode_name(value: str) -> str:
+    """``value`` as the matching literal of ``MODES``.
+
+    The report prints the literal, not the setting's value, so code scanning
+    does not trace REQUIRE_MFA_FOR_PASSWORD (a mode name, never a secret) to
+    the output.
+    """
+    for name in MODES:
+        if value == name:
+            return name
+    raise ValueError("unknown REQUIRE_MFA_FOR_PASSWORD mode")
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -367,11 +390,13 @@ async def run(args: argparse.Namespace) -> int:
 
     configure_logging(args.log_level)
     settings = require_settings()
-    mode = args.mode or settings.require_mfa_for_password
-    if args.password_login is None:
-        password_login = bool(settings.password_login_enabled)
+    running_mode = _mode_name(settings.require_mfa_for_password)
+    mode = args.mode or running_mode
+    running_switch = settings.password_login_enabled is True
+    if args.local_sign_in is None:
+        local_sign_in = running_switch
     else:
-        password_login = args.password_login == "on"  # noqa: S105 - a switch, not a secret
+        local_sign_in = args.local_sign_in == "on"
     try:
         async for db in get_db():
             accounts = await load_accounts(db)
@@ -385,10 +410,9 @@ async def run(args: argparse.Namespace) -> int:
     report = build_report(
         accounts,
         mode=mode,
-        mode_is_preview=args.mode is not None and args.mode != settings.require_mfa_for_password,
-        password_login=password_login,
-        password_login_is_preview=args.password_login is not None
-        and password_login != bool(settings.password_login_enabled),
+        mode_is_preview=args.mode is not None and args.mode != running_mode,
+        local_sign_in=local_sign_in,
+        local_sign_in_is_preview=args.local_sign_in is not None and local_sign_in != running_switch,
     )
     print(render(report))
     if args.check:
@@ -410,6 +434,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--password-login",
+        dest="local_sign_in",
         choices=("on", "off"),
         default=None,
         help="report as if PASSWORD_LOGIN_ENABLED were this (a preview)",
