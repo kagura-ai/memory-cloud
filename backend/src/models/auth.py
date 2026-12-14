@@ -2249,7 +2249,8 @@ class Workspace(Base):
 
     @property
     def effective_history_retention_days(self) -> int:
-        """Operation history retention in days (#2739): the 90-day base plus the
+        """Operation history retention in days (#2739): the base
+        (``OPERATION_HISTORY_RETENTION_DAYS``, default 90, #3166) plus the
         ``extra_history_retention_days`` add-on, capped (``config.retention``).
 
         Not tier-scaled: the base is the same on every tier. Whether anything is

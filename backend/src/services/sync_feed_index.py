@@ -48,12 +48,17 @@ async def prune_activity_on_schedule(db: AsyncSession) -> None:
     The session must hold no work of its caller: the pass commits on its own,
     and a failing pass is rolled back and logged here, so it neither cancels
     the run sweep after it nor ends the indexer tick. A failed pass waits for
-    the next interval like a successful one.
+    the next interval like a successful one. ``AUDIT_RETENTION_PURGES_SUSPENDED``
+    (#3166) skips the pass, both its ``audit_logs`` part and its manual-request
+    part, with one log line per interval.
     """
     now = monotonic()
     if now < activity_prune_schedule.due_at:
         return
     activity_prune_schedule.due_at = now + ACTIVITY_PRUNE_INTERVAL_SECONDS
+    if get_settings().audit_retention_purges_suspended:
+        logger.info("sync_activity_prune_skipped", reason="suspended")
+        return
     from services.sync_audit import prune_activity
 
     try:

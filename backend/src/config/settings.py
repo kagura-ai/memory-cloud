@@ -23,6 +23,12 @@ from config.google_connected_apps import (
 from config.google_connected_apps import (
     parse_verification_tokens as parse_google_connected_apps_verification_tokens,
 )
+from config.retention import (
+    AUDIT_LOG_MIN_RETENTION_DAYS,
+    AUDIT_TRAIL_MAX_RETENTION_DAYS,
+    DEFAULT_OPERATION_HISTORY_RETENTION_DAYS,
+    OPERATION_HISTORY_MIN_RETENTION_DAYS,
+)
 from utils.media_types import MEDIA_TYPE_RE, normalize_media_type
 from utils.public_hostname import (
     CNAME_PROOF_ZONE_MAX_LENGTH,
@@ -2932,6 +2938,58 @@ class Settings(BaseSettings):
         default=False,
         description="Delete the data of workspaces over the Free capacity for 30 days (#1969)",
     )
+
+    # #3166: retention and suspension of the audit trails, and operation
+    # history for every workspace. Defaults keep the earlier behaviour.
+    operation_history_retention_days: int = Field(
+        default=DEFAULT_OPERATION_HISTORY_RETENTION_DAYS,
+        ge=OPERATION_HISTORY_MIN_RETENTION_DAYS,
+        le=AUDIT_TRAIL_MAX_RETENTION_DAYS,
+        description=(
+            "Days every workspace keeps its operation history before the add-on "
+            "bonus (#3166). The read API hides older rows and the daily 05:10 UTC "
+            "purge deletes them. At least 30 (the append-only trigger refuses "
+            "deleting rows newer than 29 days of a live workspace)."
+        ),
+    )
+    audit_log_retention_days: int = Field(
+        default=0,
+        ge=0,
+        le=AUDIT_TRAIL_MAX_RETENTION_DAYS,
+        description=(
+            "Days audit_logs rows are kept (#3166). 0 keeps every row. Otherwise "
+            "at least 90: the daily 05:25 UTC purge deletes older rows, except "
+            "the actions code reads back as state (erasure records, e-mail "
+            "sync records, context creator transfers, member key provisioning)."
+        ),
+    )
+    audit_retention_purges_suspended: bool = Field(
+        default=False,
+        description=(
+            "Hold every retention purge of the audit trails (#3166): the "
+            "operation history purge, the audit_logs purge and the sync "
+            "activity prune skip their runs. Account erasure is not stopped."
+        ),
+    )
+    operation_history_all_workspaces: bool = Field(
+        default=False,
+        description=(
+            "Record and show operation history for every workspace whatever "
+            "its plan (#3166): every tier gets the operation_history feature."
+        ),
+    )
+
+    @field_validator("audit_log_retention_days")
+    @classmethod
+    def _audit_log_retention_minimum(cls, value: int) -> int:
+        """0 (keep) or at least ``AUDIT_LOG_MIN_RETENTION_DAYS`` (#3166)."""
+        if 0 < value < AUDIT_LOG_MIN_RETENTION_DAYS:
+            raise ValueError(
+                "AUDIT_LOG_RETENTION_DAYS must be 0 (keep every row) or at least "
+                f"{AUDIT_LOG_MIN_RETENTION_DAYS} days"
+            )
+        return value
+
     bm25_reveal_rate_limit_per_hour: int = Field(
         default=10,
         description="Max BM25 reveal-terms calls per user per hour (Issue #377)",
