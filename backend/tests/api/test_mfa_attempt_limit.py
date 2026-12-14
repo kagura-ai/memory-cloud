@@ -32,6 +32,7 @@ from api.routes import auth as auth_routes
 from auth.password import hash_password
 from auth.recovery_codes import issue_codes
 from services.security_notification_service import SecurityEvent
+from tests.api._sign_in_plan import totp_only_plan
 from tests.redis_fake_ops import SessionFakeOps
 from utils.exceptions import AuthenticationError, InvalidCredentialsError
 
@@ -106,6 +107,7 @@ def account(monkeypatch, redis) -> SimpleNamespace:
         yield db
 
     monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+    monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
     monkeypatch.setattr(auth_routes, "resolve_password_login_user", AsyncMock(return_value=user))
     monkeypatch.setattr(auth_routes, "get_encryptor", lambda: MagicMock(decrypt=lambda _: SECRET))
     monkeypatch.setattr(auth_routes, "_open_password_session", AsyncMock(return_value="sess-1"))
@@ -150,6 +152,7 @@ async def test_recovery_code_completes_password_signin_only_once(
         yield db
 
     monkeypatch.setattr(auth_routes, "get_db", get_db)
+    monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
     if prior_failure == "audit":
         db.commit.side_effect = [None, RuntimeError("audit write failed"), None]
         # A real failed transaction rolls its in-memory changes back. The next select

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import secrets
 from datetime import datetime, timedelta
@@ -47,6 +48,7 @@ from db.base import get_db
 from db.redis import get_redis_client, increment_counter
 from models.auth import AuditLog, User, UserOAuthProvider, WebAuthnCredential
 from services.known_device_service import note_browser_sign_in
+from services.password_account_service import credential_fingerprint
 from services.security_notification_service import SecurityEvent, schedule_security_notification
 from utils.datetime import utcnow
 from utils.exceptions import (
@@ -59,6 +61,7 @@ from utils.exceptions import (
     RateLimitError,
     ValidationError,
 )
+from utils.hashing import hmac_sha256_hex
 
 router = APIRouter(prefix="/auth/passkeys", tags=["authentication"])
 _TTL = 300
@@ -66,6 +69,14 @@ _LIMIT = 10
 _BROWSER_COOKIE = "passkey_ceremony"
 _SIGN_IN_ATTEMPTS = 5  # assertions per account per _TTL window
 _SIGN_IN_KEY = "webauthn_signin:{user_id}"
+# The passkey second step of a password sign-in (#3162): challenges carry
+# their own state value, so no other ceremony can consume one, and a pending
+# step gets a few options per window.
+_MFA_STATE = "mfa"
+_MFA_OPTIONS_KEY = "webauthn_mfa_options:{digest}"
+_MFA_OPTIONS_PER_TOKEN = 5
+# ``secrets.token_urlsafe(32)`` is 43 characters; anything longer was never issued.
+_MFA_TOKEN_MAX = 128
 
 
 class Proof(BaseModel):
@@ -81,6 +92,14 @@ class CredentialResponse(BaseModel):
 
 class SignIn(CredentialResponse):
     accepted_terms: str | None = Field(default=None, max_length=255)
+
+
+class MfaOptions(BaseModel):
+    mfa_session_token: str = Field(min_length=1, max_length=_MFA_TOKEN_MAX)
+
+
+class MfaPasskeyVerify(CredentialResponse):
+    mfa_session_token: str = Field(min_length=1, max_length=_MFA_TOKEN_MAX)
 
 
 class Rename(BaseModel):
@@ -179,6 +198,7 @@ async def _assertion(
     *,
     owner: str | None = None,
     excluding: UUID | None = None,
+    count_attempt: bool = True,
 ) -> tuple[User, WebAuthnCredential]:
     try:
         credential = parse_authentication_credential_json(raw)
@@ -206,8 +226,11 @@ async def _assertion(
         raise AuthenticationError("Invalid passkey")
     # Passkey assertions draw on a counter of their own, not the password
     # sign-in budget; it is taken before the assertion is checked so concurrent
-    # requests past the limit are refused without a check.
-    await _reserve_sign_in_attempt(user_id)
+    # requests past the limit are refused without a check. The second step of
+    # a password sign-in has already taken one from that budget instead
+    # (``count_attempt=False``), so a password holder cannot spend this one.
+    if count_attempt:
+        await _reserve_sign_in_attempt(user_id)
     rp, origins = _rp()
     try:
         verified = verify_authentication_response(
@@ -473,7 +496,7 @@ async def authenticate_verify(
     # Write the session while the credential and user are still locked. Removing
     # a credential cannot race an in-flight assertion into creating a later session.
     sid = await auth._create_password_session(
-        account.user_id, account.email, account.name, account.role, account.picture
+        account.user_id, account.email, account.name, account.role, account.picture, amr="passkey"
     )
     try:
         await db.commit()
@@ -496,6 +519,125 @@ async def authenticate_verify(
         )
     except Exception:
         await asyncio.to_thread(auth._session_manager.delete_session, sid)
+        raise
+    return {"redirect_url": auth._safe_redirect_url(return_to)}
+
+
+def _step_key(*parts: str) -> str:
+    """Derive a value of the passkey second step from its pending token (#3162).
+
+    The options counter and the challenge binding are both keyed this way: an
+    HMAC under a server secret (``Settings.audit_hmac_key``, domain-separated
+    by the first list item, as for the consent CSRF token), so Redis holds no
+    digest of the token that can be checked without the key. The parts go in
+    as one JSON list, so no two inputs share a digest.
+    """
+    return hmac_sha256_hex(
+        json.dumps(["passkey-second-step", *parts]), get_settings().audit_hmac_key
+    )
+
+
+@router.post("/mfa/options")
+async def second_step_options(
+    body: MfaOptions, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """Begin the passkey second step of a password sign-in (#3162).
+
+    Reads the pending step without consuming it. A few options per pending
+    step; none once the account's sign-in budget is spent.
+
+    The options name no credential: the caller has only the password, and a
+    credential ID would let it forge assertions at the passkey sign-in that
+    spend the owner's passkey counter. Every passkey is discoverable
+    (``register_options`` requires a resident key), so the browser offers it
+    without a list; one of another account is refused at verify.
+    """
+    ip = auth._login_client_ip(request)
+    if await increment_counter(f"webauthn_options:{ip}", ttl=60) > 60:
+        raise RateLimitError("Too many sign-in requests")
+    # Before anything is keyed by the token: an unencodable one (#1718) or
+    # one that was never issued gets no counter.
+    user_id = await asyncio.to_thread(auth._pending_user_id, body.mfa_session_token)
+    key = _MFA_OPTIONS_KEY.format(digest=_step_key("options", body.mfa_session_token))
+    if await increment_counter(key, ttl=_TTL) > _MFA_OPTIONS_PER_TOKEN:
+        raise RateLimitError("Too many passkey requests for this sign-in", retry_after=_TTL)
+    await asyncio.to_thread(auth._check_login_rate_limit, auth._account_rate_key(user_id))
+    if not await _keys(db, user_id):
+        raise ConflictError("No passkey is available for this account")
+    options = generate_authentication_options(
+        rp_id=_rp()[0], user_verification=UserVerificationRequirement.REQUIRED
+    )
+    binding = _step_key("challenge", body.mfa_session_token, user_id)
+    return await _issue(options, binding, _MFA_STATE)
+
+
+@router.post("/mfa/verify")
+async def second_step_verify(
+    body: MfaPasskeyVerify,
+    request: Request,
+    response: Response,
+    return_to: str | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Finish a password sign-in with one of the account's passkeys (#3162).
+
+    The same pending step as ``POST /auth/mfa/verify``, the same budget and
+    the same single-use guard: a token completes once, by either factor.
+    Answers ``{"redirect_url": ...}`` and sets the session cookie.
+    """
+    if not auth._session_manager:
+        raise AuthenticationError("Invalid or expired MFA session")
+    token = body.mfa_session_token
+    user_id = await asyncio.to_thread(auth._pending_user_id, token)
+    # One attempt from the shared budget before anything is checked; spent,
+    # this is 429 and the pending step stays as it is.
+    attempt = await asyncio.to_thread(auth._reserve_login_attempt, auth._account_rate_key(user_id))
+    verified = await asyncio.to_thread(auth._take_pending_fingerprint, token)
+    accepted_terms = await asyncio.to_thread(auth._take_mfa_accepted_terms, token)
+    try:
+        binding = _step_key("challenge", token, user_id)
+        expected = await _consume(body.challenge, binding, _MFA_STATE)
+        account, _ = await _assertion(
+            db, body.credential, expected, owner=user_id, count_attempt=False
+        )
+        # Under the ``users`` lock: a password or TOTP change committed since
+        # the first step shows here; one still in progress waits, then sweeps
+        # the session written below.
+        current = credential_fingerprint(account.password_hash, account.mfa_generation)
+        if current is None or not hmac.compare_digest(current, verified):
+            raise AuthenticationError("Password changed since the first step")
+    except AuthenticationError:
+        await db.rollback()
+        auth._refuse_second_factor(
+            user_id, token, request, attempt, "Passkey not accepted. Please sign in again."
+        )
+    await asyncio.to_thread(auth._session_manager._redis.delete, f"mfa_pending:{token}")
+    # Write the session while the credential and user are still locked, as the
+    # passkey sign-in does: a passkey removal or a password write waits for it.
+    sid = await auth._create_password_session(
+        account.user_id, account.email, account.name, account.role, account.picture, amr="pwd+mfa"
+    )
+    try:
+        # Commit first: the completion stamps ``last_login_at`` in another
+        # database session, which would wait on this one's row lock.
+        await db.commit()
+        if not await auth._complete_password_sign_in(account.user_id, account.email, sid):
+            raise AuthenticationError("Sign in again", status_code=503, error_code="AUTH-307")
+        await asyncio.to_thread(auth._clear_login_failures, auth._account_rate_key(account.user_id))
+        await _clear_sign_in_attempts(account.user_id)
+        await auth._record_terms_acceptance(
+            email=account.email,
+            user_id=account.user_id,
+            accepted_terms=accepted_terms,
+            source="password",
+            request=request,
+        )
+        auth._set_session_cookie(response, sid)
+        await note_browser_sign_in(
+            request, response, user_id=account.user_id, sign_in_method="Password"
+        )
+    except BaseException:
+        auth._session_manager.delete_session(sid)
         raise
     return {"redirect_url": auth._safe_redirect_url(return_to)}
 
