@@ -25,6 +25,7 @@ import pytest
 
 from api.routes import auth as auth_routes
 from auth.password import hash_password
+from auth.sign_in_policy import SignInPlan
 from models.auth import User, WebAuthnCredential
 from tests.redis_fake_ops import SessionFakeOps
 
@@ -108,10 +109,10 @@ class TestPlan:
     @pytest.mark.asyncio
     async def test_no_totp_needs_no_step_and_no_database(self, monkeypatch):
         _no_database(monkeypatch)
-        assert await auth_routes._second_factor_plan(_user()) == []
+        assert (await auth_routes._second_factor_plan(_user())).methods == []
         # A secret without the switch, or the switch without a secret, is no TOTP.
-        assert await auth_routes._second_factor_plan(_user(totp_secret="enc")) == []
-        assert await auth_routes._second_factor_plan(_user(totp_enabled=True)) == []
+        assert (await auth_routes._second_factor_plan(_user(totp_secret="enc"))).methods == []
+        assert (await auth_routes._second_factor_plan(_user(totp_enabled=True))).methods == []
 
     @pytest.mark.asyncio
     async def test_totp_and_a_passkey_offer_both(self, db_session, monkeypatch):
@@ -129,7 +130,7 @@ class TestPlan:
             yield db_session
 
         monkeypatch.setattr(auth_routes, "get_db", _db)
-        assert await auth_routes._second_factor_plan(user) == ["totp"]
+        assert (await auth_routes._second_factor_plan(user)).methods == ["totp"]
 
         db_session.add(
             WebAuthnCredential(
@@ -145,7 +146,7 @@ class TestPlan:
             )
         )
         await db_session.commit()
-        assert await auth_routes._second_factor_plan(user) == ["totp", "passkey"]
+        assert (await auth_routes._second_factor_plan(user)).methods == ["totp", "passkey"]
 
     @pytest.mark.asyncio
     async def test_a_row_gone_meanwhile_still_stops_at_the_step(self, monkeypatch):
@@ -157,7 +158,7 @@ class TestPlan:
 
         monkeypatch.setattr(auth_routes, "get_db", _gen)
         user = _user(totp_enabled=True, totp_secret="enc")
-        assert await auth_routes._second_factor_plan(user) == ["totp"]
+        assert (await auth_routes._second_factor_plan(user)).methods == ["totp"]
 
 
 class TestLoginBody:
@@ -193,7 +194,9 @@ class TestLoginBody:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("methods", [["totp"], ["totp", "passkey"]])
     async def test_the_pending_step_names_its_methods(self, monkeypatch, redis, signed_in, methods):
-        monkeypatch.setattr(auth_routes, "_second_factor_plan", AsyncMock(return_value=methods))
+        monkeypatch.setattr(
+            auth_routes, "_second_factor_plan", AsyncMock(return_value=SignInPlan(methods))
+        )
         user = _user(totp_enabled=True, totp_secret="enc")
         result = await _login(monkeypatch, user)
 
@@ -218,7 +221,7 @@ class TestLoginBody:
     async def test_the_plan_is_asked_after_the_password_is_checked(
         self, monkeypatch, redis, signed_in
     ):
-        plan = AsyncMock(return_value=[])
+        plan = AsyncMock(return_value=SignInPlan([]))
         monkeypatch.setattr(auth_routes, "_second_factor_plan", plan)
         monkeypatch.setattr(
             auth_routes, "resolve_password_login_user", AsyncMock(return_value=_user())
@@ -233,7 +236,9 @@ class TestSecondStepMethod:
     @pytest.mark.asyncio
     async def test_the_totp_step_opens_a_pwd_mfa_session(self, monkeypatch, redis, signed_in):
         user = _user(totp_enabled=True, totp_secret="enc")
-        monkeypatch.setattr(auth_routes, "_second_factor_plan", AsyncMock(return_value=["totp"]))
+        monkeypatch.setattr(
+            auth_routes, "_second_factor_plan", AsyncMock(return_value=SignInPlan(["totp"]))
+        )
         lookup = MagicMock()
         lookup.scalar_one_or_none.return_value = user
         db = MagicMock()

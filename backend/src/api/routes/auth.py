@@ -66,7 +66,13 @@ from auth.session import (
     browser_cookie_attrs,
     set_session_manager,
 )
-from auth.sign_in_policy import SecondStepMethod, load_account_state, second_step_methods
+from auth.sign_in_policy import (
+    SecondStepMethod,
+    SignInPlan,
+    enforcement_mode,
+    load_account_state,
+    sign_in_plan,
+)
 from auth.totp import verify_totp
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
 from config.settings import TERMS_VERSION_RE
@@ -3891,22 +3897,34 @@ def _refuse_second_factor(
     raise AuthenticationError(message)
 
 
-async def _second_factor_plan(user: User) -> list[SecondStepMethod]:
-    """The second step a verified password sign-in stops at, or ``[]`` for none (#3162).
+async def _second_factor_plan(user: User) -> SignInPlan:
+    """The second step a verified password sign-in stops at (#3162).
 
     An account with TOTP switched on stops at a pending step, as it always
-    has; the step also accepts a passkey when the account has one. Without
-    TOTP there is no step and no database read: the sign-in is exactly what
-    it was. With TOTP the passkey is probed in one statement. Should the row
-    be gone by then, the step is still the TOTP one (the next request finds
-    no account and refuses).
+    has; the step also accepts a passkey when the account has one. With
+    ``REQUIRE_MFA_FOR_PASSWORD`` on, an account it covers whose only factor
+    is a passkey stops at the passkey step, and one without a factor gets
+    its session with ``enrolment_required`` (the gate holds it). See
+    ``sign_in_policy.sign_in_plan`` for the table.
+
+    With the mode ``off`` and no TOTP there is no step and no database read:
+    the sign-in is exactly what it was. Otherwise one statement. Should the
+    row be gone by then, an account that had TOTP still stops at the TOTP
+    step (the next request finds no account and refuses).
     """
-    if not (user.totp_enabled and user.totp_secret):
-        return []
+    mode = enforcement_mode()
+    had_totp = bool(user.totp_enabled and user.totp_secret)
+    if mode == "off" and not had_totp:
+        return SignInPlan([])
     async with asynccontextmanager(get_db)() as db:
-        state = await load_account_state(db, user.user_id)
-    methods = second_step_methods(state) if state is not None else []
-    return methods or ["totp"]
+        state = await load_account_state(db, user.user_id, mode)
+    if state is None:
+        return SignInPlan(["totp"] if had_totp else [])
+    plan = sign_in_plan(mode, state)
+    if had_totp and not plan.methods:
+        # TOTP was switched off between the lookup and this read: keep the step.
+        return SignInPlan(["totp"])
+    return plan
 
 
 async def _password_still_current(user_id: str, fingerprint: str | None) -> bool:
@@ -4049,8 +4067,8 @@ async def password_login(
     # MFA check. The budget is NOT cleared here: the second factor draws on it
     # (see ``_refuse_second_factor``), and a correct password must not refill
     # it — someone who has the password would otherwise get unlimited guesses.
-    methods = await _second_factor_plan(user)
-    if methods:
+    plan = await _second_factor_plan(user)
+    if plan.methods:
         mfa_token = secrets.token_urlsafe(32)
         _session_manager._redis.setex(f"mfa_pending:{mfa_token}", 300, user.user_id)
         # #1809: the second step re-checks the password this step verified.
@@ -4060,7 +4078,7 @@ async def password_login(
         _remember_mfa_accepted_terms(mfa_token, body.accepted_terms)
 
         return PasswordLoginStep(
-            success=True, mfa_required=True, mfa_session_token=mfa_token, mfa_methods=methods
+            success=True, mfa_required=True, mfa_session_token=mfa_token, mfa_methods=plan.methods
         )
 
     # No MFA — create session. The budget is cleared only once the sign-in

@@ -1947,6 +1947,44 @@ class ProviderLinkWrongBrowserError(MemoryCloudException):
         super().__init__(message, status_code=403, error_code="AUTH-310")
 
 
+class MfaEnrolmentRequiredError(MemoryCloudException):
+    """The account must set up a second step before anything else (403, #3162).
+
+    ``REQUIRE_MFA_FOR_PASSWORD`` covers the account and it has neither TOTP
+    nor a passkey: the session can reach the set-up routes only. 403 rather
+    than 401: the session is valid, and web clients treat a 401 as "signed
+    out".
+    """
+
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "warning"
+
+    def __init__(
+        self,
+        message: str = (
+            "This deployment requires a second sign-in step. Set up an authenticator "
+            "app or a passkey to continue"
+        ),
+    ) -> None:
+        super().__init__(message, status_code=403, error_code="AUTH-311")
+
+
+class SignInAgainRequiredError(MemoryCloudException):
+    """The session must be opened again with the second step (401, #3162).
+
+    ``REQUIRE_MFA_FOR_PASSWORD`` covers the account, it has a second step, and
+    this session was not opened with it. The session is not deleted (it may
+    hold other accounts); the next sign-in replaces it.
+    """
+
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "warning"
+
+    def __init__(
+        self,
+        message: str = "Sign in again with your second step to continue",
+    ) -> None:
+        super().__init__(message, status_code=401, error_code="AUTH-313")
+
+
 class ErasureTokenInvalidError(MemoryCloudException):
     """Confirmation token is missing, expired, or does not match (400)."""
 
