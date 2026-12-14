@@ -990,6 +990,10 @@ AUDIT_SUBJECT_METADATA_KEYS = (
     "demoted_by",
     # ``beta_invite.redeemed`` on the invitee's row (#1581).
     "inviter_user_id",
+    # The member, invitation and member-key rows of
+    # ``audit_workspace_action`` (#1164, #3163): the member's id. Invitation
+    # rows hold an invitation id there, which never equals an account id.
+    "target",
 )
 # Subjects inside a list of objects: ``(list key, item key)``. The
 # ``signup_admitted`` row names each invitation's inviter (#2785).
