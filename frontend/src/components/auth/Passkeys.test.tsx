@@ -40,6 +40,11 @@ vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ user, refetchUser }),
 }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
+// #3162: the deployment's password switch (absent = on).
+let passwordLoginOff = false;
+vi.mock("@/hooks/useSystemFeatures", () => ({
+  usePasswordLoginOff: () => passwordLoginOff,
+}));
 vi.mock("@/lib/api/base", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/base")>()),
   apiClient: {
@@ -80,6 +85,7 @@ beforeEach(() => {
   user.auth_provider = "google";
   user.mfa_enforced = false;
   user.mfa_enabled = false;
+  passwordLoginOff = false;
   del.mockReset().mockResolvedValue(undefined);
   get.mockReset().mockResolvedValue([]);
   post.mockReset();
@@ -570,5 +576,39 @@ describe("with a second step required (#3162)", () => {
     get.mockResolvedValue(keyRows(1));
     await renderCard();
     expect(screen.queryByText("enforcedLastKey")).toBeNull();
+  });
+});
+
+describe("password sign-in switched off (#3162)", () => {
+  beforeEach(() => {
+    user.has_password = false;
+    user.auth_provider = "github";
+    get.mockResolvedValue(keyRows(1));
+    passwordLoginOff = true;
+  });
+
+  it("offers no set-up link on either card and says to add another passkey", async () => {
+    render(
+      <>
+        <PasskeySettings onAvailabilityChange={vi.fn()} />
+        <PasswordSettings />
+      </>,
+    );
+    const remove = await screen.findByRole("button", { name: "remove" });
+    expect(remove).toHaveAccessibleDescription("onlyKeyAddAnother");
+    await screen.findByText("passwordSettings.loginOff");
+    expect(screen.queryByRole("button", { name: "setupPassword" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "passwordSettings.setupButton" }),
+    ).toBeNull();
+    expect(setupRequest).not.toHaveBeenCalled();
+  });
+
+  it("keeps the set-up link while the switch is on", async () => {
+    passwordLoginOff = false;
+    render(<PasskeySettings onAvailabilityChange={vi.fn()} />);
+    expect(
+      await screen.findByRole("button", { name: "setupPassword" }),
+    ).toBeEnabled();
   });
 });

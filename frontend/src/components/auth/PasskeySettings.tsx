@@ -6,6 +6,7 @@ import { startAddAccount } from "@/hooks/useAccountSwitcher";
 import { useAuth } from "@/contexts/AuthContext";
 import { hasPasswordSignIn } from "@/lib/auth/auth";
 import { usePasswordSetup, type PasswordSetup } from "@/hooks/usePasswordSetup";
+import { usePasswordLoginOff } from "@/hooks/useSystemFeatures";
 import { apiClient, ApiError } from "@/lib/api/base";
 import {
   listPasskeys,
@@ -48,6 +49,9 @@ export default function PasskeySettings({
   const localSetup = usePasswordSetup(user?.id);
   const setup = passwordSetup ?? localSetup;
   const setupEmail = setup.state;
+  // #3162: with password sign-in switched off no set-up link is offered; the
+  // card says to add another passkey instead.
+  const passwordLoginOff = usePasswordLoginOff();
   useEffect(() => {
     if (typeof PublicKeyCredential === "undefined" || !user?.id) return;
     setSupported(true);
@@ -77,7 +81,9 @@ export default function PasskeySettings({
   }, [keys.length, ready, onAvailabilityChange]);
   const hasPassword = hasPasswordSignIn(user);
   const canSetUpByEmail = Boolean(
-    user?.email && !user.email.toLowerCase().endsWith("@local"),
+    !passwordLoginOff &&
+      user?.email &&
+      !user.email.toLowerCase().endsWith("@local"),
   );
   const needsRemovalMethod = !hasPassword && keys.length === 1;
   if (!supported) return null;

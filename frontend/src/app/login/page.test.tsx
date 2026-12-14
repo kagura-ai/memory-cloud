@@ -952,6 +952,19 @@ describe("LoginPage password sign-in entry (#1677)", () => {
     expect(screen.queryByLabelText("loginId")).toBeNull();
   });
 
+  it("hides the toggle while password sign-in is switched off (#3162)", async () => {
+    mockGetAuthConfig.mockResolvedValue({
+      password_login_enabled: false,
+      google_oauth_enabled: true,
+      github_oauth_enabled: false,
+    });
+    renderLogin();
+
+    await screen.findByRole("button", { name: /continueWithGoogle/ });
+    expect(screen.queryByRole("button", { name: "passwordLogin" })).toBeNull();
+    expect(screen.queryByLabelText("loginId")).toBeNull();
+  });
+
   it("names the entry by sign-in method in both catalogs", () => {
     expect(en.login.passwordLogin).toBe("Sign in with password");
     expect(ja.login.passwordLogin).toBe("パスワードでログイン");
