@@ -174,19 +174,69 @@ describe("MfaEnrolmentBoundary", () => {
   });
 
   it.each([
-    [[], "all"],
+    ["no other account", []],
     [
+      "another account",
       [
         { user_id: "u-held", email: "held@example.test", name: "Held", is_active: true },
         { user_id: "u-other", email: "o@example.test", name: "Other", is_active: false },
       ],
-      "current",
     ],
-  ])("signs out with the right scope", (list, scope) => {
+  ])("signs out of the held account only (%s)", (_label, list) => {
+    // The list is empty until it loads, and when it failed to: the backend
+    // ends the session when the active account is the last one.
     accounts.value = list;
     const harness = renderGate(HELD);
     fireEvent.click(screen.getByRole("button", { name: "signOut" }));
-    expect(harness.auth.logout).toHaveBeenCalledWith(scope);
+    expect(harness.auth.logout).toHaveBeenCalledWith("current");
+  });
+
+  it("lets /login render after Sign out removed the last account", async () => {
+    const harness: Harness = renderGate(HELD, {
+      // As AuthProvider.logout: the user turns null, then /login is pushed.
+      logout: vi.fn(async () => {
+        harness.setUser(null);
+        pathname.value = "/login";
+      }),
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "signOut" }));
+    });
+    expect(screen.getByText("the page")).toBeInTheDocument();
+    expect(screen.queryByText("title")).toBeNull();
+  });
+
+  it("lets /login render after Sign in again", async () => {
+    let finish: () => void = () => {};
+    const harness: Harness = renderGate(HELD, {
+      signInAgain: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = () => {
+              pathname.value = "/login";
+              resolve();
+            };
+          }),
+      ),
+    });
+    harness.setUser(null);
+    fireEvent.click(screen.getByRole("button", { name: "signInAgain" }));
+    // Still held while it runs (the recovery codes may be on screen), and
+    // neither exit can be pressed twice.
+    expect(screen.getByTestId("totp-card")).toHaveTextContent("totp:u-held");
+    expect(screen.getByRole("button", { name: "signInAgain" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "signOut" })).toBeDisabled();
+    await act(async () => finish());
+    expect(screen.getByText("the page")).toBeInTheDocument();
+  });
+
+  it("stays latched when a sign-out leaves the held account signed in", async () => {
+    // session_ended false reloads the document; until then the user is unchanged.
+    renderGate(HELD);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "signOut" }));
+    });
+    expect(screen.queryByText("the page")).toBeNull();
   });
 
   it("offers the other accounts of the browser session", () => {

@@ -13,6 +13,9 @@
  *
  * Once shown it latches until Continue, which is enabled when a re-read user
  * no longer has the flag; the page then mounts with its original URL. The
+ * explicit exits, Sign out and Sign in again, release it once they finish:
+ * by then the user is gone and `/login` was pushed, so the form renders
+ * (a sign-out that kept the account reloads the document instead). The
  * cards are rendered inside a nested provider whose user is the last one
  * seen: if the server then asks this session to sign in again (its upgrade
  * after the set-up could not be written), the live user turns null and
@@ -103,6 +106,7 @@ export function MfaEnrolmentBoundary({ children }: { children: ReactNode }) {
     <EnrolmentGate
       lastUser={auth.user ?? lastUser}
       onContinue={() => setLatched(false)}
+      onLeave={() => setLatched(false)}
     />
   );
 }
@@ -110,9 +114,12 @@ export function MfaEnrolmentBoundary({ children }: { children: ReactNode }) {
 function EnrolmentGate({
   lastUser,
   onContinue,
+  onLeave,
 }: {
   lastUser: User | null;
   onContinue: () => void;
+  /** Called once Sign out or Sign in again has finished. */
+  onLeave: () => void;
 }) {
   const t = useTranslations("mfaGate");
   const auth = useAuth();
@@ -125,6 +132,20 @@ function EnrolmentGate({
     isAuthenticated: (live ?? lastUser) !== null,
   };
   const others = accounts.length > 1;
+  const [leaving, setLeaving] = useState(false);
+
+  // An explicit exit: one at a time, and the latch is released only after it
+  // finished (the recovery codes stay on screen until then).
+  async function leave(exit: () => Promise<void>) {
+    if (leaving) return;
+    setLeaving(true);
+    try {
+      await exit();
+    } finally {
+      setLeaving(false);
+      onLeave();
+    }
+  }
 
   useEffect(() => {
     void refresh();
@@ -149,7 +170,12 @@ function EnrolmentGate({
         <Card>
           <CardContent className="space-y-3 pt-6">
             <p role="status">{t("setUpSignInAgain")}</p>
-            <Button onClick={() => void auth.signInAgain()}>{t("signInAgain")}</Button>
+            <Button
+              disabled={leaving}
+              onClick={() => void leave(auth.signInAgain)}
+            >
+              {t("signInAgain")}
+            </Button>
           </CardContent>
         </Card>
       ) : (
@@ -192,9 +218,12 @@ function EnrolmentGate({
         <Button disabled={!cleared} onClick={onContinue}>
           {t("continue")}
         </Button>
+        {/* Always this account only: the account list may be empty (loading
+            or failed), and the backend ends the session with the last one. */}
         <Button
           variant="outline"
-          onClick={() => void auth.logout(others ? "current" : "all")}
+          disabled={leaving}
+          onClick={() => void leave(() => auth.logout("current"))}
         >
           {t("signOut")}
         </Button>
