@@ -437,6 +437,11 @@ async def _emit_for_person(
     principal = get_history_principal()
     if principal.kind not in PERSON_PRINCIPAL_KINDS or not user_id:
         return
+    # As on the agent branch: a row with no target workspace is dropped
+    # rather than guessed. The account's current workspace is the fallback
+    # for rows attributed to the caller (deny rows, D5) only.
+    if workspace_id is None and not attribute_to_caller:
+        return
 
     from api.correlation import get_correlation
 

@@ -282,7 +282,9 @@ and no session ref is computed by the authentication adapters.
   jobs and unknown principals write nothing.
 - **Caller scope (deny rows).** A deny row is attributed to the caller's scope, never the
   target's: the agent key's workspace; for a person the bound workspace, else the
-  account's current workspace; with none of them no row is written.
+  account's current workspace; with none of them no row is written. Any other person
+  row with no target workspace is dropped, as on the agent path, never written in the
+  current workspace.
 - **Query hash.** A person's row hashes the query per account
   (`HMAC("kagura-mae-q:v2:" + user_id + NUL + query)`), so hashes do not correlate across
   accounts. Agent rows keep the deployment-keyed hash.
@@ -434,7 +436,8 @@ with the P1 policy design.
       UPDATE OR DELETE trigger precedent)
 - [x] Data-boundary classification + erasure lane: `OPERATIONAL_TABLES` classification in
       the creating PRs (CI-enforced by `test_derived_layer_boundary.py`); append-only
-      trigger carve-out limited to `(user_id, session_id, run_id, event_metadata)`;
+      trigger carve-out limited to `(user_id, session_id, run_id, event_metadata,
+      auth_session_ref)` (the fifth since `f82_3165`);
       pseudonymize/scrub pass for erased subjects via the existing
       `account_erasure_service` `_pseudonymize_field` lane
 - [x] Deny-logging layer: CSO review of the existence-oracle concern completed against the

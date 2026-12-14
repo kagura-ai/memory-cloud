@@ -129,6 +129,25 @@ class TestPersonPopulation:
             await _emit(operation=operation, outcome=outcome)
         assert recorder.await_count == (1 if written else 0)
 
+    @pytest.mark.asyncio
+    async def test_unscoped_row_not_attributed_to_the_caller_writes_nothing(self):
+        # Like the agent branch: no target workspace and no deny attribution
+        # → no row, never the account's current workspace by guess.
+        set_history_principal("session", session_ref="u" * 32)
+        with ExitStack() as stack:
+            recorder = _emit_patches(stack)
+            await _emit(operation="forget", workspace_id=None, context_id=None)
+        recorder.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_unscoped_deny_attributed_to_the_caller_is_written(self):
+        set_history_principal("session", session_ref="u" * 32)
+        with ExitStack() as stack:
+            recorder = _emit_patches(stack)
+            await _emit(outcome="denied", workspace_id=None, attribute_to_caller=True)
+        assert recorder.await_count == 1
+        assert recorder.await_args.kwargs["workspace_id"] is None
+
 
 class TestFieldMapping:
     @pytest.mark.asyncio
