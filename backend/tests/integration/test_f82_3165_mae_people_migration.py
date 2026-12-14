@@ -8,9 +8,10 @@
    INSERT that names none of the new columns, and its four-column erasure
    UPDATE;
 3. downgrade keeps the four columns and their data, restores the
-   four-column function, and leaves the restored CHECK ``NOT VALID`` while an
-   ``export`` row exists; erasure by the previous release then leaves
-   ``auth_session_ref`` set (the documented residual);
+   four-column function, and keeps the wider CHECK (with ``'export'``) while
+   an ``export`` row exists, so the previous release's erasure UPDATE still
+   passes the CHECK on that row; erasure then leaves ``auth_session_ref`` set
+   (the documented residual);
 4. upgrade, downgrade, upgrade is idempotent.
 
 The rows are left in place: the next run's ``_reset_alembic_state()`` drops
@@ -146,8 +147,8 @@ def test_f82_round_trip() -> None:
                 )
             conn.rollback()
 
-        # Downgrade with an export row present: columns and rows kept, CHECK
-        # restored NOT VALID, four-column function back.
+        # Downgrade with an export row present: columns and rows kept, the
+        # wider CHECK kept (validated), four-column function back.
         _downgrade_to(PRIOR)
         with engine.connect() as conn:
             assert set(NEW_COLUMNS) <= set(_columns(conn))
@@ -158,8 +159,25 @@ def test_f82_round_trip() -> None:
                 {"u": uid},
             ).one()
             assert tuple(kept) == ("export", "akey_x")
-            assert "'export'" not in _mae_check(conn)
-            assert _mae_check_validated(conn) is False
+            assert "'export'" in _mae_check(conn)
+            assert _mae_check_validated(conn) is True
+
+            # The previous release erases the account that has the export
+            # row: a NOT VALID CHECK without 'export' would refuse this UPDATE.
+            export_pseudo = "e" * 64
+            assert (
+                conn.execute(text(_OLD_ERASURE), {"pseudo": export_pseudo, "uid": uid}).rowcount
+                == 1
+            )
+            conn.commit()
+            erased_export = conn.execute(
+                text(
+                    "SELECT operation, auth_session_ref FROM memory_access_events "
+                    "WHERE user_id = :p"
+                ),
+                {"p": export_pseudo},
+            ).one()
+            assert tuple(erased_export) == ("export", "a" * 32)  # the residual
 
             # Erasure by the previous release on the downgraded function: it
             # succeeds and leaves auth_session_ref set (the residual).

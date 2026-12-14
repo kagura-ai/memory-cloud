@@ -59,7 +59,7 @@ cited by RFC line number.
 |---|---|---|
 | D25 — separate table, unlimited v1 retention, explicit trigger | `memory_access_events` is quota-invisible by construction (never counted by `usage_stats` consumers). v1 has no partitioning and no TTL; the escalation trigger is **100M rows or 12 months of P0 traffic, whichever first**, documented in the model docstring. Monthly range partitioning on `occurred_at` is the pre-designated additive escalation response; the final partitioning-vs-TTL call needs production data. No sampling, ever — an audit lane that samples is not an audit lane. | docstring-trigger pattern: `backend/src/models/llm_call_log.py` ("Out of scope" section — 100M-row escalation note); quota-invisibility rationale: `ContextReadAttribution` in `backend/src/models/auth.py` |
 | D34 — audited population | P0 writes rows **only for requests carrying verified agent identity** (credential-bound `agent_id` or verified baggage claim, incl. shadow-mode `would_deny`). Volume scales with *agent adoption*, not total traffic. Auditing unbound traffic is a P1 extension behind a deployment setting, default off — and it **must re-open this plan's sizing before it can flip on**. | — |
-| D22 — append-only trigger with a narrow carve-out | A `BEFORE UPDATE OR DELETE` trigger blocks all DELETEs and blocks any UPDATE touching a column other than `user_id`, `session_id`, `run_id`, `event_metadata`. The carve-out exists solely so GDPR/APPI erasure can pseudonymize and scrub. No HMAC chain in P0. | trigger tier: `secret_access_log_append_only` + `secret_access_log_no_truncate` in `backend/alembic/versions/e50_1128_secret_store.py` |
+| D22 — append-only trigger with a narrow carve-out | A `BEFORE UPDATE OR DELETE` trigger blocks all DELETEs and blocks any UPDATE touching a column other than `user_id`, `session_id`, `run_id`, `event_metadata`, `auth_session_ref` (the fifth since `f82_3165_mae_people`). The carve-out exists solely so GDPR/APPI erasure can pseudonymize and scrub. No HMAC chain in P0. | trigger tier: `secret_access_log_append_only` + `secret_access_log_no_truncate` in `backend/alembic/versions/e50_1128_secret_store.py` |
 | D23 — erasure = pseudonymize-and-keep | Account erasure never deletes audit rows; it rewrites `user_id` (salted hash via `audit_pseudo_salt`), pseudonymizes `session_id`/`run_id`, and scrubs `event_metadata`. | `_pseudonymize_field` / `_pseudonymize_audit_logs` in `backend/src/services/account_erasure_service.py`; `audit_pseudo_salt` in `backend/src/config/settings.py` |
 | D21 — no FKs; the trail survives entity deletion | Rows outlive agents/contexts/keys, so nothing cascades; the table joins the erasure story explicitly instead. | survives-deletion posture: `SecretAccessLog` in `backend/src/models/secrets.py` |
 | D24 — writer is fail-open in P0 | The event writer runs on an independent session and swallows write failures with a structured warning (validation errors still raise). Consequence for this plan: brief maintenance locks degrade audit coverage, not user-facing requests. | closest posture precedent: `backend/src/services/llm_call_log_writer.py` — it swallows write failures with a structured warning when callers pass `fail_on_error=False` (validation errors always raise) and uses an injected session; the P0-5 writer strengthens this to always-fail-open on an independent session per D24 |
@@ -316,8 +316,10 @@ is re-opened. Concretely, before flipping the setting:
   escalation migration chains from the then-current head — revision ids ≤ 32 chars, linear
   chain, symmetric downgrade.
 - **Exception to the symmetric downgrade: `f82_3165_mae_people` (#3165).** Its downgrade
-  restores the four-column trigger function and the previous operation CHECK (`NOT VALID`
-  while an `export` row exists) but **keeps the four columns it added**
+  restores the four-column trigger function and the previous operation CHECK (only when no
+  `export` row exists; with one, the wider CHECK stays, because even a `NOT VALID` CHECK
+  is enforced on every UPDATE and would refuse the previous release's erasure of that row;
+  the previous release never writes `export`) but **keeps the four columns it added**
   (`credential_id`, `client_id`, `auth_session_ref`, `context_private`) and their data: the
   table is append-only, and the previous release ignores extra nullable columns. An erasure
   run by the previous release on the downgraded function leaves `auth_session_ref` set on
@@ -348,7 +350,7 @@ is re-opened. Concretely, before flipping the setting:
       basis is re-sized behind a normative gate before the P1 unbound-traffic audit
       extension may be enabled
 - [x] **Retention interplay with the erasure pseudonymize/scrub lane fixed**: the append-only
-      trigger carve-out (`user_id`, `session_id`, `run_id`, `event_metadata`) is reserved for
+      trigger carve-out (`user_id`, `session_id`, `run_id`, `event_metadata`, `auth_session_ref`) is reserved for
       the erasure lane; bulk removal happens only via partition detach/drop or the
       narrowly-amended trigger expiry predicate — never row UPDATEs outside the carve-out,
       never TRUNCATE, never trigger disablement

@@ -34,10 +34,14 @@ Re-runnable: ``ADD COLUMN IF NOT EXISTS``, ``DROP CONSTRAINT IF EXISTS`` and
 ``CREATE OR REPLACE FUNCTION``.
 
 Downgrade checks the floors below it first
-(``db.migration_helpers.check_downgrade_floors``), restores the four-column
-function and the previous operation CHECK ``NOT VALID``, and VALIDATEs that
-CHECK only when no ``export`` row exists (the table is append-only, so such a
-row is kept). **The four columns and their data are kept**: rows are never
+(``db.migration_helpers.check_downgrade_floors``) and restores the
+four-column function. The previous operation CHECK is restored (``NOT VALID``,
+then VALIDATE) only when no ``export`` row exists. With one, the wider CHECK
+stays: the table is append-only, so the row is kept, and a narrower CHECK even
+``NOT VALID`` is enforced on every UPDATE, which would refuse the previous
+release's erasure UPDATE on that row. The previous release never writes
+``export``, so the wider CHECK costs it nothing. **The four columns and their
+data are kept**: rows are never
 rewritten, and the previous release ignores extra nullable columns. This is
 the one exception to the retention plan's symmetric-downgrade rule
 (``docs/ops/memory-access-events-retention.md``, "Migration reality notes").
@@ -139,12 +143,13 @@ def upgrade() -> None:
 def downgrade() -> None:
     check_downgrade_floors()
     op.execute(sa.text(_function(_OLD_CARVE_OUT, "user_id, session_id, run_id, event_metadata")))
-    _set_check(_OLD_CHECK)
     leftover = (
         op.get_bind()
         .execute(sa.text("SELECT 1 FROM memory_access_events WHERE operation = 'export' LIMIT 1"))
         .first()
     )
     if leftover is None:
+        _set_check(_OLD_CHECK)
         validate_constraint(_TABLE, "valid_mae_operation")
+    # Else the wider CHECK stays, so erasure can still UPDATE an export row.
     # The four columns and their data are kept (see the module docstring).
