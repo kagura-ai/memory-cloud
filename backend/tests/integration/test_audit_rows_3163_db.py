@@ -193,6 +193,8 @@ async def test_a_refused_add_writes_no_row(world, maker) -> None:
                     actor=ADMIN,
                 )
             except ValueError:
+                # The second add of the same subject is refused: that refusal
+                # is the case under test, and it must leave no row.
                 pass
     rows = await world.rows(SIGNUP_ALLOWLIST_ADDED_ACTION)
     assert len(rows) == 1
