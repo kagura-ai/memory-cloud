@@ -111,10 +111,12 @@ async def world(async_engine) -> AsyncIterator[World]:
                 delete(MemoryAccessEvent).where(MemoryAccessEvent.workspace_id == world.ws)
             )
             await s.execute(text("ALTER TABLE memory_access_events ENABLE TRIGGER USER"))
+            # The function stays: on a schema alembic built, the migration's
+            # triggers depend on it (DROP FUNCTION would fail and roll this
+            # cleanup back), and its body is the head one anyway.
             await s.execute(
                 text("DROP TRIGGER IF EXISTS mae_test_no_mutate ON memory_access_events")
             )
-            await s.execute(text("DROP FUNCTION IF EXISTS memory_access_events_append_only()"))
             await s.commit()
             await s.execute(
                 text("UPDATE users SET current_workspace_id = NULL WHERE user_id = :u"), {"u": user}
@@ -285,14 +287,26 @@ async def test_erasure_scrubs_the_session_ref_and_keeps_the_rest(world: World) -
                 event_metadata={"access": "read"},
             )
         )
+        # The head (five-column) body, whichever schema this is. create_all
+        # installs no trigger: add one then; on an alembic-built schema the
+        # migration's trigger already calls this function.
         await s.execute(text(_FIVE_COLUMN_FUNCTION))
-        await s.execute(
-            text(
-                "CREATE TRIGGER mae_test_no_mutate BEFORE UPDATE OR DELETE "
-                "ON memory_access_events FOR EACH ROW "
-                "EXECUTE FUNCTION memory_access_events_append_only()"
+        migration_trigger = (
+            await s.execute(
+                text(
+                    "SELECT 1 FROM pg_trigger WHERE tgname = 'memory_access_events_no_mutate' "
+                    "AND tgrelid = 'memory_access_events'::regclass"
+                )
             )
-        )
+        ).first()
+        if migration_trigger is None:
+            await s.execute(
+                text(
+                    "CREATE TRIGGER mae_test_no_mutate BEFORE UPDATE OR DELETE "
+                    "ON memory_access_events FOR EACH ROW "
+                    "EXECUTE FUNCTION memory_access_events_append_only()"
+                )
+            )
         await s.commit()
         service = AccountErasureService(s)
         assert await service._erase_memory_access_events(world.user) == 1
