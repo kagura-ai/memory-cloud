@@ -41,7 +41,8 @@
       "limitReached": "You have reached the passkey limit. Remove a passkey you no longer use, then add the new one.",
       "changed": "Your passkeys changed in another tab or on another device. Review the list and try again. If the list cannot refresh, reload the page.",
       "load": "Could not load your passkeys. Reload the page to try again."
-    }
+    },
+    "enforcedLastKey": "A second step is required on this deployment. If you remove this passkey, you will be asked to set one up again right away."
   },
   "gettingStarted": {
     "ownerEmpty": "Connect a client now, or create a private practice context below to save your first memory.",
@@ -251,7 +252,8 @@
     "leaveDescription": "This account will no longer own the private contexts of the accounts linked to it, nor they its. The other accounts stay linked to each other. Nothing is deleted.",
     "leaveSuccess": "This account left its linked accounts.",
     "leaveError": "Couldn't leave the linked accounts. Please try again.",
-    "leaveNotLinkedError": "This account is not linked any more."
+    "leaveNotLinkedError": "This account is not linked any more.",
+    "secondStepRequiredHint": "Switch to that account and set up a second step before linking it."
   },
   "common": {
     "save": "Save",
@@ -441,7 +443,8 @@
     "codeOrRecovery": "Authenticator or recovery code",
     "qr": "Authenticator setup QR code",
     "manual": "Manual setup key",
-    "error": "Could not update two-factor authentication."
+    "error": "Could not update two-factor authentication.",
+    "enforcedDisableHint": "A second step is required on this deployment. Unless the account has a passkey, you will be asked to set one up again right away."
   },
   "auth": {
     "signIn": "Sign In",
@@ -6114,5 +6117,24 @@
       "description": "See your workspace allowance, choose which workspaces to keep using, and manage suspended ones.",
       "open": "Open workspace management"
     }
+  },
+  "mfaGate": {
+    "title": "Set up a second sign-in step",
+    "explanation": "This deployment requires a second step for password sign-in. Set up an authenticator app or a passkey to continue.",
+    "continue": "Continue",
+    "continueHint": "Continue is available once your second step is set up.",
+    "signOut": "Sign out",
+    "switchTitle": "Other accounts in this browser",
+    "switchTo": "Switch to {account}",
+    "providerHint": "If you sign in with Google or GitHub and do not need the password, sign out, sign in with that provider, then remove the password here.",
+    "removePasswordTitle": "Remove your password",
+    "removePasswordHint": "You can sign in with Google or GitHub. Removing the password ends the second-step requirement for this account.",
+    "currentPassword": "Current password",
+    "removePassword": "Remove password",
+    "removePasswordWrong": "The password is not correct.",
+    "removePasswordError": "Could not remove the password.",
+    "setUpSignInAgain": "Your second step is set up. Sign in again to continue.",
+    "signInAgain": "Sign in again",
+    "heldAccountSignedOut": "The previous account had to sign in again with its second step, so it was signed out of this browser."
   }
 }

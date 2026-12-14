@@ -23,6 +23,8 @@ const {
     has_password: true,
     email: "user@example.org",
     auth_provider: "google",
+    mfa_enforced: false,
+    mfa_enabled: false,
   },
   del: vi.fn(),
   get: vi.fn(),
@@ -76,6 +78,8 @@ beforeEach(() => {
   user.has_password = true;
   user.email = "user@example.org";
   user.auth_provider = "google";
+  user.mfa_enforced = false;
+  user.mfa_enabled = false;
   del.mockReset().mockResolvedValue(undefined);
   get.mockReset().mockResolvedValue([]);
   post.mockReset();
@@ -535,5 +539,36 @@ describe("setting up a password from the passkey card (#2699)", () => {
       await screen.findByRole("button", { name: "setupPassword" }),
     );
     expect(await toastedError()).toBe("errors.changed");
+  });
+});
+
+describe("with a second step required (#3162)", () => {
+  it("says what removing the last passkey does, and re-reads the user after it", async () => {
+    user.mfa_enforced = true;
+    get.mockResolvedValue(keyRows(1));
+    await renderCard();
+    expect(screen.getByText("enforcedLastKey")).toBeInTheDocument();
+    typePassword("pw");
+    fireEvent.click(screen.getByRole("button", { name: "remove" }));
+    await waitFor(() => expect(refetchUser).toHaveBeenCalledTimes(1));
+    expect(del).toHaveBeenCalledTimes(1);
+  });
+
+  it("no line and no re-read while not required, or while TOTP remains", async () => {
+    get.mockResolvedValue(keyRows(1));
+    await renderCard();
+    expect(screen.queryByText("enforcedLastKey")).toBeNull();
+    typePassword("pw");
+    fireEvent.click(screen.getByRole("button", { name: "remove" }));
+    await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
+    expect(refetchUser).not.toHaveBeenCalled();
+  });
+
+  it("no line when TOTP stays on", async () => {
+    user.mfa_enforced = true;
+    user.mfa_enabled = true;
+    get.mockResolvedValue(keyRows(1));
+    await renderCard();
+    expect(screen.queryByText("enforcedLastKey")).toBeNull();
   });
 });
