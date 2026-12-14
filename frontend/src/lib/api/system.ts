@@ -142,6 +142,11 @@ export type SystemFeatures = Record<string, boolean> & {
    */
   provider_link_confirmation?: boolean;
   /**
+   * #3162: REQUIRE_MFA_FOR_PASSWORD is admins or all (the exact value is not
+   * published). Absent ⇒ off.
+   */
+  require_mfa_for_password?: boolean;
+  /**
    * #2918: owned workspaces over the allowance are suspended, and the account
    * page Workspace management is served. Absent ⇒ off.
    */

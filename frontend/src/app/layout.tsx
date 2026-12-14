@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { AuthProvider } from "@/contexts/AuthContext";
+import { MfaEnrolmentBoundary } from "@/components/auth/MfaEnrolmentBoundary";
 import { Toaster } from "sonner";
 import { Toaster as ShadcnToaster } from "@/components/ui/toaster";
 import { I18nProvider } from "@/i18n";
@@ -96,7 +97,9 @@ export default function RootLayout({
       </head>
       <body>
         <I18nProvider>
-          <AuthProvider>{children}</AuthProvider>
+          <AuthProvider>
+            <MfaEnrolmentBoundary>{children}</MfaEnrolmentBoundary>
+          </AuthProvider>
           <Toaster richColors position="top-right" />
           <ShadcnToaster />
         </I18nProvider>

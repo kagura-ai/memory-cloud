@@ -250,6 +250,10 @@ export default function PasskeySettings({
                       setKeys((items) =>
                         items.filter((item) => item.id !== key.id),
                       );
+                      // #3162: with a second step required here, the last
+                      // one removed brings the set-up page up at once; the
+                      // re-read user carries the flag.
+                      if (user?.mfa_enforced) void refetchUser();
                     })
                   }
                 >
@@ -259,6 +263,9 @@ export default function PasskeySettings({
             )}
           </div>
         ))}
+        {user?.mfa_enforced && !user.mfa_enabled && keys.length === 1 && (
+          <p className="text-sm">{t("enforcedLastKey")}</p>
+        )}
         {needsRemovalMethod ? (
           <p id="passkey-removal-help" className="text-sm">
             {t(canSetUpByEmail ? "onlyKeyRemoval" : "onlyKeyAddAnother")}
