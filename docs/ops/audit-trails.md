@@ -193,7 +193,9 @@ python -m src.cli.audit_export --trail access_events \
 - `--output FILE`: the event lines go there instead of stdout. With `--cursor`
   they are appended to FILE (which must end with a complete line); without it
   FILE must be missing or empty, so a fresh run never overwrites an earlier
-  export. A run refused for its arguments leaves FILE as it was.
+  export. FILE is never truncated, is created readable by its owner only, and
+  is locked for the run: a second run on the same FILE is refused while the
+  first one writes. A run refused for its arguments leaves FILE as it was.
 
 Each event line carries `"type": "event"` and a `cursor`, the position after
 that row. The closing line goes to stderr, so stdout stays pure JSON lines:

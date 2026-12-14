@@ -13,8 +13,9 @@ DATABASE_URL, AUDIT_HMAC_KEY), e.g. inside the API container::
 Event lines go to ``--output`` (default: stdout). A run with ``--cursor``
 appends to ``--output``; a run without one refuses a non-empty file, so a
 resume into the same file keeps the pages already exported (with stdout, resume
-with ``>>``). Everything that can refuse a run is checked before the file is
-opened.
+with ``>>``). The file is locked for the run: a second run on it is refused.
+Everything that can refuse a run is checked before the file is opened, and
+the file is never truncated.
 
 The closing line goes to stderr: ``{"type":"end","window_end":...,
 "next_cursor":...,"complete":...,"rows":...}``. ``window_end`` is the end actually exported: at most ``--to``,
@@ -35,7 +36,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fcntl
 import json
+import os
 import sys
 from contextlib import aclosing
 from datetime import UTC, datetime
@@ -100,29 +103,41 @@ class _OutputRefused(Exception):
 
 
 def _open_output(path: str, *, resume: bool) -> TextIO:
-    """Open ``--output`` without losing lines an earlier run wrote there.
+    """Open ``--output`` without losing lines an earlier or a concurrent run wrote there.
 
-    A resume (``--cursor``) appends, onto a file that ends with a complete line;
-    a fresh run writes only into a file that is missing or empty.
+    The file is opened for appending (created if missing, never truncated) and
+    locked for the run (an exclusive ``flock``, released when the file is
+    closed) before its size is read, so two runs cannot both find it empty. A
+    resume (``--cursor``) appends onto a file that ends with a complete line;
+    a fresh run writes only into a file that is empty.
     """
-    target = Path(path)
-    size = target.stat().st_size if target.is_file() else 0
-    if resume:
-        if size:
-            with target.open("rb") as existing:
-                existing.seek(-1, 2)
-                if existing.read(1) != b"\n":
-                    raise _OutputRefused(
-                        f"{path} does not end with a complete line: cut it after the last "
-                        "complete line and resume with that line's cursor"
-                    )
-        return target.open("a", encoding="utf-8")
-    if size:
-        raise _OutputRefused(
-            f"{path} is not empty: write a new export to a new file, or pass --cursor "
-            "to append to it"
-        )
-    return target.open("w", encoding="utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise _OutputRefused(
+                f"{path} is being written by another export: wait for it to finish"
+            ) from None
+        size = os.fstat(fd).st_size
+        if resume:
+            if size:
+                with open(path, "rb") as existing:
+                    existing.seek(-1, 2)
+                    if existing.read(1) != b"\n":
+                        raise _OutputRefused(
+                            f"{path} does not end with a complete line: cut it after the "
+                            "last complete line and resume with that line's cursor"
+                        )
+        elif size:
+            raise _OutputRefused(
+                f"{path} is not empty: write a new export to a new file, or pass --cursor "
+                "to append to it"
+            )
+        return os.fdopen(fd, "a", encoding="utf-8")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 async def export(

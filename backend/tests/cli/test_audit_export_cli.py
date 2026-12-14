@@ -295,6 +295,65 @@ class TestOutputFile:
         assert target.read_text() == written + '{"type":"ev'
         assert await _reads(maker, before) == []
 
+    async def test_run_refuses_a_file_another_export_writes(
+        self, maker: async_sessionmaker, day: datetime, tmp_path: Path
+    ) -> None:
+        """Two runs on one file: the second is refused and writes nothing."""
+        await _rows(maker, day, 2)
+        target = tmp_path / "audit.jsonl"
+        before = await _max_id(maker)
+        with cli._open_output(str(target), resume=False):
+            code, _, err = await _run([*_window_args(day), "--output", str(target)])
+        assert code == 2
+        assert "another export" in err
+        assert target.read_text() == ""
+        assert await _reads(maker, before) == []
+
+
+class TestOpenOutput:
+    """``--output`` is locked for the run before its size is read (PR #3181 review)."""
+
+    def test_second_fresh_open_of_a_missing_file_is_refused(self, tmp_path: Path) -> None:
+        target = tmp_path / "audit.jsonl"
+        with cli._open_output(str(target), resume=False) as first:
+            first.write("line\n")
+            first.flush()
+            with pytest.raises(cli._OutputRefused, match="another export"):
+                cli._open_output(str(target), resume=False)
+        assert target.read_text() == "line\n"
+
+    def test_resume_while_another_run_writes_is_refused(self, tmp_path: Path) -> None:
+        target = tmp_path / "audit.jsonl"
+        target.write_text("line\n")
+        with cli._open_output(str(target), resume=True):
+            with pytest.raises(cli._OutputRefused, match="another export"):
+                cli._open_output(str(target), resume=True)
+        assert target.read_text() == "line\n"
+
+    def test_lock_is_released_when_the_run_closes_the_file(self, tmp_path: Path) -> None:
+        target = tmp_path / "audit.jsonl"
+        with cli._open_output(str(target), resume=False) as first:
+            first.write("line\n")
+        with cli._open_output(str(target), resume=True) as second:
+            second.write("more\n")
+        assert target.read_text() == "line\nmore\n"
+
+    def test_fresh_open_never_truncates(self, tmp_path: Path) -> None:
+        """The size is read after the open: a file filled in between is refused, not emptied."""
+        target = tmp_path / "audit.jsonl"
+        target.write_text("")
+        real_open = cli.os.open
+
+        def filled_meanwhile(path: Any, flags: int, mode: int = 0o777) -> int:
+            fd = real_open(path, flags, mode)
+            Path(path).write_text("rows of another run\n")
+            return fd
+
+        with patch.object(cli.os, "open", filled_meanwhile):
+            with pytest.raises(cli._OutputRefused, match="not empty"):
+                cli._open_output(str(target), resume=False)
+        assert target.read_text() == "rows of another run\n"
+
 
 class TestExitCodes:
     async def test_bad_cursor_is_a_usage_error(
