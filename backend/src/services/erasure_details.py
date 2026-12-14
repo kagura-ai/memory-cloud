@@ -69,6 +69,14 @@ past erasures by pseudonym (#2243) share one definition:
   (``count_audit_mentions_kept``); rows an earlier run rewrote without a
   time bound (before v0.134.0) cannot be told apart any more and stay as
   they are.
+- #3168: the e-mail addresses at ``user_metadata`` keys
+  (``AUDIT_ADDRESS_METADATA_KEYS``: the address an admin acted under, by
+  ``held_at`` like ``user_email``; ``AUDIT_INVITEE_METADATA_KEYS``: an old
+  invitation's ``target``, ignoring case, also before the holding back to
+  the previous known holder, ``invitee_spans``) become the address's
+  pseudonym in the same lock phase (``pseudonymize_audit_trail``), counted
+  and kept by the same rules; ``recover_addresses`` reads their values when
+  the scalar columns no longer name an address.
 - ``clear_audit_request_metadata`` / ``pseudonymize_erasure_audit_initiator``
   (#2345) — the re-run's sweep of the rows that already carry the
   pseudonym: no IP / user agent, and the ``account_erasure`` row's
@@ -1273,13 +1281,16 @@ async def _address_metadata_ids(
 
 
 def audit_metadata_subjects(
-    metadata: object, keys: Sequence[str] = AUDIT_SUBJECT_METADATA_KEYS
+    metadata: object,
+    keys: Sequence[str] = AUDIT_SUBJECT_METADATA_KEYS,
+    lists: Sequence[tuple[str, str]] = AUDIT_SUBJECT_METADATA_LISTS,
 ) -> list[str]:
-    """The subs ``metadata`` holds at a subject key, top level and nested."""
+    """The subs ``metadata`` holds at a subject key, top level and nested
+    (``lists``)."""
     if not isinstance(metadata, dict):
         return []
     found = [value for key in keys if isinstance(value := metadata.get(key), str)]
-    for list_key, item_key in AUDIT_SUBJECT_METADATA_LISTS:
+    for list_key, item_key in lists:
         items = metadata.get(list_key)
         if isinstance(items, list):
             found.extend(
@@ -1294,12 +1305,14 @@ def replace_audit_metadata_subjects(
     metadata: dict[str, Any],
     replacement: Callable[[str], str | None],
     keys: Sequence[str] = AUDIT_SUBJECT_METADATA_KEYS,
+    lists: Sequence[tuple[str, str]] = AUDIT_SUBJECT_METADATA_LISTS,
 ) -> tuple[dict[str, Any], set[str]] | None:
     """``metadata`` with every subject value ``replacement`` maps rewritten.
 
     ``replacement`` returns the new value, or ``None`` to keep the value.
     Returns the new metadata (other keys and list items as read) with the
-    original values replaced, or ``None`` when nothing changes.
+    original values replaced, or ``None`` when nothing changes. ``lists``:
+    the nested ``(list key, item key)`` places, none for ``()``.
     """
     replaced: set[str] = set()
     changes: dict[str, Any] = {}
@@ -1308,7 +1321,7 @@ def replace_audit_metadata_subjects(
         if isinstance(value, str) and (new := replacement(value)) is not None:
             changes[key] = new
             replaced.add(value)
-    for list_key, item_key in AUDIT_SUBJECT_METADATA_LISTS:
+    for list_key, item_key in lists:
         items = metadata.get(list_key)
         if not isinstance(items, list):
             continue
@@ -1680,6 +1693,11 @@ async def pseudonymize_audit_trail(
     escaped U+0000 that PostgreSQL JSON extraction / JSONB casts reject.
     Matching ids join the same ordered lock union; fresh locked metadata
     is then patched without overwriting a concurrent writer's other keys.
+    #3168: so are the address keys (``_address_metadata_ids``, by
+    ``mention_addresses`` / ``addresses``), whenever addresses are given —
+    the re-run passes no sub for every erasure since v0.125.0. A metadata
+    match never clears a row's IP or user agent (on a force transfer they
+    are the approver's).
     Actual changed ids keep own/scalar/metadata overlaps counted once.
 
     Returns:

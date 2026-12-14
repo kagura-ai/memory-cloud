@@ -303,6 +303,26 @@ class TestTheMetadataRewrite:
             }
         }
 
+    def test_an_email_pseudonym_at_an_address_key(self):
+        """#3168: the address keys carry e-mail pseudonyms; the sub keys do not."""
+        metadata = {"promoted_by": E, "initiated_by_email": E, "target": P, "keep": E}
+        assert self._change(metadata) == {
+            "user_metadata": {
+                "promoted_by": NEW[E],
+                "initiated_by_email": NEW[E],
+                "target": NEW[P],
+                "keep": E,
+            }
+        }
+        assert set(cli.ADDRESS_METADATA_KEYS) == {
+            "assigned_by",
+            "promoted_by",
+            "demoted_by",
+            "initiated_by_email",
+            "target",
+        }
+        assert not set(cli.SUB_METADATA_KEYS) & set(cli.ADDRESS_METADATA_KEYS)
+
     def test_nothing_to_re_key(self):
         assert self._change({"invitations": [{"invited_by": "x"}], "target_user_id": E}) == {}
         assert self._change(["not", "a", "dict"]) == {}

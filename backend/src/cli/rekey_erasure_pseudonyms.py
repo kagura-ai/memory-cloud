@@ -310,20 +310,25 @@ REQUEST_COLUMNS: tuple[InstrumentedAttribute[Any], ...] = (
     ErasureRequest.user_id,
     ErasureRequest.initiated_by,
 )
-# ``user_metadata`` keys that hold a subject's sub (``pseudonymize_audit_trail``),
-# the ``account_erasure`` row's initiator (``pseudonymize_erasure_audit_initiator``)
-# and, since #3168, the keys that hold an address (an e-mail pseudonym once
-# erased): matched by exact value against every value to re-key
-METADATA_KEYS = tuple(
+# #3168: the ``user_metadata`` keys that hold an address (an e-mail pseudonym
+# once erased; a sub where their writers fall back to one): matched against
+# every value to re-key, the e-mail pseudonyms included
+ADDRESS_METADATA_KEYS = tuple(
     dict.fromkeys(
-        (
-            *AUDIT_SUBJECT_METADATA_KEYS,
-            "initiated_by",
-            *(key for keys in AUDIT_ADDRESS_METADATA_KEYS.values() for key in keys),
-            *(key for keys in AUDIT_INVITEE_METADATA_KEYS.values() for key in keys),
-        )
+        key
+        for keys in (*AUDIT_ADDRESS_METADATA_KEYS.values(), *AUDIT_INVITEE_METADATA_KEYS.values())
+        for key in keys
     )
 )
+# the keys that hold a subject's sub (``pseudonymize_audit_trail``) and the
+# ``account_erasure`` row's initiator (``pseudonymize_erasure_audit_initiator``):
+# matched against the sub pseudonyms only
+SUB_METADATA_KEYS = tuple(
+    key
+    for key in (*AUDIT_SUBJECT_METADATA_KEYS, "initiated_by")
+    if key not in ADDRESS_METADATA_KEYS
+)
+METADATA_KEYS = (*SUB_METADATA_KEYS, *ADDRESS_METADATA_KEYS)
 AUDIT_COLUMNS = ("user_id", "user_email", "resource", "user_metadata")
 # One re-key at a time: a second apply waits, then finds every row stamped.
 _REKEY_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))").bindparams(
@@ -727,19 +732,26 @@ def _audit_change(
         change["resource"] = resource
     metadata = row.user_metadata
     if isinstance(metadata, dict):
-        # #3168: e-mail pseudonyms too (the address keys)
-        patched = replace_audit_metadata_subjects(metadata, values.get, METADATA_KEYS)
-        if patched is not None:
+        patched = replace_audit_metadata_subjects(metadata, subs.get, SUB_METADATA_KEYS)
+        current = patched[0] if patched is not None else metadata
+        # #3168: the address keys, by every value (the e-mail pseudonyms too)
+        addressed = replace_audit_metadata_subjects(
+            current, values.get, ADDRESS_METADATA_KEYS, lists=()
+        )
+        if addressed is not None:
+            current = addressed[0]
+        if current is not metadata:
             # the column is ``json``: the whole value, the other keys as read
-            change["user_metadata"] = patched[0]
+            change["user_metadata"] = current
     return change
 
 
-async def _metadata_ids(db: AsyncSession, values: Mapping[str, str]) -> set[int]:
-    """Rows whose ``user_metadata`` names a value to re-key at one of
-    ``METADATA_KEYS``: a subject's sub, or (#3168) an e-mail pseudonym at an
-    address key. Whole JSON, matched in Python (#2348: SQL extraction
-    rejects an escaped U+0000 of legacy JSON)."""
+async def _metadata_ids(
+    db: AsyncSession, subs: Mapping[str, str], values: Mapping[str, str]
+) -> set[int]:
+    """Rows whose ``user_metadata`` names a subject's sub at a sub key, or
+    (#3168) any value to re-key at an address key. Whole JSON, matched in
+    Python (#2348: SQL extraction rejects an escaped U+0000 of legacy JSON)."""
     if not values:
         return set()
     rows = await db.stream(
@@ -748,7 +760,12 @@ async def _metadata_ids(db: AsyncSession, values: Mapping[str, str]) -> set[int]
     )
     matched: set[int] = set()
     async for row_id, metadata in rows:
-        if any(value in values for value in audit_metadata_subjects(metadata, METADATA_KEYS)):
+        if any(
+            value in subs for value in audit_metadata_subjects(metadata, SUB_METADATA_KEYS)
+        ) or any(
+            value in values
+            for value in audit_metadata_subjects(metadata, ADDRESS_METADATA_KEYS, lists=())
+        ):
             matched.add(row_id)
     return matched
 
@@ -766,7 +783,7 @@ async def _rewrite_audit_logs(
     counts: dict[str, int] = dict.fromkeys(AUDIT_COLUMNS, 0)
     if not values:
         return counts
-    metadata_ids = await _metadata_ids(db, values)
+    metadata_ids = await _metadata_ids(db, subs, values)
     resources = [f"{USER_RESOURCE_PREFIX}{value}" for value in values]
 
     def candidates(row: Any) -> ColumnElement[bool]:
