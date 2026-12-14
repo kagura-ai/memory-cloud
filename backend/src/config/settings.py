@@ -2591,6 +2591,18 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Issue #3164: an ``audit_logs`` row (``credential_rejected``) per rejected
+    # API key or Bearer token, coalesced per keyed hash of the credential and
+    # window. Off by default: callers without an account drive the volume.
+    # Sign-in rows (``sign_in_*``) are always written.
+    audit_rejected_credentials: bool = Field(
+        default=False,
+        description=(
+            "Record rejected API keys and Bearer tokens in audit_logs "
+            "(credential_rejected, coalesced per credential hash and 15-minute window)"
+        ),
+    )
+
     @field_validator("require_mfa_for_password", mode="before")
     @classmethod
     def _strip_require_mfa_for_password(cls, v: Any) -> Any:

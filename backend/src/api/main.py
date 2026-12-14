@@ -995,6 +995,7 @@ from api.routes import (  # noqa: E402
     me_account,  # Issue #360: GDPR right-to-erasure self-service endpoints
     me_oauth,  # Issue #515: manual IdP refresh endpoint
     me_oauth_grants,  # Issue #2129: authorized OAuth apps and their default context
+    me_sign_ins,  # Issue #3164: the caller's own recent sign-ins
     me_terms,  # Issue #1665: terms-of-service re-acceptance
     me_workspace_slots,  # Issue #2918: the owner's workspace slots (experimental)
     me_workspaces,  # #2793: identity-only membership and effective access inspection
@@ -1064,6 +1065,9 @@ app.include_router(me_oauth.router, prefix="/api/v1")
 
 # Authorized OAuth apps and their MCP default context (Issue #2129)
 app.include_router(me_oauth_grants.router, prefix="/api/v1")
+
+# The caller's own recent sign-ins (Issue #3164)
+app.include_router(me_sign_ins.router, prefix="/api/v1")
 
 # Terms-of-service re-acceptance (Issue #1665)
 app.include_router(me_terms.router, prefix="/api/v1")

@@ -1,0 +1,264 @@
+"""Sign-in rows and their coalescing (#3164).
+
+The writers of ``services.sign_in_records``: one row per success, one row per
+account (or keyed identifier) per window for failures however many there
+are, a capped number of anonymous rows, rejected credentials only when the
+operator turns them on, and no raw identifier, credential or address in any
+row. The ``sign_in_sink`` fixture (tests/conftest.py) keeps the rows in
+memory; the last tests write them to PostgreSQL.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import select
+
+from config.settings import get_settings
+from models.auth import AuditLog
+from services import sign_in_records as sir
+from services.audit_log_catalog import (
+    AUDIT_ACTIONS,
+    CREDENTIAL_REJECTED_ACTION,
+    OAUTH_TOKEN_ISSUED_ACTION,
+    SIGN_IN_FAILED_ACTION,
+    SIGN_IN_LOCKED_ACTION,
+    SIGN_IN_SUCCEEDED_ACTION,
+    actions_of,
+)
+from utils.hashing import hmac_sha256_hex
+
+IP = "198.51.100.7"
+
+
+def _request(ua: str = "pytest-agent/1.0") -> SimpleNamespace:
+    return SimpleNamespace(client=SimpleNamespace(host=IP), headers={"user-agent": ua})
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = {"t": 1_800_000_000.0}
+    monkeypatch.setattr(sir, "_now", lambda: now["t"])
+    return now
+
+
+def _texts(row: AuditLog) -> str:
+    return repr((row.user_id, row.user_email, row.resource, row.user_metadata, row.new_value_hash))
+
+
+def test_catalog_answers_the_sign_in_category():
+    assert actions_of(["sign_in"]) == {
+        SIGN_IN_SUCCEEDED_ACTION,
+        SIGN_IN_FAILED_ACTION,
+        SIGN_IN_LOCKED_ACTION,
+        OAUTH_TOKEN_ISSUED_ACTION,
+        CREDENTIAL_REJECTED_ACTION,
+    }
+    # No value column is answered: anonymous rows hold a keyed hash there.
+    assert not any(AUDIT_ACTIONS[a].plain_values for a in actions_of(["sign_in"]))
+
+
+async def test_success_writes_one_row_with_request_metadata(sign_in_sink):
+    long_ua = "x" * 2000
+    await sir.record_success(_request(long_ua), user_id="u-1", method="password", held=True)
+
+    (row,) = sign_in_sink.rows
+    assert row.action == SIGN_IN_SUCCEEDED_ACTION
+    assert row.user_id == "u-1"
+    assert row.user_email == sir.SELF_SERVICE_EMAIL
+    assert row.resource == "sign_in:password"
+    assert row.user_metadata == {"method": "password", "held": True}
+    assert row.ip_address == IP
+    assert row.user_agent == "x" * sir.USER_AGENT_MAX_CHARS
+
+
+async def test_n_failures_in_a_window_write_one_row(sign_in_sink, clock):
+    for _ in range(50):
+        await sir.record_failure(
+            _request(), method="password", reason="invalid_credentials", user_id="u-1"
+        )
+        clock["t"] += 1
+
+    (row,) = sign_in_sink.rows
+    assert row.action == SIGN_IN_FAILED_ACTION
+    assert row.user_id == "u-1"
+    # Exact up to 16, then at powers of two: 2..16 and 32.
+    assert len(sign_in_sink.updates) == 16
+    assert row.user_metadata["count"] == 32
+    assert row.user_metadata["method"] == "password"
+    assert row.user_metadata["reason"] == "invalid_credentials"
+    assert row.user_metadata["window_start"].endswith("Z")
+
+
+async def test_few_failures_count_exactly(sign_in_sink, clock):
+    for _ in range(5):
+        await sir.record_failure(
+            _request(), method="password_totp", reason="invalid_code", user_id="u"
+        )
+    (row,) = sign_in_sink.rows
+    assert row.user_metadata["count"] == 5
+
+
+async def test_a_new_window_starts_a_new_row(sign_in_sink, clock):
+    await sir.record_failure(
+        _request(), method="password", reason="invalid_credentials", user_id="u"
+    )
+    clock["t"] += sir.WINDOW_SECONDS
+    await sir.record_failure(
+        _request(), method="password", reason="invalid_credentials", user_id="u"
+    )
+    assert len(sign_in_sink.of(SIGN_IN_FAILED_ACTION)) == 2
+
+
+async def test_each_account_and_method_has_its_own_row(sign_in_sink, clock):
+    await sir.record_failure(
+        _request(), method="password", reason="invalid_credentials", user_id="a"
+    )
+    await sir.record_failure(
+        _request(), method="password", reason="invalid_credentials", user_id="b"
+    )
+    await sir.record_failure(_request(), method="password_totp", reason="invalid_code", user_id="a")
+    assert len(sign_in_sink.rows) == 3
+
+
+async def test_unknown_identifier_is_stored_as_a_keyed_hash(sign_in_sink, clock):
+    for typed in ("Someone@Example.org", " someone@example.org"):
+        await sir.record_failure(
+            _request(), method="password", reason="invalid_credentials", identifier=typed
+        )
+
+    (row,) = sign_in_sink.rows
+    assert row.user_id == sir.ANONYMOUS_ACTOR
+    assert row.user_metadata["count"] == 2
+    key = get_settings().audit_hmac_key
+    assert row.new_value_hash == hmac_sha256_hex("sign-in-identifier:someone@example.org", key)
+    # Not the unkeyed digest of the address, nor the address.
+    assert "someone" not in _texts(row).lower()
+    assert "example.org" not in repr(sign_in_sink.redis)
+
+
+async def test_identifier_is_ignored_when_the_account_is_known(sign_in_sink, clock):
+    await sir.record_failure(
+        _request(), method="password", reason="invalid_credentials", user_id="u", identifier="x@y.z"
+    )
+    assert sign_in_sink.rows[0].new_value_hash is None
+
+
+async def test_anonymous_rows_are_capped_per_window(sign_in_sink, clock, monkeypatch):
+    monkeypatch.setattr(sir, "ANONYMOUS_ROWS_PER_WINDOW", 2)
+    for n in range(5):
+        await sir.record_failure(
+            _request(), method="password", reason="invalid_credentials", identifier=f"id-{n}"
+        )
+    # The same capped identifier again counts in the shared row.
+    await sir.record_failure(
+        _request(), method="password", reason="invalid_credentials", identifier="id-4"
+    )
+
+    hashed = [r for r in sign_in_sink.rows if r.new_value_hash]
+    shared = [r for r in sign_in_sink.rows if r.user_metadata.get("overflow")]
+    assert len(hashed) == 2
+    assert len(shared) == 1
+    assert shared[0].new_value_hash is None
+    assert shared[0].user_metadata["count"] == 4
+
+
+async def test_anonymous_failures_without_identifier_share_a_row(sign_in_sink, clock):
+    for _ in range(3):
+        await sir.record_failure(_request(), method="google", reason="cancelled")
+    await sir.record_failure(_request(), method="google", reason="oauth_expired")
+    rows = sign_in_sink.of(SIGN_IN_FAILED_ACTION)
+    assert [r.user_metadata["count"] for r in rows] == [3, 1]
+    assert all(r.user_id == sir.ANONYMOUS_ACTOR for r in rows)
+
+
+async def test_lockout_writes_one_row(sign_in_sink, clock):
+    await sir.record_lockout(_request(), method="password", user_id="u")
+    (row,) = sign_in_sink.rows
+    assert (row.action, row.user_id, row.user_metadata) == (
+        SIGN_IN_LOCKED_ACTION,
+        "u",
+        {"method": "password"},
+    )
+
+
+async def test_anonymous_lockout_past_the_cap_is_not_written(sign_in_sink, clock, monkeypatch):
+    monkeypatch.setattr(sir, "ANONYMOUS_ROWS_PER_WINDOW", 0)
+    await sir.record_lockout(_request(), method="password", identifier="who")
+    assert sign_in_sink.rows == []
+
+
+async def test_a_failed_write_does_not_raise(sign_in_sink, monkeypatch):
+    async def boom(row):
+        raise RuntimeError("database down")
+
+    async def redis_down(key):
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(sir, "_insert", boom)
+    await sir.record_success(_request(), user_id="u", method="passkey")
+    await sir.record_lockout(_request(), method="passkey", user_id="u")
+    monkeypatch.setattr(sir, "_incr", redis_down)
+    await sir.record_failure(_request(), method="passkey", reason="invalid_passkey", user_id="u")
+
+
+async def test_rejected_credentials_are_off_by_default(sign_in_sink):
+    assert get_settings().audit_rejected_credentials is False
+    await sir.record_rejected_credential(
+        _request(), kind="api_key", credential="kagura_secret", surface="rest"
+    )
+    assert sign_in_sink.rows == []
+
+
+async def test_rejected_credentials_when_on_are_coalesced_and_hashed(
+    sign_in_sink, clock, monkeypatch
+):
+    monkeypatch.setattr(get_settings(), "audit_rejected_credentials", True)
+    for _ in range(3):
+        await sir.record_rejected_credential(
+            _request(), kind="api_key", credential="kagura_abcdef0123456789secret", surface="rest"
+        )
+    await sir.record_rejected_credential(None, kind="oauth_bearer", credential="tok", surface="mcp")
+
+    first, second = sign_in_sink.rows
+    assert first.action == CREDENTIAL_REJECTED_ACTION
+    assert first.resource == "credential:api_key"
+    assert first.user_metadata["surface"] == "rest"
+    assert first.user_metadata["count"] == 3
+    assert first.new_value_hash == sir.credential_hash("kagura_abcdef0123456789secret")
+    assert "kagura_" not in _texts(first)
+    assert second.ip_address is None and second.user_agent is None
+    assert second.user_metadata["method"] == "oauth_bearer"
+
+
+def test_token_issued_row():
+    row = sir.token_issued_row(
+        user_id="u",
+        client_id="client-1",
+        grant_type="urn:ietf:params:oauth:grant-type:device_code",
+        request=_request(),
+    )
+    assert row.action == OAUTH_TOKEN_ISSUED_ACTION
+    assert row.user_metadata == {"client_id": "client-1", "grant_type": "device_code"}
+    assert row.ip_address == IP
+    assert sir.grant_type_of("authorization_code") == "authorization_code"
+    assert sir.grant_type_of("password") is None
+
+
+async def test_rows_and_count_raises_in_postgres(sign_in_records_db, clock):
+    db = sign_in_records_db
+    for _ in range(4):
+        await sir.record_failure(
+            _request(), method="password", reason="invalid_credentials", user_id="u-db"
+        )
+
+    rows = (await db.execute(select(AuditLog).where(AuditLog.user_id == "u-db"))).scalars().all()
+    assert len(rows) == 1
+    await db.refresh(rows[0])
+    assert rows[0].user_metadata["count"] == 4
+
+    # A late, lower count never lowers the stored one.
+    await sir._update_count(db, rows[0].id, {"method": "password", "count": 2}, 2)
+    await db.refresh(rows[0])
+    assert rows[0].user_metadata["count"] == 4

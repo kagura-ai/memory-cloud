@@ -4,7 +4,7 @@ Based on: kagura-ai/src/kagura/api/dependencies.py
 Issue #82: Context-based multi-collection support
 """
 
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, Header, HTTPException, Request
@@ -547,6 +547,15 @@ async def _commit_key_verification(db: AsyncSession) -> None:
         await db.rollback()
 
 
+async def _record_rejected(
+    request: Request, kind: Literal["api_key", "oauth_bearer"], credential: str
+) -> None:
+    """A ``credential_rejected`` row when ``AUDIT_REJECTED_CREDENTIALS`` is on (#3164)."""
+    from services.sign_in_records import record_rejected_credential
+
+    await record_rejected_credential(request, kind=kind, credential=credential, surface="rest")
+
+
 async def verify_api_key_user(
     request: Request,
     api_key: str | None = Depends(get_api_key),
@@ -573,6 +582,7 @@ async def verify_api_key_user(
 
     if not result:
         logger.warning("invalid_api_key_attempt", key_prefix=api_key[:16] if api_key else None)
+        await _record_rejected(request, "api_key", api_key)
         raise HTTPException(status_code=401, detail="Invalid or expired API key")
 
     # Issue #626: public-bound keys MUST NOT authenticate outside the
@@ -730,6 +740,7 @@ async def get_user_from_api_key_or_session(
         result = await verify_oauth_bearer_token(api_key, db)
         if result is None:
             logger.warning("invalid_oauth_bearer_attempt")
+            await _record_rejected(request, "oauth_bearer", api_key)
             raise HTTPException(status_code=401, detail="Invalid or expired Bearer token")
 
         user_id, granted_scope = result
@@ -796,6 +807,7 @@ async def get_user_from_api_key_or_session(
             )
 
         logger.warning("invalid_api_key_attempt", key_prefix=api_key[:16])
+        await _record_rejected(request, "api_key", api_key)
         raise HTTPException(status_code=401, detail="Invalid or expired API key")
 
     # Priority 2: Session-based authentication (OAuth2)

@@ -36,6 +36,7 @@ from config.settings import get_settings
 from db.base import get_db
 from db.redis import increment_counter
 from models.api_base import TZAwareBaseModel
+from services import sign_in_records
 from services.announcement_consent_service import resolve_signup_consent
 from services.beta_invite_service import BETA_INVITE_TOKEN_PATTERN
 from services.email_service import redact_recipient
@@ -48,10 +49,14 @@ from services.email_signup_service import (
 from services.known_device_service import note_browser_sign_in
 from services.workspace_service import ensure_first_workspace
 from utils.exceptions import (
+    PasswordLinkInvalidError,
     RateLimitError,
     RedisError,
+    SignupAccountExistsError,
+    SignupNotAllowedError,
     SignupSessionUnavailableError,
     SurfaceSwitchedOffError,
+    ValidationError,
 )
 from utils.hashing import sha256_hex
 from utils.logger import get_logger
@@ -246,19 +251,31 @@ async def complete_email_signup(
     """Create the account from a sign-up link and sign this browser in."""
     await _link_attempt(request)
     ip = auth_module._login_client_ip(request)
-    created = await EmailSignupService(db).complete(
-        raw_token=body.token,
-        new_password=body.new_password,
-        name=_display_name(body.name),
-        consents=SignupConsents(
-            terms_version=body.accepted_terms,
-            announcement=resolve_signup_consent(
-                body.announcement_emails, body.announcement_consent_version
+    try:
+        created = await EmailSignupService(db).complete(
+            raw_token=body.token,
+            new_password=body.new_password,
+            name=_display_name(body.name),
+            consents=SignupConsents(
+                terms_version=body.accepted_terms,
+                announcement=resolve_signup_consent(
+                    body.announcement_emails, body.announcement_consent_version
+                ),
             ),
-        ),
-        ip_address=ip,
-        user_agent=request.headers.get("user-agent"),
-    )
+            ip_address=ip,
+            user_agent=request.headers.get("user-agent"),
+        )
+    except (
+        PasswordLinkInvalidError,
+        SignupNotAllowedError,
+        SignupAccountExistsError,
+        ValidationError,
+    ) as exc:
+        # #3164: one anonymous row per reason and window; the link names no account.
+        await sign_in_records.record_failure(
+            request, method="email_signup", reason=_signup_failure_reason(exc)
+        )
+        raise
     # The account is committed. A personal workspace unless invitations wait
     # (the OAuth callbacks' rule); never fails the sign-up.
     await ensure_first_workspace(db, created.user_id, created.email)
@@ -286,4 +303,16 @@ async def complete_email_signup(
     await note_browser_sign_in(
         request, response, user_id=created.user_id, sign_in_method="Password"
     )
+    await sign_in_records.record_success(request, user_id=created.user_id, method="email_signup")
     return response
+
+
+def _signup_failure_reason(exc: Exception) -> sign_in_records.FailureReason:
+    """The ``sign_in_failed`` reason of a refused sign-up completion (#3164)."""
+    if isinstance(exc, PasswordLinkInvalidError):
+        return "invalid_link"
+    if isinstance(exc, SignupNotAllowedError):
+        return "signup_refused"
+    if isinstance(exc, SignupAccountExistsError):
+        return "email_in_use"
+    return "invalid_request"

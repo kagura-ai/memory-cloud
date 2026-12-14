@@ -82,6 +82,7 @@ from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
 from config.settings import TERMS_VERSION_RE
 from db.base import get_db
 from models.auth import AuditLog, User, UserOAuthProvider
+from services import sign_in_records
 from services.account_linking_service import AccountLinkingService
 from services.announcement_consent_service import (
     SignupAnnouncementConsent,
@@ -1202,7 +1203,73 @@ def _oauth_cancel_redirect(provider: str, error: str | None, state: str | None) 
     )
 
 
+# #3164: the ``error`` tokens of ``/login`` a provider sign-in can end on, as
+# the reason of its ``sign_in_failed`` row; another token is ``other``.
+_PROVIDER_FAILURE_REASONS: frozenset[str] = frozenset(
+    {
+        "oauth_failed",
+        "oauth_expired",
+        "oauth_other_browser",
+        "provider_unlinked",
+        "email_in_use",
+        "registration_disabled",
+        "terms_required",
+    }
+)
+
+
+def _provider_refusal_reason(response: Any) -> sign_in_records.FailureReason | None:
+    """The failure a callback's answer shows on ``/login``, or None (#3164).
+
+    A sign-in that fails ends on ``/login?error=<token>`` or
+    ``/login?cancelled=1``; every other answer (a session, a Profile flow, a
+    link offer by email, the sign-up gate's own page) records no failure here.
+    """
+    from urllib.parse import parse_qs, urlsplit
+
+    location = getattr(response, "headers", {}).get("location") if response else None
+    if not location:
+        return None
+    parts = urlsplit(location)
+    if parts.path.rstrip("/") != "/login":
+        return None
+    query = parse_qs(parts.query)
+    if query.get("cancelled") == ["1"]:
+        return "cancelled"
+    error = (query.get("error") or [None])[0]
+    if not error:
+        return None
+    return error if error in _PROVIDER_FAILURE_REASONS else "other"  # type: ignore[return-value]
+
+
+def _records_provider_refusals(
+    method: Literal["google", "github"],
+) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+    """Record the failure a provider callback ends on (#3164).
+
+    The callbacks answer every failure with a redirect to ``/login`` from
+    many branches; the answer is read once here instead. No account is known
+    at most of them: the row is anonymous, one per method and reason and
+    window (``sign_in_records``).
+    """
+
+    def decorate(endpoint: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        @functools.wraps(endpoint)
+        async def recorded(*args: Any, **kwargs: Any) -> Any:
+            response = await endpoint(*args, **kwargs)
+            reason = _provider_refusal_reason(response)
+            if reason is not None:
+                request = kwargs.get("request", args[0] if args else None)
+                await sign_in_records.record_failure(request, method=method, reason=reason)
+            return response
+
+        return recorded
+
+    return decorate
+
+
 @google_router.get("/callback")
+@_records_provider_refusals("google")
 async def google_callback(
     request: Request,
     code: str | None = Query(None, description="OAuth2 authorization code"),
@@ -1634,6 +1701,12 @@ async def google_callback(
         # #1769: alert the owner when this browser has not signed in before.
         await _note_provider_sign_in(
             request, redirect, provider="google", idp_sub=user_info["sub"], method="Google"
+        )
+        await sign_in_records.record_success(
+            request,
+            user_id=owner_id,
+            method="google",
+            added_to_session=intent == "add" and bool(add_to_session),
         )
 
         logger.info(f"OAuth2 login successful: {owner_email} (role={role})")
@@ -3077,6 +3150,7 @@ async def _github_get_user_info(access_token: str) -> dict[str, Any]:
 
 
 @github_router.get("/callback")
+@_records_provider_refusals("github")
 async def github_callback(
     request: Request,
     code: str | None = Query(None, description="GitHub authorization code"),
@@ -3365,6 +3439,12 @@ async def github_callback(
         # #1769: alert the owner when this browser has not signed in before.
         await _note_provider_sign_in(
             request, redirect, provider="github", idp_sub=user_info["sub"], method="GitHub"
+        )
+        await sign_in_records.record_success(
+            request,
+            user_id=db_user_id,
+            method="github",
+            added_to_session=intent == "add" and bool(add_to_session),
         )
 
         logger.info(f"GitHub OAuth2 login successful: {db_email} (role={role})")
@@ -4146,6 +4226,64 @@ async def _open_password_session(user: User, fingerprint: str | None, *, amr: Se
     return session_id
 
 
+async def _open_password_session_recorded(
+    user: User,
+    fingerprint: str | None,
+    *,
+    amr: SessionAmr,
+    request: Request,
+    method: sign_in_records.SignInMethod,
+) -> str:
+    """``_open_password_session``, recording the refusal of a superseded password (#3164)."""
+    try:
+        return await _open_password_session(user, fingerprint, amr=amr)
+    except InvalidCredentialsError:
+        await sign_in_records.record_failure(
+            request, method=method, reason="password_changed", user_id=user.user_id
+        )
+        raise
+
+
+async def _record_password_failure(
+    request: Request, counted: int, *, user_id: str | None = None, identifier: str | None = None
+) -> None:
+    """Record a refused password (#3164); the one that spends the budget is a lockout too.
+
+    ``counted`` is the budget's count after this failure
+    (``_record_login_failure``): it reaches the limit once per lockout, as the
+    next attempt is refused before a password is checked.
+    """
+    await sign_in_records.record_failure(
+        request,
+        method="password",
+        reason="invalid_credentials",
+        user_id=user_id,
+        identifier=identifier,
+    )
+    if counted == _MAX_LOGIN_ATTEMPTS:
+        await sign_in_records.record_lockout(
+            request, method="password", user_id=user_id, identifier=identifier
+        )
+
+
+async def record_second_factor_refusal(
+    request: Request,
+    user_id: str,
+    attempt: int,
+    *,
+    method: sign_in_records.SignInMethod,
+    reason: sign_in_records.FailureReason,
+) -> None:
+    """Record a refused second factor (#3164), and the lockout of the attempt that spent the budget.
+
+    The same ``attempt == _MAX_LOGIN_ATTEMPTS`` rule as the owner's notice in
+    ``_refuse_second_factor``. Never raises.
+    """
+    await sign_in_records.record_failure(request, method=method, reason=reason, user_id=user_id)
+    if attempt == _MAX_LOGIN_ATTEMPTS:
+        await sign_in_records.record_lockout(request, method=method, user_id=user_id)
+
+
 @router.get("/config")
 async def get_auth_config():
     """Get authentication configuration (public)."""
@@ -4193,11 +4331,14 @@ async def password_login(
     if not user or not user.password_hash:
         dummy_hash = await asyncio.to_thread(_dummy_password_hash)
         await asyncio.to_thread(verify_password, body.password, dummy_hash)
-        _record_login_failure(rate_key)
+        counted = _record_login_failure(rate_key)
+        # #3164: the typed identifier is stored only as a keyed hash.
+        await _record_password_failure(request, counted, identifier=body.login_id)
         raise InvalidCredentialsError()
 
     if not await asyncio.to_thread(verify_password, body.password, user.password_hash):
-        _record_login_failure(rate_key)
+        counted = _record_login_failure(rate_key)
+        await _record_password_failure(request, counted, user_id=user.user_id)
         raise InvalidCredentialsError()
 
     verified = credential_fingerprint(user.password_hash, getattr(user, "mfa_generation", None))
@@ -4221,12 +4362,18 @@ async def password_login(
 
     # No MFA — create session. The budget is cleared only once the sign-in
     # stands (a superseded password is refused above as a wrong one).
-    session_id = await _open_password_session(user, verified, amr="pwd")
+    session_id = await _open_password_session_recorded(
+        user, verified, amr="pwd", request=request, method="password"
+    )
     _clear_login_failures(rate_key)
     if plan.enrolment_required:
         # #3162: the session opens and the gate holds it; the response says
         # nothing about the gate (``/auth/me`` is the one source).
         await _record_enrolment_required(user.user_id, request)
+    # #3164: a held sign-in is still a sign-in.
+    await sign_in_records.record_success(
+        request, user_id=user.user_id, method="password", held=plan.enrolment_required
+    )
     await _record_terms_acceptance(
         user_id=user.user_id,
         email=user.email,
@@ -4305,7 +4452,13 @@ async def mfa_verify(
         accepted = verify_totp(totp_secret, body.totp_code) and _claim_totp_code(
             user.user_id, body.totp_code
         )
+    method: sign_in_records.SignInMethod = (
+        "password_recovery_code" if is_recovery_code(body.totp_code) else "password_totp"
+    )
     if not accepted:
+        await record_second_factor_refusal(
+            request, user.user_id, attempt, method=method, reason="invalid_code"
+        )
         _refuse_second_factor(
             user.user_id,
             body.mfa_session_token,
@@ -4317,7 +4470,9 @@ async def mfa_verify(
     session_id: str | None = None
     try:
         _session_manager._redis.delete(f"mfa_pending:{body.mfa_session_token}")
-        session_id = await _open_password_session(user, verified, amr="pwd+mfa")
+        session_id = await _open_password_session_recorded(
+            user, verified, amr="pwd+mfa", request=request, method=method
+        )
         response = Response(
             content=PasswordLoginResponse(
                 success=True, mfa_required=False, redirect_url=_safe_redirect_url(return_to)
@@ -4368,6 +4523,7 @@ async def mfa_verify(
 
     # #1769: the second factor passed — only now is this a sign-in to record.
     await note_browser_sign_in(request, response, user_id=user.user_id, sign_in_method="Password")
+    await sign_in_records.record_success(request, user_id=user.user_id, method=method)
 
     logger.info(f"MFA verification successful: {user.email}")
     return response
