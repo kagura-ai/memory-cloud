@@ -604,6 +604,7 @@ def _per_action() -> dict[str, dict[str, Kind]]:
         "mfa_disabled",
         "recovery_codes_replaced",
         "recovery_code_used",
+        "mfa_enrolment_required",
         "oauth_provider_linked",
         "oauth_provider_auto_linked",
         "oauth_provider_link_confirmed",
