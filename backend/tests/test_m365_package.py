@@ -32,6 +32,14 @@ from mcp_server.tools._profiles import select_tool_definitions
 # backend/tests/test_m365_package.py -> tests -> backend -> repo root
 PACKAGE = Path(__file__).resolve().parents[2] / "integrations" / "microsoft-365"
 
+# The package lives outside backend/ and is not copied into the api image:
+# inside the container the tests sit at /app/tests and integrations/ does not
+# exist, so these checks run from a repository checkout only.
+pytestmark = pytest.mark.skipif(
+    not (PACKAGE / "build.py").is_file(),
+    reason="not a repository checkout (e.g. tests mounted into the api container)",
+)
+
 INPUTS = {
     "MCP_SERVER_URL": "https://memory.example.test/mcp?profile=microsoft",
     "OAUTH_REGISTRATION_ID": "registration-id-for-tests",
