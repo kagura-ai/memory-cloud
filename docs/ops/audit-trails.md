@@ -173,7 +173,10 @@ default 50):
 - a system admin reads every workspace's rows (`GET /api/v1/admin/access-events`),
   soft-deleted and purged workspaces included, with the ids a refused caller named.
 
-Neither answers `query_hash` (`has_query` instead). Each read writes an
+Neither answers `query_hash` (`has_query` instead), nor `auth_session_ref`,
+`session_id` or `run_id`, the columns the [export](#export) leaves out. Both answer
+the metadata keys the export carries, the erasure marker
+(`{"redacted": "erased_subject"}`) included. Each read writes an
 `access_events_read` row to `audit_logs` (category `audit_read`): the filters, never the
 rows, and the `user_id` filter only as a keyed hash (the [export](#export) carries the
 boolean beside it only). `query_hash` stays with operators: SQL and the export.
@@ -467,6 +470,7 @@ them.
 - Application logs: JSON on stdout with `LOG_COLORIZE=false`, kept by the
   container log driver.
 
-Sign-in records (#3164) and access records for people (#3165) are planned, as
-are an export API, forwarding and retention settings for these trails (#3166).
-The [export CLI](#export) is available.
+Sign-in records (#3164) are planned, as are an export API and forwarding for
+these trails (#3166). The [export CLI](#export), the
+[retention settings](#retention-and-holds) and the access-event readers
+([`memory_access_events`](#memory_access_events)) are available.

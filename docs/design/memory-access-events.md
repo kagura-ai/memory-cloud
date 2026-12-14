@@ -330,7 +330,13 @@ What a row answers, on both routes:
 - `query_hash` is never answered; `has_query` says whether the row holds one. A workspace
   admin could otherwise confirm a guessed query against a member's rows, and a system
   admin one account at a time. The column is for operators only (SQL and the export).
-- `event_metadata` passes an allow-list (ids, enum values, counts, booleans). The ids a
+- `auth_session_ref`, `session_id` and `run_id` are not answered, the export's rule
+  (`ACCESS_EVENT_COLUMNS_LEFT_OUT`): the session ref links one person's rows and erasure
+  cannot reach a copy of it; the other two are client-supplied tokens. `auth_session_ref`
+  remains a filter, for an operator who computes the ref of a known session.
+- `event_metadata` passes the export's allow-list, `MAE_METADATA_KEYS` with the kind of
+  each value (`audit_envelope.filtered`); a test keeps the reader on that list. The
+  erasure marker (`{"redacted": "erased_subject"}`) is answered on both routes. The ids a
   refused caller named (`requested_context_id`, `requested_memory_id`) are answered on the
   system-admin route only, and `requested_context_id` is dropped whenever
   `requested_memory_id` is present: agent rows written before #3165 stored the memory's
