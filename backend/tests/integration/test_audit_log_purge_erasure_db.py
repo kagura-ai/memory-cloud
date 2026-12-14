@@ -17,12 +17,14 @@ the purge runs at ``at(300)`` with 90 days, so its cut-off is ``at(210)``.
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
-from models.auth import AuditLog
+from models.auth import AuditLog, User
+from models.erasure import ErasureRequest
 from tasks.audit_log_tasks import purge_audit_logs
 from tests.integration.test_audit_address_metadata_db import (
     FORCE,
@@ -33,14 +35,15 @@ from tests.integration.test_audit_address_metadata_db import (
     _invite,
     _rows,
 )
-from tests.integration.test_audit_email_holdings_db import (  # noqa: F401
+from tests.integration.test_audit_email_holdings_db import (
     World,
     _maker,
     _p,
     _run,
     at,
-    world,
+    world,  # noqa: F401 — a pytest fixture, used by name (the tests' ``world`` argument)
 )
+from utils.hashing import sha256_hex
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -121,6 +124,64 @@ async def test_rerun_after_a_purge_finds_the_tenure_start(
     assert "not recovered" not in out
 
     survivors = await _surviving(world)
+    assert survivors[about][1:] == ("admin@example.com", f"user:{_p(y)}")
+    assert not any(_names(values, y, s) for values in survivors.values())
+
+
+async def _interrupted_before_the_audit_step(
+    world: World, sub: str, email: str, *, unrepaired: bool
+) -> uuid.UUID:
+    """What an erasure interrupted after its Postgres commit and before its
+    audit-log step left (v0.124.x or before, #2287): the user row gone, the
+    account's own rows still carrying its id. Its request is finalized (it
+    stores the pseudonym) or, before v0.124.0, failed and not repaired yet
+    (it stores the account id)."""
+    async with _maker(world.engine)() as db:
+        await db.execute(delete(User).where(User.user_id == sub))
+        request = ErasureRequest(
+            id=uuid.uuid4(),
+            user_id=sub if unrepaired else _p(sub),
+            user_email_hash=sha256_hex(email),
+            initiated_by="admin-x",
+            is_self_service=False,
+            reason_code="other",
+            status="failed" if unrepaired else "complete",
+            failure_reason="redis: ConnectionError" if unrepaired else None,
+            completed_at=None if unrepaired else at(280).replace(tzinfo=UTC),
+            started_at=at(280).replace(tzinfo=UTC),
+            deleted_data_summary={"postgres": {"memories_scrubbed": 0}},
+        )
+        db.add(request)
+        await db.commit()
+    world.requests.append(request.id)
+    return request.id
+
+
+@pytest.mark.parametrize("unrepaired", [False, True], ids=["finalized", "unrepaired"])
+async def test_rerun_after_a_purge_finds_the_start_of_an_interrupted_erasure(
+    world: World, capsys: pytest.CaptureFixture[str], unrepaired: bool
+) -> None:
+    """Review of #3180: S's erasure stopped before its audit-log step, so S's
+    own rows still carry S's account id, not the pseudonym. The purge keeps
+    them (the id is an erased account's, from the erasure requests): the
+    re-run starts S's tenure at the first of them, pseudonymizes them and the
+    younger mention of S's address."""
+    s, admin = world.sub("s"), world.sub("admin")
+    y = world.email("y")
+    await world.user(s, y, at(0))
+    own = await world.row(s, y, "workspace:w", at(5), action="member_add")
+    about = await world.row(admin, "admin@example.com", f"user:{y}", at(250))
+    request = await _interrupted_before_the_audit_step(world, s, y, unrepaired=unrepaired)
+
+    await _purge(world)
+    assert own in await _surviving(world)
+
+    assert await _run(world.engine, ["--request", str(request), "--apply", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "not recovered" not in out
+
+    survivors = await _surviving(world)
+    assert survivors[own][0] == _p(s)
     assert survivors[about][1:] == ("admin@example.com", f"user:{_p(y)}")
     assert not any(_names(values, y, s) for values in survivors.values())
 

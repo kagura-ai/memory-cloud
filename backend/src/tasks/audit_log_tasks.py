@@ -22,32 +22,50 @@ it a younger mention of the account's address would be left raw. The account's
 own rows hold pseudonyms and no IP address or user agent; a row about it that
 another actor (an admin) wrote keeps that actor's address, IP address and user
 agent, and is kept with the rest.
+So are the rows that still carry an erased account's id (in ``user_id`` or as
+``user:<id>``): an erasure interrupted after its Postgres commit and before its
+audit-log step (v0.124.x or before, #2287) left the id on the account's rows,
+and ``reprocess_erasures`` starts the tenure at the first of them before it
+pseudonymizes them. Each run finds those ids as the re-run does: a value of
+those columns whose erasure pseudonym is one an erasure request stands for
+(``erased_account_ids``, one read of the distinct values older than the
+cut-off). An account re-created under such an id keeps its older rows too.
 
 ``AUDIT_RETENTION_PURGES_SUSPENDED`` holds the job (it skips its runs).
 ``python -m src.cli.audit_log_purge --dry-run`` counts what it would delete.
 
 Deletes in batches selected by id with ``SKIP LOCKED`` (a row an erasure is
 rewriting waits for the next day) and committed one by one, until nothing
-older is left or the time budget is spent. Each batch is idempotent, so a rerun
-or an interrupted run is harmless.
+older is left or the time budget is spent. Each batch's select starts after the
+last id the run selected, so the run reads the table once: kept rows are not
+read again by every batch. Each batch is idempotent, so a rerun or an
+interrupted run is harmless.
 """
 
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import ColumnElement, and_, delete, func, select
+from sqlalchemy import ColumnElement, String, and_, any_, bindparam, delete, func, select, union
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.retention import AUDIT_LOG_MIN_RETENTION_DAYS
 from config.settings import get_settings
 from db.base import get_db
 from models.auth import AuditLog
-from services.erasure_details import EMAIL_SYNC_ACTION, ERASURE_WRITER_ACTIONS
+from services.erasure_details import (
+    EMAIL_SYNC_ACTION,
+    ERASURE_WRITER_ACTIONS,
+    USER_RESOURCE_PREFIX,
+    erasure_pseudonym,
+    erasure_request_pseudonyms,
+)
 from tasks.job_runs import JobResult, job_failed
 from tasks.single_flight import single_flight
 from utils.hashing import SHA256_HEX_PATTERN
@@ -108,11 +126,59 @@ def erased_account_row() -> ColumnElement[bool]:
     )
 
 
-def _purgeable(cutoff: datetime) -> tuple[ColumnElement[bool], ...]:
+async def erased_account_ids(db: AsyncSession, cutoff: datetime) -> list[str]:
+    """The erased accounts' ids that rows older than ``cutoff`` still carry
+    in ``user_id`` or as ``user:<id>`` (module docstring).
+
+    Found as ``reprocess_erasures`` finds them (``_audit_subs``): a value
+    whose erasure pseudonym is one an erasure request stands for
+    (``erasure_request_pseudonyms``: a finalized erasure, one that failed
+    after its Postgres step, the sweep's note rows, one running after that
+    step). A value with the pseudonym's shape is kept by
+    ``erased_account_row`` already and is not hashed.
+
+    Args:
+        db: Async session.
+        cutoff: The purge's cut-off; younger rows are not read.
+
+    Returns:
+        The ids, sorted; empty when no erasure ran.
+    """
+    erased = set((await erasure_request_pseudonyms(db)).values())
+    if not erased:
+        return []
+    older = AuditLog.created_at < cutoff
+    named = func.substr(AuditLog.resource, len(USER_RESOURCE_PREFIX) + 1)
+    values = union(
+        select(AuditLog.user_id.label("value")).where(older),
+        select(named.label("value")).where(
+            older, AuditLog.resource.startswith(USER_RESOURCE_PREFIX, autoescape=True)
+        ),
+    ).subquery()
+    rows = await db.stream(
+        select(values.c.value).where(~values.c.value.regexp_match(SHA256_HEX_PATTERN)),
+        execution_options={"yield_per": 1000},
+    )
+    found = {value async for (value,) in rows if erasure_pseudonym(value) in erased}
+    return sorted(found)
+
+
+def _carries_any(ids: Sequence[str]) -> ColumnElement[bool]:
+    """A row with one of ``ids`` in ``user_id`` or as ``user:<id>``."""
+    resources = [f"{USER_RESOURCE_PREFIX}{value}" for value in ids]
+    return (AuditLog.user_id == any_(bindparam("erased_ids", list(ids), ARRAY(String)))) | (
+        AuditLog.resource == any_(bindparam("erased_resources", resources, ARRAY(String)))
+    )
+
+
+def _purgeable(cutoff: datetime, erased_ids: Sequence[str]) -> tuple[ColumnElement[bool], ...]:
+    kept = erased_account_row()
+    if erased_ids:
+        kept = kept | _carries_any(erased_ids)
     return (
         AuditLog.created_at < cutoff,
         AuditLog.action.not_in(AUDIT_PURGE_KEPT_ACTIONS),
-        ~erased_account_row(),
+        ~kept,
     )
 
 
@@ -121,7 +187,8 @@ class AuditLogPurgePlan:
     """What a purge at ``cutoff`` would delete and keep, per action; counts only.
 
     ``kept``: the rows older than the cut-off the purge leaves, the keep-list
-    actions and the rows of erased accounts.
+    actions and the rows of erased accounts (also those that still carry
+    the account id).
     """
 
     cutoff: datetime
@@ -144,7 +211,7 @@ async def audit_log_purge_plan(
     """
     _check_days(days)
     cutoff = audit_log_cutoff(now or datetime.now(UTC), days)
-    purge = and_(*_purgeable(cutoff)).label("purge")
+    purge = and_(*_purgeable(cutoff, await erased_account_ids(db, cutoff))).label("purge")
     rows = await db.execute(
         select(AuditLog.action, purge, func.count())
         .where(AuditLog.created_at < cutoff)
@@ -171,7 +238,10 @@ async def purge_audit_logs(
 
     Each batch is selected by id (oldest first, ``SKIP LOCKED``) and then
     deleted by id, the shape of the sync prune: a limited locking subquery
-    inside ``IN`` can be evaluated more than once.
+    inside ``IN`` can be evaluated more than once. Each select starts after
+    the last id the run selected (keyset): the rows it kept, or skipped
+    because another transaction held them, are not read again in this run;
+    a skipped row is the next day's.
 
     Args:
         db: Async session.
@@ -190,12 +260,13 @@ async def purge_audit_logs(
     _check_days(days)
     cutoff = audit_log_cutoff(now or datetime.now(UTC), days)
     started = time.monotonic()
-    deleted = batches = budget_exhausted = 0
+    purgeable = _purgeable(cutoff, await erased_account_ids(db, cutoff))
+    deleted = batches = budget_exhausted = last_id = 0
     while True:
         ids = list(
             await db.scalars(
                 select(AuditLog.id)
-                .where(*_purgeable(cutoff))
+                .where(*purgeable, AuditLog.id > bindparam("last_id", last_id))
                 .order_by(AuditLog.id)
                 .limit(batch_size)
                 .with_for_update(skip_locked=True)
@@ -210,6 +281,7 @@ async def purge_audit_logs(
         await db.commit()
         if not ids:
             break
+        last_id = ids[-1]
         deleted += len(ids)
         batches += 1
         if len(ids) < batch_size:

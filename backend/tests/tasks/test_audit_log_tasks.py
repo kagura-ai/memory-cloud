@@ -23,7 +23,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 import structlog
-from sqlalchemy import func, insert, select
+from sqlalchemy import event, func, insert, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -31,8 +31,13 @@ from cli import audit_log_purge as cli
 from config.settings import get_settings
 from db.base import Base
 from models.auth import AuditLog, Workspace
+from models.erasure import ErasureRequest
 from models.operation_history import OperationHistory
-from services.erasure_details import EMAIL_SYNC_ACTION, ERASURE_WRITER_ACTIONS
+from services.erasure_details import (
+    EMAIL_SYNC_ACTION,
+    ERASURE_WRITER_ACTIONS,
+    erasure_pseudonym,
+)
 from tasks import audit_log_tasks
 from tasks.audit_log_tasks import (
     AUDIT_PURGE_KEPT_ACTIONS,
@@ -183,7 +188,12 @@ async def purge_engine() -> AsyncIterator[AsyncEngine]:
             "timeout": 5,
         },
     )
-    tables = {AuditLog.__table__, Workspace.__table__, OperationHistory.__table__}
+    tables = {
+        AuditLog.__table__,
+        Workspace.__table__,
+        OperationHistory.__table__,
+        ErasureRequest.__table__,
+    }
     while True:
         dependencies = {fk.column.table for table in tables for fk in table.foreign_keys}
         if dependencies <= tables:
@@ -337,6 +347,125 @@ async def test_rows_of_an_erased_account_are_never_purged(purge_db):
 
     left = (await db.execute(select(AuditLog.user_id, AuditLog.resource))).all()
     assert sorted(left) == sorted([(pseudonym, "workspace:w"), ("admin-1", f"user:{pseudonym}")])
+
+
+async def _add_rows(db: AsyncSession, rows: list[tuple[str, str, float]]) -> None:
+    """``(user_id, resource, days old)`` rows, action ``member_add``."""
+    await db.execute(
+        insert(AuditLog),
+        [
+            {
+                "user_id": user_id,
+                "user_email": "someone@example.test",
+                "action": "member_add",
+                "resource": resource,
+                "created_at": _naive(days),
+            }
+            for user_id, resource, days in rows
+        ],
+    )
+    await db.commit()
+
+
+def _legacy_request(account_id: str, *, unrepaired: bool) -> ErasureRequest:
+    """An erasure whose Postgres step committed and whose audit-log step did
+    not run (v0.124.x or before, #2287): the account's audit rows still carry
+    the account id. Finalized (the request stores the pseudonym), or failed
+    before v0.124.0 and not repaired yet (it stores the account id)."""
+    return ErasureRequest(
+        id=uuid4(),
+        user_id=account_id if unrepaired else erasure_pseudonym(account_id),
+        user_email_hash="cd" * 32,
+        initiated_by="admin-x",
+        is_self_service=False,
+        reason_code="other",
+        status="failed" if unrepaired else "complete",
+        failure_reason="redis: ConnectionError" if unrepaired else None,
+        completed_at=None if unrepaired else NOW - timedelta(days=300),
+        deleted_data_summary={"postgres": {"memories_scrubbed": 0}},
+    )
+
+
+@pytest.mark.parametrize("unrepaired", [False, True], ids=["finalized", "unrepaired"])
+async def test_rows_that_still_carry_an_erased_account_id_are_kept(purge_db, unrepaired):
+    """Review of #3180: an erasure interrupted before its audit-log step left
+    the account id on the account's rows; ``reprocess_erasures`` pseudonymizes
+    them and starts the account's tenure at the first of them
+    (``_first_activity``). The purge keeps every row with such an id in
+    ``user_id`` or as ``user:<id>``, found from the erasure requests: an id
+    of no erasure, and a live account's, are purged as before."""
+    db = purge_db
+    erased, live = "google-oauth2|erased-3180", "google-oauth2|live-3180"
+    db.add(_legacy_request(erased, unrepaired=unrepaired))
+    await db.commit()
+    await _add_rows(
+        db,
+        [
+            (erased, "workspace:w", 400),  # its own row
+            ("admin-1", f"user:{erased}", 400),  # about it
+            (live, "workspace:w", 400),
+            ("admin-1", f"user:{live}", 400),
+            ("admin-1", f"user:{erased}x", 400),  # another id
+        ],
+    )
+
+    plan = await audit_log_purge_plan(db, NOW, days=90)
+    assert (plan.purgeable, plan.kept) == ({"member_add": 3}, {"member_add": 2})
+    assert (await purge_audit_logs(db, NOW, days=90))["deleted"] == 3
+
+    left = (await db.execute(select(AuditLog.user_id, AuditLog.resource))).all()
+    assert sorted(left) == sorted([(erased, "workspace:w"), ("admin-1", f"user:{erased}")])
+
+
+async def test_each_batch_resumes_after_the_last_selected_id(purge_engine, purge_db):
+    """Review of #3180: a run walks the table once. Each batch's select starts
+    after the id the batch before it selected, so a long prefix of kept rows
+    (keep-list actions, erased accounts) is read once per run, not once per
+    batch, and cannot use up the budget while purgeable rows remain."""
+    db = purge_db
+    await _seed(db, [(AUDIT_PURGE_KEPT_ACTIONS[0], 400)] * 200 + [("role_assign", 200)] * 7)
+    lower_bounds: list[object] = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT AUDIT_LOGS.ID"):
+            lower_bounds.append(context.compiled_parameters[0].get("last_id"))
+
+    event.listen(purge_engine.sync_engine, "before_cursor_execute", capture)
+    try:
+        counts = await purge_audit_logs(db, NOW, days=90, batch_size=3)
+    finally:
+        event.remove(purge_engine.sync_engine, "before_cursor_execute", capture)
+
+    assert counts == {"deleted": 7, "batches": 3, "budget_exhausted": 0}
+    purged = [
+        row_id
+        for (row_id,) in (
+            await db.execute(select(AuditLog.id).where(AuditLog.action == "role_assign"))
+        ).all()
+    ]
+    assert purged == []
+    first_purgeable = 201  # the 200 kept rows hold ids 1-200
+    assert lower_bounds == [0, first_purgeable + 2, first_purgeable + 5]
+
+
+async def test_a_locked_row_waits_for_the_next_run(purge_engine, purge_db):
+    """A row another transaction holds (an erasure rewriting it) is skipped;
+    the run deletes the rows after it and leaves it to the next run."""
+    db = purge_db
+    await _seed(db, [("role_assign", 200)] * 5)
+    held_id = (await db.execute(select(func.min(AuditLog.id)).select_from(AuditLog))).scalar_one()
+    held_id += 1
+    await db.rollback()
+    async with AsyncSession(purge_engine) as holder:
+        await holder.execute(
+            text("SELECT id FROM audit_logs WHERE id = :id FOR UPDATE"), {"id": held_id}
+        )
+        counts = await purge_audit_logs(db, NOW, days=90, batch_size=2)
+        assert counts["deleted"] == 4
+        await holder.rollback()
+    left = (await db.execute(select(AuditLog.id))).scalars().all()
+    assert left == [held_id]
+    assert (await purge_audit_logs(db, NOW, days=90, batch_size=2))["deleted"] == 1
 
 
 # ---------------------------------------------------------------------------

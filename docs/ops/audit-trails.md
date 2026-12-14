@@ -195,7 +195,17 @@ so the purge keeps them whatever their age:
   and no IP address or user agent (the erasure cleared them). A row about it
   written by another actor, such as an admin who disabled the account, still
   holds that actor's address, IP address and user agent, and is kept past
-  `AUDIT_LOG_RETENTION_DAYS` like the rest.
+  `AUDIT_LOG_RETENTION_DAYS` like the rest. An erasure interrupted after its
+  database step and before its audit-log step (v0.124.x or before) left the
+  account's id on its rows until `cli.reprocess_erasures` pseudonymizes them:
+  rows that still carry such an id in `user_id` or as `user:<id>` are kept as
+  well. Each run finds those ids from the erasure requests (one read of the
+  distinct ids older than the cut-off); an account re-created under such an id
+  keeps its older rows too.
+
+A run reads the table once: each batch starts after the last row the run
+selected. A row another transaction holds (an erasure rewriting it) is skipped
+and deleted by the next day's run.
 
 Rows only shown (the admin read, the sync activity feed) are not kept, nor the
 rows whose address keys an erasure rewrites (`promoted_by`, `target`, ...): a
