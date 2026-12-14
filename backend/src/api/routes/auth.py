@@ -38,7 +38,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
-from sqlalchemy import or_, select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -67,9 +67,11 @@ from auth.session import (
     set_session_manager,
 )
 from auth.sign_in_policy import (
+    RequestCheck,
     SecondStepMethod,
     SignInPlan,
     enforcement_mode,
+    enrolment_route_allows,
     load_account_state,
     session_verdict,
     sign_in_plan,
@@ -78,7 +80,7 @@ from auth.totp import verify_totp
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
 from config.settings import TERMS_VERSION_RE
 from db.base import get_db
-from models.auth import AuditLog, User
+from models.auth import AuditLog, User, UserOAuthProvider
 from services.account_linking_service import AccountLinkingService
 from services.announcement_consent_service import (
     SignupAnnouncementConsent,
@@ -2678,8 +2680,47 @@ async def switch_active_account(
     return {"success": True, "active_user_id": body.user_id}
 
 
+async def _has_sign_in_provider(db: AsyncSession, user_id: str) -> bool:
+    """Whether the account has a Google or GitHub sign-in attached (one EXISTS)."""
+    return bool(await db.scalar(select(exists().where(UserOAuthProvider.user_id == user_id))))
+
+
+async def _mfa_gate_keys(request: Request, user: dict, db: AsyncSession) -> dict[str, bool]:
+    """The three ``/auth/me`` keys of ``REQUIRE_MFA_FOR_PASSWORD`` (#3162).
+
+    Read from what the session middleware kept for this request: all false,
+    with no statement, while the mode is off.
+
+    - ``mfa_enrolment_required``: the session is held at the set-up page.
+    - ``mfa_enforced``: the mode covers this account.
+    - ``mfa_password_removal_allowed``: held at the gate, the session was not
+      opened with the password alone, and a provider is attached (removing
+      the password needs one to remain; an account at the gate has no
+      passkey). One EXISTS, only in that case.
+    """
+    check = getattr(request.state, "mfa_check", None)
+    if not isinstance(check, RequestCheck):
+        return {
+            "mfa_enrolment_required": False,
+            "mfa_enforced": False,
+            "mfa_password_removal_allowed": False,
+        }
+    held = getattr(request.state, "mfa_gate", None) == "enrol"
+    removal = (
+        held
+        and enrolment_route_allows("DELETE", "/api/v1/me/password", user)
+        and await _has_sign_in_provider(db, user.get("user_id") or user.get("sub") or "")
+    )
+    return {
+        "mfa_enrolment_required": held,
+        "mfa_enforced": check.verdict.in_scope,
+        "mfa_password_removal_allowed": bool(removal),
+    }
+
+
 @router.get("/me")
 async def get_current_user_info(
+    request: Request,
     user: SessionUser,
     db: AsyncSession = Depends(get_db),
 ):
@@ -2779,6 +2820,10 @@ async def get_current_user_info(
             "workspace_selection_required": (
                 await owner_selection_required(db, user_id) if user_id else False
             ),
+            # Issue #3162: REQUIRE_MFA_FOR_PASSWORD. The web UI shows the
+            # set-up page while ``mfa_enrolment_required``; all false while the
+            # setting is off.
+            **await _mfa_gate_keys(request, user, db),
         }
     }
 

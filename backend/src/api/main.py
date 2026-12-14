@@ -122,6 +122,11 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("application_starting", version=app.version)
     _log_system_admin_mode()
+    # #3162: one line while REQUIRE_MFA_FOR_PASSWORD is on (the mode and how
+    # many accounts it covers have no second step yet). Never refuses startup.
+    from auth.sign_in_policy import log_enforcement_at_startup
+
+    await log_enforcement_at_startup()
     from mcp_server.public.domains import log_application_hosts
 
     log_application_hosts()  # #2809: the hosts kept for the application (switch on)
