@@ -99,11 +99,18 @@ _UUID_PATTERN = re.compile(
 )
 
 
+# Domain separation: ``AUDIT_HMAC_KEY`` also keys ``query_hash`` of the access
+# events (``memory_access_event_writer``), which the export carries too. Without
+# a prefix, a search for an address would share its first 16 hex with that
+# address's ``h:`` pseudonym and name the person searched for.
+PSEUDONYM_HMAC_PREFIX = SCHEMA + ":"
+
+
 def hmac16(value: str) -> str:
-    """The first 16 hex characters of the keyed hash under ``AUDIT_HMAC_KEY``."""
+    """The first 16 hex of the keyed hash (``AUDIT_HMAC_KEY``) of the prefixed value."""
     from config.settings import get_settings
 
-    return hmac_sha256_hex(value, get_settings().audit_hmac_key)[:16]
+    return hmac_sha256_hex(PSEUDONYM_HMAC_PREFIX + value, get_settings().audit_hmac_key)[:16]
 
 
 def value_rule(value: str) -> str:

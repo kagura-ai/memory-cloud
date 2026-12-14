@@ -38,7 +38,7 @@ FORBIDDEN = ("a@b.example", "op@b.example", "Alice Example", "Alice", "alice")
 
 
 def h16(value: str) -> str:
-    return hmac_sha256_hex(value, get_settings().audit_hmac_key)[:16]
+    return hmac_sha256_hex("kagura-audit-event/1:" + value, get_settings().audit_hmac_key)[:16]
 
 
 def audit_row(**overrides: Any) -> SimpleNamespace:
@@ -134,6 +134,16 @@ class TestValueRule:
     def test_any_address_is_hashed(self) -> None:
         assert env.value_rule(ADDRESS) == "h:" + h16(ADDRESS)
         assert env.value_rule("user:a@b.example") == "h:" + h16("user:a@b.example")
+
+    def test_pseudonym_never_matches_a_query_hash(self) -> None:
+        # ``memory_access_event_writer`` stores HMAC(query) under the same key as
+        # ``query_hash``; a search for an address must not reveal whose ``h:`` id
+        # it is, so the pseudonym is domain-separated.
+        query_hash = hmac_sha256_hex(ADDRESS, get_settings().audit_hmac_key)
+        pseudonym = env.value_rule(ADDRESS).removeprefix("h:")
+        assert len(pseudonym) == 16
+        assert not query_hash.startswith(pseudonym)
+        assert env.hmac16(ADDRESS) != query_hash[:16]
 
     def test_other_values_unchanged(self) -> None:
         assert env.value_rule("google-123") == "google-123"

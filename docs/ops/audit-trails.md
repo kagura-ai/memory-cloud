@@ -281,8 +281,11 @@ not exported, and every id and every string in `details` passes one rule:
 - any other value with an `@` becomes `h:<16 hex>`;
 - an id with whitespace or longer than 255 characters is dropped.
 
-The 16 hex are the start of an HMAC-SHA256 under `AUDIT_HMAC_KEY`, so the same
-address gives the same value across lines and exports of one deployment. Keys
+The 16 hex are the start of an HMAC-SHA256 under `AUDIT_HMAC_KEY` of
+`kagura-audit-event/1:` followed by the value, so the same address gives the
+same value across lines and exports of one deployment. The prefix keeps it
+apart from `query_hash`: a search for an address does not share its first 16
+hex with that address's `h:` id. Keys
 that hold an address, a name or a typed reason (`promoted_by`, `demoted_by`,
 `initiated_by_email`, `name`, `renamed_from`, `reason`, `aborted_reason`) and
 client-supplied tokens (`run_id`, `issuer`) are never exported, and a value is
