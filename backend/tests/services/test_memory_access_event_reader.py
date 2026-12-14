@@ -60,6 +60,21 @@ def test_a_time_without_a_zone_is_refused(field: str) -> None:
     assert caught.value.details["field"] == field
 
 
+def test_an_until_in_the_first_week_of_year_one_is_a_422_not_an_overflow() -> None:
+    """The default ``since`` (``until`` minus seven days) would fall before year 1."""
+    with pytest.raises(ValidationError) as caught:
+        resolve_window(None, datetime(1, 1, 3, tzinfo=UTC), now=NOW)
+    assert caught.value.status_code == 422
+    assert caught.value.details["field"] == "until"
+
+
+def test_a_since_whose_utc_is_before_year_one_is_a_422_not_an_overflow() -> None:
+    since = datetime(1, 1, 1, 1, 0, tzinfo=timezone(timedelta(hours=9)))
+    with pytest.raises(ValidationError) as caught:
+        resolve_window(since, NOW, now=NOW)
+    assert caught.value.details["field"] == "since"
+
+
 def test_since_after_until_is_refused() -> None:
     with pytest.raises(ValidationError):
         resolve_window(NOW, NOW - timedelta(seconds=1), now=NOW)

@@ -8,12 +8,15 @@ Two readers share this module:
 - a system admin reads the rows of every workspace
   (``GET /admin/access-events``), with no visibility condition.
 
-What a row answers is decided here, once, for both routes and for any later
-reader (#3166 builds its export on this module):
+What a row answers is decided here, once, for both routes. The operator
+export (#3166, ``services.audit_envelope``) does not use this module: it builds
+its access-event lines itself, with ``MAE_METADATA_KEYS``, no visibility rule
+and ``query_hash`` included. A reader that is not operator-only applies the
+rules below:
 
 - ``query_hash`` is never answered, on either route; ``has_query`` says whether
   the row holds one. A workspace admin could otherwise confirm a guessed query
-  against a member's rows; the column exists for operator SQL only.
+  against a member's rows; the column is for operators only (SQL, the export).
 - ``event_metadata`` passes an allow-list. ``requested_context_id`` and
   ``requested_memory_id`` (what a refused caller named) are answered on the
   system-admin route only, and ``requested_context_id`` never beside
@@ -172,13 +175,27 @@ def resolve_window(
 
     Raises:
         ValidationError: a time without a zone, ``since`` after ``until``, or
-            a span over ``MAX_WINDOW`` (422).
+            a span over ``MAX_WINDOW``, or a window outside the calendar (422).
     """
     for name, value in (("since", since), ("until", until)):
         if value is not None and value.tzinfo is None:
             raise ValidationError("Time filters require a timezone", field=name)
-    end = (until or now or datetime.now(UTC)).astimezone(UTC)
-    start = since.astimezone(UTC) if since is not None else end - DEFAULT_WINDOW
+    # A bound whose UTC is outside the calendar, or an ``until`` in the first
+    # week of year 1 (the default ``since`` would fall before it): a 422, not
+    # an OverflowError.
+    try:
+        end = (until or now or datetime.now(UTC)).astimezone(UTC)
+        if since is None:
+            start = end - DEFAULT_WINDOW
+    except OverflowError:
+        raise ValidationError("The time window is outside the calendar", field="until") from None
+    if since is not None:
+        try:
+            start = since.astimezone(UTC)
+        except OverflowError:
+            raise ValidationError(
+                "The time window is outside the calendar", field="since"
+            ) from None
     if start > end:
         raise ValidationError("'since' must not be after 'until'", field="since")
     if end - start > MAX_WINDOW:
