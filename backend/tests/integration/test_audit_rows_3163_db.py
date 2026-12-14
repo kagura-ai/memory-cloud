@@ -8,15 +8,19 @@
   its label or an address.
 - An accepted invitation writes ``workspace_invitation_accepted`` with the
   membership: the invitation's public id, never the address.
+- A context export's row waits for a running erasure of its caller and is
+  not written once the erasure commits (no row, no export).
 
 Run on a private database only (``REQUIRE_TEST_DATABASE=1 TEST_DATABASE_URL=...``).
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -26,8 +30,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from api.routes.admin import delete_user
 from models.auth import AuditLog, User, Workspace, WorkspaceInvitation, WorkspaceMember
+from models.erasure import ErasureRequest
 from models.signup_gate import SignupAllowlistEntry, SignupGateConfig
 from services.audit_log_catalog import (
+    CONTEXT_EXPORTED_ACTION,
     INVITATION_ACCEPTED_ACTION,
     SIGNUP_ALLOWLIST_ADDED_ACTION,
     SIGNUP_ALLOWLIST_REMOVED_ACTION,
@@ -38,6 +44,7 @@ from services.erasure_details import erasure_pseudonym, pseudonymize_audit_trail
 from services.invitation_service import InvitationService
 from services.signup_gate_service import SignupGateService
 from utils.datetime import utcnow
+from utils.exceptions import NotFoundException
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -275,3 +282,68 @@ async def test_an_invitation_from_a_session_names_its_id_never_the_address(world
     assert revoked.user_metadata["via"] == "session"
     for row in (made, revoked):
         assert address not in repr(row.user_metadata) + row.resource
+
+
+async def test_an_export_waits_for_a_running_erasure_and_writes_no_row(world, maker) -> None:
+    """Copilot on PR #3170: an erasure that commits between the export and its
+    row must not leave the raw id and address in ``audit_logs``. The row's
+    writer holds the caller's ``users`` row (``hold_remember_author``): it
+    waits for the erasure's lock, then finds the account erased."""
+    from api.routes.contexts import export_context
+
+    subject = await world.person()
+    request_id = uuid4()
+    async with maker() as erasure, maker() as writer:
+        # the erasure holds the user row, as ``_guard_erasure_run`` does
+        await erasure.execute(select(User.id).where(User.user_id == subject).with_for_update())
+        service = SimpleNamespace(
+            db=writer, export_context=AsyncMock(return_value=SimpleNamespace(memory_count=1))
+        )
+        user = {"user_id": subject, "sub": subject, "email": f"{subject}@example.test"}
+        exporting = asyncio.create_task(
+            export_context(context_id=uuid4(), user=user, service=service)
+        )
+        await asyncio.sleep(0.5)
+        assert not exporting.done(), "the row was written under a running erasure"
+
+        erasure.add(
+            ErasureRequest(
+                id=request_id,
+                user_id=erasure_pseudonym(subject),
+                user_email_hash="b" * 64,
+                initiated_by="admin",
+                reason_code="user_request_via_support",
+                status="complete",
+                completed_at=utcnow(),
+                deleted_data_summary={"postgres": {"audit_logs_pseudonymized": 0}},
+            )
+        )
+        await erasure.execute(delete(User).where(User.user_id == subject))
+        await erasure.commit()
+        try:
+            with pytest.raises(NotFoundException):
+                await asyncio.wait_for(exporting, 10)
+            await writer.rollback()
+            assert [
+                r for r in await world.rows(CONTEXT_EXPORTED_ACTION) if r.user_id == subject
+            ] == []
+        finally:
+            await world.db.execute(delete(ErasureRequest).where(ErasureRequest.id == request_id))
+            await world.db.commit()
+
+
+async def test_an_export_by_a_live_account_writes_its_row(world, maker) -> None:
+    from api.routes.contexts import export_context
+
+    subject = await world.person()
+    context_id = uuid4()
+    async with maker() as writer:
+        service = SimpleNamespace(
+            db=writer, export_context=AsyncMock(return_value=SimpleNamespace(memory_count=3))
+        )
+        user = {"user_id": subject, "sub": subject, "email": f"{subject}@example.test"}
+        await export_context(context_id=context_id, user=user, service=service)
+
+    [row] = [r for r in await world.rows(CONTEXT_EXPORTED_ACTION) if r.user_id == subject]
+    assert row.resource == f"context:{context_id}"
+    assert row.user_metadata == {"workspace_id": None, "memory_count": 3, "via": "session"}

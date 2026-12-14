@@ -14,8 +14,10 @@ with the ``audit_log_read`` rows the reads wrote.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import secrets
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -32,8 +34,11 @@ from auth.dependencies import get_current_user_optional
 from auth.system_admin_mode import build_operator_principal
 from config.settings import get_settings
 from db.base import get_db
-from models.auth import AuditLog
+from models.auth import AuditLog, User
+from models.erasure import ErasureRequest
 from services.audit_log_catalog import AUDIT_CATEGORIES, AUDIT_LOG_READ_ACTION
+from services.erasure_details import erasure_pseudonym
+from utils.datetime import utcnow
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -800,3 +805,62 @@ async def test_each_read_writes_one_row_that_the_next_read_returns(world: World)
     others = [c for c in AUDIT_CATEGORIES if c != "audit_read"]
     polled = (await world.get(params={"category": others, "limit": 100})).json()["entries"]
     assert all(e["action"] != AUDIT_LOG_READ_ACTION for e in polled)
+
+
+async def test_a_read_waits_for_a_running_erasure_of_its_admin_and_writes_no_row(
+    world: World,
+) -> None:
+    """Copilot on PR #3170: the read's row must not bring back the raw id and
+    address of an admin whose erasure commits during the read. The writer
+    holds the admin's ``users`` row (``hold_remember_author``): it waits for
+    the erasure's lock, then finds the account erased and answers 404."""
+    admin_id = "local:" + world.token()
+    request_id = uuid.uuid4()
+    async with world.factory() as db:
+        db.add(
+            User(
+                user_id=admin_id,
+                email=f"{admin_id[6:]}@example.test",
+                role="admin",
+                email_verified_at=utcnow(),
+            )
+        )
+        await db.commit()
+
+    async def _erasing_admin() -> dict:
+        return {"user_id": admin_id, "email": f"{admin_id[6:]}@example.test", "role": "admin"}
+
+    app.dependency_overrides[get_current_user_optional] = _erasing_admin
+    try:
+        async with world.factory() as erasure:
+            # the erasure holds the user row, as ``_guard_erasure_run`` does
+            await erasure.execute(select(User.id).where(User.user_id == admin_id).with_for_update())
+            reading = asyncio.create_task(world.get())
+            await asyncio.sleep(0.5)
+            assert not reading.done(), "the read's row was written under a running erasure"
+            erasure.add(
+                ErasureRequest(
+                    id=request_id,
+                    user_id=erasure_pseudonym(admin_id),
+                    user_email_hash="c" * 64,
+                    initiated_by="admin",
+                    reason_code="user_request_via_support",
+                    status="complete",
+                    completed_at=utcnow(),
+                    deleted_data_summary={"postgres": {"audit_logs_pseudonymized": 0}},
+                )
+            )
+            await erasure.execute(delete(User).where(User.user_id == admin_id))
+            await erasure.commit()
+        response = await asyncio.wait_for(reading, 10)
+        assert response.status_code == 404, response.text
+        async with world.factory() as db:
+            written = await db.scalar(
+                select(func.count()).select_from(AuditLog).where(AuditLog.user_id == admin_id)
+            )
+        assert written == 0
+    finally:
+        async with world.factory() as db:
+            await db.execute(delete(ErasureRequest).where(ErasureRequest.id == request_id))
+            await db.execute(delete(User).where(User.user_id == admin_id))
+            await db.commit()

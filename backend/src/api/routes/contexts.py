@@ -851,6 +851,12 @@ async def export_context(
     )
     # #3163: a completed export writes one audit row (ids and the count, never
     # the content), committed before the export is returned: no row, no export.
+    # The caller's user row is held to the commit, as a memory write holds it:
+    # a running erasure is waited for, a committed one is a 404 with no row
+    # (the row would bring back the erased id and address).
+    from services.erasure_write_guard import hold_remember_author
+
+    await hold_remember_author(service.db, user_id)
     add_context_export_row(
         service.db,
         user,

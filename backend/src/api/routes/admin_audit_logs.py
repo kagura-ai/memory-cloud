@@ -375,6 +375,12 @@ async def list_audit_logs(
     # The three exact-match filters can hold another person's id or address:
     # only whether they were given is stored, as on the log line.
     actor_id = str(admin["user_id"])
+    # The admin's user row is held to the commit (an operator has none): a
+    # running erasure of the admin is waited for, a committed one is a 404
+    # with no row (the row would bring back the erased id and address).
+    from services.erasure_write_guard import hold_remember_author
+
+    await hold_remember_author(db, actor_id)
     db.add(
         AuditLog(
             user_id=actor_id,
