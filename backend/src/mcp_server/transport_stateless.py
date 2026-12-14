@@ -282,7 +282,7 @@ async def _call_tool(
         await _send_error(send, 200, request_id, code, failure.message, failure.jsonrpc_data())
         return
 
-    await _send_result(send, request_id, _complete(_tool_call_result(result)))
+    await _send_result(send, request_id, _complete(_tool_call_result(result, tool=tool_name)))
 
 
 async def handle_stateless_post(
