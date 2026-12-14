@@ -87,12 +87,19 @@ subject acted on. Four keys hold the address an admin acted under:
 `promoted_by`, `demoted_by`, `assigned_by` and the `initiated_by_email` of a
 dual-control force transfer. They become the address's pseudonym on the rows
 written while the subject held the address, by the same rule as `user_email`
-(on promote, demote and role assignment rows the two hold the same value). An
+(on promote, demote and role assignment rows the two hold the same value), and
+whenever the row itself names the subject: a promote, demote or role
+assignment row whose `user_email` is already that address's pseudonym, or a
+force transfer the subject initiated (`initiated_by_user_id`). An
 `operator:<address>` value is never matched, and a force transfer's IP address
 and user agent stay: they are the approver's. Invitation rows written before
 v0.203.0 hold the invitee's address, as typed, at `target`. It is matched in
 any casing, also before the subject's account existed, back to the previous
 known holder of the address, and becomes the pseudonym of the account's address.
+While another account is known to hold the address in another casing (account
+addresses are unique only as typed), only an invitation typed exactly as the
+subject's address, outside that account's holding, is rewritten; the others
+stay raw and are counted.
 A row written while another account held the address is left raw and counted
 (`audit_mentions_kept`). The re-run (`cli.reprocess_erasures`) and the pseudonym
 re-key (`cli.rekey_erasure_pseudonyms`) cover the same keys. After upgrading
