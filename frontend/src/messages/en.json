@@ -5458,6 +5458,10 @@
       "continue": "Go to your settings",
       "invalidTitle": "This link can't be used",
       "invalidBody": "The link is invalid, was already used, or has expired. Request a new one from your settings."
+    },
+    "loginOff": {
+      "title": "Password sign-in is turned off",
+      "body": "This service does not use passwords. Sign in with a passkey, Google or GitHub. If you cannot sign in, ask the administrator of this service."
     }
   },
   "emailSignup": {
@@ -5560,7 +5564,8 @@
     "removing": "Removing…",
     "removeSuccess": "Password removed.",
     "removeError": "Couldn't remove the password. Please try again.",
-    "lastMethodError": "This is your only sign-in method, so it can't be removed. Link Google or GitHub first."
+    "lastMethodError": "This is your only sign-in method, so it can't be removed. Link Google or GitHub first.",
+    "loginOff": "Password sign-in is turned off on this service, so no password can be set up here. Sign in with a passkey, Google or GitHub."
   },
   "mcpToolDescriptions": {
     "list_my_bindings": {

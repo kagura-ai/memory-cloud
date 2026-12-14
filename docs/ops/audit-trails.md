@@ -158,9 +158,14 @@ raise its `count` and `last_at`, on every failure up to 16 and then at each
 power of two (so past 16 the count is a lower bound, at most half below the
 true number). Failures that arrive while the row is being inserted are added
 once it is stored, and a row whose insert failed is inserted by the window's
-next failure with the whole count. The counters live in Redis for two windows. At most 1,000
+next failure with the whole count. The window is that of the failed request, not of the
+moment its queued row is written. The counters live in Redis for two windows. At most 1,000
 anonymous rows of each action are started per window; past that, new identifiers count in one
-shared row per method and reason without a hash (`overflow: true`). Attempts
+shared row per method and reason without a hash (`overflow: true`) and leave no Redis key of
+their own, and the attempts of an identifier that met the cap while racing its first attempt
+all count in the shared row. A row of an account is written only while the account exists: a
+row queued before the account's erasure and written after it is dropped (the
+`sign_in_record_skipped_account_gone` line), so the erasure's audit sweep is not undone. Attempts
 refused with 429 while a budget is spent write no row: the lockout row covers
 them.
 

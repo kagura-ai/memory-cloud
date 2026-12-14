@@ -32,7 +32,7 @@ from auth.sign_in_policy import (
 )
 from auth.workspace_roles import WorkspaceRole
 from models.auth import User, WebAuthnCredential, Workspace, WorkspaceMember
-from tests.auth._mfa_policy import no_policy_db, patch_state, set_policy
+from tests.auth._mfa_policy import no_policy_db, patch_state, set_password_login, set_policy
 from utils.datetime import utcnow
 
 
@@ -497,3 +497,146 @@ async def test_a_failed_provider_link_read_refuses_and_leaves_the_session_usable
     again = await db_session.scalar(select(User.user_id).where(User.user_id == user.user_id))
     assert again == user.user_id
     await db_session.rollback()
+
+
+# --- PASSWORD_LOGIN_ENABLED=false: rows 0a to 0c (PR 3) -------------------------------
+
+
+@pytest.mark.parametrize("mode", ["off", "admins", "all"])
+def test_the_mode_is_off_while_password_sign_in_is_off(monkeypatch, mode):
+    set_policy(monkeypatch, mode)
+    set_password_login(monkeypatch, False)
+    assert sign_in_policy.enforcement_mode() == "off"
+    set_password_login(monkeypatch, True)
+    assert sign_in_policy.enforcement_mode() == mode
+
+
+@pytest.mark.parametrize(
+    ("switch", "signup", "expected"),
+    [(True, True, True), (True, False, False), (False, True, False), (False, False, False)],
+)
+def test_email_signup_is_on_only_with_password_sign_in(monkeypatch, switch, signup, expected):
+    import config.settings as config_settings
+
+    monkeypatch.setattr(config_settings.get_settings(), "enable_email_signup", signup)
+    set_password_login(monkeypatch, switch)
+    assert sign_in_policy.email_signup_enabled() is expected
+
+
+@pytest.mark.parametrize(
+    ("mode", "switch", "expected"),
+    [("off", True, False), ("all", True, True), ("off", False, True), ("admins", False, True)],
+)
+def test_a_verdict_is_needed_while_the_mode_is_on_or_the_switch_is_off(
+    monkeypatch, mode, switch, expected
+):
+    set_policy(monkeypatch, mode)
+    set_password_login(monkeypatch, switch)
+    assert sign_in_policy.verdict_needed() is expected
+
+
+def test_require_password_login_raises_auth_312_only_when_off(monkeypatch):
+    from utils.exceptions import PasswordLoginDisabledError
+
+    set_password_login(monkeypatch, True)
+    sign_in_policy.require_password_login()
+    set_password_login(monkeypatch, False)
+    with pytest.raises(PasswordLoginDisabledError) as caught:
+        sign_in_policy.require_password_login()
+    assert caught.value.status_code == 403
+    assert caught.value.error_code == "AUTH-312"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["off", "admins", "all"])
+@pytest.mark.parametrize(
+    ("amr", "expected"),
+    [("pwd", "reauth"), ("pwd+mfa", "reauth"), ("passkey", "full"), ("oauth", "full")],
+)
+async def test_rows_0a_0b_a_recorded_method_needs_no_read(monkeypatch, mode, amr, expected):
+    """Before the mode, whatever it is: password sessions end, others stay."""
+    set_policy(monkeypatch, mode)
+    set_password_login(monkeypatch, False)
+    no_policy_db(monkeypatch)
+    monkeypatch.setattr(
+        sign_in_policy, "load_account_state", AsyncMock(side_effect=AssertionError("no read"))
+    )
+    result = await session_verdict(_identity(amr))
+    assert result.verdict == expected
+    assert result.in_scope is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amr", [_MISSING, "totp", 42])
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (_state(), "reauth"),
+        (_state(has_totp=True, has_passkey=True), "reauth"),
+        (_state(has_password=False, has_passkey=True), "full"),
+        (_state(has_password=False), "full"),
+        (None, "reauth"),
+    ],
+)
+async def test_row_0c_no_recorded_method_reads_whether_the_account_has_a_password(
+    monkeypatch, amr, state, expected
+):
+    set_policy(monkeypatch, "all")
+    set_password_login(monkeypatch, False)
+    fake_db = patch_state(monkeypatch, state)
+    result = await session_verdict(_identity(amr))
+    assert result.verdict == expected
+    assert fake_db.opened == fake_db.closed == 1
+    # Read as for mode ``off``: no workspace probes.
+    assert sign_in_policy.load_account_state.await_args.args[1:] == ("u-1", "off")
+
+
+@pytest.mark.asyncio
+async def test_row_0c_a_failed_read_is_unavailable(monkeypatch):
+    set_policy(monkeypatch, "off")
+    set_password_login(monkeypatch, False)
+    patch_state(monkeypatch, RuntimeError("down"))
+    assert (await session_verdict(_identity(_MISSING))).verdict == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_row_0c_without_an_account_id_is_reauth(monkeypatch):
+    set_policy(monkeypatch, "off")
+    set_password_login(monkeypatch, False)
+    no_policy_db(monkeypatch)
+    assert (await session_verdict({"email": "a@x.test"})).verdict == "reauth"
+    assert (await session_verdict(None)).verdict == "reauth"
+
+
+@pytest.mark.asyncio
+async def test_row_0c_runs_in_a_savepoint_on_a_passed_session(monkeypatch, db_session):
+    set_policy(monkeypatch, "off")
+    set_password_login(monkeypatch, False)
+    with_password = await _account(db_session, password_hash="h")
+    without = await _account(db_session)
+    for user, expected in ((with_password, "reauth"), (without, "full")):
+        identity = {"user_id": user.user_id, "sub": user.user_id}
+        assert (await session_verdict(identity, db_session)).verdict == expected
+    # The caller's transaction stays usable.
+    assert (await db_session.execute(text("SELECT 1"))).scalar() == 1
+
+
+@pytest.mark.parametrize(
+    ("switch", "message_part"),
+    [(True, "second step"), (False, "Password sign-in is turned off")],
+)
+def test_the_reauth_refusal_says_why(monkeypatch, switch, message_part):
+    from types import SimpleNamespace
+
+    from utils.exceptions import SignInAgainRequiredError
+
+    set_password_login(monkeypatch, switch)
+    request = SimpleNamespace(
+        state=SimpleNamespace(mfa_gate="reauth"),
+        url=SimpleNamespace(path="/api/v1/x"),
+        method="GET",
+    )
+    with pytest.raises(SignInAgainRequiredError) as caught:
+        sign_in_policy.refuse_gated_request(request)  # type: ignore[arg-type]
+    assert message_part in caught.value.message
+    assert caught.value.error_code == "AUTH-313"

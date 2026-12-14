@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes import auth as auth_module
-from auth.sign_in_policy import session_verdict
+from auth.sign_in_policy import email_signup_enabled, session_verdict
 from config.settings import get_settings
 from db.base import get_db
 from db.redis import increment_counter
@@ -76,10 +76,14 @@ _INVITE_RE = re.compile(BETA_INVITE_TOKEN_PATTERN)
 def _require_enabled() -> None:
     """404 the whole surface when email sign-up is off for this deployment.
 
+    Off when ``ENABLE_EMAIL_SIGNUP`` is false or password sign-in is switched
+    off (``PASSWORD_LOGIN_ENABLED=false``, #3162): a sign-up creates a
+    password account.
+
     Starlette's default ``"Not Found"`` detail, like ``beta_invites``: the
     route must be indistinguishable from one that does not exist.
     """
-    if not get_settings().enable_email_signup:
+    if not email_signup_enabled():
         raise SurfaceSwitchedOffError()
 
 

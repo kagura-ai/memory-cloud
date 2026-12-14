@@ -550,7 +550,7 @@ export default function ProfilePage() {
       <section id="profile-linked-accounts" tabIndex={-1} aria-label={t("sections.linkedAccounts")} className="scroll-mt-24"><LinkedAccounts /></section>
 
       {/* Password (Issue #1678): set up / change / remove. */}
-      <PasskeySettings key={`passkeys-${user?.id}`} passwordSetup={passwordSetup} onAvailabilityChange={setHasPasskey} />
+      <PasskeySettings key={`passkeys-${user?.id}`} passwordSetup={passwordSetup} linkedProviders={linkedProviders} onAvailabilityChange={setHasPasskey} />
       <section id="profile-password" tabIndex={-1} aria-label={t("sections.password")} className="scroll-mt-24"><PasswordSettings passwordSetup={passwordSetup} hasPasskey={hasPasskey} providersVersion={providersVersion} /></section>
 
       <MfaSettings key={`mfa-${user?.id}`} />

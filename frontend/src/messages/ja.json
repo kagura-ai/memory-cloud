@@ -5458,6 +5458,10 @@
       "continue": "設定へ",
       "invalidTitle": "このリンクは使用できません",
       "invalidBody": "リンクが無効か、使用済みか、有効期限が切れています。設定から新しいリンクをリクエストしてください。"
+    },
+    "loginOff": {
+      "title": "パスワードでのサインインは無効です",
+      "body": "このサービスではパスワードを使いません。パスキー、Google または GitHub でサインインしてください。サインインできない場合は、このサービスの管理者にお問い合わせください。"
     }
   },
   "emailSignup": {
@@ -5560,7 +5564,8 @@
     "removing": "削除中…",
     "removeSuccess": "パスワードを削除しました。",
     "removeError": "パスワードを削除できませんでした。もう一度お試しください。",
-    "lastMethodError": "これが唯一のサインイン方法のため削除できません。先にGoogleまたはGitHubを連携してください。"
+    "lastMethodError": "これが唯一のサインイン方法のため削除できません。先にGoogleまたはGitHubを連携してください。",
+    "loginOff": "このサービスではパスワードでのサインインが無効なため、ここでパスワードを設定することはできません。パスキー、Google または GitHub でサインインしてください。"
   },
   "mcpToolDescriptions": {
     "list_my_bindings": {

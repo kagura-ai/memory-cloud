@@ -25,19 +25,27 @@ enforcement:
   factor is a passkey, and marks the sign-in of an account in scope without a
   factor.
 
+``PASSWORD_LOGIN_ENABLED=false`` switches password sign-in off: the password
+paths refuse with 403 ``AUTH-312`` (``require_password_login``), a session
+opened with a password must sign in again (verdict rows 0a to 0c), email
+sign-up is off with it (``email_signup_enabled``) and the mode reads as
+``off`` (nobody signs in with a password, so there is nothing to require).
+
 Everything here reads settings and the account's rows at call time and keeps
-nothing. With the mode ``off`` nothing here opens a database session.
+nothing. With the mode ``off`` and password sign-in on, nothing here opens a
+database session.
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from sqlalchemy import and_, exists, func, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import config.settings as _config_settings
@@ -45,10 +53,11 @@ from auth.session import SessionAmr, amr_recorded, session_amr
 from auth.system_admin_mode import role_grants_system_admin
 from auth.workspace_roles import WorkspaceRole
 from db.base import get_db
-from models.auth import User, WebAuthnCredential, Workspace, WorkspaceMember
+from models.auth import User, UserOAuthProvider, WebAuthnCredential, Workspace, WorkspaceMember
 from utils.exceptions import (
     MemoryCloudException,
     MfaEnrolmentRequiredError,
+    PasswordLoginDisabledError,
     SignInAgainRequiredError,
 )
 from utils.logger import get_logger
@@ -95,9 +104,57 @@ def _settings() -> _config_settings.Settings:
     return _config_settings.get_settings()
 
 
+def password_login_enabled() -> bool:
+    """``PASSWORD_LOGIN_ENABLED`` of this process (settings only, no I/O)."""
+    return bool(_settings().password_login_enabled)
+
+
+def email_signup_enabled() -> bool:
+    """Whether email sign-up is on: ``ENABLE_EMAIL_SIGNUP`` and password sign-in.
+
+    The one reader of the sign-up switch: the sign-up routes, the system-info
+    feature and the invitation preview all ask here, so none of them offers
+    a form that creates a password account nobody could sign in with.
+    """
+    settings = _settings()
+    return bool(settings.enable_email_signup and settings.password_login_enabled)
+
+
+def require_password_login() -> None:
+    """Refuse a password path while password sign-in is off (403 ``AUTH-312``).
+
+    Settings only, so it runs before any lookup, password check or attempt
+    budget. Usable as a FastAPI dependency (it takes no parameter).
+    """
+    if not password_login_enabled():
+        logger.info("password_login_disabled_refused")
+        error = PasswordLoginDisabledError()
+        # The line above is the request's one line.
+        error.logged = True
+        raise error
+
+
 def enforcement_mode() -> EnforcementMode:
-    """``REQUIRE_MFA_FOR_PASSWORD`` of this process (settings only, no I/O)."""
-    return _settings().require_mfa_for_password
+    """``REQUIRE_MFA_FOR_PASSWORD`` of this process (settings only, no I/O).
+
+    ``off`` while password sign-in is switched off: nobody signs in with a
+    password, and the sessions opened with one end (``session_verdict``).
+    """
+    settings = _settings()
+    if not settings.password_login_enabled:
+        return "off"
+    return settings.require_mfa_for_password
+
+
+def verdict_needed() -> bool:
+    """Whether a session can be anything but full on this process (no I/O).
+
+    False while the mode is ``off`` and password sign-in is on: every session
+    is full, and the readers skip the verdict. Keyed on both switches, not on
+    the mode alone: with password sign-in off the mode reads ``off`` and the
+    password sessions still end (verdict rows 0a to 0c).
+    """
+    return enforcement_mode() != "off" or not password_login_enabled()
 
 
 async def load_account_state(
@@ -233,6 +290,12 @@ async def session_verdict(
 
     Rows, top to bottom:
 
+    0. password sign-in is off (``PASSWORD_LOGIN_ENABLED=false``):
+       a. ``amr`` ``pwd`` or ``pwd+mfa``: reauth, no statement;
+       b. ``amr`` ``passkey`` or ``oauth``: full, no statement;
+       c. no ``amr`` recorded (a session written before the method was
+          recorded): reauth when the account has a password, else full (one
+          statement; a gone row is reauth, a failed read unavailable);
     1. mode ``off``: full, with no session opened and no statement;
     2. the identity has no account id, or its account row is gone: reauth;
     3. not in scope: full;
@@ -244,12 +307,17 @@ async def session_verdict(
     Without ``db`` the read takes a short database session of its own, closed
     before this returns. With ``db`` it runs in a SAVEPOINT on it.
     """
+    password_on = password_login_enabled()
     mode = enforcement_mode()
-    if mode == "off":
+    if mode == "off" and password_on:
         return _FULL
     account_id = (identity.get("user_id") or identity.get("sub")) if identity is not None else None
     if identity is None or not isinstance(account_id, str) or not account_id:
         return SessionVerdict("reauth")
+    if not password_on:
+        # Rows 0a to 0c, before the mode on purpose: the mode reads ``off``
+        # while password sign-in is off.
+        return await _password_off_verdict(identity, db, account_id)
     try:
         state = await _read_account_state(db, account_id, mode)
     except Exception as exc:
@@ -265,6 +333,24 @@ async def session_verdict(
     if session_amr(dict(identity)) in _FULL_AMR:
         return SessionVerdict("full", state, True)
     return SessionVerdict("reauth", state, True)
+
+
+async def _password_off_verdict(
+    identity: Mapping[str, Any], db: AsyncSession | None, account_id: str
+) -> SessionVerdict:
+    """Rows 0a to 0c of ``session_verdict``: password sign-in is off."""
+    stored = dict(identity)
+    if amr_recorded(stored):
+        return _FULL if session_amr(stored) in ("passkey", "oauth") else SessionVerdict("reauth")
+    try:
+        # Read as for mode ``off``: no workspace probes.
+        state = await _read_account_state(db, account_id, "off")
+    except Exception as exc:
+        logger.error("sign_in_policy_read_failed", error_type=type(exc).__name__)
+        return SessionVerdict("unavailable")
+    if state is None or state.has_password:
+        return SessionVerdict("reauth", state)
+    return SessionVerdict("full", state)
 
 
 async def locked_account_state(
@@ -359,7 +445,8 @@ class RequestCheck:
 async def check_request(method: str, path: str, identity: Mapping[str, Any]) -> RequestCheck:
     """The verdict on the active identity of a session, for one request.
 
-    Called by the session middleware only while the mode is on.
+    Called by the session middleware only while a verdict is needed
+    (``verdict_needed``).
     """
     verdict = await session_verdict(identity)
     admitted = verdict.full or (
@@ -421,9 +508,17 @@ def refuse_gated_request(request: Request) -> None:
         amr=check.amr if isinstance(check, RequestCheck) else None,
         amr_recorded=check.amr_recorded if isinstance(check, RequestCheck) else None,
     )
-    error: MemoryCloudException = (
-        MfaEnrolmentRequiredError() if gate == "enrol" else SignInAgainRequiredError()
-    )
+    error: MemoryCloudException
+    if gate == "enrol":
+        error = MfaEnrolmentRequiredError()
+    elif password_login_enabled():
+        error = SignInAgainRequiredError()
+    else:
+        # Rows 0a to 0c: the session was opened with a password.
+        error = SignInAgainRequiredError(
+            "Password sign-in is turned off on this deployment. Sign in again with a "
+            "passkey, Google or GitHub"
+        )
     # The line above is the one line: the exception handler adds none.
     error.logged = True
     raise error
@@ -551,3 +646,107 @@ async def log_enforcement_at_startup() -> None:
     except Exception as exc:
         logger.error("mfa_enforcement_count_failed", error_type=type(exc).__name__)
     logger.info("mfa_enforcement_enabled", mode=mode, in_scope_without_second_step=count)
+
+
+@dataclass(frozen=True)
+class PasswordOffCounts:
+    """Who can still sign in while password sign-in is off (read at startup)."""
+
+    # Accounts with a password and neither a passkey nor a linked provider
+    # configured here (``configured_sign_in_providers``).
+    password_only: int
+    # System admins on this process, and those with a passkey or a provider.
+    system_admins: int
+    system_admins_who_can_sign_in: int
+
+
+# The client id that puts each provider's button on the login page.
+_PROVIDER_CLIENT_ID_ENV: Final[Mapping[str, str]] = MappingProxyType(
+    {"google": "GOOGLE_CLIENT_ID", "github": "GITHUB_CLIENT_ID"}
+)
+
+
+def configured_sign_in_providers() -> tuple[str, ...]:
+    """The providers a person can sign in with here: those whose client id is set.
+
+    The login page offers Google or GitHub only then (``/auth/config`` reads
+    the same variables), so a linked provider whose client id is unset is not
+    a way in.
+    """
+    return tuple(name for name, env in _PROVIDER_CLIENT_ID_ENV.items() if os.getenv(env))
+
+
+def usable_without_password() -> Any:
+    """SQL: the account has a passkey or a linked provider configured here.
+
+    A passkey row counts as it is: one registered under an earlier RP ID
+    cannot be told apart from a working one.
+    """
+    methods: list[Any] = [exists().where(WebAuthnCredential.user_id == User.user_id)]
+    providers = configured_sign_in_providers()
+    if providers:
+        methods.append(
+            exists().where(
+                UserOAuthProvider.user_id == User.user_id,
+                UserOAuthProvider.provider.in_(providers),
+            )
+        )
+    return or_(*methods)
+
+
+async def count_password_off(db: AsyncSession) -> PasswordOffCounts:
+    """Count the accounts password sign-in off leaves without a way in.
+
+    One grouped statement; the system-admin rule (``role_grants_system_admin``)
+    is applied to each role value, so it has one definition.
+    """
+    usable = usable_without_password()
+    rows = await db.execute(
+        select(
+            User.role,
+            func.count(),
+            func.count().filter(usable),
+            func.count().filter(and_(User.password_hash.is_not(None), ~usable)),
+        ).group_by(User.role)
+    )
+    password_only = admins = admins_usable = 0
+    for role, total, with_method, only_password in rows:
+        password_only += int(only_password or 0)
+        if role_grants_system_admin(role):
+            admins += int(total or 0)
+            admins_usable += int(with_method or 0)
+    return PasswordOffCounts(password_only, admins, admins_usable)
+
+
+async def log_password_login_at_startup() -> None:
+    """One ``password_login_disabled`` line while password sign-in is off.
+
+    With the count of accounts whose only sign-in method is a password; at
+    error level when there are system admins and none of them has a passkey
+    or a linked provider configured here (nobody could sign in to the admin
+    pages). Never raises and never refuses startup: set
+    ``PASSWORD_LOGIN_ENABLED=true`` and restart to get back in.
+    """
+    if password_login_enabled():
+        return
+    try:
+        async with _policy_db() as db:
+            counts = await count_password_off(db)
+    except Exception as exc:
+        logger.error("password_login_disabled_count_failed", error_type=type(exc).__name__)
+        logger.warning("password_login_disabled")
+        return
+    fields = {
+        "password_only_accounts": counts.password_only,
+        "system_admins": counts.system_admins,
+        "system_admins_who_can_sign_in": counts.system_admins_who_can_sign_in,
+    }
+    if counts.system_admins and not counts.system_admins_who_can_sign_in:
+        logger.error(
+            "password_login_disabled",
+            problem="no system admin has a passkey or a linked Google / GitHub sign-in"
+            " configured on this deployment",
+            **fields,
+        )
+    else:
+        logger.warning("password_login_disabled", **fields)

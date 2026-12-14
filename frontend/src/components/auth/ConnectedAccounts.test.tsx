@@ -42,6 +42,17 @@ vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ user: mockUser }),
 }));
 
+// #3162: the deployment's password switch (absent = on).
+let passwordLoginOff = false;
+vi.mock("@/hooks/useSystemFeatures", () => ({
+  usePasswordLoginOff: () => passwordLoginOff,
+}));
+// #3162: the providers configured here (null = not known yet).
+let configuredProviders: ("google" | "github")[] | null = null;
+vi.mock("@/hooks/useConfiguredSignInProviders", () => ({
+  useConfiguredSignInProviders: () => configuredProviders,
+}));
+
 const mockToast = vi.fn();
 vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: mockToast }),
@@ -79,6 +90,8 @@ vi.mock("@/lib/auth/passkeys", () => ({
 
 beforeEach(() => {
   mockUser = { auth_method: "password", auth_provider: null };
+  passwordLoginOff = false;
+  configuredProviders = null;
   mockToast.mockClear();
   mockApiGet.mockReset();
   mockApiPost.mockReset();
@@ -377,6 +390,61 @@ describe("ConnectedAccounts — disconnect", () => {
     });
     expect((disconnectBtn as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("lastMethodHint")).toBeTruthy();
+  });
+
+  it("disables Disconnect of the last provider while password sign-in is off (#3162)", async () => {
+    passwordLoginOff = true;
+    mockUser = {
+      auth_method: "oauth",
+      auth_provider: "google",
+      has_password: true,
+    };
+    mockApiGet.mockResolvedValueOnce({
+      providers: [{ provider: "google" }],
+    });
+
+    render(<ConnectedAccounts />);
+
+    const disconnectBtn = await screen.findByRole("button", {
+      name: /^disconnectButton\|google$/,
+    });
+    expect((disconnectBtn as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("lastMethodHint")).toBeTruthy();
+  });
+
+  it("counts only a surviving provider configured here (#3162)", async () => {
+    mockUser = { auth_method: "oauth", auth_provider: "google" };
+    configuredProviders = ["google"];
+    mockApiGet.mockResolvedValueOnce({
+      providers: [{ provider: "google" }, { provider: "github" }],
+    });
+
+    render(<ConnectedAccounts />);
+
+    // GitHub is not configured: it is no way in once Google is gone.
+    const google = await screen.findByRole("button", {
+      name: /^disconnectButton\|google$/,
+    });
+    expect((google as HTMLButtonElement).disabled).toBe(true);
+    // Google stays configured, so GitHub can go.
+    const github = screen.getByRole("button", {
+      name: /^disconnectButton\|github$/,
+    });
+    expect((github as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("counts every linked provider until the configured ones are known", async () => {
+    mockUser = { auth_method: "oauth", auth_provider: "google" };
+    mockApiGet.mockResolvedValueOnce({
+      providers: [{ provider: "google" }, { provider: "github" }],
+    });
+
+    render(<ConnectedAccounts />);
+
+    const google = await screen.findByRole("button", {
+      name: /^disconnectButton\|google$/,
+    });
+    expect((google as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("keeps Disconnect enabled for an OAuth user who added a password (#1678)", async () => {

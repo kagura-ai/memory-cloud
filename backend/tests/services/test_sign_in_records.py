@@ -246,8 +246,16 @@ def test_token_issued_row():
     assert sir.grant_type_of("password") is None
 
 
+async def _account(db, user_id: str) -> None:
+    from models.auth import User
+
+    db.add(User(user_id=user_id, email=f"{user_id}@example.com", name="u", role="user"))
+    await db.flush()
+
+
 async def test_rows_and_count_raises_in_postgres(sign_in_records_db, clock):
     db = sign_in_records_db
+    await _account(db, "u-db")
     for _ in range(4):
         await sir.record_failure(
             _request(), method="password", reason="invalid_credentials", user_id="u-db"
@@ -417,7 +425,7 @@ async def test_the_real_redis_seams_claim_once(sign_in_sink, clock, monkeypatch)
     import db.redis as redis_mod
 
     monkeypatch.setattr(redis_mod, "_redis_client", fakeaioredis.FakeRedis(decode_responses=True))
-    for name in ("_incr", "_get", "_set", "_claim", "_release"):
+    for name in ("_incr", "_incr_by", "_take", "_get", "_set", "_claim", "_release"):
         monkeypatch.setattr(sir, name, sign_in_sink.real[name])
 
     for _ in range(3):
@@ -440,3 +448,170 @@ async def test_a_provider_link_success_names_the_provider(sign_in_sink):
     (row,) = sign_in_sink.rows
     assert row.resource == "sign_in:provider_link_confirm"
     assert row.user_metadata == {"method": "provider_link_confirm", "provider": "github"}
+
+
+async def test_the_real_redis_seams_move_a_capped_identifier(sign_in_sink, clock, monkeypatch):
+    import fakeredis.aioredis as fakeaioredis
+
+    import db.redis as redis_mod
+
+    fake = fakeaioredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(redis_mod, "_redis_client", fake)
+    for name in ("_incr", "_incr_by", "_take", "_get", "_set", "_claim", "_release"):
+        monkeypatch.setattr(sir, name, sign_in_sink.real[name])
+    monkeypatch.setattr(sir, "ANONYMOUS_ROWS_PER_WINDOW", 0)
+
+    for _ in range(3):
+        await sir.record_failure(
+            _request(), method="password", reason="invalid_credentials", identifier="capped"
+        )
+
+    (row,) = sign_in_sink.rows
+    assert row.user_metadata["overflow"] is True
+    assert row.user_metadata["count"] == 3
+    # The identifier's counter was taken (GETDEL), not left behind.
+    assert not [k for k in await fake.keys("*") if ":h:" in k and not k.endswith(":row")]
+
+
+# --- the attempt's own time (review of #3182) ---------------------------------------------
+
+
+def _queued(monkeypatch) -> list:
+    """``_schedule`` that keeps the jobs, to run them later."""
+    jobs: list = []
+
+    async def keep(job):
+        jobs.append(job)
+
+    monkeypatch.setattr(sir, "_schedule", keep)
+    return jobs
+
+
+async def test_a_queued_failure_counts_in_the_window_of_its_attempt(
+    sign_in_sink, clock, monkeypatch
+):
+    jobs = _queued(monkeypatch)
+    window_end = (int(clock["t"]) // sir.WINDOW_SECONDS + 1) * sir.WINDOW_SECONDS
+    clock["t"] = window_end - 1
+    await sir.record_failure(
+        _request(), method="password", reason="invalid_credentials", user_id="u-edge"
+    )
+    clock["t"] = window_end + 1
+    await sir.record_failure(
+        _request(), method="password", reason="invalid_credentials", user_id="u-edge"
+    )
+    # Both writes run late, in the next window.
+    clock["t"] = window_end + 30
+    for job in jobs:
+        await job()
+
+    before, after = sign_in_sink.of(SIGN_IN_FAILED_ACTION)
+    assert before.user_metadata["window_start"] == sir._iso(window_end - sir.WINDOW_SECONDS)
+    assert before.user_metadata["last_at"] == sir._iso(window_end - 1)
+    assert before.user_metadata["count"] == 1
+    assert after.user_metadata["window_start"] == sir._iso(window_end)
+    assert after.user_metadata["last_at"] == sir._iso(window_end + 1)
+
+
+async def test_a_queued_anonymous_lockout_takes_the_cap_of_its_window(
+    sign_in_sink, clock, monkeypatch
+):
+    monkeypatch.setattr(sir, "ANONYMOUS_ROWS_PER_WINDOW", 1)
+    jobs = _queued(monkeypatch)
+    window = int(clock["t"]) // sir.WINDOW_SECONDS
+    await sir.record_lockout(_request(), method="password", identifier="a")
+    clock["t"] += sir.WINDOW_SECONDS
+    for job in jobs:
+        await job()
+
+    assert len(sign_in_sink.rows) == 1
+    assert (
+        sign_in_sink.redis[f"sign_in_audit:anonymous_rows:{SIGN_IN_LOCKED_ACTION}:{window}"] == "1"
+    )
+
+
+# --- the anonymous cap before any per-identifier key (review of #3182) --------------------
+
+
+async def test_past_the_cap_new_identifiers_make_no_redis_keys(sign_in_sink, clock, monkeypatch):
+    monkeypatch.setattr(sir, "ANONYMOUS_ROWS_PER_WINDOW", 1)
+    await sir.record_failure(
+        _request(), method="password", reason="invalid_credentials", identifier="first"
+    )
+    keys_before = set(sign_in_sink.redis)
+
+    for n in range(50):
+        await sir.record_failure(
+            _request(), method="password", reason="invalid_credentials", identifier=f"flood-{n}"
+        )
+
+    new_keys = set(sign_in_sink.redis) - keys_before
+    # Only the shared row's counter and row key: none per identifier.
+    assert all(f":{sir._OVERFLOW}:" in key for key in new_keys), new_keys
+    assert len(new_keys) == 2
+    (shared,) = [r for r in sign_in_sink.rows if r.user_metadata.get("overflow")]
+    assert shared.user_metadata["count"] == 32  # 50, written at the powers of two
+    assert int(sign_in_sink.redis[next(k for k in new_keys if not k.endswith(":row"))]) == 50
+
+
+async def test_racing_attempts_of_an_identifier_that_meets_the_cap_all_count(
+    sign_in_sink, clock, monkeypatch
+):
+    import asyncio
+
+    monkeypatch.setattr(sir, "ANONYMOUS_ROWS_PER_WINDOW", 0)
+    release = asyncio.Event()
+    allowed = sir._anonymous_row_allowed
+
+    async def slow_cap(action, window):
+        await release.wait()
+        return await allowed(action, window)
+
+    monkeypatch.setattr(sir, "_anonymous_row_allowed", slow_cap)
+    attempts = [
+        asyncio.create_task(
+            sir.record_failure(
+                _request(), method="password", reason="invalid_credentials", identifier="racer"
+            )
+        )
+        for _ in range(5)
+    ]
+    # The first claims the identifier's row; the other four find its claim.
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert sign_in_sink.rows == []
+    release.set()
+    await asyncio.gather(*attempts)
+    # Later attempts of the identifier find its overflow mark.
+    for _ in range(2):
+        await sir.record_failure(
+            _request(), method="password", reason="invalid_credentials", identifier="racer"
+        )
+
+    (row,) = sign_in_sink.rows
+    assert row.user_metadata["overflow"] is True
+    assert row.new_value_hash is None
+    assert row.user_metadata["count"] == 7
+
+
+def test_a_raise_by_several_is_written_when_it_passes_a_power_of_two():
+    assert sir._counted(17, 2)  # 16 is in (15, 17]
+    assert sir._counted(33, 2)  # 32
+    assert not sir._counted(35, 2)
+    assert sir._counted(64, 1)
+    assert not sir._counted(63, 1)
+
+
+# --- the account's row and its erasure (review of #3182) -----------------------------------
+
+
+async def test_an_account_row_is_not_written_once_the_account_is_gone(sign_in_records_db, clock):
+    db = sign_in_records_db
+    await sir.record_success(_request(), user_id="u-gone", method="password")
+    await sir.record_failure(
+        _request(), method="password", reason="invalid_credentials", user_id="u-gone"
+    )
+    await sir.record_lockout(_request(), method="password", user_id="u-gone")
+
+    rows = (await db.execute(select(AuditLog).where(AuditLog.user_id == "u-gone"))).scalars()
+    assert list(rows) == []

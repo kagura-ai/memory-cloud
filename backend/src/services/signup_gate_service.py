@@ -45,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.admission import AdmissionRecord, SignupAdmission
 from auth.roles import _OAUTH_CALLBACK_ACTOR, address_holder_clause
+from auth.sign_in_policy import email_signup_enabled
 from auth.system_admin_mode import first_user_bootstrap_applies
 from auth.workspace_roles import WorkspaceRole
 from config.settings import get_settings
@@ -534,9 +535,10 @@ class SignupGateService:
         (:meth:`_addressed_invitations`), in both gate states (#2785); with
         the gate off ``ALLOW_REGISTRATION`` admits anyone. Names no address.
         """
-        settings = get_settings()
-        if not settings.enable_email_signup:
+        # #3162: off with password sign-in too (``email_signup_enabled``).
+        if not email_signup_enabled():
             return False
+        settings = get_settings()
         if first_user_bootstrap_applies() and await self._is_first_user():
             return True
         invitation_admits = (

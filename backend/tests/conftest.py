@@ -649,6 +649,14 @@ def sign_in_sink(monkeypatch) -> SignInSink:
         sink.redis[key] = str(value)
         return value
 
+    async def incr_by(key, amount):
+        value = int(sink.redis.get(key, "0")) + amount
+        sink.redis[key] = str(value)
+        return value
+
+    async def take(key):
+        return int(sink.redis.pop(key, "0"))
+
     async def get(key):
         return sink.redis.get(key)
 
@@ -670,11 +678,24 @@ def sign_in_sink(monkeypatch) -> SignInSink:
     # The real seams, for a test that runs them against a fake Redis.
     sink.real = {
         name: getattr(sign_in_records, name)
-        for name in ("_incr", "_get", "_set", "_claim", "_release", "_schedule")
+        for name in (
+            "_insert",
+            "_raise_count",
+            "_incr",
+            "_incr_by",
+            "_take",
+            "_get",
+            "_set",
+            "_claim",
+            "_release",
+            "_schedule",
+        )
     }
     monkeypatch.setattr(sign_in_records, "_insert", insert)
     monkeypatch.setattr(sign_in_records, "_raise_count", raise_count)
     monkeypatch.setattr(sign_in_records, "_incr", incr)
+    monkeypatch.setattr(sign_in_records, "_incr_by", incr_by)
+    monkeypatch.setattr(sign_in_records, "_take", take)
     monkeypatch.setattr(sign_in_records, "_get", get)
     monkeypatch.setattr(sign_in_records, "_set", set_)
     monkeypatch.setattr(sign_in_records, "_claim", claim)
@@ -691,9 +712,7 @@ def sign_in_records_db(monkeypatch, db_session, sign_in_sink):
     from services import sign_in_records
 
     async def insert(row):
-        db_session.add(row)
-        await db_session.flush()
-        return row.id
+        return await sign_in_records._insert_in(db_session, row)
 
     async def raise_count(row_id, metadata, count):
         await sign_in_records._update_count(db_session, row_id, metadata, count)

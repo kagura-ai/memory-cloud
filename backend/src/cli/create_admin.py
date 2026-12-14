@@ -249,7 +249,13 @@ def create_admin(skip_mcp_json: bool = False):
     # key from them, so the other order would encrypt the admin's API key and
     # TOTP secret with this host's default instead of the API's key (#2239).
     # The settings also run the production secret guard before any DB work.
-    _env_guard.require_settings(api_key_secret=_env_guard.require_api_key_secret())
+    settings = _env_guard.require_settings(api_key_secret=_env_guard.require_api_key_secret())
+    if not getattr(settings, "password_login_enabled", True):
+        # #3162: the CLI still writes the password; the API refuses it.
+        print(
+            "⚠ PASSWORD_LOGIN_ENABLED=false: this admin cannot sign in with the password"
+            " until it is true and the API is restarted."
+        )
 
     engine = create_engine(get_sync_database_url())
 

@@ -29,8 +29,10 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { NewPasswordForm } from "@/components/auth/NewPasswordForm";
+import { PasswordLoginOffCard } from "@/components/auth/PasswordLoginOffCard";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
+import { usePasswordLoginOff } from "@/hooks/useSystemFeatures";
 import { ApiError } from "@/lib/api/base";
 import { resetPassword, setupPassword } from "@/lib/auth/auth";
 
@@ -59,6 +61,7 @@ export function PasswordLinkPage({ mode }: PasswordLinkPageProps) {
   const [phase, setPhase] = useState<Phase>(token ? "form" : "invalid");
   const [submitting, setSubmitting] = useState(false);
   const [policyError, setPolicyError] = useState(false);
+  const passwordLoginOff = usePasswordLoginOff();
 
   const handleSubmit = async (newPassword: string) => {
     if (!token) return;
@@ -89,6 +92,10 @@ export function PasswordLinkPage({ mode }: PasswordLinkPageProps) {
       setSubmitting(false);
     }
   };
+
+  // #3162: password sign-in is switched off; the server refuses the link.
+  // After a success the page keeps its answer.
+  if (passwordLoginOff && phase !== "success") return <PasswordLoginOffCard />;
 
   let title: string;
   let description: string;

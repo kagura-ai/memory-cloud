@@ -65,3 +65,67 @@ def test_no_warning_otherwise(clean_env, caplog, mode, admin_mode):
     with caplog.at_level(logging.WARNING):
         Settings(_env_file=None)
     assert not any("REQUIRE_MFA_FOR_PASSWORD" in r.getMessage() for r in caplog.records)
+
+
+# --- PASSWORD_LOGIN_ENABLED (#3162 PR 3) -------------------------------------------
+
+_SWITCH_ENVS = ("PASSWORD_LOGIN_ENABLED", "ENABLE_EMAIL_SIGNUP")
+
+
+@pytest.fixture
+def switch_env(clean_env):
+    for env in _SWITCH_ENVS:
+        clean_env.delenv(env, raising=False)
+    return clean_env
+
+
+def test_password_login_is_on_by_default(switch_env):
+    assert Settings(_env_file=None).password_login_enabled is True
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("false", False), ("true", True), ("0", False)])
+def test_password_login_switch_reads_a_boolean(switch_env, raw, expected):
+    switch_env.setenv("PASSWORD_LOGIN_ENABLED", raw)
+    assert Settings(_env_file=None).password_login_enabled is expected
+
+
+def _messages(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records]
+
+
+def test_switch_off_with_email_signup_on_warns_and_starts(switch_env, caplog):
+    switch_env.setenv("PASSWORD_LOGIN_ENABLED", "false")
+    switch_env.setenv("ENABLE_EMAIL_SIGNUP", "true")
+    with caplog.at_level(logging.WARNING):
+        settings = Settings(_env_file=None)
+    assert settings.enable_email_signup is True
+    assert any(
+        "PASSWORD_LOGIN_ENABLED=false" in m and "ENABLE_EMAIL_SIGNUP" in m
+        for m in _messages(caplog)
+    )
+
+
+@pytest.mark.parametrize("mode", ["admins", "all"])
+def test_switch_off_with_a_mode_warns_and_starts(switch_env, caplog, mode):
+    switch_env.setenv("PASSWORD_LOGIN_ENABLED", "false")
+    switch_env.setenv("REQUIRE_MFA_FOR_PASSWORD", mode)
+    with caplog.at_level(logging.WARNING):
+        settings = Settings(_env_file=None)
+    assert settings.require_mfa_for_password == mode
+    assert any(
+        "PASSWORD_LOGIN_ENABLED=false" in m and f"REQUIRE_MFA_FOR_PASSWORD={mode}" in m
+        for m in _messages(caplog)
+    )
+
+
+@pytest.mark.parametrize(
+    ("switch", "signup", "mode"),
+    [("true", "true", "all"), ("false", "false", "off"), ("true", "false", "admins")],
+)
+def test_no_switch_warning_otherwise(switch_env, caplog, switch, signup, mode):
+    switch_env.setenv("PASSWORD_LOGIN_ENABLED", switch)
+    switch_env.setenv("ENABLE_EMAIL_SIGNUP", signup)
+    switch_env.setenv("REQUIRE_MFA_FOR_PASSWORD", mode)
+    with caplog.at_level(logging.WARNING):
+        Settings(_env_file=None)
+    assert not any("PASSWORD_LOGIN_ENABLED" in m for m in _messages(caplog))

@@ -26,6 +26,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth.sign_in_policy import configured_sign_in_providers, password_login_enabled
 from config.settings import get_settings
 from models.auth import AuditLog, User, UserOAuthProvider, WebAuthnCredential
 from utils.datetime import utcnow
@@ -165,18 +166,23 @@ class AccountLinkingService:
             raise NotFoundException("OAuth provider", resource_id=provider)
 
         # #1678: any account with a password can sign in with it (by login id
-        # or verified email), whatever its original ``auth_method``.
-        has_password = user.password_hash is not None
+        # or verified email), whatever its original ``auth_method``; while
+        # password sign-in is on (#3162), as with it off the password is no
+        # way in.
+        has_password = user.password_hash is not None and password_login_enabled()
         # As of #938 the ensure_user legacy ``users.user_id``-as-sub fallback is
         # gone (the e37_517 backfill saturated — a prod probe confirmed 0
         # un-migrated google/github users), so every usable OAuth sign-in method
         # is now represented by a ``user_oauth_providers`` row. Remaining methods
         # = the other linked providers + password; no separate legacy-provider
-        # term is needed. (``users.auth_provider`` is still WRITTEN below as the
+        # term is needed. A provider counts only while configured here (its
+        # client id set, #3162): the login page offers no other. (``users.auth_provider`` is still WRITTEN below as the
         # denormalized "primary" pointer. Sign-in no longer resolves the owner
         # through it, but ``RoleManager._sync_existing_user`` reads it to sync
         # email/name only from the primary provider — #1811.)
-        remaining_methods = (len(rows) - 1) + (1 if has_password else 0)
+        configured = configured_sign_in_providers()
+        other_providers = sum(1 for r in rows if r is not target and r.provider in configured)
+        remaining_methods = other_providers + (1 if has_password else 0)
         if remaining_methods < 1 and not await self.db.scalar(
             select(WebAuthnCredential.id).where(WebAuthnCredential.user_id == user_id).limit(1)
         ):
