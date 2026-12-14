@@ -271,7 +271,7 @@ async def authenticate_mcp_request(
             # #2025: auth success fires once per MCP request — DEBUG, not INFO,
             # so it does not dominate the log volume. Failures stay at WARNING.
             logger.debug("MCP auth success: method=session_cookie, user=%s", user_id)
-            set_history_principal("session")
+            set_history_principal("session", session_ref=_mcp_session_ref(cookie_header))
             _mcp_notice_eligible.set(True)
             return (user_id, None, None)  # Session auth doesn't have context/workspace scope
 
@@ -509,6 +509,40 @@ async def _registered_client_scope(client_id: str, db: "AsyncSession") -> str | 
     return result.scalar_one_or_none()
 
 
+def _session_cookie_id(cookie_header: bytes | str) -> str | None:
+    """The ``kagura_session`` cookie's value, or ``None`` (#3165).
+
+    Raises:
+        UnicodeDecodeError, CookieError: on a malformed header.
+    """
+    from http.cookies import SimpleCookie
+
+    cookie_str = (
+        cookie_header.decode("utf-8") if isinstance(cookie_header, bytes) else cookie_header
+    )
+    cookies: SimpleCookie = SimpleCookie()
+    cookies.load(cookie_str)
+    session_cookie = cookies.get(SESSION_COOKIE_NAME)
+    return session_cookie.value if session_cookie else None
+
+
+def _mcp_session_ref(cookie_header: bytes | str) -> str | None:
+    """The keyed ref of the request's browser session (#3165), never the cookie.
+
+    ``None`` while access events for people are off (the cookie is not even
+    parsed again) or when the header cannot be read.
+    """
+    from auth.session_ref import session_ref_for
+    from services.memory_access_event_writer import people_level
+
+    if people_level() == "off":
+        return None
+    try:
+        return session_ref_for(_session_cookie_id(cookie_header))
+    except Exception:  # attribution only; the cookie was already verified
+        return None
+
+
 async def _verify_session_cookie(cookie_header: bytes) -> str | None:
     """Verify session cookie and extract user_id.
 
@@ -524,26 +558,17 @@ async def _verify_session_cookie(cookie_header: bytes) -> str | None:
     Raises:
         None - returns None on any error for graceful fallback
     """
-    from http.cookies import CookieError, SimpleCookie
+    from http.cookies import CookieError
 
     from auth.session import SessionManager
     from config.database import get_redis_url
 
     try:
         # Parse cookie header safely using http.cookies.SimpleCookie
-        cookie_str = (
-            cookie_header.decode("utf-8") if isinstance(cookie_header, bytes) else cookie_header
-        )
-        cookies = SimpleCookie()
-        cookies.load(cookie_str)
-
-        # Extract kagura_session cookie
-        session_cookie = cookies.get(SESSION_COOKIE_NAME)
-        if not session_cookie:
+        session_id = _session_cookie_id(cookie_header)
+        if not session_id:
             logger.debug("No kagura_session cookie found")
             return None
-
-        session_id = session_cookie.value
 
         # Get session data from Redis (SessionManager uses singleton, no cleanup needed)
         session_manager = SessionManager(redis_url=get_redis_url())
