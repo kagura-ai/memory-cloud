@@ -174,6 +174,9 @@ def actor_of(stored: str | None) -> dict[str, str | None]:
 def kind_value(kind: str, value: object) -> object | None:
     """``value`` when it matches ``kind`` (strings through the value rule), else None."""
     if kind in ("account_id", "id"):
+        # an integer id (a row id) as stored; a string through the value rule
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
         return id_value(value) if isinstance(value, str) else None
     if kind == "id_list":
         if not isinstance(value, list):

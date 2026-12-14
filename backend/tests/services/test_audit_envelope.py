@@ -170,6 +170,9 @@ class TestValueRule:
         assert env.kind_value("enum", "member") == "member"
         assert env.kind_value("int", True) is None
         assert env.kind_value("int", 3) == 3
+        assert env.kind_value("id", 12) == 12
+        assert env.kind_value("id", True) is None
+        assert env.kind_value("id", 1.5) is None
         assert env.kind_value("bool", 1) is None
         assert env.kind_value("time", "2026-12-01T00:00:00Z") == "2026-12-01T00:00:00Z"
         assert env.kind_value("time", "yesterday") is None
@@ -634,3 +637,13 @@ def test_fixed_cli_actors_stay_readable() -> None:
     constants = _module_strings()
     fixed = {value[len("cli:") :] for value in constants.values() if value.startswith("cli:")}
     assert fixed <= env.KNOWN_CLI_ACTORS, fixed - env.KNOWN_CLI_ACTORS
+
+
+def test_export_read_row_stores_no_subject_id() -> None:
+    """The ``audit_export_read`` row names its actor only in the actor columns
+    (which erasure rewrites); none of its metadata keys holds an account id."""
+    from services.erasure_details import AUDIT_ADDRESS_METADATA_KEYS, AUDIT_SUBJECT_METADATA_KEYS
+
+    keys = AUDIT_ACTIONS[AUDIT_EXPORT_READ_ACTION].metadata_keys
+    assert not keys & set(AUDIT_SUBJECT_METADATA_KEYS)
+    assert AUDIT_EXPORT_READ_ACTION not in AUDIT_ADDRESS_METADATA_KEYS
