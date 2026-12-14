@@ -182,6 +182,9 @@ async def test_session_belongs_to_the_owning_account(
     assert session_data["user_id"] == OWNER_ID
     assert session_data["sub"] == OWNER_ID
     assert session_data["email"] == OWNER_EMAIL
+    # #3162: a provider sign-in records its method, as a keyword only.
+    assert manager.create_session.call_args.kwargs["amr"] == "oauth"
+    assert "amr" not in session_data
 
 
 @pytest.mark.asyncio
@@ -302,6 +305,7 @@ async def test_add_account_through_a_linked_provider_adds_the_owner(
     session_id, identity = manager.add_account.call_args.args
     assert session_id == "sess-A"
     assert identity["user_id"] == OWNER_ID
+    assert manager.add_account.call_args.kwargs["amr"] == "oauth"
     manager.create_session.assert_not_called()
 
 

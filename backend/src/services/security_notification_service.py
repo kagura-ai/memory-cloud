@@ -367,13 +367,14 @@ _EVENT_TEXT: dict[SecurityEvent, tuple[str, str]] = {
         "Your account was signed in to from a browser it had not been used on before.",
     ),
     # Sign-in to the account is paused after repeated failures, the last of
-    # them a wrong second-factor code (the budget is shared with wrong
-    # passwords, so the earlier failures may have been either).
+    # them a refused second step: a wrong code or a passkey that was not
+    # accepted (#3162). The budget is shared with wrong passwords, so the
+    # earlier failures may have been either.
     SecurityEvent.SECOND_FACTOR_LOCKED: (
         "Sign-in to your Kagura account was paused after repeated failures",
-        "Repeated sign-in failures, at least one of them a wrong two-factor "
-        "verification code after a correct password, paused sign-in to your account "
-        "for a few minutes.",
+        "Repeated sign-in failures, at least one of them a two-step verification "
+        "that failed after a correct password (a wrong code or a passkey that was "
+        "not accepted), paused sign-in to your account for a few minutes.",
     ),
     # #565: generic on purpose — no filename, finding name or link.
     SecurityEvent.FILE_BLOCKED: (
@@ -614,11 +615,12 @@ def render_security_notification(
     elif event in _LOCKOUT_EVENTS:
         lines += [
             "Sign-in to your Kagura Memory Cloud account failed repeatedly — wrong",
-            "passwords or wrong two-factor verification codes — and is paused for a few",
-            "minutes. At least one of the failures was a wrong verification code, which",
-            "means the password had been entered correctly. If this was you — a mistyped",
-            "password, a wrong authenticator app, or a clock that is off — simply try",
-            "again later.",
+            "passwords, or a second step that failed (a wrong verification code or a",
+            "passkey that was not accepted) — and is paused for a few minutes.",
+            "At least one of the failures was at the second step, which means the",
+            "password had been entered correctly. If this was you — a mistyped password,",
+            "a wrong authenticator app, a clock that is off, or the wrong passkey —",
+            "simply try again later.",
         ]
     else:
         lines += [

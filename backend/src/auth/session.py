@@ -10,7 +10,7 @@ import logging
 import secrets
 import time
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal, get_args
 
 from config.database import INVALID_REDIS_URL_MESSAGE
 from config.settings import get_settings
@@ -191,6 +191,41 @@ _SIGNED_IN_AT = "signed_in_at"
 # proves an older time, leaves it as it is. An identity link reads only this
 # key. Missing means "not proved" (fail closed).
 _PROVEN_AT = "proven_at"
+
+
+# How an identity signed in (#3162), on the identity as ``amr``: a password
+# alone, a password plus a second factor (TOTP, a recovery code or a passkey),
+# a passkey, or a provider. Only ``create_session`` and ``add_account`` write
+# it, from their keyword; a value inside the identity dict they are given is
+# dropped, and ``update_session`` never writes it. A reader goes through
+# ``session_amr``, which takes anything else (a record written before this key
+# existed included) as ``pwd``: forgetting the keyword restricts a session, it
+# never opens one.
+SessionAmr = Literal["pwd", "pwd+mfa", "passkey", "oauth"]
+_AMR = "amr"
+_AMR_VALUES: frozenset[str] = frozenset(get_args(SessionAmr))
+
+
+def session_amr(identity: dict[str, Any]) -> SessionAmr:
+    """How ``identity`` (a stored identity or a projected session) signed in (#3162).
+
+    Only the four known values are accepted; anything else, or nothing, is
+    ``pwd``.
+    """
+    value = identity.get(_AMR)
+    if isinstance(value, str) and value in _AMR_VALUES:
+        return value  # type: ignore[return-value]
+    return "pwd"
+
+
+def _identity_with_amr(user_info: dict[str, Any], amr: SessionAmr | None) -> dict[str, Any]:
+    """Copy ``user_info`` for storage, with ``amr`` taken from the keyword only (#3162)."""
+    if amr is not None and amr not in _AMR_VALUES:
+        raise ValueError(f"Unknown sign-in method: {amr!r}")
+    identity = {k: v for k, v in user_info.items() if k != _AMR}
+    if amr is not None:
+        identity[_AMR] = amr
+    return identity
 
 
 def _within(when: datetime | None, window: timedelta) -> bool:
@@ -448,7 +483,11 @@ class SessionManager:
         return _redis_client_cache[redis_url]
 
     def create_session(
-        self, user_info: dict[str, Any], *, proven_at: datetime | None = None
+        self,
+        user_info: dict[str, Any],
+        *,
+        proven_at: datetime | None = None,
+        amr: SessionAmr | None = None,
     ) -> str:
         """Create new session for authenticated user.
 
@@ -458,6 +497,9 @@ class SessionManager:
                 Optional keys: "email", "name", "picture", etc.
             proven_at: When this sign-in last proved the account's credential
                 (naive UTC, #1818), or None when it proved nothing.
+            amr: How this sign-in authenticated (#3162). The only source of
+                the stored ``amr``: one inside ``user_info`` is dropped. None
+                stores nothing, which readers take as ``pwd``.
 
         Returns:
             Session ID (secure random token)
@@ -471,6 +513,8 @@ class SessionManager:
             >>> session_id = manager.create_session(user_info)
             >>> print(len(session_id))  # 43 (32 bytes URL-safe base64)
         """
+        identity = _identity_with_amr(user_info, amr)
+
         # Generate secure session ID
         session_id = secrets.token_urlsafe(32)
 
@@ -480,7 +524,7 @@ class SessionManager:
         account_id = _account_id(user_info) or ""
         session_data = {
             "v": _SESSION_VERSION,
-            "accounts": {account_id: dict(user_info)},
+            "accounts": {account_id: identity},
             "active": account_id,
             "created_at": now,
             "last_accessed": now,
@@ -830,7 +874,12 @@ class SessionManager:
             return []
 
     def add_account(
-        self, session_id: str, user_info: dict[str, Any], *, proven_at: datetime | None = None
+        self,
+        session_id: str,
+        user_info: dict[str, Any],
+        *,
+        proven_at: datetime | None = None,
+        amr: SessionAmr | None = None,
     ) -> bool:
         """Add an identity to an existing session and make it active.
 
@@ -842,14 +891,18 @@ class SessionManager:
         ``proven_at`` is as for ``create_session``. The later of it and an
         earlier proof of this account is kept: a proof is a past event, so a
         sign-in that proves nothing (or proves less) does not undo it.
+
+        ``amr`` is as for ``create_session``. The identity is replaced, so a
+        sign-in again to an account already present replaces its ``amr`` too.
         """
+        identity = _identity_with_amr(user_info, amr)
         account_id = _account_id(user_info)
         if not account_id:
             logger.warning("Refusing to add an account with no id")
             return False
 
         def _add(container: dict[str, Any]) -> None:
-            container.setdefault("accounts", {})[account_id] = dict(user_info)
+            container.setdefault("accounts", {})[account_id] = dict(identity)
             container["active"] = account_id
             # A sign-in: the one place besides create_session that sets it.
             signed_in = container.get(_SIGNED_IN_AT)
@@ -871,6 +924,45 @@ class SessionManager:
                     proven[account_id] = proven_at.isoformat()
 
         return self._mutate_container(session_id, _add)
+
+    def mark_second_factor(self, session_id: str, account_id: str) -> bool:
+        """Record that ``account_id`` of this session now has a second factor (#3162).
+
+        A ``pwd`` identity (or one with no or an unknown ``amr``) becomes
+        ``pwd+mfa``; any other value is left as it is. Refuses an account that
+        is not in the container, and a missing or unusable session.
+        """
+
+        def _mark(container: dict[str, Any]) -> bool:
+            identity = container.get("accounts", {}).get(account_id)
+            if not isinstance(identity, dict):
+                return False
+            if session_amr(identity) == "pwd":
+                identity[_AMR] = "pwd+mfa"
+            return True
+
+        return self._mutate_container(session_id, _mark)
+
+    def account_identity(self, session_id: str, account_id: str) -> dict[str, Any] | None:
+        """The stored identity of one account of this session, active or not (#3162).
+
+        A copy, read without refreshing the TTL. None when the session is
+        missing, unusable or unreadable, or ``account_id`` is not one of its
+        accounts.
+        """
+        try:
+            raw = self._redis.get(f"session:{session_id}")
+            if not raw:
+                return None
+            stored = json.loads(raw)  # type: ignore[arg-type]
+            container = stored if is_container(stored) else to_container(stored)
+            if project_active(container) is None:
+                return None
+            identity = container.get("accounts", {}).get(account_id)
+            return dict(identity) if isinstance(identity, dict) else None
+        except Exception as e:
+            logger.error(f"Failed to read session identity: {e}")
+            return None
 
     def switch_account(self, session_id: str, account_id: str) -> bool:
         """Make an already-signed-in account the active one.
@@ -967,8 +1059,9 @@ class SessionManager:
             active = container.get("active", "")
             identity = dict(container.get("accounts", {}).get(active, {}))
             for key, value in updates.items():
-                if key in (_SIGNED_IN_AT, _PROVEN_AT):
-                    # Only a sign-in sets them (#1803, #1818); an update is not one.
+                if key in (_SIGNED_IN_AT, _PROVEN_AT, _AMR):
+                    # Only a sign-in sets them (#1803, #1818, #3162); an update
+                    # is not one.
                     continue
                 if key in _ENVELOPE_KEYS:
                     container[key] = value

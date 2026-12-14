@@ -262,11 +262,16 @@ export interface AuthConfig {
   github_oauth_enabled: boolean;
 }
 
+/** A factor that finishes a password sign-in's pending second step (#3162). */
+export type MfaMethod = "totp" | "passkey";
+
 export interface PasswordLoginResult {
   success: boolean;
   mfa_required: boolean;
   mfa_session_token?: string;
   redirect_url?: string;
+  /** #3162: set with `mfa_required`; a server without it means `["totp"]`. */
+  mfa_methods?: MfaMethod[];
 }
 
 /**

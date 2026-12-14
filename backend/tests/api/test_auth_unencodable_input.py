@@ -166,6 +166,99 @@ class TestMfaVerify:
         assert redis.get(f"mfa_pending:{token}") == "user-1"
 
 
+class TestPasskeySecondStep:
+    """The passkey second step (#3162): a token that was never issued, before any key.
+
+    The bounded body fields refuse a lone surrogate at validation (422); the
+    route itself refuses one too (401) before the token keys anything.
+    """
+
+    @pytest.fixture
+    def routes(self, monkeypatch, redis):
+        from api.routes import passkeys as pk
+
+        counter = AsyncMock(return_value=1)
+        monkeypatch.setattr(pk, "increment_counter", counter)
+        db = MagicMock()
+
+        async def _fake_db():
+            yield db
+
+        app.dependency_overrides[get_db] = _fake_db
+        redis.setex("mfa_pending:pending-token", 300, "user-1")
+        redis.setex("mfa_pending_cred:pending-token", 300, "fingerprint")
+        yield SimpleNamespace(pk=pk, counter=counter, db=db)
+        app.dependency_overrides.pop(get_db, None)
+
+    def _untouched(self, redis, routes) -> None:
+        routes.counter.assert_not_awaited()
+        assert sorted(redis.keys("*")) == [
+            "mfa_pending:pending-token",
+            "mfa_pending_cred:pending-token",
+        ]
+
+    @pytest.mark.parametrize(
+        ("path", "body"),
+        [
+            ("options", '{"mfa_session_token":"\\ud800"}'),
+            (
+                "verify",
+                '{"mfa_session_token":"\\ud800","challenge":"abcdefghijklmnopqrstuvwxyz",'
+                '"credential":{}}',
+            ),
+        ],
+    )
+    def test_an_unencodable_token_is_refused_at_validation(
+        self, client, redis, routes, path, body
+    ) -> None:
+        response = client.post(
+            f"/api/v1/auth/passkeys/mfa/{path}", content=_raw(body), headers=JSON
+        )
+        assert response.status_code == 422
+        assert response.json()["error"] == "VAL-001"
+        self._untouched(redis, routes)
+
+    @pytest.mark.asyncio
+    async def test_the_options_route_refuses_one_before_any_counter(self, redis, routes) -> None:
+        from fastapi import Request
+
+        request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 80)})
+        body = routes.pk.MfaOptions.model_construct(mfa_session_token="\ud800")
+        with pytest.raises(auth_routes.AuthenticationError, match="Invalid or expired"):
+            await routes.pk.second_step_options(body, request, routes.db)
+        # The per-client counter only; nothing keyed by the token.
+        assert [c.args[0] for c in routes.counter.await_args_list] == ["webauthn_options:127.0.0.1"]
+        assert sorted(redis.keys("*")) == [
+            "mfa_pending:pending-token",
+            "mfa_pending_cred:pending-token",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_the_verify_route_refuses_one_before_any_key(self, redis, routes) -> None:
+        from fastapi import Request, Response
+
+        request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 80)})
+        body = routes.pk.MfaPasskeyVerify.model_construct(
+            mfa_session_token="\ud800", challenge="abcdefghijklmnop", credential={}
+        )
+        with pytest.raises(auth_routes.AuthenticationError, match="Invalid or expired"):
+            await routes.pk.second_step_verify(body, request, Response(), None, routes.db)
+        self._untouched(redis, routes)
+
+    def test_the_bodies_are_bounded(self, client, routes) -> None:
+        long_token = "a" * 129
+        options = client.post(
+            "/api/v1/auth/passkeys/mfa/options",
+            json={"mfa_session_token": long_token},
+        )
+        verify = client.post(
+            "/api/v1/auth/passkeys/mfa/verify",
+            json={"mfa_session_token": "t", "challenge": "not a challenge!", "credential": {}},
+        )
+        assert options.status_code == 422
+        assert verify.status_code == 422
+
+
 class TestErasureConfirm:
     TOKEN = "erasure-token"
 

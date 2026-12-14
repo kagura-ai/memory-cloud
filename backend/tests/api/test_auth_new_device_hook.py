@@ -17,6 +17,7 @@ import pytest
 
 from api.routes import auth as auth_routes
 from auth.password import hash_password
+from tests.api._sign_in_plan import totp_only_plan
 from tests.api.test_password_login_email import FakeRedis
 
 PASSWORD = "Correct-Horse-1!"
@@ -52,6 +53,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> dict[str, MagicMock]:
         yield MagicMock()
 
     monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+    monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
     monkeypatch.setattr(auth_routes, "_create_password_session", AsyncMock(return_value="sess-1"))
     monkeypatch.setattr(auth_routes, "_complete_password_sign_in", AsyncMock())
     monkeypatch.setattr(auth_routes, "_record_terms_acceptance", AsyncMock())
@@ -98,6 +100,7 @@ async def test_mfa_login_records_the_device_only_after_the_second_factor(
         yield db
 
     monkeypatch.setattr(auth_routes, "get_db", _db_with_user)
+    monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
 
     response = await auth_routes.mfa_verify(
         auth_routes.MfaVerifyRequest(mfa_session_token=pending.mfa_session_token, totp_code="1"),
@@ -139,6 +142,7 @@ async def test_provider_sign_in_is_recorded_for_the_owning_account(
         yield MagicMock()
 
     monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+    monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
     monkeypatch.setattr(
         auth_routes,
         "_owning_user",
@@ -165,6 +169,7 @@ async def test_provider_sign_in_falls_back_to_the_sub_when_lookup_fails(
         yield  # pragma: no cover
 
     monkeypatch.setattr(auth_routes, "get_db", _broken_db)
+    monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
     note = AsyncMock()
     monkeypatch.setattr(auth_routes, "note_browser_sign_in", note)
 
