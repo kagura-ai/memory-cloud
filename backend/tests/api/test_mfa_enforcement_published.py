@@ -201,7 +201,7 @@ async def test_one_line_with_the_mode_and_the_count(monkeypatch):
     log = MagicMock()
     monkeypatch.setattr(sign_in_policy, "logger", log)
     monkeypatch.setattr(sign_in_policy, "count_in_scope_without_factor", AsyncMock(return_value=3))
-    monkeypatch.setattr(sign_in_policy, "_policy_db", lambda: _AsyncNull())
+    monkeypatch.setattr(sign_in_policy, "_policy_db", _AsyncNull)
     await log_enforcement_at_startup()
     log.info.assert_called_once_with(
         "mfa_enforcement_enabled", mode="admins", in_scope_without_second_step=3
@@ -218,7 +218,7 @@ async def test_a_failed_count_is_logged_and_startup_goes_on(monkeypatch):
         "count_in_scope_without_factor",
         AsyncMock(side_effect=RuntimeError("db down")),
     )
-    monkeypatch.setattr(sign_in_policy, "_policy_db", lambda: _AsyncNull())
+    monkeypatch.setattr(sign_in_policy, "_policy_db", _AsyncNull)
     await log_enforcement_at_startup()
     log.error.assert_called_once()
     log.info.assert_called_once_with(
