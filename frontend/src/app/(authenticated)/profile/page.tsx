@@ -47,6 +47,7 @@ import { isSystemAdmin } from "@/lib/auth/rbac";
 import { PreferencesRefreshError, saveUserPreferences } from "@/lib/auth/saveUserPreferences";
 import PasswordSettings from "@/components/auth/PasswordSettings";
 import { MfaSettings } from "@/components/auth/MfaSettings";
+import { RecentSignIns } from "@/components/auth/RecentSignIns";
 import { DeleteAccountSection } from "@/components/account/DeleteAccountSection";
 import { AnnouncementEmailSettings } from "@/components/account/AnnouncementEmailSettings";
 import { McpNoticeSettings } from "@/components/account/McpNoticeSettings";
@@ -68,6 +69,7 @@ const sections = [
   ["profile-sign-in", "signIn"],
   ["profile-linked-accounts", "linkedAccounts"],
   ["profile-password", "password"],
+  ["profile-sign-ins", "recentSignIns"],
   ["profile-appearance", "appearance"],
   ["profile-emails", "emails"],
   ["profile-mcp-notices", "mcpNotices"],
@@ -552,6 +554,9 @@ export default function ProfilePage() {
       <section id="profile-password" tabIndex={-1} aria-label={t("sections.password")} className="scroll-mt-24"><PasswordSettings passwordSetup={passwordSetup} hasPasskey={hasPasskey} providersVersion={providersVersion} /></section>
 
       <MfaSettings key={`mfa-${user?.id}`} />
+
+      {/* Recent sign-ins (Issue #3164): the account's own, last 30 days. */}
+      <section id="profile-sign-ins" tabIndex={-1} aria-label={t("sections.recentSignIns")} className="scroll-mt-24"><RecentSignIns key={`sign-ins-${user?.id}`} /></section>
 
       {/* Theme & Appearance */}
       <Card id="profile-appearance" tabIndex={-1} aria-label={t("sections.appearance")} className="scroll-mt-24">
