@@ -1,10 +1,13 @@
-"""memory_access_events — append-only agent memory-access audit (RFC-0002 P0-5, #1278).
+"""memory_access_events — append-only memory-access audit (RFC-0002 P0-5, #1278).
 
-The append-only audit row for the fourteen memory operations performed under
-**verified agent identity**: recall / reference / remember / update / forget /
-load_pinned / bootstrap / feedback / explore / load_guardrails / list /
-changes_since / recall_upcoming / recall_nearby (design F3,
-``docs/design/memory-access-events.md``). Rows store identifiers, outcome,
+The append-only audit row for the fifteen memory operations: recall /
+reference / remember / update / forget / load_pinned / bootstrap / feedback /
+explore / load_guardrails / list / changes_since / recall_upcoming /
+recall_nearby / export (design F3, ``docs/design/memory-access-events.md``).
+Rows are written for requests under **verified agent identity**; #3165 adds
+the columns for people (session, OAuth and plain-key principals:
+``credential_id``, ``client_id``, ``auth_session_ref``, ``context_private``),
+written only once a setting turns the people level on. Rows store identifiers, outcome,
 latency, policy decision, and keyed (HMAC) hashes — NEVER raw prompts,
 retrieved content, secrets, or PII.
 
@@ -14,7 +17,8 @@ deletion of the agent/context/key it references (an access row for a deleted
 context is exactly what an investigation needs). Append-only is enforced at
 the DB level by a ``BEFORE UPDATE OR DELETE`` + ``BEFORE TRUNCATE`` trigger
 (migration ``e66``, the ``e50_1128`` secret-store precedent), with a narrow
-erasure carve-out limited to ``(user_id, session_id, run_id, event_metadata)``.
+erasure carve-out limited to ``(user_id, session_id, run_id, event_metadata,
+auth_session_ref)`` (the fifth column since ``f82_3165``).
 
 Retention (v1): unlimited, no partitioning, NO sampling. Escalation trigger —
 **100M rows or 12 months, whichever first** — then monthly range partitioning
@@ -32,6 +36,7 @@ from datetime import datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     Index,
@@ -77,6 +82,9 @@ MAE_OPERATIONS: tuple[str, ...] = (
     # reordered); CHECK altered in e98_2007.
     "recall_upcoming",
     "recall_nearby",
+    # #3165: a completed (or refused) context export delivers a whole context
+    # in one call. Appended (never reordered); CHECK altered in f82_3165.
+    "export",
 )
 MAE_OUTCOMES: tuple[str, ...] = ("success", "denied", "error", "partial")
 MAE_SURFACES: tuple[str, ...] = ("mcp", "rest")
@@ -97,8 +105,15 @@ MAE_METADATA_MAX_BYTES = 4096
 
 # The erasure carve-out: the ONLY columns the append-only trigger permits an
 # UPDATE to touch (GDPR/APPI pseudonymize + scrub). Kept here so the migration
-# trigger and any reader share one source of truth.
-MAE_MUTABLE_COLUMNS: tuple[str, ...] = ("user_id", "session_id", "run_id", "event_metadata")
+# trigger and any reader share one source of truth. #3165 appended
+# ``auth_session_ref`` (set to NULL on erasure; f82_3165 widened the trigger).
+MAE_MUTABLE_COLUMNS: tuple[str, ...] = (
+    "user_id",
+    "session_id",
+    "run_id",
+    "event_metadata",
+    "auth_session_ref",
+)
 
 
 def _in_list(values: tuple[str, ...]) -> str:
@@ -145,6 +160,19 @@ class MemoryAccessEvent(Base):
     # HMAC-SHA256 of the query text (dedicated audit key); raw query NEVER stored.
     query_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     event_metadata: Mapped[dict | None] = mapped_column(NullableJSONB, nullable=True)
+    # #3165 (f82_3165): the person columns. All nullable, no default; rows
+    # written before the revision keep NULL.
+    # ``api_keys.public_id`` of the verified key (agent and person key rows);
+    # a random public id, not personal data, kept on erasure.
+    credential_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # The registered OAuth client, as ``history_client_id`` stores it (<= 48).
+    client_id: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    # A keyed, non-reversible id of the browser session (``auth.session_ref``),
+    # never the cookie. Set to NULL on erasure (carve-out column).
+    auth_session_ref: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # ``contexts.is_private`` when the row was written, so the private-context
+    # rule still applies after the context is purged.
+    context_private: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     __table_args__ = (
         CheckConstraint(f"operation IN ({_in_list(MAE_OPERATIONS)})", name="valid_mae_operation"),
