@@ -72,10 +72,17 @@ def read_inputs(environ: dict[str, str]) -> dict[str, str]:
     url = values.get("MCP_SERVER_URL")
     if url is not None:
         parts = urlsplit(url)
-        query = parse_qs(parts.query)
+        # Blank values kept: the server reads them too (first value wins), so
+        # ``tools=`` or ``profile=&profile=microsoft`` would break discovery.
+        query = parse_qs(parts.query, keep_blank_values=True)
+        profiles = query.get("profile", [])
         if parts.scheme != "https" or not parts.netloc:
             errors.append(f"MCP_SERVER_URL must be an https URL: {url!r}")
-        elif query.get("profile", [None])[0] != "microsoft":
+        elif len(profiles) > 1:
+            errors.append(
+                f"MCP_SERVER_URL must carry exactly one profile= parameter: {url!r}"
+            )
+        elif profiles != ["microsoft"]:
             errors.append(
                 f"MCP_SERVER_URL must select the view with ?profile=microsoft: {url!r}"
             )

@@ -217,6 +217,21 @@ def test_the_zip_is_the_same_for_the_same_inputs(build, tmp_path):
             {"MCP_SERVER_URL": "https://memory.example.test/mcp?profile=microsoft&tools=recall"},
             "must not carry tools=",
         ),
+        (
+            {"MCP_SERVER_URL": "https://memory.example.test/mcp?profile=microsoft&tools="},
+            "must not carry tools=",
+        ),
+        (
+            {"MCP_SERVER_URL": "https://memory.example.test/mcp?profile=&profile=microsoft"},
+            "exactly one profile=",
+        ),
+        (
+            {
+                "MCP_SERVER_URL": "https://memory.example.test/mcp?profile=microsoft&profile=microsoft"
+            },
+            "exactly one profile=",
+        ),
+        ({"MCP_SERVER_URL": "https://memory.example.test/mcp?profile="}, "?profile=microsoft"),
         ({"APP_ID": "not-a-guid"}, "APP_ID must be a GUID"),
         ({"APP_VERSION": "1.2"}, "APP_VERSION must be MAJOR.MINOR.PATCH"),
         ({"OAUTH_REGISTRATION_ID": "a b"}, "without spaces"),
