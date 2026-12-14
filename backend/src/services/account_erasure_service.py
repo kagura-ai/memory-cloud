@@ -3183,8 +3183,8 @@ class AccountErasureService:
         """Pseudonymize + scrub the erased subject's memory_access_events rows.
 
         One UPDATE touching ONLY the append-only carve-out columns
-        (user_id, session_id, run_id, event_metadata), so the append-only
-        trigger permits it:
+        (user_id, session_id, run_id, event_metadata, auth_session_ref), so
+        the append-only trigger permits it:
 
         - ``user_id`` → salted-SHA256 pseudonym (keeps the row's non-personal
           audit shape while breaking the personal-data link, same lane as
@@ -3196,9 +3196,15 @@ class AccountErasureService:
           hash and needs no pgcrypto;
         - ``event_metadata`` → redacted marker (the "opaque tokens" contract is
           not trusted to keep PII out of client-controlled JSONB — the
-          llm_call_log lesson).
+          llm_call_log lesson);
+        - ``auth_session_ref`` → NULL (#3165): a keyed hash, but it links the
+          rows of one browser session.
 
-        Rows keep their non-personal audit value.
+        ``credential_id``, ``client_id`` and ``context_private`` are kept: a
+        random public key id (the key itself is removed), a registered client
+        and a flag, none of them personal. ``query_hash`` is kept (keyed;
+        unrecoverable without the audit key). Rows keep their non-personal
+        audit value.
         """
         from models.memory_access_event import MemoryAccessEvent
 
@@ -3213,6 +3219,7 @@ class AccountErasureService:
                     session_id=None,
                     run_id=None,
                     event_metadata={"redacted": "erased_subject"},
+                    auth_session_ref=None,
                 )
             ),
         )

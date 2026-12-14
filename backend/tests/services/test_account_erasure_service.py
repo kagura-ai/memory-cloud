@@ -1530,6 +1530,11 @@ class TestMemoryAccessEventsErasure:
         assert params["user_id"] != target.user_id  # pseudonymized
         assert params["session_id"] is None
         assert params["run_id"] is None
+        # #3165: the session ref is a carve-out column, scrubbed to NULL; the
+        # other person columns are kept (not in the UPDATE at all).
+        assert params["auth_session_ref"] is None
+        for kept in ("credential_id", "client_id", "context_private", "query_hash"):
+            assert kept not in params
 
 
 class TestErasureResiduals1365:

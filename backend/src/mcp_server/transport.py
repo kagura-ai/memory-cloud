@@ -2085,6 +2085,13 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
                         break
 
         set_mcp_workspace_binding(binding)
+        # #3165: the bound workspace is the scope a refused request is
+        # recorded in (access events for people). An unbound connection
+        # leaves it unset: the account's current workspace applies.
+        if binding != "unbound" and workspace_id is not None:
+            from auth.history_principal import set_history_scope_workspace
+
+            set_history_scope_workspace(workspace_id)
 
     except AuthenticationError as auth_error:
         from utils.exceptions import InvalidTokenError, TokenExpiredError, TokenRevokedError
