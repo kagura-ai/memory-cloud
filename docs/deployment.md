@@ -5391,9 +5391,19 @@ keep-list and the dry run: [Audit trails → Retention and holds](ops/audit-trai
 Before setting or lowering a retention, export what you must keep and count
 what would go: `python -m src.cli.audit_log_purge --dry-run --days N` (add
 `--trail operation_history` for the history); the next daily run deletes. No
-migration: the settings only change what the jobs and the read route do, and an
-older release ignores them, so a rollback keeps whatever the purges have not
-deleted yet.
+migration: the settings only change what the jobs and the read route do.
+
+**An older release ignores the hold and the history retention.** v0.203.0 and
+earlier know neither `AUDIT_RETENTION_PURGES_SUSPENDED` nor
+`OPERATION_HISTORY_RETENTION_DAYS`, and their own purges keep running: the
+scheduler leader deletes operation history older than 90 days at 05:10 UTC, and
+every process prunes `sync.*` `audit_logs` rows older than 90 days. A hold, or a
+history retention above 90 days, is honoured only once no older process is left:
+set it after a blue/green switch has finished, not while an older instance may
+still hold the scheduler leadership. A rollback lifts both: the older processes
+delete the held rows at their next run, for good. Export what a hold protects
+before rolling back. (`AUDIT_LOG_RETENTION_DAYS` simply stops on a rollback;
+what it deleted stays deleted.)
 
 ## Observability API — Issue #2679
 

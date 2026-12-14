@@ -191,11 +191,17 @@ so the purge keeps them whatever their age:
   keys a workspace owner provisioned;
 - every row of an erased account: its own rows (its pseudonym in `user_id`) and
   rows about it (`user:<pseudonym>`). The erasure re-run starts the account's
-  holdings at its first audit row; these rows hold no personal data.
+  holdings at its first audit row. The account's own rows hold its pseudonyms
+  and no IP address or user agent (the erasure cleared them). A row about it
+  written by another actor, such as an admin who disabled the account, still
+  holds that actor's address, IP address and user agent, and is kept past
+  `AUDIT_LOG_RETENTION_DAYS` like the rest.
 
-Rows only shown (the admin read, the sync activity feed) are not kept. A test
-fails when code starts reading another action back as state without adding it
-to the list.
+Rows only shown (the admin read, the sync activity feed) are not kept, nor the
+rows whose address keys an erasure rewrites (`promoted_by`, `target`, ...): a
+purged row needs no rewrite, and an address's plaintext is recovered from the
+rows that still name it. A test fails when code starts reading another action
+back as state without adding it to the list or saying why it need not.
 
 **Before lowering a retention**, export the rows below the new cut-off, then
 count what would go and lower the setting; the next daily run deletes them:
@@ -215,7 +221,16 @@ on, or for `audit_logs` while `AUDIT_LOG_RETENTION_DAYS` is `0`.
 **Holds.** `AUDIT_RETENTION_PURGES_SUSPENDED` does not stop account erasure,
 which rewrites rows in place and deletes the operation history of workspaces it
 purges. A hold that must stop erasures is a matter for the erasure process (do
-not run them while it lasts), not a setting. `memory_access_events` has no
+not run them while it lasts), not a setting.
+
+**Older releases ignore the hold.** v0.203.0 and earlier know neither
+`AUDIT_RETENTION_PURGES_SUSPENDED` nor `OPERATION_HISTORY_RETENTION_DAYS`, and
+their purges keep running: the scheduler leader deletes operation history older
+than 90 days at 05:10 UTC, and every process prunes `sync.*` rows older than 90
+days. Set a hold, or a history retention above 90 days, only once no older
+process is left (after a blue/green switch has finished, not during it). A
+rollback to an older release lifts both, and the rows the hold protected are
+deleted at the next run: export them before rolling back. `memory_access_events` has no
 retention setting: its triggers refuse every delete (see
 [memory_access_events retention](memory-access-events-retention.md)).
 

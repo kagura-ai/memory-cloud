@@ -12,13 +12,16 @@ erasure rebuilds a subject's former addresses from the e-mail sync rows, the
 ``delegated_credentials --mark`` finds which keys an owner provisioned. Those
 actions (``AUDIT_PURGE_KEPT_ACTIONS``) are never purged;
 ``tests/tasks/test_audit_log_purge_keep_list.py`` walks ``backend/src`` and
-fails on a new reader of an action that is neither kept nor display-only.
+fails on a new reader of an action that is neither kept nor exempt (a
+display-only read, or one bound to the rows it reads).
 The rows of an erased account are never purged either, whatever their action:
 its own rows (its pseudonym in ``user_id``) and rows about it
 (``user:<pseudonym>`` in ``resource``). An erasure re-run starts the account's
 tenure at its first audit row (``erasure_details._first_activity``); without
-it a younger mention of the account's address would be left raw. They hold no
-personal data.
+it a younger mention of the account's address would be left raw. The account's
+own rows hold pseudonyms and no IP address or user agent; a row about it that
+another actor (an admin) wrote keeps that actor's address, IP address and user
+agent, and is kept with the rest.
 
 ``AUDIT_RETENTION_PURGES_SUSPENDED`` holds the job (it skips its runs).
 ``python -m src.cli.audit_log_purge --dry-run`` counts what it would delete.
