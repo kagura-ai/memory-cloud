@@ -240,24 +240,30 @@ def _entry(row: Any) -> AuditLogEntry:
 
 def _description() -> str:
     """The route's description, with the catalog's actions per category."""
+    # One list item per paragraph; a paragraph's parenthesized literals are
+    # one string (implicit concatenation, intended).
     lines = [
         "The audit rows, newest first.",
         "",
-        "The filters combine with AND. Page with `before_id`: pass the "
-        "`next_before_id` of the previous answer; it is null on the last page. "
-        "`action` and `category` are repeatable; with both, an action must "
-        "match each.",
+        (
+            "The filters combine with AND. Page with `before_id`: pass the "
+            "`next_before_id` of the previous answer; it is null on the last page. "
+            "`action` and `category` are repeatable; with both, an action must "
+            "match each."
+        ),
         "",
-        "Each entry answers `id`, `created_at` (UTC), `action`, its `category`, "
-        "`user_id`, `user_email` and `resource` as stored, so a row shows what "
-        "an account erasure left of it. `user_id` and `user_email` are the "
-        "actor (the subject for sign-up rows and for `account_erasure`, a fixed "
-        "actor string for system rows); `resource` names the object, e.g. "
-        "`workspace:<id>`, `context:<id>`, `api_key:<public id>` or "
-        "`user:<id>`. In `service` mode an actor is stored as "
-        "`operator:<address>`. `ip_address` and `user_agent` are answered where "
-        f"the writer stored them (`user_agent`: the first {USER_AGENT_MAX_CHARS} "
-        "characters), else null.",
+        (
+            "Each entry answers `id`, `created_at` (UTC), `action`, its `category`, "
+            "`user_id`, `user_email` and `resource` as stored, so a row shows what "
+            "an account erasure left of it. `user_id` and `user_email` are the "
+            "actor (the subject for sign-up rows and for `account_erasure`, a fixed "
+            "actor string for system rows); `resource` names the object, e.g. "
+            "`workspace:<id>`, `context:<id>`, `api_key:<public id>` or "
+            "`user:<id>`. In `service` mode an actor is stored as "
+            "`operator:<address>`. `ip_address` and `user_agent` are answered where "
+            f"the writer stored them (`user_agent`: the first {USER_AGENT_MAX_CHARS} "
+            "characters), else null."
+        ),
         "",
         "`old_value` and `new_value` are answered for "
         + ", ".join(f"`{action}`" for action in sorted(PLAIN_VALUE_ACTIONS))
@@ -266,11 +272,13 @@ def _description() -> str:
         "row's action: ids, enum values, counts, booleans and times, never "
         "content, addresses or names.",
         "",
-        "Every read stores one `audit_log_read` row (category `audit_read`) "
-        "with the filters used: the actions and categories asked for, the "
-        "range, the page and the count answered; whether `user_id`, "
-        "`user_email` or `resource` was given, never their values. To poll for "
-        "new rows without reading your own reads, ask for the other categories.",
+        (
+            "Every read stores one `audit_log_read` row (category `audit_read`) "
+            "with the filters used: the actions and categories asked for, the "
+            "range, the page and the count answered; whether `user_id`, "
+            "`user_email` or `resource` was given, never their values. To poll for "
+            "new rows without reading your own reads, ask for the other categories."
+        ),
         "",
         "| `category` | `action` |",
         "|---|---|",

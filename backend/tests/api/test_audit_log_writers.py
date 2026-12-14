@@ -461,9 +461,12 @@ def test_literals_constants_enums_and_helpers_resolve() -> None:
         "def f(db, row):\n    db.add(AuditLog(action=f'x.{row.kind}'))",
         # a helper parameter no call site passes
         "def f(db, action):\n    db.add(AuditLog(action=action))",
-        # a call site passing a value read at run time
-        "def f(db, action):\n    db.add(AuditLog(action=action))\n"
-        "def g(db, row):\n    f(db, row.action)",
+        # a call site passing a value read at run time (one module of two
+        # functions: the two literals are one string)
+        (
+            "def f(db, action):\n    db.add(AuditLog(action=action))\n"
+            "def g(db, row):\n    f(db, row.action)"
+        ),
         # ** at a call site
         "def f(db, action):\n    db.add(AuditLog(action=action))\ndef g(db, kw):\n    f(db, **kw)",
         # a computed name
