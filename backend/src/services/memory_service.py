@@ -167,11 +167,19 @@ from utils.user_facts_arm import USER_FACT_PAYLOAD_KEY
 
 logger = get_logger(__name__)
 
+
+def slot_refusal(perm: object) -> bool:
+    """Whether ``perm``'s last ``can_access_memory`` refused only because the
+    workspace is slot-suspended (#3165): such a refusal writes no deny row."""
+    return getattr(perm, "last_refusal_was_slot", False) is True
+
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from auth.agent_scope import AgentScope
     from models.memory import Memory
+    from services.permission_service import PermissionService
     from services.resource_indexer import ResourceIndexer
     from services.supersede_verify import JudgeLane
     from utils.sparse_vector import MemoryFieldStats
@@ -2987,7 +2995,8 @@ class MemoryService:
             key_workspace_id=key_workspace_id,
         )
         if not can_access:
-            await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
+            if not slot_refusal(perm_service):
+                await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
         return memory
@@ -3202,7 +3211,8 @@ class MemoryService:
             key_workspace_id=key_workspace_id,
         )
         if not can_access:
-            await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
+            if not slot_refusal(perm_service):
+                await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
         # An authorized caller's tombstone is no refusal: no deny row.
@@ -3826,14 +3836,19 @@ class MemoryService:
             await emit_request_deny("reference", user_id, access="read", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
+        from services.permission_service import PermissionService
+
+        perm = PermissionService(self.db)
         if not await self._can_read_memory(
             memory,
             user_id,
             memory_id=memory_id,
             memory_type=memory.type,
             key_workspace_id=key_workspace_id,
+            perm=perm,
         ):
-            await emit_request_deny("reference", user_id, access="read", memory_id=memory_id)
+            if not slot_refusal(perm):
+                await emit_request_deny("reference", user_id, access="read", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
         if context_id is not None and memory.context_id != context_id:
             await emit_request_deny("reference", user_id, access="read", memory_id=memory_id)
@@ -3851,15 +3866,19 @@ class MemoryService:
         memory_id: UUID,
         memory_type: str | None,
         key_workspace_id: UUID | None = None,
+        perm: PermissionService | None = None,
     ) -> bool:
         """The read gate of ``reference`` and ``list_revisions``, with the
         binding's per-memory filter (#1299) judged on ``memory_type``: the
         live row's, or an earlier version's for ``reference(version=N)``
-        (#2116) — one chokepoint, so the two cannot drift apart."""
+        (#2116) — one chokepoint, so the two cannot drift apart.
+
+        ``perm``: the ``PermissionService`` to ask, for a caller that reads
+        its ``last_refusal_was_slot`` afterwards (#3165)."""
         # Issue #XXX: Team collaboration - verify access permission
         from services.permission_service import CallerId, MemoryAuthorId, PermissionService
 
-        return await PermissionService(self.db).can_access_memory(
+        return await (perm or PermissionService(self.db)).can_access_memory(
             user_id=CallerId(user_id),
             memory_user_id=MemoryAuthorId(memory.user_id),
             workspace_id=memory.workspace_id,
@@ -8612,7 +8631,7 @@ class MemoryService:
             deny row (#3165, D6), naming the context the caller named."""
             nonlocal deny_recorded
             ok = await decide(author, mtype, source, guard)
-            if not ok and not deny_recorded:
+            if not ok and not deny_recorded and not slot_refusal(perm):
                 deny_recorded = True
                 await emit_request_deny("forget", user_id, access="write", context_id=context_id)
             return ok
@@ -8883,9 +8902,10 @@ class MemoryService:
                         memory_id=str(request.memory_id),
                         user_id=user_id,
                     )
-                    await emit_request_deny(
-                        "forget", user_id, access="write", memory_id=request.memory_id
-                    )
+                    if not slot_refusal(perm_service):
+                        await emit_request_deny(
+                            "forget", user_id, access="write", memory_id=request.memory_id
+                        )
                     # Return empty response instead of error for security
                     return ForgetResponse(deleted_count=0, memory_ids=[])
                 # Tool guardrails: context EDITOR or above (see
@@ -8922,10 +8942,12 @@ class MemoryService:
             else:
                 # #3165 (D6): a missing (or already forgotten) memory writes
                 # the same deny row as a refused one; the answer stays the
-                # silent deleted_count=0.
+                # silent deleted_count=0, and no success row follows (one row
+                # per request; nothing was deleted).
                 await emit_request_deny(
                     "forget", user_id, access="write", memory_id=request.memory_id
                 )
+                return ForgetResponse(deleted_count=0, memory_ids=[])
 
         # Case 2: Delete by query (search and delete)
         elif request.query:
@@ -9158,7 +9180,10 @@ class MemoryService:
             # Two-arg form — byte-identical message to the not-found raise
             # above (uniform 404; no existence oracle, and no doubled
             # "not found not found" from the constructor's own suffix).
-            await emit_request_deny("explore", user_id, access="read", memory_id=request.memory_id)
+            if not slot_refusal(perm_service):
+                await emit_request_deny(
+                    "explore", user_id, access="read", memory_id=request.memory_id
+                )
             raise NotFoundException("Memory", str(request.memory_id))
 
         # #1941: after the access check, so the lock is no existence oracle.

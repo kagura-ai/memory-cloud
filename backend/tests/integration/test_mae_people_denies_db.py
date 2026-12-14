@@ -322,7 +322,8 @@ async def _refused(call) -> None:
     try:
         await call()
     except (NotFoundException, MemoryGoneError):
-        pass
+        # The refusal itself is expected; the caller checks the rows it wrote.
+        return
 
 
 def _as(kind: str, **kw: Any) -> None:
@@ -880,3 +881,93 @@ async def _ref_as(w: World, user: str, mid: UUID) -> None:
 
     async with _session(w) as s:
         await MemoryService(s).reference(mid, user)
+
+
+# ---------------------------------------------------------------------------
+# Review follow-ups (PR #3185): binding denies, slot refusals, MCP forget
+# ---------------------------------------------------------------------------
+
+
+def _agent_scope(w: World) -> None:
+    set_agent_scope(AgentScope(agent_id=w.agent, enforcement_mode="enforce", workspace_id=w.ws))
+
+
+@pytest.mark.parametrize("index", range(7))
+async def test_agent_binding_deny_of_a_memory_writes_the_missing_row(
+    world: World, mark: int, index: int
+) -> None:
+    """The owner reaches P by RBAC, the agent is not bound to it: the binding
+    refuses an existing memory. Its row is the missing memory's row, so it
+    never names P (a context id read from the database)."""
+    ops, _ = _ops(world)
+    operation, access, call = ops[index]
+    _as("api_key", credential_id="akey_agentb", key_prefix="kagura_ab")
+    _agent_scope(world)
+    missing = uuid4()
+    await _refused(lambda: call(world.owner, missing))
+    await _refused(lambda: call(world.owner, world.m_private))
+    rows = await _rows(world, mark)
+    assert len(rows) == 2, [(r.policy_decision, r.event_metadata) for r in rows]
+    a, b = rows
+    assert _shape(a) == _shape(b)
+    assert a.policy_decision == "rbac_denied" and a.operation == operation
+    assert b.event_metadata == {"requested_memory_id": str(world.m_private), "access": access}
+    assert str(world.ctx_p) not in repr([_shape(r) for r in rows])
+
+
+_SLOT = "services.permission_service.PermissionService._slot_suspended_once"
+
+
+@pytest.mark.parametrize("index", range(7))
+@pytest.mark.parametrize("who", ["person", "agent"])
+async def test_slot_refusal_writes_no_deny_row(
+    world: World, mark: int, index: int, who: str
+) -> None:
+    """A slot-suspended workspace refuses after authorization succeeded; the
+    design leaves slot refusals out of the trail (they are no access cause)."""
+    ops, _ = _ops(world)
+    _operation, _access, call = ops[index]
+    if who == "agent":
+        _as("api_key", credential_id="akey_agents", key_prefix="kagura_as")
+        _agent_scope(world)
+    else:
+        _as("session", session_ref="z" * 32)
+    with ExitStack() as stack:
+        _level(stack)
+        stack.enter_context(patch(_SLOT, AsyncMock(return_value=True)))
+        await _refused(lambda: call(world.owner, world.m_shared))
+    assert await _rows(world, mark) == []
+
+
+async def test_forget_bulk_slot_refusal_writes_no_deny_row(world: World, mark: int) -> None:
+    from services.memory_service import MemoryService
+
+    _as("session", session_ref="y" * 32)
+    with ExitStack() as stack:
+        _level(stack)
+        stack.enter_context(patch(_SLOT, AsyncMock(return_value=True)))
+        async with _session(world) as s:
+            count, _, _ = await MemoryService(s).forget_bulk(
+                world.owner, context_id=world.ctx_a, dry_run=True
+            )
+    assert count == 0
+    assert await _rows(world, mark) == []
+
+
+@pytest.mark.parametrize("target", ["missing", "tombstone"])
+async def test_agent_mcp_forget_of_a_missing_id_writes_only_the_deny(
+    world: World, mark: int, target: str
+) -> None:
+    """The declared context gives the success row a workspace: a missing or
+    forgotten id must stop at its deny row, as a refused id does."""
+    from mcp_server.tools import execute_tool_call
+
+    _as("api_key", credential_id="akey_agentf", key_prefix="kagura_af")
+    _agent_scope(world)
+    mid = str(uuid4()) if target == "missing" else str(world.m_tombstone)
+    await execute_tool_call(
+        "forget", {"context_id": str(world.ctx_a), "memory_id": mid}, world.owner, world.ws
+    )
+    rows = await _rows(world, mark)
+    assert [(r.operation, r.outcome) for r in rows] == [("forget", "denied")]
+    assert rows[0].event_metadata == {"requested_memory_id": mid, "access": "write"}

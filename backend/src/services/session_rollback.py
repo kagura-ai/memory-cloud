@@ -853,7 +853,12 @@ class _WriteCheck:
         naming the rolled-back context.
         """
         ok = await self._decide(memory, memory_type)
-        if not ok and not self._deny_recorded:
+        # A slot-suspended workspace's refusal is no access cause: no row.
+        if (
+            not ok
+            and not self._deny_recorded
+            and getattr(self._perm, "last_refusal_was_slot", False) is not True
+        ):
             self._deny_recorded = True
             from services.memory_access_event_writer import emit_request_deny
 

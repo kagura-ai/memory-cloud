@@ -209,6 +209,9 @@ class PermissionService:
         """
         self.db = db
         self.workspace_service = WorkspaceService(db)
+        # Set by ``can_access_memory`` (#3165): its last ``False`` came from
+        # the slot gate alone.
+        self.last_refusal_was_slot = False
 
     # ========================================================================
     # Workspace-level Permissions
@@ -1403,7 +1406,13 @@ class PermissionService:
         remembered per workspace for this ``PermissionService`` (one request
         or one pass of a batch), so a loop over memories of one workspace
         costs one lookup.
+
+        ``last_refusal_was_slot`` is ``True`` after a call that answered
+        ``False`` only because of the slot gate, ``False`` after any other
+        call: the operation sites read it so a slot refusal writes no deny
+        access event (#3165: seat and slot refusals are not recorded).
         """
+        self.last_refusal_was_slot = False
         allowed = await self._can_access_memory_rbac(
             user_id=user_id,
             memory_user_id=memory_user_id,
@@ -1424,6 +1433,7 @@ class PermissionService:
                 memory_workspace_id=str(workspace_id),
                 user_id=str(user_id),
             )
+            self.last_refusal_was_slot = True
             return False
         return allowed
 
