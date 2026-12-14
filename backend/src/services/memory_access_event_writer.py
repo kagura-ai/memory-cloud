@@ -11,18 +11,28 @@ an ERROR log (``mae_vocabulary_gap``) and no row, so a vocabulary gap never
 changes the caller's response (#2007). A dropped event degrades observability,
 not security — P0 policy decisions are advisory.
 
-**Audited population**: only requests carrying **verified agent identity** are
-written (D34). :func:`emit_memory_access_event` early-returns for every
-non-agent request, so legacy (unbound) traffic gains no hot-path write — the
-RFC-0002 backward-compatibility contract. The P1 unbound-traffic extension is
-setting-gated and separately reviewed.
+**Audited population**: requests carrying **verified agent identity** are
+written (D34). People (session, OAuth and plain-key principals, #3165) are
+written only at the level :func:`people_level` returns, and that is ``"off"``
+until the setting that turns it on exists: at ``off``,
+:func:`emit_memory_access_event` returns after one function call and one
+contextvar read, so legacy (unbound) traffic gains no hot-path write — the
+RFC-0002 backward-compatibility contract.
+
+**Bounded and loud** (#3165): a write runs under a 0.5 s deadline
+(:data:`MAE_WRITE_DEADLINE_S`) around checkout, guard, insert and commit, so a
+starved pool costs a request at most that long. A lost row is an ERROR line
+``memory_access_event_write_failed`` (``error_type="deadline"`` for the
+deadline) and increments :func:`dropped_row_count`; that line is the alert
+signal for lost rows.
 """
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import aclosing
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from utils.logger import get_logger
@@ -55,6 +65,52 @@ class MemoryAccessVocabularyError(ValueError):
     """A value outside the memory_access_events CHECK vocabularies."""
 
 
+PeopleLevel = Literal["off", "denies", "all"]
+
+# #3165: the principal kinds recorded as people. Every other kind (resource
+# tokens, management grants, operators, system jobs, unknown) writes nothing.
+PERSON_PRINCIPAL_KINDS: frozenset[str] = frozenset({"session", "api_key", "oauth"})
+
+# #3165: one write (checkout, live-user guard, insert, commit) takes at most
+# this long; past it the row is dropped with an ERROR line.
+MAE_WRITE_DEADLINE_S = 0.5
+
+# #3165 (G9 item 3): rows lost to a failed or late write, in this process.
+_dropped_rows = 0
+
+
+def people_level() -> PeopleLevel:
+    """Which access events are written for people (#3165).
+
+    ``off``: none. ``denies``: refused operations and completed context
+    exports. ``all``: every operation in the MAE vocabulary. Always ``off``
+    for now: the setting that chooses the level comes in a later change, so
+    the person branch below writes nothing in any configuration yet.
+    """
+    return "off"
+
+
+def dropped_row_count() -> int:
+    """Rows this process failed to write (failure or deadline) since start."""
+    return _dropped_rows
+
+
+def person_query_hash(user_id: str, query: str) -> str:
+    """The query hash of a person's row, keyed per account (#3165, D11).
+
+    HMAC over the account id and the query, so the same query gives a
+    different hash for each account and hashes do not correlate across
+    accounts. Computed from the raw account id before any erasure; it is not
+    re-keyed and stays unrecoverable without ``AUDIT_HMAC_KEY``.
+    """
+    from config.settings import get_settings
+    from utils.hashing import hmac_sha256_hex
+
+    return hmac_sha256_hex(
+        "kagura-mae-q:v2:" + user_id + "\x00" + query, get_settings().audit_hmac_key
+    )
+
+
 def _validate_enums(
     *, operation: str, outcome: str, surface: str, principal_type: str, policy_decision: str | None
 ) -> None:
@@ -84,7 +140,7 @@ def _validate_enums(
 
 async def record_memory_access_event(
     *,
-    workspace_id: UUID,
+    workspace_id: UUID | None = None,
     user_id: str,
     principal_type: str,
     operation: str,
@@ -103,10 +159,29 @@ async def record_memory_access_event(
     latency_ms: int | None = None,
     query_hash: str | None = None,
     event_metadata: dict[str, Any] | None = None,
+    credential_id: str | None = None,
+    client_id: str | None = None,
+    auth_session_ref: str | None = None,
+    context_private: bool | None = None,
+    caller_scope_workspace_id: UUID | None = None,
+    require_live_user: bool = False,
 ) -> None:
     """Write one audit row on an independent session; fail-open.
 
-    Validation (enum) raises; a DB failure logs ``error_type`` and returns.
+    Validation (enum) raises; a DB failure or the write deadline logs
+    ``memory_access_event_write_failed`` at ERROR with ``error_type`` and
+    returns.
+
+    The row's workspace is ``workspace_id`` when given, else
+    ``caller_scope_workspace_id``, else (with ``require_live_user``) the
+    account's current workspace; with none of them no row is written.
+    ``context_private``, when not given and ``context_id`` is set, is read
+    from ``contexts.is_private`` by the INSERT itself.
+
+    ``require_live_user`` (person rows, #3165): the account row is first
+    locked ``FOR KEY SHARE`` (``lock_timeout`` 500 ms). No row means the
+    account is gone or being erased, and nothing is written, so no row with a
+    raw account id lands after the erasure's UPDATE.
     """
     _validate_enums(
         operation=operation,
@@ -119,17 +194,49 @@ async def record_memory_access_event(
     from db.base import get_db
     from models.memory_access_event import MemoryAccessEvent
 
-    try:
+    async def _write() -> None:
         # aclosing() forces get_db()'s post-yield teardown (session.close) to run
-        # synchronously HERE, inside this try/except. A bare early `return`/`break`
-        # out of `async for` defers async-generator finalization to GC, so a
-        # teardown error would escape the fail-open guard and surface as an
-        # unretrieved finalizer exception instead (Copilot review, #1278).
+        # synchronously HERE, inside the caller's try/except. A bare early
+        # `return`/`break` out of `async for` defers async-generator finalization
+        # to GC, so a teardown error would escape the fail-open guard and surface
+        # as an unretrieved finalizer exception instead (Copilot review, #1278).
         async with aclosing(get_db()) as gen:
             async for db in gen:
+                current_workspace_id: UUID | None = None
+                if require_live_user:
+                    from sqlalchemy import select, text
+
+                    from models.auth import User
+
+                    await db.execute(text("SET LOCAL lock_timeout = '500ms'"))
+                    live = (
+                        await db.execute(
+                            select(User.current_workspace_id)
+                            .where(User.user_id == user_id)
+                            .with_for_update(read=True, key_share=True)
+                        )
+                    ).first()
+                    if live is None:
+                        logger.debug("mae_person_row_skipped", operation=operation)
+                        return
+                    current_workspace_id = live[0]
+                row_workspace_id = workspace_id or caller_scope_workspace_id or current_workspace_id
+                if row_workspace_id is None:
+                    logger.debug("mae_person_deny_unscoped", operation=operation)
+                    return
+                private: Any = context_private
+                if private is None and context_id is not None:
+                    from sqlalchemy import select
+
+                    from models.auth import Context
+
+                    # Evaluated by the INSERT: no extra round trip.
+                    private = (
+                        select(Context.is_private).where(Context.id == context_id).scalar_subquery()
+                    )
                 db.add(
                     MemoryAccessEvent(
-                        workspace_id=workspace_id,
+                        workspace_id=row_workspace_id,
                         context_id=context_id,
                         user_id=user_id,
                         principal_type=principal_type,
@@ -148,17 +255,29 @@ async def record_memory_access_event(
                         latency_ms=latency_ms,
                         query_hash=query_hash,
                         event_metadata=event_metadata,
+                        credential_id=credential_id,
+                        client_id=client_id,
+                        auth_session_ref=auth_session_ref,
+                        context_private=private,
                     )
                 )
                 await db.commit()
                 break
+
+    try:
+        async with asyncio.timeout(MAE_WRITE_DEADLINE_S):
+            await _write()
     except Exception as exc:  # fail-open — never break the caller's path
-        logger.warning(
+        global _dropped_rows
+        _dropped_rows += 1
+        logger.error(
             "memory_access_event_write_failed",
             operation=operation,
             outcome=outcome,
             surface=surface,
-            error_type=type(exc).__name__,
+            principal_type=principal_type,
+            # error_type only, never str(exc) (the credential-leak guard).
+            error_type="deadline" if isinstance(exc, TimeoutError) else type(exc).__name__,
         )
 
 
@@ -176,34 +295,66 @@ async def emit_memory_access_event(
     query_hash: str | None = None,
     policy_decision: str | None = None,
     extra_metadata: dict[str, Any] | None = None,
+    attribute_to_caller: bool = False,
+    context_private: bool | None = None,
 ) -> None:
-    """Chokepoint entry point — emits only for the verified-agent population.
+    """Chokepoint entry point for the agent population and, by level, people.
 
-    Gathers agent identity from the per-request AgentScope (#1275) and
+    Gathers agent identity from the per-request AgentScope (#1275), the
+    verified principal from the per-request HistoryPrincipal (#3165) and
     correlation identifiers from the per-request CorrelationContext (#1277).
-    Early-returns (no write, one contextvar read) when the request carries no
-    verified agent identity — the backward-compat no-hot-path-write guarantee
-    for legacy traffic. Fail-open end to end.
+    A request with no verified agent identity returns before any I/O while
+    :func:`people_level` is ``off`` — the backward-compat no-hot-path-write
+    guarantee for legacy traffic. Fail-open end to end.
 
     ``query``: raw query text — hashed here (HMAC-SHA256, dedicated audit key)
     into ``query_hash``; the raw text is NEVER stored. Passing a pre-hashed
-    ``query_hash`` instead is also honored (``query`` wins if both are given).
+    ``query_hash`` instead is also honored on agent rows (``query`` wins if
+    both are given). A person's row hashes per account
+    (:func:`person_query_hash`) and ignores a pre-hashed value.
+
+    ``attribute_to_caller`` (deny rows, D5): the row's workspace is the
+    caller's scope, never the target's — the agent key's workspace; for a
+    person the bound workspace (key or MCP binding), else the account's
+    current workspace; with none of them no row is written.
+
+    ``context_private``: the context's privacy flag; when omitted and
+    ``context_id`` is set, the INSERT reads it from ``contexts``.
     """
     from auth.agent_scope import get_agent_scope
 
     scope = get_agent_scope()
+    if scope is None:
+        await _emit_for_person(
+            operation=operation,
+            outcome=outcome,
+            workspace_id=workspace_id,
+            user_id=user_id,
+            context_id=context_id,
+            memory_id=memory_id,
+            result_count=result_count,
+            latency_ms=latency_ms,
+            query=query,
+            policy_decision=policy_decision,
+            extra_metadata=extra_metadata,
+            attribute_to_caller=attribute_to_caller,
+            context_private=context_private,
+        )
+        return
     # P0 audited population: credential-bound agent identity. (The P0-4 verified
     # baggage-claim population is stamped by the caller passing agent_id +
     # policy_decision='unbound'; when only the scope is set we use it.)
-    if scope is None:
-        return
+    if attribute_to_caller:
+        workspace_id = scope.workspace_id
     if workspace_id is None or not user_id:
         return
 
     from api.correlation import get_correlation
+    from auth.history_principal import get_history_principal
 
     corr = get_correlation()
     surface = corr.surface if corr else "rest"
+    principal = get_history_principal()
 
     # Hash the raw query with the dedicated audit key; never store it verbatim.
     if query:
@@ -229,31 +380,107 @@ async def emit_memory_access_event(
             return
         _would_deny_emitted.set(seen | {key})
 
+    await _record_or_log_gap(
+        workspace_id=workspace_id,
+        user_id=user_id,
+        # Agent workloads authenticate with member API keys (P0-2); the audited
+        # population is API-key-authenticated by construction.
+        principal_type="api_key",
+        # #3163: the verified key's prefix (``AgentScope.key_prefix``).
+        api_key_prefix=scope.key_prefix,
+        # #3165: the verified key's public id.
+        credential_id=principal.credential_id if principal.kind == "api_key" else None,
+        operation=operation,
+        outcome=outcome,
+        surface=surface,
+        agent_id=scope.agent_id,
+        context_id=context_id,
+        context_private=context_private,
+        session_id=corr.session_id if corr else None,
+        run_id=corr.run_id if corr else None,
+        trace_id=corr.trace_id if corr else None,
+        span_id=corr.span_id if corr else None,
+        policy_decision=policy_decision,
+        memory_id=memory_id,
+        result_count=result_count,
+        latency_ms=latency_ms,
+        query_hash=query_hash,
+        event_metadata=metadata,
+    )
+
+
+async def _emit_for_person(
+    *,
+    operation: str,
+    outcome: str,
+    workspace_id: UUID | None,
+    user_id: str | None,
+    context_id: UUID | None,
+    memory_id: UUID | None,
+    result_count: int | None,
+    latency_ms: int | None,
+    query: str | None,
+    policy_decision: str | None,
+    extra_metadata: dict[str, Any] | None,
+    attribute_to_caller: bool,
+    context_private: bool | None,
+) -> None:
+    """The person branch (#3165): session, OAuth and plain-key principals."""
+    level = people_level()
+    if level == "off":  # no I/O, no HMAC
+        return
+    if level == "denies" and outcome != "denied" and operation != "export":
+        return
+
+    from auth.history_principal import get_history_principal
+
+    principal = get_history_principal()
+    if principal.kind not in PERSON_PRINCIPAL_KINDS or not user_id:
+        return
+
+    from api.correlation import get_correlation
+
+    corr = get_correlation()
+    client_id: str | None = None
+    if principal.client_id:
+        from services.public_mcp_text import history_client_id
+
+        client_id = history_client_id(principal.client_id)
+    is_key = principal.kind == "api_key"
+
+    await _record_or_log_gap(
+        workspace_id=None if attribute_to_caller else workspace_id,
+        caller_scope_workspace_id=principal.scope_workspace_id if attribute_to_caller else None,
+        user_id=user_id,
+        principal_type=principal.kind,
+        credential_id=principal.credential_id if is_key else None,
+        client_id=client_id,
+        api_key_prefix=principal.key_prefix if is_key else None,
+        auth_session_ref=principal.session_ref if principal.kind == "session" else None,
+        agent_id=None,
+        operation=operation,
+        outcome=outcome,
+        surface=corr.surface if corr else "rest",
+        context_id=context_id,
+        context_private=context_private,
+        session_id=corr.session_id if corr else None,
+        run_id=corr.run_id if corr else None,
+        trace_id=corr.trace_id if corr else None,
+        span_id=corr.span_id if corr else None,
+        policy_decision=policy_decision,
+        memory_id=memory_id,
+        result_count=result_count,
+        latency_ms=latency_ms,
+        query_hash=person_query_hash(user_id, query) if query else None,
+        event_metadata=dict(extra_metadata) if extra_metadata else None,
+        require_live_user=True,
+    )
+
+
+async def _record_or_log_gap(**kwargs: Any) -> None:
+    """:func:`record_memory_access_event`, a vocabulary gap logged, not raised."""
     try:
-        await record_memory_access_event(
-            workspace_id=workspace_id,
-            user_id=user_id,
-            # Agent workloads authenticate with member API keys (P0-2); the audited
-            # population is API-key-authenticated by construction.
-            principal_type="api_key",
-            # #3163: the verified key's prefix (``AgentScope.key_prefix``).
-            api_key_prefix=scope.key_prefix,
-            operation=operation,
-            outcome=outcome,
-            surface=surface,
-            agent_id=scope.agent_id,
-            context_id=context_id,
-            session_id=corr.session_id if corr else None,
-            run_id=corr.run_id if corr else None,
-            trace_id=corr.trace_id if corr else None,
-            span_id=corr.span_id if corr else None,
-            policy_decision=policy_decision,
-            memory_id=memory_id,
-            result_count=result_count,
-            latency_ms=latency_ms,
-            query_hash=query_hash,
-            event_metadata=metadata,
-        )
+        await record_memory_access_event(**kwargs)
     except MemoryAccessVocabularyError as exc:
         # #2007: a value missing from the vocabulary must not change the
         # caller's response (an enforce deny stays the uniform 404, a shadow
@@ -261,8 +488,8 @@ async def emit_memory_access_event(
         # scan in test_read_tool_binding_deny is the CI signal.
         logger.error(
             "mae_vocabulary_gap",
-            operation=operation,
-            outcome=outcome,
-            policy_decision=policy_decision,
+            operation=kwargs.get("operation"),
+            outcome=kwargs.get("outcome"),
+            policy_decision=kwargs.get("policy_decision"),
             error=str(exc),
         )
