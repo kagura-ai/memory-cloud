@@ -258,6 +258,19 @@ async def world(async_engine) -> AsyncIterator[World]:
 
 
 @pytest.fixture(autouse=True)
+def _no_write_deadline() -> Iterator[None]:
+    """These tests count rows; the 0.5 s write deadline is not their subject.
+
+    On a stalled CI runner a write past the deadline is dropped by design
+    (``memory_access_event_write_failed`` ``error_type=deadline``), which made
+    a uniformity pair see one row instead of two. The deadline itself is
+    covered in ``test_mae_people_writer_db.py`` and the writer's unit tests.
+    """
+    with patch(f"{WRITER}.MAE_WRITE_DEADLINE_S", 30.0):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _fresh_request() -> Iterator[None]:
     set_history_principal()
     set_agent_scope(None)
