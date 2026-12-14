@@ -1241,7 +1241,10 @@ scheduled targeted notice to **everyone** who opted in.
 ## Email + password sign-in (Issue #1678)
 
 Existing accounts can sign in with a verified email address and a password,
-in addition to Google / GitHub. **No endpoint creates an account**: new
+in addition to Google / GitHub. To switch password sign-in off altogether
+(`PASSWORD_LOGIN_ENABLED=false`), see
+[Turning password sign-in off](#turning-password-sign-in-off-issue-3162).
+**No endpoint creates an account**: new
 accounts still come from an OAuth sign-in (through the signup gate and beta
 invites) or the admin CLI, so this adds no way around a closed registration.
 
@@ -1493,7 +1496,9 @@ sign-ins, which the owner connects again from Profile; "Disable MFA only" keeps
 them. The CLI prints how many providers it disconnected.
 
 With `REQUIRE_MFA_FOR_PASSWORD` on, a passkey counts as the second step of a
-password sign-in; see the next section.
+password sign-in; see the next section. With `PASSWORD_LOGIN_ENABLED=false`
+the set-up-by-email path above is not offered; see
+[Turning password sign-in off](#turning-password-sign-in-off-issue-3162).
 
 ## Requiring a second step for password sign-in (Issue #3162)
 
@@ -1570,7 +1575,9 @@ reports `mfa_enrolment_required`, `mfa_enforced` (the account is in scope) and
   scope.
 - Until an account in scope sets up a second step, its password alone is
   enough to set one up on it. Someone who knows only the password can do that
-  at the set-up page; see the recovery table below.
+  at the set-up page; see the recovery table below. The setting does not
+  shrink that set by itself for accounts that never come back:
+  `python -m src.cli.sign_in_status --check` lists them.
 
 **Sessions at switch-on.** How a session was opened is recorded from version
 0.203.0 on. This setting, and the rule that setting up a first second step
@@ -1615,11 +1622,37 @@ safe: if it cannot be written, the session signs in again.
 
 **Rollout.**
 
-1. Upgrade with `REQUIRE_MFA_FOR_PASSWORD` unset.
-2. Tell the people in scope. They set up a second step from Profile; from
-   0.204.0 on the session they do it in is not asked to sign in again. Review
-   the API keys, grants, identity links and providers of the accounts in scope.
-3. Set `admins` or `all` and restart every API process.
+1. Upgrade with `REQUIRE_MFA_FOR_PASSWORD` and `PASSWORD_LOGIN_ENABLED` unset.
+   New sessions record how they were opened.
+2. Preview: `python -m src.cli.sign_in_status --mode all` (or `--mode admins`)
+   lists the accounts the value will cover. Review the API keys, OAuth / MCP
+   tokens, linked accounts and sign-in providers it lists for them.
+3. Tell the people in scope. They set up a second step from Profile; from
+   0.204.0 on the session they do it in is not asked to sign in again.
+4. Set `admins` or `all` and restart every API process. A process still on
+   `off` treats every session as full.
+5. Run `python -m src.cli.sign_in_status --check` until it exits 0. For an
+   account that never comes back, reset its password with
+   `python -m src.cli.reset_password` (it then meets the set-up page at its
+   next sign-in) or delete the account.
+
+**Status report.** `python -m src.cli.sign_in_status` (read-only, run where
+the API runs, e.g. in the API container from `backend/`) prints the running
+`REQUIRE_MFA_FOR_PASSWORD` and `PASSWORD_LOGIN_ENABLED`, counts the accounts,
+and lists one block per account in scope: the login ID or email, TOTP, the
+number of passkeys, the connected Google / GitHub sign-ins, the number of
+linked accounts, the active API keys and the unrevoked OAuth / MCP tokens
+(each with the oldest creation date), the last sign-in, and `NO SECOND STEP`
+for an account without one. When a key or grant was created relative to the
+account's first second step is not known (nothing records when TOTP was
+switched on).
+
+| Option | Effect |
+|---|---|
+| (none) | The report for the running settings |
+| `--mode admins\|all\|off` | The report for a value that is not set yet (a preview) |
+| `--password-login off\|on` | The report as if `PASSWORD_LOGIN_ENABLED` were that value; with `off` it lists the accounts whose only sign-in method is a password, system admins first |
+| `--check` | Exit 1 while an account in scope has no second step (password sign-in on), or while a system admin has neither a passkey nor a connected provider (password sign-in off); else 0 |
 
 **Recovery with the setting on.**
 
@@ -1635,11 +1668,88 @@ safe: if it cannot be written, the session signs in again.
 | Someone else set up a second step on my account | Known limit of this version: someone who knew the password before the account had a second step can set one up at the set-up page. Setting up TOTP signs the account's other browser sessions out, and the emailed reset keeps TOTP, so the owner cannot get back in by themselves. The "two-factor authentication turned on" notice sent to the account's address is the signal. Ask the operator, who turns the second step off with `python -m src.cli.reset_password` (choice 3 also resets the password); then reset the password and set up a second step. |
 | The setting was turned on by mistake | Set it back to `off` and restart: every session works again at once |
 
+## Turning password sign-in off (Issue #3162)
+
+`PASSWORD_LOGIN_ENABLED=false` switches password sign-in off for a deployment
+whose people sign in with passkeys, Google or GitHub. It is `true` by default
+and set per API process (not in the Environment console). Set it on every API
+process and restart them all.
+
+| Path | With `PASSWORD_LOGIN_ENABLED=false` |
+|---|---|
+| `POST /api/v1/auth/login` | `403 AUTH-312`, before any lookup, password check or attempt counter |
+| `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/passkeys/mfa/options`, `POST /api/v1/auth/passkeys/mfa/verify` | `403 AUTH-312`, so a second step started before the restart cannot finish |
+| `POST /api/v1/auth/password/reset-request`, `/reset`, `/setup` | `403 AUTH-312`: a reset or set-up link mailed earlier sets no password |
+| `POST /api/v1/me/password/setup-request` | `403 AUTH-312` |
+| `/api/v1/auth/signup/email/*` | `404`: email sign-up is off with it (it creates a password account), also in `features.email_signup` of `/system/info` and in the invitation preview |
+| `POST /api/v1/me/password/change`, `DELETE /api/v1/me/password` | Unchanged (they need a session, not a password sign-in) |
+| `GET /api/v1/auth/config` | `password_login_enabled: false` |
+| `GET /api/v1/system/info` | `features.password_login: false` |
+
+- **Sessions.** Every session opened with a password (with or without a second
+  step) must sign in again: its next request answers `401 AUTH-313`. Sessions
+  opened with a passkey, Google or GitHub keep working. A session written
+  before the sign-in method was recorded (before version 0.203.0) signs in
+  again when its account has a password, and keeps working otherwise.
+- **`REQUIRE_MFA_FOR_PASSWORD` has no effect** while password sign-in is off
+  (nobody signs in with a password); the API logs a warning at startup when
+  both are set, and another when `ENABLE_EMAIL_SIGNUP=true` is set with it.
+- **Startup.** One `password_login_disabled` line counts the accounts whose
+  only sign-in method is a password, and the system admins with a passkey or a
+  connected provider. It is logged at error level when there are system admins
+  and none of them could sign in. The API still starts: set the switch back to
+  `true` to get in.
+- **The web UI** hides the password form, the "Sign in with password" toggle,
+  the forgot-password page, the password link of the invitation page and the
+  set-up-by-email controls of Profile.
+- **Security notices** no longer point at "Forgot password?": they ask the
+  owner to secure the Google or GitHub account, review the sign-in methods on
+  Profile, and ask the administrator.
+- **The recovery CLIs still write passwords.** `python -m src.cli.reset_password`
+  says first that the password it sets cannot sign in until the switch is
+  `true` and the API restarted. Choices 1 and 3 remove every passkey and
+  disconnect every Google / GitHub sign-in, which are the account's only ways in
+  while the switch is off, so they name what they remove and ask before they do
+  it. `python -m src.cli.create_admin` prints one line.
+
+**First passkey of an account without a password.** Registering a passkey
+needs another passkey, the current password, or a recent proof on the
+session. With the switch off the set-up-by-email path is gone, so:
+
+- a Google account adds its first passkey through "Confirm with Google" on
+  Profile;
+- a GitHub-only account can add its first passkey only when
+  `IDENTITY_LINK_ALLOW_OAUTH_SIGNIN_PROOF=true` (the GitHub sign-in then counts
+  as the proof);
+- an account whose only methods are a provider and one passkey removes that
+  passkey by adding a second one first.
+
+**Before switching off.** Keep the switch on until every system admin has a
+passkey or a connected provider. Preview who would be left without a way in:
+
+```bash
+python -m src.cli.sign_in_status --password-login off --check
+```
+
+It exits 1 while a system admin has neither, and lists every account whose
+only method is a password.
+
+**Recovery with password sign-in off.**
+
+| Situation | Way back in |
+|---|---|
+| Lost the only passkey, has a provider | Sign in with the provider, add a passkey |
+| Lost every working method, the account has a password | Break-glass: set `PASSWORD_LOGIN_ENABLED=true`, restart, run `python -m src.cli.reset_password`, sign in, add a passkey or connect a provider, set it back to `false`, restart |
+| Lost every working method, the account never had a password | Not recoverable by the CLI (it finds password accounts only) |
+| New deployment | Keep the switch on until the first admin has a passkey or a provider |
+
 ## Email sign-up (Issue #1734)
 
 `ENABLE_EMAIL_SIGNUP=true` lets a person without a Google or GitHub account
 create an account with an email address and a password. It opens nothing: the
-same sign-up controls as for Google and GitHub apply.
+same sign-up controls as for Google and GitHub apply. With
+`PASSWORD_LOGIN_ENABLED=false` email sign-up is off whatever this says
+([Turning password sign-in off](#turning-password-sign-in-off-issue-3162)).
 
 | Signup gate | Admits an email sign-up |
 |---|---|
