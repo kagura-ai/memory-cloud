@@ -284,6 +284,15 @@ async def test_create_without_a_default_reads_nothing():
     assert manager.create_key.await_args.kwargs["default_context_id"] is None
     assert response.default_context_id is None
 
+    # #3163: the key's audit row, added before the commit; never its name.
+    from models.auth import AuditLog
+
+    [row] = [c.args[0] for c in manager.db.add.call_args_list if isinstance(c.args[0], AuditLog)]
+    assert row.action == "api_key_created"
+    assert (row.user_id, row.resource) == ("user-1", f"api_key:{PID}")
+    assert row.user_metadata["minted_key_prefix"] == "kagura_abcdefgh"
+    assert "laptop" not in repr(row.user_metadata)
+
 
 # ------------------------------------------------------------------ list / regenerate
 
@@ -394,7 +403,14 @@ async def test_member_regenerate_keeps_the_default_context():
         connector_id=None,  # #1952
     )
     new_key = SimpleNamespace(
-        id=8, public_id="akey_" + "8" * 22, key_prefix="kagura_new", bound_context_id=None
+        id=8,
+        public_id="akey_" + "8" * 22,
+        key_prefix="kagura_new",
+        bound_context_id=None,
+        # #3163: what the rotation's audit row reads
+        user_id="u",
+        workspace_id=None,
+        agent_id=None,
     )
     db = MagicMock()
     db.execute = AsyncMock(

@@ -869,8 +869,9 @@ async def pseudonymize_audit_logs(
       does not apply to the subject's own row — ``users.email`` is unique —
       but outside the holding the address may be an admin's who got it
       later and acted on the subject, ``user_id`` being the target's), the
-      raw sub or ``<sub>@api`` (legacy
-      API-key fallback; both become the subject pseudonym). In this
+      raw sub, ``<sub>@api`` or ``<sub>@oauth`` (the API-key and OAuth
+      bearer fallbacks, ``AUDIT_SUB_EMAIL_SUFFIXES``; all become the
+      subject pseudonym). In this
       codebase ``user_email`` is often the *actor's* email on a row about
       someone else
       (``RoleManager.assign_role``, ``SystemAdminService.promote``/``demote``);
@@ -990,6 +991,27 @@ AUDIT_SUBJECT_METADATA_KEYS = (
     "demoted_by",
     # ``beta_invite.redeemed`` on the invitee's row (#1581).
     "inviter_user_id",
+    # The member, invitation and member-key rows of
+    # ``audit_workspace_action`` (#1164, #3163): the member's id. Invitation
+    # rows hold an invitation id there, which never equals an account id.
+    "target",
+    # The acting admin of ``system_role_update``,
+    # ``workspace_slot_bonus_update`` and ``referral_grant_revoke``.
+    "actor_user_id",
+    # The two members of a referral grant (``referral_grant_revoke``).
+    "referrer_user_id",
+    "referred_user_id",
+    # ``context_creator_transferred`` (the creator-transfer CLI).
+    "from_user_id",
+    "to_user_id",
+    # The two admins of a dual-control force transfer.
+    "initiated_by_user_id",
+    "approved_by_user_id",
+    # ``context_restore``: who deleted the context (a sub, or a
+    # ``system:`` actor that never equals one).
+    "deleted_by",
+    # ``agent_bootstrap_on_behalf``: the member an agent acts for.
+    "on_behalf_of",
 )
 # Subjects inside a list of objects: ``(list key, item key)``. The
 # ``signup_admitted`` row names each invitation's inviter (#2785).
@@ -1058,11 +1080,17 @@ def _audit_sub_guard(sub: str, *, orphaned_only: bool) -> ColumnElement[bool]:
     return ~exists().where(User.user_id == sub) if orphaned_only else literal(True)
 
 
+# The suffixes of the actor email a writer stores for a principal without an
+# address (``auth.dependencies``): an API key's ``<sub>@api`` and an OAuth
+# bearer token's ``<sub>@oauth`` (#3163). The bare sub is the third fallback.
+AUDIT_SUB_EMAIL_SUFFIXES = ("@api", "@oauth")
+
+
 def _audit_sub_email(row: Any, sub: str) -> ColumnElement[bool]:
     """A legacy sub fallback cannot claim an email another current user owns."""
-    return row.user_email.in_([sub, f"{sub}@api"]) & ~exists().where(
-        User.email == row.user_email, User.user_id != sub
-    )
+    return row.user_email.in_(
+        [sub, *(sub + suffix for suffix in AUDIT_SUB_EMAIL_SUFFIXES)]
+    ) & ~exists().where(User.email == row.user_email, User.user_id != sub)
 
 
 async def _active_audit_subs(
@@ -1226,7 +1254,7 @@ async def pseudonymize_audit_mentions(
     - An address only on rows written while the subject held it and no
       other account is known to have (``held_at``, #2359); rows outside are
       another holder's and stay.
-    - Raw-sub / ``<sub>@api`` actor email fallbacks are scrubbed too, unless
+    - Raw-sub / ``<sub>@api`` / ``<sub>@oauth`` actor email fallbacks are scrubbed too, unless
       another current user owns that exact email (their email/IP/UA stay).
       ``orphaned_only`` rechecks current users for sub-derived rewrites.
       Metadata is patched by ``pseudonymize_audit_trail`` under the union lock.

@@ -27,6 +27,7 @@ from auth.dependencies import SessionUser, get_current_user
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from models.auth import APIKey, Context
+from services.audit_rows import add_personal_key_row
 from services.credential_default_context import default_context_names, readable_context
 from services.security_notification_service import (
     SecurityEvent,
@@ -422,6 +423,8 @@ async def create_api_key(
             expires_days=data.expires_days,
             default_context_id=data.default_context_id,
         )
+        # #3163: the key's audit row, committed with it.
+        add_personal_key_row(manager.db, user, created_key)
         # Commit here rather than in get_db's teardown so the notice is only
         # scheduled for a key that exists.
         await manager.db.commit()
@@ -766,6 +769,8 @@ async def regenerate_api_key(
 
         _record_workspace_key(db, old_key, user_id, "credential.revoked")
         _record_workspace_key(db, new_key, user_id, "credential.issued")
+        # #3163: the rotation's audit row, committed with it.
+        add_personal_key_row(db, user, new_key, replaced=old_key)
         await db.commit()
         schedule_security_notification(
             background_tasks,

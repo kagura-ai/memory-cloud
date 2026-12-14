@@ -77,6 +77,7 @@ def _new_key() -> SimpleNamespace:
         bound_context_id=None,
         public_id=NEW_PID,
         key_prefix="kmc_live_abcdefgh",
+        agent_id=None,
         name="ci",
         user_id="user-1",
         created_at=utcnow(),
@@ -263,6 +264,7 @@ def test_regenerate_cannot_bind_an_unbound_key_or_rebind_to_another_context() ->
 async def test_regenerate_keeps_an_unbound_key_unbound() -> None:
     old = _old_key(workspace_id=None, bound_context_id=None)
     manager = _manager()
+    db = _db(old)
 
     await regenerate_api_key(
         key_id=OLD_PID,
@@ -270,7 +272,16 @@ async def test_regenerate_keeps_an_unbound_key_unbound() -> None:
         background_tasks=BackgroundTasks(),
         user=USER,
         manager=manager,
-        db=_db(old),
+        db=db,
     )
 
     assert manager.create_key.await_args.kwargs["bound_context_id"] is None
+    # #3163: one audit row for the rotation, ids and the prefix only.
+    from models.auth import AuditLog
+
+    [row] = [c.args[0] for c in db.add.call_args_list if isinstance(c.args[0], AuditLog)]
+    assert row.action == "api_key_regenerated"
+    assert row.resource == f"api_key:{NEW_PID}"
+    assert row.user_metadata["replaced_key_id"] == OLD_PID
+    assert row.user_metadata["minted_key_prefix"] == "kmc_live_abcdefgh"
+    assert "ci" not in row.user_metadata.values()  # never the key's name

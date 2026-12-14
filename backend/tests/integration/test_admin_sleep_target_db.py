@@ -79,7 +79,8 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 OPERATOR_ADDRESS = "ops@example.com"
 OPERATOR = build_operator_principal(OPERATOR_ADDRESS)
-AUDIT_ACTIONS = ("sleep_run_trigger", "sleep_merge_undo")
+# #3163: the reads of the audit log write ``audit_log_read`` rows, removed too.
+AUDIT_ACTIONS = ("sleep_run_trigger", "sleep_merge_undo", "audit_log_read")
 
 
 def _token(label: str) -> str:
@@ -992,9 +993,10 @@ async def test_the_run_and_the_undo_rows_are_read_back_through_the_audit_log_rou
         "winner_id": str(world.memories["winner"]),
     }
     _assert_no_sentinel(world, by_actor.text, by_action.text, one_action.text, by_resource.text)
-    for response in (by_actor, by_action):
-        for name in ("ip_address", "user_agent"):
-            assert name not in response.text
+    # #3163: request metadata is answered; neither Sleep writer stores it.
+    for entry in (undo_entry, run_entry):
+        assert (entry["ip_address"], entry["user_agent"]) == (None, None)
+        assert entry["category"] == "admin"
 
 
 # ------------------------------------------- values the database refuses

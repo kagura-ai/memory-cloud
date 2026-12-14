@@ -816,6 +816,7 @@ async def test_without_an_email_the_sub_fallbacks_are_still_scrubbed() -> None:
     assert sql.count("replace(") == 1
     assert "user_email=CASE WHEN" in sql
     assert "raw-sub@api" in _flat(params)
+    assert "raw-sub@oauth" in _flat(params)
     assert _subs(params) == {"raw-sub"}
     assert params["ip_address"] is None and params["user_agent"] is None
 
@@ -1011,6 +1012,7 @@ async def test_mentions_by_sub_alone_scrub_raw_subject_email_fallbacks() -> None
 
     assert "user_email=CASE WHEN" in sql
     assert "raw-sub@api" in _flat(params)
+    assert "raw-sub@oauth" in _flat(params)
     assert "ip_address=CASE WHEN" in sql and "user_agent=CASE WHEN" in sql
     assert "user:raw-sub" in _flat(params)
 
@@ -1269,3 +1271,37 @@ def test_held_at_excludes_another_holders_interval_closed_at_both_ends() -> None
     assert sql.count("audit_logs.created_at >=") == 1 and sql.count("audit_logs.created_at <=") == 1
     assert "audit_logs.created_at < " in sql
     assert datetime(2026, 1, 15) in params.values()
+
+
+# Metadata keys the audit writers fill with an account id (#3163): the
+# referral revoke, the role and slot-bonus updates (``actor_user_id``), the
+# creator-transfer CLI, the dual-control force transfer, the context restore
+# (the deleting member) and the on-behalf-of agent bootstrap.
+@pytest.mark.parametrize(
+    "key",
+    [
+        "actor_user_id",
+        "referrer_user_id",
+        "referred_user_id",
+        "from_user_id",
+        "to_user_id",
+        "initiated_by_user_id",
+        "approved_by_user_id",
+        "deleted_by",
+        "on_behalf_of",
+    ],
+)
+def test_account_id_metadata_keys_are_erasure_subjects(key: str) -> None:
+    from services.erasure_details import (
+        AUDIT_SUBJECT_METADATA_KEYS,
+        audit_metadata_subjects,
+        replace_audit_metadata_subjects,
+    )
+
+    assert key in AUDIT_SUBJECT_METADATA_KEYS
+    metadata = {key: "raw-sub", "workspace_id": "ws-1"}
+    assert audit_metadata_subjects(metadata) == ["raw-sub"]
+    assert replace_audit_metadata_subjects(metadata, {"raw-sub": "p"}.get) == (
+        {key: "p", "workspace_id": "ws-1"},
+        {"raw-sub"},
+    )

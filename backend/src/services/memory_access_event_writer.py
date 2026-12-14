@@ -236,6 +236,8 @@ async def emit_memory_access_event(
             # Agent workloads authenticate with member API keys (P0-2); the audited
             # population is API-key-authenticated by construction.
             principal_type="api_key",
+            # #3163: the verified key's prefix (``AgentScope.key_prefix``).
+            api_key_prefix=scope.key_prefix,
             operation=operation,
             outcome=outcome,
             surface=surface,

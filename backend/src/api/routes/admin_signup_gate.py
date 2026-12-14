@@ -209,8 +209,8 @@ async def update_config(
     # narrowed Literal on SignupGateConfigUpdate.mode. No runtime guard
     # needed here.
     svc = SignupGateService(db)
-    config = await svc.update_config(enabled=payload.enabled, mode=payload.mode)
-    # #2767: the change carries its actor (no audit row yet).
+    # #3163: the service commits the change with its audit row.
+    config = await svc.update_config(enabled=payload.enabled, mode=payload.mode, actor=user)
     logger.info(
         "admin_signup_gate_config_updated",
         enabled=payload.enabled,
@@ -312,6 +312,7 @@ async def add_to_allowlist(
             entry = await svc.add_to_allowlist(
                 github_username=payload.github_username,
                 added_by_user_id=user["user_id"],
+                actor=user,
             )
         else:  # provider == "google"
             assert payload.email is not None  # validator guarantee
@@ -349,6 +350,7 @@ async def add_to_allowlist(
                     subject_id=f"pending:{canonical_email}",
                     subject_label=canonical_email,
                     added_by_user_id=user["user_id"],
+                    actor=user,
                 )
             else:
                 entry = await svc.add_to_allowlist_entry(
@@ -356,6 +358,7 @@ async def add_to_allowlist(
                     subject_id=sub,
                     subject_label=canonical_email,
                     added_by_user_id=user["user_id"],
+                    actor=user,
                 )
     except GitHubUserNotFound as exc:
         raise HTTPException(
@@ -395,12 +398,12 @@ async def remove_from_allowlist(
 ) -> None:
     svc = SignupGateService(db)
     try:
-        await svc.remove_from_allowlist(entry_id)
+        # #3163: the service commits the deletion with its audit row.
+        await svc.remove_from_allowlist(entry_id, actor=user)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Allowlist entry not found"
         ) from exc
-    # #2767: the removal carries its actor (no audit row yet).
     logger.info(
         "admin_signup_allowlist_entry_removed",
         entry_id=str(entry_id),

@@ -143,7 +143,9 @@ class TestEmitGate:
     @pytest.mark.asyncio
     async def test_agent_scope_emits_with_correlation(self):
         recorder = AsyncMock()
-        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce")
+        scope = SimpleNamespace(
+            agent_id=AGENT_ID, enforcement_mode="enforce", key_prefix="kagura_agentkey"
+        )
         corr = SimpleNamespace(
             session_id="s1", run_id="r1", trace_id="t", span_id="sp", surface="mcp"
         )
@@ -165,6 +167,8 @@ class TestEmitGate:
         assert kwargs["session_id"] == "s1"
         assert kwargs["surface"] == "mcp"
         assert kwargs["result_count"] == 3
+        # #3163: the verified key's prefix
+        assert kwargs["api_key_prefix"] == "kagura_agentkey"
 
     @pytest.mark.asyncio
     async def test_vocabulary_gap_is_logged_not_raised(self):
@@ -173,7 +177,7 @@ class TestEmitGate:
         # response never changes shape.
         from contextlib import ExitStack
 
-        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce")
+        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce", key_prefix=None)
         with ExitStack() as stack:
             db, committed = _patch_db(stack)
             error = stack.enter_context(patch("services.memory_access_event_writer.logger.error"))
@@ -197,7 +201,7 @@ class TestEmitGate:
         # #1281 item 7: emit hashes the raw query with the audit key; the row
         # writer only ever receives query_hash, never the raw text.
         recorder = AsyncMock()
-        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce")
+        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce", key_prefix=None)
         with (
             patch("auth.agent_scope.get_agent_scope", return_value=scope),
             patch("api.correlation.get_correlation", return_value=None),
@@ -218,7 +222,7 @@ class TestEmitGate:
     @pytest.mark.asyncio
     async def test_missing_workspace_is_noop(self):
         recorder = AsyncMock()
-        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce")
+        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce", key_prefix=None)
         with (
             patch("auth.agent_scope.get_agent_scope", return_value=scope),
             patch("services.memory_access_event_writer.record_memory_access_event", new=recorder),
@@ -242,7 +246,7 @@ class TestWouldDenyDedup:
 
     @staticmethod
     def _scope():
-        return SimpleNamespace(agent_id=AGENT_ID, workspace_id=WORKSPACE_ID)
+        return SimpleNamespace(agent_id=AGENT_ID, workspace_id=WORKSPACE_ID, key_prefix=None)
 
     async def _emit(
         self, recorder, *, policy, ctx, access="write", operation="forget", filter_kind=None

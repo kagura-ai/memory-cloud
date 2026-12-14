@@ -188,9 +188,10 @@ Session lifecycle (`initialize`, created, terminated, re-adopted, ended by
 `mcp_guardrail_digest_served` / `mcp_guardrails_param_ignored` (on
 `initialize` and `server/discover`) and `mcp_tool_profile_names_ignored` (a
 `?tools=` value naming an unknown tool). For incident tracing, agent-bound requests leave an append-only
-`memory_access_events` row (user, principal type, API key prefix, agent,
-context, operation, outcome; see
-[memory_access_events retention](ops/memory-access-events-retention.md)), and
+`memory_access_events` row (user, principal type, API key prefix (on rows
+written from v0.203.0), agent, context, operation, outcome; see
+[memory_access_events retention](ops/memory-access-events-retention.md) and
+[Audit trails](ops/audit-trails.md)), and
 `api_keys.last_used_at` shows when each API key was last used (written at most
 once per `API_KEY_LAST_USED_THROTTLE_SECONDS`, default 60). OAuth and
 session-cookie requests have no per-request row; set `LOG_LEVEL=debug` in
@@ -1426,8 +1427,11 @@ Earlier releases let such an identity back in by the `users` row alone. After
 upgrading, list the accounts in that state and review their recent activity —
 `users.last_login_at`, the browsers in `user_known_devices`, and their
 `audit_logs` rows (`oauth_provider_unlinked`, `password_set`, and anything
-that follows the unlink: `oauth_provider_linked`, `api_key_created`,
-`password_changed`, role changes):
+that follows the unlink: `oauth_provider_linked`, `api_key_created` (an
+`audit_logs` row from v0.203.0; earlier releases only logged the
+`api_key_created` event), `password_changed`, role changes). A system admin
+reads them, IP address and user agent included, with
+`GET /api/v1/admin/audit-logs?user_id=<user_id>`; the SQL below does the same:
 
 ```sql
 -- OAuth-created accounts whose original identity has no provider row

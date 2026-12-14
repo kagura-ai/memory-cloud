@@ -31,9 +31,10 @@ from config.constants import (
 )
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
-from models.auth import Workspace, WorkspaceMember
+from models.auth import Context, Workspace, WorkspaceMember
 from models.schemas import ContextExportResponse, RelatedTagItem
 from models.sleep import SleepMode
+from services.audit_rows import add_context_export_row
 from services.capacity_lock import CapacityPolicy
 from services.context_service import ContextService, TagSortMode
 from services.exempt_tags import exempt_tags
@@ -843,11 +844,31 @@ async def export_context(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Unable to determine caller identity",
         )
-    return await service.export_context(
+    export = await service.export_context(
         user_id=user_id,
         context_id=context_id,
         key_workspace_id=user.get("api_key_workspace_id"),
     )
+    # #3163: a completed export writes one audit row (ids and the count, never
+    # the content), committed before the export is returned: no row, no export.
+    # The caller's user row is held to the commit, as a memory write holds it:
+    # a running erasure is waited for, a committed one is a 404 with no row
+    # (the row would bring back the erased id and address).
+    from services.erasure_write_guard import hold_remember_author
+
+    await hold_remember_author(service.db, user_id)
+    add_context_export_row(
+        service.db,
+        user,
+        actor_id=user_id,
+        context_id=context_id,
+        workspace_id=await service.db.scalar(
+            select(Context.workspace_id).where(Context.id == context_id)
+        ),
+        memory_count=export.memory_count,
+    )
+    await service.db.commit()
+    return export
 
 
 @router.get("/{context_id}/tags", response_model=ContextTagsResponse)

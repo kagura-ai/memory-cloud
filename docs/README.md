@@ -60,5 +60,6 @@ Kagura Memory Cloud gives people and AI agents shared, persistent memory through
 - [Troubleshooting](troubleshooting.md) — Environment-specific setup fixes (e.g. WSL2 + Claude Code MCP OAuth callback)
 - [Remote OAuth Verification](ops/remote-oauth-verification.md) — runbook and evidence format for the OAuth/PKCE/DCR + MCP check
 - [Agent Credential Runbook](ops/agent-credential-runbook.md) — Mint, rotate, revoke, expire, and kill-switch agent-bound workload keys
+- [Audit Trails](ops/audit-trails.md) — What `audit_logs`, operation history and `memory_access_events` record, who reads them, how long they are kept, and turning operation history on for a self-hosted tier
 - [`memory_access_events` Retention Plan](ops/memory-access-events-retention.md) — Capacity triggers and partitioning/retention plan for the live audit table
 - [Slack Public Distribution](ops/slack-public-distribution.md) — Operator checklist to activate distribution so external tenants can OAuth-connect Slack (fixes `invalid_team_for_non_distributed_app`)

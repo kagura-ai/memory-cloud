@@ -273,8 +273,10 @@ Semantics on the programmatic (owner-key) path:
   credential **management**, not credential **usage**.
 - Session fallback (e.g. while the kill-switch is off): a workspace owner's session can
   delete a member's key via the legacy `DELETE .../credentials/api-key` endpoint, but that is
-  a **hard delete of the most recent active key** — the forensic row is lost. Snapshot the
-  key's metadata and the audit trail first if the deletion is incident-related.
+  a **hard delete of the most recent active key** — the forensic `api_keys` row is lost.
+  The `member_api_key_revoked` audit row (`via: session`, `revoked_key_prefix`) is still
+  written (since v0.203.0); snapshot the key's other metadata first if the deletion is
+  incident-related.
 - **[P0-2]** Agent-bound keys add a fleet kill: setting `agents.status = 'suspended'` rejects
   every key bound to that agent at verify time — one row update instead of revoking N keys.
   Until then, per-key revocation is the only lever.
@@ -438,9 +440,11 @@ A permanently-off deployment gives up:
 - **Soft revoke by key id.** The session fallback for another member's key is the hard
   delete of their most recent active key (section 4 emergency notes) — the forensic row is
   lost.
-- **Audit rows.** `member_api_key_provisioned` / `member_api_key_revoked` are written only
-  on the programmatic path; session actions on this surface are intentionally not audited
-  there (section 8).
+- **Acting-key pivot in audit rows.** Session actions on this surface write audit rows
+  too (since v0.203.0, `user_metadata.via = 'session'`; section 8), but a session row has
+  no `key_prefix` of an acting key, so the triage pivot of section 6.1 step 4 does not
+  apply to it, and there is no session counterpart of `member_api_key_provisioned`
+  (an owner's session cannot mint for another member).
 
 ---
 
@@ -494,12 +498,26 @@ cannot decrypt, values are never listed, and access is default-deny per grant.
 All rows/events below are shipped and verifiable in the tree:
 
 - **Audit rows** (`audit_logs`; `AuditLog` in `backend/src/models/auth.py`, written via
-  `audit_programmatic_workspace_action` in `backend/src/auth/programmatic_workspace_auth.py`;
-  session actions on this surface are intentionally not audited there):
+  `audit_programmatic_workspace_action` / `audit_workspace_action` in
+  `backend/src/auth/programmatic_workspace_auth.py` and `add_personal_key_row` in
+  `backend/src/services/audit_rows.py`; the admin read is
+  `GET /api/v1/admin/audit-logs?category=credentials`, see `docs/ops/audit-trails.md`).
+  Browser-session actions on this surface are audited too since v0.203.0;
+  `user_metadata.via` is `session` or `api_key`:
   - `member_api_key_provisioned` — resource `api_key:<public id>`; metadata: `workspace_id`,
     `target`, `via: api_key`, `key_prefix` (acting key), `minted_key_prefix`, `expires_days`.
-  - `member_api_key_revoked` — resource `api_key:<public id>`; metadata: `key_prefix` (acting key),
-    `revoked_key_prefix`, `self_revoke`.
+    Programmatic path only (a session cannot mint for another member).
+  - `member_api_key_revoked` — resource `api_key:<public id>`; metadata: `workspace_id`,
+    `target`, `via`, `key_prefix` (acting key, `via: api_key` only), `revoked_key_prefix`,
+    `self_revoke`. A session writes it from the per-id delete, the legacy
+    `DELETE .../credentials/api-key` and an admin's revoke-only
+    `POST .../credentials/api-key/regenerate`.
+  - `api_key_created` / `api_key_regenerated` (since v0.203.0) — a key's owner minting or
+    rotating their own key (session self-mint, the workspace regenerate of one's own key,
+    `/config/api-keys`); resource `api_key:<public id of the new key>`; metadata:
+    `workspace_id`, `agent_id`, `minted_key_prefix`, `via`, `expires_at`, and
+    `replaced_key_id` (public id of the rotated key) on `api_key_regenerated`. The key's
+    name and secret are never recorded.
   - `public_bound_key_created` / `public_bound_key_revoked` — resource `api_key:<public id>`.
   - `departed_member_credentials` (#2373) — on the workspace owner's trail, one row per
     workspace when a member leaves it (removal, account deletion, erasure) and any of the counts

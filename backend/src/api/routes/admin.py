@@ -42,6 +42,7 @@ from models.schemas import (
     UpdateWorkspaceSlotBonusResponse,
     UserWorkspaceInfo,
 )
+from services.audit_log_catalog import USER_DELETED_ACTION
 from services.email_service import get_email_service
 from services.system_admin_service import SystemAdminService
 from services.workspace_locks import owner_lock_key
@@ -1249,6 +1250,32 @@ async def delete_user(
             delete_workspace_ids=sorted(set(request.delete_workspaces)),
             actor_email=admin.get("email") or "admin@local",
             actor_user_id=admin_id,
+        )
+        # #3163: the deletion's audit row, in its transaction. The deleted
+        # account's id only (``resource`` and ``target_user_id``: the shapes
+        # the erasure re-run rewrites for an account that no longer exists),
+        # never its address or name; counts, never content.
+        db.add(
+            AuditLog(
+                user_email=admin.get("email") or admin_id,
+                user_id=admin_id,
+                action=USER_DELETED_ACTION,
+                resource=f"user:{user_id}",
+                user_metadata={
+                    "target_user_id": user_id,
+                    "memories": result.memories,
+                    "api_keys": result.api_keys,
+                    "share_keys": result.share_keys,
+                    "contexts": result.contexts,
+                    "agent_api_keys": result.agent_api_keys,
+                    "bound_api_keys": result.bound_api_keys,
+                    "connector_api_keys_reowned": result.connector_api_keys,
+                    "agents_reowned": result.agents_reowned,
+                    "agents_suspended": result.agents_suspended,
+                    "workspaces_transferred": len(transferred),
+                    "workspaces_purged": len(result.purged_workspaces),
+                },
+            )
         )
         await db.commit()
     except DBAPIError as exc:
