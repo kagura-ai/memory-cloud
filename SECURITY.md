@@ -78,6 +78,21 @@ We aim to acknowledge reports within 48 hours and provide a fix within 7 days fo
   - the CLI's "Disable MFA only" (choice 2) changes no credential and revokes
     nothing — sessions, tokens and known devices are kept. After a suspected
     compromise, reset the password (choice 1 or 3).
+- **Requiring a second step** (`REQUIRE_MFA_FOR_PASSWORD`, off by default,
+  #3162): with `admins` or `all`, an account it covers must use TOTP or a
+  passkey after its password. Every browser session is judged on every
+  request from the account's current rows: an account in scope without a
+  second step reaches only the set-up routes, whichever way it signed in; a
+  session opened with the password alone (or before the sign-in method was
+  recorded, in 0.203.0) on an account with a second step signs in again. The
+  refusal comes from the route (`AUTH-311`, `AUTH-313`, `AUTH-304`), never
+  from the session layer, and code that uses another account of the same
+  browser session (identity links, adding an account, the provider-link
+  callback) judges that account too. Not covered: Google, GitHub and passkey
+  sign-ins are not asked for a second step, and API keys, OAuth / MCP grants,
+  identity links and providers attached earlier are kept. Until an account in
+  scope sets up a second step, its password alone is enough to set one up on
+  it; see `docs/deployment.md` for this and the recovery paths.
 - **Security-change notification emails** — the account owner is emailed
   (mandatory, no opt-out) when:
   - a password is set, changed or reset with an emailed link;

@@ -71,14 +71,15 @@ def mgr(monkeypatch):
 class TestIntentIsHonouredForTheRightBrowser:
     def test_round_trip(self, mgr):
         auth_routes._remember_add_account_intent("st1", "sess-A")
-        assert auth_routes._take_add_account_intent("st1", FakeRequest("sess-A")) == (
-            "add",
-            "sess-A",
-        )
+        intent = auth_routes._take_add_account_intent("st1", FakeRequest("sess-A"))
+        assert intent[:2] == ("add", "sess-A")
+        # #3162: the active identity it read, for the callback's verdict.
+        assert intent.active == {"user_id": "u"}
 
     def test_absent_intent_means_a_normal_login(self, mgr):
         assert auth_routes._take_add_account_intent("nope", FakeRequest("sess-A")) == (
             "none",
+            None,
             None,
         )
 
@@ -92,13 +93,14 @@ class TestStateAloneIsNotAuthority:
         could switch into it.
         """
         auth_routes._remember_add_account_intent("st1", "sess-A")
-        status, sid = auth_routes._take_add_account_intent("st1", FakeRequest("sess-EVIL"))
-        assert (status, sid) == ("unusable", None)
+        status, sid, active = auth_routes._take_add_account_intent("st1", FakeRequest("sess-EVIL"))
+        assert (status, sid, active) == ("unusable", None, None)
 
     def test_no_cookie_at_all_cannot_use_the_intent(self, mgr):
         auth_routes._remember_add_account_intent("st1", "sess-A")
         assert auth_routes._take_add_account_intent("st1", FakeRequest(None)) == (
             "unusable",
+            None,
             None,
         )
 
@@ -113,6 +115,7 @@ class TestStateAloneIsNotAuthority:
         auth_routes._remember_add_account_intent("st1", "sess-GONE")
         assert auth_routes._take_add_account_intent("st1", FakeRequest("sess-GONE")) == (
             "unusable",
+            None,
             None,
         )
 

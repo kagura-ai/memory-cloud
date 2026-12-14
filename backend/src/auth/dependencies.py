@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.api_keys import VerifiedKey
 from auth.oauth2_bearer import is_oauth_bearer_token, verify_oauth_bearer_token
+from auth.sign_in_policy import refuse_gated_request
 from auth.single_authorization import sole_authorization
 from auth.system_admin_mode import (
     OPERATOR_EMAIL_HEADER,
@@ -138,6 +139,10 @@ def _session_user_or_401(request: Request, user: dict | None) -> dict:
 
     Shared by ``get_current_user`` and the ``session`` branch of
     ``require_admin`` so the two cannot drift (#2767).
+
+    A session the sign-in policy holds (#3162) has no user here; the refusal
+    then says why (``refuse_gated_request``): 403 ``AUTH-311`` (set up a
+    second step), 401 ``AUTH-313`` (sign in again) or 503 ``AUTH-304``.
     """
     # Issue #1281 item 3: symmetric agent-scope reset (mirrors the MCP transport
     # and get_user_from_api_key_or_session). Session auth never carries an agent
@@ -149,10 +154,21 @@ def _session_user_or_401(request: Request, user: dict | None) -> dict:
     set_history_principal()
 
     if user is None:
+        refuse_gated_request(request)
         logger.warning("unauthorized_access_attempt", path=request.url.path)
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    set_history_principal("session")
+    # #3165: a keyed ref of the browser session (never the cookie); while
+    # access events for people are off the cookie is not even read.
+    from services.memory_access_event_writer import people_level
+
+    session_ref: str | None = None
+    if people_level() != "off":
+        from auth.session import SESSION_COOKIE_NAME
+        from auth.session_ref import session_ref_for
+
+        session_ref = session_ref_for(request.cookies.get(SESSION_COOKIE_NAME))
+    set_history_principal("session", session_ref=session_ref)
     return user
 
 
@@ -385,7 +401,12 @@ async def verify_api_key(api_key: str) -> VerifiedKey | None:
             set_agent_scope_from_verified(verified)
             from auth.history_principal import set_history_principal
 
-            set_history_principal("api_key", credential_id=verified.public_id)
+            set_history_principal(
+                "api_key",
+                credential_id=verified.public_id,
+                key_prefix=verified.key_prefix,
+                scope_workspace_id=verified.workspace_id,
+            )
             return verified
     return None
 
@@ -597,7 +618,12 @@ async def verify_api_key_user(
     set_agent_scope_from_verified(result)
     from auth.history_principal import set_history_principal
 
-    set_history_principal("api_key", credential_id=result.public_id)
+    set_history_principal(
+        "api_key",
+        credential_id=result.public_id,
+        key_prefix=result.key_prefix,
+        scope_workspace_id=result.workspace_id,
+    )
 
     return await _build_api_key_user_dict(
         result.user_id, result.workspace_id, db, api_key_prefix=result.key_prefix
@@ -783,7 +809,12 @@ async def get_user_from_api_key_or_session(
             from auth.agent_scope import set_agent_scope_from_verified
 
             set_agent_scope_from_verified(result)
-            set_history_principal("api_key", credential_id=result.public_id)
+            set_history_principal(
+                "api_key",
+                credential_id=result.public_id,
+                key_prefix=result.key_prefix,
+                scope_workspace_id=result.workspace_id,
+            )
 
             return await _build_api_key_user_dict(
                 result.user_id, result.workspace_id, db, api_key_prefix=result.key_prefix

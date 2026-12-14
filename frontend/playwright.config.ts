@@ -89,6 +89,14 @@ export default defineConfig({
       use: { browserName: "chromium", storageState: STORAGE_STATE, trace: "off" },
     },
     {
+      // #3162: needs an API started with REQUIRE_MFA_FOR_PASSWORD=all and
+      // E2E_REQUIRE_MFA=1 (the CI step restarts the API; skipped otherwise).
+      // Signs in itself, so it does not depend on `setup`.
+      name: "mfa-enforcement",
+      testMatch: /mfa-enforcement\.spec\.ts$/,
+      use: { browserName: "chromium", trace: "off" },
+    },
+    {
       name: "authed",
       testMatch:
         /e2e\/(authed-a11y\/.*|admin-.*|oauth-account-linking|oauth-beta-invite-device)\.spec\.ts$/,

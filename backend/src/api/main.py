@@ -122,6 +122,11 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("application_starting", version=app.version)
     _log_system_admin_mode()
+    # #3162: one line while REQUIRE_MFA_FOR_PASSWORD is on (the mode and how
+    # many accounts it covers have no second step yet). Never refuses startup.
+    from auth.sign_in_policy import log_enforcement_at_startup
+
+    await log_enforcement_at_startup()
     from mcp_server.public.domains import log_application_hosts
 
     log_application_hosts()  # #2809: the hosts kept for the application (switch on)
@@ -722,14 +727,15 @@ async def memory_cloud_exception_handler(
     request: Request, exc: MemoryCloudException
 ) -> JSONResponse:
     """Handle MemoryCloudException."""
-    log = {"warning": logger.warning, "info": logger.info}.get(exc.log_level, logger.error)
-    log(
-        "exception_occurred",
-        error=exc.error_code,
-        message=exc.message,
-        status_code=exc.status_code,
-        path=request.url.path,
-    )
+    if not exc.logged:
+        log = {"warning": logger.warning, "info": logger.info}.get(exc.log_level, logger.error)
+        log(
+            "exception_occurred",
+            error=exc.error_code,
+            message=exc.message,
+            status_code=exc.status_code,
+            path=request.url.path,
+        )
 
     # CWE-639 defense in depth: deny-class exceptions carry log-only
     # ``reason`` on a private attribute and must never leak forensics

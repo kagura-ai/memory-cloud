@@ -7028,6 +7028,10 @@
             },
             "type": "array"
           },
+          "second_step_required": {
+            "default": false,
+            "type": "boolean"
+          },
           "signed_in_recently": {
             "default": false,
             "type": "boolean"
@@ -18201,6 +18205,7 @@
                       "member_api_key_revoked",
                       "mfa_disabled",
                       "mfa_enabled",
+                      "mfa_enrolment_required",
                       "oauth_provider_auto_linked",
                       "oauth_provider_link_confirmation_declined",
                       "oauth_provider_link_confirmation_sent",
