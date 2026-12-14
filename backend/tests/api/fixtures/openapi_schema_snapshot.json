@@ -18568,6 +18568,7 @@
                       "agent_updated",
                       "api_key_created",
                       "api_key_regenerated",
+                      "audit_export_read",
                       "audit_log_read",
                       "beta_invite.created",
                       "beta_invite.redeemed",

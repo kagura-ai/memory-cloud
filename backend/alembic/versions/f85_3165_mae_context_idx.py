@@ -20,7 +20,7 @@ Re-runnable (``IF NOT EXISTS``; an INVALID leftover is dropped and built again).
 Downgrade drops the index.
 
 Revision ID: f85_3165_mae_context_idx
-Revises: f82_3165_mae_people
+Revises: f83_3166_ophist_time_idx
 """
 
 import sqlalchemy as sa
@@ -29,7 +29,7 @@ from alembic import op
 from db.migration_helpers import check_downgrade_floors, commit_point, index_is_invalid
 
 revision: str = "f85_3165_mae_context_idx"
-down_revision: str | None = "f82_3165_mae_people"
+down_revision: str | None = "f83_3166_ophist_time_idx"
 branch_labels: str | None = None
 depends_on: str | None = None
 

@@ -26,7 +26,7 @@ from tests.integration.test_alembic_migrations import (
 )
 
 REVISION = "f85_3165_mae_context_idx"
-BEFORE = "f82_3165_mae_people"
+BEFORE = "f83_3166_ophist_time_idx"
 INDEX = "idx_mae_context_occurred"
 _DEFINITION = (
     "CREATE INDEX idx_mae_context_occurred ON public.memory_access_events "

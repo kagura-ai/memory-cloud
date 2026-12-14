@@ -70,6 +70,9 @@ AUDIT_LOG_READ_ACTION = "audit_log_read"
 # Each read of the access-event readers (#3165): ``GET /admin/access-events``
 # and ``GET /workspaces/{id}/access-events``. The filters, never the rows.
 ACCESS_EVENTS_READ_ACTION = "access_events_read"
+# Each export of an audit trail that disclosed rows (#3166, the
+# ``audit_export`` CLI): the window and filters, never the rows.
+AUDIT_EXPORT_READ_ACTION = "audit_export_read"
 
 
 @dataclass(frozen=True)
@@ -478,6 +481,20 @@ AUDIT_ACTIONS: dict[str, AuditActionSpec] = {
         "credential_id_filter",
         "client_id_filter",
         "auth_session_ref_filter",
+    ),
+    # ``to`` is the settled end of the window actually exported; ``via`` is
+    # the principal's kind (``cli``, later ``session``, ``operator`` or
+    # ``audit_reader``).
+    AUDIT_EXPORT_READ_ACTION: _spec(
+        "audit_read",
+        "trail",
+        "workspace_id",
+        "categories",
+        "from",
+        "to",
+        "cursor_given",
+        "max_rows",
+        "via",
     ),
 }
 
