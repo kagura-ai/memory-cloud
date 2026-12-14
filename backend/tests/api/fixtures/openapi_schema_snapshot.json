@@ -7028,6 +7028,10 @@
             },
             "type": "array"
           },
+          "second_step_required": {
+            "default": false,
+            "type": "boolean"
+          },
           "signed_in_recently": {
             "default": false,
             "type": "boolean"

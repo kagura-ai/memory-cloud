@@ -47,6 +47,7 @@ from api.routes.me_oauth import (
 from api.routes.passkeys import Proof, _owner, _prove
 from auth.dependencies import SessionUser
 from auth.session import SESSION_COOKIE_NAME
+from auth.sign_in_policy import SessionVerdict, enforcement_mode, session_verdict
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
@@ -505,6 +506,10 @@ class LinkableIdentityItem(BaseModel):
     # the page offers "Confirm with Google" only where a Google sign-in can
     # prove something. Empty when nothing is known about the account.
     providers: list[str] = []
+    # #3162: REQUIRE_MFA_FOR_PASSWORD holds this account at the set-up page
+    # (it has no second step yet), so it cannot be linked until someone
+    # switches to it and sets one up. False while the setting is off.
+    second_step_required: bool = False
 
 
 class IdentityLinksResponse(BaseModel):
@@ -592,15 +597,29 @@ async def list_identity_links(
     providers = await _sign_in_providers(
         db, [user_id, *(account_id for account_id, _ in linkable_accounts)]
     )
+    # #3162: an account the sign-in policy does not take as full cannot be
+    # linked now. Taken after the reads above, each in a SAVEPOINT: one failed
+    # read marks that account only ("unavailable": neither flag), and the list
+    # still answers. Nothing is read while the setting is off.
+    verdicts: dict[str, SessionVerdict] = {}
+    if enforcement_mode() != "off":
+        for account_id, _account in linkable_accounts:
+            verdicts[account_id] = await session_verdict(
+                auth_module._session_manager.account_identity(session_id, account_id), db
+            )
     linkable = [
         LinkableIdentityItem(
             user_id=account_id,
             email=account.get("email"),
             name=account.get("name"),
-            signed_in_recently=auth_module._session_manager.proven_within(
+            signed_in_recently=(account_id not in verdicts or verdicts[account_id].full)
+            and auth_module._session_manager.proven_within(
                 session_id, account_id, IDENTITY_LINK_SIGN_IN_WINDOW
             ),
             providers=providers.get(account_id, []),
+            second_step_required=(
+                account_id in verdicts and verdicts[account_id].verdict == "enrol"
+            ),
         )
         for account_id, account in linkable_accounts
     ]
@@ -656,6 +675,17 @@ async def link_identity(
     if body.user_id != user_id:
         if not manager.session_holds_user(session_id, body.user_id):
             raise NotFoundException("Account")
+        # #3162: the caller is full (the middleware let it through), but the
+        # target is another identity of this session and is judged on its
+        # own: held at the gate, asked to sign in again, a failed read, or
+        # gone from the session, and it is not linked.
+        if enforcement_mode() != "off":
+            target = manager.account_identity(session_id, body.user_id)
+            if not (await session_verdict(target, db)).full:
+                logger.warning(
+                    "mfa_link_refused_gated_identity", user_id=user_id, target=body.user_id
+                )
+                raise IdentityLinkSignInRequiredError()
         if not all(
             manager.proven_within(session_id, account, IDENTITY_LINK_SIGN_IN_WINDOW)
             for account in (user_id, body.user_id)

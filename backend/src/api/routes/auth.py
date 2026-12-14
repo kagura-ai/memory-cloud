@@ -71,6 +71,7 @@ from auth.sign_in_policy import (
     SignInPlan,
     enforcement_mode,
     load_account_state,
+    session_verdict,
     sign_in_plan,
 )
 from auth.totp import verify_totp
@@ -844,6 +845,21 @@ async def _maybe_link_redirect(
                     _safe_redirect_url(f"{frontend_url}/profile?error=link_failed"),
                     status_code=303,
                 )
+            # #3162: the link was authorized by a request up to 300 s ago and
+            # completes on a public path, so the pinned identity's verdict is
+            # taken again here, under the lock. Not full (held at the gate,
+            # asked to sign in again, or the read failed): nothing is attached.
+            if enforcement_mode() != "off":
+                pinned = _session_manager.account_identity(expected_session, user_id)
+                if not (await session_verdict(pinned, db)).full:
+                    await db.rollback()
+                    logger.warning(
+                        "mfa_link_refused_gated_identity", user_id=user_id, provider=provider
+                    )
+                    return RedirectResponse(
+                        _safe_redirect_url(f"{frontend_url}/profile?error=link_failed"),
+                        status_code=303,
+                    )
             newly_linked = await AccountLinkingService(db).link(
                 user_id=user_id,
                 provider=provider,
@@ -1467,8 +1483,11 @@ async def google_callback(
         # An intent that cannot be honoured must NOT fall through to
         # create_session: that replaces the cookie and discards every other
         # account already signed in, which is the opposite of what was asked.
-        intent, add_to_session = _take_add_account_intent(state, request)
+        intent, add_to_session, active = _take_add_account_intent(state, request)
         if intent == "unusable":
+            return _oauth_error_redirect("google", "add_account_failed")
+        # #3162: before the sweep below, so a refusal deletes nothing.
+        if intent == "add" and not await _session_may_add_account(active):
             return _oauth_error_redirect("google", "add_account_failed")
 
         # Issue #114: Invalidate old sessions before creating new one
@@ -1793,10 +1812,20 @@ def _remember_add_account_intent(state: str, session_id: str) -> None:
         )
 
 
-def _take_add_account_intent(state: str, request: Request) -> tuple[str, str | None]:
+class AddAccountIntent(NamedTuple):
+    """What ``_take_add_account_intent`` found (#1488, #3162)."""
+
+    status: str
+    session_id: str | None
+    # The session's active identity as read for the liveness check, so the
+    # callback can take its verdict without reading the session again.
+    active: dict[str, Any] | None = None
+
+
+def _take_add_account_intent(state: str, request: Request) -> AddAccountIntent:
     """Classify this callback: normal login, add-to-session, or refuse.
 
-    Returns ``(status, session_id)`` where status is one of:
+    Returns ``(status, session_id, active)`` where status is one of:
 
     - ``"none"``     — no intent recorded; this is an ordinary login.
     - ``"add"``      — append to ``session_id``.
@@ -1811,11 +1840,11 @@ def _take_add_account_intent(state: str, request: Request) -> tuple[str, str | N
     Consumes the key on every path — an intent is single-use, like the state.
     """
     if not _session_manager:
-        return ("none", None)
+        return AddAccountIntent("none", None)
     key = _ADD_ACCOUNT_KEY.format(state=state)
     intended = _session_manager._redis.get(key)
     if not intended:
-        return ("none", None)
+        return AddAccountIntent("none", None)
     _session_manager._redis.delete(key)
 
     # Possession of `state` is not authority: the callback must arrive from the
@@ -1823,11 +1852,29 @@ def _take_add_account_intent(state: str, request: Request) -> tuple[str, str | N
     cookie_session = request.cookies.get(SESSION_COOKIE_NAME)
     if not cookie_session or cookie_session != intended:
         logger.warning("add_account_intent_rejected_cookie_mismatch")
-        return ("unusable", None)
-    if _session_manager.get_session(cookie_session, update_access=False) is None:
+        return AddAccountIntent("unusable", None)
+    active = _session_manager.get_session(cookie_session, update_access=False)
+    if active is None:
         logger.warning("add_account_intent_rejected_dead_session")
-        return ("unusable", None)
-    return ("add", cookie_session)
+        return AddAccountIntent("unusable", None)
+    return AddAccountIntent("add", cookie_session, active)
+
+
+async def _session_may_add_account(active: dict[str, Any] | None) -> bool:
+    """Whether the session's active identity may grow the session (#3162).
+
+    An account is added only from a session whose active identity is full
+    under the sign-in policy: a session held at the gate (or asked to sign in
+    again, or whose check failed) must not gain an account through the
+    public callback. With the mode off this reads settings only.
+    """
+    if enforcement_mode() == "off":
+        return True
+    verdict = await session_verdict(active)
+    if verdict.full:
+        return True
+    logger.warning("add_account_refused_gated_session", verdict=verdict.verdict)
+    return False
 
 
 # --- Identity-link proof (#1818) -------------------------------------------
@@ -3172,8 +3219,11 @@ async def github_callback(
         # otherwise mint a fresh one. See the Google callback for why the intent
         # is read BEFORE the #114 invalidation, and why an unusable intent
         # refuses instead of falling back to a replacing login.
-        intent, add_to_session = _take_add_account_intent(state, request)
+        intent, add_to_session, active = _take_add_account_intent(state, request)
         if intent == "unusable":
+            return _oauth_error_redirect("github", "add_account_failed")
+        # #3162: before the sweep below, so a refusal deletes nothing.
+        if intent == "add" and not await _session_may_add_account(active):
             return _oauth_error_redirect("github", "add_account_failed")
 
         # 5. Create session for the account that owns the GitHub identity
