@@ -87,8 +87,8 @@ _WORKSPACE_ACTION_KEYS = ("workspace_id", "target", "via", "key_prefix")
 _PERSONAL_KEY_KEYS = ("workspace_id", "agent_id", "minted_key_prefix", "via", "expires_at")
 # ``agents.py`` ``_actor`` and the MCP registry tools: the credential type and
 # the acting key's prefix, then the ids of the change. Never ``agent_name``,
-# ``changes`` (free text of the agent) or ``on_behalf_of`` (a raw account id
-# the erasure does not rewrite).
+# ``changes`` (free text of the agent) or ``on_behalf_of`` (the member's raw
+# account id: not needed to read the change).
 _AGENT_KEYS = ("workspace_id", "via", "key_prefix")
 _BINDING_KEYS = (*_AGENT_KEYS, "context_id", "binding_id")
 # ``sync_audit.add_audit``: the scalars ``sync_audit.event_view`` answers.
@@ -200,8 +200,10 @@ AUDIT_ACTIONS: dict[str, AuditActionSpec] = {
     ),
     "system_admin_promote": _spec("admin", "promoted_by", "is_initial_admin", plain_values=True),
     "system_admin_demote": _spec("admin", "demoted_by", "was_initial_admin", plain_values=True),
-    # The old and the new role.
-    "role_assign": _spec("admin", "assigned_by", plain_values=True),
+    # The old and the new role. ``assigned_by`` holds the assigning admin's
+    # address (``RoleManager.assign_role``), which the erasure does not
+    # rewrite there: not answered (#3168).
+    "role_assign": _spec("admin", plain_values=True),
     "workspace_slot_bonus_update": _spec(
         "admin",
         "actor_user_id",

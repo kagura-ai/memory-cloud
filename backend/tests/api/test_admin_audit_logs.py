@@ -195,6 +195,8 @@ NEVER_ANSWERED = {
     "public_mcp_domain.attached": {"hostname_sha256"},
     "account_erasure": {"deleted_data_summary"},
     "context_creator_transferred": {"from_user_id", "to_user_id"},
+    # the assigning admin's address, which the erasure does not rewrite there
+    "role_assign": {"assigned_by"},
 }
 # Writers that store a keyed hash in a value column: never plain.
 HASHED_VALUE_ACTIONS = {
