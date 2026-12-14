@@ -33,7 +33,7 @@ from services.audit_log_catalog import (
     SIGN_IN_LOCKED_ACTION,
     SIGN_IN_SUCCEEDED_ACTION,
 )
-from services.sign_in_records import OWNER_ACTIONS, USER_AGENT_MAX_CHARS
+from services.sign_in_records import ANONYMOUS_ACTOR, OWNER_ACTIONS, USER_AGENT_MAX_CHARS
 from utils import get_user_id
 from utils.datetime import utcnow
 
@@ -115,6 +115,9 @@ async def list_my_sign_ins(
     db: AsyncSession = Depends(get_db),
 ) -> SignInPage:
     """List the caller's sign-ins of the last 30 days, newest first."""
+    if get_user_id(user) == ANONYMOUS_ACTOR:
+        # Never an account id; the attempts stored under it are no one's to read.
+        return SignInPage(entries=[], next_before_id=None)
     conditions = [
         AuditLog.user_id == get_user_id(user),
         AuditLog.action.in_(OWNER_ACTIONS),

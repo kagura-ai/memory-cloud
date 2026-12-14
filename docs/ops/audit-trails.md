@@ -153,7 +153,7 @@ agent cut to 512 characters); MCP credential rejections have none.
 raise its `count` and `last_at`, on every failure up to 16 and then at each
 power of two (so past 16 the count is a lower bound, at most half below the
 true number). The counters live in Redis for two windows. At most 1,000
-anonymous rows are started per window; past that, new identifiers count in one
+anonymous rows of each action are started per window; past that, new identifiers count in one
 shared row per method and reason without a hash (`overflow: true`). Attempts
 refused with 429 while a budget is spent write no row: the lockout row covers
 them.

@@ -262,3 +262,17 @@ async def test_rows_and_count_raises_in_postgres(sign_in_records_db, clock):
     await sir._update_count(db, rows[0].id, {"method": "password", "count": 2}, 2)
     await db.refresh(rows[0])
     assert rows[0].user_metadata["count"] == 4
+
+
+async def test_each_action_has_its_own_anonymous_cap(sign_in_sink, clock, monkeypatch):
+    monkeypatch.setattr(sir, "ANONYMOUS_ROWS_PER_WINDOW", 1)
+    monkeypatch.setattr(get_settings(), "audit_rejected_credentials", True)
+    for n in range(3):
+        await sir.record_rejected_credential(
+            _request(), kind="api_key", credential=f"bad-{n}", surface="rest"
+        )
+    await sir.record_failure(
+        _request(), method="password", reason="invalid_credentials", identifier="someone"
+    )
+    (failed,) = sign_in_sink.of(SIGN_IN_FAILED_ACTION)
+    assert failed.new_value_hash == sir.identifier_hash("someone")

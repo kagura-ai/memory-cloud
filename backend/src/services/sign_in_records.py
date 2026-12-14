@@ -18,7 +18,7 @@ and reason per ``WINDOW_SECONDS`` window, carrying a ``count`` and
 ``last_at``. The first failure inserts the row; the next ones raise its
 count, up to ``EXACT_COUNT_UP_TO`` on every failure and then at each power of
 two, so a flood costs a few updates of one row, not a row per attempt. The
-number of anonymous rows per window is capped (``ANONYMOUS_ROWS_PER_WINDOW``):
+number of anonymous rows per action and window is capped (``ANONYMOUS_ROWS_PER_WINDOW``):
 past the cap, new identifiers share one row without a hash.
 
 Writes never fail or slow a sign-in beyond one round trip: every helper here
@@ -354,7 +354,7 @@ async def record_lockout(
 
     async def write() -> None:
         value_hash = identifier_hash(identifier) if identifier and not user_id else None
-        if not user_id and not await _anonymous_row_allowed():
+        if not user_id and not await _anonymous_row_allowed(SIGN_IN_LOCKED_ACTION):
             return
         await _insert(
             _row(
@@ -423,10 +423,15 @@ def token_issued_row(
 # --- coalescing --------------------------------------------------------------------------
 
 
-async def _anonymous_row_allowed() -> bool:
-    """Take one of this window's anonymous rows; False past the cap."""
+async def _anonymous_row_allowed(action: str) -> bool:
+    """Take one of this window's anonymous rows of ``action``; False past the cap.
+
+    One cap per action: rejected credentials (when recorded) cannot use up
+    the rows of failed sign-ins.
+    """
     window = int(_now()) // WINDOW_SECONDS
-    return await _incr(f"{_KEY_PREFIX}:anonymous_rows:{window}") <= ANONYMOUS_ROWS_PER_WINDOW
+    key = f"{_KEY_PREFIX}:anonymous_rows:{action}:{window}"
+    return await _incr(key) <= ANONYMOUS_ROWS_PER_WINDOW
 
 
 def _counted(count: int) -> bool:
@@ -463,7 +468,7 @@ async def _coalesce(
     }
     row_key = f"{key}:row"
     if count == 1:
-        if value_hash and not await _anonymous_row_allowed():
+        if value_hash and not await _anonymous_row_allowed(action):
             # Past the cap: this identifier counts in the window's shared row.
             await _set(row_key, _OVERFLOW)
             await _overflow(request, action, method, reason, resource, reason_key)
