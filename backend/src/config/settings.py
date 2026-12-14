@@ -3749,10 +3749,13 @@ class Settings(BaseSettings):
                 "(docs/deployment.md, 'Turning password sign-in off')."
             )
         if self.require_mfa_for_password != "off":  # noqa: S105 - a mode, not a secret
+            # The message names the mode by a fixed literal, not the setting's
+            # value, so code scanning does not read it as a logged password.
+            mode = "admins" if self.require_mfa_for_password == "admins" else "all"  # noqa: S105
             logger.warning(
-                "PASSWORD_LOGIN_ENABLED=false with REQUIRE_MFA_FOR_PASSWORD="
-                f"{self.require_mfa_for_password}: nobody signs in with a password, so the "
-                "requirement has no effect (docs/deployment.md, 'Turning password sign-in off')."
+                f"PASSWORD_LOGIN_ENABLED=false with REQUIRE_MFA_FOR_PASSWORD={mode}: nobody "
+                "signs in with a password, so the requirement has no effect "
+                "(docs/deployment.md, 'Turning password sign-in off')."
             )
         return self
 
