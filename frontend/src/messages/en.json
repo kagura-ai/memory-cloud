@@ -497,6 +497,7 @@
     "mfaWaitingForPasskey": "Waiting for your passkey...",
     "mfaPasskeyCancelled": "The passkey prompt was closed before it finished. Try again, or use another method.",
     "mfaPasskeyUnavailable": "That passkey could not be used here. Try again, or use another method.",
+    "mfaCodeRejected": "The code was not accepted, or this sign-in step expired. Sign in again with your password.",
     "mfaStepExpired": "This sign-in step expired. Sign in again with your password.",
     "mfaPasskeyRejected": "The passkey was not accepted. Sign in again with your password.",
     "mfaPasskeyIncomplete": "Sign-in did not finish. Sign in again with your password.",

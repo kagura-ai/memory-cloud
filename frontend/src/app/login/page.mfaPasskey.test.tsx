@@ -62,6 +62,7 @@ vi.mock("@/components/LanguageSelector", () => ({
 }));
 vi.mock("@/components/auth/PasskeyLogin", () => ({ default: () => null }));
 
+import { ApiError } from "@/lib/api/base";
 import { MfaPasskeyError } from "@/lib/auth/passkeys";
 import LoginPage from "./page";
 
@@ -201,5 +202,48 @@ describe("/login — second step methods (#3162)", () => {
 
     expect(await screen.findByLabelText("loginId")).toBeTruthy();
     expect(screen.queryByLabelText("totpCode")).toBeNull();
+  });
+});
+
+// The code branch of the same step: a 401 from `/auth/mfa/verify` means the
+// server already ended the step (the single-use key was taken and the pending
+// token deleted), so every later code would be refused too. A 429 consumes
+// nothing: the step stays.
+describe("/login — a refused code (#3162)", () => {
+  async function submitCode(code: string) {
+    fireEvent.change(screen.getByLabelText("totpCode"), {
+      target: { value: code },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "verify" }));
+  }
+
+  it("returns to the password form after a 401", async () => {
+    mockVerifyMfa.mockRejectedValue(
+      new ApiError({ message: "Invalid TOTP code", status: 401 }),
+    );
+    await reachSecondStep(["totp"]);
+    await submitCode("123456");
+
+    expect(await screen.findByText("mfaCodeRejected")).toBeTruthy();
+    expect(screen.queryByLabelText("totpCode")).toBeNull();
+    expect(screen.getByLabelText("loginId")).toBeTruthy();
+    expect((screen.getByLabelText("password") as HTMLInputElement).value).toBe("");
+  });
+
+  it("keeps the step after a 429", async () => {
+    mockVerifyMfa.mockRejectedValueOnce(
+      new ApiError({ message: "Too many", status: 429 }),
+    );
+    await reachSecondStep(["totp"]);
+    await submitCode("123456");
+
+    expect(await screen.findByText("mfaTooManyAttempts")).toBeTruthy();
+    expect(screen.getByLabelText("totpCode")).toBeTruthy();
+    mockVerifyMfa.mockResolvedValue({ success: true, redirect_url: "" });
+    fireEvent.click(screen.getByRole("button", { name: "verify" }));
+    await waitFor(() =>
+      expect(mockPush).toHaveBeenCalledWith("/workspace/dashboard"),
+    );
+    expect(mockVerifyMfa).toHaveBeenCalledTimes(2);
   });
 });

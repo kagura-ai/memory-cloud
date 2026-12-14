@@ -49,6 +49,7 @@ import {
   verifyMfaWithPasskey,
   type MfaPasskeyFailure,
 } from "@/lib/auth/passkeys";
+import { ApiError } from "@/lib/api/base";
 import { safeReturnTo } from "@/lib/auth/safeReturnTo";
 import { buildOAuthRedirect } from "@/lib/auth/buildOAuthRedirect";
 import { resolveForwardTarget } from "@/lib/auth/resolveForwardTarget";
@@ -324,6 +325,16 @@ function LoginContent() {
     }
   };
 
+  // #3162: the pending step ended (expired, refused, or did not finish):
+  // back to the password form, which starts a new one.
+  const backToPasswordForm = () => {
+    setMfaRequired(false);
+    setMfaSessionToken("");
+    setTotpCode("");
+    setMfaMethods(["totp"]);
+    setPassword("");
+  };
+
   const normalizedCode = normalizeMfaCode(totpCode);
   const codeComplete = isCompleteMfaCode(normalizedCode, true);
   const submitMfa = async () => {
@@ -340,21 +351,22 @@ function LoginContent() {
       } else {
         router.push("/workspace/dashboard");
       }
-    } catch {
+    } catch (err) {
       setLoadingAction(null);
-      setError(t("invalidCredentials"));
       submittingMfaRef.current = false;
+      const status = err instanceof ApiError ? err.status : undefined;
+      // #3162: a 401 means the server already ended the step (the code was
+      // refused, or the step expired): every later code would be refused too.
+      // A 429 consumed nothing, so the step stays.
+      if (status === 401) {
+        backToPasswordForm();
+        setError(t("mfaCodeRejected"));
+      } else {
+        setError(
+          t(status === 429 ? "mfaTooManyAttempts" : "invalidCredentials"),
+        );
+      }
     }
-  };
-
-  // #3162: the pending step ended (expired, refused, or did not finish):
-  // back to the password form, which starts a new one.
-  const backToPasswordForm = () => {
-    setMfaRequired(false);
-    setMfaSessionToken("");
-    setTotpCode("");
-    setMfaMethods(["totp"]);
-    setPassword("");
   };
 
   const passkeyStepMessage: Record<MfaPasskeyFailure, string> = {
