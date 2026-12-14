@@ -8,11 +8,13 @@ handed out, so a consumer resumes from any line it stored.
 **The end is settled.** Every trail takes its time before the row commits:
 ``audit_logs.created_at`` and ``memory_access_events.occurred_at`` are the
 transaction's start (``now()``), an operation history row's ``occurred_at`` is
-set in Python during the transaction. A row of a long transaction commits
+set in Python during the transaction, by a clock that may differ from the
+database's (writers stamp the time they write, never an earlier time carried
+over from a committed transaction). A row of a long transaction commits
 behind a reader that already passed its time. ``settled_end`` clamps the asked
-end to ``SETTLE_SECONDS`` before the database clock and ``XACT_MARGIN`` before
-the oldest open transaction of the application's database role, so no row
-below the end can still commit. The end actually used is reported
+end to ``SETTLE_SECONDS`` before the database clock and to the larger of
+``SETTLE_SECONDS`` and ``XACT_MARGIN`` before the oldest open transaction of
+the application's database role, so no row below the end can still commit. The end actually used is reported
 (``window_end``); a consumer that read a window to the end starts the next
 one there. A session left idle in a transaction holds the end back; the
 export logs ``audit_export_window_held`` when that hold is over 15 minutes.
@@ -65,7 +67,9 @@ logger = get_logger(__name__)
 # hosts (operation history times are set in Python) and the database, and
 # transactions of roles the activity query cannot see.
 SETTLE_SECONDS = 300
-# Margin below the oldest open transaction of the application's role.
+# Least margin below the oldest open transaction of the application's role;
+# ``SETTLE_SECONDS`` applies there too when larger (an application clock
+# behind the database's stamps operation history before the transaction).
 XACT_MARGIN = timedelta(seconds=5)
 # A hold of the window end longer than this is logged.
 HELD_WARNING = timedelta(minutes=15)
@@ -193,14 +197,16 @@ async def settled_end(requested_end: datetime, *, start: datetime | None = None)
     """The end a window can use now: no row below it can still commit.
 
     ``min(requested_end, db now - SETTLE_SECONDS, oldest open transaction of
-    this role - XACT_MARGIN)``, never earlier than ``start``.
+    this role - max(SETTLE_SECONDS, XACT_MARGIN))``, never earlier than
+    ``start``.
     """
     row = await _first(_SETTLE_SQL)
     now = _aware(row.now)
-    end = min(_aware(requested_end), now - timedelta(seconds=SETTLE_SECONDS))
+    settle = timedelta(seconds=SETTLE_SECONDS)
+    end = min(_aware(requested_end), now - settle)
     if row.oldest is not None:
         oldest = _aware(row.oldest)
-        end = min(end, oldest - XACT_MARGIN)
+        end = min(end, oldest - max(settle, XACT_MARGIN))
         held = now - oldest
         if held > HELD_WARNING:
             logger.warning("audit_export_window_held", held_seconds=int(held.total_seconds()))

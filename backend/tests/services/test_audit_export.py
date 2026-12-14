@@ -14,6 +14,7 @@ import json
 import random
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -423,6 +424,37 @@ class TestSettledEnd:
             async with maker() as session:
                 await session.execute(delete(AuditLog).where(AuditLog.resource == "context:late"))
                 await session.commit()
+
+    async def test_clock_margin_applies_below_the_oldest_transaction(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """PR #3181 review: an operation history time is set by the application
+        clock, which may run behind the database's; the oldest open transaction
+        is held back by the same ``SETTLE_SECONDS`` as the database clock."""
+        now = datetime(2026, 12, 15, 12, tzinfo=UTC)
+        oldest = now - timedelta(minutes=10)
+
+        async def probe(_stmt: Any) -> Any:
+            return SimpleNamespace(now=now, oldest=oldest)
+
+        monkeypatch.setattr(audit_export, "_first", probe)
+        monkeypatch.setattr(audit_export, "SETTLE_SECONDS", 60)
+        end = await audit_export.settled_end(now + timedelta(hours=1))
+        assert end == oldest - timedelta(seconds=60)
+
+    async def test_transaction_margin_without_a_clock_margin(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        now = datetime(2026, 12, 15, 12, tzinfo=UTC)
+        oldest = now - timedelta(minutes=10)
+
+        async def probe(_stmt: Any) -> Any:
+            return SimpleNamespace(now=now, oldest=oldest)
+
+        monkeypatch.setattr(audit_export, "_first", probe)
+        monkeypatch.setattr(audit_export, "SETTLE_SECONDS", 0)
+        end = await audit_export.settled_end(now + timedelta(hours=1))
+        assert end == oldest - audit_export.XACT_MARGIN
 
     async def test_end_is_never_before_start(self, maker: async_sessionmaker) -> None:
         start = datetime.now(UTC) + timedelta(days=1)

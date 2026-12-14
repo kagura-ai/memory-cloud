@@ -229,9 +229,12 @@ the resume refuses a file that does not end with a complete line.
 commits (the start of the writing transaction, or a time set by the API during
 it), so a row of a long transaction (an erasure, a workspace purge, a CLI run)
 can commit after a reader passed its time. The export therefore never reads
-past 5 minutes before the database clock, nor past 5 seconds before the oldest
-transaction still open under the application's database role: no row below
-that end can still commit. `window_end` is the end actually used, at most
+past 5 minutes before the database clock, nor past 5 minutes before the oldest
+transaction still open under the application's database role (the same margin,
+for an API clock behind the database's): no row below that end can still
+commit. Writers stamp a row with the time they write it, never with an earlier
+time carried over from a transaction that already committed (a workspace purge
+commits per chunk and stamps each chunk's history rows when it writes them). `window_end` is the end actually used, at most
 `--to`. A consumer that exports windows back to back starts the next window at
 `window_end`; it needs no overlap and no de-duplication (`(trail, id)` is
 unique if it overlaps anyway). A session left idle in a transaction holds the
