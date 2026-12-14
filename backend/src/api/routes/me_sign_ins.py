@@ -59,7 +59,7 @@ class SignInEntry(TZAwareBaseModel):
         None,
         description=(
             "password, password_totp, password_recovery_code, password_passkey, passkey, "
-            "google, github, device_flow or email_signup"
+            "google, github, device_flow, email_signup or provider_link_confirm"
         ),
     )
     reason: str | None = Field(None, description="Why an attempt failed (failed rows)")
