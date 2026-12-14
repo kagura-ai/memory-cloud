@@ -1448,6 +1448,10 @@ SELECT first_seen, last_seen FROM user_known_devices WHERE user_id = '<user_id>'
 SELECT created_at, action, resource, ip_address FROM audit_logs WHERE user_id = '<user_id>' ORDER BY created_at DESC LIMIT 50;
 ```
 
+To keep a copy of the audit trails outside the database, export them as JSON
+lines with `python -m src.cli.audit_export`; see
+[Audit trails: Export](ops/audit-trails.md#export).
+
 A sign-in dated after the `oauth_provider_unlinked` row that was not the
 owner's is a reason to reset the account's password (which signs it out
 everywhere, revokes its OAuth / MCP grants, removes its passkeys and unlinks
