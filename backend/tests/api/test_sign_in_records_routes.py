@@ -45,6 +45,14 @@ from services.audit_log_catalog import (
 from services.email_signup_service import CreatedEmailAccount
 from tests.api._sign_in_plan import totp_only_plan
 from tests.api.test_admin_audit_logs_db import World, world  # noqa: F401  (fixture)
+from tests.api.test_linked_provider_session import (  # noqa: F401  (fixtures)
+    OWNER_ID,
+    github_idp,
+    google_idp,
+    manager,
+    signed_in_path,
+)
+from tests.api.test_linked_provider_session import _callback as _provider_callback
 from tests.redis_fake_ops import SessionFakeOps
 from utils.datetime import utcnow
 from utils.exceptions import (
@@ -99,10 +107,10 @@ def _user(**kw) -> SimpleNamespace:
 
 @pytest.fixture
 def redis(monkeypatch) -> FakeRedis:
-    manager = MagicMock()
-    manager._redis = FakeRedis()
-    monkeypatch.setattr(auth_routes, "_session_manager", manager)
-    return manager._redis
+    session_manager = MagicMock()
+    session_manager._redis = FakeRedis()
+    monkeypatch.setattr(auth_routes, "_session_manager", session_manager)
+    return session_manager._redis
 
 
 @pytest.fixture
@@ -334,6 +342,68 @@ async def test_a_cancelled_provider_sign_in_writes_an_anonymous_failure(provider
     assert failed.user_metadata["reason"] == "oauth_failed"
 
 
+def _provider_harness(request, provider: str):
+    """The callback harness of ``test_linked_provider_session``, the IdP stubbed."""
+    request.getfixturevalue(f"{provider}_idp")
+    return request.getfixturevalue("manager"), request.getfixturevalue("signed_in_path")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["google", "github"])
+async def test_a_provider_sign_in_writes_the_owning_accounts_success(
+    provider, request, sign_in_sink
+):
+    # The identity belongs to another account (#517): the row is the owner's,
+    # not the provider's sub.
+    _provider_harness(request, provider)
+
+    response = await _provider_callback(provider)
+
+    assert response.status_code == 303
+    (row,) = sign_in_sink.rows
+    assert (row.action, row.user_id, row.user_metadata) == (
+        SIGN_IN_SUCCEEDED_ACTION,
+        OWNER_ID,
+        {"method": provider},
+    )
+    assert row.user_agent == "pytest"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["google", "github"])
+async def test_add_another_account_marks_the_added_account(
+    provider, request, sign_in_sink, monkeypatch
+):
+    # "Add another account" (#1488): the browser's session belongs to someone
+    # else; the row names the account that joined it.
+    idp_manager, _ = _provider_harness(request, provider)
+    monkeypatch.setattr(
+        auth_routes,
+        "_take_add_account_intent",
+        lambda _state, _req: auth_routes.AddAccountIntent("add", "sess-A"),
+    )
+    idp_manager.add_account.return_value = True
+
+    await _provider_callback(provider)
+
+    (row,) = sign_in_sink.rows
+    assert row.user_id == OWNER_ID
+    assert row.user_metadata == {"method": provider, "added_to_session": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["google", "github"])
+async def test_a_refused_provider_sign_in_writes_no_success(provider, request, sign_in_sink):
+    _, path = _provider_harness(request, provider)
+    path.owning.return_value = None  # provider_unlinked
+
+    await _provider_callback(provider)
+
+    (row,) = sign_in_sink.rows
+    assert row.action == SIGN_IN_FAILED_ACTION
+    assert row.user_metadata["reason"] == "provider_unlinked"
+
+
 def test_the_callback_routes_keep_their_query_parameters():
     # The wrapper keeps the endpoint's signature for FastAPI (``functools.wraps``).
     for router in (auth_routes.google_router, auth_routes.github_router):
@@ -437,6 +507,58 @@ async def test_email_signup_completion_writes_a_success(signup, sign_in_sink):
         "email:new",
         {"method": "email_signup"},
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("verdict", "held"), [("enrol", True), ("full", False)])
+async def test_a_sign_up_held_at_the_set_up_page_is_marked_held(
+    signup, sign_in_sink, monkeypatch, verdict, held
+):
+    # REQUIRE_MFA_FOR_PASSWORD covering the new account: its password session
+    # is held at the set-up page, as a held password sign-in is.
+    signup.complete = AsyncMock(
+        return_value=CreatedEmailAccount(
+            user_id="email:held",
+            email="h@example.test",
+            name="H",
+            role=Role.USER,
+            admission="open_registration",
+        )
+    )
+    judged = AsyncMock(return_value=SimpleNamespace(verdict=verdict))
+    monkeypatch.setattr(signup_routes, "session_verdict", judged)
+
+    await _complete()
+
+    (row,) = sign_in_sink.rows
+    assert row.user_metadata.get("held", False) is held
+    identity = judged.await_args.args[0]
+    assert identity == {"user_id": "email:held", "role": "user", "amr": "pwd"}
+
+
+@pytest.mark.asyncio
+async def test_a_sign_up_is_judged_by_the_real_policy(signup, sign_in_sink, monkeypatch):
+    from auth import sign_in_policy
+
+    signup.complete = AsyncMock(
+        return_value=CreatedEmailAccount(
+            user_id="email:all",
+            email="all@example.test",
+            name="All",
+            role=Role.USER,
+            admission="open_registration",
+        )
+    )
+    monkeypatch.setattr(sign_in_policy, "enforcement_mode", lambda: "all")
+    state = sign_in_policy.AccountState(
+        has_password=True, has_totp=False, role="user", has_passkey=False
+    )
+    monkeypatch.setattr(sign_in_policy, "_read_account_state", AsyncMock(return_value=state))
+
+    await _complete()
+
+    (row,) = sign_in_sink.rows
+    assert row.user_metadata == {"method": "email_signup", "held": True}
 
 
 @pytest.mark.asyncio
@@ -642,3 +764,119 @@ def test_a_failed_issuance_row_does_not_fail_the_token():
         )
     with factory() as db:
         assert db.query(OAuth2Token).filter_by(user_id="u-tok").count() == 1
+
+
+# --- rejected credentials (AUDIT_REJECTED_CREDENTIALS) -------------------------------------
+
+
+@pytest.fixture
+def rejections_on(monkeypatch):
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "audit_rejected_credentials", True)
+
+
+def _rest_request() -> SimpleNamespace:
+    return SimpleNamespace(
+        headers={"user-agent": "pytest"},
+        client=SimpleNamespace(host=IP),
+        method="GET",
+        url=SimpleNamespace(path="/api/v1/x"),
+        cookies={},
+        state=SimpleNamespace(),
+    )
+
+
+def _no_key(monkeypatch):
+    from auth import api_keys
+
+    monkeypatch.setattr(api_keys.APIKeyManager, "verify_key", AsyncMock(return_value=None))
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_api_key_on_the_key_only_routes(rejections_on, sign_in_sink, monkeypatch):
+    from auth import dependencies
+
+    _no_key(monkeypatch)
+    with pytest.raises(HTTPException) as info:
+        await dependencies.verify_api_key_user(
+            _rest_request(), api_key="kagura_wrong_key_123", db=MagicMock()
+        )
+    assert info.value.status_code == 401
+
+    (row,) = sign_in_sink.rows
+    assert row.action == "credential_rejected"
+    assert row.user_metadata["method"] == "api_key"
+    assert row.user_metadata["surface"] == "rest"
+    assert row.new_value_hash == sir.credential_hash("kagura_wrong_key_123")
+    assert row.ip_address == IP
+
+
+@pytest.mark.asyncio
+async def test_a_missing_api_key_is_not_a_rejected_credential(
+    rejections_on, sign_in_sink, monkeypatch
+):
+    from auth import dependencies
+
+    with pytest.raises(HTTPException):
+        await dependencies.verify_api_key_user(_rest_request(), api_key=None, db=MagicMock())
+    assert sign_in_sink.rows == []
+
+
+@pytest.mark.asyncio
+async def test_rejected_credentials_on_the_key_or_session_routes(
+    rejections_on, sign_in_sink, monkeypatch
+):
+    from auth import dependencies
+
+    _no_key(monkeypatch)
+    monkeypatch.setattr(dependencies, "verify_oauth_bearer_token", AsyncMock(return_value=None))
+    bearer = "b" * 43
+    assert dependencies.is_oauth_bearer_token(bearer)
+
+    for credential in (bearer, "kagura_wrong_key_456"):
+        with pytest.raises(HTTPException) as info:
+            await dependencies.get_user_from_api_key_or_session(
+                _rest_request(), api_key=credential, db=MagicMock()
+            )
+        assert info.value.status_code == 401
+
+    oauth, key = sign_in_sink.rows
+    assert (oauth.user_metadata["method"], oauth.resource) == (
+        "oauth_bearer",
+        "credential:oauth_bearer",
+    )
+    assert oauth.new_value_hash == sir.credential_hash(bearer)
+    assert (key.user_metadata["method"], key.user_metadata["surface"]) == ("api_key", "rest")
+
+
+@pytest.mark.asyncio
+async def test_rejected_credentials_stay_unrecorded_when_off(sign_in_sink, monkeypatch):
+    from auth import dependencies
+
+    _no_key(monkeypatch)
+    with pytest.raises(HTTPException):
+        await dependencies.verify_api_key_user(
+            _rest_request(), api_key="kagura_wrong", db=MagicMock()
+        )
+    assert sign_in_sink.rows == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("token", "kind"), [("kagura_bad_mcp_key", "api_key"), ("m" * 43, "oauth_bearer")]
+)
+async def test_a_rejected_mcp_credential(rejections_on, sign_in_sink, monkeypatch, token, kind):
+    from mcp_server import auth as mcp_auth
+
+    monkeypatch.setattr(mcp_auth, "_verify_api_key", AsyncMock(return_value=None))
+    monkeypatch.setattr(mcp_auth, "_verify_oauth2_token", AsyncMock(return_value=None))
+
+    with pytest.raises(mcp_auth.InvalidTokenError):
+        await mcp_auth.authenticate_mcp_request(f"Bearer {token}", None)
+
+    (row,) = sign_in_sink.rows
+    assert row.user_metadata["method"] == kind
+    assert row.user_metadata["surface"] == "mcp"
+    assert row.new_value_hash == sir.credential_hash(token)
+    assert (row.ip_address, row.user_agent) == (None, None)
