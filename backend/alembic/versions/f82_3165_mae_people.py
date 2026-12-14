@@ -107,6 +107,8 @@ def _function(carve_out: str, columns: str) -> str:
 
 
 def _set_check(check: str) -> None:
+    # Downgrade only. upgrade() spells its statement out: the CHECK drift test
+    # (tests/test_schema_drift.py) reads op.execute calls in upgrade() itself.
     op.execute(
         sa.text(
             f"ALTER TABLE {_TABLE} "
@@ -128,7 +130,13 @@ def upgrade() -> None:
             "ADD COLUMN IF NOT EXISTS context_private BOOLEAN"
         )
     )
-    _set_check(_NEW_CHECK)
+    op.execute(
+        sa.text(
+            f"ALTER TABLE {_TABLE} "
+            "DROP CONSTRAINT IF EXISTS valid_mae_operation, "
+            f"ADD CONSTRAINT valid_mae_operation CHECK ({_NEW_CHECK}) NOT VALID"
+        )
+    )
     op.execute(
         sa.text(
             _function(
