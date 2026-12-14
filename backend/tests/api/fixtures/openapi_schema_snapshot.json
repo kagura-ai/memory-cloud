@@ -13595,6 +13595,36 @@
         ],
         "type": "object"
       },
+      "SignInEntry": {
+        "properties": {
+          "count": {},
+          "created_at": {},
+          "held": {},
+          "id": {},
+          "ip_address": {},
+          "last_at": {},
+          "method": {},
+          "outcome": {},
+          "reason": {},
+          "user_agent": {}
+        },
+        "required": [
+          "created_at",
+          "id",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "SignInPage": {
+        "properties": {
+          "entries": {},
+          "next_before_id": {}
+        },
+        "required": [
+          "entries"
+        ],
+        "type": "object"
+      },
       "SignupGateConfigResponse": {
         "properties": {
           "enabled": {
@@ -18195,6 +18225,7 @@
                       "context_creator_transferred",
                       "context_exported",
                       "context_restore",
+                      "credential_rejected",
                       "departed_member_credentials",
                       "host_feedback_recorded",
                       "identity_linked",
@@ -18213,6 +18244,7 @@
                       "oauth_provider_link_failed",
                       "oauth_provider_linked",
                       "oauth_provider_unlinked",
+                      "oauth_token_issued",
                       "oauth_user_email_synced",
                       "passkey_added",
                       "passkey_removed",
@@ -18235,6 +18267,9 @@
                       "recovery_codes_replaced",
                       "referral_grant_revoke",
                       "role_assign",
+                      "sign_in_failed",
+                      "sign_in_locked",
+                      "sign_in_succeeded",
                       "signup_admitted",
                       "signup_blocked",
                       "signup_gate.allowlist_added",
@@ -18321,7 +18356,8 @@
                       "sync",
                       "feedback",
                       "export",
-                      "audit_read"
+                      "audit_read",
+                      "sign_in"
                     ],
                     "type": "string"
                   },
@@ -30975,6 +31011,78 @@
         },
         "tags": [
           "me-oauth"
+        ]
+      }
+    },
+    "/api/v1/me/sign-ins": {
+      "get": {
+        "operationId": "list_my_sign_ins_api_v1_me_sign_ins_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "me-sign-ins"
         ]
       }
     },
@@ -47569,6 +47677,9 @@
     },
     {
       "name": "me-oauth"
+    },
+    {
+      "name": "me-sign-ins"
     },
     {
       "name": "me-terms"

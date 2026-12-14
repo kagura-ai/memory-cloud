@@ -4226,22 +4226,13 @@ async def _open_password_session(user: User, fingerprint: str | None, *, amr: Se
     return session_id
 
 
-async def _open_password_session_recorded(
-    user: User,
-    fingerprint: str | None,
-    *,
-    amr: SessionAmr,
-    request: Request,
-    method: sign_in_records.SignInMethod,
-) -> str:
-    """``_open_password_session``, recording the refusal of a superseded password (#3164)."""
-    try:
-        return await _open_password_session(user, fingerprint, amr=amr)
-    except InvalidCredentialsError:
-        await sign_in_records.record_failure(
-            request, method=method, reason="password_changed", user_id=user.user_id
-        )
-        raise
+async def _record_superseded_password(
+    request: Request, user_id: str, method: sign_in_records.SignInMethod
+) -> None:
+    """Record a sign-in ``_open_password_session`` refused: the password changed (#3164)."""
+    await sign_in_records.record_failure(
+        request, method=method, reason="password_changed", user_id=user_id
+    )
 
 
 async def _record_password_failure(
@@ -4362,9 +4353,11 @@ async def password_login(
 
     # No MFA — create session. The budget is cleared only once the sign-in
     # stands (a superseded password is refused above as a wrong one).
-    session_id = await _open_password_session_recorded(
-        user, verified, amr="pwd", request=request, method="password"
-    )
+    try:
+        session_id = await _open_password_session(user, verified, amr="pwd")
+    except InvalidCredentialsError:
+        await _record_superseded_password(request, user.user_id, "password")
+        raise
     _clear_login_failures(rate_key)
     if plan.enrolment_required:
         # #3162: the session opens and the gate holds it; the response says
@@ -4470,9 +4463,11 @@ async def mfa_verify(
     session_id: str | None = None
     try:
         _session_manager._redis.delete(f"mfa_pending:{body.mfa_session_token}")
-        session_id = await _open_password_session_recorded(
-            user, verified, amr="pwd+mfa", request=request, method=method
-        )
+        try:
+            session_id = await _open_password_session(user, verified, amr="pwd+mfa")
+        except InvalidCredentialsError:
+            await _record_superseded_password(request, user.user_id, method)
+            raise
         response = Response(
             content=PasswordLoginResponse(
                 success=True, mfa_required=False, redirect_url=_safe_redirect_url(return_to)

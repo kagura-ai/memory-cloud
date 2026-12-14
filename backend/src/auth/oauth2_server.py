@@ -535,19 +535,23 @@ def _add_issuance_row(
 ) -> None:
     """Add the ``oauth_token_issued`` row beside the token (#3164).
 
-    In the token's own transaction, so a row exists exactly for an issued
-    token, as the ``recovery_code_used`` row is settled with its code. A row
-    that cannot be built is logged and the token is still issued.
+    In the token's own transaction, so a row is committed only with an issued
+    token. The token's writes are flushed first and the row is inserted in a
+    savepoint of its own: a row that cannot be written is logged and rolled
+    back alone, and the token is still issued (a failed audit write never
+    fails a sign-in).
     """
+    # The token's own writes: a failure here is the token's, and raises.
+    session.flush()
     try:
-        session.add(
-            sign_in_records.token_issued_row(
-                user_id=user_id,
-                client_id=client_id,
-                grant_type=grant_type,
-                request=getattr(request, "_request", None),
-            )
+        row = sign_in_records.token_issued_row(
+            user_id=user_id,
+            client_id=client_id,
+            grant_type=grant_type,
+            request=getattr(request, "_request", None),
         )
+        with session.begin_nested():
+            session.add(row)
     except Exception as exc:
         logger.error("oauth_token_issued_row_failed", error_type=type(exc).__name__)
 

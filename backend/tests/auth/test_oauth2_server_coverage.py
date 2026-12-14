@@ -213,7 +213,7 @@ class TestSaveToken:
 
         save_token(token, request, session)
 
-        added = session.add.call_args.args[0]
+        added = session.add.call_args_list[0].args[0]
         assert isinstance(added, OAuth2Token)
         assert added.client_id == "oauth_test123"
         assert added.user_id == "user-xyz"
@@ -236,7 +236,7 @@ class TestSaveToken:
 
         save_token(token, request, session)
 
-        added = session.add.call_args.args[0]
+        added = session.add.call_args_list[0].args[0]
         assert added.user_id == "cred-user"
         # The audience is only what the grant passes in (#1686).
         assert added.resource is None
@@ -260,7 +260,7 @@ class TestSaveToken:
 
         save_token(token, request, session, resource="https://memory.example.test/mcp")
 
-        added = session.add.call_args.args[0]
+        added = session.add.call_args_list[0].args[0]
         assert added.resource == "https://memory.example.test/mcp"
 
     def test_raises_value_error_when_user_id_missing(self) -> None:
@@ -352,7 +352,7 @@ class TestSaveAuthorizationCode:
         return SimpleNamespace(**base)
 
     def _added(self, grant: AuthorizationCodeGrant) -> OAuth2AuthorizationCode:
-        return grant.server.db_session.add.call_args.args[0]
+        return grant.server.db_session.add.call_args_list[0].args[0]
 
     def test_saves_pkce_resource_and_redirect_uri(self) -> None:
         grant = _make_authz_grant()
@@ -707,7 +707,7 @@ class TestAuthorizationCodeQueryDelete:
         session = grant.server.db_session
         session.query.assert_called_once_with(OAuth2AuthorizationCode)
         session.query().filter_by.assert_called_with(id=7)
-        added = session.add.call_args.args[0]
+        added = session.add.call_args_list[0].args[0]
         assert isinstance(added, OAuth2Token)
         session.commit.assert_called_once()
         session.rollback.assert_not_called()
@@ -834,7 +834,7 @@ class TestRefreshTokenGrant:
             "access_token_revoked_at",
             "refresh_token_revoked_at",
         }
-        assert isinstance(session.add.call_args.args[0], OAuth2Token)
+        assert isinstance(session.add.call_args_list[0].args[0], OAuth2Token)
         session.commit.assert_called_once()
         session.rollback.assert_not_called()
 
@@ -947,7 +947,7 @@ class TestServerConstruction:
         request = SimpleNamespace(client=_make_client(), user=SimpleNamespace(user_id="u-save"))
         wrapper.server.save_token({"access_token": "a", "refresh_token": "r"}, request)
 
-        added = session.add.call_args.args[0]
+        added = session.add.call_args_list[0].args[0]
         assert isinstance(added, OAuth2Token)
         assert added.user_id == "u-save"
 
@@ -1161,7 +1161,7 @@ class TestDeviceAuthorizationGrant:
         session = grant.server.db_session
         session.query.assert_called_once_with(OAuth2DeviceCode)
         session.query().filter_by.assert_called_with(id=21)
-        assert isinstance(session.add.call_args.args[0], OAuth2Token)
+        assert isinstance(session.add.call_args_list[0].args[0], OAuth2Token)
         session.commit.assert_called_once()
 
     def test_save_token_refuses_a_device_code_already_used(self) -> None:

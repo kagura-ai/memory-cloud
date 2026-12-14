@@ -3591,7 +3591,8 @@ class AccountErasureService:
         # #3164: failed sign-ins that named the subject by an identifier no
         # account answered to (an unverified address, a mistyped login id).
         sign_in_cleared = await clear_anonymous_sign_in_metadata(
-            self.db, [*(held.email for held in holdings.addresses), target.login_id or ""]
+            self.db,
+            [*(held.email for held in holdings.addresses), getattr(target, "login_id", None) or ""],
         )
         return {
             "audit_logs_pseudonymized": own,

@@ -610,3 +610,35 @@ async def test_the_admin_read_answers_the_sign_in_category(world: World):  # noq
     assert failed["new_value"] is None
     assert "a" * 64 not in response.text
     assert entries[ids[1]]["metadata"] == {"client_id": "c", "grant_type": "authorization_code"}
+
+
+def test_a_failed_issuance_row_does_not_fail_the_token():
+    """The row's savepoint rolls back alone; the token is committed (#3164)."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from models.auth import OAuth2Client, OAuth2Token, OAuthTokenStorage, User
+
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
+    # No audit_logs table: the row's INSERT fails.
+    for model in (User, OAuth2Client, OAuth2Token, OAuthTokenStorage):
+        model.__table__.create(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    with factory() as db:
+        db.add(OAuthTokenStorage(id=1, mode="hashed"))
+        db.commit()
+    request = SimpleNamespace(
+        client=SimpleNamespace(client_id="client-9"), user=SimpleNamespace(user_id="u-tok")
+    )
+    with factory() as db:
+        save_token(
+            {"access_token": "at", "refresh_token": "rt", "expires_in": 60},
+            request,
+            db,
+            grant_type="authorization_code",
+        )
+    with factory() as db:
+        assert db.query(OAuth2Token).filter_by(user_id="u-tok").count() == 1

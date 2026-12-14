@@ -707,7 +707,7 @@ def test_service_operator_is_answered_without_a_users_lookup(client, mode, sessi
         "category=",
         "category=ADMIN",
         "category=admin,signup",
-        "category=sign_in",
+        "category=sign_ins",
         "category=admin&category=nope",
         "limit=0",
         "limit=101",

@@ -397,6 +397,13 @@ openapi_tags = [
         "description": "Refresh the current user's OAuth-backed session credentials",
     },
     {
+        "name": "me-sign-ins",
+        "description": (
+            "The signed-in user's own recent sign-ins (Issue #3164): successes, "
+            "failed attempts per window, lockouts. Browser session only."
+        ),
+    },
+    {
         "name": "me-terms",
         "description": (
             "Terms-of-service re-acceptance (Issue #1665): the signed-in user "
