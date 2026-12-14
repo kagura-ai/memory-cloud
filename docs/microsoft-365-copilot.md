@@ -1,6 +1,6 @@
 # Microsoft 365 Copilot: the `microsoft` Tool Profile and OAuth Client
 
-This page describes how the Remote MCP server is connected to Microsoft 365 Copilot as a plugin or connector with OAuth 2.0 ([#2778](https://github.com/kagura-ai/memory-cloud/issues/2778)): the MCP URL to register, the OAuth client to create and who should own it, the Teams developer portal registration, which tools Copilot asks the user to confirm, and the validation targets with how to measure them. It describes the code; it makes no compliance claim. The publisher-side steps (Partner Center enrollment, verification) happen outside this repository.
+This page describes how the Remote MCP server is connected to Microsoft 365 Copilot as a plugin or connector with OAuth 2.0 ([#2778](https://github.com/kagura-ai/memory-cloud/issues/2778), [#3167](https://github.com/kagura-ai/memory-cloud/issues/3167)): the MCP URL to register, the OAuth client to create and who should own it, the Teams developer portal registration, the app package and how to build it, the check with a user of a second workspace, which tools Copilot asks the user to confirm, and the validation targets with how to measure them. It describes the code; it makes no compliance claim. The publisher-side steps (Partner Center enrollment, verification) happen outside this repository.
 
 ## 1. MCP URL
 
@@ -63,16 +63,39 @@ In the Teams developer portal, **Tools → OAuth client registration → New OAu
 | Scope | `memory:read memory:write memory:delete offline_access` |
 | Enable PKCE | On (the server supports `S256` only) |
 
-The endpoints are the ones `/.well-known/oauth-authorization-server` publishes. Saving the registration gives an **OAuth client registration ID** (the auth config ID); the plugin manifest names it in its runtime authentication object:
+The endpoints are the ones `/.well-known/oauth-authorization-server` publishes. Saving the registration gives an **OAuth client registration ID** (the auth config ID). It is the build input `OAUTH_REGISTRATION_ID` of the app package (next section), which puts it in the connector's authorization object, `"authorization": {"type": "OAuthPluginVault", "referenceId": "<ID>"}`, or, for the declarative-agent variant, in the plugin runtime's `"auth": {"type": "OAuthPluginVault", "reference_id": "<ID>"}`. The federated connector submission asks for the same ID ("OAuth reference ID for your Microsoft registration").
 
-```json
-"auth": {
-  "type": "OAuthPluginVault",
-  "reference_id": "<OAuth client registration ID>"
-}
+## 4. The app package
+
+[`integrations/microsoft-365/`](../integrations/microsoft-365/README.md) holds the package source: a federated connector (app manifest 1.30, `agentConnectors[]` with `toolSource.remoteMcpServer`, the form Microsoft's connector submission asks ISVs for) and, as an alternative, a declarative agent with an MCP action. Both discover the tools from `tools/list`, so the package carries no copy of the tool list. The listing text drafts (name, descriptions, synonyms, sample prompts with expected responses, the tool table generated from the code, links) are in [`LISTING.md`](../integrations/microsoft-365/LISTING.md).
+
+The deployment's URL and the registration are build inputs, never part of the repository:
+
+```bash
+MCP_SERVER_URL='https://example.com/mcp?profile=microsoft' \
+OAUTH_REGISTRATION_ID='<OAuth client registration ID>' \
+APP_ID='<GUID, the same for every version>' \
+APP_VERSION='1.0.0' \
+  make m365-package
 ```
 
-## 4. Tools Copilot asks to confirm
+The build fails when an input is missing, still a placeholder or malformed (the URL must be https with `profile=microsoft` and without `tools=`), validates every file against the JSON schema its `$schema` names (downloaded from `developer.microsoft.com`; `M365_ARGS=--offline` skips only that step), and writes `integrations/microsoft-365/build/kagura-memory-m365-connector-<version>.zip` with the manifest and both icons at the zip root. `M365_ARGS='--variant agent'` builds the declarative-agent package. Upload the zip to Microsoft's validator (<https://dev.teams.microsoft.com/tools/store-validation>) before submitting it.
+
+To try the package in one tenant before the listing, register the OAuth client in the portal for **My organization only**, build with that registration's ID, and upload the zip as a custom app (Teams admin center, or Microsoft 365 Agents Toolkit). For the listing, build again with the **Any Microsoft 365 organization** registration's ID.
+
+## 5. Test with a user of a second workspace
+
+The client belongs to the operator account; everyone else signs in through it. Before submitting, check that path with a test account that is **not** a member of the operator's workspace:
+
+1. Create the test account and let it create its own workspace, with one context and a memory or two.
+2. In Microsoft 365 Copilot (the tenant where the package is installed), sign in to the connector with the test account. The consent page names the client; after approval, Copilot holds a token for the test account.
+3. Ask for something read-only ("Which memory contexts do I have?"). Copilot runs it without asking, and the answer lists the test account's contexts, not the operator's.
+4. Ask Copilot to save a note. Copilot asks first; after approval, the memory appears in the test account's workspace in the web UI.
+5. Leave the connection for longer than an access token lives (one hour) and ask again: the call works, because Microsoft's token store refreshed the token. Each refresh issues a new refresh token (rotation).
+
+If the token exchange or a refresh fails with `invalid_client` although the client ID and secret are right, Microsoft sends the secret the other way than the client is registered for: switch `token_endpoint_auth_method` with `PUT /api/v1/oauth/clients/<client_id>` (section 2). `backend/tests/integration/test_oauth_cross_workspace_client_db.py` pins steps 2 to 5 on PostgreSQL for both authentication methods.
+
+## 6. Tools Copilot asks to confirm
 
 Copilot asks before every tool whose `readOnlyHint` is `false`. On this view those are the tools that write:
 
@@ -84,7 +107,7 @@ These run without a prompt and are what the Researcher agent can use: `recall`, 
 
 Every listed tool has a `title` and explicit `readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint` annotations; `backend/tests/mcp_server/test_microsoft_profile.py` pins this list.
 
-## 5. Validation targets
+## 7. Validation targets
 
 Microsoft's validation guidelines for agents ask for the following; whether they also apply to connectors is not stated. The repository checks what the code decides; the operator measures the deployment.
 
@@ -96,12 +119,13 @@ Microsoft's validation guidelines for agents ask for the following; whether they
 | Latency p50 ≤ 2 s, p75 ≤ 5 s, p99 ≤ 9 s | The deployment | Time `tools/call` for `recall` and `remember` from outside the network, through the same URL, with a test account's OAuth token: a small MCP client script that initializes once and then times a few hundred calls of each, spread over a day, and reports the percentiles. Count the whole round trip (what Copilot sees), not the server's own log timing. Use a test context, since `remember` stores memories. |
 | 99.9 % availability | The deployment | An external uptime check against the MCP URL (expecting `401` without a token) and the provider's incident history. |
 
-## 6. Where it lives in the code
+## 8. Where it lives in the code
 
 - `backend/src/mcp_server/tools/_profiles.py` — `PROFILES["microsoft"]`, `GOOGLE_VIEW_PROFILES`, `is_google_view()` (true for both names).
 - `backend/src/mcp_server/tools/_google_profile.py` — the shared prose overrides, `recall` annotations, instructions and reply scrub.
 - `backend/tests/mcp_server/test_microsoft_profile.py` — the alias equals the google view on every path (list, both transports, instructions, replies, `recall`'s learning switch), the annotations Copilot checks, and the no-redirect paths.
 - `backend/tests/api/test_oauth_microsoft_redirect_uri.py` — the exact Teams redirect URI.
 - `backend/tests/integration/test_oauth_cross_workspace_client_db.py` — on PostgreSQL: a client created by one account is authorized by a user of another workspace, whose calls run as that user and whose refresh token rotates, with either client authentication method.
+- `integrations/microsoft-365/` — the app package source, icons, listing drafts and build; `backend/tests/test_m365_package.py` runs the build offline and holds the listing's tool table to the `microsoft` profile.
 
 A profile is a view, not an authorization boundary ([Tool Profiles](mcp-tools.md#tool-profiles)), with one exception for the connector policies: On this view a `tools/call` naming `describe_tools` or `guide` is answered `unknown_tool`; every other registered tool stays callable under the usual role checks.
