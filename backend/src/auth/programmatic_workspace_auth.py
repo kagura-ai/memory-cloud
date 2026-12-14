@@ -25,6 +25,7 @@ rule so all of those routes gate identically:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -199,48 +200,59 @@ async def authorize_workspace_management(
     raise AuthorizationError("Unrecognized principal for workspace management")
 
 
-async def audit_programmatic_workspace_action(
+PrincipalVia = Literal["api_key", "oauth_bearer", "session"]
+
+
+def principal_via(user: dict) -> PrincipalVia:
+    """The credential type of a principal dict, for an audit row's ``via``.
+
+    The three shapes ``auth.dependencies`` builds: API keys carry
+    ``api_key_workspace_id`` (a presence test: a global key carries ``None``),
+    OAuth bearer principals carry ``oauth_scope``, a browser session neither.
+    """
+    if is_api_key_principal(user):
+        return "api_key"
+    if is_oauth_principal(user):
+        return "oauth_bearer"
+    return "session"
+
+
+def audit_workspace_action(
     db: AsyncSession,
-    principal: AuthorizedPrincipal,
     user: dict,
     workspace_id: UUID,
     *,
+    via: PrincipalVia,
     action: str,
     target: str,
     resource: str | None = None,
     metadata: dict | None = None,
 ) -> None:
-    """Write an AuditLog row for a PROGRAMMATIC workspace-management mutation.
+    """Add an AuditLog row for a member, invitation or member-key change.
 
-    Issue #1164: today ``AuditLog`` only records public-bound key creation, so a
-    stolen-owner-key incident on the member/invitation surface would be
-    forensically invisible. This records programmatic (API-key) successes with
-    the actor, workspace, action, and target. Session actions are intentionally
-    NOT audited here — this call is a no-op for session principals so the web-UI
-    path keeps its existing (unaudited) behavior unchanged.
+    #1164 wrote these rows for API-key principals only; #3163 writes them for
+    browser sessions too (``via`` says which). ``target`` is an id: the
+    member's account id or an invitation's public id, never an address (the
+    account erasure rewrites a subject's id under ``target``).
 
     ``resource`` defaults to ``workspace:{workspace_id}`` (the member/invitation
     surface, whose resource IS the workspace). The member-credential surface
     (#1165) passes ``resource=f"api_key:{public_id}"`` so the row points at the
-    specific minted/revoked key (rows written before #1008 hold the integer id). When the acting API key prefix is present, it is recorded
-    under ``metadata["key_prefix"]``; callers that also want to record the
+    specific minted/revoked key (rows written before #1008 hold the integer id).
+    When the acting API key prefix is present, it is recorded under
+    ``metadata["key_prefix"]``; callers that also want to record the
     minted/revoked key prefix must pass it via ``metadata`` under a DISTINCT key
     (e.g. ``minted_key_prefix`` / ``revoked_key_prefix``) so it is not clobbered.
 
     The row is added to the session but NOT committed — the caller commits it
     atomically with the mutation it is auditing.
     """
-    if principal.kind != "api_key":
-        return
-
     actor_id = user.get("user_id")
     if not actor_id:
         # AuditLog.user_id is non-nullable — a missing actor would raise a DB
-        # integrity error and fail the (already-authorized) mutation. Audit is
-        # best-effort observability, so skip-with-warning instead of crashing.
-        # In practice authorize_workspace_management already rejected a
-        # principal without user_id, so this is defense in depth (Copilot
-        # review, PR #1170).
+        # integrity error and fail the (already-authorized) mutation. In
+        # practice every caller's auth already rejected a principal without
+        # user_id, so this is defense in depth (Copilot review, PR #1170).
         logger.warning(
             "workspace_mgmt_audit_skipped_no_actor",
             action=action,
@@ -256,7 +268,7 @@ async def audit_programmatic_workspace_action(
     audit_metadata = {
         "workspace_id": str(workspace_id),
         "target": target,
-        "via": "api_key",
+        "via": via,
         **(metadata or {}),
     }
     key_prefix = user.get("api_key_prefix")
@@ -273,9 +285,37 @@ async def audit_programmatic_workspace_action(
         )
     )
     logger.info(
-        "workspace_mgmt_programmatic_action",
+        "workspace_mgmt_action_audited",
         action=action,
         actor_id=actor_id,
         workspace_id=str(workspace_id),
+        via=via,
+    )
+
+
+async def audit_programmatic_workspace_action(
+    db: AsyncSession,
+    principal: AuthorizedPrincipal,
+    user: dict,
+    workspace_id: UUID,
+    *,
+    action: str,
+    target: str,
+    resource: str | None = None,
+    metadata: dict | None = None,
+) -> None:
+    """``audit_workspace_action`` for a route gated by ``authorize_workspace_management``.
+
+    Both principal kinds write the row (#3163); ``via`` is the principal's
+    kind. Added to the session, not committed.
+    """
+    audit_workspace_action(
+        db,
+        user,
+        workspace_id,
+        via="api_key" if principal.kind == "api_key" else "session",
+        action=action,
         target=target,
+        resource=resource,
+        metadata=metadata,
     )

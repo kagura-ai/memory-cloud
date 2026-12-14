@@ -136,14 +136,15 @@ async def create_invitation(
             allowed_context_ids=allowed_context_ids,
         )
 
-        # Issue #1164: audit programmatic invitation creation (no-op for session).
+        # Issue #1164 / #3163: audit invitation creation (API key and session).
+        # The target is the invitation's public id, never the invitee's address.
         await audit_programmatic_workspace_action(
             db,
             principal,
             current_user,
             workspace_id,
             action="workspace_invitation_created",
-            target=request.email,
+            target=invitation.public_id,
             metadata={"role": str(request.role)},
         )
 
@@ -273,7 +274,7 @@ async def delete_invitation(
         invitation_service = InvitationService(db)
         await invitation_service.delete_invitation(invitation_id, workspace_id)
 
-        # Issue #1164: audit programmatic invitation revocation (no-op for session).
+        # Issue #1164 / #3163: audit invitation revocation (API key and session).
         await audit_programmatic_workspace_action(
             db,
             principal,
@@ -332,11 +333,12 @@ async def accept_invitation(
     try:
         invitation_service = InvitationService(db)
 
-        # Accept invitation
+        # Accept invitation (#3163: the service adds the audit row)
         workspace, member = await invitation_service.accept_invitation(
             token=request.token,
             user_id=user_id,
             user_email=user_email,
+            actor=current_user,
         )
 
         # Note: Service already commits (via create_workspace if personal workspace created)
