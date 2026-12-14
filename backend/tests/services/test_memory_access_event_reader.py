@@ -174,11 +174,28 @@ def test_unknown_keys_and_wrong_shapes_are_dropped() -> None:
         "query": "secret words",
         "redacted": "erased_subject",
     }
+    # The export's kinds (``MAE_METADATA_KEYS``): a list keeps its strings.
     assert metadata_of(stored, viewer_kind="system_admin", has_context=True) == {
         "access": "read",
         "content_count": 2,
+        "content_memory_ids": [MEMORY],
         "memory_ids": [MEMORY],
+        "would_deny_count": 4,
+        "redacted": "erased_subject",
     }
+
+
+@pytest.mark.parametrize("kind", ["system_admin", "workspace_admin"])
+@pytest.mark.parametrize("has_context", [True, False])
+def test_the_erasure_marker_is_answered(kind: str, has_context: bool) -> None:
+    """An erased subject's rows say so (``account_erasure_service``)."""
+    stored = {"redacted": "erased_subject"}
+    assert metadata_of(stored, viewer_kind=kind, has_context=has_context) == stored  # type: ignore[arg-type]
+
+
+def test_a_value_of_the_wrong_kind_is_left_out() -> None:
+    stored = {"content_count": True, "access": "Not An Enum!", "rollback_id": "a b"}
+    assert metadata_of(stored, viewer_kind="system_admin", has_context=True) is None
 
 
 def test_id_lists_of_a_row_without_a_context_are_not_answered_to_a_workspace() -> None:
@@ -258,9 +275,6 @@ def test_the_item_fields_are_the_designed_ones() -> None:
         "client_id",
         "api_key_prefix",
         "agent_id",
-        "auth_session_ref",
-        "session_id",
-        "run_id",
         "trace_id",
         "surface",
         "operation",
@@ -270,6 +284,41 @@ def test_the_item_fields_are_the_designed_ones() -> None:
         "latency_ms",
         "has_query",
         "metadata",
+    }
+
+
+@pytest.mark.parametrize("kind", ["system_admin", "workspace_admin"])
+def test_an_item_answers_no_session_link(kind: str) -> None:
+    """As the export (``ACCESS_EVENT_COLUMNS_LEFT_OUT``): ``auth_session_ref``
+    joins one person's rows and erasure cannot reach a copy; ``session_id`` and
+    ``run_id`` are client-supplied tokens."""
+    item = item_of(
+        _event(auth_session_ref="a" * 32, session_id="sess-token", run_id="run-token"),
+        viewer_kind=kind,  # type: ignore[arg-type]
+    )
+    for column in ("auth_session_ref", "session_id", "run_id"):
+        assert column not in item
+    text = json.dumps(item, default=str)
+    for value in ("a" * 32, "sess-token", "run-token"):
+        assert value not in text
+
+
+def test_the_reader_answers_no_column_the_export_leaves_out() -> None:
+    from services.audit_envelope import ACCESS_EVENT_COLUMNS_LEFT_OUT
+
+    answered = set(item_of(_event(), viewer_kind="system_admin"))
+    assert not answered & ACCESS_EVENT_COLUMNS_LEFT_OUT
+
+
+def test_the_reader_and_the_export_answer_the_same_metadata_keys() -> None:
+    """One list: ``MAE_METADATA_KEYS`` (the writers' keys, as the export
+    carries them); the workspace route without the requested ids."""
+    from models.memory_access_event import MAE_METADATA_KEYS
+
+    assert reader.SYSTEM_ADMIN_METADATA_KEYS == frozenset(MAE_METADATA_KEYS)
+    assert reader.METADATA_KEYS == frozenset(MAE_METADATA_KEYS) - reader.REQUESTED_KEYS
+    assert reader.MEMORY_ID_LIST_KEYS == {
+        key for key, kind in MAE_METADATA_KEYS.items() if kind == "id_list"
     }
 
 

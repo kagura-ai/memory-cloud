@@ -30,6 +30,7 @@ from db.base import get_db
 from models.auth import AuditLog, Context, IdentityLink, User, Workspace, WorkspaceMember
 from models.memory_access_event import MemoryAccessEvent as Event
 from services import memory_access_event_reader as reader
+from services.audit_envelope import ENVELOPE_METADATA_KEYS
 from services.audit_log_catalog import ACCESS_EVENTS_READ_ACTION, AUDIT_LOG_READ_ACTION
 from utils.datetime import utcnow
 
@@ -392,7 +393,6 @@ async def test_requested_ids_query_hash_and_unknown_keys(world: World) -> None:
         assert "query_hash" not in response.text
         assert QUERY_HASH not in response.text
         assert "kept out" not in response.text
-        assert "would_deny_count" not in response.text
         assert response.headers["cache-control"] == "no-store"
     ws_items = {item["id"]: item for item in ws.json()["items"]}
     admin_items = {item["id"]: item for item in admin.json()["items"]}
@@ -402,7 +402,7 @@ async def test_requested_ids_query_hash_and_unknown_keys(world: World) -> None:
     assert ws_items[legacy]["metadata"] == {"access": "read"}
     assert ws_items[context_deny]["metadata"] == {"access": "read"}
     # A row without a context answers no id list to a workspace reader.
-    assert ws_items[shadow]["metadata"] == {"filter_kind": "row"}
+    assert ws_items[shadow]["metadata"] == {"filter_kind": "row", "would_deny_count": 1}
     # The system admin: the memory id, never the legacy context id beside it.
     assert admin_items[legacy]["metadata"] == {"requested_memory_id": memory, "access": "read"}
     assert legacy_context not in admin.text
@@ -410,12 +410,63 @@ async def test_requested_ids_query_hash_and_unknown_keys(world: World) -> None:
         "requested_context_id": named_context,
         "access": "read",
     }
-    assert admin_items[shadow]["metadata"] == {"filter_kind": "row", "memory_ids": [memory]}
+    assert admin_items[shadow]["metadata"] == {
+        "filter_kind": "row",
+        "memory_ids": [memory],
+        "would_deny_count": 1,
+    }
     for items in (ws_items, admin_items):
         assert items[recall]["has_query"] is True
         assert items[legacy]["has_query"] is False
         assert items[recall]["metadata"] == {"content_memory_ids": [memory], "content_count": 1}
         assert items[recall]["occurred_at"].endswith("Z")
+
+
+async def test_no_route_answers_the_session_link_and_both_show_the_erasure(
+    world: World,
+) -> None:
+    """The export's rule (``ACCESS_EVENT_COLUMNS_LEFT_OUT``): no
+    ``auth_session_ref``, ``session_id`` or ``run_id``. An erased subject's
+    rows keep the marker account erasure writes."""
+    owner = await world.user("owner")
+    workspace = await world.workspace(owner, {})
+    shared = await world.context(workspace, owner, private=False)
+    ref = "ef" * 16
+    linked = await world.event(
+        workspace,
+        context_id=shared,
+        context_private=False,
+        auth_session_ref=ref,
+        session_id="client-session-token",
+        run_id="client-run-token",
+    )
+    erased = await world.event(
+        workspace,
+        context_id=shared,
+        context_private=False,
+        user_id="erased:0123456789abcdef",
+        event_metadata={"redacted": "erased_subject"},
+    )
+    erased_no_context = await world.event(
+        workspace,
+        outcome="denied",
+        user_id="erased:0123456789abcdef",
+        event_metadata={"redacted": "erased_subject"},
+    )
+
+    world.sign_in(owner)
+    ws = await world.client.get(_ws_url(workspace))
+    world.sign_in(SYSTEM_ADMIN["user_id"], admin=True)
+    admin = await world.client.get(ADMIN_URL, params={"workspace_id": str(workspace)})
+    for response in (ws, admin):
+        assert response.status_code == 200, response.text
+        for text_ in ("auth_session_ref", "session_id", "run_id", ref, "client-session-token"):
+            assert text_ not in response.text
+        assert "client-run-token" not in response.text
+        items = {item["id"]: item for item in response.json()["items"]}
+        assert set(items) == {linked, erased, erased_no_context}
+        for event_id in (erased, erased_no_context):
+            assert items[event_id]["metadata"] == {"redacted": "erased_subject"}
 
 
 async def test_the_memory_filter(world: World) -> None:
@@ -512,6 +563,11 @@ async def test_the_other_filters_are_exact(world: World) -> None:
         {"cursor": "x" * 513},
         {"since": "2026-12-01T00:00:00"},
         {"until": "2026-12-01T00:00:00"},
+        # The calendar floor: the default `since` would fall before year 1, or
+        # the UTC of the bound does.
+        {"until": "0001-01-03T00:00:00Z"},
+        {"since": "0001-01-01T00:00:00+09:00", "until": "0001-01-02T00:00:00Z"},
+        {"until": "9999-12-31T23:00:00-05:00"},
     ],
 )
 async def test_a_bad_value_is_a_422_and_writes_no_read_row(
@@ -700,6 +756,10 @@ async def test_each_read_writes_one_row_with_the_filters_and_no_raw_user_id(
     for raw in ("target-person", "key_pub_secretish", "client-xyz", "cd" * 16):
         assert raw not in stored
     assert meta["since"].endswith("Z") and meta["until"].endswith("Z")
+    # The row carries the keys the export knows, and the keyed hash it leaves out.
+    assert set(meta) == set(ENVELOPE_METADATA_KEYS[ACCESS_EVENTS_READ_ACTION]) | {
+        "user_id_filter_hash"
+    }
 
     assert admin_row.user_id == SYSTEM_ADMIN["user_id"]
     assert admin_row.resource == "memory_access_events"

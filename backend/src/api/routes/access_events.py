@@ -6,8 +6,9 @@ owners and admins. Session only (API keys are refused), no plan gate.
 
 The service (``services.memory_access_event_reader``) decides which rows and
 which values are answered: a private context's rows only to its creator (and
-the accounts linked to the creator), no ``query_hash`` and no requested ids
-of refused requests. Each read writes one ``access_events_read`` audit row,
+the accounts linked to the creator), no ``query_hash``, no session link
+(``auth_session_ref``, ``session_id``, ``run_id``) and no requested ids of
+refused requests. Each read writes one ``access_events_read`` audit row,
 committed before the answer: a read whose row cannot be stored answers an
 error and no rows.
 
@@ -74,7 +75,8 @@ SESSION_REF_PATTERN = r"^[0-9a-f]{32}$"
 
 
 class AccessEventItem(TZAwareBaseModel):
-    """One access event. ``query_hash`` is never answered: ``has_query``."""
+    """One access event. ``query_hash`` is never answered (``has_query``), nor
+    ``auth_session_ref``, ``session_id`` or ``run_id``, as in the audit export."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -89,9 +91,6 @@ class AccessEventItem(TZAwareBaseModel):
     client_id: str | None
     api_key_prefix: str | None
     agent_id: UUID | None
-    auth_session_ref: str | None
-    session_id: str | None
-    run_id: str | None
     trace_id: str | None
     surface: str
     operation: str
@@ -148,7 +147,8 @@ WINDOW_DESCRIPTION = (
     "7 days and `until` to now. A time without a zone is a 422. A page that takes longer "
     "than 5 seconds answers 503 `access_events_query_timeout`: ask for a narrower window "
     "or more filters. `query_hash` is never answered; `has_query` says whether the row "
-    "holds one. Each read stores one `access_events_read` audit row with the filters "
+    "holds one. `auth_session_ref`, `session_id` and `run_id` are not answered (as in "
+    "the audit export); `auth_session_ref` is still a filter. Each read stores one `access_events_read` audit row with the filters "
     "used (the `user_id` filter as a keyed hash, the credential, client and session "
     "filters only as given or not), committed before the answer."
 )

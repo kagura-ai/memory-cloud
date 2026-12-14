@@ -175,7 +175,6 @@
         "properties": {
           "agent_id": {},
           "api_key_prefix": {},
-          "auth_session_ref": {},
           "client_id": {},
           "context_id": {},
           "credential_id": {},
@@ -190,8 +189,6 @@
           "policy_decision": {},
           "principal_type": {},
           "result_count": {},
-          "run_id": {},
-          "session_id": {},
           "surface": {},
           "trace_id": {},
           "user_id": {},
@@ -200,7 +197,6 @@
         "required": [
           "agent_id",
           "api_key_prefix",
-          "auth_session_ref",
           "client_id",
           "context_id",
           "credential_id",
@@ -215,8 +211,6 @@
           "policy_decision",
           "principal_type",
           "result_count",
-          "run_id",
-          "session_id",
           "surface",
           "trace_id",
           "user_id",

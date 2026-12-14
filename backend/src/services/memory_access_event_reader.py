@@ -10,14 +10,22 @@ Two readers share this module:
 
 What a row answers is decided here, once, for both routes. The operator
 export (#3166, ``services.audit_envelope``) does not use this module: it builds
-its access-event lines itself, with ``MAE_METADATA_KEYS``, no visibility rule
-and ``query_hash`` included. A reader that is not operator-only applies the
-rules below:
+its access-event lines itself, with no visibility rule and ``query_hash``
+included. The two share the metadata allow-list (``MAE_METADATA_KEYS`` with the
+export's kinds, ``audit_envelope.filtered``) and the columns the export leaves
+out. A reader that is not operator-only applies the rules below:
 
 - ``query_hash`` is never answered, on either route; ``has_query`` says whether
   the row holds one. A workspace admin could otherwise confirm a guessed query
   against a member's rows; the column is for operators only (SQL, the export).
-- ``event_metadata`` passes an allow-list. ``requested_context_id`` and
+- ``auth_session_ref``, ``session_id`` and ``run_id`` are never answered, as in
+  the export (``ACCESS_EVENT_COLUMNS_LEFT_OUT``): the session ref joins one
+  person's rows and erasure cannot reach a copy of it; the other two are
+  client-supplied tokens. ``auth_session_ref`` stays a filter (an operator who
+  holds ``AUDIT_HMAC_KEY`` can compute the ref of a known session).
+- ``event_metadata`` passes ``MAE_METADATA_KEYS``, each value of its kind; the
+  erasure marker (``{"redacted": "erased_subject"}``) is answered, so an erased
+  subject's rows say so. ``requested_context_id`` and
   ``requested_memory_id`` (what a refused caller named) are answered on the
   system-admin route only, and ``requested_context_id`` never beside
   ``requested_memory_id``: rows written before #3165 stored the memory's own
@@ -53,7 +61,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import get_settings
 from models.auth import AuditLog, Context
+from models.memory_access_event import MAE_METADATA_KEYS
 from models.memory_access_event import MemoryAccessEvent as Event
+from services.audit_envelope import filtered
 from services.audit_log_catalog import ACCESS_EVENTS_READ_ACTION
 from services.identity_link_service import linked_user_ids
 from services.search_diagnosis import is_query_cancel
@@ -79,29 +89,16 @@ CURSOR_MAX_CHARS = 512
 USER_FILTER_HASH_PREFIX = "kagura-aer-user:v1:"
 USER_FILTER_HASH_LEN = 32
 
-# The metadata keys both routes answer: ids, enum values, counts, booleans.
-_SCALAR_KEYS: frozenset[str] = frozenset(
-    {
-        "access",
-        "lane",
-        "content_count",
-        "rollback_id",
-        "filter_kind",
-        "binding_row_filtered_count",
-        "has_q",
-        "cross_context_count",
-        "pinned_count",
-        "upcoming_count",
-        "changes_count",
-        "deny_rows_capped",
-    }
-)
-# Lists of memory ids (strings).
-MEMORY_ID_LIST_KEYS: frozenset[str] = frozenset({"content_memory_ids", "memory_ids"})
+# The metadata keys: the writers' keys as the export carries them
+# (``MAE_METADATA_KEYS``), one list for the export and both routes.
+SYSTEM_ADMIN_METADATA_KEYS: frozenset[str] = frozenset(MAE_METADATA_KEYS)
 # What a refused caller named: the system-admin route only.
 REQUESTED_KEYS: frozenset[str] = frozenset({"requested_context_id", "requested_memory_id"})
-METADATA_KEYS: frozenset[str] = _SCALAR_KEYS | MEMORY_ID_LIST_KEYS
-SYSTEM_ADMIN_METADATA_KEYS: frozenset[str] = METADATA_KEYS | REQUESTED_KEYS
+METADATA_KEYS: frozenset[str] = SYSTEM_ADMIN_METADATA_KEYS - REQUESTED_KEYS
+# Lists of memory ids.
+MEMORY_ID_LIST_KEYS: frozenset[str] = frozenset(
+    key for key, kind in MAE_METADATA_KEYS.items() if kind == "id_list"
+)
 
 
 class AccessEventsQueryTimeoutError(MemoryCloudException):
@@ -294,33 +291,26 @@ def _memory_filter(memory_id: UUID, *, viewer: Viewer) -> ColumnElement[bool]:
 def metadata_of(stored: Any, *, viewer_kind: ViewerKind, has_context: bool) -> dict | None:
     """The stored ``event_metadata`` through the reader's allow-list.
 
-    Scalars are answered for the listed keys; the memory id lists as lists of
-    strings (on the workspace route only for a row with a context). Every
-    other key, and a listed key holding another shape, is left out.
-    ``requested_context_id`` is dropped whenever ``requested_memory_id`` is
-    present.
+    The listed keys whose value matches its kind in ``MAE_METADATA_KEYS``, as
+    the export filters them (``audit_envelope.filtered``); the memory id lists
+    on the workspace route only for a row with a context. Every other key, and
+    a listed key holding another shape, is left out. ``requested_context_id``
+    is dropped whenever ``requested_memory_id`` is present.
     """
     if not isinstance(stored, dict):
         return None
     listed = SYSTEM_ADMIN_METADATA_KEYS if viewer_kind == "system_admin" else METADATA_KEYS
-    answered: dict[str, Any] = {}
-    for key, value in stored.items():
-        if key not in listed:
-            continue
-        if key in MEMORY_ID_LIST_KEYS:
-            if viewer_kind == "workspace_admin" and not has_context:
-                continue
-            if isinstance(value, list) and all(isinstance(item, str) for item in value):
-                answered[key] = list(value)
-        elif value is None or isinstance(value, str | int | float | bool):
-            answered[key] = value
+    if viewer_kind == "workspace_admin" and not has_context:
+        listed = listed - MEMORY_ID_LIST_KEYS
+    answered = filtered(stored, {key: MAE_METADATA_KEYS[key] for key in listed})
     if "requested_memory_id" in answered:
         answered.pop("requested_context_id", None)
     return answered or None
 
 
 def item_of(event: Event, *, viewer_kind: ViewerKind) -> dict[str, Any]:
-    """One answered row. ``query_hash`` is never answered (``has_query``)."""
+    """One answered row. ``query_hash`` is never answered (``has_query``), nor
+    ``auth_session_ref``, ``session_id`` or ``run_id`` (as in the export)."""
     return {
         "id": event.id,
         "occurred_at": event.occurred_at,
@@ -333,9 +323,6 @@ def item_of(event: Event, *, viewer_kind: ViewerKind) -> dict[str, Any]:
         "client_id": event.client_id,
         "api_key_prefix": event.api_key_prefix,
         "agent_id": event.agent_id,
-        "auth_session_ref": event.auth_session_ref,
-        "session_id": event.session_id,
-        "run_id": event.run_id,
         "trace_id": event.trace_id,
         "surface": event.surface,
         "operation": event.operation,
