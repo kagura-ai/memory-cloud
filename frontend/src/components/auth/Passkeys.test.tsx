@@ -45,6 +45,11 @@ let passwordLoginOff = false;
 vi.mock("@/hooks/useSystemFeatures", () => ({
   usePasswordLoginOff: () => passwordLoginOff,
 }));
+// #3162: the providers configured here (null = not known yet).
+let configuredProviders: ("google" | "github")[] | null = null;
+vi.mock("@/hooks/useConfiguredSignInProviders", () => ({
+  useConfiguredSignInProviders: () => configuredProviders,
+}));
 vi.mock("@/lib/api/base", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/base")>()),
   apiClient: {
@@ -86,6 +91,7 @@ beforeEach(() => {
   user.mfa_enforced = false;
   user.mfa_enabled = false;
   passwordLoginOff = false;
+  configuredProviders = null;
   del.mockReset().mockResolvedValue(undefined);
   get.mockReset().mockResolvedValue([]);
   post.mockReset();
@@ -618,5 +624,32 @@ describe("password sign-in switched off (#3162)", () => {
     const remove = await screen.findByRole("button", { name: "remove" });
     expect(remove).toBeDisabled();
     expect(remove).toHaveAccessibleDescription("onlyKeyAddAnother");
+  });
+
+  it("lets the only passkey go when a configured provider remains", async () => {
+    user.has_password = true;
+    configuredProviders = ["google"];
+    render(
+      <PasskeySettings
+        onAvailabilityChange={vi.fn()}
+        linkedProviders={["google"]}
+      />,
+    );
+    const remove = await screen.findByRole("button", { name: "remove" });
+    expect(remove).toBeEnabled();
+    expect(screen.queryByText("onlyKeyAddAnother")).toBeNull();
+  });
+
+  it("keeps it when the linked provider is not configured here", async () => {
+    user.has_password = true;
+    configuredProviders = ["google"];
+    render(
+      <PasskeySettings
+        onAvailabilityChange={vi.fn()}
+        linkedProviders={["github"]}
+      />,
+    );
+    const remove = await screen.findByRole("button", { name: "remove" });
+    expect(remove).toBeDisabled();
   });
 });

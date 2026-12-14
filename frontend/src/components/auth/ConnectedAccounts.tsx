@@ -45,6 +45,7 @@ import {
 import { ErrorBanner } from "@/components/common/ErrorBanner";
 import { LoadingState } from "@/components/common/LoadingState";
 import { useToast } from "@/hooks/use-toast";
+import { useConfiguredSignInProviders } from "@/hooks/useConfiguredSignInProviders";
 import { usePasswordLoginOff } from "@/hooks/useSystemFeatures";
 import { useAuth } from "@/contexts/AuthContext";
 import { apiClient, ApiError } from "@/lib/api/base";
@@ -170,8 +171,21 @@ export default function ConnectedAccounts({
   // sign-in off it is no way back in.
   const hasPassword = hasPasswordSignIn(user);
   const passwordLoginOff = usePasswordLoginOff();
-  const isOnlyMethod =
-    !hasPasskey && (!hasPassword || passwordLoginOff) && linkedSet.size <= 1;
+  const noOtherMethod = !hasPasskey && (!hasPassword || passwordLoginOff);
+  // #3162: a surviving provider is a way in only while it is configured here.
+  // Read only when it can matter (another provider is linked); until it is
+  // known every linked provider counts, and the backend still refuses.
+  const configured = useConfiguredSignInProviders(
+    noOtherMethod && linkedSet.size > 1,
+  );
+  const isOnlyMethodFor = (provider: Provider) =>
+    noOtherMethod &&
+    !linked.some(
+      (p) =>
+        p.provider !== provider &&
+        (configured === null ||
+          (configured as readonly string[]).includes(p.provider)),
+    );
 
   const handleConnect = async (provider: Provider) => {
     setBusyProvider(provider);
@@ -274,6 +288,7 @@ export default function ConnectedAccounts({
               {PROVIDERS.map((provider) => {
                 const isLinked = linkedSet.has(provider);
                 const isBusy = busyProvider === provider;
+                const isOnlyMethod = isOnlyMethodFor(provider);
                 const disableDisconnect = isOnlyMethod || isBusy;
                 return (
                   <div
