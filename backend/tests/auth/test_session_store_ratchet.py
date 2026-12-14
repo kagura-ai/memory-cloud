@@ -37,8 +37,8 @@ PINNED: dict[tuple[str, str], int] = {
     ("api/routes/auth.py", "_open_password_session"): 2,
     # _open_password_session itself.
     ("api/routes/auth.py", "_create_password_session"): 1,
-    # Passkey sign-in.
-    ("api/routes/passkeys.py", "_create_password_session"): 1,
+    # Passkey sign-in and the passkey second step.
+    ("api/routes/passkeys.py", "_create_password_session"): 2,
     # Email sign-up completion.
     ("api/routes/email_signup.py", "_create_password_session"): 1,
     # Link confirmation.

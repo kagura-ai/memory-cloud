@@ -8493,6 +8493,44 @@
         ],
         "type": "object"
       },
+      "MfaOptions": {
+        "properties": {
+          "mfa_session_token": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "mfa_session_token"
+        ],
+        "type": "object"
+      },
+      "MfaPasskeyVerify": {
+        "properties": {
+          "challenge": {
+            "maxLength": 128,
+            "minLength": 16,
+            "pattern": "^[a-zA-Z0-9_-]+$",
+            "type": "string"
+          },
+          "credential": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "mfa_session_token": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "challenge",
+          "credential",
+          "mfa_session_token"
+        ],
+        "type": "object"
+      },
       "MfaVerifyRequest": {
         "properties": {
           "mfa_session_token": {
@@ -23973,6 +24011,95 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "authentication"
+        ]
+      }
+    },
+    "/api/v1/auth/passkeys/mfa/options": {
+      "post": {
+        "operationId": "mfa_passkey_options_api_v1_auth_passkeys_mfa_options_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaOptions"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "authentication"
+        ]
+      }
+    },
+    "/api/v1/auth/passkeys/mfa/verify": {
+      "post": {
+        "operationId": "mfa_passkey_verify_api_v1_auth_passkeys_mfa_verify_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "return_to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaPasskeyVerify"
               }
             }
           },
