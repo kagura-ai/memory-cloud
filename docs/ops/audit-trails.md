@@ -122,6 +122,29 @@ it rewrites the addresses that erasures before the fix left at these keys. The r
 `user:<id>` and `target_user_id` of an account that no longer exists, such as
 the subject of a `user_deleted` row.
 
+The dual-control requests themselves (`workspace_ownership_force_transfer_requests`,
+read by `GET /api/v1/admin/force-transfer-requests`) are rewritten by the same
+erasure, in the same transaction, before the audit rows (#3176): the subject's
+account id in `target_user_id`, `initiated_by_user_id` and `decided_by_user_id`
+becomes its pseudonym, and the address beside the subject's id
+(`initiated_by_email`, `decided_by_email`) becomes the address's pseudonym,
+whenever the request was written: the id and the address come from the same
+admin session, so the row itself says whose address it is (the rule of a force
+transfer's `initiated_by_email` key above). Where the session had no address,
+the account id stands in its place and becomes the account's pseudonym. An
+address beside another admin's id stays. A request approved after its
+initiator's erasure copies the pseudonyms into its audit row; the approval
+locks the request row, so an erasure running at the same moment either
+rewrites the row before the approval reads it or waits for the approval and
+then rewrites its audit row. Erasures before the fix left these columns raw:
+the re-run (`cli.reprocess_erasures`, plan, then `--apply`) rewrites them by
+the account id found on the requests (or on the audit rows) whose pseudonym is
+the request's, prints `force-transfer requests <request> N row(s)` and counts
+them as `force_transfer_requests_pseudonymized` on its audit row. An account
+id that belongs to an account again (re-registered) is left as it is. The
+pseudonym re-key covers these columns too, and finds the address pseudonyms
+beside a subject's id there.
+
 ### Sign-in records
 
 From v0.204.0 (#3164) every interactive sign-in writes a row in `audit_logs`,
