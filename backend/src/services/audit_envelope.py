@@ -53,6 +53,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from auth.system_admin_mode import OPERATOR_PRINCIPAL_PREFIX
 from models.memory_access_event import MAE_METADATA_KEYS
 from services.audit_log_catalog import (
+    ACCESS_EVENTS_READ_ACTION,
     AUDIT_ACTIONS,
     AUDIT_EXPORT_READ_ACTION,
     AUDIT_LOG_READ_ACTION,
@@ -607,6 +608,28 @@ def _per_action() -> dict[str, dict[str, Kind]]:
             "limit": "int",
             "before_id": "int",
             "count": "int",
+        },
+        # #3165: the filters of an access-event read. ``user_id_filter_hash``
+        # (a keyed hash of the ``user_id`` filter, for operator SQL) is not
+        # in the catalog and not exported; the boolean beside it is.
+        ACCESS_EVENTS_READ_ACTION: {
+            "workspace_id": "id",
+            "context_id": "id",
+            "memory_id": "id",
+            "agent_id": "id",
+            "operation": "enum",
+            "outcome": "enum",
+            "principal_type": "enum",
+            "surface": "enum",
+            "since": "time",
+            "until": "time",
+            "limit": "int",
+            "cursor_set": "bool",
+            "count": "int",
+            "user_id_filter": "bool",
+            "credential_id_filter": "bool",
+            "client_id_filter": "bool",
+            "auth_session_ref_filter": "bool",
         },
         AUDIT_EXPORT_READ_ACTION: {
             "trail": "enum",
