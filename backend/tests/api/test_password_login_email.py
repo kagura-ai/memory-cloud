@@ -221,6 +221,7 @@ def resolver(monkeypatch) -> AsyncMock:
 
 def _email_user(**kw) -> SimpleNamespace:
     base = {
+        "id": 1,
         "user_id": "u-email",
         "email": "person@example.test",
         "name": "Person",
@@ -243,6 +244,20 @@ async def test_email_sign_in_creates_a_session(redis, resolver) -> None:
     assert response.status_code == 200
     resolver.assert_awaited_once()
     assert resolver.await_args.args[1] == "Person@Example.test"
+
+
+@pytest.mark.asyncio
+async def test_sign_in_success_logs_the_account_id(redis, resolver, monkeypatch) -> None:
+    """#3202: ``users.id``, not ``user_id`` (an OAuth-created account's IdP sub)."""
+    resolver.return_value = _email_user(id=77, user_id="sub-77")
+    logger = MagicMock()
+    monkeypatch.setattr(auth_routes, "logger", logger)
+    body = auth_routes.PasswordLoginRequest(login_id="person@example.test", password=PASSWORD)
+
+    await auth_routes.password_login(body, _request(), return_to=None)
+
+    logger.info.assert_any_call("password_login_successful", account_id=77)
+    assert not any("sub-77" in repr(c) for c in logger.mock_calls)
 
 
 @pytest.mark.asyncio

@@ -577,6 +577,7 @@ async def _maybe_refresh_redirect(
     *,
     state: str,
     user_id: str,
+    account_id: int | None = None,
 ) -> RedirectResponse | None:
     """Issue #515: handle the manual-refresh branch of a callback.
 
@@ -648,7 +649,8 @@ async def _maybe_refresh_redirect(
     else:
         redirect_url = f"{frontend_url}/profile?refreshed=1"
 
-    logger.info("refresh_oauth_success", user_id=user_id)
+    # #3202: ``user_id`` is the IdP sub of an OAuth account; log ``users.id``.
+    logger.info("refresh_oauth_success", account_id=account_id)
     return RedirectResponse(url=redirect_url, status_code=303)
 
 
@@ -1516,7 +1518,9 @@ async def google_callback(
         owner = await _session_owner("google", user_info["sub"], user_info["email"])
         owner_id, owner_email = owner.user_id, owner.email
 
-        refresh_redirect = await _maybe_refresh_redirect(state=state, user_id=owner_id)
+        refresh_redirect = await _maybe_refresh_redirect(
+            state=state, user_id=owner_id, account_id=owner.account_id
+        )
         if refresh_redirect is not None:
             return refresh_redirect
 
@@ -3352,7 +3356,9 @@ async def github_callback(
         owner = await _session_owner("github", user_info["sub"], user_info["email"])
         db_user_id, db_email = owner.user_id, owner.email
 
-        refresh_redirect = await _maybe_refresh_redirect(state=state, user_id=db_user_id)
+        refresh_redirect = await _maybe_refresh_redirect(
+            state=state, user_id=db_user_id, account_id=owner.account_id
+        )
         if refresh_redirect is not None:
             return refresh_redirect
 
@@ -3756,7 +3762,9 @@ async def _complete_password_sign_in(user_id: str, email: str, session_id: str) 
                 await db.commit()
             break
     except Exception as e:
-        logger.error(f"Error ensuring personal workspace for {user_id}: {e}", exc_info=True)
+        # #3202: no ``user_id`` (an OAuth account's IdP sub); the service's
+        # own error line names the account.
+        logger.error(f"Error ensuring personal workspace on a password sign-in: {e}", exc_info=True)
 
     return True
 
@@ -4441,7 +4449,8 @@ async def password_login(
     # #1769: alert the owner when this browser has not signed in before.
     await note_browser_sign_in(request, response, user_id=user.user_id, sign_in_method="Password")
 
-    logger.info("password_login_successful", user_id=user.user_id)
+    # #3202: ``users.id``; ``user_id`` is the IdP sub of an OAuth-created account.
+    logger.info("password_login_successful", account_id=user.id)
     return response
 
 
