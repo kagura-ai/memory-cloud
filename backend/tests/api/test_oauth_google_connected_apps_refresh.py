@@ -40,6 +40,7 @@ from auth.mcp_scopes import DCR_DEFAULT_SCOPE  # noqa: E402
 from auth.oauth_token_storage import hash_oauth_token, token_lookup_values  # noqa: E402
 from config.settings import get_settings  # noqa: E402
 from models.auth import (  # noqa: E402
+    AuditLog,
     OAuth2Client,
     OAuth2Token,
     OAuthTokenStorage,
@@ -62,7 +63,8 @@ def db_factory() -> Iterator[sessionmaker]:
     engine = create_engine(
         "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
     )
-    for model in (User, OAuth2Client, OAuth2Token, OAuthTokenStorage):
+    # AuditLog (#3164): the token's oauth_token_issued row
+    for model in (User, OAuth2Client, OAuth2Token, OAuthTokenStorage, AuditLog):
         model.__table__.create(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     common: dict[str, Any] = {

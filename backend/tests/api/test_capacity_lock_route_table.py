@@ -74,6 +74,7 @@ ROUTER_DEFAULTS: dict[str, str] = {
     "me_account": NOT_APPLICABLE,
     "me_oauth": NOT_APPLICABLE,
     "me_oauth_grants": NOT_APPLICABLE,  # #2129: grant settings; names a context only
+    "me_sign_ins": NOT_APPLICABLE,  # #3164: the caller's own sign-in rows
     "me_terms": NOT_APPLICABLE,
     # #2918: the owner's allowance and selection; the context list is names only
     "me_workspace_slots": NOT_APPLICABLE,
