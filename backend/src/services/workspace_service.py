@@ -209,6 +209,8 @@ class WorkspaceService:
 
         user_result = await self.db.execute(select(User).where(User.user_id == owner_user_id))
         user = user_result.scalar_one_or_none()
+        # Read before the commit below expires the instance (#3202).
+        owner_account_id = user.id if user else None
         if user:
             if not user.current_workspace_id:
                 user.current_workspace_id = workspace.id
@@ -218,7 +220,9 @@ class WorkspaceService:
         await self.db.refresh(workspace)
 
         logger.info(
-            f"Created workspace: {workspace.id} (owner: {owner_user_id}), "
+            # #3202: ``owner_user_id`` is the IdP ``sub`` of an OAuth account;
+            # the log carries the internal ``users.id`` instead.
+            f"Created workspace: {workspace.id} (owner account: {owner_account_id}), "
             f"default context: {default_context.id if default_context else 'none'}"
         )
 
@@ -302,7 +306,7 @@ class WorkspaceService:
 
         Args:
             user_id: User ID (OAuth sub claim)
-            email: User email (for logging)
+            email: User email (unused; kept for the callers' signature)
 
         Returns:
             Workspace on branches (1) and (2); None on SKIP and (3).
@@ -340,10 +344,13 @@ class WorkspaceService:
                 return None
 
             user, existing_workspace = row
+            # The internal row id the log lines carry (#3202), read before a
+            # commit below expires ``user``.
+            account_id = user.id
 
             if user.current_workspace_id and existing_workspace:
                 logger.debug(
-                    f"User {email} already has active workspace: {user.current_workspace_id}"
+                    f"account={account_id} already has active workspace: {user.current_workspace_id}"
                 )
                 return None
 
@@ -353,8 +360,7 @@ class WorkspaceService:
             if user.current_workspace_id and not existing_workspace:
                 logger.info(
                     "ensure_workspace_cleared_dangling_current",
-                    user_id=user_id,
-                    email=email,
+                    account_id=account_id,
                     dangling_workspace_id=str(user.current_workspace_id),
                 )
                 user.current_workspace_id = None
@@ -390,8 +396,7 @@ class WorkspaceService:
                 await self.db.commit()
                 logger.info(
                     "auto_selected_remaining_workspace",
-                    user_id=user_id,
-                    email=email,
+                    account_id=account_id,
                     workspace_id=str(selected_workspace.id),
                     role=selected_member.role,
                     memberships_count=len(live_memberships),
@@ -412,8 +417,7 @@ class WorkspaceService:
                 )
                 logger.info(
                     "auto_created_personal_workspace",
-                    user_id=user_id,
-                    email=email,
+                    account_id=account_id,
                     workspace_id=str(workspace.id),
                 )
                 return workspace
@@ -423,14 +427,13 @@ class WorkspaceService:
             await self.db.commit()
             logger.info(
                 "returning_user_no_memberships_skipped",
-                user_id=user_id,
-                email=email,
+                account_id=account_id,
                 historical_memberships=len(all_memberships),
             )
             return None
 
         except Exception as e:
-            logger.error(f"Failed to ensure personal workspace for {email}: {e}")
+            logger.error(f"Failed to ensure personal workspace: {e}")
             await self.db.rollback()
             return None
 

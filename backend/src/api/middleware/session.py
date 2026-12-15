@@ -142,10 +142,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
                     or session_data.get("email")
                 )
 
-                logger.debug(
-                    f"Authenticated request: {session_data.get('email')} "
-                    f"(role={session_data.get('role')})"
-                )
+                logger.debug(f"Authenticated request (role={session_data.get('role')})")
             else:
                 logger.warning(f"Invalid session: {session_id[:8]}...")
         else:

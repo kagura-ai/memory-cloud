@@ -174,7 +174,7 @@ async def create_invitation(
 
         logger.info(
             f"User {user_id} created invitation for workspace={workspace_id} "
-            f"role={request.role} email={request.email or 'any'}"
+            f"role={request.role} address_bound={'yes' if request.email else 'no'}"
         )
 
         return response

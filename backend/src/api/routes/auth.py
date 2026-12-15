@@ -1580,7 +1580,9 @@ async def google_callback(
                 user_info["sub"], exclude_session_id=add_to_session
             )
         if deleted_count > 0:
-            logger.info(f"Invalidated {deleted_count} old session(s) for {owner_email}")
+            logger.info(
+                f"Invalidated {deleted_count} old session(s) for account={owner.account_id}"
+            )
 
         # #1875: the owning account's name and picture when the identity is
         # linked to another account, the provider's otherwise.
@@ -1626,7 +1628,7 @@ async def google_callback(
                 logger.warning("add_account_write_failed")
                 return _oauth_error_redirect("google", "add_account_failed")
             session_id = add_to_session
-            logger.info(f"Added account to existing session: {owner_email}")
+            logger.info(f"Added account to existing session: account={owner.account_id}")
         else:
             session_id = _session_manager.create_session(
                 session_data, proven_at=proven_at, amr="oauth"
@@ -1656,7 +1658,8 @@ async def google_callback(
                     # Note: If user never accepts invitations, they'll have 0 workspaces.
                     # WorkspaceGuard will redirect to /workspace/dashboard where they can create one manually.
                     logger.info(
-                        f"User {owner_email} has {len(pending_invites)} pending invitation(s), "
+                        f"account={owner.account_id} has {len(pending_invites)} pending "
+                        f"invitation(s), "
                         f"skipping personal workspace auto-creation"
                     )
                 else:
@@ -1669,7 +1672,7 @@ async def google_callback(
                 break  # Exit async for loop
         except Exception as e:
             logger.error(
-                f"Error ensuring personal workspace for user {owner_id} ({owner_email}): {e}",
+                f"Error ensuring personal workspace for account={owner.account_id}: {e}",
                 exc_info=True,
             )
             # Non-blocking: User can create workspace manually if auto-creation fails
@@ -1714,7 +1717,10 @@ async def google_callback(
             added_to_session=intent == "add" and bool(add_to_session),
         )
 
-        logger.info(f"OAuth2 login successful: {owner_email} (role={role})")
+        # #3202: the internal account id, never the address or the IdP sub.
+        logger.info(
+            f"OAuth2 login successful: account={owner.account_id} provider=google role={role}"
+        )
 
         return redirect
 
@@ -2485,6 +2491,10 @@ class SessionOwner(NamedTuple):
     picture: str | None = None
     provider_linked_at: datetime | None = None
     account_created_at: datetime | None = None
+    # ``users.id``: the internal row id the sign-in log lines carry (#3202).
+    # ``user_id`` is the IdP ``sub`` an OAuth account was created with, so it
+    # identifies the person at Google or GitHub; None when no row was found.
+    account_id: int | None = None
 
 
 async def _owning_user(db: AsyncSession, provider: str, idp_sub: str) -> SessionOwner | None:
@@ -2509,6 +2519,7 @@ async def _owning_user(db: AsyncSession, provider: str, idp_sub: str) -> Session
                 User.picture,
                 UserOAuthProvider.linked_at,
                 User.created_at,
+                User.id,
             )
             .join(UserOAuthProvider, UserOAuthProvider.user_id == User.user_id)
             .where(UserOAuthProvider.provider == provider, UserOAuthProvider.oauth_sub == idp_sub)
@@ -2516,19 +2527,19 @@ async def _owning_user(db: AsyncSession, provider: str, idp_sub: str) -> Session
         )
     ).first()
     if row is not None:
-        return SessionOwner(row[0], row[1], row[2], row[3], row[4], row[5])
+        return SessionOwner(*row)
     if provider in _LINK_ROW_PROVIDERS:
         return None
     row = (
         await db.execute(
-            select(User.user_id, User.email, User.name, User.picture, User.created_at)
+            select(User.user_id, User.email, User.name, User.picture, User.created_at, User.id)
             .where(User.user_id == idp_sub)
             .limit(1)
         )
     ).first()
     if row is None:
         return None
-    return SessionOwner(row[0], row[1], row[2], row[3], None, row[4])
+    return SessionOwner(row[0], row[1], row[2], row[3], None, *row[4:])
 
 
 async def _session_owner(provider: str, idp_sub: str, idp_email: str) -> SessionOwner:
@@ -3371,7 +3382,9 @@ async def github_callback(
                 user_info["sub"], exclude_session_id=add_to_session
             )
         if deleted_count > 0:
-            logger.info(f"Invalidated {deleted_count} old session(s) for {db_email}")
+            logger.info(
+                f"Invalidated {deleted_count} old session(s) for account={owner.account_id}"
+            )
 
         # #1875: the owning account's name and picture when the identity is
         # linked to another account, the provider's otherwise.
@@ -3397,7 +3410,7 @@ async def github_callback(
                 logger.warning("add_account_write_failed")
                 return _oauth_error_redirect("github", "add_account_failed")
             session_id = add_to_session
-            logger.info(f"Added account to existing session: {db_email}")
+            logger.info(f"Added account to existing session: account={owner.account_id}")
         else:
             session_id = _session_manager.create_session(
                 session_data, proven_at=proven_at, amr="oauth"
@@ -3426,7 +3439,7 @@ async def github_callback(
                     )
                 break
         except Exception as e:
-            logger.error(f"Error ensuring workspace for GitHub user {db_user_id}: {e}")
+            logger.error(f"Error ensuring workspace for GitHub account={owner.account_id}: {e}")
 
         # 7. Set cookie and redirect
         return_to_url = _session_manager._redis.get(f"oauth2_return_to:{state}")
@@ -3453,7 +3466,11 @@ async def github_callback(
             added_to_session=intent == "add" and bool(add_to_session),
         )
 
-        logger.info(f"GitHub OAuth2 login successful: {db_email} (role={role})")
+        # #3202: the internal account id, never the address or the IdP sub.
+        logger.info(
+            f"GitHub OAuth2 login successful: account={owner.account_id} provider=github "
+            f"role={role}"
+        )
         return redirect
 
     except UnlinkedProviderSignInError:
@@ -3722,7 +3739,7 @@ async def _complete_password_sign_in(user_id: str, email: str, session_id: str) 
         if not overtaken:
             _release_sweep_lock(redis, lock_key, lock_token, user_id)
     if deleted_count > 0:
-        logger.info(f"Invalidated {deleted_count} old session(s) for {email}")
+        logger.info(f"Invalidated {deleted_count} old session(s) on a password sign-in")
 
     try:
         async for db in get_db():
@@ -4564,7 +4581,7 @@ async def mfa_verify(
     await note_browser_sign_in(request, response, user_id=user.user_id, sign_in_method="Password")
     await sign_in_records.record_success(request, user_id=user.user_id, method=method)
 
-    logger.info(f"MFA verification successful: {user.email}")
+    logger.info(f"MFA verification successful: account={user.id}")
     return response
 
 

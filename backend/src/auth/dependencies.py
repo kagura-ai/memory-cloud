@@ -223,7 +223,6 @@ async def require_admin(
         if user.get("role") != "admin":
             logger.warning(
                 "unauthorized_admin_access",
-                user_email=user.get("email"),
                 user_role=user.get("role"),
             )
             raise HTTPException(status_code=403, detail="Admin role required")

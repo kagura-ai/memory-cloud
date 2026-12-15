@@ -99,7 +99,8 @@ class UserRepository(BaseRepository[User]):
         await self.db.flush()
         await self.db.refresh(user)
 
-        logger.info("user_created", email=user.email, user_id=user.user_id)
+        # #3202: the internal row id; the address and the IdP sub stay out of logs.
+        logger.info("user_created", account_id=user.id)
 
         return user
 

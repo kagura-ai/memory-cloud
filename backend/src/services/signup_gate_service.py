@@ -1639,7 +1639,6 @@ class SignupGateService:
             "signup_blocked",
             provider=provider,
             subject_id=oauth_sub,
-            username=username,
         )
 
         try:

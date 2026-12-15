@@ -273,7 +273,7 @@ class InvitationService:
 
         logger.info(
             f"Created invitation for workspace={workspace_id} role={role} "
-            f"email={email or 'any'} expires={expires_at or 'never'}"
+            f"address_bound={'yes' if email else 'no'} expires={expires_at or 'never'}"
         )
 
         # Issue #654: dispatch the invitation email as a COURTESY notification.
