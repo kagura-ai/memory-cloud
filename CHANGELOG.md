@@ -4,6 +4,30 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.205.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.205.0) — 2026-12-15
+
+MCP tool calls no longer stall the database pool under concurrency, and account erasure now covers the dual-control force-transfer requests.
+
+### Fixed
+- **MCP tool calls could exhaust the database pool** ([#3190](https://github.com/kagura-ai/memory-cloud/issues/3190)).
+  - Each tool call held its session's connection while it took a second one to write its usage row. About as many concurrent calls as the pool holds (15 by default) waited on each other until the 30 s pool timeout and then failed.
+  - Usage rows are now written after the tool's handler has released its session, whether it succeeded, failed or was cancelled. Status, latency and workspace are the values at the time the row was logged. Tool replies are unchanged.
+  - `bootstrap` ends its read-only transaction before it reads plan headroom and service notices and before it claims notices.
+  - The opt-in recall learning pass reads its edge-gate threshold under a savepoint of its own session instead of a second connection.
+- **Account erasure left admins in force-transfer requests** ([#3176](https://github.com/kagura-ai/memory-cloud/issues/3176)).
+  - Erasure now rewrites the erased account's id in `target_user_id`, `initiated_by_user_id` and `decided_by_user_id` of `workspace_ownership_force_transfer_requests`, and the address beside it (`initiated_by_email`, `decided_by_email`), to their pseudonyms. `GET /api/v1/admin/force-transfer-requests` no longer returns an erased admin's address or account id.
+  - An approval no longer copies an erased initiator's raw address into a new audit row.
+  - `cli.reprocess_erasures` covers accounts erased earlier, including the audit row of an approval made after such an erasure. `cli.rekey_erasure_pseudonyms` re-keys the new pseudonyms.
+
+### Changed
+- A pending force-transfer request is cancelled when its initiator's account is erased (`status = cancelled`, no decider). An admin who still wants the transfer files a new request. A request that only targets the erased account stays pending; approving it fails with `WS-OWNER-002` as before ([#3176](https://github.com/kagura-ai/memory-cloud/issues/3176)).
+- Initiating, approving and cancelling a force transfer wait for a running erasure of the acting admin (and, on approval, of the initiator) and are then refused with 401 `WS-OWNER-003`. `operator:` principals are not affected. A request whose target and workspace are both missing now answers `WS-OWNER-002` instead of 404 ([#3176](https://github.com/kagura-ai/memory-cloud/issues/3176)).
+
+### Notes
+- No migration, no new environment variables.
+- After the deploy, once: `python -m src.cli.reprocess_erasures --all` (dry run), then `python -m src.cli.reprocess_erasures --all --apply --yes` if it reports force-transfer rows or other rows to rewrite. It also cancels the pending requests of initiators erased earlier.
+- A rollback to v0.204.0 is safe: no schema change. v0.204.0 writes usage rows with a second connection again and does not cover force-transfer requests in a new erasure.
+
 ## [v0.204.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.204.0) — 2026-12-15
 
 A deployment can require a second sign-in step for password accounts or turn password sign-in off, every sign-in is recorded, reads and searches by people can be recorded and read by workspace owners and admins, and the audit trails gain an export, retention settings, a stdout mirror and append-only protection in the database. Every new switch is off by default.
