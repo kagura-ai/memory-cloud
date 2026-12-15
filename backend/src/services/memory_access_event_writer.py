@@ -47,6 +47,7 @@ from contextvars import ContextVar
 from typing import Any, Literal
 from uuid import UUID
 
+from services import audit_mirror
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -378,34 +379,35 @@ async def record_memory_access_event(
                     private = (
                         select(Context.is_private).where(Context.id == context_id).scalar_subquery()
                     )
-                db.add(
-                    MemoryAccessEvent(
-                        workspace_id=row_workspace_id,
-                        context_id=context_id,
-                        user_id=user_id,
-                        principal_type=principal_type,
-                        api_key_prefix=api_key_prefix,
-                        agent_id=agent_id,
-                        session_id=session_id,
-                        run_id=run_id,
-                        trace_id=trace_id,
-                        span_id=span_id,
-                        surface=surface,
-                        operation=operation,
-                        outcome=outcome,
-                        policy_decision=policy_decision,
-                        memory_id=memory_id,
-                        result_count=result_count,
-                        latency_ms=latency_ms,
-                        query_hash=query_hash,
-                        event_metadata=event_metadata,
-                        credential_id=credential_id,
-                        client_id=client_id,
-                        auth_session_ref=auth_session_ref,
-                        context_private=private,
-                    )
+                row = MemoryAccessEvent(
+                    workspace_id=row_workspace_id,
+                    context_id=context_id,
+                    user_id=user_id,
+                    principal_type=principal_type,
+                    api_key_prefix=api_key_prefix,
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    run_id=run_id,
+                    trace_id=trace_id,
+                    span_id=span_id,
+                    surface=surface,
+                    operation=operation,
+                    outcome=outcome,
+                    policy_decision=policy_decision,
+                    memory_id=memory_id,
+                    result_count=result_count,
+                    latency_ms=latency_ms,
+                    query_hash=query_hash,
+                    event_metadata=event_metadata,
+                    credential_id=credential_id,
+                    client_id=client_id,
+                    auth_session_ref=auth_session_ref,
+                    context_private=private,
                 )
+                db.add(row)
                 await db.commit()
+                # #3166: the stdout mirror's line, after the commit; never raises.
+                await audit_mirror.emit_access_event(db, row)
                 break
 
     # The write runs as its own task so the caller waits for the deadline only:

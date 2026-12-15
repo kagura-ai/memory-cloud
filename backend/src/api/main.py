@@ -122,6 +122,14 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("application_starting", version=app.version)
     _log_system_admin_mode()
+    # #3166: the stdout mirror of the audit trails, in every API worker
+    # process and never in a CLI. With AUDIT_STDOUT_MIRROR empty (default)
+    # nothing is registered.
+    mirrored_trails = get_settings().audit_stdout_mirror_trails
+    if mirrored_trails:
+        from services.audit_mirror import install_audit_mirror
+
+        install_audit_mirror(mirrored_trails)
     # #3162: one line while REQUIRE_MFA_FOR_PASSWORD is on (the mode and how
     # many accounts it covers have no second step yet). Never refuses startup.
     from auth.sign_in_policy import log_enforcement_at_startup, log_password_login_at_startup

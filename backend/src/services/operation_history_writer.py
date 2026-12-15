@@ -23,6 +23,7 @@ from config.plan_tiers import plans_with_feature
 from config.settings import get_settings
 from models.auth import Context, Workspace
 from models.operation_history import OperationHistory
+from services import audit_mirror
 from services.write_provenance import current_provenance
 
 _UNSET_AGENT = object()
@@ -72,6 +73,7 @@ def _insert_history_once(session: Session, _flush_context: Any, _instances: Any)
     every_workspace = get_settings().operation_history_all_workspaces
     plans = plans_with_feature(FEATURE)
     table = OperationHistory.__table__
+    mirror = audit_mirror.mirrored("operation_history")
     for row in pending:
         values = {column.name: getattr(row, column.name) for column in table.columns}
         session.expunge(row)
@@ -87,11 +89,23 @@ def _insert_history_once(session: Session, _flush_context: Any, _instances: Any)
                 Workspace.id == values["workspace_id"], Workspace.plan_name.in_(plans)
             )
         source = select(*(_bound(column, values[column.name]) for column in table.columns))
-        session.connection(bind_arguments={"mapper": OperationHistory}).execute(
+        statement = (
             insert(table)
             .from_select([column.name for column in table.columns], source.where(entitled))
             .on_conflict_do_nothing(index_elements=["id"])
         )
+        if not mirror:
+            session.connection(bind_arguments={"mapper": OperationHistory}).execute(statement)
+            continue
+        # #3166: the stdout mirror needs the stored row (the context-id-only
+        # path computes workspace_id and context_private in SQL); a row comes
+        # back only when it was stored (entitled, not a duplicate).
+        stored = (
+            session.connection(bind_arguments={"mapper": OperationHistory})
+            .execute(statement.returning(*table.c))
+            .all()
+        )
+        audit_mirror.queue_operation_history_rows(session, stored)
 
 
 @event.listens_for(Session, "after_soft_rollback")
