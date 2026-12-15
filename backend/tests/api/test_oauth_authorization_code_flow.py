@@ -51,6 +51,7 @@ from auth.oauth2_server import _OAuthUser  # noqa: E402
 from auth.oauth_token_storage import hash_oauth_token, token_lookup_values  # noqa: E402
 from config.settings import get_settings  # noqa: E402
 from models.auth import (  # noqa: E402
+    AuditLog,
     OAuth2AuthorizationCode,
     OAuth2Client,
     OAuth2Token,
@@ -86,6 +87,7 @@ def db_factory() -> Iterator[sessionmaker]:
         OAuth2AuthorizationCode,
         OAuth2Token,
         OAuthTokenStorage,
+        AuditLog,  # #3164: the token's oauth_token_issued row
     ):
         model.__table__.create(engine)
     factory = sessionmaker(bind=engine, expire_on_commit=False)

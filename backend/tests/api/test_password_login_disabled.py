@@ -32,6 +32,8 @@ from api.routes import password as password_routes
 from auth import sign_in_policy
 from auth.session import SESSION_COOKIE_NAME, SessionManager
 from auth.sign_in_policy import PasswordOffCounts, require_password_login
+from services import audit_envelope, sign_in_records
+from services.audit_log_catalog import SIGN_IN_FAILED_ACTION
 from services.security_notification_service import (
     SecurityEvent,
     SecurityOccurrence,
@@ -150,6 +152,70 @@ def test_change_and_remove_from_a_session_stay_available(path):
     assert require_password_login not in [
         d.dependency for d in password_routes.me_router.dependencies
     ]
+
+
+# --- the sign-in row of a refused password step (#3164) -----------------------------
+
+
+def test_a_refused_password_step_writes_one_coalesced_anonymous_row(
+    monkeypatch, manager, switch_off, sign_in_sink
+):
+    """Keyed by the typed identifier's hash (nothing is looked up), never a lockout."""
+    _refuse_work(monkeypatch)
+    client = TestClient(app, raise_server_exceptions=False)
+    for login_id in ("Admin", "admin ", "admin"):
+        response = client.post(
+            "/api/v1/auth/login", json={"login_id": login_id, "password": "secret-Pass-1"}
+        )
+        assert _answer(response) == (403, "AUTH-312")
+
+    (row,) = sign_in_sink.rows
+    assert row.action == SIGN_IN_FAILED_ACTION
+    assert row.user_id == sign_in_records.ANONYMOUS_ACTOR
+    assert row.new_value_hash == sign_in_records.identifier_hash("admin")
+    assert {k: row.user_metadata[k] for k in ("method", "reason", "count")} == {
+        "method": "password",
+        "reason": "password_login_disabled",
+        "count": 3,
+    }
+    assert "admin" not in repr((row.resource, row.user_metadata, row.user_email)).lower()
+
+
+def test_a_refused_unencodable_identifier_is_counted_without_a_hash(
+    monkeypatch, manager, switch_off, sign_in_sink
+):
+    """A login id that cannot be hashed counts in the shared anonymous row."""
+    _refuse_work(monkeypatch)
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.post(
+        "/api/v1/auth/login",
+        content='{"login_id": "\\ud800", "password": "secret-Pass-1"}',
+        headers={"content-type": "application/json"},
+    )
+    assert _answer(response) == (403, "AUTH-312")
+    (row,) = sign_in_sink.rows
+    assert (row.user_id, row.new_value_hash) == (sign_in_records.ANONYMOUS_ACTOR, None)
+    assert row.user_metadata["reason"] == "password_login_disabled"
+
+
+@pytest.mark.parametrize(("method", "path", "body"), REFUSED[1:])
+def test_the_other_refused_paths_write_no_sign_in_row(
+    monkeypatch, manager, switch_off, sign_in_sink, method, path, body
+):
+    """The second steps carry only a pending token, the links are not sign-ins."""
+    _refuse_work(monkeypatch)
+    client = TestClient(app, raise_server_exceptions=False)
+    assert _answer(client.request(method, path, json=body)) == (403, "AUTH-312")
+    assert sign_in_sink.rows == []
+    assert sign_in_sink.redis == {}
+
+
+def test_the_refusal_reason_is_a_closed_export_value():
+    assert "password_login_disabled" in sign_in_records.FAILURE_REASONS
+    assert (
+        "password_login_disabled"
+        in audit_envelope.CLOSED_VALUE_KEYS[SIGN_IN_FAILED_ACTION]["reason"]
+    )
 
 
 # --- email sign-up in all three readers ---------------------------------------------

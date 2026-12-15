@@ -309,6 +309,12 @@ async def lifespan(app: FastAPI):
 
     await stop_usage_writer(timeout=5.0)
 
+    # Wait briefly for this worker's pending sign-in rows (#3164); they use
+    # Redis and the database, both closed below.
+    from services.sign_in_records import stop_writes
+
+    await stop_writes(timeout=5.0)
+
     # Stop this worker's MCP session cleanup loop (#1980).
     cleanup_task = getattr(app.state, "mcp_session_cleanup_task", None)
     if cleanup_task is not None and not cleanup_task.done():
@@ -398,6 +404,13 @@ openapi_tags = [
     {
         "name": "me-oauth",
         "description": "Refresh the current user's OAuth-backed session credentials",
+    },
+    {
+        "name": "me-sign-ins",
+        "description": (
+            "The signed-in user's own recent sign-ins (Issue #3164): successes, "
+            "failed attempts per window, lockouts. Browser session only."
+        ),
     },
     {
         "name": "me-terms",
@@ -1000,6 +1013,7 @@ from api.routes import (  # noqa: E402
     me_account,  # Issue #360: GDPR right-to-erasure self-service endpoints
     me_oauth,  # Issue #515: manual IdP refresh endpoint
     me_oauth_grants,  # Issue #2129: authorized OAuth apps and their default context
+    me_sign_ins,  # Issue #3164: the caller's own recent sign-ins
     me_terms,  # Issue #1665: terms-of-service re-acceptance
     me_workspace_slots,  # Issue #2918: the owner's workspace slots (experimental)
     me_workspaces,  # #2793: identity-only membership and effective access inspection
@@ -1069,6 +1083,9 @@ app.include_router(me_oauth.router, prefix="/api/v1")
 
 # Authorized OAuth apps and their MCP default context (Issue #2129)
 app.include_router(me_oauth_grants.router, prefix="/api/v1")
+
+# The caller's own recent sign-ins (Issue #3164)
+app.include_router(me_sign_ins.router, prefix="/api/v1")
 
 # Terms-of-service re-acceptance (Issue #1665)
 app.include_router(me_terms.router, prefix="/api/v1")

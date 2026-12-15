@@ -559,6 +559,8 @@ async def clear_user_rate_limits(user_id: str) -> int:
         [
             f"rate_limit:user:{user_id}:*",
             f"quota:user:{user_id}:*",
+            # #3164: the coalescing counters of the account's failed sign-ins.
+            f"sign_in_audit:*:user:{user_id}:*",
         ],
         log_event="user_rate_limits_cleared",
         user_id=user_id,

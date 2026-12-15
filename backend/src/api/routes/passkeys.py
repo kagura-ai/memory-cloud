@@ -55,6 +55,7 @@ from config.settings import get_settings
 from db.base import get_db
 from db.redis import get_redis_client, increment_counter
 from models.auth import AuditLog, User, UserOAuthProvider, WebAuthnCredential
+from services import sign_in_records
 from services.known_device_service import note_browser_sign_in
 from services.password_account_service import credential_fingerprint
 from services.security_notification_service import SecurityEvent, schedule_security_notification
@@ -203,6 +204,15 @@ async def _registration_state(db: AsyncSession, user: User, keys: list[WebAuthnC
     return hashlib.sha256(json.dumps(state).encode()).hexdigest()
 
 
+class _AttemptSeen:
+    """What an assertion revealed before it was refused (#3164): for its row."""
+
+    def __init__(self) -> None:
+        self.user_id: str | None = None
+        self.credential_id: str | None = None
+        self.attempt = 0
+
+
 async def _assertion(
     db: AsyncSession,
     raw: dict[str, Any],
@@ -211,7 +221,9 @@ async def _assertion(
     owner: str | None = None,
     excluding: UUID | None = None,
     count_attempt: bool = True,
+    seen: _AttemptSeen | None = None,
 ) -> tuple[User, WebAuthnCredential]:
+    seen = seen or _AttemptSeen()
     try:
         credential = parse_authentication_credential_json(raw)
         if not 1 <= len(credential.raw_id) <= 1023:
@@ -220,11 +232,13 @@ async def _assertion(
             raise AuthenticationError("Cross-origin passkey assertions are not accepted")
     except (ValueError, TypeError, WebAuthnException, KeyError) as exc:
         raise AuthenticationError("Invalid passkey") from exc
+    seen.credential_id = credential.raw_id.hex()
     query = select(WebAuthnCredential).where(WebAuthnCredential.credential_id == credential.raw_id)
     # Always lock parent before credential, like removal and account erasure.
     user_id = await db.scalar(query.with_only_columns(WebAuthnCredential.user_id))
     if not user_id or (owner is not None and owner != user_id):
         raise AuthenticationError("Invalid passkey")
+    seen.user_id = user_id
     user = await _owner(db, user_id)
     key = await db.scalar(query.with_for_update())
     if (
@@ -242,7 +256,7 @@ async def _assertion(
     # a password sign-in has already taken one from that budget instead
     # (``count_attempt=False``), so a password holder cannot spend this one.
     if count_attempt:
-        await _reserve_sign_in_attempt(user_id)
+        seen.attempt = await _reserve_sign_in_attempt(user_id)
     rp, origins = _rp()
     try:
         verified = verify_authentication_response(
@@ -266,7 +280,7 @@ async def _assertion(
     return user, key
 
 
-async def _reserve_sign_in_attempt(user_id: str) -> None:
+async def _reserve_sign_in_attempt(user_id: str) -> int:
     """Take one passkey attempt before the assertion is checked (one INCR).
 
     Args:
@@ -274,10 +288,15 @@ async def _reserve_sign_in_attempt(user_id: str) -> None:
 
     Raises:
         RateLimitError: When the account's passkey attempts in this window are spent.
+
+    Returns:
+        The attempts counted in this window, this one included.
     """
     key = _SIGN_IN_KEY.format(user_id=user_id)
-    if await increment_counter(key, ttl=_TTL) > _SIGN_IN_ATTEMPTS:
+    attempt = await increment_counter(key, ttl=_TTL)
+    if attempt > _SIGN_IN_ATTEMPTS:
         raise RateLimitError("Too many passkey sign-in attempts", retry_after=_TTL)
+    return attempt
 
 
 async def _clear_sign_in_attempts(user_id: str) -> None:
@@ -535,7 +554,12 @@ async def authenticate_verify(
     if not binding or not auth._session_manager:
         raise AuthenticationError("Invalid passkey sign-in")
     challenge = await _consume(body.challenge, binding)
-    account, _ = await _assertion(db, body.credential, challenge)
+    seen = _AttemptSeen()
+    try:
+        account, _ = await _assertion(db, body.credential, challenge, seen=seen)
+    except AuthenticationError:
+        await _record_passkey_refusal(request, seen)
+        raise
     # Write the session while the credential and user are still locked. Removing
     # a credential cannot race an in-flight assertion into creating a later session.
     sid = await auth._create_password_session(
@@ -563,7 +587,27 @@ async def authenticate_verify(
     except Exception:
         await asyncio.to_thread(auth._session_manager.delete_session, sid)
         raise
+    await sign_in_records.record_success(request, user_id=account.user_id, method="passkey")
     return {"redirect_url": auth._safe_redirect_url(return_to)}
+
+
+async def _record_passkey_refusal(request: Request, seen: _AttemptSeen) -> None:
+    """Record a refused passkey sign-in (#3164).
+
+    The account when the credential is one of its keys (and the lockout row
+    on the attempt that spent its passkey budget); otherwise a keyed hash of
+    the presented credential ID. An assertion that could not be parsed names
+    nothing: one anonymous row per window.
+    """
+    await sign_in_records.record_failure(
+        request,
+        method="passkey",
+        reason="invalid_passkey",
+        user_id=seen.user_id,
+        identifier=None if seen.user_id else seen.credential_id,
+    )
+    if seen.user_id and seen.attempt == _SIGN_IN_ATTEMPTS:
+        await sign_in_records.record_lockout(request, method="passkey", user_id=seen.user_id)
 
 
 def _step_key(*parts: str) -> str:
@@ -644,6 +688,7 @@ async def second_step_verify(
     attempt = await asyncio.to_thread(auth._reserve_login_attempt, auth._account_rate_key(user_id))
     verified = await asyncio.to_thread(auth._take_pending_fingerprint, token)
     accepted_terms = await asyncio.to_thread(auth._take_mfa_accepted_terms, token)
+    changed = False
     try:
         binding = _step_key("challenge", token, user_id)
         expected = await _consume(body.challenge, binding, _MFA_STATE)
@@ -655,9 +700,17 @@ async def second_step_verify(
         # the session written below.
         current = credential_fingerprint(account.password_hash, account.mfa_generation)
         if current is None or not hmac.compare_digest(current, verified):
+            changed = True
             raise AuthenticationError("Password changed since the first step")
     except AuthenticationError:
         await db.rollback()
+        await auth.record_second_factor_refusal(
+            request,
+            user_id,
+            attempt,
+            method="password_passkey",
+            reason="password_changed" if changed else "invalid_passkey",
+        )
         auth._refuse_second_factor(
             user_id, token, request, attempt, "Passkey not accepted. Please sign in again."
         )
@@ -689,6 +742,9 @@ async def second_step_verify(
     except BaseException:
         auth._session_manager.delete_session(sid)
         raise
+    await sign_in_records.record_success(
+        request, user_id=account.user_id, method="password_passkey"
+    )
     return {"redirect_url": auth._safe_redirect_url(return_to)}
 
 

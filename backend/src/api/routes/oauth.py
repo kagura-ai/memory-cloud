@@ -103,6 +103,7 @@ from db.redis import increment_counter
 from models.api_base import TZAwareBaseModel
 from models.auth import OAuth2Client, OAuth2DeviceCode, OAuth2Token, User, generate_user_code
 from models.schemas import TokenIntrospectionResponse
+from services import sign_in_records
 from services.security_notification_service import (
     SecurityEvent,
     is_new_client_authorization,
@@ -3610,15 +3611,34 @@ async def device_confirm(
         refuse_gated_request(request)
         raise AuthenticationError("Authentication required")
 
-    status_str, device_user_id, client_id = await _run_sync(
-        partial(
-            _confirm_device_sync,
-            user_id=user.get("user_id") or user.get("sub"),
-            session_id=user.get("session_id"),
-            user_code=body.user_code,
-            approve=body.approve,
+    session_user_id = user.get("user_id") or user.get("sub")
+    try:
+        status_str, device_user_id, client_id = await _run_sync(
+            partial(
+                _confirm_device_sync,
+                user_id=session_user_id,
+                session_id=user.get("session_id"),
+                user_code=body.user_code,
+                approve=body.approve,
+            )
         )
-    )
+    except HTTPException as exc:
+        # #3164: an unknown, expired or already decided code (404 / 409).
+        if exc.status_code in (status.HTTP_404_NOT_FOUND, status.HTTP_409_CONFLICT):
+            await sign_in_records.record_failure(
+                request, method="device_flow", reason="invalid_user_code", user_id=session_user_id
+            )
+        raise
+
+    # #3164: the approval signs the device in; a denial is a refused one.
+    if status_str == "approved" and device_user_id:
+        await sign_in_records.record_success(
+            request, user_id=device_user_id, method="device_flow", client_id=client_id
+        )
+    elif status_str == "denied":
+        await sign_in_records.record_failure(
+            request, method="device_flow", reason="denied", user_id=session_user_id
+        )
 
     if status_str == "approved" and device_user_id:
         schedule_security_notification(
