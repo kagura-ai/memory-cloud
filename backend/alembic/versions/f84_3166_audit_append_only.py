@@ -95,9 +95,8 @@ HISTORY_ERASURE_COLUMNS = ("actor_user_id", "subject_user_id", "context_owner_id
 HISTORY_MEMBER_COLUMN = "target_id"
 HISTORY_MEMBER_TARGET_TYPE = "member"
 
-_AUDIT_IMMUTABLE_ORDER = ("id", "action", "created_at", "old_value_hash", "new_value_hash")
-_OLD_ROW = ", ".join(f"OLD.{c}" for c in _AUDIT_IMMUTABLE_ORDER)
-_NEW_ROW = ", ".join(f"NEW.{c}" for c in _AUDIT_IMMUTABLE_ORDER)
+_OLD_ROW = ", ".join(f"OLD.{c}" for c in sorted(AUDIT_LOGS_IMMUTABLE))
+_NEW_ROW = ", ".join(f"NEW.{c}" for c in sorted(AUDIT_LOGS_IMMUTABLE))
 _NULL_ONLY = "\n               OR ".join(
     f"(NEW.{c} IS NOT NULL AND NEW.{c} IS DISTINCT FROM OLD.{c})"
     for c in sorted(AUDIT_LOGS_NULL_ONLY)
