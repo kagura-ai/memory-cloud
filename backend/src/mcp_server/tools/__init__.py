@@ -28,6 +28,7 @@ from mcp_server.tools._helpers import (
     _error_response,
     _format_validation_error,
     _resolve_context_id,
+    deferred_tool_usage,
     reset_mcp_capacity_policy,
     reset_mcp_charge_workspace,
     set_mcp_capacity_policy,
@@ -634,6 +635,9 @@ async def execute_tool_call(
     pointers to other tools are dropped last (``scrub_google_reply``).
 
     #3165: each call starts with its access-event deny row unclaimed.
+
+    #3190: the usage rows its handler logs are written when the handler has
+    returned (``deferred_tool_usage``).
     """
     from mcp_server.tools._google_profile import google_mode_active, scrub_google_reply
     from services.memory_access_event_writer import reset_request_deny_claim
@@ -642,7 +646,11 @@ async def execute_tool_call(
     # JSON-RPC batch runs several calls in one HTTP request and one task, so
     # the per-request reset in the MCP authentication is not enough.
     reset_request_deny_claim()
-    result = await _execute_tool_call(tool_name, arguments, user_id, workspace_id)
+    # #3190: the usage rows the handler logs are written after it returns,
+    # once its session has given its connection back, so a call never holds
+    # one pooled connection while it waits for a second.
+    async with deferred_tool_usage():
+        result = await _execute_tool_call(tool_name, arguments, user_id, workspace_id)
     if google_mode_active():
         return scrub_google_reply(tool_name, result)
     return result

@@ -253,6 +253,10 @@ async def handle_bootstrap(
             # whole into what the headroom leaves of its quarter, so the two
             # server notices together never take more than a quarter.
             deliver_notices = notice_delivery_allowed(user_id)
+            # #3190: end the read transaction first (nothing was written; the
+            # context stays loaded), so the call does not hold this session's
+            # connection while the headroom session waits for one.
+            await db.commit()
             async with isolated_session(db) as headroom_db:
                 headroom = await _plan_headroom_field(
                     headroom_db, context, workspace_id, throttle=False
@@ -286,6 +290,13 @@ async def handle_bootstrap(
                 operation_name="bootstrap",
             )
             await _log_tool_usage(db, user_id, "bootstrap", start, 200, context_id, workspace_id)
+            # #3190: the claim opens a session of its own when there is
+            # something to claim. The lanes are done and nothing below reads
+            # this session: end its transaction first (the close would roll it
+            # back too), so the claim's connection is not waited for while
+            # this one is held.
+            if notices:
+                await db.rollback()
             # #2762: the claim is the last fallible step; only what it returns
             # is placed (right after ``status``), and a failure places nothing.
             notices = await claim_notices(db, user_id, notices, workspace_id=notice_workspace_id)

@@ -7,8 +7,10 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Coroutine
+from collections.abc import AsyncIterator, Coroutine
+from contextlib import aclosing, asynccontextmanager
 from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -1122,6 +1124,130 @@ def _viewer_read_only_response(operation: str, *, your_role: str = "viewer") -> 
 # ============================================================================
 
 
+@dataclass(frozen=True)
+class _ToolUsageRow:
+    """One usage row, its values fixed when the handler logged it (#3190)."""
+
+    user_id: str
+    tool_name: str
+    status_code: int
+    response_time_ms: int
+    context_id: str | None
+    workspace_id: str | None
+    attributed_context_ids: tuple[UUID, ...]
+
+
+class _DeferredToolUsage:
+    """The usage rows of one tool call, written once its handler has returned.
+
+    ``closed`` is set when the rows are written: a row logged after that (a
+    task the handler left running) is written at once instead.
+    """
+
+    __slots__ = ("closed", "rows")
+
+    def __init__(self) -> None:
+        self.rows: list[_ToolUsageRow] = []
+        self.closed = False
+
+
+# #3190: the current tool call's usage rows. A list object, so the child tasks
+# of the call (``execute_with_timeout`` copies the context on Python 3.11) add
+# to the call's own.
+_deferred_tool_usage: ContextVar[_DeferredToolUsage | None] = ContextVar(
+    "mcp_deferred_tool_usage", default=None
+)
+
+
+@asynccontextmanager
+async def deferred_tool_usage() -> AsyncIterator[None]:
+    """Write the usage rows the block logs when it ends, on one session (#3190).
+
+    A handler holds its database session until it returns, and the usage row
+    needs a connection of its own (``log_usage`` commits, and on a foreign-key
+    failure rolls back, which must not touch the handler's transaction). Written
+    from inside the handler, every call held one pooled connection while it
+    waited for a second: about as many concurrent calls as the pool holds took
+    every connection and each waited for the pool timeout. ``execute_tool_call``
+    runs the handler in this block, so the rows are written after the handler
+    has given its connection back, whether it returned, failed or was
+    cancelled; the values (status, latency, workspace) are the ones fixed when
+    the handler logged. Outside the block :func:`_log_tool_usage` writes at once.
+    """
+    pending = _DeferredToolUsage()
+    token = _deferred_tool_usage.set(pending)
+    try:
+        yield
+    finally:
+        _deferred_tool_usage.reset(token)
+        pending.closed = True
+        if pending.rows:
+            await _write_tool_usage_rows(pending.rows)
+
+
+async def _write_tool_usage_rows(rows: list[_ToolUsageRow]) -> None:
+    """Write usage rows (and their #1228 attribution rows) on one fresh session.
+
+    Never raises: a failed row is logged and the next one still written.
+    """
+    from db.base import get_db
+    from utils.usage_logger import log_usage
+
+    try:
+        # Its own session: log_usage() commits, and rolls back on a
+        # foreign-key failure, neither of which may touch a handler's
+        # transaction.
+        async with aclosing(get_db()) as sessions:
+            async for log_db in sessions:
+                for row in rows:
+                    try:
+                        await _write_tool_usage_row(log_db, row, log_usage)
+                    except Exception as e:
+                        await log_db.rollback()
+                        logger.warning(
+                            "tool_usage_log_failed: tool=%s error=%s", row.tool_name, str(e)
+                        )
+                break
+    except Exception as e:
+        logger.warning(
+            "tool_usage_log_failed: tool=%s error=%s",
+            ",".join(row.tool_name for row in rows),
+            str(e),
+        )
+
+
+async def _write_tool_usage_row(log_db: "AsyncSession", row: _ToolUsageRow, log_usage: Any) -> None:
+    billable_row_written = await log_usage(
+        db=log_db,
+        user_id=row.user_id,
+        endpoint=f"mcp:{row.tool_name}",
+        method="MCP",
+        status_code=row.status_code,
+        response_time_ms=row.response_time_ms,
+        context_id=row.context_id,
+        workspace_id=row.workspace_id,
+    )
+    # #1228: attribution rows only make sense alongside the billable row —
+    # log_usage swallows its own failure, and writing the secondaries without
+    # the primary would count reads on the listed contexts while the
+    # primary's read stays invisible.
+    if billable_row_written and row.attributed_context_ids:
+        from models.auth import ContextReadAttribution
+        from utils.datetime import utcnow
+
+        now = utcnow()
+        for cid in row.attributed_context_ids:
+            log_db.add(
+                ContextReadAttribution(
+                    user_id=row.user_id,
+                    context_id=cid,
+                    endpoint=f"mcp:{row.tool_name}",
+                    created_at=now,
+                )
+            )
+        await log_db.commit()
+
+
 async def _log_tool_usage(
     db: "AsyncSession",
     user_id: str,
@@ -1135,8 +1261,13 @@ async def _log_tool_usage(
 ) -> None:
     """Log tool usage metrics.
 
+    Inside a tool call (:func:`deferred_tool_usage`, which ``execute_tool_call``
+    opens) the row is queued and written after the handler has released its
+    session (#3190); elsewhere it is written at once on a session of its own.
+    ``db`` (the handler's session) is never written to.
+
     Args:
-        db: Database session
+        db: The handler's database session (unused; kept for the call sites)
         user_id: User ID
         tool_name: Tool name
         start_time: Start time from time.time()
@@ -1150,48 +1281,24 @@ async def _log_tool_usage(
             (quota, workspace analytics); the memory-health retrieval
             grading merges them into per-context read counts.
     """
-    from db.base import get_db
-    from utils.usage_logger import log_usage
-
     # #3001: the row goes where the call was charged (the rate limit read the
-    # same workspace), whatever the handler passes.
-    workspace_id = charged_workspace(workspace_id)
-    response_time_ms = int((time.time() - start_time) * 1000)
-    try:
-        # Use independent session: log_usage() calls db.commit() internally,
-        # which would prematurely commit the handler's transaction if shared.
-        async for log_db in get_db():
-            billable_row_written = await log_usage(
-                db=log_db,
-                user_id=user_id,
-                endpoint=f"mcp:{tool_name}",
-                method="MCP",
-                status_code=status_code,
-                response_time_ms=response_time_ms,
-                context_id=str(context_id) if context_id else None,
-                workspace_id=str(workspace_id) if workspace_id else None,
-            )
-            # #1228: attribution rows only make sense alongside the billable
-            # row — log_usage swallows its own failure, and writing the
-            # secondaries without the primary would count reads on the
-            # listed contexts while the primary's read stays invisible.
-            if billable_row_written and attributed_context_ids:
-                from models.auth import ContextReadAttribution
-                from utils.datetime import utcnow
-
-                now = utcnow()
-                for cid in attributed_context_ids:
-                    log_db.add(
-                        ContextReadAttribution(
-                            user_id=user_id,
-                            context_id=cid,
-                            endpoint=f"mcp:{tool_name}",
-                            created_at=now,
-                        )
-                    )
-                await log_db.commit()
-    except Exception as e:
-        logger.warning("tool_usage_log_failed: tool=%s error=%s", tool_name, str(e))
+    # same workspace), whatever the handler passes. Read now: the charge
+    # workspace is reset when the call ends, before a deferred row is written.
+    charged = charged_workspace(workspace_id)
+    row = _ToolUsageRow(
+        user_id=user_id,
+        tool_name=tool_name,
+        status_code=status_code,
+        response_time_ms=int((time.time() - start_time) * 1000),
+        context_id=str(context_id) if context_id else None,
+        workspace_id=str(charged) if charged else None,
+        attributed_context_ids=tuple(attributed_context_ids or ()),
+    )
+    pending = _deferred_tool_usage.get()
+    if pending is not None and not pending.closed:
+        pending.rows.append(row)
+        return
+    await _write_tool_usage_rows([row])
 
 
 def lane_row(context: Any, count: int, start: float) -> dict[str, Any]:
