@@ -19,6 +19,7 @@ import re
 import time
 from datetime import datetime, timedelta
 from functools import partial
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -35,6 +36,7 @@ from mcp_server.tools._helpers import (
     _resolve_context_for_read,
     _resolve_context_id,
     execute_with_timeout,
+    lane_row,
 )
 from utils.datetime import parse_iso8601_to_aware, to_naive_utc, utcnow
 from utils.response_budget import (
@@ -173,6 +175,22 @@ _FULL_TOO_SMALL_HELP = (
 )
 
 
+def bootstrap_component_counts(envelope: dict[str, Any]) -> dict[str, int]:
+    """``pinned_count`` / ``upcoming_count`` / ``changes_count``: the items each
+    component of a session-start envelope returned (#3165). A component that
+    was not asked for has no count; a failed one counts 0."""
+    from services.session_bootstrap_service import COMPONENT_ITEM_KEYS
+
+    components = envelope.get("components") or {}
+    counts: dict[str, int] = {}
+    for name, items_key in COMPONENT_ITEM_KEYS:
+        component = components.get(name)
+        if isinstance(component, dict):
+            items = component.get(items_key)
+            counts[f"{name}_count"] = len(items) if isinstance(items, list) else 0
+    return counts
+
+
 async def handle_bootstrap(
     args: dict[str, Any], user_id: str, workspace_id: UUID | None
 ) -> list[TextContent]:
@@ -220,6 +238,11 @@ async def handle_bootstrap(
             # Read before any lane runs: the guardrails read and the lanes roll
             # the session back when they fail, which expires this instance.
             context_fields = _context_response_fields(context)
+            # #3165: the scalars the access-event row needs, read before a lane
+            # can expire the instance.
+            context_lane = SimpleNamespace(
+                id=context.id, workspace_id=context.workspace_id, is_private=context.is_private
+            )
             # #2800: the plan a targeted service notice is matched against is
             # that of the context's workspace, never the handler's
             # ``workspace_id`` (a session / OAuth / global-key caller's current
@@ -276,6 +299,20 @@ async def handle_bootstrap(
             envelope = place_notices(envelope, notices)
             envelope.update(context_fields)
             envelope.update(headroom)
+            # #3165 (§4.3): one access-event row for the session start, with the
+            # counts its components returned. The pinned lane writes its own
+            # load_pinned row; upcoming and changes are covered by this one.
+            from services.memory_access_event_writer import emit_read_success
+
+            counts = bootstrap_component_counts(envelope)
+            await emit_read_success(
+                "bootstrap",
+                user_id=user_id,
+                outcome="partial" if envelope.get("degraded") else "success",
+                lane="session_bootstrap",
+                extra=counts,
+                **lane_row(context_lane, sum(counts.values()), start),
+            )
             return [TextContent(type="text", text=_dumps(envelope))]
         except _ContextNotFoundError as e:
             await _log_tool_usage(db, user_id, "bootstrap", start, 404, context_id, workspace_id)

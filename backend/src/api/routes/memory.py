@@ -1329,6 +1329,7 @@ async def list_memories(
         # the unscoped "my memories" view (no context_id), and `None` for
         # shared contexts (all workspace members see every memory).
         owner_filter: str | None = user_id
+        context: Any = None
         if context_id is not None:
             # Raises 404 on non-existent context, non-member, or private-context
             # non-creator (CWE-639 uniform disclosure). Matches the graph routes.
@@ -1338,6 +1339,8 @@ async def list_memories(
                 key_workspace_id=user.get("api_key_workspace_id"),
                 # list: the cleanup surface stays usable under the lock
                 capacity=CapacityPolicy.ALLOWED,
+                # #3165: a refused list writes its access-event deny row.
+                operation="list",
             )
             owner_filter = user_id if context.is_private else None
 
@@ -1438,6 +1441,36 @@ async def list_memories(
             tag_filter_count=len(tags_normalized) if tags_normalized else 0,
             never_delivered=never_delivered is True,
         )
+
+        # #3165 (§4.3): the list's access-event row (people at ``all``, agents
+        # with the read-lane setting). ``q`` is recorded as given, never its
+        # text. Without a context the view spans every context the caller
+        # reaches: no context, the caller's scope.
+        from services.memory_access_event_writer import emit_read_success
+
+        list_extra = {"has_q": True} if q_normalized is not None else None
+        if context is not None:
+            await emit_read_success(
+                "list",
+                workspace_id=context.workspace_id,
+                user_id=user_id,
+                context_id=context.id,
+                context_private=bool(context.is_private),
+                result_count=len(memories),
+                lane="memory_list",
+                extra=list_extra,
+            )
+        else:
+            await emit_read_success(
+                "list",
+                workspace_id=None,
+                user_id=user_id,
+                context_id=None,
+                result_count=len(memories),
+                lane="memory_list_all",
+                extra=list_extra,
+                attribute_to_caller=True,
+            )
 
         return MemoryListResponse(memories=memory_items, total=total, has_more=has_more)
 

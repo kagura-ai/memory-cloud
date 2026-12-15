@@ -23,7 +23,9 @@ from mcp_server.tools._helpers import (
     _resolve_context_for_read,
     _resolve_context_id,
     execute_with_timeout,
+    lane_row,
 )
+from services.memory_access_event_writer import emit_read_success
 from services.memory_listing import (
     CHANGE_CURSOR_RESERVE,
     DEFAULT_LIMIT,
@@ -189,6 +191,8 @@ async def handle_list(
             if kept < len(page.rows) or page.has_more:
                 envelope["has_more"] = True
                 envelope["next_cursor"] = str(offset + kept)
+            # #3165 (§4.3): the lane's access-event row.
+            await emit_read_success("list", user_id=user_id, **lane_row(context, kept, start))
             return [TextContent(type="text", text=_dumps(envelope))]
         except _ContextNotFoundError as e:
             await _log_tool_usage(db, user_id, "list", start, 404, context_id, workspace_id)
@@ -367,6 +371,10 @@ async def handle_changes_since(
                 envelope["count"] = kept
                 envelope["has_more"] = True
                 envelope["next_cursor"] = encode_change_cursor(page.changes[kept - 1])
+            # #3165 (§4.3): the lane's access-event row.
+            await emit_read_success(
+                "changes_since", user_id=user_id, **lane_row(context, kept, start)
+            )
             return [TextContent(type="text", text=_dumps(envelope))]
         except _ContextNotFoundError as e:
             await _log_tool_usage(

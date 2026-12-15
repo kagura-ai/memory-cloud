@@ -4,6 +4,7 @@ Provides endpoints for Neural Memory graph statistics and visualization.
 Issue #46 Phase 5 - Rich Memory Overview
 """
 
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -278,6 +279,22 @@ async def get_graph_stats(
         raise InternalError("Failed to retrieve graph statistics") from e
 
 
+async def _emit_graph_row(user_id: str, context: Any, node_count: int) -> None:
+    """The graph read's access-event row (#3165, §4.3): a ``list`` with the
+    ``graph`` lane and the number of nodes returned (summaries, no ids)."""
+    from services.memory_access_event_writer import emit_read_success
+
+    await emit_read_success(
+        "list",
+        workspace_id=context.workspace_id,
+        user_id=user_id,
+        context_id=context.id,
+        context_private=bool(context.is_private),
+        result_count=node_count,
+        lane="graph",
+    )
+
+
 @router.get("/data", response_model=GraphDataResponse)
 async def get_graph_data(
     user: SessionUser,
@@ -306,7 +323,11 @@ async def get_graph_data(
         # #1941/#1948: the graph is memory content (MCP list_edges / create_edge
         # are blocked too); refused on a workspace over its Free capacity.
         context = await PermissionService(db).resolve_context_for_workspace_read(
-            user_id=user_id, context_id=context_id, capacity=CapacityPolicy.BLOCKED
+            user_id=user_id,
+            context_id=context_id,
+            capacity=CapacityPolicy.BLOCKED,
+            # #3165: a refused graph read writes its access-event deny row.
+            operation="list",
         )
         workspace_id = str(context.workspace_id)
         str_context_id = str(context.id)
@@ -373,6 +394,7 @@ async def get_graph_data(
                 for edge in all_edges
                 if str(edge.src_id) in visible_node_ids and str(edge.dst_id) in visible_node_ids
             ]
+            await _emit_graph_row(user_id, context, 0)
             return GraphDataResponse(
                 nodes=[],
                 edges=[],
@@ -444,6 +466,7 @@ async def get_graph_data(
             "filtered_edges": len(edges),
         }
 
+        await _emit_graph_row(user_id, context, len(nodes))
         logger.info(
             "graph_data_retrieved",
             user_id=user_id,
