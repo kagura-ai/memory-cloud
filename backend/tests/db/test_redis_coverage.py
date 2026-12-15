@@ -567,5 +567,33 @@ class TestClearUserRateLimits:
     async def test_zero_when_no_counters(self, fake_redis):
         assert await clear_user_rate_limits("clean") == 0
 
+    async def test_clears_the_sign_in_record_counters_of_the_account(
+        self, fake_redis, sign_in_sink, monkeypatch
+    ):
+        """#3164: the keys the sign-in records write, through their real Redis seams."""
+        from types import SimpleNamespace
+
+        from services import sign_in_records
+
+        for name in ("_incr", "_get", "_set", "_claim", "_release"):
+            monkeypatch.setattr(sign_in_records, name, sign_in_sink.real[name])
+        request = SimpleNamespace(client=None, headers={})
+        for user_id in ("erased", "kept"):
+            for _ in range(2):
+                await sign_in_records.record_failure(
+                    request, method="password", reason="invalid_credentials", user_id=user_id
+                )
+        await sign_in_records.record_failure(
+            request, method="password", reason="invalid_credentials", identifier="someone"
+        )
+        before = set(await fake_redis.keys("sign_in_audit:*"))
+        erased = {k for k in before if ":user:erased:" in k}
+        # The window's counter and its row key.
+        assert len(erased) == 2
+
+        assert await clear_user_rate_limits("erased") == 2
+
+        assert set(await fake_redis.keys("sign_in_audit:*")) == before - erased
+
     async def test_returns_zero_on_error(self, boom_redis):
         assert await clear_user_rate_limits("u") == 0

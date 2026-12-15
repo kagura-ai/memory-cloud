@@ -197,6 +197,19 @@ Start with `remember`, `recall`, and `reference`. Session tools such as `bootstr
 
 The default `/mcp` endpoint lists the core tools. Add `?profile=full` for the full catalog, or `?add_tools=explore` for graph exploration. Tool visibility and access permissions are separate; workspace and context roles still apply. See [tool profiles and roles](docs/mcp-tools.md#tool-profiles).
 
+#### What the tools can change
+
+Most tools only read or add memories. The ones below can delete data, overwrite it, publish a context or connect an outside system, or change who has access. Every tool's definition carries the standard MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), so a client can ask you before it runs one. Workspace and context roles still decide who may call each tool. The full table is in [`_annotations.py`](backend/src/mcp_server/tools/_annotations.py); the tools themselves are described in [MCP Tools](docs/mcp-tools.md).
+
+| Effect | Tools | What happens |
+|---|---|---|
+| **Delete** | `forget`, `delete_context`, `delete_file`, `delete_edge`, `delete_agent`, `merge_contexts` (with `delete_source=true`), `ingest_events` (delete events), `rollback_session`, `rollback_sleep_run` | Removes memories, a whole context with its memories, files, links between memories or an agent, or undoes earlier writes. Deleted memories are kept for a retention period before they are purged. |
+| **Overwrite** | `update_memory`, `update_context`, `update_search_config`, `create_edge` / `update_edge`, `set_state`, `update_agent`, `secret_put`, `ingest_events` (upserts) | Replaces stored values: a memory's text or fields, a context's settings, search settings, a link's type or weight, an agent's state or record, a stored secret. `recall` and `get_agent_bootstrap` also adjust the memory graph's link weights as a side effect of searching. |
+| **Publish or connect outside** | `update_context` (`is_public`), `setup_resource`, `setup_connector` | `is_public` makes a context readable by anyone through its public read-only endpoint. `setup_resource` creates a public context and a token an outside system uses to write documents into it. `setup_connector` connects a chat platform (Slack, Discord or Microsoft Teams) by storing its OAuth tokens for a chat worker that reads the channels it is added to. |
+| **Change access** | `register_agent`, `bind_agent_context`, `update_agent_binding`, `unbind_agent_context`, `secret_register_pubkey`, `secret_put` (grants), `secret_revoke_grant` | Creates agent identities, sets which contexts an agent key can reach, registers a public key for receiving secrets, and grants or revokes access to a stored secret (`secret_put` revokes grants not listed). |
+
+No tool makes payments or sends email.
+
 ### Getting started with Claude Code
 
 Once MCP is connected, the optional plugin adds guided session and memory workflows. In Claude Code:

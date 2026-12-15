@@ -188,9 +188,10 @@ Session lifecycle (`initialize`, created, terminated, re-adopted, ended by
 `mcp_guardrail_digest_served` / `mcp_guardrails_param_ignored` (on
 `initialize` and `server/discover`) and `mcp_tool_profile_names_ignored` (a
 `?tools=` value naming an unknown tool). For incident tracing, agent-bound requests leave an append-only
-`memory_access_events` row (user, principal type, API key prefix, agent,
-context, operation, outcome; see
-[memory_access_events retention](ops/memory-access-events-retention.md)), and
+`memory_access_events` row (user, principal type, API key prefix (on rows
+written from v0.203.0), agent, context, operation, outcome; see
+[memory_access_events retention](ops/memory-access-events-retention.md) and
+[Audit trails](ops/audit-trails.md)), and
 `api_keys.last_used_at` shows when each API key was last used (written at most
 once per `API_KEY_LAST_USED_THROTTLE_SECONDS`, default 60). OAuth and
 session-cookie requests have no per-request row; set `LOG_LEVEL=debug` in
@@ -452,6 +453,91 @@ keeps working while its key is in `API_KEY_SECRET_PREVIOUS`; once that key is
 removed, the link still answers but does nothing, and the person turns the
 emails off in account settings instead.
 
+## Access events for people (Issue #3165)
+
+`memory_access_events` always records the memory operations of agent-bound API
+keys. `MEMORY_ACCESS_EVENTS_PEOPLE` adds people: requests made with a browser
+session, an OAuth token or a plain API key.
+
+| Value | Recorded for people |
+|---|---|
+| `off` (default) | Nothing |
+| `denies` | Every refused operation (one row per refused request) and every completed context export |
+| `all` | Every memory operation: recall, reference, list, changes, time and location lanes, explore, session start, pinned and guardrail loads, the REST list and graph, writes, feedback, exports, and refusals |
+
+A row holds identifiers only: the account id, the principal type, the key's
+public id and prefix or the OAuth client, a keyed hash of the browser session
+(never the cookie), the workspace, the operation, the outcome and, on a deny,
+the ids the caller sent. Memory content, summaries, query text, addresses, IP
+addresses and user agents are never stored. Account erasure pseudonymizes the
+account id and clears the session hash.
+
+- **A private `AUDIT_HMAC_KEY` is required.** Any value other than `off` refuses
+  startup while `AUDIT_HMAC_KEY` is a shipped placeholder, in every environment,
+  not only production (the default key is public). Moving an existing
+  deployment off the default key has the side effects listed under
+  [Production secrets](#production-secrets-issue-2225). Rotating the key later
+  breaks the link between session hashes written before and after it.
+- **When to set it.** Set it after every API process runs this release (after
+  the blue/green switch). Values are matched exactly: an unknown, empty or
+  differently cased value refuses startup. A release that adds a level refuses
+  to start under an older build that does not know it, so set `off` or `denies`
+  before rolling back past such a release.
+- **Tell your users.** Refused requests and exports by members are recorded at
+  `denies`, and every read and write at `all`; a later release lets workspace
+  owners and admins read them. Say so in your terms or member notice before
+  enabling either level.
+- **Which workspace a row lands in.** A refused request is recorded in the
+  caller's scope, never the target's: the workspace of a workspace-scoped key,
+  else the workspace an MCP connection is bound to (URL, key or default
+  context), else the account's current workspace. An account that is a member
+  of several workspaces and refuses an id of workspace B while its scope is A
+  is recorded in A (with the id it sent, which only the system-admin reader,
+  `GET /api/v1/admin/access-events`, shows).
+- **Growth.** Deny rows cannot be deleted (the table is append-only), so they
+  are capped at 60 per account per minute and API process; the cap is per
+  process, so the effective cap is that times the number of API workers. Before
+  enabling, follow the `denies` addendum in
+  [memory_access_events retention](ops/memory-access-events-retention.md).
+- **Lost rows.** Each row is written on a second pooled connection within
+  0.5 s. A row that fails or misses that deadline is dropped with the ERROR
+  line `memory_access_event_write_failed`; alert on it. At `denies` only
+  refusals and exports write, so the pool (`DB_POOL_SIZE` /
+  `DB_MAX_OVERFLOW` / `DB_POOL_TIMEOUT`) needs no change. At `all` every
+  audited operation holds a second connection for its write: raise
+  `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` so concurrent memory requests fit twice,
+  or rows are dropped at the deadline when the pool runs short.
+- **`all` needs the account index.** Migration `f86_3165_mae_user_idx` builds
+  `idx_mae_user_occurred` concurrently; account erasure pseudonymizes an
+  account's rows by account id, and without the index that UPDATE scans the
+  table inside the erasure transaction. Do not set `all` on a database where
+  `alembic current` is older than that revision. Before enabling `all`, follow
+  the `all` addendum in
+  [memory_access_events retention](ops/memory-access-events-retention.md).
+- **Rolling back past `all`.** A build that knows only `off|denies` refuses to
+  start with `all`: set `denies` (or unset the variable) before rolling back.
+- **`local:` accounts.** An admin created with the CLI has the account id
+  `local:<login ID>`, and that id is stored on its rows as issued. Use a
+  role-like login ID (`ops-admin`), not a person's name or address.
+
+### Read-lane rows for agents (`MEMORY_ACCESS_EVENTS_AGENT_READ_LANES`)
+
+Agent-bound keys are always recorded for recall, reference, pinned and guardrail
+loads, `get_agent_bootstrap`, writes, exports and refusals. The lanes recorded for
+people at `all` (list, changes, time and location lanes, explore, session start,
+the REST list and graph) are recorded for agents only with
+`MEMORY_ACCESS_EVENTS_AGENT_READ_LANES=true` (default `false`): an agent that polls
+`changes_since` or `list` adds one row per poll. Before turning it on, follow the
+agent-lane addendum in
+[memory_access_events retention](ops/memory-access-events-retention.md). Lane
+rows carry no query hash, so this setting does not require a non-default
+`AUDIT_HMAC_KEY` (the people levels do).
+
+Workspace owners and admins read the rows with
+`GET /api/v1/workspaces/{workspace_id}/access-events`, system admins with
+`GET /api/v1/admin/access-events`; see
+[Audit trails](ops/audit-trails.md#memory_access_events).
+
 ## Frontend Environment Variables
 
 Copy `frontend/.env.example` to `frontend/.env.local` and configure:
@@ -480,7 +566,7 @@ does not set it behaves exactly as before.
 | Mode | Who reaches the admin routes | Web UI |
 |---|---|---|
 | `session` (default) | A signed-in user whose `users.role` is `admin` (as before). | Admin menu and `/admin/*` pages for system admins. |
-| `off` | Nobody. Every admin route answers `404` with the body an unknown path gets, before any session, API key or header is read; the admin operations are left out of `/openapi.json`, `/docs`, `/redoc`. | Admin menu hidden; `/admin/*` renders "not found". |
+| `off` | Nobody. Every admin route answers `404` with the body an unknown path gets, before any session, API key or header is read; the admin operations are left out of `/openapi.json`, `/docs`, `/redoc`. The one exception is opt-in: with `AUDIT_READER_TOKEN` set, `GET /api/v1/audit/export` answers that token (and nothing else); see [Audit export over HTTP](#audit-export-over-http). | Admin menu hidden; `/admin/*` renders "not found". |
 | `service` | Only an operator console presenting the service credential. Sessions are ignored (a cookie alone gets `401`). | Same as `off`: the console is the admin UI. |
 
 | Variable | Default | Effect |
@@ -1240,7 +1326,10 @@ scheduled targeted notice to **everyone** who opted in.
 ## Email + password sign-in (Issue #1678)
 
 Existing accounts can sign in with a verified email address and a password,
-in addition to Google / GitHub. **No endpoint creates an account**: new
+in addition to Google / GitHub. To switch password sign-in off altogether
+(`PASSWORD_LOGIN_ENABLED=false`), see
+[Turning password sign-in off](#turning-password-sign-in-off-issue-3162).
+**No endpoint creates an account**: new
 accounts still come from an OAuth sign-in (through the signup gate and beta
 invites) or the admin CLI, so this adds no way around a closed registration.
 
@@ -1278,19 +1367,39 @@ does not reset the counter, and the budget spent both endpoints answer `429` —
 only the completed sign-in clears it. A code that signed the account in is not
 accepted again, and the wrong code that spends the budget emails the account
 owner (a wrong password does not: anyone who knows a login ID can send one).
-Deployments that also rate-limit `/api/v1/auth/login` and
-`/api/v1/auth/mfa/verify` per client address at the reverse proxy may keep
-doing so; the API's counter is per account and ignores the client address.
+
+To require a second step for password sign-in, see
+[Requiring a second step for password sign-in](#requiring-a-second-step-for-password-sign-in-issue-3162).
+
+An account with MFA and a passkey can also finish that second step with the
+passkey (#3162): `POST /api/v1/auth/passkeys/mfa/options` and
+`POST /api/v1/auth/passkeys/mfa/verify`. This step draws on the same password
+budget, taken before the assertion is checked, and not on the passkey counter
+below: someone who has the password cannot spend the owner's passkey sign-ins
+with it, nor alternate between two counters. A refused passkey counts like a
+wrong code, ends the pending step, and the refusal that spends the budget
+emails the owner. A pending step completes once, by a code or by a passkey.
+The options request is also limited to five per pending step, and names no
+credential ID: the browser offers the passkeys it holds for this site, so the
+password alone does not tell anyone which credentials the account has. Picking
+another account's passkey there is refused like a wrong code.
+
+Deployments that also rate-limit `/api/v1/auth/login`,
+`/api/v1/auth/mfa/verify` and `/api/v1/auth/passkeys/mfa/verify` per client
+address at the reverse proxy may keep doing so; the API's counter is per
+account and ignores the client address.
 
 Passkey sign-ins (`POST /api/v1/auth/passkeys/authenticate/verify`) and the
 passkey proofs on the profile draw on a counter of their own,
 `webauthn_signin:<user_id>` in Redis: five assertions per account per five
 minutes, taken before the assertion is checked. Password and TOTP failures do
-not refuse a passkey sign-in, and a failed assertion does not count against the
-password budget; a completed passkey sign-in clears both counters. Since
-v0.148.0 this replaces the #2645 rule under which passkey assertions shared the
-password budget. The per-client limit on
-`POST /api/v1/auth/passkeys/authenticate/options` (60 per minute) is unchanged.
+not refuse a passkey sign-in, and a failed passkey sign-in does not count
+against the password budget; a completed passkey sign-in clears both counters.
+Since v0.148.0 this replaces the #2645 rule under which passkey assertions
+shared the password budget. The passkey second step above is the exception:
+it is part of a password sign-in and counts on the password budget. The
+per-client limit on `POST /api/v1/auth/passkeys/authenticate/options` (60 per
+minute) is unchanged, and `POST /api/v1/auth/passkeys/mfa/options` shares it.
 
 **Links and endpoints.**
 
@@ -1409,8 +1518,11 @@ Earlier releases let such an identity back in by the `users` row alone. After
 upgrading, list the accounts in that state and review their recent activity —
 `users.last_login_at`, the browsers in `user_known_devices`, and their
 `audit_logs` rows (`oauth_provider_unlinked`, `password_set`, and anything
-that follows the unlink: `oauth_provider_linked`, `api_key_created`,
-`password_changed`, role changes):
+that follows the unlink: `oauth_provider_linked`, `api_key_created` (an
+`audit_logs` row from v0.203.0; earlier releases only logged the
+`api_key_created` event), `password_changed`, role changes). A system admin
+reads them, IP address and user agent included, with
+`GET /api/v1/admin/audit-logs?user_id=<user_id>`; the SQL below does the same:
 
 ```sql
 -- OAuth-created accounts whose original identity has no provider row
@@ -1426,6 +1538,10 @@ ORDER BY u.last_login_at DESC NULLS LAST;
 SELECT first_seen, last_seen FROM user_known_devices WHERE user_id = '<user_id>' ORDER BY last_seen DESC;
 SELECT created_at, action, resource, ip_address FROM audit_logs WHERE user_id = '<user_id>' ORDER BY created_at DESC LIMIT 50;
 ```
+
+To keep a copy of the audit trails outside the database, export them as JSON
+lines with `python -m src.cli.audit_export` or `GET /api/v1/audit/export`; see
+[Audit trails: Export](ops/audit-trails.md#export).
 
 A sign-in dated after the `oauth_provider_unlinked` row that was not the
 owner's is a reason to reset the account's password (which signs it out
@@ -1468,11 +1584,275 @@ password reset (the emailed link or `python -m src.cli.reset_password`, choices
 sign-ins, which the owner connects again from Profile; "Disable MFA only" keeps
 them. The CLI prints how many providers it disconnected.
 
+With `REQUIRE_MFA_FOR_PASSWORD` on, a passkey counts as the second step of a
+password sign-in; see the next section. With `PASSWORD_LOGIN_ENABLED=false`
+the set-up-by-email path above is not offered; see
+[Turning password sign-in off](#turning-password-sign-in-off-issue-3162).
+
+## Requiring a second step for password sign-in (Issue #3162)
+
+`REQUIRE_MFA_FOR_PASSWORD` makes accounts with a password use a second step:
+an authenticator app (TOTP) or a passkey. It is off by default, and set per
+API process like any other setting (not in the Environment console: a
+sign-in policy is not edited from a session it governs).
+
+| Value | Accounts it covers ("in scope") |
+|---|---|
+| `off` (default) | none: password sign-in works as before |
+| `admins` | accounts with a password that are a system admin (`SYSTEM_ADMIN_MODE=session` only), an owner or admin of a workspace that is not deleted, or the owner of record of such a workspace |
+| `all` | every account with a password |
+
+A blank or mis-cased value refuses to start (`All`, `ADMINS`, an empty
+`REQUIRE_MFA_FOR_PASSWORD=`). With `admins` outside `SYSTEM_ADMIN_MODE=session`
+the API logs a warning at startup: no session is a system admin there, so only
+workspace owners and admins are covered. On a deployment with open
+registration `admins` is close to `all`: a first sign-in without an invitation
+creates a personal workspace that the account owns.
+
+Set the same value on every API process and restart them all: a process still
+on `off` treats every session as it did before. `GET /api/v1/system/info`
+reports `features.require_mfa_for_password` (true for `admins` and `all`; the
+exact value is not published, the endpoint is anonymous). While the setting is
+on, startup logs one `mfa_enforcement_enabled` line with the value and how
+many accounts it covers have no second step yet.
+
+**What happens, for an account in scope.**
+
+- A password sign-in asks for the second step: the TOTP code (or a recovery
+  code), or a passkey. An account whose only second step is a passkey is asked
+  for the passkey (with the setting off it is asked for nothing).
+- An account without a second step signs in and lands on a set-up page that it
+  cannot leave until it sets one up (TOTP or a passkey), whichever way the
+  session was opened: password, Google or GitHub, a passkey. The page also
+  offers Sign out and, when the browser holds several accounts, the switch to
+  another one. A password sign-in that lands there writes one
+  `mfa_enrolment_required` audit row: "a password sign-in was held for
+  enrolment". It is not a list of the accounts without a second step (a first
+  sign-in under `admins`, an email sign-up, a provider or passkey session, and
+  a session held later write none; the `mfa_gate_refused` log line records
+  each refused request).
+- A person who signs in with Google or GitHub and does not need the password
+  can remove it on that page instead: the account then leaves the scope. The
+  page offers this only to a session opened with the provider (or a passkey,
+  or the password and a second step), and only when a provider is attached.
+  A session opened with the password alone cannot remove it there.
+- Removing the last second step from Profile is allowed; the set-up page comes
+  back at once. This is also how TOTP moves to a new phone on a deployment
+  without passkeys: turn it off (password and a code or a recovery code), then
+  set it up again.
+- While held at the set-up page, a person cannot delete the account or cancel
+  a pending deletion: they set up a second step first. Anyone who knows only
+  the password must not be able to start a deletion.
+- A Google or GitHub sign-in is not linked by address to an account in scope
+  that has a passkey (it never asks for the passkey), as it is already refused
+  for an account with TOTP.
+
+API answers: a request off the set-up routes from a session at the set-up
+page answers `403 AUTH-311`; a session that must sign in again answers
+`401 AUTH-313`; when the check cannot read the account, `503 AUTH-304`
+([error codes](api-surface-1.0/error-responses.md)). `GET /api/v1/auth/me`
+reports `mfa_enrolment_required`, `mfa_enforced` (the account is in scope) and
+`mfa_password_removal_allowed`.
+
+**Not covered, not revoked.**
+
+- Sign-in with Google, GitHub or a passkey is not asked for a second step.
+  Require MFA at the provider for those accounts.
+- API keys, OAuth and MCP grants, identity links and sign-in providers attached
+  earlier are kept, including ones created from a session opened with the
+  password alone before the setting was on. Review them for the accounts in
+  scope.
+- Until an account in scope sets up a second step, its password alone is
+  enough to set one up on it. Someone who knows only the password can do that
+  at the set-up page; see the recovery table below. The setting does not
+  shrink that set by itself for accounts that never come back:
+  `python -m src.cli.sign_in_status --check` lists them.
+
+**Sessions at switch-on.** How a session was opened is recorded from version
+0.203.0 on. This setting, and the rule that setting up a first second step
+upgrades the session it was set up in, come with version 0.204.0. When the
+setting is turned on, existing sessions are judged on their next request:
+
+- Out of scope: nothing changes.
+- In scope without a second step: the set-up page, whichever way the session
+  was opened.
+- In scope with a second step, and the session was opened with Google or
+  GitHub, a passkey, or the password and the second step on version 0.203.0 or
+  later: nothing changes.
+- In scope with a second step, the person **signs in again once** in three
+  cases:
+  1. the session was opened **before version 0.203.0**, whichever way (Google
+     or GitHub, a passkey, the password and a code). Those sessions carry no
+     record of how they were opened. A session lasts 7 days from its last use
+     and every request renews it, so one used every week is still there months
+     after the upgrade: running 0.203.0 for a while does not mean they are gone;
+  2. the session was opened with **the password alone on an account whose
+     second step is a passkey**. With the setting off a password sign-in asks
+     for a second step only when the account has TOTP, so this is what such an
+     account gets on every version until the setting is on; adding a passkey
+     does not sign the account's other sessions out;
+  3. the session was opened with the password alone on 0.203.x and the second
+     step was set up **from that same session**, before the upgrade to
+     0.204.0.
+- A browser session that holds several accounts: when the active one must
+  sign in again, the web UI signs only that account out of the browser session
+  and continues as another account it holds. Signing that account in again
+  with the password replaces the browser session, so the other accounts are
+  signed out at that sign-in.
+- What avoids the prompt: for cases 1 and 3, sign out and in once after the
+  upgrade; for case 2, sign in with the passkey itself (a password sign-in with
+  the setting off opens another password-only session).
+- Setting the value in the same restart as the upgrade is safe; it only means
+  more people sign in again.
+
+A second step set up on version 0.204.0 or later upgrades the session it was
+set up in, so that session is not asked to sign in again. The upgrade fails
+safe: if it cannot be written, the session signs in again.
+
+**Rollout.**
+
+1. Upgrade with `REQUIRE_MFA_FOR_PASSWORD` and `PASSWORD_LOGIN_ENABLED` unset.
+   New sessions record how they were opened.
+2. Preview: `python -m src.cli.sign_in_status --mode all` (or `--mode admins`)
+   lists the accounts the value will cover. Review the API keys, OAuth / MCP
+   tokens, linked accounts and sign-in providers it lists for them.
+3. Tell the people in scope. They set up a second step from Profile; from
+   0.204.0 on the session they do it in is not asked to sign in again.
+4. Set `admins` or `all` and restart every API process. A process still on
+   `off` treats every session as full.
+5. Run `python -m src.cli.sign_in_status --check`. It lists an account in
+   scope until the account sets up a second step, has no password left (its
+   owner removes it in Profile) or is deleted. For an account that never comes
+   back, `python -m src.cli.reset_password` closes the exposure of the old
+   password (the account meets the set-up page at its next sign-in), but the
+   account still has a password and no second step, so `--check` keeps listing
+   it and exits 1. Deleting the account is the only way to clear it without
+   its owner. The rollout is done when `--check` exits 0, or when it lists only
+   accounts whose password you have reset and that you keep.
+
+**Status report.** `python -m src.cli.sign_in_status` (read-only, run where
+the API runs, e.g. in the API container from `backend/`) prints the running
+`REQUIRE_MFA_FOR_PASSWORD` and `PASSWORD_LOGIN_ENABLED`, counts the accounts,
+and lists one block per account in scope: the login ID or email, TOTP, the
+number of passkeys, the connected Google / GitHub sign-ins, the number of
+linked accounts, the active API keys and the unrevoked OAuth / MCP tokens
+(each with the oldest creation date), the last sign-in, and `NO SECOND STEP`
+for an account without one. When a key or grant was created relative to the
+account's first second step is not known (nothing records when TOTP was
+switched on).
+
+| Option | Effect |
+|---|---|
+| (none) | The report for the running settings |
+| `--mode admins\|all\|off` | The report for a value that is not set yet (a preview) |
+| `--password-login off\|on` | The report as if `PASSWORD_LOGIN_ENABLED` were that value; with `off` it lists the accounts whose only sign-in method is a password, system admins first |
+| `--check` | Exit 1 while an account in scope has no second step (password sign-in on), or while a system admin has neither a passkey nor a connected provider (password sign-in off); else 0 |
+
+**Recovery with the setting on.**
+
+| Situation | Way back in |
+|---|---|
+| Lost authenticator, has recovery codes | A recovery code at the second step |
+| Lost authenticator, has a passkey | The passkey at the second step, or a passkey sign-in |
+| Lost the only passkey | The emailed reset (it removes passkeys and keeps TOTP), then the set-up page. The mailbox is this account's recovery factor. |
+| Passkeys stopped working after an RP ID change | The emailed reset or the operator CLI, then the set-up page |
+| No second step left, no mail, or a `@local` admin | The operator: `python -m src.cli.reset_password`, then the set-up page |
+| Moving TOTP to a new phone | Turn TOTP off (password and a code or a recovery code), then set it up again on the set-up page |
+| Signs in with a provider, forgot the unused password, held at the set-up page | The emailed reset (it unlinks the provider), sign in with the new password, set up a second step, connect the provider again. Without mail: the operator CLI. |
+| Someone else set up a second step on my account | Known limit of this version: someone who knew the password before the account had a second step can set one up at the set-up page. Setting up TOTP signs the account's other browser sessions out, and the emailed reset keeps TOTP, so the owner cannot get back in by themselves. The "two-factor authentication turned on" notice sent to the account's address is the signal. Ask the operator, who turns the second step off with `python -m src.cli.reset_password` (choice 3 also resets the password); then reset the password and set up a second step. |
+| The setting was turned on by mistake | Set it back to `off` and restart: every session works again at once |
+
+## Turning password sign-in off (Issue #3162)
+
+`PASSWORD_LOGIN_ENABLED=false` switches password sign-in off for a deployment
+whose people sign in with passkeys, Google or GitHub. It is `true` by default
+and set per API process (not in the Environment console). Set it on every API
+process and restart them all.
+
+| Path | With `PASSWORD_LOGIN_ENABLED=false` |
+|---|---|
+| `POST /api/v1/auth/login` | `403 AUTH-312`, before any lookup, password check or attempt counter |
+| `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/passkeys/mfa/options`, `POST /api/v1/auth/passkeys/mfa/verify` | `403 AUTH-312`, so a second step started before the restart cannot finish |
+| `POST /api/v1/auth/password/reset-request`, `/reset`, `/setup` | `403 AUTH-312`: a reset or set-up link mailed earlier sets no password |
+| `POST /api/v1/me/password/setup-request` | `403 AUTH-312` |
+| `/api/v1/auth/signup/email/*` | `404`: email sign-up is off with it (it creates a password account), also in `features.email_signup` of `/system/info` and in the invitation preview |
+| `POST /api/v1/me/password/change`, `DELETE /api/v1/me/password` | Unchanged (they need a session, not a password sign-in) |
+| `GET /api/v1/auth/config` | `password_login_enabled: false` |
+| `GET /api/v1/system/info` | `features.password_login: false` |
+
+- **Sessions.** Every session opened with a password (with or without a second
+  step) must sign in again: its next request answers `401 AUTH-313`. Sessions
+  opened with a passkey, Google or GitHub keep working. A session written
+  before the sign-in method was recorded (before version 0.203.0) signs in
+  again when its account has a password, and keeps working otherwise.
+- **`REQUIRE_MFA_FOR_PASSWORD` has no effect** while password sign-in is off
+  (nobody signs in with a password); the API logs a warning at startup when
+  both are set, and another when `ENABLE_EMAIL_SIGNUP=true` is set with it.
+- **Startup.** One `password_login_disabled` line counts the accounts whose
+  only sign-in method is a password, and the system admins with a passkey or a
+  connected provider. It is logged at error level when there are system admins
+  and none of them could sign in. The API still starts: set the switch back to
+  `true` to get in. A connected Google or GitHub sign-in counts only while its
+  client ID (`GOOGLE_CLIENT_ID` / `GITHUB_CLIENT_ID`) is set, as the login page
+  offers the provider only then; the same rule applies to `sign_in_status`,
+  which marks the others `(not configured)`. A passkey counts as it is: one
+  registered under an earlier `WEBAUTHN_RP_ID` cannot be told apart.
+- **The last sign-in method stays.** Profile does not count the password as a
+  way in: removing the only passkey of an account without a connected
+  provider, or disconnecting the last provider of an account without a
+  passkey, answers `409`, as for an account without a password.
+- **The web UI** hides the password form, the "Sign in with password" toggle,
+  the forgot-password page, the password link of the invitation page and the
+  set-up-by-email controls of Profile.
+- **Security notices** no longer point at "Forgot password?": they ask the
+  owner to secure the Google or GitHub account, review the sign-in methods on
+  Profile, and ask the administrator.
+- **The recovery CLIs still write passwords.** `python -m src.cli.reset_password`
+  says first that the password it sets cannot sign in until the switch is
+  `true` and the API restarted. Choices 1 and 3 remove every passkey and
+  disconnect every Google / GitHub sign-in, which are the account's only ways in
+  while the switch is off, so they name what they remove and ask before they do
+  it. `python -m src.cli.create_admin` prints one line.
+
+**First passkey of an account without a password.** Registering a passkey
+needs another passkey, the current password, or a recent proof on the
+session. With the switch off the set-up-by-email path is gone, so:
+
+- a Google account adds its first passkey through "Confirm with Google" on
+  Profile;
+- a GitHub-only account can add its first passkey only when
+  `IDENTITY_LINK_ALLOW_OAUTH_SIGNIN_PROOF=true` (the GitHub sign-in then counts
+  as the proof);
+- an account whose only methods are a provider and one passkey removes that
+  passkey by adding a second one first.
+
+**Before switching off.** Keep the switch on until every system admin has a
+passkey or a connected provider. Preview who would be left without a way in:
+
+```bash
+python -m src.cli.sign_in_status --password-login off --check
+```
+
+It exits 1 while a system admin has neither (a provider whose client ID is
+unset does not count), and lists every account whose only method is a
+password.
+
+**Recovery with password sign-in off.**
+
+| Situation | Way back in |
+|---|---|
+| Lost the only passkey, has a provider | Sign in with the provider, add a passkey |
+| Lost every working method, the account has a password | Break-glass: set `PASSWORD_LOGIN_ENABLED=true`, restart, run `python -m src.cli.reset_password`, sign in, add a passkey or connect a provider, set it back to `false`, restart |
+| Lost every working method, the account never had a password | Not recoverable by the CLI (it finds password accounts only) |
+| New deployment | Keep the switch on until the first admin has a passkey or a provider |
+
 ## Email sign-up (Issue #1734)
 
 `ENABLE_EMAIL_SIGNUP=true` lets a person without a Google or GitHub account
 create an account with an email address and a password. It opens nothing: the
-same sign-up controls as for Google and GitHub apply.
+same sign-up controls as for Google and GitHub apply. With
+`PASSWORD_LOGIN_ENABLED=false` email sign-up is off whatever this says
+([Turning password sign-in off](#turning-password-sign-in-off-issue-3162)).
 
 | Signup gate | Admits an email sign-up |
 |---|---|
@@ -5353,6 +5733,79 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    the backfill again over every recorded issue, so a connector key another administrator
    rotated under the new code is marked then: rotate it again.
 
+## Audit trail retention — Issue #3166
+
+Retention of `audit_logs` and `workspace_operation_history`, a hold on their
+purges, and operation history for every workspace. All four default to the
+behaviour of earlier releases and need a restart to change. Details, the
+keep-list and the dry run: [Audit trails → Retention and holds](ops/audit-trails.md#retention-and-holds).
+
+| Variable | Default | Effect |
+|---|---|---|
+| `OPERATION_HISTORY_RETENTION_DAYS` | `90` | Days every workspace keeps its operation history, before the per-workspace `history_retention_days` add-on. 30 to 36500; anything else stops startup. A shorter value hides older rows at once and the 05:10 UTC job deletes them. |
+| `AUDIT_LOG_RETENTION_DAYS` | `0` | `0` keeps every `audit_logs` row. 90 to 36500 (1 to 89 stops startup) turns on a daily 05:25 UTC purge of older rows, except the actions code reads back as state and the rows of erased accounts. |
+| `AUDIT_RETENTION_PURGES_SUSPENDED` | `false` | `true` holds the operation history purge, the `audit_logs` purge and the sync activity prune (a legal hold). It does not stop account erasure. |
+| `OPERATION_HISTORY_ALL_WORKSPACES` | `false` | `true` records and shows operation history for every workspace, whatever its plan: every tier gets the `operation_history` feature ([Feature set override](#feature-set-override-plan_key_features) is not needed). Recording starts with the next change after the restart. |
+
+Before setting or lowering a retention, export what you must keep and count
+what would go: `python -m src.cli.audit_log_purge --dry-run --days N` (add
+`--trail operation_history` for the history); the next daily run deletes. No
+migration: the settings only change what the jobs and the read route do.
+
+**An older release ignores the hold and the history retention.** v0.203.0 and
+earlier know neither `AUDIT_RETENTION_PURGES_SUSPENDED` nor
+`OPERATION_HISTORY_RETENTION_DAYS`, and their own purges keep running: the
+scheduler leader deletes operation history older than 90 days at 05:10 UTC, and
+every process prunes `sync.*` `audit_logs` rows older than 90 days. A hold, or a
+history retention above 90 days, is honoured only once no older process is left:
+set it after a blue/green switch has finished, not while an older instance may
+still hold the scheduler leadership. A rollback lifts both: the older processes
+delete the held rows at their next run, for good. Export what a hold protects
+before rolling back. (`AUDIT_LOG_RETENTION_DAYS` simply stops on a rollback;
+what it deleted stays deleted.)
+
+### Audit export over HTTP
+
+`GET /api/v1/audit/export` streams one trail as JSON lines for a log shipper
+([Audit trails: Over HTTP](ops/audit-trails.md#over-http)). A system admin of
+the process's `SYSTEM_ADMIN_MODE` may call it, and so may the holder of the
+audit reader token below, in every mode (`off` included). The token is accepted
+by this route only. All three default to empty (no reader credential) and need a
+restart to change; no migration.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `AUDIT_READER_TOKEN` | *(empty)* | Bearer credential (`Authorization: Bearer …`) of an audit shipper; reads the export only. No blanks or commas. Under `ENVIRONMENT=production` it must be 32+ characters, not a shipped placeholder, and differ from `SYSTEM_ADMIN_SERVICE_TOKEN` (and its previous values), `BILLING_SERVICE_TOKEN`, `WORKER_SERVICE_TOKEN` and `MCP_PUBLIC_DOMAINS_TLS_REPORTER_TOKEN`. Use `openssl rand -hex 32`. |
+| `AUDIT_READER_TOKEN_PREVIOUS` | *(empty)* | Comma-separated earlier tokens still accepted during a rotation (a startup WARNING while set; an `audit_reader_token_previous_used` log line with the slot when one matches). Production applies the same rules to each. |
+| `AUDIT_READER_ALLOWED_CIDRS` | *(empty)* | Optional comma-separated CIDR ranges of the shipper; a matching token from another address answers `404`. A malformed range stops startup. The address is the TCP peer unless `FORWARDED_ALLOW_IPS` trusts a proxy. |
+
+Each answer with rows stores one `audit_export_read` row: poll every 5 to 15
+minutes with a large `max_rows` (a one-minute poll of three trails can write
+4,320 rows a day). At most two exports run at once per process (`429` beyond).
+
+## Audit trail stdout mirror — Issue #3166
+
+Writes every stored row of the named audit trails to the API's stdout as one
+JSON line, for a log agent to ship to a log platform. Off by default; needs a
+restart to change. Details and the line format:
+[Audit trails → Forwarding to a log platform](ops/audit-trails.md#forwarding-to-a-log-platform).
+
+| Variable | Default | Effect |
+|---|---|---|
+| `AUDIT_STDOUT_MIRROR` | *(empty)* | Comma-separated subset of `audit_logs`, `operation_history` and `access_events`. Empty: off, nothing changes on any write path. An unknown name stops startup, and so does any trail while `AUDIT_HMAC_KEY` is a shipped placeholder. Each line has `"logger":"kagura.audit"`; keep those lines on the log platform. |
+
+**Size the logs first.** One line is about 400-800 bytes per row. With the
+[json-file defaults](#changing-the-cap--issue-2025) (50 MB x 3 per API color)
+a busy deployment rotates mirrored lines out before a slow agent reads them:
+raise `API_LOG_MAX_SIZE` / `API_LOG_MAX_FILE` or run an agent that keeps up.
+The write is blocking: a log pipe that stops reading stalls the API.
+`access_events` writes one line per audited memory operation; mirror it only
+when the log pipeline is sized for that. A line is written at most once (a
+crash between the commit and the write loses it); reconcile with the export
+(`python -m src.cli.audit_export` or `GET /api/v1/audit/export`), where
+`(trail, id)` identifies a row. No
+migration; an older release ignores the variable.
+
 ## Observability API — Issue #2679
 
 An internal, read-only API under `/api/v1/observability/*` for a self-hosted dashboard ([Observability API](observability-api.md)). It is read only with a scoped **observation credential** (`kagura_obs_…`) that the workspace owner issues at `/api/v1/observation-credentials`; sessions and owner API keys are refused there, and the credential is refused everywhere else.
@@ -6468,6 +6921,11 @@ and `shared_contexts` read the per-tier booleans from
 `GET /api/v1/workspaces/plans/tiers` rather than ranking tier names
 (`frontend/src/hooks/usePlanFeatures.ts`). Surfaces that still pre-check a tier
 rank rather than the matrix are being migrated in #1645.
+
+To record operation history on every tier, set
+`OPERATION_HISTORY_ALL_WORKSPACES=true` instead of listing `operation_history` in
+each `PLAN_<KEY>_FEATURES`: it adds the feature to every tier, overridden or not
+([Audit trail retention](#audit-trail-retention--issue-3166)).
 
 ### What a feature entry does at runtime (enforcement modes)
 

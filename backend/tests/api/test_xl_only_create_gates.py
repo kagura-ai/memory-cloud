@@ -586,7 +586,14 @@ class TestBoundPublicKeyCreate:
             connector_id=None,
         )
         new_key = SimpleNamespace(
-            id=8, public_id="akey_" + "8" * 22, key_prefix="kagura_new", bound_context_id=None
+            id=8,
+            public_id="akey_" + "8" * 22,
+            key_prefix="kagura_new",
+            bound_context_id=None,
+            # #3163: what the rotation's audit row reads
+            user_id="u",
+            workspace_id=None,
+            agent_id=None,
         )
         db = MagicMock()
         db.execute = AsyncMock(return_value=_result(one=old_key))

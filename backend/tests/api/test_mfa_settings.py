@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pyotp
 import pytest
-from fastapi import BackgroundTasks, HTTPException, Response
+from fastapi import BackgroundTasks, Response
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from api.routes import auth
@@ -15,10 +15,16 @@ from api.routes import mfa_settings as routes
 from auth.password import hash_password
 from auth.recovery_codes import claim_login_code
 from auth.session import SESSION_COOKIE_NAME
+from auth.sign_in_policy import AccountState
 from models.auth import User
 from services.security_notification_service import SecurityEvent
 from tests.api.test_mfa_attempt_limit import FakeRedis
-from utils.exceptions import AuthenticationError, ConflictError, CurrentPasswordMismatchError
+from utils.exceptions import (
+    AuthenticationError,
+    ConflictError,
+    CurrentPasswordMismatchError,
+    RateLimitError,
+)
 
 
 @pytest.fixture
@@ -34,6 +40,24 @@ def env(monkeypatch, fernet_api_key_secret):
     req = MagicMock(cookies={SESSION_COOKIE_NAME: "browser-1"}, headers={})
     notice = MagicMock()
     monkeypatch.setattr(routes, "schedule_security_notification", notice)
+    # #3162: a MagicMock database must not read as "has a passkey"; the
+    # account has no factor, and enrolment counts on its own window.
+    monkeypatch.setattr(
+        routes,
+        "locked_account_state",
+        AsyncMock(
+            return_value=AccountState(
+                has_password=True, has_totp=False, role="user", has_passkey=False
+            )
+        ),
+    )
+    counts: dict[str, int] = {}
+
+    async def _incr(key, ttl=None):
+        counts[key] = counts.get(key, 0) + 1
+        return counts[key]
+
+    monkeypatch.setattr(routes, "increment_counter", _incr)
     return user, db, req, manager, notice
 
 
@@ -188,11 +212,14 @@ async def test_unicode_equivalent_cannot_replay_enrollment_code(env):
 
 
 @pytest.mark.asyncio
-async def test_wrong_enrollment_codes_spend_login_budget(env):
+async def test_wrong_enrollment_codes_spend_their_own_counter(env):
+    """#3162: not the sign-in budget wrong passwords spend."""
+    _, _, _, manager, _ = env
     await setup(env)
-    for _ in range(auth._MAX_LOGIN_ATTEMPTS):
+    for _ in range(5):
         with pytest.raises(AuthenticationError):
             await enable(env, "wrong")
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(RateLimitError) as exc:
         await enable(env, "wrong")
     assert exc.value.status_code == 429
+    assert not [k for k in manager._redis.store if k.startswith("login_attempts:")]

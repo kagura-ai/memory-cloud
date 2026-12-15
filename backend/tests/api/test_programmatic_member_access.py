@@ -345,7 +345,7 @@ class TestMemberContextAccessProgrammatic:
         perm.check_workspace_owner.assert_not_called()
         ws_service.update_member_context_access.assert_not_called()
 
-    def test_session_admin_is_200_and_not_audited(self, client, perm, fake_db, ws_service):
+    def test_session_admin_is_200_and_audited_as_a_session(self, client, perm, fake_db, ws_service):
         from auth.workspace_roles import WorkspaceRole
 
         perm.check_workspace_access.return_value = MagicMock(role="admin")
@@ -355,7 +355,15 @@ class TestMemberContextAccessProgrammatic:
         perm.check_workspace_access.assert_awaited_once_with(
             "admin-1", _WS, required_role=WorkspaceRole.ADMIN, slot=SlotPolicy.BLOCKED
         )
-        assert _audit_rows(fake_db) == []
+        # #3163: a session change writes the row too, ``via=session``.
+        [row] = _audit_rows(fake_db)
+        assert row.action == "workspace_member_context_access_set"
+        assert row.user_metadata == {
+            "workspace_id": str(_WS),
+            "target": "target",
+            "via": "session",
+            "context_count": 1,
+        }
 
     def test_session_member_is_403(self, client, perm, fake_db, ws_service):
         perm.check_workspace_access.side_effect = AuthorizationError("Insufficient permissions")

@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from tests import audit_triggers
 from tests.integration.test_alembic_migrations import (
     _downgrade_to,
     _reset_alembic_state,
@@ -110,6 +111,8 @@ def test_f17_round_trip_builds_the_user_id_index() -> None:
         finally:
             try:
                 with engine.begin() as conn:
+                    # head installs the #3166 append-only triggers (f84)
+                    audit_triggers.drop(conn)
                     conn.execute(
                         text("DELETE FROM audit_logs WHERE user_id = :actor"), {"actor": ACTOR}
                     )

@@ -229,6 +229,7 @@ async def test_an_address_reused_after_an_email_change(
             "audit_mentions_pseudonymized": 3,
             "audit_mentions_kept": 0,
             "audit_addresses_not_recovered": 0,
+            "audit_sign_in_attempts_cleared": 0,
         }
         assert (await world.values(own))[0][0] == _p(x)
     else:

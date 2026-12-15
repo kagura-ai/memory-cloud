@@ -45,12 +45,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.admission import AdmissionRecord, SignupAdmission
 from auth.roles import _OAUTH_CALLBACK_ACTOR, address_holder_clause
+from auth.sign_in_policy import email_signup_enabled
 from auth.system_admin_mode import first_user_bootstrap_applies
 from auth.workspace_roles import WorkspaceRole
 from config.settings import get_settings
 from db.base import get_db
 from models.auth import AuditLog, User, WorkspaceInvitation
 from models.signup_gate import SignupAllowlistEntry, SignupGateConfig
+from services.audit_log_catalog import (
+    SIGNUP_ALLOWLIST_ADDED_ACTION,
+    SIGNUP_ALLOWLIST_REMOVED_ACTION,
+    SIGNUP_GATE_CONFIG_UPDATED_ACTION,
+)
 from services.beta_invite_service import BetaInviteService, lock_invite_issuer
 from utils.datetime import utcnow
 from utils.github_user import resolve_github_user_id
@@ -180,6 +186,22 @@ async def check_signup_access(
             email_verified=email_verified,
         )
     return None
+
+
+def _gate_audit_row(actor: dict, action: str, resource: str, metadata: dict) -> AuditLog:
+    """An admin's sign-up gate change as an audit row (#3163).
+
+    ``actor`` is the ``AdminUser`` principal: in ``service`` mode its id and
+    address are ``operator:<address>``, as on every other admin row.
+    """
+    actor_id = str(actor["user_id"])
+    return AuditLog(
+        user_email=actor.get("email") or actor_id,
+        user_id=actor_id,
+        action=action,
+        resource=resource,
+        user_metadata=metadata,
+    )
 
 
 class SignupGateService:
@@ -513,9 +535,10 @@ class SignupGateService:
         (:meth:`_addressed_invitations`), in both gate states (#2785); with
         the gate off ``ALLOW_REGISTRATION`` admits anyone. Names no address.
         """
-        settings = get_settings()
-        if not settings.enable_email_signup:
+        # #3162: off with password sign-in too (``email_signup_enabled``).
+        if not email_signup_enabled():
             return False
+        settings = get_settings()
         if first_user_bootstrap_applies() and await self._is_first_user():
             return True
         invitation_admits = (
@@ -699,8 +722,33 @@ class SignupGateService:
     async def get_config(self) -> SignupGateConfig:
         return await self._load_config()
 
-    async def update_config(self, *, enabled: bool, mode: SignupGateMode) -> SignupGateConfig:
+    async def update_config(
+        self, *, enabled: bool, mode: SignupGateMode, actor: dict | None = None
+    ) -> SignupGateConfig:
+        """Set the gate's ``enabled`` and ``mode``.
+
+        Args:
+            enabled: Whether the gate admits only listed subjects.
+            mode: The gate's mode.
+            actor: The admin principal dict; when given, a
+                ``signup_gate.config_updated`` audit row commits with the
+                change (#3163).
+        """
         config = await self._load_config()
+        if actor is not None:
+            self.db.add(
+                _gate_audit_row(
+                    actor,
+                    SIGNUP_GATE_CONFIG_UPDATED_ACTION,
+                    "signup_gate:config",
+                    {
+                        "enabled": enabled,
+                        "mode": mode,
+                        "previous_enabled": config.enabled,
+                        "previous_mode": config.mode,
+                    },
+                )
+            )
         config.enabled = enabled
         config.mode = mode
         await self.db.commit()
@@ -765,7 +813,7 @@ class SignupGateService:
         return list(result.scalars().all()), int(total)
 
     async def add_to_allowlist(
-        self, *, github_username: str, added_by_user_id: str
+        self, *, github_username: str, added_by_user_id: str, actor: dict | None = None
     ) -> SignupAllowlistEntry:
         """Resolve a GitHub username to canonical ID via GitHub API and insert.
 
@@ -790,6 +838,7 @@ class SignupGateService:
             # until they get physically dropped.
             github_user_id=user_id,
             github_username=canonical_login,
+            actor=actor,
         )
 
     async def add_to_allowlist_entry(
@@ -801,6 +850,7 @@ class SignupGateService:
         added_by_user_id: str,
         github_user_id: str | None = None,
         github_username: str | None = None,
+        actor: dict | None = None,
     ) -> SignupAllowlistEntry:
         """Insert a provider-aware allowlist entry.
 
@@ -819,6 +869,9 @@ class SignupGateService:
                 are populated with sentinel values (``"google:<sub>"`` /
                 ``"<email>"``) since the columns remain NOT NULL until a
                 future migration drops them.
+            actor: The admin principal dict; when given, a
+                ``signup_gate.allowlist_added`` audit row commits with the
+                entry (#3163): its id and provider, never its subject or label.
 
         Raises:
             ValueError: The (provider, subject_id, source='manual') triple
@@ -880,6 +933,21 @@ class SignupGateService:
         )
         self.db.add(entry)
         try:
+            if actor is not None:
+                # The entry's id is a database default: flush, then the row.
+                await self.db.flush()
+                self.db.add(
+                    _gate_audit_row(
+                        actor,
+                        SIGNUP_ALLOWLIST_ADDED_ACTION,
+                        f"signup_allowlist:{entry.id}",
+                        {
+                            "allowlist_entry_id": str(entry.id),
+                            "provider": provider,
+                            "pending": subject_id.startswith("pending:"),
+                        },
+                    )
+                )
             await self.db.commit()
         except IntegrityError as exc:
             # Race: a concurrent add between our SELECT duplicate-check above
@@ -900,10 +968,30 @@ class SignupGateService:
         )
         return entry
 
-    async def remove_from_allowlist(self, entry_id: UUID) -> None:
+    async def remove_from_allowlist(self, entry_id: UUID, *, actor: dict | None = None) -> None:
+        """Delete an allowlist entry.
+
+        Args:
+            entry_id: The entry.
+            actor: The admin principal dict; when given, a
+                ``signup_gate.allowlist_removed`` audit row commits with the
+                deletion (#3163): the entry's id and provider only.
+
+        Raises:
+            ValueError: No such entry.
+        """
         entry = await self.db.get(SignupAllowlistEntry, entry_id)
         if entry is None:
             raise ValueError(f"Allowlist entry {entry_id} not found")
+        if actor is not None:
+            self.db.add(
+                _gate_audit_row(
+                    actor,
+                    SIGNUP_ALLOWLIST_REMOVED_ACTION,
+                    f"signup_allowlist:{entry_id}",
+                    {"allowlist_entry_id": str(entry_id), "provider": entry.provider},
+                )
+            )
         # Snapshot provider-aware fields before deletion so the log line
         # survives the cascade. ``subject_label`` is the user-facing
         # identifier post-#655 (GitHub login or email).

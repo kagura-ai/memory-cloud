@@ -29,6 +29,7 @@ from auth.connector_keys import CONNECTOR_KEY_REGENERATE_MESSAGE
 from auth.dependencies import APIKeyOrSessionUser, SessionUser
 from auth.programmatic_workspace_auth import (
     audit_programmatic_workspace_action,
+    audit_workspace_action,
     authorize_workspace_management,
     is_api_key_principal,
     is_oauth_principal,
@@ -43,6 +44,7 @@ from models.schemas import (
     RegenerateAPIKeyResponse,
     RegenerateOAuthSecretResponse,
 )
+from services.audit_rows import add_personal_key_row
 from services.credential_default_context import readable_context
 from services.member_credentials_service import MemberCredentialsService
 from services.permission_service import PermissionService
@@ -646,6 +648,7 @@ async def regenerate_api_key(
             workspace_id=workspace_id,
             user_id=user_id,
             actor_user_id=user["user_id"],
+            actor=user,
             request=request,
             background_tasks=background_tasks,
         )
@@ -674,6 +677,8 @@ async def regenerate_api_key(
 
     # Rotation changes the secret, not the binding or its exact expiration.
     new_key.expires_at = old_key.expires_at
+    # #3163: the rotation's audit row, committed with it.
+    add_personal_key_row(db, user, new_key, replaced=old_key)
 
     record_operation(
         db,
@@ -729,6 +734,7 @@ async def _revoke_member_key(
     workspace_id: UUID,
     user_id: str,
     actor_user_id: str,
+    actor: dict,
     request: Request,
     background_tasks: BackgroundTasks,
 ) -> RegenerateAPIKeyResponse:
@@ -742,6 +748,17 @@ async def _revoke_member_key(
 
     old_key.revoked_at = utcnow()
     apply_zero_knowledge_hide(old_key)
+    # #3163: the session revoke writes the row the programmatic revoke writes.
+    audit_workspace_action(
+        db,
+        actor,
+        workspace_id,
+        via="session",
+        action="member_api_key_revoked",
+        target=user_id,
+        resource=f"api_key:{old_key.public_id}",
+        metadata={"revoked_key_prefix": old_key.key_prefix, "self_revoke": False},
+    )
     record_operation(
         db,
         operation="credential.revoked",
@@ -1013,12 +1030,12 @@ async def create_api_key(
             default_context_id=data.default_context_id,
         )
 
-        # Issue #626: audit log entry for public-bound key creation. Other
-        # key types are intentionally not audited here — the codebase does
-        # not write AuditLog for owner/workspace key creation today, and
-        # adding it for public-bound only matches the heightened scrutiny
-        # of credentials that grant public access.
-        if bound_context_uuid is not None:
+        # Issue #626: audit log entry for public-bound key creation; #3163:
+        # every other self-minted key writes ``api_key_created``. One row per
+        # key: a public-bound key keeps its own action.
+        if bound_context_uuid is None:
+            add_personal_key_row(db, user, new_key)
+        else:
             from models.auth import AuditLog
 
             db.add(
@@ -1144,6 +1161,21 @@ async def delete_api_key(
         raise HTTPException(status_code=404, detail="API key not found")
 
     await db.delete(api_key)
+    # #3163: a session delete (own key or another member's) writes the row the
+    # programmatic revoke writes.
+    audit_workspace_action(
+        db,
+        user,
+        workspace_id,
+        via="session",
+        action="member_api_key_revoked",
+        target=user_id,
+        resource=f"api_key:{api_key.public_id}",
+        metadata={
+            "revoked_key_prefix": api_key.key_prefix,
+            "self_revoke": user_id == user["user_id"],
+        },
+    )
     from services.operation_history_writer import record_operation
 
     record_operation(
@@ -1348,8 +1380,21 @@ async def delete_api_key_by_id(
 
     await db.delete(api_key)
 
-    # Issue #626: audit log entry for public-bound key revocation.
-    if bound_ctx_id is not None:
+    # Issue #626: audit log entry for public-bound key revocation; #3163: a
+    # session self-delete of any other key writes ``member_api_key_revoked``.
+    # One row per key.
+    if bound_ctx_id is None:
+        audit_workspace_action(
+            db,
+            user,
+            workspace_id,
+            via="session",
+            action="member_api_key_revoked",
+            target=user_id,
+            resource=f"api_key:{key_id}",
+            metadata={"revoked_key_prefix": api_key.key_prefix, "self_revoke": True},
+        )
+    else:
         from models.auth import AuditLog
 
         db.add(

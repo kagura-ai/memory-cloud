@@ -170,6 +170,70 @@
         ],
         "type": "object"
       },
+      "AccessEventItem": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {},
+          "api_key_prefix": {},
+          "client_id": {},
+          "context_id": {},
+          "credential_id": {},
+          "has_query": {},
+          "id": {},
+          "latency_ms": {},
+          "memory_id": {},
+          "metadata": {},
+          "occurred_at": {},
+          "operation": {},
+          "outcome": {},
+          "policy_decision": {},
+          "principal_type": {},
+          "result_count": {},
+          "surface": {},
+          "trace_id": {},
+          "user_id": {},
+          "workspace_id": {}
+        },
+        "required": [
+          "agent_id",
+          "api_key_prefix",
+          "client_id",
+          "context_id",
+          "credential_id",
+          "has_query",
+          "id",
+          "latency_ms",
+          "memory_id",
+          "metadata",
+          "occurred_at",
+          "operation",
+          "outcome",
+          "policy_decision",
+          "principal_type",
+          "result_count",
+          "surface",
+          "trace_id",
+          "user_id",
+          "workspace_id"
+        ],
+        "type": "object"
+      },
+      "AccessEventPageResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {},
+          "next_cursor": {},
+          "since": {},
+          "until": {}
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "since",
+          "until"
+        ],
+        "type": "object"
+      },
       "AccountSwitchRequest": {
         "properties": {
           "user_id": {
@@ -1436,23 +1500,29 @@
         "additionalProperties": false,
         "properties": {
           "action": {},
+          "category": {},
           "created_at": {},
           "id": {},
+          "ip_address": {},
           "metadata": {},
           "new_value": {},
           "old_value": {},
           "resource": {},
+          "user_agent": {},
           "user_email": {},
           "user_id": {}
         },
         "required": [
           "action",
+          "category",
           "created_at",
           "id",
+          "ip_address",
           "metadata",
           "new_value",
           "old_value",
           "resource",
+          "user_agent",
           "user_email",
           "user_id"
         ],
@@ -7022,6 +7092,10 @@
             },
             "type": "array"
           },
+          "second_step_required": {
+            "default": false,
+            "type": "boolean"
+          },
           "signed_in_recently": {
             "default": false,
             "type": "boolean"
@@ -8490,6 +8564,44 @@
           "sort_by",
           "sort_order",
           "total"
+        ],
+        "type": "object"
+      },
+      "MfaOptions": {
+        "properties": {
+          "mfa_session_token": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "mfa_session_token"
+        ],
+        "type": "object"
+      },
+      "MfaPasskeyVerify": {
+        "properties": {
+          "challenge": {
+            "maxLength": 128,
+            "minLength": 16,
+            "pattern": "^[a-zA-Z0-9_-]+$",
+            "type": "string"
+          },
+          "credential": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "mfa_session_token": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "challenge",
+          "credential",
+          "mfa_session_token"
         ],
         "type": "object"
       },
@@ -13547,6 +13659,36 @@
         ],
         "type": "object"
       },
+      "SignInEntry": {
+        "properties": {
+          "count": {},
+          "created_at": {},
+          "held": {},
+          "id": {},
+          "ip_address": {},
+          "last_at": {},
+          "method": {},
+          "outcome": {},
+          "reason": {},
+          "user_agent": {}
+        },
+        "required": [
+          "created_at",
+          "id",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "SignInPage": {
+        "properties": {
+          "entries": {},
+          "next_before_id": {}
+        },
+        "required": [
+          "entries"
+        ],
+        "type": "object"
+      },
       "SignupGateConfigResponse": {
         "properties": {
           "enabled": {
@@ -18109,6 +18251,321 @@
         ]
       }
     },
+    "/api/v1/admin/access-events": {
+      "get": {
+        "operationId": "list_access_events_api_v1_admin_access_events_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "context_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "memory_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "credential_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "client_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 48,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "auth_session_ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "principal_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "api_key",
+                    "oauth",
+                    "session"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "operation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "recall",
+                    "reference",
+                    "remember",
+                    "update",
+                    "forget",
+                    "load_pinned",
+                    "bootstrap",
+                    "feedback",
+                    "explore",
+                    "load_guardrails",
+                    "list",
+                    "changes_since",
+                    "recall_upcoming",
+                    "recall_nearby",
+                    "export"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "outcome",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "success",
+                    "denied",
+                    "error",
+                    "partial"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "surface",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "mcp",
+                    "rest"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessEventPageResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/audit-logs": {
       "get": {
         "operationId": "list_audit_logs_api_v1_admin_audit_logs_get",
@@ -18122,24 +18579,166 @@
                 {
                   "items": {
                     "enum": [
-                      "system_role_update",
-                      "system_admin_promote",
-                      "system_admin_demote",
-                      "workspace_slot_bonus_update",
+                      "access_events_read",
+                      "account_erasure",
+                      "account_erasure_reprocess",
+                      "agent_binding_created",
+                      "agent_binding_deleted",
+                      "agent_binding_updated",
+                      "agent_bootstrap_on_behalf_of",
+                      "agent_deleted",
+                      "agent_enforcement_widened",
+                      "agent_registered",
+                      "agent_updated",
+                      "api_key_created",
+                      "api_key_regenerated",
+                      "audit_export_read",
+                      "audit_log_read",
+                      "beta_invite.created",
+                      "beta_invite.redeemed",
+                      "beta_invite.revoked",
+                      "bm25_drift_reveal_terms",
+                      "capacity_purge",
+                      "capacity_purge_started",
+                      "context.store_turns_disabled",
+                      "context.store_turns_enabled",
+                      "context.turn_retention_changed",
+                      "context_creator_transferred",
+                      "context_exported",
+                      "context_restore",
+                      "credential_rejected",
+                      "departed_member_credentials",
+                      "host_feedback_recorded",
+                      "identity_linked",
+                      "identity_unlinked",
+                      "mcp_notice.created",
+                      "mcp_notice.withdrawn",
+                      "member_api_key_provisioned",
+                      "member_api_key_revoked",
+                      "mfa_disabled",
+                      "mfa_enabled",
+                      "mfa_enrolment_required",
+                      "oauth_provider_auto_linked",
+                      "oauth_provider_link_confirmation_declined",
+                      "oauth_provider_link_confirmation_sent",
+                      "oauth_provider_link_confirmed",
+                      "oauth_provider_link_failed",
+                      "oauth_provider_linked",
+                      "oauth_provider_unlinked",
+                      "oauth_token_issued",
+                      "oauth_user_email_synced",
+                      "passkey_added",
+                      "passkey_removed",
+                      "password_changed",
+                      "password_removed",
+                      "password_reset",
+                      "password_reset_requested",
+                      "password_set",
+                      "password_setup_requested",
+                      "public_bound_key_created",
+                      "public_bound_key_revoked",
+                      "public_mcp_domain.attached",
+                      "public_mcp_domain.detached",
+                      "public_mcp_domain.reinstated",
+                      "public_mcp_domain.released",
+                      "public_mcp_domain.suspended",
+                      "public_mcp_domain.verified",
+                      "public_mcp_endpoint.text_updated",
+                      "recovery_code_used",
+                      "recovery_codes_replaced",
                       "referral_grant_revoke",
+                      "role_assign",
+                      "sign_in_failed",
+                      "sign_in_locked",
+                      "sign_in_succeeded",
+                      "signup_admitted",
+                      "signup_blocked",
+                      "signup_gate.allowlist_added",
+                      "signup_gate.allowlist_removed",
+                      "signup_gate.config_updated",
+                      "sleep_merge_undo",
+                      "sleep_run_trigger",
+                      "sync.authority.denied",
+                      "sync.authorization.created",
+                      "sync.authorization.revoked",
+                      "sync.authorization.superseded",
+                      "sync.client.disabled",
+                      "sync.client.enabled",
+                      "sync.client.registered",
+                      "sync.diff.approved",
+                      "sync.feed.configured",
+                      "sync.installation.activated",
+                      "sync.installation.reconnected",
+                      "sync.installation.revoked",
+                      "sync.key.added",
+                      "sync.key.revoked",
+                      "sync.management.manual",
+                      "sync.management.resumed",
+                      "sync.management.stopping",
+                      "sync.request.created",
+                      "sync.resume.candidate.created",
+                      "sync.run.aborted",
+                      "sync.run.accepted",
+                      "sync.run.committed",
+                      "sync.run.prepared",
+                      "sync.schema.upgraded",
+                      "sync.service.disabled",
+                      "sync.service.enabled",
+                      "sync.service.registered",
+                      "sync.setup_handoff.created",
+                      "sync.token.issued",
+                      "system_admin_demote",
+                      "system_admin_promote",
+                      "system_role_update",
+                      "terms.accepted",
+                      "user.signed_up",
+                      "user_deleted",
+                      "workspace_invitation_accepted",
+                      "workspace_invitation_created",
+                      "workspace_invitation_revoked",
+                      "workspace_member_added",
+                      "workspace_member_context_access_set",
+                      "workspace_member_removed",
+                      "workspace_member_removed_data",
+                      "workspace_member_role_changed",
                       "workspace_ownership_force_transfer",
                       "workspace_ownership_transfer",
                       "workspace_purged",
-                      "account_erasure",
-                      "context_restore",
-                      "bm25_drift_reveal_terms",
-                      "mcp_notice.created",
-                      "mcp_notice.withdrawn",
-                      "signup_blocked",
-                      "signup_admitted",
-                      "beta_invite.redeemed",
-                      "sleep_run_trigger",
-                      "sleep_merge_undo"
+                      "workspace_slot_bonus_update"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "admin",
+                      "signup",
+                      "account",
+                      "account_security",
+                      "workspace",
+                      "workspace_membership",
+                      "credentials",
+                      "agent_registry",
+                      "public_mcp",
+                      "sync",
+                      "feedback",
+                      "export",
+                      "audit_read",
+                      "sign_in"
                     ],
                     "type": "string"
                   },
@@ -22754,6 +23353,146 @@
         ]
       }
     },
+    "/api/v1/audit/export": {
+      "get": {
+        "operationId": "export_audit_trail_api_v1_audit_export_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "trail",
+            "required": true,
+            "schema": {
+              "enum": [
+                "audit_logs",
+                "operation_history",
+                "access_events"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "admin",
+                      "signup",
+                      "account",
+                      "account_security",
+                      "workspace",
+                      "workspace_membership",
+                      "credentials",
+                      "agent_registry",
+                      "public_mcp",
+                      "sync",
+                      "feedback",
+                      "export",
+                      "audit_read",
+                      "sign_in"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_rows",
+            "required": false,
+            "schema": {
+              "default": 10000,
+              "maximum": 100000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "429": {}
+        },
+        "tags": [
+          "audit-export"
+        ]
+      }
+    },
     "/api/v1/auth/accounts": {
       "get": {
         "operationId": "list_signed_in_accounts_api_v1_auth_accounts_get",
@@ -23973,6 +24712,95 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "authentication"
+        ]
+      }
+    },
+    "/api/v1/auth/passkeys/mfa/options": {
+      "post": {
+        "operationId": "second_step_options_api_v1_auth_passkeys_mfa_options_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaOptions"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "authentication"
+        ]
+      }
+    },
+    "/api/v1/auth/passkeys/mfa/verify": {
+      "post": {
+        "operationId": "second_step_verify_api_v1_auth_passkeys_mfa_verify_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "return_to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MfaPasskeyVerify"
               }
             }
           },
@@ -30704,6 +31532,78 @@
         },
         "tags": [
           "me-oauth"
+        ]
+      }
+    },
+    "/api/v1/me/sign-ins": {
+      "get": {
+        "operationId": "list_my_sign_ins_api_v1_me_sign_ins_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "me-sign-ins"
         ]
       }
     },
@@ -38929,6 +39829,329 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WorkspaceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "workspaces"
+        ]
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/access-events": {
+      "get": {
+        "operationId": "get_workspace_access_events_api_v1_workspaces__workspace_id__access_events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 255,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "context_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "memory_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "credential_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "client_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 48,
+                  "minLength": 1,
+                  "pattern": "^[^\\x00]*$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "auth_session_ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "principal_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "api_key",
+                    "oauth",
+                    "session"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "operation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "recall",
+                    "reference",
+                    "remember",
+                    "update",
+                    "forget",
+                    "load_pinned",
+                    "bootstrap",
+                    "feedback",
+                    "explore",
+                    "load_guardrails",
+                    "list",
+                    "changes_since",
+                    "recall_upcoming",
+                    "recall_nearby",
+                    "export"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "outcome",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "success",
+                    "denied",
+                    "error",
+                    "partial"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "surface",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "mcp",
+                    "rest"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessEventPageResponse"
                 }
               }
             }
@@ -47243,6 +48466,9 @@
       "name": "attachments"
     },
     {
+      "name": "audit-export"
+    },
+    {
       "name": "authentication"
     },
     {
@@ -47298,6 +48524,9 @@
     },
     {
       "name": "me-oauth"
+    },
+    {
+      "name": "me-sign-ins"
     },
     {
       "name": "me-terms"

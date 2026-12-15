@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MfaSettings } from "./MfaSettings";
 
 const { user, post, refetchUser } = vi.hoisted(() => ({
-  user: { has_password: true, mfa_enabled: false, mfa_recovery_codes_remaining: 3 }, post: vi.fn(), refetchUser: vi.fn(),
+  user: { has_password: true, mfa_enabled: false, mfa_recovery_codes_remaining: 3, mfa_enforced: false }, post: vi.fn(), refetchUser: vi.fn(),
 }));
 vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => ({ user, refetchUser }) }));
 vi.mock("@/lib/api/base", () => ({ apiClient: { post } }));
@@ -12,6 +12,7 @@ vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
 beforeEach(() => {
   user.has_password = true;
   user.mfa_enabled = false;
+  user.mfa_enforced = false;
   post.mockReset();
   refetchUser.mockReset();
 });
@@ -72,5 +73,26 @@ describe("MfaSettings", () => {
     fireEvent.click(dialog.getByRole("button", { name: "disable" }));
     expect(await dialog.findByRole("alert")).toHaveTextContent("Invalid code");
     expect(post).toHaveBeenCalledWith("/api/v1/auth/mfa/disable", { current_password: "current", code: "123456" });
+  });
+
+  it("re-reads the user after turning it off, so a required second step shows at once (#3162)", async () => {
+    user.mfa_enabled = true;
+    user.mfa_enforced = true;
+    post.mockResolvedValueOnce({});
+    render(<MfaSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "disable" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("enforcedDisableHint")).toBeInTheDocument();
+    fireEvent.change(dialog.getByLabelText("password"), { target: { value: "current" } });
+    fireEvent.change(dialog.getByLabelText("codeOrRecovery"), { target: { value: "123456" } });
+    fireEvent.click(dialog.getByRole("button", { name: "disable" }));
+    await vi.waitFor(() => expect(refetchUser).toHaveBeenCalledTimes(1));
+  });
+
+  it("no requirement line while not required", () => {
+    user.mfa_enabled = true;
+    render(<MfaSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "disable" }));
+    expect(screen.queryByText("enforcedDisableHint")).toBeNull();
   });
 });

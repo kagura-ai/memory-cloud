@@ -28,6 +28,7 @@ from fastapi.responses import RedirectResponse
 
 from api.routes import auth as auth_routes
 from config.settings import get_settings
+from tests.api._sign_in_plan import totp_only_plan
 from tests.oauth_browser_helpers import bind_browser, from_bound_browser
 from tests.redis_fake_ops import SessionFakeOps
 from utils.datetime import utcnow
@@ -429,6 +430,7 @@ class TestRecordingOnSignIn:
             yield MagicMock()
 
         monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+        monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
 
         for stale in (None, "2025-01"):
             await auth_routes._record_terms_acceptance(
@@ -464,6 +466,7 @@ class TestRecordingOnSignIn:
             yield MagicMock()
 
         monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+        monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
 
         await auth_routes._record_terms_acceptance(
             user_id="u1",
@@ -495,6 +498,7 @@ class TestPasswordLogin:
             yield db
 
         monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+        monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
         monkeypatch.setattr(auth_routes, "verify_password", lambda *_: True)
         monkeypatch.setattr(
             auth_routes, "_create_password_session", AsyncMock(return_value="sess-1")
@@ -614,7 +618,9 @@ class TestAuthMe:
         )
 
         result = await auth_routes.get_current_user_info(
-            user={"user_id": "u1", "email": "u@example.test"}, db=db
+            request=SimpleNamespace(state=SimpleNamespace()),  # type: ignore[arg-type]
+            user={"user_id": "u1", "email": "u@example.test"},
+            db=db,
         )
 
         assert result["user"]["terms_acceptance_required"] is True
@@ -740,6 +746,7 @@ class TestEmailCollisionIsNotMasked:
             yield db
 
         monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+        monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
 
         assert await auth_routes._identity_exists("google", "108", "taken@example.test") is True
         sql = str(
@@ -761,6 +768,7 @@ class TestEmailCollisionIsNotMasked:
             yield db
 
         monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+        monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
 
         assert await auth_routes._identity_exists("google", "108", "new@example.test") is False
 
@@ -782,6 +790,7 @@ class TestEmailCollisionIsNotMasked:
             yield db
 
         monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+        monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
         monkeypatch.setattr(auth_routes, "_maybe_link_redirect", AsyncMock(return_value=None))
         monkeypatch.setattr(auth_routes, "check_signup_access", AsyncMock(return_value=None))
         monkeypatch.setattr(
@@ -825,6 +834,7 @@ class TestLinkedIdentityOwner:
             yield db
 
         monkeypatch.setattr(auth_routes, "get_db", _fake_db)
+        monkeypatch.setattr(auth_routes, "_second_factor_plan", totp_only_plan)
 
     @pytest.mark.asyncio
     async def test_linked_github_identity_records_for_the_owning_account(

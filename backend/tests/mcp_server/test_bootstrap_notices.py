@@ -989,3 +989,59 @@ class TestSharedQuarter:
         assert build.await_args.kwargs["max_chars"] == (
             4_000 - json_chars(CONTEXT_FIELDS) - json_chars(headroom)
         )
+
+
+# --- #3190: one connection at a time ------------------------------------------
+
+
+class TestOneConnectionAtATime:
+    """#3190: the handler's session ends its transaction before each session of
+    its own opens (the headroom and notice read, the claim), so a call never
+    holds one pooled connection while it waits for a second."""
+
+    @pytest.mark.asyncio
+    async def test_transaction_ended_before_each_side_session(self, flag, signed_in):
+        events: list[str] = []
+        db = AsyncMock()
+        db.commit = AsyncMock(side_effect=lambda: events.append("commit"))
+        db.rollback = AsyncMock(side_effect=lambda: events.append("rollback"))
+
+        async def gen():
+            yield db
+
+        async def claim(session, *, user_id, notice_ids, workspace_id):
+            events.append("claim")
+            return set(notice_ids)
+
+        notices = Notices([_candidate()], claim=AsyncMock(side_effect=claim))
+
+        @contextlib.asynccontextmanager
+        async def isolated(_db):
+            events.append("isolated")
+            yield MagicMock()
+
+        with ExitStack() as stack:
+            _stub_bootstrap(stack, notices)
+            stack.enter_context(patch("db.base.get_db", new=gen))
+            stack.enter_context(patch("db.base.isolated_session", new=isolated))
+            (block,) = await module.handle_bootstrap(
+                {"context_id": CONTEXT_FIELDS["context_id"]}, USER, WS
+            )
+
+        assert "notices" in json.loads(block.text)
+        assert events == ["commit", "isolated", "rollback", "isolated", "claim"]
+
+    @pytest.mark.asyncio
+    async def test_nothing_to_claim_leaves_the_session_alone(self, flag, signed_in):
+        """No notice: no claim session, so the lanes' session is not rolled back."""
+        db = AsyncMock()
+
+        async def gen():
+            yield db
+
+        with ExitStack() as stack:
+            _stub_bootstrap(stack, Notices())
+            stack.enter_context(patch("db.base.get_db", new=gen))
+            await module.handle_bootstrap({"context_id": CONTEXT_FIELDS["context_id"]}, USER, WS)
+
+        db.rollback.assert_not_awaited()

@@ -394,6 +394,10 @@ async def test_erasure_scrubs_actor_subject_owner_and_live_name(history_db):
     assert (await page(db, s, actor=s.other))["total"] == 0
 
 
+# Indexes of the model added by revisions after f33 (f83, #3166).
+_INDEXES_OF_LATER_REVISIONS = frozenset({"idx_operation_history_time"})
+
+
 async def test_migration_roundtrip_matches_model_and_keeps_existing_tables(history_db):
     import importlib.util
     from pathlib import Path
@@ -417,9 +421,10 @@ async def test_migration_roundtrip_matches_model_and_keeps_existing_tables(histo
             assert {c["name"] for c in inspector.get_columns(Event.__tablename__)} == set(
                 Event.__table__.columns.keys()
             )
+            # f33 alone: the indexes later revisions add are not built here.
             assert {i["name"] for i in inspector.get_indexes(Event.__tablename__)} == {
                 i.name for i in Event.__table__.indexes
-            }
+            } - _INDEXES_OF_LATER_REVISIONS
 
     await history_db.run_sync(roundtrip)
     await history_db.commit()
@@ -992,4 +997,103 @@ async def test_purge_stops_at_its_time_budget(history_db):
     await db.commit()
     counts = await purge_operation_history(db, batch_size=1, time_budget_seconds=0)
     assert counts == {"deleted": 1, "batches": 1, "budget_exhausted": 1}
+    assert len(await _stored(db, s.workspace)) == 2
+
+
+# ---------------------------------------------------------------------------
+# #3166: the base retention comes from OPERATION_HISTORY_RETENTION_DAYS, and
+# OPERATION_HISTORY_ALL_WORKSPACES records every workspace.
+# ---------------------------------------------------------------------------
+
+
+async def test_the_base_retention_follows_the_setting(history_db, monkeypatch):
+    from config.settings import get_settings
+    from tasks.operation_history_tasks import purge_operation_history
+
+    db = history_db
+    s = await seed(db)
+    monkeypatch.setattr(get_settings(), "operation_history_retention_days", 45)
+    await db.execute(
+        update(Workspace)
+        .where(Workspace.id == s.elsewhere)
+        .values(addon_history_retention_days_bonus=30)
+    )
+    now = datetime.now(UTC)
+    for workspace, days, target in (
+        (s.workspace, 40, "kept"),
+        (s.workspace, 50, "expired"),
+        (s.elsewhere, 60, "bonus-kept"),
+        (s.elsewhere, 80, "bonus-expired"),
+    ):
+        record_operation(
+            db,
+            operation="member.added",
+            actor_user_id=s.owner,
+            workspace_id=workspace,
+            target_id=target,
+            at=now - timedelta(days=days),
+        )
+    await db.commit()
+    # The read window follows the setting at once ...
+    result = await route(db, s)
+    assert result.retention_days == 45
+    assert [item.target_id for item in result.items] == ["kept"]
+    # ... and so does the purge; the add-on still adds to the base.
+    counts = await purge_operation_history(db, now=now)
+    assert counts["deleted"] == 2
+    remaining = {e.target_id for e in (await db.scalars(select(Event))).all()}
+    assert remaining == {"kept", "bonus-kept"}
+
+
+async def test_a_longer_base_shows_older_rows(history_db, monkeypatch):
+    from config.settings import get_settings
+
+    db = history_db
+    s = await seed(db)
+    monkeypatch.setattr(get_settings(), "operation_history_retention_days", 120)
+    for days, target in ((100, "older-than-ninety"), (130, "expired")):
+        record_operation(
+            db,
+            operation="member.added",
+            actor_user_id=s.owner,
+            workspace_id=s.workspace,
+            target_id=target,
+            at=_days_ago(days),
+        )
+    await db.commit()
+    result = await route(db, s)
+    assert result.retention_days == 120
+    assert [item.target_id for item in result.items] == ["older-than-ninety"]
+
+
+@pytest.mark.parametrize("plan", ["free", "basic"])
+async def test_all_workspaces_switch_records_whatever_the_plan(history_db, monkeypatch, plan):
+    """The writer reads the switch itself, not only the tier registry the
+    switch rewrites at start-up (the registry here keeps the code defaults)."""
+    from config.settings import get_settings
+
+    db = history_db
+    s = await seed(db)
+    await _set_plan(db, s.workspace, plan)
+    monkeypatch.setattr(get_settings(), "operation_history_all_workspaces", True)
+    record_operation(db, operation="member.added", actor_user_id=s.owner, workspace_id=s.workspace)
+    # A context-only event resolves its workspace in SQL, as before.
+    record_operation(
+        db, operation="memory.updated", actor_user_id=s.owner, context_id=s.shared, target_id="m"
+    )
+    # An event of a workspace or context that does not exist is still not stored,
+    # and does not fail the transaction.
+    record_operation(db, operation="member.added", actor_user_id=s.owner, workspace_id=uuid4())
+    record_operation(
+        db, operation="memory.updated", actor_user_id=s.owner, context_id=uuid4(), target_id="x"
+    )
+    await db.commit()
+    assert len(await _stored(db, s.workspace)) == 2
+    assert len((await db.scalars(select(Event))).all()) == 2
+    # Switched off again: the plan decides, as before.
+    monkeypatch.setattr(get_settings(), "operation_history_all_workspaces", False)
+    record_operation(
+        db, operation="member.removed", actor_user_id=s.owner, workspace_id=s.workspace
+    )
+    await db.commit()
     assert len(await _stored(db, s.workspace)) == 2

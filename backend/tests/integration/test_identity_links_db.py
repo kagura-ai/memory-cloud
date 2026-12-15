@@ -7,6 +7,7 @@ and run in CI's integration job.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -42,6 +43,11 @@ from services.tag_resolution import fetch_vocabulary
 from utils.datetime import utcnow
 from utils.exceptions import AuthorizationError, ConflictError, NotFoundException, ValidationError
 from utils.hashing import hmac_sha256_hex
+
+
+def _no_gate() -> SimpleNamespace:
+    """A request the session middleware let through with no sign-in policy (#3162)."""
+    return SimpleNamespace(state=SimpleNamespace())
 
 
 async def _user(db: AsyncSession, prefix: str = "u") -> User:
@@ -668,13 +674,19 @@ class TestAuthMeCarriesTheLinkedIds:
 
         admin, oauth = await _user(db_session), await _user(db_session)
 
-        before = await get_current_user_info(user={"user_id": admin.user_id}, db=db_session)
+        before = await get_current_user_info(
+            request=_no_gate(), user={"user_id": admin.user_id}, db=db_session
+        )
         assert before["user"]["linked_user_ids"] == []
 
         await IdentityLinkService(db_session).link(admin.user_id, oauth.user_id)
 
-        as_admin = await get_current_user_info(user={"user_id": admin.user_id}, db=db_session)
-        as_oauth = await get_current_user_info(user={"user_id": oauth.user_id}, db=db_session)
+        as_admin = await get_current_user_info(
+            request=_no_gate(), user={"user_id": admin.user_id}, db=db_session
+        )
+        as_oauth = await get_current_user_info(
+            request=_no_gate(), user={"user_id": oauth.user_id}, db=db_session
+        )
         assert as_admin["user"]["linked_user_ids"] == [oauth.user_id]
         assert as_oauth["user"]["linked_user_ids"] == [admin.user_id]
 

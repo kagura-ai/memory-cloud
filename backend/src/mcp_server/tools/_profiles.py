@@ -200,6 +200,24 @@ def is_write_view(query_string: bytes | str | None) -> bool:
     return "tools" not in params and params.get("profile", "").strip() == WRITE_PROFILE
 
 
+def tool_profile_label(query_string: bytes | str | None) -> str | None:
+    """The tool view a request's URL selects, as a log label (#3172).
+
+    ``"tools"`` for an explicit ``tools=`` allowlist (it wins over
+    ``profile``), else the ``profile`` key (trimmed) or ``DEFAULT_PROFILE``
+    when the URL names none. ``add_tools`` does not change the label.
+    ``None`` with no request, and for a ``profile`` value that names no
+    profile: a client-made-up string is never logged.
+    """
+    if query_string is None:
+        return None
+    params = _read_params(query_string)
+    if "tools" in params:
+        return "tools"
+    profile = params.get("profile", DEFAULT_PROFILE).strip()
+    return profile if profile in PROFILES else None
+
+
 def select_tool_definitions(query_string: bytes | str | None) -> list[dict]:
     """Return the tool definitions the endpoint URL asks ``tools/list`` for.
 

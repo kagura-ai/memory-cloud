@@ -830,3 +830,77 @@ async def test_disallowed_origin_on_the_fixed_address_logs_as_before(
     assert [record.getMessage() for record in caplog.records] == [
         "MCP request refused: Origin 'https://origin-value-7f3a.example.net' is not allowed"
     ]
+
+
+# ----------------------------------------------------------------------------
+# #3172: one ``mcp_tool_error`` line per error result, profile "public"
+# ----------------------------------------------------------------------------
+
+
+def _tool_error_lines(events: list[dict]) -> list[dict]:
+    return [event for event in events if event["event"] == "mcp_tool_error"]
+
+
+async def test_session_era_error_result_logs_one_line(client: _Client) -> None:
+    from structlog.testing import capture_logs
+
+    session = await _initialize(client)
+    with capture_logs() as events:
+        send = await client.call(
+            _rpc("tools/call", name="recall", arguments={"query": "q-7f3a", "bogus": 1}),
+            headers=session,
+        )
+    assert send.body["result"]["isError"] is True
+    assert _tool_error_lines(events) == [
+        {
+            "event": "mcp_tool_error",
+            "tool": "recall",
+            "error": "invalid_argument",
+            "profile": "public",
+            "log_level": "info",
+        }
+    ]
+
+
+async def test_stateless_era_error_result_logs_one_line(client: _Client, monkeypatch) -> None:
+    from structlog.testing import capture_logs
+
+    from utils.exceptions import RedisError
+
+    monkeypatch.setattr(limits, "incrby_counter", AsyncMock(side_effect=RedisError("down")))
+    body, headers = _modern("tools/call", name="recall", arguments={"query": "q-7f3a"})
+    with capture_logs() as events:
+        send = await client.call(body, headers=headers)
+    assert send.body["result"]["isError"] is True
+    assert _tool_error_lines(events) == [
+        {
+            "event": "mcp_tool_error",
+            "tool": "recall",
+            "error": "temporarily_unavailable",
+            "profile": "public",
+            "log_level": "warning",
+        }
+    ]
+
+
+async def test_an_unknown_public_tool_name_is_not_logged_verbatim(client: _Client) -> None:
+    from structlog.testing import capture_logs
+
+    body, headers = _modern("tools/call", name="name-7f3a", arguments={})
+    with capture_logs() as events:
+        send = await client.call(body, headers=headers)
+    assert send.body["result"]["isError"] is True
+    (line,) = _tool_error_lines(events)
+    assert line["tool"] == "unknown"
+    assert line["error"] == "unknown_tool"
+    assert "7f3a" not in repr(events)
+
+
+async def test_a_public_success_writes_no_line(client: _Client) -> None:
+    from structlog.testing import capture_logs
+
+    body, headers = _modern("tools/call", name="recall", arguments={"query": "q"})
+    with capture_logs() as events:
+        send = await client.call(body, headers=headers)
+    assert "isError" not in send.body["result"]
+    assert _tool_error_lines(events) == []

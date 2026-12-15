@@ -32,10 +32,12 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes import auth as auth_module
+from auth.sign_in_policy import email_signup_enabled, session_verdict
 from config.settings import get_settings
 from db.base import get_db
 from db.redis import increment_counter
 from models.api_base import TZAwareBaseModel
+from services import sign_in_records
 from services.announcement_consent_service import resolve_signup_consent
 from services.beta_invite_service import BETA_INVITE_TOKEN_PATTERN
 from services.email_service import redact_recipient
@@ -48,10 +50,14 @@ from services.email_signup_service import (
 from services.known_device_service import note_browser_sign_in
 from services.workspace_service import ensure_first_workspace
 from utils.exceptions import (
+    PasswordLinkInvalidError,
     RateLimitError,
     RedisError,
+    SignupAccountExistsError,
+    SignupNotAllowedError,
     SignupSessionUnavailableError,
     SurfaceSwitchedOffError,
+    ValidationError,
 )
 from utils.hashing import sha256_hex
 from utils.logger import get_logger
@@ -70,10 +76,14 @@ _INVITE_RE = re.compile(BETA_INVITE_TOKEN_PATTERN)
 def _require_enabled() -> None:
     """404 the whole surface when email sign-up is off for this deployment.
 
+    Off when ``ENABLE_EMAIL_SIGNUP`` is false or password sign-in is switched
+    off (``PASSWORD_LOGIN_ENABLED=false``, #3162): a sign-up creates a
+    password account.
+
     Starlette's default ``"Not Found"`` detail, like ``beta_invites``: the
     route must be indistinguishable from one that does not exist.
     """
-    if not get_settings().enable_email_signup:
+    if not email_signup_enabled():
         raise SurfaceSwitchedOffError()
 
 
@@ -246,19 +256,31 @@ async def complete_email_signup(
     """Create the account from a sign-up link and sign this browser in."""
     await _link_attempt(request)
     ip = auth_module._login_client_ip(request)
-    created = await EmailSignupService(db).complete(
-        raw_token=body.token,
-        new_password=body.new_password,
-        name=_display_name(body.name),
-        consents=SignupConsents(
-            terms_version=body.accepted_terms,
-            announcement=resolve_signup_consent(
-                body.announcement_emails, body.announcement_consent_version
+    try:
+        created = await EmailSignupService(db).complete(
+            raw_token=body.token,
+            new_password=body.new_password,
+            name=_display_name(body.name),
+            consents=SignupConsents(
+                terms_version=body.accepted_terms,
+                announcement=resolve_signup_consent(
+                    body.announcement_emails, body.announcement_consent_version
+                ),
             ),
-        ),
-        ip_address=ip,
-        user_agent=request.headers.get("user-agent"),
-    )
+            ip_address=ip,
+            user_agent=request.headers.get("user-agent"),
+        )
+    except (
+        PasswordLinkInvalidError,
+        SignupNotAllowedError,
+        SignupAccountExistsError,
+        ValidationError,
+    ) as exc:
+        # #3164: one anonymous row per reason and window; the link names no account.
+        await sign_in_records.record_failure(
+            request, method="email_signup", reason=_signup_failure_reason(exc)
+        )
+        raise
     # The account is committed. A personal workspace unless invitations wait
     # (the OAuth callbacks' rule); never fails the sign-up.
     await ensure_first_workspace(db, created.user_id, created.email)
@@ -268,6 +290,7 @@ async def complete_email_signup(
             email=created.email,
             name=created.name,
             role=created.role.value,
+            amr="pwd",
         )
     except Exception as exc:
         logger.error(
@@ -285,4 +308,34 @@ async def complete_email_signup(
     await note_browser_sign_in(
         request, response, user_id=created.user_id, sign_in_method="Password"
     )
+    await sign_in_records.record_success(
+        request,
+        user_id=created.user_id,
+        method="email_signup",
+        held=await _held_at_enrolment(db, created.user_id, created.role.value),
+    )
     return response
+
+
+async def _held_at_enrolment(db: AsyncSession, user_id: str, role: str) -> bool:
+    """Whether the sign-up's password session is held at the MFA set-up page (#3164).
+
+    The verdict the gate gives this session on its next request: a new
+    account has a password and no second factor, so it is held whenever
+    ``REQUIRE_MFA_FOR_PASSWORD`` covers it. No statement while the mode is
+    off; otherwise one read in a SAVEPOINT on the request's session. A failed
+    read is not ``held`` (the row's flag only describes the sign-in).
+    """
+    verdict = await session_verdict({"user_id": user_id, "role": role, "amr": "pwd"}, db)
+    return verdict.verdict == "enrol"
+
+
+def _signup_failure_reason(exc: Exception) -> sign_in_records.FailureReason:
+    """The ``sign_in_failed`` reason of a refused sign-up completion (#3164)."""
+    if isinstance(exc, PasswordLinkInvalidError):
+        return "invalid_link"
+    if isinstance(exc, SignupNotAllowedError):
+        return "signup_refused"
+    if isinstance(exc, SignupAccountExistsError):
+        return "email_in_use"
+    return "invalid_request"

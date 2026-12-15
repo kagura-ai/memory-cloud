@@ -255,7 +255,8 @@ class TestAuditProgrammaticAction:
         )
         assert "key_prefix" not in db.add.call_args[0][0].user_metadata
 
-    async def test_session_principal_is_noop(self):
+    async def test_session_principal_writes_the_row_too(self):
+        # #3163: a browser session's change is audited as well, as ``via=session``.
         db = MagicMock()
         principal = AuthorizedPrincipal(kind="session", member=MagicMock())
         await audit_programmatic_workspace_action(
@@ -266,4 +267,18 @@ class TestAuditProgrammaticAction:
             action="workspace_member_added",
             target="member-1",
         )
-        db.add.assert_not_called()
+        assert db.add.call_count == 1
+        row = db.add.call_args[0][0]
+        assert row.action == "workspace_member_added"
+        assert row.user_metadata == {
+            "workspace_id": str(_WS),
+            "target": "member-1",
+            "via": "session",
+        }
+
+    def test_principal_via_names_the_three_credential_types(self):
+        from auth.programmatic_workspace_auth import principal_via
+
+        assert principal_via({"user_id": "u", "api_key_workspace_id": None}) == "api_key"
+        assert principal_via({"user_id": "u", "oauth_scope": "memory:read"}) == "oauth_bearer"
+        assert principal_via({"user_id": "u", "sub": "u"}) == "session"

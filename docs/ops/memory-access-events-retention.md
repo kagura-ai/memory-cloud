@@ -59,7 +59,7 @@ cited by RFC line number.
 |---|---|---|
 | D25 — separate table, unlimited v1 retention, explicit trigger | `memory_access_events` is quota-invisible by construction (never counted by `usage_stats` consumers). v1 has no partitioning and no TTL; the escalation trigger is **100M rows or 12 months of P0 traffic, whichever first**, documented in the model docstring. Monthly range partitioning on `occurred_at` is the pre-designated additive escalation response; the final partitioning-vs-TTL call needs production data. No sampling, ever — an audit lane that samples is not an audit lane. | docstring-trigger pattern: `backend/src/models/llm_call_log.py` ("Out of scope" section — 100M-row escalation note); quota-invisibility rationale: `ContextReadAttribution` in `backend/src/models/auth.py` |
 | D34 — audited population | P0 writes rows **only for requests carrying verified agent identity** (credential-bound `agent_id` or verified baggage claim, incl. shadow-mode `would_deny`). Volume scales with *agent adoption*, not total traffic. Auditing unbound traffic is a P1 extension behind a deployment setting, default off — and it **must re-open this plan's sizing before it can flip on**. | — |
-| D22 — append-only trigger with a narrow carve-out | A `BEFORE UPDATE OR DELETE` trigger blocks all DELETEs and blocks any UPDATE touching a column other than `user_id`, `session_id`, `run_id`, `event_metadata`. The carve-out exists solely so GDPR/APPI erasure can pseudonymize and scrub. No HMAC chain in P0. | trigger tier: `secret_access_log_append_only` + `secret_access_log_no_truncate` in `backend/alembic/versions/e50_1128_secret_store.py` |
+| D22 — append-only trigger with a narrow carve-out | A `BEFORE UPDATE OR DELETE` trigger blocks all DELETEs and blocks any UPDATE touching a column other than `user_id`, `session_id`, `run_id`, `event_metadata`, `auth_session_ref` (the fifth since `f82_3165_mae_people`). The carve-out exists solely so GDPR/APPI erasure can pseudonymize and scrub. No HMAC chain in P0. | trigger tier: `secret_access_log_append_only` + `secret_access_log_no_truncate` in `backend/alembic/versions/e50_1128_secret_store.py` |
 | D23 — erasure = pseudonymize-and-keep | Account erasure never deletes audit rows; it rewrites `user_id` (salted hash via `audit_pseudo_salt`), pseudonymizes `session_id`/`run_id`, and scrubs `event_metadata`. | `_pseudonymize_field` / `_pseudonymize_audit_logs` in `backend/src/services/account_erasure_service.py`; `audit_pseudo_salt` in `backend/src/config/settings.py` |
 | D21 — no FKs; the trail survives entity deletion | Rows outlive agents/contexts/keys, so nothing cascades; the table joins the erasure story explicitly instead. | survives-deletion posture: `SecretAccessLog` in `backend/src/models/secrets.py` |
 | D24 — writer is fail-open in P0 | The event writer runs on an independent session and swallows write failures with a structured warning (validation errors still raise). Consequence for this plan: brief maintenance locks degrade audit coverage, not user-facing requests. | closest posture precedent: `backend/src/services/llm_call_log_writer.py` — it swallows write failures with a structured warning when callers pass `fail_on_error=False` (validation errors always raise) and uses an injected session; the P0-5 writer strengthens this to always-fail-open on an independent session per D24 |
@@ -242,7 +242,11 @@ To be finalized and rehearsed in the escalation issue; the fixed points are:
    net for clock skew, not a working partition.
 6. **Partitioning deletes nothing.** Dropping/detaching partitions begins only if and when a
    deletion window is adopted (governance + privacy review, out of scope here). Until then the
-   table keeps everything; each month is simply a separately manageable slice.
+   table keeps everything; each month is simply a separately manageable slice. A job that
+   drops or detaches partitions MUST honour `AUDIT_RETENTION_PURGES_SUSPENDED` (#3166): while
+   it is on, the job skips its run with a `<job>_skipped reason=suspended` log line, like the
+   other retention purges of the audit trails
+   ([Retention and holds](audit-trails.md#retention-and-holds)).
 
 ### Execution sketch — TTL-sweep branch (only if flipped)
 
@@ -253,7 +257,8 @@ To be finalized and rehearsed in the escalation issue; the fixed points are:
    or application-supplied value, so no compromised session or app bug can widen it. All other
    DELETEs and all UPDATEs outside the D22 carve-out columns remain blocked.
 3. Nightly APScheduler job (off-peak, the `file_tasks.py` 03:xx UTC precedent), deleting in
-   bounded batches with a commit per batch and structured-log counts.
+   bounded batches with a commit per batch and structured-log counts, and skipping its run
+   while `AUDIT_RETENTION_PURGES_SUSPENDED` is on (#3166).
 4. Vacuum/bloat monitoring becomes part of the monthly measurement check — the sweep turns an
    append-only table into a high-churn one, which is precisely why this branch is not the
    default.
@@ -263,7 +268,8 @@ To be finalized and rehearsed in the escalation issue; the fixed points are:
 These rules hold on both branches, from P0-5 day one:
 
 1. **Erasure is pseudonymize-and-keep and rides the carve-out.** The only row UPDATEs the
-   trigger permits touch `user_id`, `session_id`, `run_id`, `event_metadata` — and the only
+   trigger permits touch `user_id`, `session_id`, `run_id`, `event_metadata`,
+   `auth_session_ref` (the fifth since `f82_3165_mae_people`, #3165) — and the only
    legitimate writer of those UPDATEs is the account-erasure lane
    (`backend/src/services/account_erasure_service.py`; operator procedure in
    `docs/ops/erasure-runbook.md`). Retention, cleanup, or backfill machinery MUST NOT
@@ -307,6 +313,106 @@ is re-opened. Concretely, before flipping the setting:
    sign-off discipline). Enabling the extension without that addendum violates the RFC's
    sizing MUST.
 
+### Addendum 2026-12-15: people at `denies` (#3165)
+
+`MEMORY_ACCESS_EVENTS_PEOPLE=denies` is the first part of the extension. It adds, for
+people, only refused operations and completed context exports; successful reads and writes
+add nothing, so legacy recalls gain no hot-path INSERT.
+
+- **Volume bound.** Deny rows are bounded by refusals: one row per refused request (never
+  one per filtered candidate, per refused group or per id of a multi-id call; each MCP tool
+  call counts as one request) and at most 60 per account per minute and API process, after
+  which one `deny_rows_capped` row (at most one a minute) marks the drop. Export rows are
+  bounded by export frequency (one per export, which also writes an `audit_logs` row).
+  Refusals become routine when clients hold stale ids; such a mix is a source problem.
+- **Method.** Run measurement query 4 (operation/outcome mix) and query 3 before enabling
+  and again a week after. The 100M / 12-month clock is unchanged unless `denied` rows
+  exceed 10 % of the trailing week's rows; if they do, find the client producing them
+  (query 4 grouped by `principal_type`, `credential_id` or `client_id`) and fix it at the
+  source before any storage escalation.
+- **Not covered here.** Success rows for people (`all`) and agent read-lane rows: see the
+  next addendum.
+
+### Addendum 2026-12-15: people at `all` and agent read lanes (#3165)
+
+`MEMORY_ACCESS_EVENTS_PEOPLE=all` writes one row per memory operation of a person, reads
+included (one per searched context for a cross-context recall).
+`MEMORY_ACCESS_EVENTS_AGENT_READ_LANES=true` adds, for agent-bound keys, one row per
+`list`, `changes_since`, `recall_upcoming`, `recall_nearby`, `explore`, session `bootstrap`,
+REST list and graph read. Both change the volume class to total traffic, so each needs the
+projection below before it is enabled, and `all` needs revision `f86_3165_mae_user_idx`
+(the account index the erasure UPDATE uses).
+
+`usage_stats` holds one row per MCP tool call (`endpoint = 'mcp:<tool>'`) and per REST
+request (`endpoint` = the request path); neither carries the API key (`api_key_id` is set
+on public endpoints only), so agent traffic cannot be split off there. Both estimates
+below are therefore upper bounds over every principal, and both count rows, not
+requests: some calls write more than one row.
+
+1. **People, before enabling `all`.** Count the memory-operation calls per endpoint and
+   weigh each by the rows it writes. Agent calls are not subtracted: their existing rows
+   do not match `usage_stats` call for call (deny rows, one row per searched context and
+   per batch item), so a subtraction could go below the true rate or below zero, and the
+   agents' share stays in as headroom.
+
+   ```sql
+   WITH calls AS (
+     SELECT endpoint, count(*) / 30.0 AS per_day FROM usage_stats
+     WHERE created_at >= now() - interval '30 days'
+       AND (endpoint IN ('mcp:recall', 'mcp:reference', 'mcp:remember', 'mcp:remember_batch',
+                         'mcp:update_memory', 'mcp:forget', 'mcp:feedback', 'mcp:load_pinned',
+                         'mcp:load_guardrails', 'mcp:bootstrap', 'mcp:get_agent_bootstrap',
+                         'mcp:explore', 'mcp:list', 'mcp:changes_since',
+                         'mcp:recall_upcoming', 'mcp:recall_nearby')
+            OR endpoint LIKE '/api/v1/memory/%'
+            OR endpoint = '/api/v1/graph/data'
+            OR endpoint LIKE '/api/v1/contexts/%/export')
+     GROUP BY endpoint
+   ), cross_ctx AS (
+     SELECT count(*) / 30.0 AS per_day FROM context_read_attributions
+     WHERE created_at >= now() - interval '30 days'
+   )
+   SELECT sum(CASE WHEN endpoint = 'mcp:bootstrap' THEN 2 * per_day ELSE per_day END)
+          + (SELECT per_day FROM cross_ctx) AS people_rows_per_day
+   FROM calls;
+   ```
+
+   The weights: a session `bootstrap` writes its own row and its `load_pinned` row (2);
+   a cross-context recall one more row per further context (`cross_ctx`). Calls that fan
+   out by their input are counted once here and must be scaled by their average size:
+   `remember_batch` writes one row per item, a bulk `forget` one per chunk, and the REST
+   list without a context one per context of its page. The REST `LIKE` also counts
+   statistics and other routes that write no row; narrow it with the paths your clients
+   use.
+2. **Agents, before enabling the read lanes.** The accounts are those holding a live
+   agent-bound key (`api_keys.agent_id`), whether or not their agents have written an
+   access event yet; the lanes include the REST list, graph and explore. An account's own
+   calls and its agents' calls share the account id, so this is an upper bound:
+
+   ```sql
+   SELECT u.endpoint, count(*) / 30.0 AS per_day
+   FROM usage_stats u
+   WHERE u.created_at >= now() - interval '30 days'
+     AND u.endpoint IN ('mcp:list', 'mcp:changes_since', 'mcp:recall_upcoming',
+                        'mcp:recall_nearby', 'mcp:explore', 'mcp:bootstrap',
+                        '/api/v1/memory/list', '/api/v1/memory/explore',
+                        '/api/v1/graph/data')
+     AND u.user_id IN (SELECT DISTINCT user_id FROM api_keys
+                       WHERE agent_id IS NOT NULL AND revoked_at IS NULL)
+   GROUP BY u.endpoint ORDER BY per_day DESC;
+   ```
+
+   A poller on a short interval shows here as a single endpoint dominating the list.
+   Scale the REST list by its contexts per page, as for people.
+3. **Projection.** Add the result to today's rate and recompute `days_to_100m`
+   (measurement query 3). If the projection crosses 100M rows or the 12-month clock within
+   12 months, execute the partitioning default first, then enable.
+4. **Load.** At `all` each audited request writes on a second pooled connection within
+   0.5 s; size `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` for twice the concurrent memory requests
+   and watch `memory_access_event_write_failed` (`error_type="deadline"`) after enabling.
+5. **Record** the measurement in the deployment's own operations log, not in this public
+   document, and re-run query 4 a week after enabling.
+
 ## Migration reality notes
 
 - The RFC sketch's revision-id guidance ("chain from head `e60_1228_read_attributions` as
@@ -314,6 +420,15 @@ is re-opened. Concretely, before flipping the setting:
   `e66_1278_memory_access_events`, and the agent-key invariant followed as `e67`. A later
   escalation migration chains from the then-current head — revision ids ≤ 32 chars, linear
   chain, symmetric downgrade.
+- **Exception to the symmetric downgrade: `f82_3165_mae_people` (#3165).** Its downgrade
+  restores the four-column trigger function and the previous operation CHECK (only when no
+  `export` row exists; with one, the wider CHECK stays, because even a `NOT VALID` CHECK
+  is enforced on every UPDATE and would refuse the previous release's erasure of that row;
+  the previous release never writes `export`) but **keeps the four columns it added**
+  (`credential_id`, `client_id`, `auth_session_ref`, `context_private`) and their data: the
+  table is append-only, and the previous release ignores extra nullable columns. An erasure
+  run by the previous release on the downgraded function leaves `auth_session_ref` set on
+  rows written by the newer release (a keyed hash; `user_id` is still pseudonymized).
 - Both integration gates must pass for every migration in this lane:
   `backend/tests/integration/test_alembic_migrations.py` (round-trip incl. `downgrade -1`) and
   `backend/tests/integration/test_create_all_vs_alembic_drift.py`. The partitioned shape will
@@ -340,7 +455,7 @@ is re-opened. Concretely, before flipping the setting:
       basis is re-sized behind a normative gate before the P1 unbound-traffic audit
       extension may be enabled
 - [x] **Retention interplay with the erasure pseudonymize/scrub lane fixed**: the append-only
-      trigger carve-out (`user_id`, `session_id`, `run_id`, `event_metadata`) is reserved for
+      trigger carve-out (`user_id`, `session_id`, `run_id`, `event_metadata`, `auth_session_ref`) is reserved for
       the erasure lane; bulk removal happens only via partition detach/drop or the
       narrowly-amended trigger expiry predicate — never row UPDATEs outside the carve-out,
       never TRUNCATE, never trigger disablement

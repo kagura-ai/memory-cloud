@@ -10,6 +10,7 @@ single-export size cap (413).
 
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -177,6 +178,7 @@ async def test_export_forwards_key_workspace_id():
         key_workspace_id=key_ws,
         capacity=CapacityPolicy.ALLOWED,  # export is the way out of the lock (#1948)
         slot=SlotPolicy.OWNER_MANAGEMENT,  # and of a slot suspension (#2918)
+        operation="export",  # #3165: a refused export writes its deny row
     )
 
 
@@ -236,18 +238,47 @@ async def test_route_delegates_and_forwards_identity():
     from api.routes.contexts import export_context as route_export
 
     svc = MagicMock()
-    svc.export_context = AsyncMock(return_value="SENTINEL")
+    export = SimpleNamespace(memory_count=4)
+    svc.export_context = AsyncMock(return_value=export)
+    workspace = uuid4()
+    svc.db.scalar = AsyncMock(return_value=workspace)
+    svc.db.commit = AsyncMock()
     cid = uuid4()
     key = uuid4()
 
     out = await route_export(
         context_id=cid,
-        user={"user_id": USER, "api_key_workspace_id": key},
+        user={"user_id": USER, "api_key_workspace_id": key, "api_key_prefix": "kagura_pref"},
         service=svc,
     )
 
-    assert out == "SENTINEL"
+    assert out is export
     svc.export_context.assert_awaited_once_with(user_id=USER, context_id=cid, key_workspace_id=key)
+    # #3163: one audit row (ids and the count), committed before the export returns.
+    [row] = [c.args[0] for c in svc.db.add.call_args_list]
+    assert row.action == "context_exported"
+    assert (row.user_id, row.resource) == (USER, f"context:{cid}")
+    assert row.user_metadata == {
+        "workspace_id": str(workspace),
+        "memory_count": 4,
+        "via": "api_key",
+        "key_prefix": "kagura_pref",
+    }
+    svc.db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_route_writes_no_row_when_the_export_is_refused():
+    from api.routes.contexts import export_context as route_export
+    from utils.exceptions import NotFoundException
+
+    svc = MagicMock()
+    svc.export_context = AsyncMock(side_effect=NotFoundException("Context"))
+    svc.db.commit = AsyncMock()
+    with pytest.raises(NotFoundException):
+        await route_export(context_id=uuid4(), user={"user_id": USER, "sub": USER}, service=svc)
+    svc.db.add.assert_not_called()
+    svc.db.commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio

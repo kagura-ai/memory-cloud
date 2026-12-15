@@ -4,7 +4,7 @@ Based on: kagura-ai/src/kagura/api/dependencies.py
 Issue #82: Context-based multi-collection support
 """
 
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, Header, HTTPException, Request
@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.api_keys import VerifiedKey
 from auth.oauth2_bearer import is_oauth_bearer_token, verify_oauth_bearer_token
+from auth.sign_in_policy import refuse_gated_request
 from auth.single_authorization import sole_authorization
 from auth.system_admin_mode import (
     OPERATOR_EMAIL_HEADER,
@@ -138,6 +139,10 @@ def _session_user_or_401(request: Request, user: dict | None) -> dict:
 
     Shared by ``get_current_user`` and the ``session`` branch of
     ``require_admin`` so the two cannot drift (#2767).
+
+    A session the sign-in policy holds (#3162) has no user here; the refusal
+    then says why (``refuse_gated_request``): 403 ``AUTH-311`` (set up a
+    second step), 401 ``AUTH-313`` (sign in again) or 503 ``AUTH-304``.
     """
     # Issue #1281 item 3: symmetric agent-scope reset (mirrors the MCP transport
     # and get_user_from_api_key_or_session). Session auth never carries an agent
@@ -149,10 +154,21 @@ def _session_user_or_401(request: Request, user: dict | None) -> dict:
     set_history_principal()
 
     if user is None:
+        refuse_gated_request(request)
         logger.warning("unauthorized_access_attempt", path=request.url.path)
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    set_history_principal("session")
+    # #3165: a keyed ref of the browser session (never the cookie); while
+    # access events for people are off the cookie is not even read.
+    from services.memory_access_event_writer import people_level
+
+    session_ref: str | None = None
+    if people_level() != "off":
+        from auth.session import SESSION_COOKIE_NAME
+        from auth.session_ref import session_ref_for
+
+        session_ref = session_ref_for(request.cookies.get(SESSION_COOKIE_NAME))
+    set_history_principal("session", session_ref=session_ref)
     return user
 
 
@@ -385,7 +401,12 @@ async def verify_api_key(api_key: str) -> VerifiedKey | None:
             set_agent_scope_from_verified(verified)
             from auth.history_principal import set_history_principal
 
-            set_history_principal("api_key", credential_id=verified.public_id)
+            set_history_principal(
+                "api_key",
+                credential_id=verified.public_id,
+                key_prefix=verified.key_prefix,
+                scope_workspace_id=verified.workspace_id,
+            )
             return verified
     return None
 
@@ -541,6 +562,15 @@ async def _commit_key_verification(db: AsyncSession) -> None:
         await db.rollback()
 
 
+async def _record_rejected(
+    request: Request, kind: Literal["api_key", "oauth_bearer"], credential: str
+) -> None:
+    """A ``credential_rejected`` row when ``AUDIT_REJECTED_CREDENTIALS`` is on (#3164)."""
+    from services.sign_in_records import record_rejected_credential
+
+    await record_rejected_credential(request, kind=kind, credential=credential, surface="rest")
+
+
 async def verify_api_key_user(
     request: Request,
     api_key: str | None = Depends(get_api_key),
@@ -567,6 +597,7 @@ async def verify_api_key_user(
 
     if not result:
         logger.warning("invalid_api_key_attempt", key_prefix=api_key[:16] if api_key else None)
+        await _record_rejected(request, "api_key", api_key)
         raise HTTPException(status_code=401, detail="Invalid or expired API key")
 
     # Issue #626: public-bound keys MUST NOT authenticate outside the
@@ -597,7 +628,12 @@ async def verify_api_key_user(
     set_agent_scope_from_verified(result)
     from auth.history_principal import set_history_principal
 
-    set_history_principal("api_key", credential_id=result.public_id)
+    set_history_principal(
+        "api_key",
+        credential_id=result.public_id,
+        key_prefix=result.key_prefix,
+        scope_workspace_id=result.workspace_id,
+    )
 
     return await _build_api_key_user_dict(
         result.user_id, result.workspace_id, db, api_key_prefix=result.key_prefix
@@ -724,6 +760,7 @@ async def get_user_from_api_key_or_session(
         result = await verify_oauth_bearer_token(api_key, db)
         if result is None:
             logger.warning("invalid_oauth_bearer_attempt")
+            await _record_rejected(request, "oauth_bearer", api_key)
             raise HTTPException(status_code=401, detail="Invalid or expired Bearer token")
 
         user_id, granted_scope = result
@@ -783,13 +820,19 @@ async def get_user_from_api_key_or_session(
             from auth.agent_scope import set_agent_scope_from_verified
 
             set_agent_scope_from_verified(result)
-            set_history_principal("api_key", credential_id=result.public_id)
+            set_history_principal(
+                "api_key",
+                credential_id=result.public_id,
+                key_prefix=result.key_prefix,
+                scope_workspace_id=result.workspace_id,
+            )
 
             return await _build_api_key_user_dict(
                 result.user_id, result.workspace_id, db, api_key_prefix=result.key_prefix
             )
 
         logger.warning("invalid_api_key_attempt", key_prefix=api_key[:16])
+        await _record_rejected(request, "api_key", api_key)
         raise HTTPException(status_code=401, detail="Invalid or expired API key")
 
     # Priority 2: Session-based authentication (OAuth2)

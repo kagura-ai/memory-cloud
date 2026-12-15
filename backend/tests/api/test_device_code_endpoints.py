@@ -801,7 +801,7 @@ class TestDeviceSignInWithinLimits:
         from sqlalchemy.orm import sessionmaker
         from sqlalchemy.pool import StaticPool
 
-        from models.auth import OAuth2Token, OAuthTokenStorage, User, Workspace
+        from models.auth import AuditLog, OAuth2Token, OAuthTokenStorage, User, Workspace
 
         engine = create_engine(
             "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
@@ -813,6 +813,7 @@ class TestDeviceSignInWithinLimits:
             OAuth2DeviceCode,
             OAuth2Token,
             OAuthTokenStorage,
+            AuditLog,  # #3164: the token's oauth_token_issued row
         ):
             model.__table__.create(engine)
         factory = sessionmaker(bind=engine, expire_on_commit=False)

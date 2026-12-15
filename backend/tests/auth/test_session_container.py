@@ -32,6 +32,7 @@ from auth.session import (
     SessionManager,
     is_container,
     project_active,
+    session_amr,
     to_container,
 )
 from tests.redis_fake_ops import SessionFakeOps
@@ -591,3 +592,160 @@ class TestSessionHoldsUser:
         )
         assert manager.session_holds_user("legacy", "google_1") is True
         assert manager.session_holds_user("legacy", "google_2") is False
+
+
+class TestSignInMethod:
+    """Each identity records how it signed in (#3162): ``amr``.
+
+    The keyword is the only writer: a value smuggled in ``user_info`` is
+    dropped, and a reader accepts only the four known values (anything else,
+    or nothing, is ``pwd`` — the most restricted).
+    """
+
+    def test_create_session_stores_and_projects_it(self, manager):
+        sid = manager.create_session(USER, amr="passkey")
+        assert raw(manager, sid)["accounts"]["google_1"]["amr"] == "passkey"
+        session = manager.get_session(sid)
+        assert session is not None
+        assert session_amr(session) == "passkey"
+
+    def test_without_the_keyword_nothing_is_stored_and_it_reads_as_pwd(self, manager):
+        sid = manager.create_session(USER)
+        assert "amr" not in raw(manager, sid)["accounts"]["google_1"]
+        session = manager.get_session(sid)
+        assert session is not None
+        assert session_amr(session) == "pwd"
+
+    def test_a_value_inside_user_info_is_dropped(self, manager):
+        sid = manager.create_session({**USER, "amr": "passkey"})
+        assert "amr" not in raw(manager, sid)["accounts"]["google_1"]
+        sid = manager.create_session({**USER, "amr": "passkey"}, amr="pwd")
+        assert raw(manager, sid)["accounts"]["google_1"]["amr"] == "pwd"
+
+    def test_the_caller_dict_is_not_changed(self, manager):
+        info = {**USER, "amr": "oauth"}
+        manager.create_session(info, amr="pwd+mfa")
+        assert info["amr"] == "oauth"
+
+    def test_an_unknown_keyword_value_is_refused(self, manager):
+        with pytest.raises(ValueError):
+            manager.create_session(USER, amr="totp")  # type: ignore[arg-type]
+        sid = manager.create_session(USER)
+        with pytest.raises(ValueError):
+            manager.add_account(sid, OTHER, amr="mfa")  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("stored", [None, "", "mfa", "PASSKEY", 1, ["passkey"]])
+    def test_readers_accept_only_the_known_values(self, stored):
+        identity = {"user_id": "u"} if stored is None else {"user_id": "u", "amr": stored}
+        assert session_amr(identity) == "pwd"
+
+    @pytest.mark.parametrize("value", ["pwd", "pwd+mfa", "passkey", "oauth"])
+    def test_the_known_values_read_back(self, value):
+        assert session_amr({"amr": value}) == value
+
+    def test_add_account_stores_it_and_a_switch_keeps_each(self, manager):
+        sid = manager.create_session(USER, amr="pwd")
+        assert manager.add_account(sid, OTHER, amr="oauth") is True
+        session = manager.get_session(sid)
+        assert session is not None and session_amr(session) == "oauth"
+        assert manager.switch_account(sid, "google_1") is True
+        session = manager.get_session(sid)
+        assert session is not None and session_amr(session) == "pwd"
+
+    def test_add_account_again_replaces_it(self, manager):
+        sid = manager.create_session(USER, amr="pwd+mfa")
+        assert manager.add_account(sid, USER, amr="oauth") is True
+        assert raw(manager, sid)["accounts"]["google_1"]["amr"] == "oauth"
+        assert manager.add_account(sid, {**USER, "amr": "passkey"}) is True
+        assert "amr" not in raw(manager, sid)["accounts"]["google_1"]
+
+    def test_update_session_cannot_write_it(self, manager):
+        sid = manager.create_session(USER, amr="pwd")
+        assert manager.update_session(sid, {"amr": "passkey", "name": "New"}) is True
+        identity = raw(manager, sid)["accounts"]["google_1"]
+        assert identity["amr"] == "pwd"
+        assert identity["name"] == "New"
+
+    def test_list_accounts_carries_it_for_server_readers(self, manager):
+        sid = manager.create_session(USER, amr="passkey")
+        manager.add_account(sid, OTHER, amr="pwd")
+        by_id = {a["user_id"]: session_amr(a) for a in manager.list_accounts(sid)}
+        assert by_id == {"google_1": "passkey", "google_2": "pwd"}
+
+
+class TestMarkSecondFactor:
+    """``mark_second_factor`` raises one identity from ``pwd`` to ``pwd+mfa`` (#3162)."""
+
+    @pytest.mark.parametrize("before", [None, "pwd"])
+    def test_pwd_or_missing_becomes_pwd_mfa(self, manager, before):
+        sid = manager.create_session(USER, amr=before)
+        assert manager.mark_second_factor(sid, "google_1") is True
+        assert raw(manager, sid)["accounts"]["google_1"]["amr"] == "pwd+mfa"
+
+    def test_an_unknown_stored_value_counts_as_pwd(self, manager):
+        sid = manager.create_session(USER)
+        record = raw(manager, sid)
+        record["accounts"]["google_1"]["amr"] = "bogus"
+        manager._redis.store[f"session:{sid}"] = json.dumps(record)
+        assert manager.mark_second_factor(sid, "google_1") is True
+        assert raw(manager, sid)["accounts"]["google_1"]["amr"] == "pwd+mfa"
+
+    @pytest.mark.parametrize("before", ["pwd+mfa", "passkey", "oauth"])
+    def test_other_values_are_left_as_they_are(self, manager, before):
+        sid = manager.create_session(USER, amr=before)
+        assert manager.mark_second_factor(sid, "google_1") is True
+        assert raw(manager, sid)["accounts"]["google_1"]["amr"] == before
+
+    def test_it_marks_the_named_account_only(self, manager):
+        sid = manager.create_session(USER, amr="pwd")
+        manager.add_account(sid, OTHER, amr="pwd")  # OTHER active
+        assert manager.mark_second_factor(sid, "google_1") is True
+        accounts = raw(manager, sid)["accounts"]
+        assert accounts["google_1"]["amr"] == "pwd+mfa"
+        assert accounts["google_2"]["amr"] == "pwd"
+        assert raw(manager, sid)["active"] == "google_2"
+
+    def test_a_non_member_or_missing_session_is_refused(self, manager):
+        sid = manager.create_session(USER, amr="pwd")
+        assert manager.mark_second_factor(sid, "google_9") is False
+        assert "google_9" not in raw(manager, sid)["accounts"]
+        assert manager.mark_second_factor("nope", "google_1") is False
+
+
+class TestAccountIdentity:
+    """``account_identity`` reads one account of the container (#3162)."""
+
+    def test_active_and_inactive_accounts(self, manager):
+        sid = manager.create_session(USER, amr="pwd")
+        manager.add_account(sid, OTHER, amr="passkey")
+        first = manager.account_identity(sid, "google_1")
+        second = manager.account_identity(sid, "google_2")
+        assert first is not None and first["email"] == "a@example.com"
+        assert session_amr(first) == "pwd"
+        assert second is not None and session_amr(second) == "passkey"
+
+    def test_a_non_member_or_missing_session(self, manager):
+        sid = manager.create_session(USER)
+        assert manager.account_identity(sid, "google_9") is None
+        assert manager.account_identity("nope", "google_1") is None
+
+    def test_does_not_refresh_the_ttl_or_rewrite(self, manager):
+        sid = manager.create_session(USER)
+        writes = manager._redis.writes[f"session:{sid}"]
+        manager.account_identity(sid, "google_1")
+        assert manager._redis.writes[f"session:{sid}"] == writes
+        assert manager._redis.expires.get(f"session:{sid}", 0) == 0
+
+    def test_the_result_is_a_copy(self, manager):
+        sid = manager.create_session(USER, amr="pwd")
+        identity = manager.account_identity(sid, "google_1")
+        assert identity is not None
+        identity["amr"] = "passkey"
+        assert raw(manager, sid)["accounts"]["google_1"]["amr"] == "pwd"
+
+    def test_legacy_flat_record(self, manager):
+        manager._redis.store["session:legacy"] = json.dumps(
+            {"sub": "google_1", "user_id": "google_1", "email": "a@example.com"}
+        )
+        identity = manager.account_identity("legacy", "google_1")
+        assert identity is not None and session_amr(identity) == "pwd"

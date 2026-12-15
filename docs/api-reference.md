@@ -21,7 +21,18 @@ Kagura Memory Cloud provides both REST APIs and MCP (Model Context Protocol) too
 | `POST /api/v1/auth/mfa/recovery-codes/regenerate` | `current_password` and a fresh authenticator or unused recovery `code` | Replaces all old codes, signs out other browser sessions and returns eight new codes once. Also available to existing CLI admins with zero codes. |
 | `POST /api/v1/auth/mfa/disable` | `current_password`, plus an authenticator or recovery `code` | HTTP 204. Invalidates the secret and every remaining recovery code. |
 
-Enabling or disabling MFA signs out the account's other browser sessions and sends the owner a security notification. A password login that returns `mfa_required` finishes at `POST /api/v1/auth/mfa/verify`; its existing `totp_code` field accepts either the authenticator value or a recovery code. Failed attempts share the account's password sign-in budget. OAuth sign-in continues to use the provider's authentication. A password reset retains MFA, removes the account's passkeys (#2660) and disconnects its Google / GitHub sign-ins (#2676), so an account with MFA still needs its authenticator or a recovery code afterwards. Disable MFA before removing the password. For lockouts, an operator can run `python -m src.cli.reset_password` with the login ID or user ID and choose “Disable MFA only”.
+Enabling or disabling MFA signs out the account's other browser sessions and sends the owner a security notification. A password login that returns `mfa_required` also returns `mfa_session_token` and `mfa_methods`, the factors that finish the step: `totp`, and `passkey` when the account has a passkey (#3162). A client that does not read `mfa_methods` can treat it as `["totp"]`. With `totp`, the step finishes at `POST /api/v1/auth/mfa/verify`; its existing `totp_code` field accepts either the authenticator value or a recovery code. With `passkey`, it finishes in two requests:
+
+| Endpoint | Request | Result |
+|---|---|---|
+| `POST /api/v1/auth/passkeys/mfa/options` | `mfa_session_token` | WebAuthn request options with user verification required and no credential list: the browser offers the passkeys it holds for this site, and one of another account is refused at verify. The pending step is not consumed. 401 when the step is unknown or expired, 409 when the account has no passkey, 429 when the sign-in budget is spent or after five requests for one step. |
+| `POST /api/v1/auth/passkeys/mfa/verify?return_to=` | `mfa_session_token`, `challenge`, `credential` | `{"redirect_url": ...}` and the session cookie. 401 ends the pending step (sign in with the password again); 429 leaves it in place. |
+
+A pending step completes once, by either factor. Failed attempts of both share the account's password sign-in budget. Recovery codes work at `POST /api/v1/auth/mfa/verify` only. OAuth sign-in continues to use the provider's authentication. A password reset retains MFA, removes the account's passkeys (#2660) and disconnects its Google / GitHub sign-ins (#2676), so an account with MFA still needs its authenticator or a recovery code afterwards. Disable MFA before removing the password. For lockouts, an operator can run `python -m src.cli.reset_password` with the login ID or user ID and choose “Disable MFA only”.
+
+With `REQUIRE_MFA_FOR_PASSWORD` set to `admins` or `all` (#3162; [deployment](deployment.md#requiring-a-second-step-for-password-sign-in-issue-3162)), an account it covers must have TOTP or a passkey. A password login of such an account whose only factor is a passkey returns `mfa_methods: ["passkey"]` (`POST /api/v1/auth/mfa/verify` refuses that token). One without a factor gets its session, but until it sets one up the session reaches only `GET /auth/me`, `GET /auth/accounts`, `POST /auth/accounts/switch`, `POST /auth/mfa/setup`, `POST /auth/mfa/enable`, `GET /auth/passkeys`, `POST /auth/passkeys/register/options`, `POST /auth/passkeys/register/verify`, logout, and `DELETE /me/password` from a session not opened with the password alone; anything else answers `403 AUTH-311`. A session opened with the password alone on a covered account that has a factor answers `401 AUTH-313` (sign in again); a failed check answers `503 AUTH-304`. `GET /api/v1/auth/me` reports `user.mfa_enrolment_required` (held at the set-up routes), `user.mfa_enforced` (the account is covered) and `user.mfa_password_removal_allowed` (held, the session was not opened with the password alone, and a Google or GitHub sign-in is attached); all `false` while the setting is off. Setting up the account's first factor marks the session it was done in as having passed a second step. `POST /api/v1/auth/mfa/enable` counts its own attempts (five per account per five minutes), not the sign-in budget.
+
+With `PASSWORD_LOGIN_ENABLED=false` (#3162; [deployment](deployment.md#turning-password-sign-in-off-issue-3162)), `POST /api/v1/auth/login`, `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/passkeys/mfa/options`, `POST /api/v1/auth/passkeys/mfa/verify`, `POST /api/v1/auth/password/reset-request`, `/reset`, `/setup` and `POST /api/v1/me/password/setup-request` answer `403 AUTH-312` before anything is read; `GET /api/v1/auth/config` returns `password_login_enabled: false`; the email sign-up routes answer `404`; a session opened with a password answers `401 AUTH-313` (sign in with a passkey, Google or GitHub). Changing or removing a password from a session is unchanged.
 
 Successful recovery-code sign-ins consume one code, append a `recovery_code_used` audit entry and notify the account owner. A failed sign-in releases its reservation. If a worker stops mid-sign-in, the reservation expires after five minutes. Code regeneration also writes an audit entry and notifies the owner. Creating an admin with MFA or re-enabling MFA in the operator CLI displays a new recovery set after the change commits.
 
@@ -2357,14 +2368,19 @@ System information. Public (no authentication): the version plus non-sensitive d
     "open_registration": false,
     "provider_link_confirmation": false,
     "public_mcp_domains": false,
+    "require_mfa_for_password": false,
     "reranking": true
   }
 }
 ```
 
-`features.email_signup` is `ENABLE_EMAIL_SIGNUP` and `features.open_registration` is `ALLOW_REGISTRATION` as configured (it is ignored while the signup gate is on) — see [Email + password sign-up](#email--password-sign-up).
+`features.email_signup` is `ENABLE_EMAIL_SIGNUP` (and `false` while `PASSWORD_LOGIN_ENABLED` is `false`) and `features.open_registration` is `ALLOW_REGISTRATION` as configured (it is ignored while the signup gate is on) — see [Email + password sign-up](#email--password-sign-up).
 
 `features.provider_link_confirmation` is `ENABLE_PROVIDER_LINK_CONFIRMATION` while a mail backend other than `logging` is configured: when true, a sign-in that ends at `email_in_use` may have mailed a confirmation link to an email sign-up account — see [Provider link confirmation](#provider-link-confirmation). It is per deployment and says nothing about any address.
+
+`features.require_mfa_for_password` is `true` while `REQUIRE_MFA_FOR_PASSWORD` is `admins` or `all` and password sign-in is on ([#3162](https://github.com/kagura-ai/memory-cloud/issues/3162)); the value itself is not published.
+
+`features.password_login` is `PASSWORD_LOGIN_ENABLED` (default `true`, [#3162](https://github.com/kagura-ai/memory-cloud/issues/3162)). Read it as `password_login !== false`: an older backend does not send it. While it is `false`, `features.email_signup` is `false` too.
 
 `features.public_mcp_domains` is `MCP_PUBLIC_DOMAINS_ENABLED`: when true, owners may bind verified custom domains to their public MCP endpoints ([#2809](https://github.com/kagura-ai/memory-cloud/issues/2809), [Custom domains of a public MCP endpoint](#custom-domains-of-a-public-mcp-endpoint)). It says nothing about the deployment's hosts.
 
@@ -2379,6 +2395,17 @@ Issue #1665. Everything below is inert while the deployment's `TERMS_VERSION` is
 - `GET /api/v1/auth/{google,github}/login?accepted_terms=<version>` — the version the person agreed to, bound to the OAuth state. A sign-up (an identity with no account yet) without the current version is refused: no account is created and the callback redirects to `{FRONTEND_URL}/login?error=terms_required&provider=<provider>` (plus the flow's `return_to` when it is safe). A browser flow that also carries a well-formed `invite=` (with `ENABLE_BETA_INVITES` on) is redirected by the login endpoint itself, before the provider, to `{FRONTEND_URL}/join/{token}?error=terms_required` (plus a safe `return_to`). Existing users — including an identity whose e-mail already belongs to an account, which still ends on `error=email_in_use` — are not refused.
 - `POST /api/v1/auth/login` accepts an optional `"accepted_terms": "<version>"` in the body; it is recorded on success (after `POST /api/v1/auth/mfa/verify` when MFA is on).
 - `GET /api/v1/auth/me` → `user.terms_acceptance_required`: `true` when a version is configured and the user's latest accepted version differs; `user.terms_version`: the current version (`null` when off). An acceptance from an OAuth sign-in is recorded for the account that owns the identity — for a provider linked to another account, that account.
+
+### GET /api/v1/me/sign-ins
+
+Issue #3164. Session cookie only (an API key or an OAuth token is refused). The signed-in user's own sign-in rows of the last 30 days, newest first: `{"entries": [...], "next_before_id": <id or null>}`.
+
+| Parameter | Meaning |
+|-----------|---------|
+| `limit` | 1 to 100 (default 50). |
+| `before_id` | Cursor: rows with a smaller `id`; pass the previous answer's `next_before_id`. |
+
+An entry: `{"id", "created_at", "outcome", "method", "reason", "count", "last_at", "held", "ip_address", "user_agent"}`. `outcome` is `succeeded`, `failed` (one entry per 15-minute window, `count` attempts; exact up to 16, then updated at each power of two) or `locked` (the attempt that spent a sign-in budget). `method` and `reason` use the vocabulary of [Sign-in records](ops/audit-trails.md#sign-in-records). OAuth token issuance, rejected credentials and failed attempts that named no account are not listed. `user_agent`: its first 512 characters.
 
 ### POST /api/v1/me/terms-acceptance
 
@@ -2720,7 +2747,7 @@ With `REQUIRE_DUAL_CONTROL_FORCE_TRANSFER` on, `POST /api/v1/admin/workspaces/{w
 
 Query of the list: `status` (`pending`, `approved`, `cancelled` or `superseded`) and `workspace_id` (UUID), both optional and ANDed; `limit` 1-500 (default 50) and `offset` from 0 to 2^63-1. A value outside these answers `422`. Answer `{"items": [...], "total", "limit", "offset"}`; `total` counts the filtered rows, and for `status=pending` it is the `force_transfer_requests_pending` count of [Operations status](#operations-status).
 
-An item has the fields of the read by id and no other: `request_id`, `workspace_id`, `target_user_id`, `reason` (the initiating admin's text), `status`, `initiated_by_user_id`, `initiated_by_email` (as stored: `operator:<address>` in `service` mode; the four-eyes check compares it), `ownership_epoch_at_initiation`, `created_at`, `decided_by_user_id`, `decided_at`. The deciding admin's address is not answered, and no name or address is looked up for the workspace, its owner or the target user.
+An item has the fields of the read by id and no other: `request_id`, `workspace_id`, `target_user_id`, `reason` (the initiating admin's text), `status`, `initiated_by_user_id`, `initiated_by_email` (as stored: `operator:<address>` in `service` mode; the four-eyes check compares it), `ownership_epoch_at_initiation`, `created_at`, `decided_by_user_id`, `decided_at`. The deciding admin's address is not answered, and no name or address is looked up for the workspace, its owner or the target user. Once an account named there is erased, its account id (`target_user_id`, `initiated_by_user_id`, `decided_by_user_id`) and the address beside its id are the salted pseudonyms (64 hex, #3176). A request still `pending` when its initiator's account is erased is `cancelled` by that erasure, with a `decided_at` and no `decided_by_user_id`: the four-eyes check cannot recognise the initiator behind the pseudonyms, so nobody approves it; file a new request if the transfer is still wanted. A request approved before the erasure keeps its audit row, which the erasure rewrites like the request.
 
 The list reads the request table alone. A request whose workspace was deleted is still listed, and stays `pending`: approving, cancelling and filing a new request all need the live workspace. Filing a request for a workspace marks its pending one `superseded`, so `?status=pending&workspace_id=<id>` shows first whether one is waiting.
 
@@ -2764,28 +2791,34 @@ A request:
 
 ### Audit log
 
-Issue #2835. Read-only: the `audit_logs` rows that admin actions and sign-up decisions write. The route answers a session admin in `session` and a service operator in `service`, and `404` in `off`, like every system-admin route. Reading writes no audit row.
+Issues #2835, #3163. Read-only: every action written to `audit_logs`. The route answers a session admin in `session` and a service operator in `service`, and `404` in `off`, like every system-admin route. What each trail records, who reads it and how long it is kept: [Audit trails](ops/audit-trails.md).
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET /api/v1/admin/audit-logs` | The rows of the actions listed below, newest first (`id` descending): `{"entries": [...], "next_before_id": <id or null>}`. |
+| `GET /api/v1/admin/audit-logs` | The rows, newest first (`id` descending): `{"entries": [...], "next_before_id": <id or null>}`. |
 
 Query parameters, all optional and combined with AND. A value outside these rules is a `422`:
 
 | Parameter | Meaning |
 |-----------|---------|
-| `action` | Repeatable. Each value must be one of the actions listed below. Without it the route returns every listed action. |
+| `action` | Repeatable. Each value must be a listed action (the API description lists them by category). Without it the route returns every listed action. |
+| `category` | Repeatable. `admin`, `signup`, `account`, `account_security`, `workspace`, `workspace_membership`, `credentials`, `agent_registry`, `public_mcp`, `sync`, `feedback`, `export`, `audit_read` or `sign_in`: only the actions of these categories. With `action`, an action must match both. |
 | `user_id`, `user_email`, `resource` | 1-255 characters without a NUL, compared exactly with the stored value (no trimming, no case folding, no wildcard). |
 | `from`, `to` | Bounds on `created_at`: `from` inclusive, `to` exclusive. ISO 8601 with a zone (`2026-11-15T09:00:00Z`; percent-encode the `+` of an offset as `%2B`). A value without a zone, a time whose UTC value is outside the years 1 to 9999, and `from` later than `to`, are refused. |
 | `limit` | 1 to 100 (default 50). |
 | `before_id` | Cursor, 1 to 2147483647: rows with a smaller `id`. Pass the previous answer's `next_before_id`; it is `null` on the last page. |
 
-An entry: `{"id", "created_at", "action", "user_id", "user_email", "resource", "old_value", "new_value", "metadata"}`. `created_at` is UTC with its zone. `user_id`, `user_email` and `resource` are answered as stored, so after an account erasure a row shows what the erasure left (pseudonyms). In `service` mode a writer stores the actor as `operator:<address>`. What the three columns mean depends on the action:
+An entry: `{"id", "created_at", "action", "category", "user_id", "user_email", "resource", "old_value", "new_value", "metadata", "ip_address", "user_agent"}`. `created_at` is UTC with its zone. `user_id`, `user_email` and `resource` are answered as stored, so after an account erasure a row shows what the erasure left (pseudonyms). `user_id` and `user_email` are the actor, the subject on sign-up rows and `account_erasure`, or a fixed actor string for system and CLI rows; in `service` mode a writer stores the actor as `operator:<address>`. `ip_address` and `user_agent` are answered where the writer stored them (`user_agent`: its first 512 characters), else `null`.
+
+Reading writes one `audit_log_read` row (category `audit_read`), committed before the answer: `metadata` holds `actions`, `categories`, `from`, `to`, `limit`, `before_id`, the `count` of entries answered, and `user_id_filter`, `user_email_filter`, `resource_filter` (whether the filter was given, never its value). The next read returns it; to poll for new rows, ask for the other categories.
+
+Some actions and what their three columns hold:
 
 | `action` | `user_id` | `user_email` | `resource` | `metadata` keys |
 |----------|-----------|--------------|------------|-----------------|
 | `system_role_update` | the actor | the actor | `user:<target id>` | `actor_user_id`, `target_user_id`, `old_role`, `new_role` |
 | `system_admin_promote`, `system_admin_demote` | the target | the actor | `user:<target address>` | `promoted_by`, `is_initial_admin` / `demoted_by`, `was_initial_admin` |
+| `role_assign` | the target | the actor or `system` | `user:<target address>` | none (`assigned_by` holds an address and is not answered) |
 | `workspace_slot_bonus_update` | the actor | the actor | `user:<target address>` | `actor_user_id`, `target_user_id`, `before_value`, `after_value`, `delta`, `reason` |
 | `referral_grant_revoke` | the actor | the actor | `referral_grant:<id>` | `actor_user_id`, `referrer_user_id`, `referred_user_id`, `referrer_bonus_memories`, `referred_bonus_memories`, `reason` |
 | `workspace_ownership_force_transfer` | the actor | the actor | `workspace:<id>` | `break_glass`, `reason`, `previous_owner_id`, `new_owner_id`, `ownership_epoch`, `target_was_member`, `self_transfer`; with dual control also `dual_control`, `force_transfer_request_id`, `initiated_by_user_id`, `initiated_by_email`, `approved_by_user_id` |
@@ -2800,10 +2833,79 @@ An entry: `{"id", "created_at", "action", "user_id", "user_email", "resource", "
 | `beta_invite.redeemed` | the subject | `email-signup` or `oauth-callback` | `beta_invite:<id>` | `provider`, `inviter_user_id`, `allowlist_entry_id` |
 | `sleep_run_trigger` | the actor | the actor | `context:<id>` | `target_user_id`, `workspace_id`, `context_id`, `report_id` |
 | `sleep_merge_undo` | the actor | the actor | `sleep_report:<id>` | `target_user_id`, `workspace_id`, `context_id`, `report_id`, `action_id`, `restored_memory_id`, `winner_id` |
+| `user_deleted` | the admin | the admin | `user:<deleted id>` | `target_user_id` and the counts the deletion answers (`memories`, `api_keys`, `share_keys`, `contexts`, `agent_api_keys`, `bound_api_keys`, `connector_api_keys_reowned`, `agents_reowned`, `agents_suspended`, `workspaces_transferred`, `workspaces_purged`) |
+| `signup_gate.config_updated` | the admin | the admin | `signup_gate:config` | `enabled`, `mode`, `previous_enabled`, `previous_mode` |
+| `signup_gate.allowlist_added`, `signup_gate.allowlist_removed` | the admin | the admin | `signup_allowlist:<entry id>` | `allowlist_entry_id`, `provider`; an add also `pending` |
+| `api_key_created`, `api_key_regenerated` | the key's owner | the owner | `api_key:<public id>` | `workspace_id`, `agent_id`, `minted_key_prefix`, `via`, `expires_at`; a rotation also `replaced_key_id` |
+| `workspace_member_added`, `workspace_member_role_changed`, `workspace_member_context_access_set`, `workspace_member_removed`, `workspace_invitation_revoked`, `workspace_invitation_accepted` | the actor (the invitee for an acceptance) | the actor | `workspace:<id>` | `workspace_id`, `target` (the member's id, or the invitation's public id), `via` (`session` or `api_key`), `key_prefix` (the acting key); plus `role`, `new_role` or `context_count` |
+| `workspace_invitation_created` | the actor | the actor | `workspace:<id>` | `workspace_id`, `via`, `key_prefix`, `role` (`target` holds the invitation's public id from v0.203.0 and the invitee's address on older rows, so it is not answered) |
+| `member_api_key_provisioned`, `member_api_key_revoked` | the actor | the actor | `api_key:<public id>` | `workspace_id`, `target`, `via`, `key_prefix`; a mint `minted_key_prefix`, `expires_days`, `agent_id`; a revoke `revoked_key_prefix`, `self_revoke` |
+| `context_exported` | the caller | the caller | `context:<id>` | `workspace_id`, `memory_count`, `via` (`session`, `api_key` or `oauth_bearer`), `key_prefix` |
+| `audit_log_read` | the reader | the reader | `audit_logs` | see above |
+| `access_events_read` | the reader | the reader | `memory_access_events` (system admin) or `workspace:<id>` | see [Access events](#access-events) |
+| `sign_in_succeeded` | the account | `self-service` | `sign_in:<method>` | `method`, `held`, `added_to_session`, `client_id` (device flow), `provider` (`provider_link_confirm`) |
+| `sign_in_failed` | the account, or `anonymous` (the typed identifier's keyed hash is in `new_value_hash`, never answered) | `self-service` | `sign_in:<method>` | `method`, `reason`, `count`, `window_start`, `last_at`, `overflow` |
+| `sign_in_locked` | the account, or `anonymous` | `self-service` | `sign_in:<method>` | `method` |
+| `oauth_token_issued` | the token's user | `self-service` | `oauth_client:<client id>` | `client_id`, `grant_type` (`authorization_code`, `refresh_token`, `device_code`) |
+| `credential_rejected` (with `AUDIT_REJECTED_CREDENTIALS=true`) | `anonymous` | `self-service` | `credential:<api_key or oauth_bearer>` | `method`, `surface` (`rest`, `mcp`), `count`, `window_start`, `last_at`, `overflow` |
+| `audit_export_read` | the exporter (`cli:audit-export` for the CLI, `audit_reader:<n>` for the audit reader token, the admin or `operator:<address>` over HTTP) | the exporter | `audit_export:<trail>` | `trail`, `workspace_id`, `categories`, `from`, `to` (the end actually exported), `cursor_given`, `max_rows`, `via`; written only for an export that wrote rows |
 
-- `old_value` and `new_value` are the stored values for `system_role_update`, `system_admin_promote`, `system_admin_demote`, `workspace_slot_bonus_update` and `referral_grant_revoke` (roles and numbers), and `null` for every other action.
-- `metadata` holds the keys of the table that the row has, each as stored when it is a string, a number, a boolean or null (`plans` a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none.
-- Rows of other actions (a user's own account events, member and workspace events, system and CLI events) are not part of this read; asking for one with `action` is a `422`. Plan changes have their own read, `GET /api/v1/admin/plans/audit`.
+- `old_value` and `new_value` are the stored values for `system_role_update`, `system_admin_promote`, `system_admin_demote`, `role_assign`, `workspace_slot_bonus_update` and `referral_grant_revoke` (roles and numbers) and for `agent_updated` and `agent_enforcement_widened` (the old and new agent status or enforcement mode), and `null` for every other action: their writers store nothing there or a keyed hash.
+- `metadata` holds the keys listed for the row's action that the row has, each as stored when it is a string, a number, a boolean or null (`plans`, `changed_fields`, `suspended_agent_ids`, `reowned_agent_ids`, `actions` and `categories` also a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none. `backend/src/services/audit_log_catalog.py` lists every action's keys; keys that hold free text, names, addresses or keyed hashes are never answered.
+- A row of an action no writer stores (a removed writer, a row written by hand) is not returned; asking for one with `action` is a `422`. Plan changes have their own read, `GET /api/v1/admin/plans/audit`.
+
+### Access events
+
+Issue #3165. Read-only: the rows of `memory_access_events` (who read, searched or changed which context and memory), newest first. What the table records and who reads it: [Audit trails](ops/audit-trails.md#memory_access_events).
+
+| Endpoint | Who | Purpose |
+|----------|-----|---------|
+| `GET /api/v1/workspaces/{workspace_id}/access-events` | An owner or admin of the workspace, browser session (an API key is refused). No plan gate. | The workspace's rows. A private context's rows only for its creator (and accounts linked to the creator); rows of a purged context only when recorded as shared. `403` for anyone else; `404` for an owner or admin of a soft-deleted workspace. |
+| `GET /api/v1/admin/access-events` | A system admin, as every system-admin route (`404` in `off`). | Every workspace's rows, soft-deleted and purged workspaces included. |
+
+Query parameters, all optional and combined with AND. A value outside these rules is a `422`:
+
+| Parameter | Meaning |
+|-----------|---------|
+| `since`, `until` | The window `[since, until)`, ISO 8601 with a zone (percent-encode the `+` of an offset as `%2B`). `until` defaults to now, `since` to `until` minus 7 days. At most 31 days; a value without a zone, or a window that would start before year 1, is refused. |
+| `limit` | 1 to 100 (default 50). |
+| `cursor` | The previous answer's `next_cursor` (at most 512 characters); send the same filters and window. |
+| `workspace_id` | System-admin route only: one workspace. |
+| `user_id` | 1-255 characters without a NUL, exact. |
+| `context_id`, `agent_id` | Exact. |
+| `memory_id` | The row's `memory_id`, or the memory in the row's `content_memory_ids` / `memory_ids` (the workspace route: on rows with a context, where the list would answer the id; the system-admin route also `requested_memory_id`). |
+| `credential_id`, `client_id`, `auth_session_ref` | Exact (`auth_session_ref`: 32 lowercase hex characters, a keyed hash of a browser session that an operator holding `AUDIT_HMAC_KEY` computes; no answer carries it). |
+| `principal_type` | `api_key`, `oauth` or `session`. |
+| `operation` | One of the table's operations (`recall`, `reference`, `remember`, `update`, `forget`, `load_pinned`, `bootstrap`, `feedback`, `explore`, `load_guardrails`, `list`, `changes_since`, `recall_upcoming`, `recall_nearby`, `export`). |
+| `outcome` | `success`, `denied`, `error` or `partial`. |
+| `surface` | `mcp` or `rest`. |
+
+The answer: `{"items": [...], "next_cursor": <string or null>, "since", "until"}` (`since` / `until` are the window read, UTC). An item: `{"id", "occurred_at", "workspace_id", "context_id", "memory_id", "user_id", "principal_type", "credential_id", "client_id", "api_key_prefix", "agent_id", "trace_id", "surface", "operation", "outcome", "policy_decision", "result_count", "latency_ms", "has_query", "metadata"}`, times in UTC with `Z`. `query_hash` is never answered: `has_query` says whether the row holds one. As in the [audit export](ops/audit-trails.md#export), `auth_session_ref`, `session_id` and `run_id` are not answered: the session ref links one person's rows and account erasure cannot reach a copy of it, the other two are client-supplied tokens. `metadata` holds the keys the export carries (`MAE_METADATA_KEYS` in `backend/src/models/memory_access_event.py`), each only when its value has the listed kind: `access`, `filter_kind`, `content_memory_ids`, `content_count`, `memory_ids`, `binding_row_filtered_count`, `would_deny_count`, `rollback_id`, and `redacted` (`"erased_subject"` on the rows of an erased account); on the system-admin route also `requested_memory_id`, or `requested_context_id` when no memory was named. On the workspace route a row without a context answers no memory id list, and a row with one answers only the listed ids whose memory is, at read time, in the row's context or another context the reader may see (a cross-context recall records its first context only); a `recall` row drops the id of a memory that no longer exists. The `memory_id` filter matches the lists by the same rule.
+
+A page that takes longer than 5 seconds answers `503` with `"error": "access_events_query_timeout"`: ask for a narrower window or more filters. The answer carries `Cache-Control: no-store`.
+
+Every read writes one `audit_logs` row `access_events_read` (category `audit_read`), committed before the answer; a read whose row cannot be stored answers an error and no rows. Its `metadata`: `workspace_id`, `context_id`, `memory_id`, `agent_id`, `operation`, `outcome`, `principal_type`, `surface`, `since`, `until`, `limit`, `cursor_set`, `count`, and `user_id_filter`, `credential_id_filter`, `client_id_filter`, `auth_session_ref_filter` (whether the filter was given, never its value). The row also stores `user_id_filter_hash`, a keyed hash of the `user_id` filter, which neither `GET /api/v1/admin/audit-logs` nor the audit export answers.
+
+### Audit export
+
+Issue #3166. Read-only: the rows of one audit trail (`audit_logs`, `operation_history` or `access_events`) in a time window, as JSON lines in the `kagura-audit-event/1` envelope (identifiers only), oldest first. The same export as `python -m src.cli.audit_export`: [Audit trails: Export](ops/audit-trails.md#export).
+
+| Endpoint | Who | Purpose |
+|----------|-----|---------|
+| `GET /api/v1/audit/export` | A system admin of the deployment's `SYSTEM_ADMIN_MODE` (`404` in `off`), or the audit reader token (`Authorization: Bearer <AUDIT_READER_TOKEN>`) in every mode. The token is refused by every other route. | `200 application/x-ndjson`: one event line per row, then one end line. |
+
+| Parameter | Meaning |
+|-----------|---------|
+| `trail` | Required: `audit_logs`, `operation_history` or `access_events`. |
+| `from`, `to` | Required: `from` inclusive, `to` exclusive, ISO 8601 with a zone; `from` before `to`. |
+| `workspace_id` | One workspace (`operation_history` and `access_events` only; `422` with `audit_logs`). |
+| `category` | Repeatable, `audit_logs` only: the categories of [Audit log](#audit-log). |
+| `cursor` | Resume after this cursor (an event line's `cursor`, or the end line's `next_cursor`), at most 512 characters; one of another trail or before `from` is a `422`. |
+| `max_rows` | 1 to 100,000 (default 10,000). |
+
+An event line is `{"type": "event", "cursor": <cursor after this row>, ...envelope}`. The last line is `{"type": "end", "window_end", "next_cursor", "complete", "rows"}`: `window_end` is the end actually read (at most `to`, held back while a transaction that may still write into the window is open); `complete` false means `max_rows` was reached (call again with the same `from` / `to` and `cursor=<next_cursor>`); when true, the next window starts at `window_end`. An error after the first byte ends the stream with `{"type": "error", "code"}` and no end line. The answer carries `Cache-Control: no-store`. At most two exports run at once per API process; another answers `429 RATE-001`.
+
+An answer with at least one row first stores and commits one `audit_logs` row `audit_export_read` (see [Audit log](#audit-log)); one whose row cannot be stored answers an error and no line. An empty window answers the end line alone and stores nothing.
 
 ### Service notices over MCP
 

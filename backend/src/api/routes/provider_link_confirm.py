@@ -33,6 +33,7 @@ from config.settings import get_settings
 from db.base import get_db
 from db.redis import get_redis_client, increment_counter
 from models.api_base import TZAwareBaseModel
+from services import sign_in_records
 from services.known_device_service import note_browser_sign_in
 from services.provider_link_confirmation_service import (
     PROVIDER_LABELS,
@@ -176,6 +177,7 @@ async def complete_provider_link(
                 "role": confirmed.role.value,
             },
             proven_at=None,
+            amr="oauth",
         )
         try:
             unchanged = await account_stamp_unchanged(
@@ -238,6 +240,13 @@ async def complete_provider_link(
         response,
         user_id=confirmed.user_id,
         sign_in_method=PROVIDER_LABELS[confirmed.provider],
+    )
+    # #3164: the confirmation signs this browser in.
+    await sign_in_records.record_success(
+        request,
+        user_id=confirmed.user_id,
+        method="provider_link_confirm",
+        provider=confirmed.provider,
     )
     return response
 

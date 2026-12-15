@@ -15,8 +15,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from services.memory_access_event_writer import (
+    dropped_row_count,
     emit_memory_access_event,
     record_memory_access_event,
+    reset_request_deny_claim,
 )
 
 WORKSPACE_ID = uuid.uuid4()
@@ -104,10 +106,11 @@ class TestRecordFailOpen:
 
         with ExitStack() as stack:
             _patch_db(stack, add_raises=RuntimeError("db down"))
-            warn = MagicMock()
+            error = MagicMock()
             stack.enter_context(
-                patch("services.memory_access_event_writer.logger.warning", new=warn)
+                patch("services.memory_access_event_writer.logger.error", new=error)
             )
+            before = dropped_row_count()
             # Must NOT raise (fail-open).
             await record_memory_access_event(
                 workspace_id=WORKSPACE_ID,
@@ -117,11 +120,15 @@ class TestRecordFailOpen:
                 outcome="success",
                 surface="mcp",
             )
-        warn.assert_called_once()
-        kwargs = warn.call_args.kwargs
+        # #3165 (G9 item 3): a lost row is an ERROR line and counts.
+        error.assert_called_once()
+        assert error.call_args.args[0] == "memory_access_event_write_failed"
+        kwargs = error.call_args.kwargs
         # error_type only — never str(exc) (credential-leak guard).
         assert kwargs["error_type"] == "RuntimeError"
+        assert kwargs["principal_type"] == "api_key"
         assert "db down" not in str(kwargs)
+        assert dropped_row_count() == before + 1
 
 
 class TestEmitGate:
@@ -143,7 +150,9 @@ class TestEmitGate:
     @pytest.mark.asyncio
     async def test_agent_scope_emits_with_correlation(self):
         recorder = AsyncMock()
-        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce")
+        scope = SimpleNamespace(
+            agent_id=AGENT_ID, enforcement_mode="enforce", key_prefix="kagura_agentkey"
+        )
         corr = SimpleNamespace(
             session_id="s1", run_id="r1", trace_id="t", span_id="sp", surface="mcp"
         )
@@ -165,6 +174,8 @@ class TestEmitGate:
         assert kwargs["session_id"] == "s1"
         assert kwargs["surface"] == "mcp"
         assert kwargs["result_count"] == 3
+        # #3163: the verified key's prefix
+        assert kwargs["api_key_prefix"] == "kagura_agentkey"
 
     @pytest.mark.asyncio
     async def test_vocabulary_gap_is_logged_not_raised(self):
@@ -173,7 +184,7 @@ class TestEmitGate:
         # response never changes shape.
         from contextlib import ExitStack
 
-        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce")
+        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce", key_prefix=None)
         with ExitStack() as stack:
             db, committed = _patch_db(stack)
             error = stack.enter_context(patch("services.memory_access_event_writer.logger.error"))
@@ -197,7 +208,7 @@ class TestEmitGate:
         # #1281 item 7: emit hashes the raw query with the audit key; the row
         # writer only ever receives query_hash, never the raw text.
         recorder = AsyncMock()
-        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce")
+        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce", key_prefix=None)
         with (
             patch("auth.agent_scope.get_agent_scope", return_value=scope),
             patch("api.correlation.get_correlation", return_value=None),
@@ -218,7 +229,7 @@ class TestEmitGate:
     @pytest.mark.asyncio
     async def test_missing_workspace_is_noop(self):
         recorder = AsyncMock()
-        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce")
+        scope = SimpleNamespace(agent_id=AGENT_ID, enforcement_mode="enforce", key_prefix=None)
         with (
             patch("auth.agent_scope.get_agent_scope", return_value=scope),
             patch("services.memory_access_event_writer.record_memory_access_event", new=recorder),
@@ -242,7 +253,7 @@ class TestWouldDenyDedup:
 
     @staticmethod
     def _scope():
-        return SimpleNamespace(agent_id=AGENT_ID, workspace_id=WORKSPACE_ID)
+        return SimpleNamespace(agent_id=AGENT_ID, workspace_id=WORKSPACE_ID, key_prefix=None)
 
     async def _emit(
         self, recorder, *, policy, ctx, access="write", operation="forget", filter_kind=None
@@ -316,11 +327,29 @@ class TestWouldDenyDedup:
         assert recorder.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_hard_denies_never_deduped(self):
+    async def test_one_hard_deny_per_request(self):
+        # #3165 (D6): a refused request writes exactly one deny row — a gate
+        # and the operation's raise site never both write, whatever the key.
+        recorder = AsyncMock()
+        await self._emit(recorder, policy="binding_denied", ctx=str(uuid.uuid4()))
+        await self._emit(recorder, policy="rbac_denied", ctx=str(uuid.uuid4()))
+        assert recorder.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_hard_deny_claim_is_per_request(self):
+        import asyncio
+
         recorder = AsyncMock()
         ctx = str(uuid.uuid4())
-        await self._emit(recorder, policy="binding_denied", ctx=ctx)
-        await self._emit(recorder, policy="binding_denied", ctx=ctx)
+
+        async def _one_request():
+            # The REST middleware / MCP auth / execute_tool_call install the
+            # request's claim; its child tasks share it.
+            reset_request_deny_claim()
+            await self._emit(recorder, policy="binding_denied", ctx=ctx)
+
+        await asyncio.create_task(_one_request())
+        await asyncio.create_task(_one_request())
         assert recorder.await_count == 2
 
     @pytest.mark.asyncio

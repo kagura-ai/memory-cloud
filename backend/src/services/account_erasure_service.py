@@ -187,6 +187,7 @@ from services.erasure_details import (
     RestoreReport,
     StripCounts,
     Tenure,
+    clear_anonymous_sign_in_metadata,
     count_audit_mentions_kept,
     email_holdings,
     erase_subject_details,
@@ -208,6 +209,7 @@ from services.erasure_details import (
     subject_memory_ids,
     sync_restored_payloads,
 )
+from services.force_transfer_erasure import erase_force_transfer_requests, subject_ids
 from services.oauth_grant_revocation import revoke_oauth_grants
 from services.system_admin_service import SystemAdminService
 from services.user_deletion_service import (
@@ -2976,6 +2978,18 @@ class AccountErasureService:
             self.db, user_id, self._pseudonym(user_id)
         )
 
+        # #3176: the dual-control force-transfer requests the subject
+        # initiated or decided, or that target them: their account id and
+        # the address beside it become pseudonyms, and a request the subject
+        # initiated that is still pending is cancelled (the four-eyes check
+        # could not recognise them behind the pseudonyms). Before the audit step:
+        # an approval holding a request row (under its workspace lock) makes
+        # this wait for its commit, and the audit step below then rewrites
+        # the audit row that approval wrote.
+        counts["force_transfer_requests_pseudonymized"] = await erase_force_transfer_requests(
+            self.db, subject_ids(user_id)
+        )
+
         # #2287: the subject's audit rows, inside this transaction — a failure
         # rolls the whole erasure back with it (the user row stays, the request
         # keeps its ids and can be retried) instead of leaving the raw sub and
@@ -3183,8 +3197,8 @@ class AccountErasureService:
         """Pseudonymize + scrub the erased subject's memory_access_events rows.
 
         One UPDATE touching ONLY the append-only carve-out columns
-        (user_id, session_id, run_id, event_metadata), so the append-only
-        trigger permits it:
+        (user_id, session_id, run_id, event_metadata, auth_session_ref), so
+        the append-only trigger permits it:
 
         - ``user_id`` → salted-SHA256 pseudonym (keeps the row's non-personal
           audit shape while breaking the personal-data link, same lane as
@@ -3196,9 +3210,15 @@ class AccountErasureService:
           hash and needs no pgcrypto;
         - ``event_metadata`` → redacted marker (the "opaque tokens" contract is
           not trusted to keep PII out of client-controlled JSONB — the
-          llm_call_log lesson).
+          llm_call_log lesson);
+        - ``auth_session_ref`` → NULL (#3165): a keyed hash, but it links the
+          rows of one browser session.
 
-        Rows keep their non-personal audit value.
+        ``credential_id``, ``client_id`` and ``context_private`` are kept: a
+        random public key id (the key itself is removed), a registered client
+        and a flag, none of them personal. ``query_hash`` is kept (keyed;
+        unrecoverable without the audit key). Rows keep their non-personal
+        audit value.
         """
         from models.memory_access_event import MemoryAccessEvent
 
@@ -3213,6 +3233,7 @@ class AccountErasureService:
                     session_id=None,
                     run_id=None,
                     event_metadata={"redacted": "erased_subject"},
+                    auth_session_ref=None,
                 )
             ),
         )
@@ -3587,11 +3608,18 @@ class AccountErasureService:
         )
         kept = await count_audit_mentions_kept(self.db, holdings.addresses, exclude_user_id=user_id)
         own, mentions = await pseudonymize_audit_trail(self.db, user_id, holdings.addresses)
+        # #3164: failed sign-ins that named the subject by an identifier no
+        # account answered to (an unverified address, a mistyped login id).
+        sign_in_cleared = await clear_anonymous_sign_in_metadata(
+            self.db,
+            [*(held.email for held in holdings.addresses), getattr(target, "login_id", None) or ""],
+        )
         return {
             "audit_logs_pseudonymized": own,
             "audit_mentions_pseudonymized": mentions,
             "audit_mentions_kept": kept,
             "audit_addresses_not_recovered": holdings.not_recovered,
+            "audit_sign_in_attempts_cleared": sign_in_cleared,
         }
 
     async def _clear_redis(self, user_id: str) -> dict[str, int]:

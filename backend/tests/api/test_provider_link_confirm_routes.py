@@ -188,7 +188,8 @@ class TestComplete:
         assert resp.status_code == 200
         assert b"evil.example" not in resp.body
         data, kwargs = confirmed.manager.create_session.call_args
-        assert kwargs == {"proven_at": None}
+        assert kwargs == {"proven_at": None, "amr": "oauth"}
+        assert "amr" not in data[0]
         assert data[0]["user_id"] == "email:abc" and data[0]["role"] == "user"
         confirmed.sweep.assert_awaited_once_with("email:abc", "a@example.test", "sess-1")
         # #1809 pattern: the account is re-read after the session is written.
@@ -203,6 +204,31 @@ class TestComplete:
         confirmed.redis.delete.assert_awaited_once_with(f"oauth_browser:{sha256_hex(NONCE)}")
         assert confirmed.note.await_args.kwargs["sign_in_method"] == "GitHub"
         assert confirmed.service.complete.await_args.kwargs["browser_nonce"] == NONCE
+
+    @pytest.mark.asyncio
+    async def test_the_sign_in_writes_its_success_row(self, confirmed, sign_in_sink) -> None:
+        # #3164: the confirmation opens a session, so it is a sign-in.
+        await routes.complete_provider_link(
+            routes.ProviderLinkTokenBody(token=TOKEN), _request(), db=_db()
+        )
+
+        (row,) = sign_in_sink.rows
+        assert (row.action, row.user_id, row.resource) == (
+            "sign_in_succeeded",
+            "email:abc",
+            "sign_in:provider_link_confirm",
+        )
+        assert row.user_metadata == {"method": "provider_link_confirm", "provider": "github"}
+        assert (row.ip_address, row.user_agent) == ("192.0.2.10", "pytest")
+
+    @pytest.mark.asyncio
+    async def test_no_session_no_success_row(self, confirmed, sign_in_sink) -> None:
+        confirmed.sweep.return_value = False
+        with pytest.raises(SignupSessionUnavailableError):
+            await routes.complete_provider_link(
+                routes.ProviderLinkTokenBody(token=TOKEN), _request(), db=_db()
+            )
+        assert sign_in_sink.rows == []
 
     @pytest.mark.asyncio
     async def test_an_account_changed_after_the_link_gets_no_session(self, confirmed) -> None:

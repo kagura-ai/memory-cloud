@@ -78,6 +78,33 @@ We aim to acknowledge reports within 48 hours and provide a fix within 7 days fo
   - the CLI's "Disable MFA only" (choice 2) changes no credential and revokes
     nothing — sessions, tokens and known devices are kept. After a suspected
     compromise, reset the password (choice 1 or 3).
+- **Requiring a second step** (`REQUIRE_MFA_FOR_PASSWORD`, off by default,
+  #3162): with `admins` or `all`, an account it covers must use TOTP or a
+  passkey after its password. Every browser session is judged on every
+  request from the account's current rows: an account in scope without a
+  second step reaches only the set-up routes, whichever way it signed in; a
+  session opened with the password alone (or before the sign-in method was
+  recorded, in 0.203.0) on an account with a second step signs in again. The
+  refusal comes from the route (`AUTH-311`, `AUTH-313`, `AUTH-304`), never
+  from the session layer, and code that uses another account of the same
+  browser session (identity links, adding an account, the provider-link
+  callback) judges that account too. Not covered: Google, GitHub and passkey
+  sign-ins are not asked for a second step, and API keys, OAuth / MCP grants,
+  identity links and providers attached earlier are kept. Until an account in
+  scope sets up a second step, its password alone is enough to set one up on
+  it; see `docs/deployment.md` for this and the recovery paths.
+  `python -m src.cli.sign_in_status` (read-only) lists the accounts a value
+  covers, with their API keys, grants, linked accounts and providers, and
+  `--check` exits 1 while one of them has no second step.
+- **Switching password sign-in off** (`PASSWORD_LOGIN_ENABLED=false`, #3162):
+  the password step, both second steps of a password sign-in and the emailed
+  password links answer `403 AUTH-312` before any lookup, password check or
+  attempt counter; every session opened with a password must sign in again
+  (`AUTH-313`); email sign-up is off with it. Passkey, Google and GitHub
+  sign-ins are unaffected, and `REQUIRE_MFA_FOR_PASSWORD` has no effect. The
+  recovery CLI still writes passwords and asks before it removes the passkeys
+  and providers that are the account's only ways in; security notices then
+  point at the administrator instead of "Forgot password?".
 - **Security-change notification emails** — the account owner is emailed
   (mandatory, no opt-out) when:
   - a password is set, changed or reset with an emailed link;
@@ -118,8 +145,12 @@ We aim to acknowledge reports within 48 hours and provide a fix within 7 days fo
     covered;
   - a password sign-in with MFA fails the second factor until the account's
     sign-in budget (5 failures per 5 minutes, shared by the password and the
-    TOTP step) is spent: whoever sent the codes had the password. Wrong
-    passwords alone send nothing — anyone who knows a login ID can send them.
+    second step, whether a code or a passkey) is spent: whoever sent the codes
+    or the passkey had the password. Wrong passwords alone send nothing —
+    anyone who knows a login ID can send them. The passkey second step
+    (#3162) is offered to an account that has MFA and a passkey; it takes its
+    attempt from that budget, not from the passkey sign-in counter, and a
+    pending step completes once, by either factor.
 
   Each email lists the UTC time, IP address, user agent and the key or client
   name. A notice about a change a workspace administrator made to a member's

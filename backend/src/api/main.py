@@ -68,6 +68,9 @@ async def _start_scheduler_leader(app: FastAPI) -> None:
     logger.info("background_tasks_scheduled", scheduler_leader="pending")
 
 
+# Upper bound on writing the audit mirror's pending lines at shutdown (#3166).
+_AUDIT_MIRROR_DRAIN_TIMEOUT_S = 2.0
+
 # Upper bound on closing the worker's Redis pool at shutdown (#1995).
 _REDIS_CLOSE_TIMEOUT_SECONDS = 5.0
 
@@ -122,6 +125,22 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("application_starting", version=app.version)
     _log_system_admin_mode()
+    # #3166: the stdout mirror of the audit trails, in every API worker
+    # process and never in a CLI. With AUDIT_STDOUT_MIRROR empty (default)
+    # nothing is registered.
+    mirrored_trails = get_settings().audit_stdout_mirror_trails
+    if mirrored_trails:
+        from services.audit_mirror import install_audit_mirror
+
+        install_audit_mirror(mirrored_trails)
+    # #3162: one line while REQUIRE_MFA_FOR_PASSWORD is on (the mode and how
+    # many accounts it covers have no second step yet). Never refuses startup.
+    from auth.sign_in_policy import log_enforcement_at_startup, log_password_login_at_startup
+
+    await log_enforcement_at_startup()
+    # #3162: one line while PASSWORD_LOGIN_ENABLED is false (how many accounts
+    # have only a password; error level when no system admin could sign in).
+    await log_password_login_at_startup()
     from mcp_server.public.domains import log_application_hosts
 
     log_application_hosts()  # #2809: the hosts kept for the application (switch on)
@@ -261,6 +280,13 @@ async def lifespan(app: FastAPI):
     # Shutdown
     logger.info("application_shutting_down")
 
+    # #3166: the access-event lines of the stdout mirror still being written
+    # (a read back each), before the pool goes away; bounded.
+    if mirrored_trails:
+        from services.audit_mirror import wait_for_pending_lines
+
+        await wait_for_pending_lines(timeout=_AUDIT_MIRROR_DRAIN_TIMEOUT_S)
+
     # Stop the geo backfill first (#1332 Copilot review): later shutdown
     # steps close the DB/loop out from under a still-running sweep, which
     # would surface as pending-task warnings or spurious errors at exit.
@@ -300,6 +326,12 @@ async def lifespan(app: FastAPI):
     from services.public_mcp_usage_writer import stop_usage_writer
 
     await stop_usage_writer(timeout=5.0)
+
+    # Wait briefly for this worker's pending sign-in rows (#3164); they use
+    # Redis and the database, both closed below.
+    from services.sign_in_records import stop_writes
+
+    await stop_writes(timeout=5.0)
 
     # Stop this worker's MCP session cleanup loop (#1980).
     cleanup_task = getattr(app.state, "mcp_session_cleanup_task", None)
@@ -390,6 +422,13 @@ openapi_tags = [
     {
         "name": "me-oauth",
         "description": "Refresh the current user's OAuth-backed session credentials",
+    },
+    {
+        "name": "me-sign-ins",
+        "description": (
+            "The signed-in user's own recent sign-ins (Issue #3164): successes, "
+            "failed attempts per window, lockouts. Browser session only."
+        ),
     },
     {
         "name": "me-terms",
@@ -567,6 +606,14 @@ openapi_tags = [
     {"name": "admin", "description": "Admin: user management and system stats"},
     {"name": "admin-plans", "description": "Admin: plan tier and quota management"},
     {
+        "name": "audit-export",
+        "description": (
+            "Export of the audit trails as JSON lines (Issue #3166): system admins "
+            "and the audit reader token (AUDIT_READER_TOKEN), which no other route "
+            "accepts"
+        ),
+    },
+    {
         "name": "admin-operations",
         "description": (
             "Admin: scheduled job runs, work queue backlogs and platform LLM lane "
@@ -722,14 +769,15 @@ async def memory_cloud_exception_handler(
     request: Request, exc: MemoryCloudException
 ) -> JSONResponse:
     """Handle MemoryCloudException."""
-    log = {"warning": logger.warning, "info": logger.info}.get(exc.log_level, logger.error)
-    log(
-        "exception_occurred",
-        error=exc.error_code,
-        message=exc.message,
-        status_code=exc.status_code,
-        path=request.url.path,
-    )
+    if not exc.logged:
+        log = {"warning": logger.warning, "info": logger.info}.get(exc.log_level, logger.error)
+        log(
+            "exception_occurred",
+            error=exc.error_code,
+            message=exc.message,
+            status_code=exc.status_code,
+            path=request.url.path,
+        )
 
     # CWE-639 defense in depth: deny-class exceptions carry log-only
     # ``reason`` on a private attribute and must never leak forensics
@@ -945,7 +993,9 @@ for _exc_cls in (
 # ============================================================================
 
 from api.routes import (  # noqa: E402
+    access_events,  # Issue #3165: a workspace's memory access events
     admin,
+    admin_access_events,  # Issue #3165: system-admin read of the access events
     admin_audit_logs,  # Issue #2835: admin read of the audit log
     admin_environment,  # Issue #2837: admin read of the effective environment settings
     admin_erasure_requests,  # Issue #2834: admin reads of erasure requests
@@ -963,6 +1013,7 @@ from api.routes import (  # noqa: E402
     announcement_emails,  # Issue #2761: announcement-email consent + unsubscribe link
     api_keys,
     attachments,  # Issue #330 → deprecated by #555 (returns HTTP 410 Gone)
+    audit_export,  # Issue #3166: export of the audit trails (admins, audit reader token)
     auth,
     beta_invites,  # Issue #1581: closed-beta invite links
     billing_handoff,  # Issue #1093: owner-only billing handoff token (/api/v1/billing/handoff)
@@ -989,6 +1040,7 @@ from api.routes import (  # noqa: E402
     me_account,  # Issue #360: GDPR right-to-erasure self-service endpoints
     me_oauth,  # Issue #515: manual IdP refresh endpoint
     me_oauth_grants,  # Issue #2129: authorized OAuth apps and their default context
+    me_sign_ins,  # Issue #3164: the caller's own recent sign-ins
     me_terms,  # Issue #1665: terms-of-service re-acceptance
     me_workspace_slots,  # Issue #2918: the owner's workspace slots (experimental)
     me_workspaces,  # #2793: identity-only membership and effective access inspection
@@ -1058,6 +1110,9 @@ app.include_router(me_oauth.router, prefix="/api/v1")
 
 # Authorized OAuth apps and their MCP default context (Issue #2129)
 app.include_router(me_oauth_grants.router, prefix="/api/v1")
+
+# The caller's own recent sign-ins (Issue #3164)
+app.include_router(me_sign_ins.router, prefix="/api/v1")
 
 # Terms-of-service re-acceptance (Issue #1665)
 app.include_router(me_terms.router, prefix="/api/v1")
@@ -1179,6 +1234,10 @@ app.include_router(admin_erasure_requests.router, prefix="/api/v1")
 # Admin read of the audit log: admin actions and sign-up decisions (Issue #2835)
 app.include_router(admin_audit_logs.router, prefix="/api/v1")
 
+# Export of the audit trails as JSON lines: system admins and the audit reader
+# token (Issue #3166)
+app.include_router(audit_export.router, prefix="/api/v1")
+
 # Admin read of the effective environment settings (Issue #2837)
 app.include_router(admin_environment.router, prefix="/api/v1")
 
@@ -1254,6 +1313,9 @@ app.include_router(observability.router, prefix="/api/v1")
 # Workspace connector setup route (Issue #851 - ai-worker connector provisioning)
 app.include_router(workspace_connectors.router, prefix="/api/v1")
 app.include_router(operation_history.router, prefix="/api/v1")
+# Issue #3165: memory access events, scoped by workspace / for the system admin
+app.include_router(access_events.router, prefix="/api/v1")
+app.include_router(admin_access_events.router, prefix="/api/v1")
 app.include_router(workers.router, prefix="/api/v1")
 app.include_router(worker_apps.router, prefix="/api/v1")
 # Issue #954: internal billing entitlement push. Mounted WITHOUT /api/v1 — it
@@ -1304,17 +1366,24 @@ def _system_admin_mode_openapi() -> dict:
     from fastapi.openapi.utils import get_openapi
     from fastapi.routing import APIRoute, iter_route_contexts
 
+    from auth.audit_reader import audit_reader_enabled, route_accepts_audit_reader
     from auth.system_admin_mode import route_requires_admin, system_admin_mode
 
     if system_admin_mode() != "off":
         return FastAPI.openapi(app)
+    # #3166: the audit export accepts the reader token in every mode; with no
+    # token set it is as closed as the admin routes in ``off``.
+    reader = audit_reader_enabled()
     # Built once per route table, like FastAPI caches the stock document.
-    cached = _off_mode_openapi_cache.get(len(app.routes))
+    key = (len(app.routes), reader)
+    cached = _off_mode_openapi_cache.get(key)
     if cached is not None:
         return cached
     shown, hidden = [], []
     for context in iter_route_contexts(app.routes):
-        gated = isinstance(context.original_route, APIRoute) and route_requires_admin(context)
+        gated = isinstance(context.original_route, APIRoute) and (
+            route_requires_admin(context) or (not reader and route_accepts_audit_reader(context))
+        )
         (hidden if gated else shown).append(context)
     shown_tags = {tag for context in shown for tag in getattr(context, "tags", None) or []}
     emptied = {tag for context in hidden for tag in context.tags or []} - shown_tags
@@ -1336,11 +1405,11 @@ def _system_admin_mode_openapi() -> dict:
         external_docs=app.openapi_external_docs,
     )
     _off_mode_openapi_cache.clear()
-    _off_mode_openapi_cache[len(app.routes)] = schema
+    _off_mode_openapi_cache[key] = schema
     return schema
 
 
-_off_mode_openapi_cache: dict[int, dict] = {}
+_off_mode_openapi_cache: dict[tuple[int, bool], dict] = {}
 app.openapi = _system_admin_mode_openapi  # type: ignore[method-assign]
 
 # In-process Stripe billing plugin removed (#1096): the OSS backend is now

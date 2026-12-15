@@ -835,6 +835,8 @@ class TestRender:
         assert "paused after repeated failures" in subject
         assert "failed repeatedly" in text and "At least one of the failures" in text
         assert "password had been entered correctly" in text
+        # #3162: the second step can be a passkey, too.
+        assert "wrong verification code" in text and "passkey" in text
         assert "security-sensitive change was made" not in text
         assert "signed in to from a device" not in text
         assert "someone else may know your password" in text

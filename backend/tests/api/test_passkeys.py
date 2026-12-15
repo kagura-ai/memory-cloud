@@ -100,6 +100,15 @@ def request(cookie=None):
     )
 
 
+@pytest.fixture(autouse=True)
+def _providers_configured(monkeypatch):
+    """Both providers configured unless a test says otherwise: a linked provider
+    counts as a way in only while its client id is set (#3162)."""
+    from tests.auth._mfa_policy import set_providers
+
+    set_providers(monkeypatch, "google", "github")
+
+
 @pytest.fixture
 def ceremony(monkeypatch):
     values = {}
@@ -130,6 +139,7 @@ def ceremony(monkeypatch):
             webauthn_rp_id=None,
             webauthn_origins=None,
             webauthn_rp_name="Test",
+            audit_hmac_key="test-audit-hmac-key",
         ),
     )
     monkeypatch.setattr(pk, "increment_counter", AsyncMock(return_value=1))
@@ -225,6 +235,7 @@ async def test_register_cap_authenticate_remove_and_erasure(db_session, ceremony
     await authenticate(count=2)
     assert key.sign_count == 2 and key.last_used_at
     assert pk.auth._create_password_session.await_count == 1
+    assert pk.auth._create_password_session.await_args.kwargs == {"amr": "passkey"}
     for bad in [
         {"count": 1},
         {"count": 3, "origin": "https://other.example"},
@@ -426,6 +437,54 @@ async def test_oauth_only_removal_requires_mailbox_password(db_session, ceremony
         )
         == provider
     )
+
+
+@pytest.mark.asyncio
+async def test_with_password_sign_in_off_a_password_is_no_way_back_in(
+    db_session, ceremony, monkeypatch
+):
+    """#3162: switch off, a password and one passkey: the passkey is the only way in."""
+    from tests.auth._mfa_policy import set_password_login, set_providers
+
+    set_providers(monkeypatch, "google")
+
+    owner = User(user_id=uuid4().hex, email=f"{uuid4().hex}@example.org")
+    db_session.add(owner)
+    await db_session.commit()
+    user = {"user_id": owner.user_id}
+    req, tasks = request(), BackgroundTasks()
+    body = await pending_registration(db_session, owner, ceremony)
+    key = await pk.register_verify(body, req, user, tasks, db_session)
+    owner.password_hash = pk.auth.hash_password("current")
+    await db_session.commit()
+    set_password_login(monkeypatch, False)
+
+    with pytest.raises(MemoryCloudException, match="only remaining") as refused:
+        await pk.remove_passkey(
+            key.id, pk.Proof(current_password="current"), req, user, tasks, db_session
+        )
+    assert refused.value.status_code == 409
+    assert await pk._keys(db_session, owner.user_id) == [key]
+
+    # A provider linked but not configured here is no way back in.
+    await AccountLinkingService(db_session).link(
+        user_id=owner.user_id, provider="github", oauth_sub=uuid4().hex, email=owner.email
+    )
+    with pytest.raises(MemoryCloudException, match="only remaining") as refused:
+        await pk.remove_passkey(
+            key.id, pk.Proof(current_password="current"), req, user, tasks, db_session
+        )
+    assert refused.value.status_code == 409
+
+    # A configured provider is a way back in; the password still proves the removal.
+    await AccountLinkingService(db_session).link(
+        user_id=owner.user_id, provider="google", oauth_sub=uuid4().hex, email=owner.email
+    )
+    result = await pk.remove_passkey(
+        key.id, pk.Proof(current_password="current"), req, user, tasks, db_session
+    )
+    assert result.status_code == 204
+    assert not await pk._keys(db_session, owner.user_id)
 
 
 @pytest.fixture

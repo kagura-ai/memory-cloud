@@ -42,6 +42,9 @@ class AgentScope:
     # populate it; ``None`` (legacy constructions / test doubles) makes the
     # writer drop the row rather than guess a workspace — fail-safe.
     workspace_id: UUID | None = None
+    # #3163: the credential's non-secret prefix (``api_keys.key_prefix``),
+    # written on the request's access events as ``api_key_prefix``.
+    key_prefix: str | None = None
 
 
 _agent_scope: ContextVar[AgentScope | None] = ContextVar("agent_scope", default=None)
@@ -100,6 +103,7 @@ def set_agent_scope_from_verified(verified: Any) -> None:
             agent_id=agent_id,
             enforcement_mode=mode,
             workspace_id=getattr(verified, "workspace_id", None),
+            key_prefix=getattr(verified, "key_prefix", None),
         )
     )
     set_credential_delegated_from_verified(verified)

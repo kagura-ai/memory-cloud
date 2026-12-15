@@ -2,8 +2,9 @@
 
 Recording is limited to workspaces entitled to ``operation_history`` at write
 time: the INSERT itself checks the workspace's plan, so an event of a workspace
-on another tier is simply not stored. Never commits independently. A rollback
-discards both change and event.
+on another tier is simply not stored. With ``OPERATION_HISTORY_ALL_WORKSPACES``
+(#3166) every existing workspace records, whatever its plan name. Never
+commits independently. A rollback discards both change and event.
 """
 
 from datetime import UTC, datetime
@@ -19,8 +20,10 @@ from sqlalchemy.sql.elements import ColumnElement
 from auth.history_principal import HistoryPrincipal, get_history_principal
 from auth.system_admin_mode import OPERATOR_PRINCIPAL_PREFIX
 from config.plan_tiers import plans_with_feature
+from config.settings import get_settings
 from models.auth import Context, Workspace
 from models.operation_history import OperationHistory
+from services import audit_mirror
 from services.write_provenance import current_provenance
 
 _UNSET_AGENT = object()
@@ -56,31 +59,53 @@ def _insert_history_once(session: Session, _flush_context: Any, _instances: Any)
 
     The INSERT is ``INSERT ... SELECT ... WHERE EXISTS``: it stores the event
     only while its workspace is on a tier entitled to ``operation_history``
-    (registry tiers, ``PLAN_<KEY>_FEATURES`` overrides included). Context-ID-only
-    callers must reference a persisted context; creation paths flush their
-    context first or supply a concrete privacy snapshot. Returned evidence
-    objects are detached after flush and must not be refreshed.
+    (registry tiers, ``PLAN_<KEY>_FEATURES`` overrides included). With
+    ``OPERATION_HISTORY_ALL_WORKSPACES`` (#3166) the plan is not checked: the
+    event is stored while its workspace row exists. Context-ID-only callers
+    must reference a persisted context; creation paths flush their context
+    first or supply a concrete privacy snapshot. Returned evidence objects are
+    detached after flush and must not be refreshed.
     """
     session.info.pop(_QUEUE_KEY, None)
     pending = [obj for obj in session.new if isinstance(obj, OperationHistory)]
     if not pending:
         return
+    every_workspace = get_settings().operation_history_all_workspaces
     plans = plans_with_feature(FEATURE)
     table = OperationHistory.__table__
+    mirror = audit_mirror.mirrored("operation_history")
     for row in pending:
         values = {column.name: getattr(row, column.name) for column in table.columns}
         session.expunge(row)
-        if not plans:
+        if every_workspace:
+            # The workspace row must still exist: an event of a workspace
+            # deleted in this transaction, or of a context that does not
+            # resolve, stays unrecorded as before.
+            entitled = exists().where(Workspace.id == values["workspace_id"])
+        elif not plans:
             continue
-        entitled = exists().where(
-            Workspace.id == values["workspace_id"], Workspace.plan_name.in_(plans)
-        )
+        else:
+            entitled = exists().where(
+                Workspace.id == values["workspace_id"], Workspace.plan_name.in_(plans)
+            )
         source = select(*(_bound(column, values[column.name]) for column in table.columns))
-        session.connection(bind_arguments={"mapper": OperationHistory}).execute(
+        statement = (
             insert(table)
             .from_select([column.name for column in table.columns], source.where(entitled))
             .on_conflict_do_nothing(index_elements=["id"])
         )
+        if not mirror:
+            session.connection(bind_arguments={"mapper": OperationHistory}).execute(statement)
+            continue
+        # #3166: the stdout mirror needs the stored row (the context-id-only
+        # path computes workspace_id and context_private in SQL); a row comes
+        # back only when it was stored (entitled, not a duplicate).
+        stored = (
+            session.connection(bind_arguments={"mapper": OperationHistory})
+            .execute(statement.returning(*table.c))
+            .all()
+        )
+        audit_mirror.queue_operation_history_rows(session, stored)
 
 
 @event.listens_for(Session, "after_soft_rollback")

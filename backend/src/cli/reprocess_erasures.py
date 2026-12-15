@@ -109,11 +109,50 @@ email-sync audit rows (``oauth_user_email_synced``: the HMACs of the old and
 the new address, kept by erasure) give each address's holding; the plaintext
 is recovered from the table's ``user_email`` values and ``user:`` resources
 by HMAC (``AUDIT_HMAC_KEY``), the last address by the request's
-``user_email_hash``. A row naming an address is rewritten only when it was
+``user_email_hash`` — and, when those name it no more (an account erased
+since v0.134.0 has pseudonyms there), from the values at the address keys of
+``user_metadata`` below, each as stored and lower-cased (#3168). A row naming an address is rewritten only when it was
 written inside the account's holding and outside every interval another
 account is known to have held the address (its sync rows, a user row that
 holds it now — from its creation —, another erasure request carrying the
 address — to its end); an instant both share goes to the other account.
+
+Addresses at ``user_metadata`` keys (#3168, ``erasure_details.
+AUDIT_ADDRESS_METADATA_KEYS`` / ``AUDIT_INVITEE_METADATA_KEYS``): the
+address an admin acted under (``promoted_by``, ``demoted_by``,
+``assigned_by``, a dual-control force transfer's ``initiated_by_email``)
+becomes the address's pseudonym by the rule of ``user_email`` (on promote,
+demote and role_assign rows the two hold the same value and change
+together); ``operator:<address>`` is never matched. The ``target`` of a
+``workspace_invitation_created`` row written before v0.203.0 (the invitee's
+address as typed) is matched ignoring case, inside the account's holding
+and also before it, back to the latest end of another known holding of the
+address (an invitation is normally written before the invitee's account
+exists: an old invitation names whoever next held the address), never
+inside another account's holding, and never when another holding of unknown
+or earlier start is still open when the account's holding starts. Nothing
+else on such a row changes (a force transfer's IP and user agent are the
+approver's). Erasures before the fix left these keys raw: one run with
+``--apply`` after the upgrade rewrites them, and they are counted among the
+mentions. No separate pass and no flag: the same once-per-pseudonym sweep.
+
+Dual-control force-transfer requests (#3176,
+``services.force_transfer_erasure``): erasures before the fix left the
+account id and the address of an admin who initiated or decided a request,
+and the target's account id, raw on ``workspace_ownership_force_transfer_requests``.
+Once per pseudonym per run, in the request's transaction (after the
+memories, before the audit rows), the account id found among those columns
+(or among the orphaned audit subs) whose pseudonym is the request's becomes
+the pseudonym, and the address beside it the address's pseudonym; a request
+the subject initiated that is still pending is cancelled, as the live
+erasure does
+(``would pseudonymize force-transfer requests  <request>  N row(s)``). An
+account id in use again is the new account's: its rows are left, also when
+it signed up again after the run read the orphaned ids (the request's
+transaction checks again before it writes, after it locked the requests).
+An account id found only on the requests goes to the audit step of the same
+transaction as well: an approval of such a request after the run's scans
+leaves no raw account id in its audit row.
 
 Limits — fail closed, counts only (never an address, a hash or an id):
 
@@ -139,6 +178,13 @@ Limits — fail closed, counts only (never an address, a hash or an id):
 - A request with no usable end (no ``memory_scrub_at``, ``completed_at`` or
   ``started_at``) is not a tenure of its own: its holdings fall into the
   next request's, of the same account.
+- An address at a metadata key typed in another casing than ``users.email``
+  whose hash matches neither the stored nor the lower-cased form is not
+  recovered, stays raw and is not counted; a tenure with no audit row of
+  the account still has no window (its holding is ``not recovered``).
+  A row inside another account's holding that names the address at an
+  admin key, or an invitation there, is left raw and counted with the
+  ``kept`` rows above.
 - Rows an erasure or a re-run before v0.134.0 rewrote by address without a
   time bound — possibly another holder's — carry the pseudonym and cannot
   be told apart any more: they stay as they are.
@@ -190,6 +236,7 @@ from models.erasure import (  # noqa: E402
 )
 from models.memory import Memory, MemoryRevision  # noqa: E402
 from services.erasure_details import (  # noqa: E402
+    AUDIT_SUB_EMAIL_SUFFIXES,
     ERASURE_AUDIT_ACTION,
     ERASURE_RESOURCE_PREFIX,
     REPROCESS_AUDIT_ACTION,
@@ -230,6 +277,11 @@ from services.erasure_details import (  # noqa: E402
     sync_restored_payloads,
     unrepaired_erasure,
 )
+from services.force_transfer_erasure import (  # noqa: E402
+    erase_force_transfer_requests,
+    orphaned_force_transfer_subs,
+)
+from services.force_transfer_erasure import subject_ids as force_transfer_ids  # noqa: E402
 from utils.datetime import to_utc_iso, utcnow  # noqa: E402
 from utils.logger import get_logger  # noqa: E402
 
@@ -304,6 +356,9 @@ class RequestChange:
     # #2345: rows of the pseudonym whose IP / user agent were cleared, plus
     # the ``account_erasure`` rows whose ``initiated_by`` was pseudonymized
     audit_metadata_cleared: int = 0
+    # #3176: force-transfer requests that still named the subject (an
+    # erasure before the fix left them raw)
+    force_transfer_requests_pseudonymized: int = 0
     # #2302: a note row from before v0.125.0 stored the account id and gets
     # the pseudonym
     note_repaired: bool = False
@@ -323,6 +378,7 @@ class RequestChange:
             + self.audit_logs_pseudonymized
             + self.audit_mentions_pseudonymized
             + self.audit_metadata_cleared
+            + self.force_transfer_requests_pseudonymized
             + int(self.note_repaired)
             + int(self.payload_resync is not None)
         )
@@ -392,8 +448,11 @@ async def _audit_subs(db: AsyncSession, pseudonyms: Collection[str] | None = Non
     candidates = union(
         select(AuditLog.user_id.label("sub")),
         select(email.label("sub")),
-        select(func.left(email, func.length(email) - 4).label("sub")).where(
-            email.endswith("@api", autoescape=True)
+        *(
+            select(func.left(email, func.length(email) - len(suffix)).label("sub")).where(
+                email.endswith(suffix, autoescape=True)
+            )
+            for suffix in AUDIT_SUB_EMAIL_SUFFIXES
         ),
         select(named.label("sub")).where(
             AuditLog.resource.startswith(USER_RESOURCE_PREFIX, autoescape=True)
@@ -593,6 +652,7 @@ async def _reprocess_one(
     audit_account_id: str | None = None,
     audit_only: bool = False,
     holdings: EmailHoldings | None = None,
+    force_transfer: dict[str, str] | None = None,
     note_account_id: str | None = None,
     resync_postgres: dict[str, Any] | None = None,
     revert_ambiguous: bool = False,
@@ -615,7 +675,11 @@ async def _reprocess_one(
     ``holdings``. ``audit_only`` (#2286, a note row the sweep
     pseudonymized): that audit scrub alone — the request never reached the
     Postgres step as far as its row says, so there is nothing to restore or
-    strip by its pseudonym. ``holdings`` (#2359, ``email_holdings`` of the
+    strip by its pseudonym. ``force_transfer`` (#3176, ``force_transfer_ids`` of
+    the pseudonym and, when found, the account id; None once this
+    pseudonym's sweep ran this run): the force-transfer requests naming the
+    subject get its pseudonyms, after the memories and before the audit rows
+    (the live erasure's order). ``holdings`` (#2359, ``email_holdings`` of the
     pseudonym, read by the caller; None once this pseudonym's sweep ran this
     run): other actors' rows naming one of the account's addresses while it
     held them, or its account id, are pseudonymized in the same transaction,
@@ -672,6 +736,14 @@ async def _reprocess_one(
                 dry_run=dry_run,
                 revert_ambiguous=revert_ambiguous,
             )
+        )
+        # #3176: before the audit rows, as in the live erasure
+        forced = (
+            await erase_force_transfer_requests(
+                db, force_transfer, dry_run=dry_run, live_account_ids_stay=True
+            )
+            if force_transfer is not None
+            else 0
         )
         audited, mentions, kept = 0, 0, 0
         sweep = holdings is not None
@@ -744,6 +816,7 @@ async def _reprocess_one(
             audit_mentions_kept=kept,
             audit_addresses_not_recovered=holdings.not_recovered if holdings is not None else 0,
             audit_metadata_cleared=metadata_cleared,
+            force_transfer_requests_pseudonymized=forced,
             note_repaired=note_repaired,
             # a re-drive after the Postgres commit is a change even with
             # nothing to patch (its counts are recorded); a note row's only
@@ -779,6 +852,9 @@ async def _reprocess_one(
                     # #2359: counts of what was left raw, never values
                     "audit_mentions_kept": change.audit_mentions_kept,
                     "audit_addresses_not_recovered": change.audit_addresses_not_recovered,
+                    "force_transfer_requests_pseudonymized": (
+                        change.force_transfer_requests_pseudonymized
+                    ),
                     "tool": TOOL,
                     # #2389: only when ``--revert-ambiguous`` removed some
                     **(
@@ -814,6 +890,7 @@ async def _reprocess_one(
         audit_logs_pseudonymized=change.audit_logs_pseudonymized,
         audit_mentions_pseudonymized=change.audit_mentions_pseudonymized,
         audit_metadata_cleared=change.audit_metadata_cleared,
+        force_transfer_requests_pseudonymized=change.force_transfer_requests_pseudonymized,
         request_note_pseudonymized=change.note_repaired,
         payloads_resynced=change.payload_resync,
     )
@@ -922,10 +999,16 @@ async def reprocess_erasures(
     requests = (await db.execute(stmt)).all()
     erased = await erased_pseudonyms(db)
     audit_subs = await _audit_subs(db, erased)
+    # #3176: account ids an erasure before the fix left on force-transfer requests
+    forced_subs = await orphaned_force_transfer_subs(db, erased)
     # #2359: the plaintext of every address the run may need, in one pass
     subject_ids = set(tenures) | {
         sub
-        for pseudonym, sub in [*audit_subs.orphans.items(), *audit_subs.in_use.items()]
+        for pseudonym, sub in [
+            *audit_subs.orphans.items(),
+            *audit_subs.in_use.items(),
+            *forced_subs.items(),
+        ]
         if pseudonym in tenures
     }
     recovery = await recover_addresses(
@@ -948,6 +1031,19 @@ async def reprocess_erasures(
     # address two erased accounts held needs no per-address dedupe any more —
     # each one's windows leave out the other's holding (``excluded``)
     swept: set[str] = set()
+    # #3176: the pseudonyms whose force-transfer requests were swept (once per run)
+    forced: set[str] = set()
+
+    def force_transfer_of(pseudonym: str) -> dict[str, str] | None:
+        """The values naming the subject on force-transfer requests, the
+        first time the pseudonym is processed: the pseudonym, and its account
+        id where one is found that no user row has (one in use again is the
+        new account's)."""
+        if pseudonym in forced:
+            return None
+        forced.add(pseudonym)
+        sub = forced_subs.get(pseudonym) or audit_subs.orphans.get(pseudonym)
+        return force_transfer_ids(sub, pseudonym)
 
     async def holdings_of(pseudonym: str) -> EmailHoldings | None:
         """The pseudonym's holdings the first time it is processed."""
@@ -956,9 +1052,14 @@ async def reprocess_erasures(
         swept.add(pseudonym)
         # the raw sub, also one in use again: its sync rows and first audit
         # row up to the erasure are this account's (tenures are bounded by
-        # time; the re-created account's later rows are another holder's)
+        # time; the re-created account's later rows are another holder's).
+        # #3176: or the one found only on force-transfer requests
         ids = [pseudonym]
-        sub = audit_subs.orphans.get(pseudonym) or audit_subs.in_use.get(pseudonym)
+        sub = (
+            audit_subs.orphans.get(pseudonym)
+            or audit_subs.in_use.get(pseudonym)
+            or forced_subs.get(pseudonym)
+        )
         if sub is not None:
             ids.append(sub)
         return await email_holdings(
@@ -980,7 +1081,11 @@ async def reprocess_erasures(
         if pseudonym in audit_subs.in_use:
             result.audit_kept.append(request_id)
             return None
-        account_id = audit_subs.orphans.get(pseudonym)
+        # #3176: an account id found only on force-transfer requests too: an
+        # approval of a request it initiated may write an audit row naming it
+        # after the scan above, and the audit step runs after the sweep has
+        # locked that request, in the same transaction
+        account_id = audit_subs.orphans.get(pseudonym) or forced_subs.get(pseudonym)
         if account_id is None or account_id in audited:
             return None
         audited.add(account_id)
@@ -1010,6 +1115,7 @@ async def reprocess_erasures(
                 account_id=request.user_id,
                 audit_account_id=audit_account_id(request.id, pseudonym),
                 holdings=await holdings_of(pseudonym),
+                force_transfer=force_transfer_of(pseudonym),
                 revert_ambiguous=revert_ambiguous,
                 # #2302: the repair writes the marker in this transaction;
                 # the payload step's backstop runs with it, like the others'
@@ -1045,6 +1151,7 @@ async def reprocess_erasures(
                     audit_account_id=audit_account_id(request.id, pseudonym),
                     audit_only=True,
                     holdings=await holdings_of(pseudonym),
+                    force_transfer=force_transfer_of(pseudonym),
                     note_account_id=request.user_id if legacy else None,
                 )
                 record(change)
@@ -1072,6 +1179,7 @@ async def reprocess_erasures(
                 erased,
                 audit_account_id=audit_account_id(request.id, request.user_id),
                 holdings=await holdings_of(request.user_id),
+                force_transfer=force_transfer_of(request.user_id),
                 resync_postgres=dict(summary["postgres"]) if resync else None,
                 revert_ambiguous=revert_ambiguous,
             )
@@ -1123,6 +1231,12 @@ def _print_plan(result: ReprocessResult) -> None:
                 f"would clear audit request metadata  {c.request_id}  "
                 f"{c.audit_metadata_cleared} row(s)"
             )
+    for c in result.changed:
+        if c.force_transfer_requests_pseudonymized:
+            print(
+                f"would pseudonymize force-transfer requests  {c.request_id}  "
+                f"{c.force_transfer_requests_pseudonymized} row(s)"
+            )
     for request_id in result.audit_kept:
         print(f"audit  {request_id}  {AUDIT_KEPT}")
     _print_left_raw(result)
@@ -1166,6 +1280,12 @@ def _print_applied(result: ReprocessResult) -> None:
         if c.audit_metadata_cleared:
             print(
                 f"cleared audit request metadata  {c.request_id}  {c.audit_metadata_cleared} row(s)"
+            )
+    for c in result.changed:
+        if c.force_transfer_requests_pseudonymized:
+            print(
+                f"pseudonymized force-transfer requests  {c.request_id}  "
+                f"{c.force_transfer_requests_pseudonymized} row(s)"
             )
     for c in result.changed:
         if c.details_restored or c.details_restored_unavailable or c.payload_resync is not None:
@@ -1229,6 +1349,7 @@ def _summary(result: ReprocessResult) -> str:
     audited = sum(c.audit_logs_pseudonymized for c in result.changed)
     mentions = sum(c.audit_mentions_pseudonymized for c in result.changed)
     cleared = sum(c.audit_metadata_cleared for c in result.changed)
+    forced = sum(c.force_transfer_requests_pseudonymized for c in result.changed)
     notes = sum(c.note_repaired for c in result.changed)
     resynced = sum(c.payload_resync is not None for c in result.changed)
     keys = sum(c.details_keys_reverted for c in result.changed)
@@ -1247,6 +1368,7 @@ def _summary(result: ReprocessResult) -> str:
         + (f", {audited} audit row(s) pseudonymized" if audited else "")
         + (f", {mentions} audit mention(s) pseudonymized" if mentions else "")
         + (f", {cleared} audit row(s) request metadata cleared" if cleared else "")
+        + (f", {forced} force-transfer request(s) pseudonymized" if forced else "")
         + (f", {notes} note row(s) pseudonymized" if notes else "")
         + (f", {resynced} request(s) payloads resynced" if resynced else "")
     )

@@ -23,6 +23,12 @@ from config.google_connected_apps import (
 from config.google_connected_apps import (
     parse_verification_tokens as parse_google_connected_apps_verification_tokens,
 )
+from config.retention import (
+    AUDIT_LOG_MIN_RETENTION_DAYS,
+    AUDIT_TRAIL_MAX_RETENTION_DAYS,
+    DEFAULT_OPERATION_HISTORY_RETENTION_DAYS,
+    OPERATION_HISTORY_MIN_RETENTION_DAYS,
+)
 from utils.media_types import MEDIA_TYPE_RE, normalize_media_type
 from utils.public_hostname import (
     CNAME_PROOF_ZONE_MAX_LENGTH,
@@ -124,6 +130,9 @@ _DEV_SECRET_PREFIXES: tuple[str, ...] = ("change-me", "dev-secret", "dev-audit")
 # before and after it (#2225 gate1).
 _PRODUCTION_SECRET_MIN_LEN = 32
 _PRODUCTION_SECRET_LENGTH_EXEMPT: frozenset[str] = frozenset({"audit_pseudo_salt"})
+# #3166: the trails AUDIT_STDOUT_MIRROR may name (``services.audit_envelope.TRAILS``;
+# a test pins them equal, this module does not import the services).
+AUDIT_STDOUT_MIRROR_TRAILS: tuple[str, ...] = ("audit_logs", "operation_history", "access_events")
 
 
 def is_placeholder_secret(value: str) -> bool:
@@ -893,6 +902,66 @@ class Settings(BaseSettings):
             "Override in production via AUDIT_HMAC_KEY (use: openssl rand -hex 32)."
         ),
     )
+    # Issue #3165: access events (memory_access_events) for people, i.e.
+    # requests without an agent-bound key (session, OAuth and plain API keys).
+    # ``off``: none (default). ``denies``: refused operations and completed
+    # context exports. ``all``: every operation in the access-event
+    # vocabulary, reads and writes. Read through
+    # ``services.memory_access_event_writer.people_level()``.
+    memory_access_events_people: Literal["off", "denies", "all"] = Field(
+        default="off",
+        description=(
+            "Access events for people (Issue #3165): off (default), denies "
+            "(refused operations and completed context exports) or all (every "
+            "memory operation). Any level other than off requires a non-default "
+            "AUDIT_HMAC_KEY"
+        ),
+    )
+    # Issue #3165 (D10): success rows of the read lanes added in v0.204.0
+    # (list, changes_since, recall_upcoming, recall_nearby, explore, the REST
+    # list and graph, the session bootstrap) for agent-bound keys. Off by
+    # default: a polling agent would otherwise add a row per poll. The agent
+    # rows written before (recall, reference, load_pinned, ...) are not
+    # affected. Read through
+    # ``services.memory_access_event_writer.agent_read_lanes_on()``.
+    memory_access_events_agent_read_lanes: bool = Field(
+        default=False,
+        description=(
+            "Access events of the read lanes (list, changes_since, "
+            "recall_upcoming, recall_nearby, explore, REST list and graph, "
+            "session bootstrap) for agent-bound keys (Issue #3165). Default false"
+        ),
+    )
+
+    @field_validator("memory_access_events_people", mode="before")
+    @classmethod
+    def _strip_memory_access_events_people(cls, v: Any) -> Any:
+        """Trim whitespace only; the ``Literal`` refuses anything else (#3165).
+
+        An empty value refuses startup rather than meaning ``off``, and case
+        is not folded (``DENIES`` and ``ALL`` refuse), as
+        ``WORKSPACE_SLOT_SUSPENSION``.
+        """
+        return v.strip() if isinstance(v, str) else v
+
+    @model_validator(mode="after")
+    def _refuse_people_access_events_with_placeholder_key(self) -> "Settings":
+        """People access events need a private ``AUDIT_HMAC_KEY`` (#3165, D11).
+
+        In every environment, not only production: the shipped default key is
+        public, and person rows store keyed query hashes and session refs that
+        anyone with row access could test offline against it. The message
+        names the variables, never the value.
+        """
+        if self.memory_access_events_people != "off" and is_placeholder_secret(
+            str(self.audit_hmac_key)
+        ):
+            raise ValueError(
+                f"MEMORY_ACCESS_EVENTS_PEOPLE={self.memory_access_events_people} requires "
+                "a private AUDIT_HMAC_KEY (openssl rand -hex 32): the default key is "
+                "public. Set AUDIT_HMAC_KEY or MEMORY_ACCESS_EVENTS_PEOPLE=off and restart."
+            )
+        return self
 
     @model_validator(mode="after")
     def _refuse_development_secrets_in_production(self) -> "Settings":
@@ -2575,6 +2644,59 @@ class Settings(BaseSettings):
             "features.email_signup."
         ),
     )
+    # Issue #3162: which password accounts must have a second step (TOTP or a
+    # passkey). "off" = nobody, as before; "admins" = system admins and the
+    # owners and admins of a live workspace; "all" = every account with a
+    # password. An account in scope without a second step can only set one
+    # up. Not in the Environment console: a sign-in policy is not edited from
+    # a session it governs. See docs/deployment.md, "Requiring a second step
+    # for password sign-in".
+    require_mfa_for_password: Literal["off", "admins", "all"] = Field(
+        default="off",
+        description=(
+            "Which accounts with a password must use a second step (TOTP or a "
+            "passkey): off (nobody, default), admins (system admins and the owners "
+            "and admins of a live workspace) or all"
+        ),
+    )
+
+    # Issue #3164: an ``audit_logs`` row (``credential_rejected``) per rejected
+    # API key or Bearer token, coalesced per keyed hash of the credential and
+    # window. Off by default: callers without an account drive the volume.
+    # Sign-in rows (``sign_in_*``) are always written.
+    audit_rejected_credentials: bool = Field(
+        default=False,
+        description=(
+            "Record rejected API keys and Bearer tokens in audit_logs "
+            "(credential_rejected, coalesced per credential hash and 15-minute window)"
+        ),
+    )
+
+    # Issue #3162: the switch for password sign-in. False refuses the password
+    # step, both second steps of a password sign-in and the emailed password
+    # links (403 AUTH-312), ends every session opened with a password, and
+    # turns email sign-up off with it. Passkeys, Google and GitHub keep
+    # working. The recovery CLIs still write passwords. See
+    # docs/deployment.md, "Turning password sign-in off".
+    password_login_enabled: bool = Field(
+        default=True,
+        description=(
+            "Allow sign-in with a password (default true). False refuses the password "
+            "step, its second steps and the emailed password links (403 AUTH-312), "
+            "ends the sessions opened with a password, and turns email sign-up off"
+        ),
+    )
+
+    @field_validator("require_mfa_for_password", mode="before")
+    @classmethod
+    def _strip_require_mfa_for_password(cls, v: Any) -> Any:
+        """Trim whitespace only; the ``Literal`` does the refusing (#3162).
+
+        A blank value refuses startup instead of meaning ``off``, and case is
+        not folded (``All`` refuses): a typo must not switch enforcement off.
+        """
+        return v.strip() if isinstance(v, str) else v
+
     # Issue #2786: a GitHub sign-in (or a Google one without authority over
     # the mailbox) with the address of an email sign-up account.
     enable_provider_link_confirmation: bool = Field(
@@ -2906,6 +3028,230 @@ class Settings(BaseSettings):
         default=False,
         description="Delete the data of workspaces over the Free capacity for 30 days (#1969)",
     )
+
+    # #3166: retention and suspension of the audit trails, and operation
+    # history for every workspace. Defaults keep the earlier behaviour.
+    operation_history_retention_days: int = Field(
+        default=DEFAULT_OPERATION_HISTORY_RETENTION_DAYS,
+        ge=OPERATION_HISTORY_MIN_RETENTION_DAYS,
+        le=AUDIT_TRAIL_MAX_RETENTION_DAYS,
+        description=(
+            "Days every workspace keeps its operation history before the add-on "
+            "bonus (#3166). The read API hides older rows and the daily 05:10 UTC "
+            "purge deletes them. At least 30 (the append-only trigger refuses "
+            "deleting rows newer than 29 days of a live workspace)."
+        ),
+    )
+    audit_log_retention_days: int = Field(
+        default=0,
+        ge=0,
+        le=AUDIT_TRAIL_MAX_RETENTION_DAYS,
+        description=(
+            "Days audit_logs rows are kept (#3166). 0 keeps every row. Otherwise "
+            "at least 90: the daily 05:25 UTC purge deletes older rows, except "
+            "the actions code reads back as state (erasure records, e-mail "
+            "sync records, context creator transfers, member key provisioning)."
+        ),
+    )
+    audit_retention_purges_suspended: bool = Field(
+        default=False,
+        description=(
+            "Hold every retention purge of the audit trails (#3166): the "
+            "operation history purge, the audit_logs purge and the sync "
+            "activity prune skip their runs. Account erasure is not stopped."
+        ),
+    )
+    operation_history_all_workspaces: bool = Field(
+        default=False,
+        description=(
+            "Record and show operation history for every workspace whatever "
+            "its plan (#3166): every tier gets the operation_history feature."
+        ),
+    )
+
+    # #3166: the stdout mirror of the audit trails (``services.audit_mirror``).
+    audit_stdout_mirror: str = Field(
+        default="",
+        description=(
+            "Audit trails mirrored to stdout as one JSON line per stored row "
+            "(#3166): a comma-separated subset of audit_logs, operation_history "
+            "and access_events. Empty (default): off. The lines carry the export "
+            "envelope (identifiers only) under logger kagura.audit. Any trail "
+            "requires a non-default AUDIT_HMAC_KEY"
+        ),
+    )
+
+    @field_validator("audit_stdout_mirror")
+    @classmethod
+    def _parse_audit_stdout_mirror(cls, value: str) -> str:
+        """Comma-separated trail names; blanks stripped, an unknown name refuses
+        startup (#3166). Normalised to the sorted names joined by commas."""
+        names = {part.strip() for part in value.split(",") if part.strip()}
+        unknown = names.difference(AUDIT_STDOUT_MIRROR_TRAILS)
+        if unknown:
+            raise ValueError(
+                f"AUDIT_STDOUT_MIRROR names unknown trail(s) {', '.join(sorted(unknown))}; "
+                f"allowed: {', '.join(AUDIT_STDOUT_MIRROR_TRAILS)}"
+            )
+        return ",".join(sorted(names))
+
+    @property
+    def audit_stdout_mirror_trails(self) -> frozenset[str]:
+        """The trails ``AUDIT_STDOUT_MIRROR`` names (empty: the mirror is off)."""
+        return frozenset(name for name in self.audit_stdout_mirror.split(",") if name)
+
+    @model_validator(mode="after")
+    def _refuse_audit_mirror_with_placeholder_key(self) -> "Settings":
+        """The mirror needs a private ``AUDIT_HMAC_KEY`` (#3166).
+
+        A mirrored line carries an address only as its keyed hash; under the
+        shipped public key anyone reading the log platform could test guessed
+        addresses offline. In every environment, as MEMORY_ACCESS_EVENTS_PEOPLE
+        (#3165). The message names the variables, never the value.
+        """
+        if self.audit_stdout_mirror and is_placeholder_secret(str(self.audit_hmac_key)):
+            raise ValueError(
+                "AUDIT_STDOUT_MIRROR requires a private AUDIT_HMAC_KEY "
+                "(openssl rand -hex 32): the default key is public"
+            )
+        return self
+
+    @field_validator("audit_log_retention_days")
+    @classmethod
+    def _audit_log_retention_minimum(cls, value: int) -> int:
+        """0 (keep) or at least ``AUDIT_LOG_MIN_RETENTION_DAYS`` (#3166)."""
+        if 0 < value < AUDIT_LOG_MIN_RETENTION_DAYS:
+            raise ValueError(
+                "AUDIT_LOG_RETENTION_DAYS must be 0 (keep every row) or at least "
+                f"{AUDIT_LOG_MIN_RETENTION_DAYS} days"
+            )
+        return value
+
+    # #3166: the audit reader token, a read-only service credential accepted by
+    # GET /api/v1/audit/export only (every SYSTEM_ADMIN_MODE, off included).
+    # Empty: the export admits system admins only. Use: openssl rand -hex 32.
+    audit_reader_token: str = Field(
+        default="",
+        repr=False,
+        description=(
+            "Bearer credential of an audit shipper: reads GET /api/v1/audit/export "
+            "and nothing else, in every SYSTEM_ADMIN_MODE; empty means no reader "
+            "credential (#3166)"
+        ),
+    )
+    audit_reader_token_previous: str = Field(
+        default="",
+        repr=False,
+        description=(
+            "Comma-separated earlier audit reader tokens still accepted during a "
+            "rotation; remove them once the shipper uses the new one"
+        ),
+    )
+    audit_reader_allowed_cidrs: str = Field(
+        default="",
+        description=(
+            "Comma-separated CIDR ranges whose client addresses may use the audit "
+            "reader token; a matching token from any other address gets 404. Empty "
+            "allows every address (the token is still required). The address is "
+            "request.client.host: behind a proxy, set FORWARDED_ALLOW_IPS."
+        ),
+    )
+
+    @field_validator("audit_reader_allowed_cidrs")
+    @classmethod
+    def _validate_audit_reader_cidrs(cls, value: str) -> str:
+        """Refuse a malformed range at startup rather than allowing nobody (#3166)."""
+        _parse_cidrs(value)
+        return value
+
+    @property
+    def audit_reader_allowed_networks(
+        self,
+    ) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+        """Parsed ``audit_reader_allowed_cidrs``."""
+        return _parse_cidrs(self.audit_reader_allowed_cidrs)
+
+    @property
+    def audit_reader_previous_tokens(self) -> tuple[str, ...]:
+        """The accepted earlier reader tokens, current one and blanks dropped."""
+        return split_previous_secrets(self.audit_reader_token_previous, self.audit_reader_token)
+
+    @model_validator(mode="after")
+    def _check_audit_reader_token(self) -> "Settings":
+        """Guard the audit reader token like a service credential (#3166).
+
+        A token with a blank (or, for the current one, a comma) could never be
+        presented or would split, so it refuses startup everywhere. Under
+        ENVIRONMENT=production the current token and every previous one must
+        be a private value of at least the secret guard's minimum length and
+        their own: not the system-admin service credential (current or
+        previous), the billing, worker or edge-reporter token. Optional, so not
+        in ``_PRODUCTION_SECRET_FIELDS`` (an empty value is fine). Values are
+        never echoed, only env names and counts.
+        """
+        current = self.audit_reader_token
+        previous = [part.strip() for part in self.audit_reader_token_previous.split(",")]
+        previous = [entry for entry in previous if entry]
+        if any(ch.isspace() or ch == "," for ch in current):
+            raise ValueError(
+                "AUDIT_READER_TOKEN must not contain blanks or a comma: use openssl rand -hex 32."
+            )
+        if any(any(ch.isspace() for ch in entry) for entry in previous):
+            raise ValueError(
+                "AUDIT_READER_TOKEN_PREVIOUS entries must not contain blanks: use "
+                "openssl rand -hex 32."
+            )
+        if previous and not current:
+            logger.warning(
+                "AUDIT_READER_TOKEN_PREVIOUS is set but AUDIT_READER_TOKEN is empty: no "
+                "reader token is accepted until AUDIT_READER_TOKEN is set."
+            )
+        if current and current in previous:
+            logger.warning(
+                "AUDIT_READER_TOKEN_PREVIOUS repeats AUDIT_READER_TOKEN; that entry is ignored."
+            )
+        if current and self.audit_reader_previous_tokens:
+            logger.warning(
+                "AUDIT_READER_TOKEN_PREVIOUS holds %d earlier audit reader token(s) that "
+                "still read the audit export: remove it once the shipper uses "
+                "AUDIT_READER_TOKEN (docs/ops/audit-trails.md, 'Audit reader token').",
+                len(self.audit_reader_previous_tokens),
+            )
+        if not self.is_production:
+            return self
+        refused: list[str] = []
+        if current and (
+            is_placeholder_secret(current) or len(current) < _PRODUCTION_SECRET_MIN_LEN
+        ):
+            refused.append("AUDIT_READER_TOKEN")
+        if any(
+            is_placeholder_secret(entry) or len(entry) < _PRODUCTION_SECRET_MIN_LEN
+            for entry in previous
+        ):
+            refused.append("AUDIT_READER_TOKEN_PREVIOUS")
+        if refused:
+            raise ValueError(
+                "ENVIRONMENT=production refuses development-default or short audit reader "
+                f"tokens: {', '.join(refused)}. Set each to a private value of at least "
+                f"{_PRODUCTION_SECRET_MIN_LEN} characters (openssl rand -hex 32) and restart."
+            )
+        others = {
+            self.system_admin_service_token,
+            *(part.strip() for part in self.system_admin_service_token_previous.split(",")),
+            self.billing_service_token,
+            self.worker_service_token,
+            self.mcp_public_domains_tls_reporter_token,
+        } - {""}
+        if others.intersection([current, *previous]):
+            raise ValueError(
+                "ENVIRONMENT=production refuses an AUDIT_READER_TOKEN (or a previous one) "
+                "equal to another service credential (SYSTEM_ADMIN_SERVICE_TOKEN, "
+                "BILLING_SERVICE_TOKEN, WORKER_SERVICE_TOKEN, "
+                "MCP_PUBLIC_DOMAINS_TLS_REPORTER_TOKEN): each must be its own value "
+                "(openssl rand -hex 32)."
+            )
+        return self
+
     bm25_reveal_rate_limit_per_hour: int = Field(
         default=10,
         description="Max BM25 reveal-terms calls per user per hour (Issue #377)",
@@ -3613,6 +3959,50 @@ class Settings(BaseSettings):
                 "ENABLE_EMAIL_SIGNUP is on but EMAIL_PROVIDER=logging: sign-up links are "
                 "never delivered, so nobody can finish an email sign-up. Set "
                 "EMAIL_PROVIDER=resend (docs/deployment.md, 'Email sign-up')."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _warn_mfa_admins_without_session_admin(self) -> "Settings":
+        """Warn when ``admins`` cannot cover system admins (#3162).
+
+        Outside ``SYSTEM_ADMIN_MODE=session`` no session is a system admin, so
+        ``admins`` covers workspace owners and admins only. A warning, never a
+        refusal: the recovery CLIs must always start.
+        """
+        if self.require_mfa_for_password == "admins" and self.system_admin_mode != "session":  # noqa: S105
+            logger.warning(
+                "REQUIRE_MFA_FOR_PASSWORD=admins while SYSTEM_ADMIN_MODE="
+                f"{self.system_admin_mode}: no session is a system admin on this "
+                "process, so only the owners and admins of a workspace are covered "
+                "(docs/deployment.md, 'Requiring a second step for password sign-in')."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _warn_password_login_disabled(self) -> "Settings":
+        """Warn about the settings ``PASSWORD_LOGIN_ENABLED=false`` overrides (#3162).
+
+        Email sign-up creates a password account, so it is treated as off;
+        ``REQUIRE_MFA_FOR_PASSWORD`` governs password sign-in, so it has no
+        effect. Warnings, never a refusal: the recovery CLIs must always start.
+        """
+        if self.password_login_enabled:
+            return self
+        if self.enable_email_signup:
+            logger.warning(
+                "PASSWORD_LOGIN_ENABLED=false with ENABLE_EMAIL_SIGNUP=true: email sign-up "
+                "creates a password account, so it is treated as off "
+                "(docs/deployment.md, 'Turning password sign-in off')."
+            )
+        if self.require_mfa_for_password != "off":  # noqa: S105 - a mode, not a secret
+            # The message names the mode by a fixed literal, not the setting's
+            # value, so code scanning does not read it as a logged password.
+            mode = "admins" if self.require_mfa_for_password == "admins" else "all"  # noqa: S105
+            logger.warning(
+                f"PASSWORD_LOGIN_ENABLED=false with REQUIRE_MFA_FOR_PASSWORD={mode}: nobody "
+                "signs in with a password, so the requirement has no effect "
+                "(docs/deployment.md, 'Turning password sign-in off')."
             )
         return self
 

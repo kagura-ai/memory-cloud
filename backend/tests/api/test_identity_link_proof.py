@@ -396,7 +396,9 @@ class TestGoogleCallback:
         auth_routes._oauth2_manager.verified_auth_time.return_value = auth_time
         manager._redis.store[PROOF_KEY.format(state="st1")] = "1"
         monkeypatch.setattr(
-            auth_routes, "_take_add_account_intent", lambda _s, _r: ("add", "sess-A")
+            auth_routes,
+            "_take_add_account_intent",
+            lambda _s, _r: auth_routes.AddAccountIntent("add", "sess-A"),
         )
         manager.add_account.return_value = True
 
@@ -592,7 +594,11 @@ class TestARecentlyAttachedProvider:
         real_manager._redis.setex(PROOF_KEY.format(state="st1"), 300, "1")
         victim = {"sub": "local:admin", "user_id": "local:admin", "email": "admin@local"}
         sid = real_manager.create_session(victim, proven_at=utcnow())
-        monkeypatch.setattr(auth_routes, "_take_add_account_intent", lambda _s, _r: ("add", sid))
+        monkeypatch.setattr(
+            auth_routes,
+            "_take_add_account_intent",
+            lambda _s, _r: auth_routes.AddAccountIntent("add", sid),
+        )
 
         await _callback("google")
 
@@ -646,9 +652,10 @@ async def test_a_password_sign_in_proves_the_account_now(monkeypatch, strict) ->
     monkeypatch.setattr(auth_routes, "WorkspaceService", workspaces)
 
     before = utcnow()
-    await auth_routes._create_password_session("local:admin", "a@local", None, "admin")
+    await auth_routes._create_password_session("local:admin", "a@local", None, "admin", amr="pwd")
 
     assert before <= _proof(m) <= utcnow()
+    assert m.create_session.call_args.kwargs["amr"] == "pwd"
 
 
 def test_the_certificate_fetch_has_a_short_timeout() -> None:

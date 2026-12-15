@@ -27,7 +27,7 @@ from auth.dependencies import require_admin as auth_require_admin
 from config.plan_tiers import PLAN_ORDER, PLAN_TIERS, get_plan_tier, has_feature
 from config.retention import (
     OPERATION_HISTORY_MAX_RETENTION_BONUS_DAYS,
-    OPERATION_HISTORY_RETENTION_DAYS,
+    operation_history_base_days,
 )
 from db.base import get_db
 from models.auth import (
@@ -1231,7 +1231,7 @@ async def get_workspace_quotas(
                 max_resource_tokens=plan_tier.max_resource_tokens,
                 max_connectors=plan_tier.max_connectors,
                 memories_per_day=plan_tier.memories_per_day,
-                history_retention_days=OPERATION_HISTORY_RETENTION_DAYS,
+                history_retention_days=operation_history_base_days(),
                 max_content_chunk_contexts=plan_tier.max_content_chunk_contexts,
             ),
             addon=AddonValues(

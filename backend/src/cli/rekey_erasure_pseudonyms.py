@@ -40,14 +40,20 @@ erasure writes one to (``SUB_COLUMNS``: ``erasure_requests.user_id`` /
 ``initiated_by``, ``memories.user_id``, ``memory_revisions.actor_user_id``,
 ``vector_erasure_jobs.subject_pseudonym``, ``secret_access_log``, the
 authorship columns of surviving rows, the actor / affected-member / context
-owner of ``workspace_operation_history`` and its member target ids, ...) and on
-``audit_logs`` (``user_id``,
+owner of ``workspace_operation_history`` and its member target ids, ...), on
+the force-transfer requests (#3176: ``target_user_id``, ``initiated_by_user_id``,
+``decided_by_user_id``, and an address column where the admin's session had
+no address) and on ``audit_logs`` (``user_id``,
 ``user_email`` — the raw-sub fallback —, ``resource = 'user:'||p``, the
 ``user_pseudonym:<first 16>`` resource of the erasure's own rows, the
 subject-identifier keys of ``user_metadata``); and the subjects' email
 pseudonyms: the 64-hex ``user_email`` and ``user:<64 hex>`` values on the
-subjects' own audit rows, rewritten wherever ``user_email`` or a whole
-``user:`` resource carries them. On the subjects' own rows a pseudonym inside
+subjects' own audit rows, rewritten wherever ``user_email``, a whole
+``user:`` resource or one of the address keys of ``user_metadata`` (#3168:
+``assigned_by``, ``promoted_by``, ``demoted_by``, ``initiated_by_email``, an
+invitation's ``target``) or a force-transfer request's ``initiated_by_email`` /
+``decided_by_email`` carries them. The addresses beside a subject's id on a
+force-transfer request are found there too (#3176). On the subjects' own rows a pseudonym inside
 any other ``resource`` is rewritten too (the erasure replaced every
 occurrence there), and so is the leading part of one the erasure cut at the
 column's length. One map of old to new values for every request, so a value
@@ -76,7 +82,11 @@ Limits (counts only, never a value):
   ``user:`` value (no own row has it as ``user_email`` or ``user:<value>``,
   and it is not the address the ``account_erasure`` row recorded), is not
   found and stays under the old salt: a 64-hex token inside a resource
-  cannot be told from an unrelated hash. It cannot be counted.
+  cannot be told from an unrelated hash. It cannot be counted. The same
+  holds for an email pseudonym carried only at a ``user_metadata`` address
+  key (#3168: an invitation to an address the subject never acted under):
+  it is re-keyed there only when the subject's own rows name it as above,
+  or (#3176) a force-transfer request names it beside the subject's id.
 - The pseudonym of a request already under the current salt, and the address
   its ``account_erasure`` / ``account_erasure_reprocess`` row recorded, are
   never re-keyed, even where a request to re-key carries them too (counted),
@@ -170,6 +180,9 @@ from models.auth import (  # noqa: E402
     WorkspaceInvitation,
     WorkspaceMember,
 )
+from models.auth import (  # noqa: E402
+    WorkspaceOwnershipForceTransferRequest as ForceTransferRequest,
+)
 from models.config import ConfigOverride  # noqa: E402
 from models.erasure import (  # noqa: E402
     NOTE_PSEUDONYM_REKEY_PAYLOADS_KEY,
@@ -206,6 +219,8 @@ from models.sleep import SleepReport  # noqa: E402
 from models.vector_erasure import VectorErasureJob  # noqa: E402
 from models.worker_app import WorkerAppIdentity  # noqa: E402
 from services.erasure_details import (  # noqa: E402
+    AUDIT_ADDRESS_METADATA_KEYS,
+    AUDIT_INVITEE_METADATA_KEYS,
     AUDIT_SUBJECT_METADATA_KEYS,
     ERASURE_RESOURCE_PREFIX,
     ERASURE_WRITER_ACTIONS,
@@ -221,6 +236,11 @@ from services.erasure_details import (  # noqa: E402
     replace_audit_metadata_subjects,
     stores_pseudonym,
     unrepaired_erasure,
+)
+from services.force_transfer_erasure import (  # noqa: E402
+    FORCE_TRANSFER_ACTOR_COLUMNS,
+    FORCE_TRANSFER_EMAIL_COLUMNS,
+    FORCE_TRANSFER_ID_COLUMNS,
 )
 from services.operation_history_erasure import MEMBER_TARGET_TYPE  # noqa: E402
 from utils.hashing import sha256_hex  # noqa: E402
@@ -302,9 +322,25 @@ REQUEST_COLUMNS: tuple[InstrumentedAttribute[Any], ...] = (
     ErasureRequest.user_id,
     ErasureRequest.initiated_by,
 )
-# ``user_metadata`` keys that hold a subject's sub (``pseudonymize_audit_trail``),
-# and the ``account_erasure`` row's initiator (``pseudonymize_erasure_audit_initiator``)
-METADATA_KEYS = (*AUDIT_SUBJECT_METADATA_KEYS, "initiated_by")
+# #3168: the ``user_metadata`` keys that hold an address (an e-mail pseudonym
+# once erased; a sub where their writers fall back to one): matched against
+# every value to re-key, the e-mail pseudonyms included
+ADDRESS_METADATA_KEYS = tuple(
+    dict.fromkeys(
+        key
+        for keys in (*AUDIT_ADDRESS_METADATA_KEYS.values(), *AUDIT_INVITEE_METADATA_KEYS.values())
+        for key in keys
+    )
+)
+# the keys that hold a subject's sub (``pseudonymize_audit_trail``) and the
+# ``account_erasure`` row's initiator (``pseudonymize_erasure_audit_initiator``):
+# matched against the sub pseudonyms only
+SUB_METADATA_KEYS = tuple(
+    key
+    for key in (*AUDIT_SUBJECT_METADATA_KEYS, "initiated_by")
+    if key not in ADDRESS_METADATA_KEYS
+)
+METADATA_KEYS = (*SUB_METADATA_KEYS, *ADDRESS_METADATA_KEYS)
 AUDIT_COLUMNS = ("user_id", "user_email", "resource", "user_metadata")
 # One re-key at a time: a second apply waits, then finds every row stamped.
 _REKEY_LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))").bindparams(
@@ -480,7 +516,8 @@ async def _email_pseudonyms(
 
     Found on the subjects' own audit rows (``user_id`` = their pseudonym): a
     64-hex ``user_email`` (the subject acting, and the ``account_erasure``
-    row's) and a ``user:<64 hex>`` resource. A value of a request under the
+    row's) and a ``user:<64 hex>`` resource; and (#3176) a 64-hex address
+    beside a subject's id on a force-transfer request. A value of a request under the
     current salt is left out: its pseudonym, and the email pseudonym its
     erasure rows recorded — an erasure under the current salt rewrote that
     value on the subjects' rows too (they acted on each other). Never a sub
@@ -501,6 +538,15 @@ async def _email_pseudonyms(
             named = resource[len(USER_RESOURCE_PREFIX) :]
             if is_pseudonym(named):
                 found.add(named)
+    # #3176: the address beside a subject's id on a force-transfer request
+    for actor, email_column in FORCE_TRANSFER_ACTOR_COLUMNS:
+        found.update(
+            email
+            for email in (
+                await db.execute(select(email_column).where(actor == any_(_texts(subs))))
+            ).scalars()
+            if isinstance(email, str) and is_pseudonym(email)
+        )
     found -= set(subs)
     left = set(current)
     if current:
@@ -708,17 +754,27 @@ def _audit_change(
         change["resource"] = resource
     metadata = row.user_metadata
     if isinstance(metadata, dict):
-        patched = replace_audit_metadata_subjects(metadata, subs.get, METADATA_KEYS)
-        if patched is not None:
+        patched = replace_audit_metadata_subjects(metadata, subs.get, SUB_METADATA_KEYS)
+        current = patched[0] if patched is not None else metadata
+        # #3168: the address keys, by every value (the e-mail pseudonyms too)
+        addressed = replace_audit_metadata_subjects(
+            current, values.get, ADDRESS_METADATA_KEYS, lists=()
+        )
+        if addressed is not None:
+            current = addressed[0]
+        if current is not metadata:
             # the column is ``json``: the whole value, the other keys as read
-            change["user_metadata"] = patched[0]
+            change["user_metadata"] = current
     return change
 
 
-async def _metadata_ids(db: AsyncSession, subs: Mapping[str, str]) -> set[int]:
-    """Rows whose ``user_metadata`` names a subject. Whole JSON, matched in
+async def _metadata_ids(
+    db: AsyncSession, subs: Mapping[str, str], values: Mapping[str, str]
+) -> set[int]:
+    """Rows whose ``user_metadata`` names a subject's sub at a sub key, or
+    (#3168) any value to re-key at an address key. Whole JSON, matched in
     Python (#2348: SQL extraction rejects an escaped U+0000 of legacy JSON)."""
-    if not subs:
+    if not values:
         return set()
     rows = await db.stream(
         select(AuditLog.id, AuditLog.user_metadata).where(AuditLog.user_metadata.is_not(None)),
@@ -726,7 +782,12 @@ async def _metadata_ids(db: AsyncSession, subs: Mapping[str, str]) -> set[int]:
     )
     matched: set[int] = set()
     async for row_id, metadata in rows:
-        if any(value in subs for value in audit_metadata_subjects(metadata, METADATA_KEYS)):
+        if any(
+            value in subs for value in audit_metadata_subjects(metadata, SUB_METADATA_KEYS)
+        ) or any(
+            value in values
+            for value in audit_metadata_subjects(metadata, ADDRESS_METADATA_KEYS, lists=())
+        ):
             matched.add(row_id)
     return matched
 
@@ -744,7 +805,7 @@ async def _rewrite_audit_logs(
     counts: dict[str, int] = dict.fromkeys(AUDIT_COLUMNS, 0)
     if not values:
         return counts
-    metadata_ids = await _metadata_ids(db, subs)
+    metadata_ids = await _metadata_ids(db, subs, values)
     resources = [f"{USER_RESOURCE_PREFIX}{value}" for value in values]
 
     def candidates(row: Any) -> ColumnElement[bool]:
@@ -787,6 +848,36 @@ async def _rewrite_audit_logs(
         if batch and not dry_run:
             # ORM bulk UPDATE by primary key: only the keys each dict names
             await db.execute(update(AuditLog), batch)
+    return counts
+
+
+async def _rewrite_force_transfer_requests(
+    db: AsyncSession, subs: Mapping[str, str], emails: Mapping[str, str], *, dry_run: bool
+) -> dict[str, int]:
+    """Re-key the force-transfer requests (#3176): the id columns by the sub
+    pseudonyms, the address columns by every value (an address column holds
+    the sub where the admin's session had no address). Every row carrying a
+    value is locked in id order first (the apply), then each column is
+    rewritten by exact value.
+
+    Returns:
+        Rows changed (would change) per ``table.column``.
+    """
+    values = {**emails, **subs}
+    counts: dict[str, int] = {}
+    if not values:
+        return counts
+    if not dry_run:
+        row = aliased(ForceTransferRequest)
+        arms = [getattr(row, c.key) == any_(_texts(subs)) for c in FORCE_TRANSFER_ID_COLUMNS]
+        arms += [getattr(row, c.key) == any_(_texts(values)) for c in FORCE_TRANSFER_EMAIL_COLUMNS]
+        await db.execute(select(row.id).where(or_(*arms)).order_by(row.id).with_for_update())
+    for column, mapping in (
+        *((c, subs) for c in FORCE_TRANSFER_ID_COLUMNS),
+        *((c, values) for c in FORCE_TRANSFER_EMAIL_COLUMNS),
+    ):
+        if count := await _rewrite_column(db, column, mapping, dry_run=dry_run):
+            counts[_label(column)] = count
     return counts
 
 
@@ -872,6 +963,9 @@ async def _rekey(db: AsyncSession, *, dry_run: bool, stamp_current: bool) -> Rek
                 db, conditional, sub_map, dry_run=dry_run, only_where=(discriminator, value)
             ):
                 result.columns[_label(conditional)] = count
+    result.columns.update(
+        await _rewrite_force_transfer_requests(db, sub_map, email_map, dry_run=dry_run)
+    )
     audit = await _rewrite_audit_logs(db, sub_map, email_map, dry_run=dry_run)
     result.columns.update({f"audit_logs.{k}": v for k, v in audit.items() if v})
     ids = [r.id for r in to_rekey]

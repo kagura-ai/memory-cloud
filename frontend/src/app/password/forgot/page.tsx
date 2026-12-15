@@ -26,7 +26,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { InlineSpinner } from "@/components/common/LoadingState";
+import { PasswordLoginOffCard } from "@/components/auth/PasswordLoginOffCard";
 import { useToast } from "@/hooks/use-toast";
+import { usePasswordLoginOff } from "@/hooks/useSystemFeatures";
 import { ApiError } from "@/lib/api/base";
 import { requestPasswordReset } from "@/lib/auth/auth";
 
@@ -37,6 +39,7 @@ export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [sent, setSent] = useState(false);
+  const passwordLoginOff = usePasswordLoginOff();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,6 +58,9 @@ export default function ForgotPasswordPage() {
       setSubmitting(false);
     }
   };
+
+  // #3162: password sign-in is switched off; the server refuses the request.
+  if (passwordLoginOff) return <PasswordLoginOffCard />;
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-50 to-slate-100 px-4 dark:from-slate-900 dark:to-slate-800">

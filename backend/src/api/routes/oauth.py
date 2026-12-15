@@ -91,6 +91,7 @@ from auth.oauth2_server import (
 from auth.oauth_scope import client_registered_scope, granted_scope, registration_scope
 from auth.oauth_token_storage import token_lookup_values, token_matches
 from auth.session import SESSION_COOKIE_NAME
+from auth.sign_in_policy import refuse_gated_request
 from auth.starlette_oauth2_request import StarletteOAuth2Payload, StarletteOAuth2Request
 from config.google_connected_apps import (
     GEMINI_CUSTOM_MCP_PATH_PREFIX,
@@ -102,6 +103,7 @@ from db.redis import increment_counter
 from models.api_base import TZAwareBaseModel
 from models.auth import OAuth2Client, OAuth2DeviceCode, OAuth2Token, User, generate_user_code
 from models.schemas import TokenIntrospectionResponse
+from services import sign_in_records
 from services.security_notification_service import (
     SecurityEvent,
     is_new_client_authorization,
@@ -449,6 +451,8 @@ def get_current_user_id(request: Request) -> str:
     """
     # SessionMiddleware sets request.state.user
     if not hasattr(request.state, "user") or not request.state.user:
+        # #3162: a session the sign-in policy holds gets the typed refusal.
+        refuse_gated_request(request)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Not authenticated. Please login first.",
@@ -2681,6 +2685,8 @@ async def oauth_authorize_post(
 
     user = get_current_user_from_session(request)
     if not user:
+        # #3162: a session the sign-in policy holds gets the typed refusal.
+        refuse_gated_request(request)
         raise AuthenticationError("Not authenticated")
 
     # The form's own fields (#2199); the OAuth2 params come from the query.
@@ -3601,17 +3607,38 @@ async def device_confirm(
 
     user = _get_user_from_session(request)
     if not user:
+        # #3162: a session the sign-in policy holds gets the typed refusal.
+        refuse_gated_request(request)
         raise AuthenticationError("Authentication required")
 
-    status_str, device_user_id, client_id = await _run_sync(
-        partial(
-            _confirm_device_sync,
-            user_id=user.get("user_id") or user.get("sub"),
-            session_id=user.get("session_id"),
-            user_code=body.user_code,
-            approve=body.approve,
+    session_user_id = user.get("user_id") or user.get("sub")
+    try:
+        status_str, device_user_id, client_id = await _run_sync(
+            partial(
+                _confirm_device_sync,
+                user_id=session_user_id,
+                session_id=user.get("session_id"),
+                user_code=body.user_code,
+                approve=body.approve,
+            )
         )
-    )
+    except HTTPException as exc:
+        # #3164: an unknown, expired or already decided code (404 / 409).
+        if exc.status_code in (status.HTTP_404_NOT_FOUND, status.HTTP_409_CONFLICT):
+            await sign_in_records.record_failure(
+                request, method="device_flow", reason="invalid_user_code", user_id=session_user_id
+            )
+        raise
+
+    # #3164: the approval signs the device in; a denial is a refused one.
+    if status_str == "approved" and device_user_id:
+        await sign_in_records.record_success(
+            request, user_id=device_user_id, method="device_flow", client_id=client_id
+        )
+    elif status_str == "denied":
+        await sign_in_records.record_failure(
+            request, method="device_flow", reason="denied", user_id=session_user_id
+        )
 
     if status_str == "approved" and device_user_id:
         schedule_security_notification(

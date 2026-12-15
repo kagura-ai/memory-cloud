@@ -173,6 +173,22 @@ _FULL_TOO_SMALL_HELP = (
 )
 
 
+def bootstrap_component_counts(envelope: dict[str, Any]) -> dict[str, int]:
+    """``pinned_count`` / ``upcoming_count`` / ``changes_count``: the items each
+    component of a session-start envelope returned (#3165). A component that
+    was not asked for has no count; a failed one counts 0."""
+    from services.session_bootstrap_service import COMPONENT_ITEM_KEYS
+
+    components = envelope.get("components") or {}
+    counts: dict[str, int] = {}
+    for name, items_key in COMPONENT_ITEM_KEYS:
+        component = components.get(name)
+        if isinstance(component, dict):
+            items = component.get(items_key)
+            counts[f"{name}_count"] = len(items) if isinstance(items, list) else 0
+    return counts
+
+
 async def handle_bootstrap(
     args: dict[str, Any], user_id: str, workspace_id: UUID | None
 ) -> list[TextContent]:
@@ -237,6 +253,10 @@ async def handle_bootstrap(
             # whole into what the headroom leaves of its quarter, so the two
             # server notices together never take more than a quarter.
             deliver_notices = notice_delivery_allowed(user_id)
+            # #3190: end the read transaction first (nothing was written; the
+            # context stays loaded), so the call does not hold this session's
+            # connection while the headroom session waits for one.
+            await db.commit()
             async with isolated_session(db) as headroom_db:
                 headroom = await _plan_headroom_field(
                     headroom_db, context, workspace_id, throttle=False
@@ -270,12 +290,38 @@ async def handle_bootstrap(
                 operation_name="bootstrap",
             )
             await _log_tool_usage(db, user_id, "bootstrap", start, 200, context_id, workspace_id)
+            # #3190: the claim opens a session of its own when there is
+            # something to claim. The lanes are done and nothing below reads
+            # this session: end its transaction first (the close would roll it
+            # back too), so the claim's connection is not waited for while
+            # this one is held.
+            if notices:
+                await db.rollback()
             # #2762: the claim is the last fallible step; only what it returns
             # is placed (right after ``status``), and a failure places nothing.
             notices = await claim_notices(db, user_id, notices, workspace_id=notice_workspace_id)
             envelope = place_notices(envelope, notices)
             envelope.update(context_fields)
             envelope.update(headroom)
+            # #3165 (§4.3): one access-event row for the session start, with the
+            # counts its components returned. The pinned lane writes its own
+            # load_pinned row; upcoming and changes are covered by this one.
+            from services.memory_access_event_writer import emit_read_success
+
+            # Scalars read before the lanes (a failed lane expires the context
+            # instance); the INSERT reads the context's privacy itself.
+            counts = bootstrap_component_counts(envelope)
+            await emit_read_success(
+                "bootstrap",
+                workspace_id=notice_workspace_id,
+                user_id=user_id,
+                context_id=context_id,
+                result_count=sum(counts.values()),
+                latency_ms=int((time.time() - start) * 1000),
+                outcome="partial" if envelope.get("degraded") else "success",
+                lane="session_bootstrap",
+                extra=counts,
+            )
             return [TextContent(type="text", text=_dumps(envelope))]
         except _ContextNotFoundError as e:
             await _log_tool_usage(db, user_id, "bootstrap", start, 404, context_id, workspace_id)

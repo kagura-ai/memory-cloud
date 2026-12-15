@@ -33,9 +33,12 @@ class MemoryCloudException(Exception):
             subclass that replaces a raw ``HTTPException`` keeps that
             handler's ``warning``; ``info`` for an expected refusal of client
             input that has a rate-limited warning of its own.
+        logged: Set on an instance by a raiser that already wrote the
+            request's log line; the API's exception handler then adds none.
     """
 
     log_level: ClassVar[Literal["error", "warning", "info"]] = "error"
+    logged: bool = False
 
     def __init__(
         self,
@@ -1945,6 +1948,65 @@ class ProviderLinkWrongBrowserError(MemoryCloudException):
         ),
     ) -> None:
         super().__init__(message, status_code=403, error_code="AUTH-310")
+
+
+class MfaEnrolmentRequiredError(MemoryCloudException):
+    """The account must set up a second step before anything else (403, #3162).
+
+    ``REQUIRE_MFA_FOR_PASSWORD`` covers the account and it has neither TOTP
+    nor a passkey: the session can reach the set-up routes only. 403 rather
+    than 401: the session is valid, and web clients treat a 401 as "signed
+    out".
+    """
+
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "warning"
+
+    def __init__(
+        self,
+        message: str = (
+            "This deployment requires a second sign-in step. Set up an authenticator "
+            "app or a passkey to continue"
+        ),
+    ) -> None:
+        super().__init__(message, status_code=403, error_code="AUTH-311")
+
+
+class PasswordLoginDisabledError(MemoryCloudException):
+    """Password sign-in is switched off on this deployment (403, #3162).
+
+    ``PASSWORD_LOGIN_ENABLED=false``: the password step, both second steps
+    of a password sign-in and the emailed password links are refused before
+    any lookup, password check or attempt budget is touched. Sign in with a
+    passkey, Google or GitHub instead.
+    """
+
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "info"
+
+    def __init__(
+        self,
+        message: str = (
+            "Password sign-in is turned off on this deployment. Sign in with a passkey, "
+            "Google or GitHub"
+        ),
+    ) -> None:
+        super().__init__(message, status_code=403, error_code="AUTH-312")
+
+
+class SignInAgainRequiredError(MemoryCloudException):
+    """The session must be opened again with the second step (401, #3162).
+
+    ``REQUIRE_MFA_FOR_PASSWORD`` covers the account, it has a second step, and
+    this session was not opened with it. The session is not deleted (it may
+    hold other accounts); the next sign-in replaces it.
+    """
+
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "warning"
+
+    def __init__(
+        self,
+        message: str = "Sign in again with your second step to continue",
+    ) -> None:
+        super().__init__(message, status_code=401, error_code="AUTH-313")
 
 
 class ErasureTokenInvalidError(MemoryCloudException):

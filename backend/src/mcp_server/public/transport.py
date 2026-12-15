@@ -396,7 +396,10 @@ async def _serve_stateless(
             protocol_version=_shown_version(meta.get(PROTOCOL_VERSION_META_KEY)),
         )
         await _send_jsonrpc_result(
-            send, None, request_id, _public_complete(_tool_call_result(content))
+            send,
+            None,
+            request_id,
+            _public_complete(_tool_call_result(content, tool=params.get("name"), profile="public")),
         )
     else:
         await error(404, -32601, f"Method not found: {method[:100]}")
@@ -552,7 +555,9 @@ async def _dispatch_public_message(
             protocol_version=getattr(session, "protocol_version", None),
             client_name=getattr(session, "client_name", None),
         )
-        await _send_jsonrpc_result(send, session, request_id, _tool_call_result(content))
+        await _send_jsonrpc_result(
+            send, session, request_id, _tool_call_result(content, tool=name, profile="public")
+        )
     elif method == "ping":
         await _send_jsonrpc_result(send, session, request_id, {})
     else:

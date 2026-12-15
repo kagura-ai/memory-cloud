@@ -1,0 +1,24 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/copilot/plugin/v2.4/schema.json",
+  "schema_version": "v2.4",
+  "name_for_human": "Kagura Memory",
+  "namespace": "kaguramemory",
+  "description_for_human": "Search and save the knowledge your team keeps in Kagura Memory Cloud.",
+  "description_for_model": "Searches, reads and, when the user asks, saves or changes the memories in the user's Kagura Memory Cloud workspace: notes, decisions and facts organized in contexts.",
+  "privacy_policy_url": "https://www.kagura-ai.com/en/privacy/",
+  "legal_info_url": "https://www.kagura-ai.com/en/terms/",
+  "functions": [],
+  "runtimes": [
+    {
+      "type": "RemoteMCPServer",
+      "spec": {
+        "url": "${MCP_SERVER_URL}"
+      },
+      "run_for_functions": ["*"],
+      "auth": {
+        "type": "OAuthPluginVault",
+        "reference_id": "${OAUTH_REGISTRATION_ID}"
+      }
+    }
+  ]
+}

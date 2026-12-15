@@ -183,6 +183,8 @@ class TestListMemoriesContextFilter:
             context_id=context_id,
             key_workspace_id=None,
             capacity=CapacityPolicy.ALLOWED,
+            # #3165: a refused list writes its access-event deny row.
+            operation="list",
         )
         assert response.total == 1
 
@@ -243,6 +245,8 @@ class TestListMemoriesContextFilter:
             context_id=context_id,
             key_workspace_id=None,
             capacity=CapacityPolicy.ALLOWED,
+            # #3165: a refused list writes its access-event deny row.
+            operation="list",
         )
         assert response.total == 1
 
@@ -465,6 +469,8 @@ class TestListMemoriesQueryFilter:
             context_id=context_id,
             key_workspace_id=None,
             capacity=CapacityPolicy.ALLOWED,
+            # #3165: a refused list writes its access-event deny row.
+            operation="list",
         )
         assert response.total == 1
 
@@ -736,6 +742,8 @@ async def test_context_id_forwards_api_key_workspace():
         context_id=context_id,
         key_workspace_id=ws,
         capacity=CapacityPolicy.ALLOWED,
+        # #3165: a refused list writes its access-event deny row.
+        operation="list",
     )
 
 

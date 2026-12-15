@@ -389,6 +389,8 @@ class InvitationService:
         token: str,
         user_id: str,
         user_email: str,
+        *,
+        actor: dict | None = None,
     ) -> tuple[Workspace, WorkspaceMember]:
         """Accept workspace invitation.
 
@@ -408,6 +410,10 @@ class InvitationService:
             token: Invitation token
             user_id: Accepting user's ID
             user_email: Accepting user's email
+            actor: The accepting principal dict; when given, a
+                ``workspace_invitation_accepted`` audit row is added with the
+                membership (#3163): the invitation's public id, the workspace
+                and the role, never the address.
 
         Returns:
             Tuple of (Workspace, WorkspaceMember)
@@ -552,6 +558,19 @@ class InvitationService:
             subject_user_id=user_id,
             event_key=f"invitation-accepted:{invitation.id}",
         )
+        if actor is not None:
+            from auth.programmatic_workspace_auth import audit_workspace_action, principal_via
+            from services.audit_log_catalog import INVITATION_ACCEPTED_ACTION
+
+            audit_workspace_action(
+                self.db,
+                actor,
+                invitation.workspace_id,
+                via=principal_via(actor),
+                action=INVITATION_ACCEPTED_ACTION,
+                target=invitation.public_id,
+                metadata={"role": str(invitation.role)},
+            )
 
         # Mark invitation as accepted
         invitation.accepted_at = utcnow()

@@ -102,6 +102,44 @@ def _restore_test_process_env_after_session() -> Generator[None, None, None]:
             os.environ[name] = prev
 
 
+_TESTS_DIR = Path(__file__).resolve().parent
+_DATABASE_TEST_DIRS = (_TESTS_DIR / "integration", _TESTS_DIR / "cli")
+
+
+def _uses_test_database(request: pytest.FixtureRequest) -> bool:
+    """A test of the integration run, or one that takes the ``async_engine``."""
+    if "async_engine" in request.fixturenames:
+        return True
+    path = Path(str(request.node.path)).resolve()
+    return any(base in path.parents for base in _DATABASE_TEST_DIRS)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _audit_triggers_connection() -> Generator[None, None, None]:
+    """Close the connection of the check below at session end."""
+    yield
+    from tests import audit_triggers
+
+    audit_triggers.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _audit_append_only_triggers_dropped(request: pytest.FixtureRequest) -> None:
+    """Drop the #3166 append-only triggers before a test that uses the database.
+
+    ``create_all`` does not install them, but the test database holds them
+    when it was built with ``alembic upgrade head`` or a migration test left it
+    at head earlier in the session; every cleanup that deletes the audit or
+    history rows a test wrote would then fail. A catalog read when they are
+    absent. Tests of the rules install the shipped DDL and drop it themselves
+    (``tests/audit_triggers.py``).
+    """
+    if _uses_test_database(request):
+        from tests import audit_triggers
+
+        audit_triggers.drop_if_present()
+
+
 @pytest.fixture(autouse=True)
 def _capacity_gate_needs_a_session(monkeypatch):
     """Run ``MemoryService._ensure_capacity`` only against a session (#1941).
@@ -281,6 +319,21 @@ def _clear_pricing_cache():
     clear_pricing_cache()
     yield
     clear_pricing_cache()
+
+
+@pytest.fixture(autouse=True)
+def _clear_access_event_deny_state():
+    """Reset the access-event deny cap and the request's deny claim (#3165).
+
+    Both are process-local: the per-account cap would otherwise fill up across
+    tests that share fixture ids, and the claim would carry over between tests
+    run in one context.
+    """
+    from services.memory_access_event_writer import clear_deny_state
+
+    clear_deny_state()
+    yield
+    clear_deny_state()
 
 
 @pytest.fixture(autouse=True)
@@ -593,3 +646,130 @@ def _keyword_stats_need_a_session(monkeypatch):
     monkeypatch.setattr(keyword_stats, "resource_fulltext_avgdl", resource_avgdl)
     monkeypatch.setattr(resource_indexer, "resource_fulltext_avgdl", resource_avgdl)
     keyword_stats.clear_keyword_stats_cache()
+
+
+class SignInSink:
+    """The rows ``services.sign_in_records`` wrote in a test (#3164).
+
+    ``rows`` are the inserted ``AuditLog`` objects (each with its fake id),
+    ``updates`` the ``(row id, metadata, count)`` of each count raise, and
+    ``redis`` the coalescing counters and row keys, ``real`` the seams the
+    fixture replaced.
+    """
+
+    def __init__(self) -> None:
+        self.rows: list = []
+        self.updates: list[tuple[int, dict, int]] = []
+        self.redis: dict[str, str] = {}
+        self.real: dict = {}
+
+    def actions(self) -> list[str]:
+        return [row.action for row in self.rows]
+
+    def of(self, action: str) -> list:
+        return [row for row in self.rows if row.action == action]
+
+
+@pytest.fixture(autouse=True)
+def sign_in_sink(monkeypatch) -> SignInSink:
+    """Sign-in rows go to memory unless a test asks for the database (#3164).
+
+    The sign-in routes write their rows in a session of their own
+    (``sign_in_records._insert``), and their coalescing counters in Redis.
+    Hundreds of route tests stub the database and Redis piecemeal; without
+    this, each sign-in they drive would open a real session. A test reads
+    what was written from this fixture, or uses ``sign_in_records_db`` to
+    write into its ``db_session``.
+    """
+    from services import sign_in_records
+
+    sink = SignInSink()
+
+    async def insert(row):
+        row.id = len(sink.rows) + 1
+        sink.rows.append(row)
+        return row.id
+
+    async def raise_count(row_id, metadata, count):
+        sink.updates.append((row_id, metadata, count))
+        row = sink.rows[row_id - 1]
+        stored = (row.user_metadata or {}).get("count")
+        if stored is None or stored < count:
+            row.user_metadata = metadata
+
+    async def incr(key):
+        value = int(sink.redis.get(key, "0")) + 1
+        sink.redis[key] = str(value)
+        return value
+
+    async def incr_by(key, amount):
+        value = int(sink.redis.get(key, "0")) + amount
+        sink.redis[key] = str(value)
+        return value
+
+    async def take(key):
+        return int(sink.redis.pop(key, "0"))
+
+    async def get(key):
+        return sink.redis.get(key)
+
+    async def set_(key, value):
+        sink.redis[key] = value
+
+    async def claim(key):
+        if key in sink.redis:
+            return False
+        sink.redis[key] = sign_in_records._PENDING
+        return True
+
+    async def release(key):
+        sink.redis.pop(key, None)
+
+    async def inline(job):
+        await job()
+
+    # The real seams, for a test that runs them against a fake Redis.
+    sink.real = {
+        name: getattr(sign_in_records, name)
+        for name in (
+            "_insert",
+            "_raise_count",
+            "_incr",
+            "_incr_by",
+            "_take",
+            "_get",
+            "_set",
+            "_claim",
+            "_release",
+            "_schedule",
+        )
+    }
+    monkeypatch.setattr(sign_in_records, "_insert", insert)
+    monkeypatch.setattr(sign_in_records, "_raise_count", raise_count)
+    monkeypatch.setattr(sign_in_records, "_incr", incr)
+    monkeypatch.setattr(sign_in_records, "_incr_by", incr_by)
+    monkeypatch.setattr(sign_in_records, "_take", take)
+    monkeypatch.setattr(sign_in_records, "_get", get)
+    monkeypatch.setattr(sign_in_records, "_set", set_)
+    monkeypatch.setattr(sign_in_records, "_claim", claim)
+    monkeypatch.setattr(sign_in_records, "_release", release)
+    # The writes run inline: a test reads its rows right after the call.
+    # ``sign_in_records._run_later`` is the real scheduler.
+    monkeypatch.setattr(sign_in_records, "_schedule", inline)
+    return sink
+
+
+@pytest.fixture
+def sign_in_records_db(monkeypatch, db_session, sign_in_sink):
+    """Write sign-in rows into ``db_session`` (counters stay in memory)."""
+    from services import sign_in_records
+
+    async def insert(row):
+        return await sign_in_records._insert_in(db_session, row)
+
+    async def raise_count(row_id, metadata, count):
+        await sign_in_records._update_count(db_session, row_id, metadata, count)
+
+    monkeypatch.setattr(sign_in_records, "_insert", insert)
+    monkeypatch.setattr(sign_in_records, "_raise_count", raise_count)
+    return db_session

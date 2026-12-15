@@ -70,7 +70,9 @@ class Guarded:
 # table: each new router needs its own paid-integration decision.
 PAID_INTEGRATION_ROUTERS: dict[str, str | Guarded] = {
     "admin": NONE,
+    "admin_access_events": NONE,  # #3165
     "admin_audit_logs": NONE,
+    "audit_export": NONE,  # #3166
     "admin_environment": NONE,
     "admin_erasure_requests": NONE,
     "admin_mcp_notices": NONE,
@@ -118,6 +120,7 @@ PAID_INTEGRATION_ROUTERS: dict[str, str | Guarded] = {
     "me_account": NONE,
     "me_oauth": NONE,
     "me_oauth_grants": NONE,
+    "me_sign_ins": NONE,
     "me_terms": NONE,
     "me_workspace_slots": NONE,  # #2918: workspace slots of the owner
     "me_workspaces": NONE,
@@ -131,6 +134,7 @@ PAID_INTEGRATION_ROUTERS: dict[str, str | Guarded] = {
     "observation_credentials": NONE,
     "oidc": Guarded(services=("services.sync_credentials",)),  # sync credential issuance
     "operation_history": NONE,
+    "access_events": NONE,  # #3165
     "passkeys": NONE,
     "password": NONE,
     "provider_link_confirm": NONE,

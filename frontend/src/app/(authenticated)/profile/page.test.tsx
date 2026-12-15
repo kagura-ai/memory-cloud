@@ -60,6 +60,10 @@ vi.mock("@/components/auth/PasswordSettings", () => ({
 vi.mock("@/components/auth/LinkedAccounts", () => ({
   default: () => null,
 }));
+// #3164: Recent sign-ins has its own suite (RecentSignIns.test.tsx) and fetch.
+vi.mock("@/components/auth/RecentSignIns", () => ({
+  RecentSignIns: () => null,
+}));
 // #2761: the Emails card has its own suite and its own fetch; the stub reports
 // itself visible, as it is on a deployment that offers announcement emails.
 let mockEmailsVisible = true;
@@ -188,7 +192,7 @@ describe("ProfilePage section links", () => {
     render(<ProfilePage />);
     const navigation = screen.getByRole("navigation", { name: "sections.label" });
     const links = navigation.querySelectorAll("a");
-    expect(links).toHaveLength(7);
+    expect(links).toHaveLength(8);
     for (const link of links) {
       const id = link.getAttribute("href")!.slice(1);
       expect(document.getElementById(id)).not.toBeNull();
@@ -288,7 +292,7 @@ describe("ProfilePage Emails section (#2761)", () => {
     mockUser = { id: "u-1", name: "Test", email: "u@example.test", auth_method: "password" };
     render(<ProfilePage />);
     const navigation = screen.getByRole("navigation", { name: "sections.label" });
-    expect(navigation.querySelectorAll("a")).toHaveLength(6);
+    expect(navigation.querySelectorAll("a")).toHaveLength(7);
     expect(screen.queryByRole("link", { name: "sections.emails" })).toBeNull();
   });
 });
@@ -322,7 +326,7 @@ describe("ProfilePage Notices in AI tools section (#2762)", () => {
     // Mounted (it still asks the server), but nothing of it is shown.
     expect(document.getElementById("profile-mcp-notices")).not.toBeVisible();
     const navigation = screen.getByRole("navigation", { name: "sections.label" });
-    expect(navigation.querySelectorAll("a")).toHaveLength(6);
+    expect(navigation.querySelectorAll("a")).toHaveLength(7);
     expect(screen.queryByRole("link", { name: "sections.mcpNotices" })).toBeNull();
     // Its own flag: the Emails link stays.
     expect(screen.getByRole("link", { name: "sections.emails" })).toBeInTheDocument();

@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.dependencies import APIKeyOrSessionUser
+from auth.sign_in_policy import email_signup_enabled, enforcement_mode, password_login_enabled
 from auth.system_admin_mode import session_admin_enabled
 from config.constants import APP_VERSION
 from db.base import get_db
@@ -197,8 +198,13 @@ async def system_info():
             # /beta-invites/me once signed in).
             "beta_invites": settings.enable_beta_invites,
             # Issue #1734: default-off. When false every /auth/signup/email
-            # route 404s and the web UI shows no email sign-up form.
-            "email_signup": settings.enable_email_signup,
+            # route 404s and the web UI shows no email sign-up form. Off with
+            # password sign-in too (#3162): a sign-up creates a password account.
+            "email_signup": email_signup_enabled(),
+            # Issue #3162: PASSWORD_LOGIN_ENABLED (default true). When false the
+            # web UI hides the password form, the forgot-password page and the
+            # controls that email a password set-up link.
+            "password_login": password_login_enabled(),
             # Issue #1734: ALLOW_REGISTRATION as configured (env only, no DB
             # read on this public endpoint). It is ignored while the signup
             # gate is on, for Google / GitHub as for email; invitation pages
@@ -214,6 +220,11 @@ async def system_info():
             # by it. False when mail goes to the log (no link can be followed).
             "provider_link_confirmation": settings.enable_provider_link_confirmation
             and settings.email_provider != "logging",
+            # Issue #3162: true while REQUIRE_MFA_FOR_PASSWORD is admins or all
+            # and password sign-in is on (the mode reads off while it is off).
+            # A boolean only: the endpoint is anonymous, and the exact mode
+            # would tell anyone whether other accounts are password-only.
+            "require_mfa_for_password": enforcement_mode() != "off",
             # Issue #1572: false when ENABLE_RERANKING is off or the self_hosted
             # default has no endpoint; the web UI then disables the reranker card.
             "reranking": settings.enable_reranking and rerank_configured,

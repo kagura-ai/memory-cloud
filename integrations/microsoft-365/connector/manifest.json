@@ -1,0 +1,55 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.30/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.30",
+  "version": "${APP_VERSION}",
+  "id": "${APP_ID}",
+  "developer": {
+    "name": "Kagura AI",
+    "websiteUrl": "https://www.kagura-ai.com/en/help/connect/",
+    "privacyUrl": "https://www.kagura-ai.com/en/privacy/",
+    "termsOfUseUrl": "https://www.kagura-ai.com/en/terms/"
+  },
+  "name": {
+    "short": "Kagura Memory",
+    "full": "Kagura Memory Cloud"
+  },
+  "description": {
+    "short": "Search and save the knowledge your team keeps in Kagura Memory Cloud.",
+    "full": "Kagura Memory Cloud is a shared, persistent memory for people and AI agents. With this connector, Copilot can search the memories in your Kagura workspace, read a memory in full, list your contexts, tags, pinned and upcoming memories, and show what changed since a given time. When you ask it to, Copilot can also save new memories, update or remove existing ones, link related memories and manage contexts; Copilot asks you to confirm each of these changes before it runs.\n\nEvery call runs as you, with your own role in your own workspace: Copilot sees only what your account can see.\n\nRequires a Kagura Memory Cloud account. You sign in with that account the first time Copilot uses the connector.",
+    "features": [
+      {
+        "title": "Search your memory",
+        "description": "Find past decisions, notes and facts across the contexts of your Kagura workspace."
+      },
+      {
+        "title": "Save what matters",
+        "description": "Keep a decision or a fact when you ask for it. Copilot confirms every change first."
+      },
+      {
+        "title": "Your workspace, your access",
+        "description": "Each call runs as you, with your own role, in the workspace you selected."
+      }
+    ]
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "accentColor": "#FFFFFF",
+  "agentConnectors": [
+    {
+      "id": "kagura-memory",
+      "displayName": "Kagura Memory",
+      "description": "Searches, reads and, when the user asks, saves or changes the memories in the user's Kagura Memory Cloud workspace: notes, decisions and facts organized in contexts.",
+      "toolSource": {
+        "remoteMcpServer": {
+          "mcpServerUrl": "${MCP_SERVER_URL}",
+          "authorization": {
+            "type": "OAuthPluginVault",
+            "referenceId": "${OAUTH_REGISTRATION_ID}"
+          }
+        }
+      }
+    }
+  ]
+}

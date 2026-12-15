@@ -1530,6 +1530,11 @@ class TestMemoryAccessEventsErasure:
         assert params["user_id"] != target.user_id  # pseudonymized
         assert params["session_id"] is None
         assert params["run_id"] is None
+        # #3165: the session ref is a carve-out column, scrubbed to NULL; the
+        # other person columns are kept (not in the UPDATE at all).
+        assert params["auth_session_ref"] is None
+        for kept in ("credential_id", "client_id", "context_private", "query_hash"):
+            assert kept not in params
 
 
 class TestErasureResiduals1365:
@@ -2548,15 +2553,19 @@ class TestAuditLogPseudonymizationInThePostgresStep:
             for i, stmt in enumerate(order)
             if isinstance(stmt, Update) and str(stmt.table) == "audit_logs"
         ]
-        # #2298: the own rows, then the mentions, after one lock over both
-        assert len(audit) == 2 and audit[1] == audit[0] + 1
+        # #2298: the own rows, then the mentions, after one lock over both;
+        # #3164: then the anonymous sign-in rows of the subject's identifiers
+        assert len(audit) == 3 and audit[1] == audit[0] + 1 and audit[2] == audit[1] + 1
         lock = order[audit[0] - 1]
         assert isinstance(lock, Select)
         assert "audit_logs" in str(lock) and str(lock).endswith("FOR UPDATE")
-        # the mentions are the last statement before the user delete, and
+        sign_in = order[audit[2]].compile().params
+        assert "anonymous" in sign_in.values()
+        assert "FOR UPDATE" in str(order[audit[2]].compile())
+        # the sign-in sweep is the last statement before the user delete, and
         # everything is before the one commit
-        assert order[audit[1] + 1] == "delete"
-        assert order.index("commit") > audit[1] and order.count("commit") == 1
+        assert order[audit[2] + 1] == "delete"
+        assert order.index("commit") > audit[2] and order.count("commit") == 1
         params = order[audit[0]].compile().params
         # WHERE by the raw sub, never by the pseudonym (that would hash the hash)
         assert {v for k, v in params.items() if k.startswith("user_id_")} == {"u-1"}

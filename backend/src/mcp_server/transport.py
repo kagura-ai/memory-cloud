@@ -967,7 +967,9 @@ async def _send_jsonrpc_result(
     await send({"type": "http.response.body", "body": json.dumps(response).encode()})
 
 
-def _tool_call_result(result: "Sequence[Any]") -> dict[str, Any]:
+def _tool_call_result(
+    result: "Sequence[Any]", *, tool: object, profile: str | None = None
+) -> dict[str, Any]:
     """Project a handler's ``list[TextContent]`` onto a ``CallToolResult`` (#1622).
 
     Shared by both eras. A tool *execution* error — anything the handlers
@@ -978,12 +980,30 @@ def _tool_call_result(result: "Sequence[Any]") -> dict[str, Any]:
     with ``content`` untouched, so clients that parse the envelope keep working.
     Success results carry no key at all: "if not set, this is assumed to be
     false".
+
+    #3172: every result of both eras and of the public endpoint passes here,
+    so this is where an error result writes its one ``mcp_tool_error`` line
+    (``_errors.log_tool_error``): no error path can return without it.
+
+    Args:
+        result: The tool result content.
+        tool: ``params.name`` as sent (client-supplied), for the log line.
+        profile: The log line's profile label. ``None`` reads the request
+            URL's tool view (``set_mcp_tool_view_query``); the public
+            endpoint passes ``"public"``.
     """
     payload: dict[str, Any] = {
         "content": [{"type": item.type, "text": item.text} for item in result]
     }
     if getattr(result, "is_error", False) is True:
         payload["isError"] = True
+        from mcp_server.tools._errors import log_tool_error
+        from mcp_server.tools._helpers import get_mcp_tool_view_query
+        from mcp_server.tools._profiles import tool_profile_label
+
+        if profile is None:
+            profile = tool_profile_label(get_mcp_tool_view_query())
+        log_tool_error(tool, result, profile=profile)
     return payload
 
 
@@ -1731,7 +1751,9 @@ async def _dispatch_message(scope: Scope, send: Send, session: "MCPSession", bod
                     workspace_id=session.workspace_id,  # Issue #204: workspace info
                 )
 
-            await _send_jsonrpc_result(send, session, request_id, _tool_call_result(result))
+            await _send_jsonrpc_result(
+                send, session, request_id, _tool_call_result(result, tool=tool_name)
+            )
             return
 
         except Exception as e:
@@ -2063,6 +2085,13 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
                         break
 
         set_mcp_workspace_binding(binding)
+        # #3165: the bound workspace is the scope a refused request is
+        # recorded in (access events for people). An unbound connection
+        # leaves it unset: the account's current workspace applies.
+        if binding != "unbound" and workspace_id is not None:
+            from auth.history_principal import set_history_scope_workspace
+
+            set_history_scope_workspace(workspace_id)
 
     except AuthenticationError as auth_error:
         from utils.exceptions import InvalidTokenError, TokenExpiredError, TokenRevokedError

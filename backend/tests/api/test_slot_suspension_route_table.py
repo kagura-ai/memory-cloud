@@ -53,7 +53,10 @@ _DEFAULTABLE = {ACCOUNT, INTERNAL, SYSTEM_ADMIN}
 ROUTER_DEFAULTS: dict[str, str] = {
     # ---- the operator surface ---------------------------------------------
     "admin": SYSTEM_ADMIN,
+    "admin_access_events": SYSTEM_ADMIN,  # #3165
     "admin_audit_logs": SYSTEM_ADMIN,
+    # #3166: system admins and the audit reader token; deployment-wide export
+    "audit_export": SYSTEM_ADMIN,
     "admin_environment": SYSTEM_ADMIN,
     "admin_erasure_requests": SYSTEM_ADMIN,
     "admin_mcp_notices": SYSTEM_ADMIN,
@@ -89,6 +92,7 @@ ROUTER_DEFAULTS: dict[str, str] = {
     "me_account": ACCOUNT,
     "me_oauth": ACCOUNT,
     "me_oauth_grants": ACCOUNT,  # grant settings; the context is resolved per call
+    "me_sign_ins": ACCOUNT,  # #3164: account rows, no workspace
     "me_terms": ACCOUNT,
     # The owner's slot overview, selection and exportable contexts (#2918):
     # account-scoped, and usable while the owner's workspaces are suspended.
@@ -411,6 +415,8 @@ ADMIN_DEPENDENCIES = (
     "auth.dependencies:require_admin",
     "auth.dependencies:require_admin_account",
     "auth.dependencies:_require_service_operator",
+    # #3166: the audit reader token, else ``require_admin`` (called directly)
+    "auth.audit_reader:require_audit_export_principal",
 )
 
 # ---------------------------------------------------------------------------

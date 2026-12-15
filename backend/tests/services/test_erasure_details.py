@@ -816,6 +816,7 @@ async def test_without_an_email_the_sub_fallbacks_are_still_scrubbed() -> None:
     assert sql.count("replace(") == 1
     assert "user_email=CASE WHEN" in sql
     assert "raw-sub@api" in _flat(params)
+    assert "raw-sub@oauth" in _flat(params)
     assert _subs(params) == {"raw-sub"}
     assert params["ip_address"] is None and params["user_agent"] is None
 
@@ -1011,6 +1012,7 @@ async def test_mentions_by_sub_alone_scrub_raw_subject_email_fallbacks() -> None
 
     assert "user_email=CASE WHEN" in sql
     assert "raw-sub@api" in _flat(params)
+    assert "raw-sub@oauth" in _flat(params)
     assert "ip_address=CASE WHEN" in sql and "user_agent=CASE WHEN" in sql
     assert "user:raw-sub" in _flat(params)
 
@@ -1112,9 +1114,15 @@ async def test_the_dry_run_count_leaves_out_the_own_rows() -> None:
 
     db = MagicMock()
     db.execute = AsyncMock(return_value=MagicMock(scalars=MagicMock(return_value=[1])))
+    rows = MagicMock()
+    rows.__aiter__.return_value = []
+    db.stream = AsyncMock(return_value=rows)
     assert await count_audit_mentions(db, _held(["a@x.io"]), exclude_user_id="raw-sub") == 1
     sql, params = _compiled(db.execute.await_args.args[0])
     assert "audit_logs.user_id != " in sql and "raw-sub" in _flat(params)
+    # #3168: the address-key scan leaves the own rows out too
+    scan_sql, scan_params = _compiled(db.stream.await_args.args[0])
+    assert "audit_logs.user_id != " in scan_sql and "raw-sub" in _flat(scan_params)
 
 
 # ---------------------------------------------------------------------------
@@ -1215,7 +1223,10 @@ async def test_recover_addresses_matches_by_hmac_and_by_sha256_in_python() -> No
     db = MagicMock()
     rows = MagicMock()
     rows.__aiter__.return_value = [("old@x.io",), ("last@x.io",), ("other@x.io",), ("",)]
-    db.stream = AsyncMock(return_value=rows)
+    # #3168: the HMAC nothing matches is then looked for at the address keys
+    no_metadata = MagicMock()
+    no_metadata.__aiter__.return_value = []
+    db.stream = AsyncMock(side_effect=[rows, no_metadata])
 
     found = await recover_addresses(
         db, hmacs={hmac_sha256_hex("old@x.io", key), "0" * 64}, sha256s={sha256_hex("last@x.io")}
@@ -1223,7 +1234,7 @@ async def test_recover_addresses_matches_by_hmac_and_by_sha256_in_python() -> No
 
     assert dict(found.by_hmac) == {hmac_sha256_hex("old@x.io", key): "old@x.io"}
     assert dict(found.by_sha256) == {sha256_hex("last@x.io"): "last@x.io"}
-    sql, _ = _compiled(db.stream.await_args.args[0])
+    sql, _ = _compiled(db.stream.await_args_list[0].args[0])
     assert "UNION SELECT substr(audit_logs.resource" in sql and "LIKE" in sql
 
 
@@ -1269,3 +1280,295 @@ def test_held_at_excludes_another_holders_interval_closed_at_both_ends() -> None
     assert sql.count("audit_logs.created_at >=") == 1 and sql.count("audit_logs.created_at <=") == 1
     assert "audit_logs.created_at < " in sql
     assert datetime(2026, 1, 15) in params.values()
+
+
+# Metadata keys the audit writers fill with an account id (#3163): the
+# referral revoke, the role and slot-bonus updates (``actor_user_id``), the
+# creator-transfer CLI, the dual-control force transfer, the context restore
+# (the deleting member) and the on-behalf-of agent bootstrap.
+@pytest.mark.parametrize(
+    "key",
+    [
+        "actor_user_id",
+        "referrer_user_id",
+        "referred_user_id",
+        "from_user_id",
+        "to_user_id",
+        "initiated_by_user_id",
+        "approved_by_user_id",
+        "deleted_by",
+        "on_behalf_of",
+    ],
+)
+def test_account_id_metadata_keys_are_erasure_subjects(key: str) -> None:
+    from services.erasure_details import (
+        AUDIT_SUBJECT_METADATA_KEYS,
+        audit_metadata_subjects,
+        replace_audit_metadata_subjects,
+    )
+
+    assert key in AUDIT_SUBJECT_METADATA_KEYS
+    metadata = {key: "raw-sub", "workspace_id": "ws-1"}
+    assert audit_metadata_subjects(metadata) == ["raw-sub"]
+    assert replace_audit_metadata_subjects(metadata, {"raw-sub": "p"}.get) == (
+        {key: "p", "workspace_id": "ws-1"},
+        {"raw-sub"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# #3168: e-mail addresses at audit metadata keys
+# ---------------------------------------------------------------------------
+
+T = [datetime(2026, 3, day) for day in range(1, 11)]
+
+
+def test_initiated_by_email_is_also_a_subject_key() -> None:
+    """Its writer falls back to the admin's account id (no session address)."""
+    from services.erasure_details import AUDIT_ADDRESS_METADATA_KEYS, AUDIT_SUBJECT_METADATA_KEYS
+
+    assert "initiated_by_email" in AUDIT_SUBJECT_METADATA_KEYS
+    for key in ("assigned_by", "promoted_by", "demoted_by"):
+        assert key in AUDIT_SUBJECT_METADATA_KEYS
+    assert AUDIT_ADDRESS_METADATA_KEYS == {
+        "role_assign": ("assigned_by",),
+        "system_admin_promote": ("promoted_by",),
+        "system_admin_demote": ("demoted_by",),
+        "workspace_ownership_force_transfer": ("initiated_by_email",),
+    }
+
+
+@pytest.mark.parametrize(
+    ("windows", "excluded", "expected"),
+    [
+        pytest.param([(T[4], None)], [], [(None, T[4])], id="before-the-live-tenure"),
+        pytest.param([(None, T[4])], [], [], id="unbounded-window-needs-no-span"),
+        pytest.param([(T[4], None)], [(T[0], T[2])], [(T[2], T[4])], id="after-an-earlier-holder"),
+        pytest.param(
+            [(T[4], None)],
+            [(T[0], T[1]), (T[2], T[3])],
+            [(T[3], T[4])],
+            id="the-latest-earlier-end-is-the-floor",
+        ),
+        pytest.param([(T[4], None)], [(T[1], None)], [], id="open-holder-fails-closed"),
+        pytest.param([(T[4], None)], [(None, T[6])], [], id="unknown-start-open-at-start"),
+        pytest.param([(T[4], None)], [(T[1], T[4])], [], id="holder-ends-at-the-start"),
+        pytest.param(
+            [(T[4], T[6])], [(T[7], None)], [(None, T[4])], id="a-later-holder-is-no-floor"
+        ),
+        pytest.param(
+            [(T[1], T[3]), (T[6], None)],
+            [],
+            [(None, T[1]), (T[3], T[6])],
+            id="own-earlier-window-is-a-floor",
+        ),
+        pytest.param(
+            [(T[1], T[3]), (T[6], None)],
+            [(T[4], T[5])],
+            [(None, T[1]), (T[5], T[6])],
+            id="holder-between-two-windows",
+        ),
+    ],
+)
+def test_invitee_spans(windows: list[Any], excluded: list[Any], expected: list[Any]) -> None:
+    """The span before each window back to the latest other known holding;
+    none when another holding of unknown or earlier start is open then."""
+    from services.erasure_details import HeldAddress, invitee_spans
+
+    address = HeldAddress("a@x.io", tuple(windows), tuple(excluded))
+    assert list(invitee_spans(address)) == expected
+
+
+def test_metadata_addresses_and_their_replacement() -> None:
+    """Admin keys by exact value, the invitee key ignoring case; the
+    replacement is the canonical address's pseudonym; other keys stay."""
+    from services.erasure_details import (
+        audit_metadata_addresses,
+        replace_audit_metadata_addresses,
+    )
+
+    promote = {"promoted_by": "a@x.io", "is_initial_admin": False}
+    assert audit_metadata_addresses("system_admin_promote", promote) == [("a@x.io", False)]
+    invite = {"target": "A@X.io", "workspace_id": "w", "role": "member"}
+    assert audit_metadata_addresses("workspace_invitation_created", invite) == [("A@X.io", True)]
+    # a key outside its action, or a value that is no string, is no address
+    assert audit_metadata_addresses("member_add", {"target": "a@x.io"}) == []
+    assert audit_metadata_addresses("role_assign", {"assigned_by": None}) == []
+    assert audit_metadata_addresses("role_assign", None) == []
+
+    with patch("services.account_erasure_service._audit_salt", return_value="salt"):
+        from services.erasure_details import erasure_pseudonym
+
+        assert replace_audit_metadata_addresses(promote, "system_admin_promote", {"a@x.io"}) == {
+            "promoted_by": erasure_pseudonym("a@x.io"),
+            "is_initial_admin": False,
+        }
+        assert replace_audit_metadata_addresses(
+            invite, "workspace_invitation_created", {"a@x.io"}
+        ) == {
+            "target": erasure_pseudonym("a@x.io"),
+            "workspace_id": "w",
+            "role": "member",
+        }
+        # the admin keys are exact: another casing is another value
+        assert (
+            replace_audit_metadata_addresses(
+                {"promoted_by": "A@x.io"}, "system_admin_promote", {"a@x.io"}
+            )
+            is None
+        )
+        # service mode stores ``operator:<address>``: never the address
+        assert (
+            replace_audit_metadata_addresses(
+                {"initiated_by_email": "operator:a@x.io"},
+                "workspace_ownership_force_transfer",
+                {"a@x.io"},
+            )
+            is None
+        )
+
+
+def _streams(*batches: list[tuple[Any, ...]]) -> Any:
+    db = MagicMock()
+    results = []
+    for batch in batches:
+        rows = MagicMock()
+        rows.__aiter__.return_value = batch
+        results.append(rows)
+    db.stream = AsyncMock(side_effect=results)
+    return db
+
+
+async def test_recover_addresses_falls_back_to_metadata_values() -> None:
+    """A digest the scalar values do not match is looked for among the
+    address keys' values, as stored and lower-cased; the matching form is
+    kept. Values with U+0000 or that do not encode are skipped."""
+    from config.settings import get_settings
+    from services.erasure_details import recover_addresses
+    from utils.hashing import hmac_sha256_hex, sha256_hex
+
+    key = get_settings().audit_hmac_key
+    nul, lone = "nul\x00@x.io", "lone\ud800@x.io"
+    db = _streams(
+        [("unrelated@x.io",)],
+        [
+            ("workspace_invitation_created", {"target": "Old@X.io"}),
+            ("workspace_ownership_force_transfer", {"initiated_by_email": "Last@X.io"}),
+            ("system_admin_promote", {"promoted_by": nul}),
+            ("system_admin_demote", {"demoted_by": lone}),
+            ("role_assign", "not a dict"),
+        ],
+    )
+
+    found = await recover_addresses(
+        db,
+        hmacs={hmac_sha256_hex("old@x.io", key)},
+        sha256s={sha256_hex("Last@X.io"), sha256_hex(nul)},
+    )
+
+    assert dict(found.by_hmac) == {hmac_sha256_hex("old@x.io", key): "old@x.io"}
+    assert dict(found.by_sha256) == {sha256_hex("Last@X.io"): "Last@X.io"}
+    assert db.stream.await_count == 2
+    sql, params = _compiled(db.stream.await_args.args[0])
+    # action-scoped on the indexed column, whole JSON (no SQL extraction)
+    assert "audit_logs.action IN" in sql and "->>" not in sql
+    assert "workspace_invitation_created" in _flat(params)
+
+
+async def test_recover_addresses_reads_no_metadata_when_the_values_answer() -> None:
+    from services.erasure_details import recover_addresses
+    from utils.hashing import sha256_hex
+
+    db = _streams([("last@x.io",)])
+    found = await recover_addresses(db, sha256s={sha256_hex("last@x.io")})
+    assert dict(found.by_sha256) == {sha256_hex("last@x.io"): "last@x.io"}
+    assert db.stream.await_count == 1
+
+
+async def test_the_address_matched_ids_join_the_ordered_lock() -> None:
+    """The rows an address key names are found before the lock phase, locked
+    with the rest in id order, then patched on the value read under the
+    lock; with no sub at all (the re-run since v0.125.0) too."""
+    from sqlalchemy import Select
+    from sqlalchemy.sql.dml import Update
+
+    from services.erasure_details import pseudonymize_audit_trail
+
+    metadata = {"promoted_by": "a@x.io", "is_initial_admin": False}
+    db = _streams([(4242, "system_admin_promote", "a@x.io", metadata)])
+    result = MagicMock(rowcount=0)
+    result.scalars.side_effect = lambda: iter([4242])
+    result.__iter__ = lambda self: iter([(4242, "system_admin_promote", dict(metadata))])
+    db.execute = AsyncMock(return_value=result)
+
+    with patch("services.account_erasure_service._audit_salt", return_value="salt"):
+        own, mentions = await pseudonymize_audit_trail(
+            db, None, _held(["a@x.io"]), pseudonym=PSEUDONYM, mention_subs=()
+        )
+
+    stmts = [c.args[0] for c in db.execute.await_args_list]
+    # the time rule, the lock, the mention UPDATE, the fresh read, the patch
+    assert [type(s) for s in stmts] == [Select, Select, Update, Select, Update]
+    rule_sql, rule_params = _compiled(stmts[0])
+    assert "audit_logs.created_at >= " in rule_sql and [4242] in rule_params.values()
+    lock_sql, lock_params = _compiled(stmts[1])
+    assert lock_sql.endswith("ORDER BY audit_logs_1.id FOR UPDATE")
+    assert [4242] in lock_params.values()
+    _, patch_params = _compiled(stmts[4])
+    assert patch_params["user_metadata"]["promoted_by"] == _salted("a@x.io")
+    assert patch_params["user_metadata"]["is_initial_admin"] is False
+    assert (own, mentions) == (0, 1)
+
+
+def test_an_admin_address_row_that_identifies_the_subject() -> None:
+    """#3168: a promote / demote / role_assign row whose ``user_email`` is
+    already a pseudonym (the current salt's of the address, or a re-keyed
+    one after a salt rotation), or a force transfer initiated by the
+    subject's pseudonym, names the subject whenever it was written; one
+    initiated by the raw sub only up to the end of the subject's last tenure
+    (``IDENTIFIED_BY_SUB``); a raw ``user_email``, another initiator or a
+    non-string id does not."""
+    from services.erasure_details import (
+        IDENTIFIED_ALWAYS,
+        IDENTIFIED_BY_SUB,
+        _address_identified,
+    )
+
+    pseudonym = _salted("sub-s")
+    subjects = {"sub-s", pseudonym}
+    from utils.hashing import sha256_hex
+
+    rekeyed = sha256_hex(_salted("a@x.io"), salt="rotated")
+    with patch("services.account_erasure_service._audit_salt", return_value="salt"):
+        for action in ("system_admin_promote", "system_admin_demote", "role_assign"):
+            for stored in (_salted("a@x.io"), rekeyed):
+                assert (
+                    _address_identified(action, {}, stored, "a@x.io", subjects) == IDENTIFIED_ALWAYS
+                )
+            assert _address_identified(action, {}, "a@x.io", "a@x.io", subjects) is None
+            assert _address_identified(action, {}, None, "a@x.io", subjects) is None
+        force = "workspace_ownership_force_transfer"
+        for initiator, kind in (("sub-s", IDENTIFIED_BY_SUB), (pseudonym, IDENTIFIED_ALWAYS)):
+            assert (
+                _address_identified(
+                    force, {"initiated_by_user_id": initiator}, None, "a@x.io", subjects
+                )
+                == kind
+            )
+        # the force transfer's columns are the approver's: never evidence
+        assert (
+            _address_identified(
+                force, {"initiated_by_user_id": "sub-o"}, _salted("a@x.io"), "a@x.io", subjects
+            )
+            is None
+        )
+        assert (
+            _address_identified(force, {"initiated_by_user_id": {"x": 1}}, None, "a@x.io", subjects)
+            is None
+        )
+
+
+def _salted(value: str) -> str:
+    from utils.hashing import sha256_hex
+
+    return sha256_hex(value, salt="salt")

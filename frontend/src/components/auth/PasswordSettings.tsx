@@ -55,6 +55,7 @@ import {
   removePassword,
 } from "@/lib/auth/auth";
 import { usePasswordSetup, type PasswordSetup } from "@/hooks/usePasswordSetup";
+import { usePasswordLoginOff } from "@/hooks/useSystemFeatures";
 
 interface ProvidersResponse {
   providers: { provider: string }[];
@@ -80,6 +81,8 @@ export default function PasswordSettings({
   const { toast } = useToast();
 
   const hasPassword = hasPasswordSignIn(user);
+  // #3162: no set-up link while password sign-in is switched off.
+  const passwordLoginOff = usePasswordLoginOff();
 
   const [linkedCount, setLinkedCount] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
@@ -225,7 +228,13 @@ export default function PasswordSettings({
                 {hasPassword ? t("statusSet") : t("statusNotSet")}
               </p>
 
-              {!hasPassword && (
+              {!hasPassword && passwordLoginOff && (
+                <p className="text-sm text-slate-600 dark:text-slate-400">
+                  {t("loginOff")}
+                </p>
+              )}
+
+              {!hasPassword && !passwordLoginOff && (
                 <>
                   {setupSent ? (
                     <div className="space-y-2">

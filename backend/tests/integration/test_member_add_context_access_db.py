@@ -209,8 +209,14 @@ async def test_session_owner_adds_a_member_with_a_list(world: World) -> None:
     row = await _member_row(w, target)
     assert row is not None
     assert row.allowed_context_ids == [w.c1, w.c2]
-    # A session add is not audited (unchanged).
-    assert await _audit(w, "workspace_member_added", target) == []
+    # A session add writes a row too (#3163), without a key prefix.
+    (audit,) = await _audit(w, "workspace_member_added", target)
+    assert audit.user_id == w.owner
+    assert audit.resource == f"workspace:{w.w}"
+    assert audit.user_metadata["role"] == "member"
+    assert audit.user_metadata["context_count"] == 2
+    assert audit.user_metadata["via"] == "session"
+    assert "key_prefix" not in audit.user_metadata
 
 
 @pytest.mark.parametrize(
@@ -338,7 +344,13 @@ async def test_a_session_admin_sets_the_list(world: World) -> None:
     row = await _member_row(w, target)
     assert row is not None
     assert row.allowed_context_ids == []
-    assert await _audit(w, "workspace_member_context_access_set", target) == []
+    # A session change writes a row too (#3163), without a key prefix.
+    (audit,) = await _audit(w, "workspace_member_context_access_set", target)
+    assert audit.user_id == w.admin
+    assert audit.resource == f"workspace:{w.w}"
+    assert audit.user_metadata["context_count"] == 0
+    assert audit.user_metadata["via"] == "session"
+    assert "key_prefix" not in audit.user_metadata
 
 
 def _error_body(r: Any) -> dict[str, Any]:
@@ -418,7 +430,12 @@ async def test_the_kill_switch_refuses_the_key_but_not_a_session(
     row = await _member_row(w, target)
     assert row is not None
     assert row.allowed_context_ids == [w.c1]
-    assert await _audit(w, "workspace_member_context_access_set", target) == []
+    # Only the session's change wrote a row (#3163): the refused key left none.
+    (audit,) = await _audit(w, "workspace_member_context_access_set", target)
+    assert audit.user_id == w.owner
+    assert audit.user_metadata["context_count"] == 1
+    assert audit.user_metadata["via"] == "session"
+    assert "key_prefix" not in audit.user_metadata
 
 
 async def test_owner_key_put_for_a_non_member_is_404_and_leaves_no_audit_row(

@@ -111,6 +111,8 @@ export default function AcceptInvitationPage({
   // first /system/info answer the buttons wait; a failed fetch resolves to
   // "no version", so that never locks anyone out.
   const systemInfo = useSystemInfo();
+  // #3162: no password link while password sign-in is switched off.
+  const passwordLoginOff = systemInfo?.features?.password_login === false;
   const termsVersion = systemInfo?.terms_version ?? undefined;
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   // #2761: the announcement-email consent wording, when offered. The box is
@@ -435,14 +437,16 @@ export default function AcceptInvitationPage({
               </>
             )}
 
-            <p className="mt-4 text-center text-sm">
-              <Link
-                href={`/login?method=password&return_to=${encodeURIComponent(invitePath)}`}
-                className="font-medium text-kagura-link hover:underline dark:text-blue-400"
-              >
-                {t("loginRequired.passwordSignIn")}
-              </Link>
-            </p>
+            {!passwordLoginOff && (
+              <p className="mt-4 text-center text-sm">
+                <Link
+                  href={`/login?method=password&return_to=${encodeURIComponent(invitePath)}`}
+                  className="font-medium text-kagura-link hover:underline dark:text-blue-400"
+                >
+                  {t("loginRequired.passwordSignIn")}
+                </Link>
+              </p>
+            )}
           </div>
         </div>
       </div>

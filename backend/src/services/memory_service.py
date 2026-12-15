@@ -104,6 +104,7 @@ from services.context_routing import resolve_collection_name
 from services.context_service import ContextService
 from services.embedding_service import EmbeddingService
 from services.identity_link_service import link_set_reads, owned_by
+from services.memory_access_event_writer import ContextRow, emit_request_deny
 from services.memory_ownership import is_private_context, own_memory_predicate
 from services.memory_versions import (
     check_expected_version,
@@ -137,6 +138,7 @@ from utils.event_dates import (
     normalize_event_dates,
 )
 from utils.exceptions import (
+    AuthorizationError,
     ConfigurationError,
     EmbeddingSpendCapExceeded,
     ExternalServiceError,
@@ -165,11 +167,19 @@ from utils.user_facts_arm import USER_FACT_PAYLOAD_KEY
 
 logger = get_logger(__name__)
 
+
+def slot_refusal(perm: object) -> bool:
+    """Whether ``perm``'s last ``can_access_memory`` refused only because the
+    workspace is slot-suspended (#3165): such a refusal writes no deny row."""
+    return getattr(perm, "last_refusal_was_slot", False) is True
+
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from auth.agent_scope import AgentScope
     from models.memory import Memory
+    from services.permission_service import PermissionService
     from services.resource_indexer import ResourceIndexer
     from services.supersede_verify import JudgeLane
     from utils.sparse_vector import MemoryFieldStats
@@ -652,6 +662,60 @@ def _recall_audit_metadata(
     return metadata or None
 
 
+def _recall_audit_rows(
+    responses: list[MemoryResponse],
+    memories: Mapping[str, Memory],
+    *,
+    current_context_id: UUID,
+    searched_context_ids: list[UUID] | None,
+    binding_row_filtered: int,
+) -> tuple[ContextRow, tuple[ContextRow, ...]]:
+    """The recall's access-event rows: the first context's, then the others' (#3165).
+
+    A single-context recall has one row. A cross-context recall has one per
+    searched context (``searched_context_ids``, the first being
+    ``current_context_id``): each carries that context's result count and
+    content ids and ``cross_context_count``. A result is placed by its
+    memory's context; one whose memory is not in ``memories`` stays with the
+    first context. The row-filter count is the whole request's, so it rides
+    the first row only.
+    """
+    contexts = list(dict.fromkeys(searched_context_ids or [current_context_id]))
+    if contexts[0] != current_context_id:
+        contexts.insert(0, current_context_id)
+    if len(contexts) == 1:
+        return (
+            ContextRow(
+                context_id=current_context_id,
+                result_count=len(responses),
+                event_metadata=_recall_audit_metadata(responses, binding_row_filtered),
+            ),
+            (),
+        )
+    context_of = {m.id: m.context_id for m in memories.values()}
+    per_context: dict[UUID, list[MemoryResponse]] = {cid: [] for cid in contexts}
+    for response in responses:
+        cid = context_of.get(response.memory_id)
+        per_context[cid if cid in per_context else current_context_id].append(response)
+    rows = [
+        ContextRow(
+            context_id=cid,
+            result_count=len(per_context[cid]),
+            event_metadata={
+                **(
+                    _recall_audit_metadata(
+                        per_context[cid], binding_row_filtered if index == 0 else 0
+                    )
+                    or {}
+                ),
+                "cross_context_count": len(contexts),
+            },
+        )
+        for index, cid in enumerate(contexts)
+    ]
+    return rows[0], tuple(rows[1:])
+
+
 def _hit_rank_score(hit: Mapping[str, Any]) -> float:
     """The score a hit ranks by: ``hybrid_score`` (the reranker writes its own
     score there), else ``score`` (a semantic- or keyword-only search)."""
@@ -850,27 +914,37 @@ class MemoryService:
         if not context_id:
             return None, None, None
 
-        # The slot gate runs below, after the key's workspace and the agent
-        # binding confine the caller.
-        context = await self.context_service.get_context(user_id, context_id, slot=None)
+        try:
+            # The slot gate runs below, after the key's workspace and the agent
+            # binding confine the caller.
+            context = await self.context_service.get_context(user_id, context_id, slot=None)
 
-        if key_workspace_id is not None and context.workspace_id != key_workspace_id:
-            raise NotFoundException("Context", str(context_id))
+            if key_workspace_id is not None and context.workspace_id != key_workspace_id:
+                raise NotFoundException("Context", str(context_id))
 
-        from services.agent_binding_service import agent_binding_permits
+            from services.agent_binding_service import agent_binding_permits
 
-        if not await agent_binding_permits(
-            self.db, context_id, access, operation=operation, user_id=user_id
-        ):
-            raise NotFoundException("Context", str(context_id))
+            if not await agent_binding_permits(
+                self.db, context_id, access, operation=operation, user_id=user_id
+            ):
+                raise NotFoundException("Context", str(context_id))
 
-        if access == ACCESS_WRITE:
-            # A write needs the member role or higher on the context's own
-            # workspace. Last, after every reach check above, so the 403 only
-            # answers for a context the caller can read.
-            from services.permission_service import PermissionService
+            if access == ACCESS_WRITE:
+                # A write needs the member role or higher on the context's own
+                # workspace. Last, after every reach check above, so the 403 only
+                # answers for a context the caller can read.
+                from services.permission_service import PermissionService
 
-            await PermissionService(self.db).ensure_memory_write_role(user_id, context.workspace_id)
+                await PermissionService(self.db).ensure_memory_write_role(
+                    user_id, context.workspace_id
+                )
+        except (NotFoundException, AuthorizationError):
+            # #3165 (D6): a refused write (or pinned read) into a named
+            # context writes the request's one deny row, the same for every
+            # branch: the named context and the access.
+            if operation is not None:
+                await emit_request_deny(operation, user_id, access=access, context_id=context_id)
+            raise
 
         # #2918: the slot gate, after every confinement and authorization step.
         from services.workspace_slot_gate import ensure_slot_active
@@ -2954,6 +3028,8 @@ class MemoryService:
 
         memory = await self.memory_repo.get(memory_id)
         if not memory:
+            # #3165 (D6): the same deny row as a refused update.
+            await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
         perm_service = PermissionService(self.db)
@@ -2973,6 +3049,8 @@ class MemoryService:
             key_workspace_id=key_workspace_id,
         )
         if not can_access:
+            if not slot_refusal(perm_service):
+                await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
         return memory
@@ -3165,6 +3243,8 @@ class MemoryService:
         # #1316: patch is the ONE by-id path that needs tombstones.
         memory = await self.memory_repo.get(memory_id, include_deleted=True)
         if not memory:
+            # #3165 (D6): the same deny row as a refused PATCH.
+            await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
         perm_service = PermissionService(self.db)
@@ -3185,8 +3265,11 @@ class MemoryService:
             key_workspace_id=key_workspace_id,
         )
         if not can_access:
+            if not slot_refusal(perm_service):
+                await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
+        # An authorized caller's tombstone is no refusal: no deny row.
         if memory.deleted_at is not None:
             raise MemoryGoneError("Memory", str(memory_id))
 
@@ -3800,18 +3883,29 @@ class MemoryService:
         # window, and a tombstone is indistinguishable from never-existed.
         memory = await self.memory_repo.get(memory_id)
 
+        # #3165 (D6): each refusal writes the request's one deny row, the same
+        # for a missing memory and a refused one (the gate writes it first for
+        # an agent; the claim makes these no-ops then).
         if not memory:
+            await emit_request_deny("reference", user_id, access="read", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
+        from services.permission_service import PermissionService
+
+        perm = PermissionService(self.db)
         if not await self._can_read_memory(
             memory,
             user_id,
             memory_id=memory_id,
             memory_type=memory.type,
             key_workspace_id=key_workspace_id,
+            perm=perm,
         ):
+            if not slot_refusal(perm):
+                await emit_request_deny("reference", user_id, access="read", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
         if context_id is not None and memory.context_id != context_id:
+            await emit_request_deny("reference", user_id, access="read", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
         # #1941: after the access check, so the lock is no existence oracle.
@@ -3826,15 +3920,19 @@ class MemoryService:
         memory_id: UUID,
         memory_type: str | None,
         key_workspace_id: UUID | None = None,
+        perm: PermissionService | None = None,
     ) -> bool:
         """The read gate of ``reference`` and ``list_revisions``, with the
         binding's per-memory filter (#1299) judged on ``memory_type``: the
         live row's, or an earlier version's for ``reference(version=N)``
-        (#2116) — one chokepoint, so the two cannot drift apart."""
+        (#2116) — one chokepoint, so the two cannot drift apart.
+
+        ``perm``: the ``PermissionService`` to ask, for a caller that reads
+        its ``last_refusal_was_slot`` afterwards (#3165)."""
         # Issue #XXX: Team collaboration - verify access permission
         from services.permission_service import CallerId, MemoryAuthorId, PermissionService
 
-        return await PermissionService(self.db).can_access_memory(
+        return await (perm or PermissionService(self.db)).can_access_memory(
             user_id=CallerId(user_id),
             memory_user_id=MemoryAuthorId(memory.user_id),
             workspace_id=memory.workspace_id,
@@ -5836,6 +5934,8 @@ class MemoryService:
         timings: RecallTimings | None = None,
         user_id: str | None = None,
         context_count: int = 1,
+        workspace_id: UUID | None = None,
+        searched_context_ids: list[UUID] | None = None,
     ) -> RecallResponse:
         """Build the zero-candidate ``recall()`` response.
 
@@ -5854,8 +5954,14 @@ class MemoryService:
                 ``recall_completed`` line is logged here with ``results=0``
                 (an empty page is still one recall, and a cold embedding or
                 a wide full-text scan that found nothing is still a tail).
-            user_id: Caller, for that log line.
+            user_id: Caller, for that log line and the access-event row.
             context_count: Contexts the recall spanned, for that log line.
+            workspace_id: #3165 the recall's (#708-aware) workspace: the
+                access-event success row is written there with
+                ``result_count=0``, as :meth:`_recall_finalize` writes it for a
+                recall with results. None writes no row.
+            searched_context_ids: #3165 the contexts of a cross-context recall
+                (one row each, as for a recall with results), or None.
 
         Returns:
             An empty RecallResponse carrying the full empty-recall contract.
@@ -5880,6 +5986,30 @@ class MemoryService:
             degraded=(degradation or {}).get("degraded"),
             degraded_reason=(degradation or {}).get("reason"),
         )
+        # #3165: a recall that found nothing is still one recall: its success
+        # row (result_count 0, one per searched context) as _recall_finalize
+        # writes it, so a probe that matched nothing is on the trail too.
+        if workspace_id is not None:
+            from services.memory_access_event_writer import emit_memory_access_event
+
+            first, more = _recall_audit_rows(
+                [],
+                {},
+                current_context_id=context_id,
+                searched_context_ids=searched_context_ids,
+                binding_row_filtered=0,
+            )
+            await emit_memory_access_event(
+                operation="recall",
+                outcome="success",
+                workspace_id=workspace_id,
+                user_id=user_id,
+                context_id=context_id,
+                result_count=0,
+                query=request.query,
+                extra_metadata=first.event_metadata,
+                more_contexts=more,
+            )
         if timings is not None:
             self._log_recall_completed(
                 timings,
@@ -6840,32 +6970,33 @@ class MemoryService:
         edge_threshold: float | None = None
         edge_dims = next((len(e) for e in embedding_map.values() if e), None)
         if edge_dims and current_context_id is not None:
-            # Resolve in an ISOLATED session: a transient DB error here
-            # must not abort the Hebbian session's transaction (which
-            # still has the neural graph writes below to commit). The lookup
-            # is READ-ONLY (get_by_context, never create_or_get) so the
-            # recall hot path never writes a config row. Missing config
-            # or any failure leaves edge_threshold=None → the gate falls
-            # back to the absolute config value in the gating calls.
-            from db.base import get_db
+            # Resolve under a SAVEPOINT of the Hebbian session: a transient
+            # DB error here rolls back to it and must not abort the
+            # transaction (which still has the neural graph writes below to
+            # commit). Not a session of its own (#3190): ``graph_db`` holds
+            # its connection here, and waiting for a second one while holding
+            # it starves the pool under concurrent recalls. The lookup is
+            # READ-ONLY (get_by_context, never create_or_get) so the recall
+            # hot path never writes a config row. Missing config or any
+            # failure leaves edge_threshold=None → the gate falls back to the
+            # absolute config value in the gating calls.
             from neural.calibration import resolve_edge_threshold
             from repositories.config_repository import (
                 ContextSearchConfigRepository,
             )
 
             try:
-                async for edge_db in get_db():
-                    ctx_search_cfg = await ContextSearchConfigRepository(edge_db).get_by_context(
+                async with graph_db.begin_nested():
+                    ctx_search_cfg = await ContextSearchConfigRepository(graph_db).get_by_context(
                         current_context_id
                     )
                     if ctx_search_cfg is not None:
                         edge_threshold = await resolve_edge_threshold(
-                            db=edge_db,
+                            db=graph_db,
                             config=config,
                             model_name=ctx_search_cfg.embedding_model,
                             dimensions=edge_dims,
                         )
-                    break
             except Exception:  # noqa: BLE001 — best-effort; never break recall
                 logger.debug("edge_threshold_resolve_failed", exc_info=True)
                 edge_threshold = None
@@ -6966,6 +7097,7 @@ class MemoryService:
         context_count: int = 1,
         baseline_pool: list[dict] | None = None,
         list_hint_pool: list[dict] | None = None,
+        searched_context_ids: list[UUID] | None = None,
     ) -> RecallResponse:
         """Assemble the final response: hints, tags, confidence, audit row.
 
@@ -6994,6 +7126,9 @@ class MemoryService:
             context_count: Contexts the recall spanned, for the log line.
             list_hint_pool: #2754 the candidates the opt-in ``hint`` counts,
                 or None (the caller did not opt in: no hint).
+            searched_context_ids: #81 the contexts of a cross-context recall
+                (the first is ``current_context_id``), or None: #3165 writes
+                one access-event row per searched context.
 
         Returns:
             The completed RecallResponse.
@@ -7014,6 +7149,7 @@ class MemoryService:
                 degradation=degradation,
                 baseline_pool=baseline_pool,
                 list_hint_pool=list_hint_pool,
+                searched_context_ids=searched_context_ids,
             )
         # #1989: one line per recall, after everything the caller waits for.
         if timings is not None:
@@ -7055,6 +7191,7 @@ class MemoryService:
         degradation: dict[str, Any] | None,
         baseline_pool: list[dict] | None = None,
         list_hint_pool: list[dict] | None = None,
+        searched_context_ids: list[UUID] | None = None,
     ) -> RecallResponse:
         """The body of :meth:`_recall_finalize`, timed as one stage there.
 
@@ -7136,17 +7273,28 @@ class MemoryService:
         # #1299: enforce-mode row filtering is not a request deny — the count
         # rides this success row so the subtraction stays observable without
         # corrupting the deny metrics.
+        # #3165 (§4.3): a cross-context recall writes one row per searched
+        # context, each with that context's results, so each row falls under
+        # its own context's visibility rule.
         from services.memory_access_event_writer import emit_memory_access_event
 
+        first, more = _recall_audit_rows(
+            responses,
+            memories,
+            current_context_id=current_context_id,
+            searched_context_ids=searched_context_ids,
+            binding_row_filtered=binding_row_filtered,
+        )
         await emit_memory_access_event(
             operation="recall",
             outcome="success",
             workspace_id=effective_workspace_id,
             user_id=user_id,
             context_id=current_context_id,
-            result_count=len(responses),
+            result_count=first.result_count,
             query=request.query,
-            extra_metadata=_recall_audit_metadata(responses, binding_row_filtered),
+            extra_metadata=first.event_metadata,
+            more_contexts=more,
         )
 
         return RecallResponse(
@@ -7485,6 +7633,8 @@ class MemoryService:
                     timings=timings,
                     user_id=user_id,
                     context_count=context_count,
+                    workspace_id=effective_workspace_id,
+                    searched_context_ids=context_ids,
                 )
             )
 
@@ -7614,6 +7764,8 @@ class MemoryService:
                     timings=timings,
                     user_id=user_id,
                     context_count=context_count,
+                    workspace_id=effective_workspace_id,
+                    searched_context_ids=context_ids,
                 )
             )
 
@@ -7879,6 +8031,7 @@ class MemoryService:
                 binding_row_filtered=binding_row_filtered,
                 selection_evidence=selection_evidence,
                 cross_context=bool(context_ids),
+                searched_context_ids=context_ids,
                 degradation=degradation,
                 timings=timings,
                 context_count=context_count,
@@ -8580,8 +8733,19 @@ class MemoryService:
         perm = PermissionService(self.db)
         allowed_groups: dict[tuple[str, str, str | None], bool] = {}
         guardrail_ok: bool | None = None
+        deny_recorded = False
 
         async def permitted(author: str, mtype: str, source: str | None, guard: bool) -> bool:
+            """forget's per-memory decision; a refusal writes the request's one
+            deny row (#3165, D6), naming the context the caller named."""
+            nonlocal deny_recorded
+            ok = await decide(author, mtype, source, guard)
+            if not ok and not deny_recorded and not slot_refusal(perm):
+                deny_recorded = True
+                await emit_request_deny("forget", user_id, access="write", context_id=context_id)
+            return ok
+
+        async def decide(author: str, mtype: str, source: str | None, guard: bool) -> bool:
             """forget's per-memory decision, which depends only on these four."""
             nonlocal guardrail_ok
             group = (author, mtype, source)
@@ -8847,11 +9011,18 @@ class MemoryService:
                         memory_id=str(request.memory_id),
                         user_id=user_id,
                     )
+                    if not slot_refusal(perm_service):
+                        await emit_request_deny(
+                            "forget", user_id, access="write", memory_id=request.memory_id
+                        )
                     # Return empty response instead of error for security
                     return ForgetResponse(deleted_count=0, memory_ids=[])
                 # Tool guardrails: context EDITOR or above (see
                 # _may_delete_guardrail); a deny is the silent deleted_count=0.
                 if not await self._may_delete_guardrail(user_id, memory):
+                    await emit_request_deny(
+                        "forget", user_id, access="write", memory_id=request.memory_id
+                    )
                     return ForgetResponse(deleted_count=0, memory_ids=[])
                 # Migration 063: Get workspace_id/context_id from memory directly
                 # CRITICAL: a row without a context cannot be placed (workspace_id is NOT NULL, e95)
@@ -8877,6 +9048,15 @@ class MemoryService:
                 logger.info(
                     "memory_soft_deleted", memory_id=str(request.memory_id), user_id=user_id
                 )
+            else:
+                # #3165 (D6): a missing (or already forgotten) memory writes
+                # the same deny row as a refused one; the answer stays the
+                # silent deleted_count=0, and no success row follows (one row
+                # per request; nothing was deleted).
+                await emit_request_deny(
+                    "forget", user_id, access="write", memory_id=request.memory_id
+                )
+                return ForgetResponse(deleted_count=0, memory_ids=[])
 
         # Case 2: Delete by query (search and delete)
         elif request.query:
@@ -9027,6 +9207,30 @@ class MemoryService:
 
         return ForgetResponse(deleted_count=len(deleted_ids), memory_ids=deleted_ids)
 
+    @staticmethod
+    async def _emit_explore_row(
+        seed: tuple[UUID, UUID, UUID | None], user_id: str, related_count: int
+    ) -> None:
+        """The explore success row (#3165, §4.3), on every success return.
+
+        ``seed`` is the seed's ``(id, workspace_id, context_id)``, read before
+        the commits: the row is placed at the seed's own workspace and context,
+        with the seed as ``memory_id`` and the number of related memories
+        returned (summaries: no id list). People at ``all``; agents with the
+        read-lane setting.
+        """
+        from services.memory_access_event_writer import emit_read_success
+
+        seed_id, seed_workspace_id, seed_context_id = seed
+        await emit_read_success(
+            "explore",
+            workspace_id=seed_workspace_id,
+            user_id=user_id,
+            context_id=seed_context_id,
+            memory_id=seed_id,
+            result_count=related_count,
+        )
+
     async def explore(
         self,
         request: ExploreRequest,
@@ -9079,6 +9283,8 @@ class MemoryService:
         # tombstoned, never-existed, and denied id are indistinguishable.
         seed_memory = await self.memory_repo.get(request.memory_id)
         if not seed_memory:
+            # #3165 (D6): the same deny row as a refused seed.
+            await emit_request_deny("explore", user_id, access="read", memory_id=request.memory_id)
             raise NotFoundException("Memory", str(request.memory_id))
 
         # Issue #XXX: Team collaboration - verify access permission
@@ -9107,10 +9313,16 @@ class MemoryService:
             # Two-arg form — byte-identical message to the not-found raise
             # above (uniform 404; no existence oracle, and no doubled
             # "not found not found" from the constructor's own suffix).
+            if not slot_refusal(perm_service):
+                await emit_request_deny(
+                    "explore", user_id, access="read", memory_id=request.memory_id
+                )
             raise NotFoundException("Memory", str(request.memory_id))
 
         # #1941: after the access check, so the lock is no existence oracle.
         await self._ensure_capacity(user_id, workspace_id=seed_memory.workspace_id)
+        # #3165: the success row's placement, read before any commit.
+        seed_row = (seed_memory.id, seed_memory.workspace_id, seed_memory.context_id)
 
         # Migration 063: Get workspace_id and context_id directly from seed memory
         # CRITICAL: the seed needs a context to be placed (workspace_id is NOT NULL, e95)
@@ -9164,6 +9376,7 @@ class MemoryService:
 
             await self.memory_repo.update_access_stats(seed_memory.id, client="api")
             await self.db.commit()
+            await self._emit_explore_row(seed_row, user_id, 0)
 
             return ExploreResponse(
                 seed_memory=seed_response,
@@ -9220,6 +9433,7 @@ class MemoryService:
 
             await self.memory_repo.update_access_stats(seed_memory.id, client="api")
             await self.db.commit()
+            await self._emit_explore_row(seed_row, user_id, 0)
 
             return ExploreResponse(
                 seed_memory=seed_response,
@@ -9320,6 +9534,7 @@ class MemoryService:
             total_activated=len(activated),
             returned=len(related_memories),
         )
+        await self._emit_explore_row(seed_row, user_id, len(related_memories))
 
         return ExploreResponse(
             seed_memory=seed_response,

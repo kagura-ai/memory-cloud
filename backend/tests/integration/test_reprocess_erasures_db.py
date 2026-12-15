@@ -396,6 +396,7 @@ async def test_apply_restores_and_strips_only_the_erased_members_values(
             # #2359: nothing left raw
             "audit_mentions_kept": 0,
             "audit_addresses_not_recovered": 0,
+            "force_transfer_requests_pseudonymized": 0,
             "tool": "cli.reprocess_erasures",
         }
     sync.assert_awaited_once()

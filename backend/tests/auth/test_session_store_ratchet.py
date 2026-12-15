@@ -1,0 +1,273 @@
+"""Ratchets on the browser session store (#3162).
+
+**Creators.** A browser session records its sign-in method (``amr``) on each
+identity. A missing value reads as ``pwd``, the most restricted, so a creator
+that forgets the keyword restricts its sessions rather than opening them.
+That is still a bug, and this walk over ``backend/src`` makes it fail the
+build:
+
+- every ``create_session(...)`` and ``add_account(...)`` call passes ``amr=``;
+- every ``_create_password_session(...)`` and ``_open_password_session(...)``
+  call passes ``amr=`` (both take it as a required keyword);
+- ``update_session`` has no caller (it skips ``amr`` anyway, but nothing
+  should be writing identities outside a sign-in);
+- the pinned set of creators is exact, so a new one is reviewed here.
+
+**Readers.** With ``REQUIRE_MFA_FOR_PASSWORD`` on, the session middleware
+takes the sign-in policy's verdict on the active identity and withholds the
+user from a session that is not full. Code that reads the store directly
+does not go through that, so every reference to a reader (an attribute
+reference, not only a call: ``passkeys._prove`` hands ``proven_within`` to a
+thread as a value) and every ``SessionManager(...)`` construction is pinned
+below with how it treats an identity that is not full. A new reader fails
+the walk until someone states that.
+
+Public paths (the middleware skips them) that read the cookie themselves:
+
+- ``GET /auth/google/login``, ``GET /auth/github/login``: pin an add-account
+  or provider-link intent to the session; no authority is taken there;
+- the Google and GitHub callbacks: the add-account intent (refused unless the
+  active identity is full, ``_session_may_add_account``), the provider-link
+  pin (the pinned identity's verdict under the ``users`` lock,
+  ``_maybe_link_redirect``), and the ``refresh`` intent
+  (``_maybe_refresh_redirect``, ``_refresh_identity_mismatch``): it completes
+  for an account pinned up to 300 s earlier, takes no verdict, writes no
+  session and grants no authority (it only syncs the provider profile);
+- ``POST /auth/password/setup``: the session to spare from the sweep; no
+  authority.
+
+``mcp_server/session.py`` defines an unrelated ``MCPSessionManager.get_session``
+(the MCP transport's own sessions). Should the walk ever match a reference
+to it, pin that row as "not the browser session store"; do not loosen the
+walk.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections import Counter
+from pathlib import Path
+
+SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
+
+_CREATORS = {
+    "create_session",
+    "add_account",
+    "_create_password_session",
+    "_open_password_session",
+}
+
+# (file, callee) -> number of calls. Each one passes ``amr`` (checked below).
+PINNED: dict[tuple[str, str], int] = {
+    # Google and GitHub callbacks: a new session, or an account added to one.
+    ("api/routes/auth.py", "create_session"): 3,
+    ("api/routes/auth.py", "add_account"): 2,
+    # /auth/login without a second step, and /auth/mfa/verify.
+    ("api/routes/auth.py", "_open_password_session"): 2,
+    # _open_password_session itself.
+    ("api/routes/auth.py", "_create_password_session"): 1,
+    # Passkey sign-in and the passkey second step.
+    ("api/routes/passkeys.py", "_create_password_session"): 2,
+    # Email sign-up completion.
+    ("api/routes/email_signup.py", "_create_password_session"): 1,
+    # Link confirmation.
+    ("api/routes/provider_link_confirm.py", "create_session"): 1,
+}
+
+
+def _callee(node: ast.Call) -> str | None:
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    if isinstance(func, ast.Name):
+        return func.id
+    return None
+
+
+def _calls() -> list[tuple[str, str, int, ast.Call]]:
+    found = []
+    for path in sorted(SRC_ROOT.rglob("*.py")):
+        rel = path.relative_to(SRC_ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                name = _callee(node)
+                if name in _CREATORS or name == "update_session":
+                    found.append((rel, name, node.lineno, node))
+    return found
+
+
+def test_the_creators_are_the_pinned_set():
+    counted = Counter((rel, name) for rel, name, _, _ in _calls() if name in _CREATORS)
+    assert dict(counted) == PINNED
+
+
+def test_every_creator_passes_amr():
+    missing = [
+        f"{rel}:{line} {name}"
+        for rel, name, line, node in _calls()
+        if name in _CREATORS and not any(kw.arg == "amr" for kw in node.keywords)
+    ]
+    assert missing == []
+
+
+def _forwarded(path_rel: str) -> set[int]:
+    """Lines of creator calls inside a function that takes ``amr`` itself."""
+    tree = ast.parse((SRC_ROOT / path_rel).read_text(encoding="utf-8"))
+    lines: set[int] = set()
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) and any(
+            arg.arg == "amr" for arg in fn.args.kwonlyargs
+        ):
+            lines.update(node.lineno for node in ast.walk(fn) if isinstance(node, ast.Call))
+    return lines
+
+
+def test_amr_is_a_literal_at_every_creator():
+    """A reviewer reads the method off the call; no computed values.
+
+    The exception forwards a parameter: ``_create_password_session`` and
+    ``_open_password_session`` take a required ``amr`` and pass it on as is.
+    """
+    computed = []
+    for rel, name, line, node in _calls():
+        if name not in _CREATORS:
+            continue
+        for kw in node.keywords:
+            if kw.arg != "amr" or isinstance(kw.value, ast.Constant):
+                continue
+            if isinstance(kw.value, ast.Name) and kw.value.id == "amr" and line in _forwarded(rel):
+                continue
+            computed.append(f"{rel}:{line} {name}")
+    assert computed == []
+
+
+def test_update_session_has_no_caller():
+    callers = [f"{rel}:{line}" for rel, name, line, _ in _calls() if name == "update_session"]
+    assert callers == []
+
+
+# --- readers -----------------------------------------------------------------------
+
+_READERS = {
+    "get_session",
+    "session_holds_user",
+    "proven_within",
+    "proven_at",
+    "signed_in_at",
+    "list_accounts",
+    "account_identity",
+    "switch_account",
+    "remove_account",
+    "mark_second_factor",
+}
+_CONSTRUCTION = "SessionManager()"
+
+# Treatments of an identity that is not full.
+_MIDDLEWARE = "middleware verdict on the active identity"
+_NAMED = "verdict of a named identity of the container"
+_PINNED = "verdict of the pinned identity, under the users lock"
+_ACTIVE_REFUSAL = "refusal unless the active identity is full (add-account)"
+_LIVENESS = "liveness only; the authority is request.state.user of the same request"
+_SIGN_IN = "liveness only; the authority is the sign-in of the same request"
+_EVERY_STATE = "allowed in every state (logout)"
+_ALLOW_LISTED = "allow-listed container operation; the switched-to account is judged next"
+_LIFT = "the lift after a first factor, by the locked row's account id"
+_MCP = "MCP reader: takes the verdict itself"
+_STORE = "the store's own method"
+_CONSTRUCTED = "construction"
+
+# (file, function, reader) -> (references, treatment)
+READERS: dict[tuple[str, str, str], tuple[int, str]] = {
+    ("api/main.py", "lifespan", _CONSTRUCTION): (1, f"{_CONSTRUCTED}: the middleware's store"),
+    ("api/middleware/session.py", "SessionMiddleware.dispatch", "get_session"): (1, _MIDDLEWARE),
+    ("api/routes/auth.py", "_complete_password_sign_in", "session_holds_user"): (2, _SIGN_IN),
+    ("api/routes/auth.py", "_maybe_link_redirect", "session_holds_user"): (2, _PINNED),
+    ("api/routes/auth.py", "_maybe_link_redirect", "account_identity"): (1, _PINNED),
+    ("api/routes/auth.py", "_take_add_account_intent", "get_session"): (1, _ACTIVE_REFUSAL),
+    ("api/routes/auth.py", "list_signed_in_accounts", "list_accounts"): (1, _ALLOW_LISTED),
+    ("api/routes/auth.py", "switch_active_account", "switch_account"): (1, _ALLOW_LISTED),
+    ("api/routes/auth.py", "logout", "get_session"): (2, _EVERY_STATE),
+    ("api/routes/auth.py", "logout", "remove_account"): (1, _EVERY_STATE),
+    ("api/routes/me_account.py", "link_identity", "session_holds_user"): (1, _NAMED),
+    ("api/routes/me_account.py", "link_identity", "proven_within"): (1, _NAMED),
+    ("api/routes/me_account.py", "link_identity", "account_identity"): (1, _NAMED),
+    ("api/routes/me_account.py", "list_identity_links", "list_accounts"): (1, _NAMED),
+    ("api/routes/me_account.py", "list_identity_links", "proven_within"): (2, _NAMED),
+    ("api/routes/me_account.py", "list_identity_links", "account_identity"): (1, _NAMED),
+    ("api/routes/mfa_settings.py", "enable_mfa", "mark_second_factor"): (1, _LIFT),
+    ("api/routes/passkeys.py", "register_verify", "mark_second_factor"): (1, _LIFT),
+    ("api/routes/passkeys.py", "_prove", "proven_within"): (1, _LIVENESS),
+    ("api/routes/oidc.py", "authorize.perform", "session_holds_user"): (2, _LIVENESS),
+    ("api/routes/oidc.py", "authorize.perform", "signed_in_at"): (1, _LIVENESS),
+    ("auth/oauth2_server.py", "browser_session_is_live", "session_holds_user"): (1, _LIVENESS),
+    ("auth/session.py", "SessionManager.proven_within", "proven_at"): (1, _STORE),
+    ("cli/reset_password.py", "_session_store_or_exit", _CONSTRUCTION): (
+        1,
+        f"{_CONSTRUCTED}: the recovery CLI",
+    ),
+    ("mcp_server/auth.py", "_verify_session_cookie", _CONSTRUCTION): (1, f"{_CONSTRUCTED}: {_MCP}"),
+    ("mcp_server/auth.py", "_verify_session_cookie", "get_session"): (1, _MCP),
+}
+
+
+def _reader_references(tree: ast.AST, rel: str) -> Counter[tuple[str, str, str]]:
+    found: Counter[tuple[str, str, str]] = Counter()
+
+    def visit(node: ast.AST, scope: list[str]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                visit(child, [*scope, child.name])
+                continue
+            if (
+                isinstance(child, ast.Attribute)
+                and isinstance(child.ctx, ast.Load)
+                and child.attr in _READERS
+            ):
+                found[(rel, ".".join(scope), child.attr)] += 1
+            if isinstance(child, ast.Call) and _callee(child) == "SessionManager":
+                found[(rel, ".".join(scope), _CONSTRUCTION)] += 1
+            visit(child, scope)
+
+    visit(tree, [])
+    return found
+
+
+def _all_reader_references() -> Counter[tuple[str, str, str]]:
+    found: Counter[tuple[str, str, str]] = Counter()
+    for path in sorted(SRC_ROOT.rglob("*.py")):
+        rel = path.relative_to(SRC_ROOT).as_posix()
+        found.update(_reader_references(ast.parse(path.read_text(encoding="utf-8")), rel))
+    return found
+
+
+def test_every_reader_of_the_session_store_is_pinned_with_its_treatment():
+    found = dict(_all_reader_references())
+    assert found == {key: count for key, (count, _treatment) in READERS.items()}
+
+
+def test_mark_second_factor_has_exactly_the_two_enrolment_handlers():
+    lifts = {
+        key: count
+        for key, count in _all_reader_references().items()
+        if key[2] == "mark_second_factor"
+    }
+    assert lifts == {
+        ("api/routes/mfa_settings.py", "enable_mfa", "mark_second_factor"): 1,
+        ("api/routes/passkeys.py", "register_verify", "mark_second_factor"): 1,
+    }
+
+
+def test_the_walk_sees_a_reader_passed_as_a_value():
+    """A call-only walk would miss this one (``passkeys._prove`` does it)."""
+    sample = (
+        "async def handler(manager, sid):\n"
+        "    return await asyncio.to_thread(manager.proven_within, sid, 'u', 1)\n"
+        "def build():\n"
+        "    return SessionManager(redis_url='redis://x')\n"
+    )
+    found = _reader_references(ast.parse(sample), "sample.py")
+    assert found == {
+        ("sample.py", "handler", "proven_within"): 1,
+        ("sample.py", "build", _CONSTRUCTION): 1,
+    }
