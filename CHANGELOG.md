@@ -4,6 +4,102 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.204.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.204.0) — 2026-12-15
+
+A deployment can require a second sign-in step for password accounts or turn password sign-in off, every sign-in is recorded, reads and searches by people can be recorded and read by workspace owners and admins, and the audit trails gain an export, retention settings, a stdout mirror and append-only protection in the database. Every new switch is off by default.
+
+### Added
+- **Second step required for password accounts** ([#3162](https://github.com/kagura-ai/memory-cloud/issues/3162)).
+  - `REQUIRE_MFA_FOR_PASSWORD` (`off` by default, `admins`, `all`): accounts with a password must use an authenticator app (TOTP) or a passkey after the password. `admins` covers system admins and the owners and admins of a live workspace.
+  - An account in scope without a second step is held until it sets one up: it can only set up a factor, read its own state, switch accounts, remove its password or sign out. Other requests answer 403 `AUTH-311`.
+  - A session opened with the password alone, on an account that has a second step, answers 401 `AUTH-313` and signs in again once. A failed read of the policy answers 503 `AUTH-304` and never opens a session.
+  - Setting up a first second step upgrades the session it was done in. Confirming a TOTP set-up has its own budget of 5 attempts per 5 minutes.
+  - Linking a provider by address is refused for an account in scope that has a passkey, as it already was for TOTP.
+  - `GET /api/v1/auth/me` gains `mfa_enrolment_required`, `mfa_enforced` and `mfa_password_removal_allowed`; `GET /api/v1/system/info` gains `features.require_mfa_for_password`; linkable accounts gain `second_step_required`; the audit log gains `mfa_enrolment_required`.
+  - Web UI: a set-up page (authenticator app or passkey, or removing the password when the account can sign in another way) that every other page waits behind, and a sign-in-again flow that signs out only the held account.
+  - `docs/deployment.md`, "Requiring a second step for password sign-in", covers the rollout and recovery.
+- **Switch to turn off password sign-in** ([#3162](https://github.com/kagura-ai/memory-cloud/issues/3162)).
+  - `PASSWORD_LOGIN_ENABLED` (default `true`). At `false`, `POST /auth/login`, the password second steps, the password reset and set-up endpoints and `POST /me/password/setup-request` answer 403 `AUTH-312`; email sign-up is off; sessions opened with a password sign in again (401 `AUTH-313`). Passkey, Google and GitHub sessions keep working.
+  - `/auth/config` reports `password_login_enabled`, and `/system/info` reports `features.password_login`.
+  - While it is off, the last-method guards (remove a passkey, unlink a provider) no longer count the password, and a Google or GitHub sign-in counts only while its client ID is set.
+  - A startup line `password_login_disabled` counts accounts whose only way in is a password; it logs at error level when no system admin can sign in. The API still starts.
+  - New read-only CLI `python -m src.cli.sign_in_status` (`--mode`, `--password-login off|on`, `--check`, which exits 1 while accounts are exposed). `reset_password` warns and asks before removing passkeys or disconnecting providers.
+  - With the switch off, `REQUIRE_MFA_FOR_PASSWORD` has no effect; the API logs a warning at startup when both are set.
+  - `docs/deployment.md`, "Turning password sign-in off", covers the rollout and the break-glass order.
+- **Durable sign-in records** ([#3164](https://github.com/kagura-ai/memory-cloud/issues/3164)).
+  - Every interactive sign-in writes an `audit_logs` row in the new category `sign_in`: `sign_in_succeeded` (password, passkey, email sign-up, Google, GitHub, provider-link confirmation, device-flow approval), `sign_in_failed` (coalesced per account or keyed hash of the typed identifier, method, reason and 15-minute window, with a `count`), `sign_in_locked`, and `oauth_token_issued` per token from the OAuth token endpoint.
+  - `credential_rejected` rows for rejected API keys and Bearer tokens only with `AUDIT_REJECTED_CREDENTIALS=true` (default `false`); the credential itself is never stored.
+  - Rows store the IP address and user agent. An identifier that names no account is stored only as a keyed hash.
+  - Rows are written after the response by background tasks (at most 4 at a time, 1,000 waiting; past that a write is dropped and counted in `sign_in_records_dropped`). At shutdown the process waits up to 5 seconds for pending writes.
+  - New route `GET /api/v1/me/sign-ins` (browser session only): the account's own last 30 days. Account settings shows it in a new "Recent sign-ins" card.
+  - Account erasure also clears the IP address and user agent of anonymous failed sign-ins that match the subject's addresses or login id.
+- **Access events for people** ([#3165](https://github.com/kagura-ai/memory-cloud/issues/3165)).
+  - `MEMORY_ACCESS_EVENTS_PEOPLE` (`off` by default, `denies`, `all`) records `memory_access_events` rows for requests made with a browser session, an OAuth token or a plain API key.
+    - `denies`: one row per refused request, with the ids the caller sent and no reason, recorded in the caller's workspace; and one `export` row per completed context export. Deny rows are capped at 60 per account (or agent) per minute and API process.
+    - `all`: every memory operation, reads and writes, plus refusals. Read lanes store counts only, never id lists.
+  - `MEMORY_ACCESS_EVENTS_AGENT_READ_LANES` (default `false`) adds success rows for agents' read lanes (`explore`, `list`, `changes_since`, `recall_upcoming`, `recall_nearby`, session `bootstrap`, the REST list and graph).
+  - New columns on `memory_access_events`: `credential_id`, `client_id`, `auth_session_ref` (a keyed hash of the browser session, never the cookie) and `context_private`; new operation `export`.
+  - New route `GET /api/v1/workspaces/{workspace_id}/access-events` (browser session only): owners and admins of a workspace read who read, searched or changed which context and memory there, newest first. A private context's rows are answered only to its creator; refused requests are answered without the ids the caller named.
+  - New route `GET /api/v1/admin/access-events`: the same reader across every workspace for system admins.
+  - Both routes page 1 to 100 rows (`limit`, default 50) with a cursor, return `has_query` instead of `query_hash`, run under a 5 s statement timeout (503 on a timeout) and write one `access_events_read` audit row per read.
+  - `docs/deployment.md`, "Access events for people", and the addenda in `docs/ops/memory-access-events-retention.md` cover sizing and rollout.
+- **Audit trail export** ([#3166](https://github.com/kagura-ai/memory-cloud/issues/3166)).
+  - One event envelope, `kagura-audit-event/1`, for `audit_logs`, `workspace_operation_history` and `memory_access_events`. Only listed metadata keys are carried; free text, names, addresses and keyed hashes are left out, and values that look like personal data become an `h:` pseudonym.
+  - CLI `python -m src.cli.audit_export --trail <audit_logs|operation_history|access_events> --from ... --to ...` writes JSON lines, oldest first, with `--cursor`, `--max-rows`, `--output`, `--workspace` and `--category`. Exit codes: 0 complete, 3 incomplete, 2 bad arguments, 1 error.
+  - Route `GET /api/v1/audit/export` streams the same lines (`application/x-ndjson`, `Cache-Control: no-store`). At most two exports run at once per process; a third gets 429 with `Retry-After: 30`.
+  - Audit reader token: `AUDIT_READER_TOKEN`, `AUDIT_READER_TOKEN_PREVIOUS` and `AUDIT_READER_ALLOWED_CIDRS` (all empty by default) give a shipper a read-only credential accepted by the export route only, in every `SYSTEM_ADMIN_MODE`. A token from an address outside the allowed ranges answers 404. With no token and `SYSTEM_ADMIN_MODE=off`, the route answers 404 and is left out of `/openapi.json`.
+  - An export that returns rows stores one `audit_export_read` row with the window and filters.
+- **Audit trail retention and holds** ([#3166](https://github.com/kagura-ai/memory-cloud/issues/3166)).
+  - `OPERATION_HISTORY_RETENTION_DAYS` (default `90`, 30 to 36500): the base retention of every workspace's operation history.
+  - `AUDIT_LOG_RETENTION_DAYS` (default `0`, which keeps every row; otherwise 90 to 36500, and 1 to 89 stops startup) turns on a daily 05:25 UTC purge of older `audit_logs` rows. It never deletes the rows code reads back as state (erasure records, email sync records, context creator transfers, member key provisioning) or the rows of erased accounts.
+  - `AUDIT_RETENTION_PURGES_SUSPENDED` (default `false`) holds the operation history purge, the `audit_logs` purge and the sync activity prune. It does not stop account erasure.
+  - `python -m src.cli.audit_log_purge --dry-run [--days N] [--trail operation_history]` counts what a purge would delete.
+  - `OPERATION_HISTORY_ALL_WORKSPACES` (default `false`) records and shows operation history for every workspace, whatever its plan. Recording starts with the next change after a restart; there is no backfill.
+- **Stdout mirror of the audit trails** ([#3166](https://github.com/kagura-ai/memory-cloud/issues/3166)).
+  - `AUDIT_STDOUT_MIRROR` (default empty, off): a comma-separated subset of `audit_logs`, `operation_history` and `access_events`. Every stored row of a named trail is written to the API's stdout after its transaction commits, as one JSON line with `"logger":"kagura.audit"` and the export envelope. A rollback writes nothing.
+  - Lines never contain IP addresses, user agents, names, typed text, memory content or `query_hash`; addresses appear only as keyed hashes.
+  - Delivery is at most once, and updates (erasure, re-key, purges, later count raises of coalesced rows) are not mirrored. Reconcile gaps with the export.
+  - Only the API mirrors; CLIs never do. On shutdown the API waits up to 2 s for pending access-event lines.
+- **Append-only protection for `audit_logs` and `workspace_operation_history`** ([#3166](https://github.com/kagura-ai/memory-cloud/issues/3166)).
+  - Database triggers refuse an UPDATE that changes the action, the time or the value hashes of an `audit_logs` row (the IP address and user agent may only be set to NULL), a DELETE of an `audit_logs` row newer than 89 days, and TRUNCATE.
+  - On `workspace_operation_history`, only the account-id columns that erasure and the re-key rewrite may change, a row newer than 29 days cannot be deleted while its workspace exists (checked at commit), and TRUNCATE is refused.
+  - Refusals are SQLSTATE 23001 (`restrict_violation`). `docs/ops/audit-trails.md`, "Append-only protection", lists what the triggers do not cover.
+
+### Changed
+- Every `memory_access_events` write is bounded by a 0.5 s deadline. A lost row is logged at ERROR (`memory_access_event_write_failed`, `error_type="deadline"` for the deadline) instead of WARNING, and counted per process ([#3165](https://github.com/kagura-ai/memory-cloud/issues/3165)).
+- Access events of agent-bound keys also store the key's public id (`credential_id`) and whether the context was private ([#3165](https://github.com/kagura-ai/memory-cloud/issues/3165)).
+- Agent-bound keys now write an `export` row per completed context export, and deny rows for missing memories and refused contexts. A refused request writes one deny row, also for a JSON-RPC batch element or a `forget` with several stale ids, and the MCP write pre-gate (`remember`, `remember_batch`, `update_memory`, `forget`) now writes the refused write's deny row ([#3165](https://github.com/kagura-ai/memory-cloud/issues/3165)).
+- `audit_logs` grows by one row per sign-in, coalesced failed-sign-in rows and one row per issued OAuth token. The unfiltered `GET /api/v1/admin/audit-logs` list includes them; filter by `category` to leave `sign_in` out ([#3164](https://github.com/kagura-ai/memory-cloud/issues/3164)).
+- Deleting a recent `audit_logs` or `workspace_operation_history` row by hand now requires a role that disables the trigger in the same transaction ([#3166](https://github.com/kagura-ai/memory-cloud/issues/3166)).
+
+### Fixed
+- **Account erasure left addresses in some audit rows** ([#3168](https://github.com/kagura-ai/memory-cloud/issues/3168)).
+  - Erasure now rewrites the address an admin acted under at `promoted_by`, `demoted_by`, `assigned_by` and the `initiated_by_email` of a dual-control force transfer, by the same rule as `user_email`.
+  - It also rewrites the invitee's address at `target` of `workspace_invitation_created` rows written before v0.203.0, including rows written before the account existed. A row written while another account held the address stays raw and is counted (`audit_mentions_kept`).
+  - `cli.reprocess_erasures` applies this to accounts erased earlier, and `cli.rekey_erasure_pseudonyms` re-keys the pseudonyms stored at these keys.
+- A recall with no hits wrote no access-event row. It now writes one success row per searched context, for agents and for people ([#3191](https://github.com/kagura-ai/memory-cloud/issues/3191)).
+
+### Notes
+- **Migrations**, five revisions, run in this order by one `alembic upgrade head` (from `f81_3118_resource_rows`). Run them before the new code starts: the new code names the new columns. None rewrites a table, and none locks `users`, `workspaces` or `contexts`.
+  - `f82_3165_mae_people`: adds four nullable columns to `memory_access_events` (metadata only) and widens the CHECK `valid_mae_operation` with `export` (`NOT VALID`) under a brief `ACCESS EXCLUSIVE` lock on that table, within the migration lock timeout; replaces the append-only trigger function so erasure may clear `auth_session_ref`; then validates the CHECK in a transaction of its own under `SHARE UPDATE EXCLUSIVE` (one scan; reads and writes continue).
+  - `f83_3166_ophist_time_idx`: `CREATE INDEX CONCURRENTLY idx_operation_history_time` on `workspace_operation_history (occurred_at, id)`.
+  - `f85_3165_mae_context_idx`: `CREATE INDEX CONCURRENTLY idx_mae_context_occurred` on `memory_access_events (context_id, occurred_at) WHERE context_id IS NOT NULL`.
+  - `f86_3165_mae_user_idx`: `CREATE INDEX CONCURRENTLY idx_mae_user_occurred` on `memory_access_events (user_id, occurred_at)`. `MEMORY_ACCESS_EVENTS_PEOPLE=all` must not be set on a database without it.
+  - `f84_3166_audit_append_only` (runs last, after f86): five triggers and three functions on `audit_logs`, then `workspace_operation_history`, one table per transaction. Creating a trigger takes `SHARE ROW EXCLUSIVE`: reads continue, writers wait at most `KAGURA_MIGRATION_LOCK_TIMEOUT` (default 5 s). On a lock timeout, run the upgrade again. It reads no rows.
+  - The three `CONCURRENTLY` builds take `SHARE UPDATE EXCLUSIVE` on their table (inserts continue), wait for older transactions with no lock timeout, take time linear in the table, and can be re-run (an INVALID leftover is dropped and built again). They do not run offline (`alembic upgrade --sql`).
+- **After the deploy, once**: `python -m src.cli.reprocess_erasures --all` (dry run, read-only), then, if it reports rows to rewrite, `python -m src.cli.reprocess_erasures --all --apply --yes`, for the #3168 fix on accounts erased earlier.
+- **New environment variables**, all keeping the earlier behaviour by default: `REQUIRE_MFA_FOR_PASSWORD=off`, `PASSWORD_LOGIN_ENABLED=true`, `AUDIT_REJECTED_CREDENTIALS=false`, `MEMORY_ACCESS_EVENTS_PEOPLE=off`, `MEMORY_ACCESS_EVENTS_AGENT_READ_LANES=false`, `OPERATION_HISTORY_RETENTION_DAYS=90`, `AUDIT_LOG_RETENTION_DAYS=0`, `AUDIT_RETENTION_PURGES_SUSPENDED=false`, `OPERATION_HISTORY_ALL_WORKSPACES=false`, `AUDIT_READER_TOKEN`, `AUDIT_READER_TOKEN_PREVIOUS`, `AUDIT_READER_ALLOWED_CIDRS` and `AUDIT_STDOUT_MIRROR` (all four empty). Set each the same way on every API process.
+- **Startup refusals**:
+  - `MEMORY_ACCESS_EVENTS_PEOPLE` other than `off`, or any `AUDIT_STDOUT_MIRROR` trail, while `AUDIT_HMAC_KEY` is a shipped placeholder, in every environment.
+  - An unknown `AUDIT_STDOUT_MIRROR` trail name; a blank, unknown or differently cased `REQUIRE_MFA_FOR_PASSWORD` or `MEMORY_ACCESS_EVENTS_PEOPLE`.
+  - `AUDIT_LOG_RETENTION_DAYS` from 1 to 89, or `OPERATION_HISTORY_RETENTION_DAYS` outside 30 to 36500.
+  - An audit reader token with a blank or comma; under `ENVIRONMENT=production`, one shorter than 32 characters, a placeholder, or equal to another service credential; a malformed `AUDIT_READER_ALLOWED_CIDRS` range.
+- **Rollback**:
+  - A code rollback to v0.203.0 with the schema left at `f84_3166_audit_append_only` is safe: v0.203.0 ignores the new columns and indexes, and its writers, erasure and purges fit the triggers.
+  - v0.203.0 ignores every new variable. The second-step requirement and the password switch stop applying, and a retention hold or a history retention above 90 days is lifted: v0.203.0's purges delete operation history older than 90 days and `sync.*` audit rows older than 90 days at their next run. Export what a hold protects before rolling back.
+  - v0.203.0's `GET /api/v1/admin/audit-logs` does not list the new actions (`sign_in_*`, `access_events_read`, ...); the rows stay in the table.
+  - No downgrade drops data. `alembic downgrade f81_3118_resource_rows` drops the triggers of f84 (each drop takes `ACCESS EXCLUSIVE` on its table, readers too, for at most the lock timeout and then until the step commits), drops the three indexes concurrently, and restores f82's trigger function. f82's downgrade keeps the four new columns and their data, and keeps the wider CHECK when an `export` row exists.
+
 ## [v0.203.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.203.0) — 2026-12-14
 
 A passkey can finish a password sign-in, every audit-log action is readable through the admin API, every MCP tool error is logged, and the source of a Microsoft 365 Copilot app package is in the repository.

@@ -492,8 +492,8 @@ account id and clears the session hash.
   else the workspace an MCP connection is bound to (URL, key or default
   context), else the account's current workspace. An account that is a member
   of several workspaces and refuses an id of workspace B while its scope is A
-  is recorded in A (with the id it sent, which a later reader route shows only
-  to system admins).
+  is recorded in A (with the id it sent, which only the system-admin reader,
+  `GET /api/v1/admin/access-events`, shows).
 - **Growth.** Deny rows cannot be deleted (the table is append-only), so they
   are capped at 60 per account per minute and API process; the cap is per
   process, so the effective cap is that times the number of API workers. Before
@@ -533,7 +533,9 @@ agent-lane addendum in
 rows carry no query hash, so this setting does not require a non-default
 `AUDIT_HMAC_KEY` (the people levels do).
 
-Rows are read with SQL until the reader routes land; see
+Workspace owners and admins read the rows with
+`GET /api/v1/workspaces/{workspace_id}/access-events`, system admins with
+`GET /api/v1/admin/access-events`; see
 [Audit trails](ops/audit-trails.md#memory_access_events).
 
 ## Frontend Environment Variables
