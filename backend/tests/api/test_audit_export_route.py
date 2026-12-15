@@ -255,6 +255,7 @@ def test_a_third_concurrent_export_is_429(client, settings_for, service, monkeyp
     response = client.get(URL, params=QUERY)
     assert response.status_code == 429, response.text
     assert response.json()["error"] == "RATE-001"
+    assert response.headers["Retry-After"] == str(route.RETRY_AFTER_SECONDS)
     assert service.opened == 0
     monkeypatch.setattr(route._slots, "used", 0)
 

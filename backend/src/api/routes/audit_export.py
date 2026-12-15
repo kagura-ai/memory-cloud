@@ -53,6 +53,22 @@ EXPORT_SLOTS = 2
 RETRY_AFTER_SECONDS = 30
 
 
+class _ExportsBusyError(RateLimitError):
+    """Both export slots are taken (429 RATE-001 with a ``Retry-After`` header).
+
+    The global handler sends only ``response_headers``; ``details.retry_after``
+    in the body alone would not reach a client that backs off on the header.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Too many audit exports are running; retry later",
+            retry_after=RETRY_AFTER_SECONDS,
+            reason="audit_export_concurrency",
+        )
+        self.response_headers = {"Retry-After": str(RETRY_AFTER_SECONDS)}
+
+
 class _Slots:
     """A count of running exports (one event loop per process, no awaits inside)."""
 
@@ -62,11 +78,7 @@ class _Slots:
 
     def take(self) -> _Permit:
         if self.used >= self.size:
-            raise RateLimitError(
-                "Too many audit exports are running; retry later",
-                retry_after=RETRY_AFTER_SECONDS,
-                reason="audit_export_concurrency",
-            )
+            raise _ExportsBusyError()
         self.used += 1
         return _Permit(self)
 
