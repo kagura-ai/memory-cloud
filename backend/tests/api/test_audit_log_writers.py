@@ -29,7 +29,15 @@ from typing import get_args
 import pytest
 
 from models.sync_activity import SyncActivityAction
-from services.audit_log_catalog import AUDIT_ACTIONS, EXCLUDED_ACTIONS
+from services.audit_log_catalog import (
+    AUDIT_ACTIONS,
+    CREDENTIAL_REJECTED_ACTION,
+    EXCLUDED_ACTIONS,
+    OAUTH_TOKEN_ISSUED_ACTION,
+    SIGN_IN_FAILED_ACTION,
+    SIGN_IN_LOCKED_ACTION,
+    SIGN_IN_SUCCEEDED_ACTION,
+)
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 _FUNC = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -42,6 +50,17 @@ REVIEWED_SITES: dict[tuple[str, str], frozenset[str]] = {
     # (``"sync.management." + action``); it raises ``ValueError`` for any
     # action outside ``sync_audit.ACTIONS`` before it writes.
     ("services.sync_audit", "add_audit"): frozenset(get_args(SyncActivityAction)),
+    # ``_row(action=...)`` writes every sign-in row; its callers pass one of the
+    # five sign-in action constants (#3164), carried on a queued attempt.
+    ("services.sign_in_records", "_row"): frozenset(
+        {
+            SIGN_IN_SUCCEEDED_ACTION,
+            SIGN_IN_FAILED_ACTION,
+            SIGN_IN_LOCKED_ACTION,
+            OAUTH_TOKEN_ISSUED_ACTION,
+            CREDENTIAL_REJECTED_ACTION,
+        }
+    ),
 }
 
 
