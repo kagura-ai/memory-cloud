@@ -24,7 +24,11 @@ from models.auth import AuditLog
 from models.memory_access_event import MAE_METADATA_KEYS, MemoryAccessEvent
 from models.operation_history import OperationHistory
 from services import audit_envelope as env
-from services.audit_log_catalog import AUDIT_ACTIONS, AUDIT_EXPORT_READ_ACTION
+from services.audit_log_catalog import (
+    ACCESS_EVENTS_READ_ACTION,
+    AUDIT_ACTIONS,
+    AUDIT_EXPORT_READ_ACTION,
+)
 from utils.hashing import hmac_sha256_hex
 
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -227,6 +231,31 @@ class TestAllowLists:
 
     def test_access_event_metadata_kinds(self) -> None:
         assert set(MAE_METADATA_KEYS.values()) <= env.KINDS
+
+    def test_access_events_read_exports_no_user_filter_hash(self) -> None:
+        """#3165: the reader's own audit row keeps the keyed hash of its
+        ``user_id`` filter for operator SQL; the export carries the boolean only."""
+        event = env.audit_log_event(
+            audit_row(
+                action=ACCESS_EVENTS_READ_ACTION,
+                resource="memory_access_events",
+                user_metadata={
+                    "workspace_id": "11111111-1111-1111-1111-111111111111",
+                    "operation": "recall",
+                    "surface": "mcp",
+                    "since": "2026-12-01T00:00:00Z",
+                    "until": "2026-12-08T00:00:00Z",
+                    "limit": 50,
+                    "count": 3,
+                    "cursor_set": False,
+                    "user_id_filter": True,
+                    "user_id_filter_hash": "0123456789abcdef0123456789abcdef",
+                },
+            )
+        )
+        assert "0123456789abcdef0123456789abcdef" not in line(event)
+        assert "user_id_filter_hash" not in env.ENVELOPE_METADATA_KEYS[ACCESS_EVENTS_READ_ACTION]
+        assert event["category"] == "audit_read"
 
     def test_export_read_action_is_in_the_catalog(self) -> None:
         spec = AUDIT_ACTIONS[AUDIT_EXPORT_READ_ACTION]

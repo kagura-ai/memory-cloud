@@ -67,6 +67,9 @@ CONTEXT_EXPORTED_ACTION = "context_exported"
 INVITATION_ACCEPTED_ACTION = "workspace_invitation_accepted"
 # Each read of ``GET /admin/audit-logs``: the filters, never the rows.
 AUDIT_LOG_READ_ACTION = "audit_log_read"
+# Each read of the access-event readers (#3165): ``GET /admin/access-events``
+# and ``GET /workspaces/{id}/access-events``. The filters, never the rows.
+ACCESS_EVENTS_READ_ACTION = "access_events_read"
 # Each export of an audit trail that disclosed rows (#3166, the
 # ``audit_export`` CLI): the window and filters, never the rows.
 AUDIT_EXPORT_READ_ACTION = "audit_export_read"
@@ -454,6 +457,30 @@ AUDIT_ACTIONS: dict[str, AuditActionSpec] = {
         "limit",
         "before_id",
         "count",
+    ),
+    # The non-personal filter values (ids, enum values, the window, the page)
+    # and, for the filters that can identify a person or a credential, only
+    # whether they were given. ``user_id_filter_hash`` (a keyed hash of the
+    # ``user_id`` filter, for operator SQL) is not answered.
+    ACCESS_EVENTS_READ_ACTION: _spec(
+        "audit_read",
+        "workspace_id",
+        "context_id",
+        "memory_id",
+        "agent_id",
+        "operation",
+        "outcome",
+        "principal_type",
+        "surface",
+        "since",
+        "until",
+        "limit",
+        "cursor_set",
+        "count",
+        "user_id_filter",
+        "credential_id_filter",
+        "client_id_filter",
+        "auth_session_ref_filter",
     ),
     # ``to`` is the settled end of the window actually exported; ``via`` is
     # the principal's kind (``cli``, later ``session``, ``operator`` or
