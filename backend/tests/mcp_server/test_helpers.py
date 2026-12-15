@@ -1,5 +1,6 @@
 """Tests for MCP tool helper functions."""
 
+import asyncio
 import json
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -14,6 +15,9 @@ from mcp_server.tools._helpers import (
     _resolve_context_id,
     _success_response,
     _validate_memory_id,
+    deferred_tool_usage,
+    reset_mcp_charge_workspace,
+    set_mcp_charge_workspace,
 )
 
 
@@ -230,3 +234,160 @@ class TestLogToolUsageAttribution:
 
         log_usage_mock.assert_awaited_once()
         session.add.assert_not_called()
+
+
+class TestDeferredToolUsage:
+    """#3190: inside a tool call the usage row is written after the handler
+    returns, so the call never holds its handler's connection while it waits
+    for the logging one."""
+
+    def _fake_db_env(self):
+        session = AsyncMock()
+        session.add = MagicMock()
+        opened: list[AsyncMock] = []
+
+        async def fake_get_db():
+            opened.append(session)
+            yield session
+
+        return session, opened, fake_get_db
+
+    @pytest.mark.asyncio
+    async def test_row_waits_for_the_end_of_the_call(self):
+        _, opened, fake_get_db = self._fake_db_env()
+        log_usage_mock = AsyncMock(return_value=True)
+        ctx = uuid4()
+
+        with (
+            patch("db.base.get_db", new=fake_get_db),
+            patch("utils.usage_logger.log_usage", new=log_usage_mock),
+        ):
+            async with deferred_tool_usage():
+                await _log_tool_usage(AsyncMock(), "user-1", "list", time.time(), 200, ctx, None)
+                # Still in the handler: no second session, no row.
+                assert opened == []
+                log_usage_mock.assert_not_awaited()
+
+        assert len(opened) == 1
+        log_usage_mock.assert_awaited_once()
+        kwargs = log_usage_mock.await_args.kwargs
+        assert kwargs["endpoint"] == "mcp:list"
+        assert kwargs["status_code"] == 200
+        assert kwargs["context_id"] == str(ctx)
+
+    @pytest.mark.asyncio
+    async def test_values_are_fixed_when_logged(self):
+        """The charged workspace is reset when the call ends; the deferred row
+        keeps the one in effect when the handler logged, and its latency."""
+        _, _, fake_get_db = self._fake_db_env()
+        log_usage_mock = AsyncMock(return_value=True)
+        charged = uuid4()
+
+        with (
+            patch("db.base.get_db", new=fake_get_db),
+            patch("utils.usage_logger.log_usage", new=log_usage_mock),
+        ):
+            async with deferred_tool_usage():
+                token = set_mcp_charge_workspace(charged)
+                try:
+                    await _log_tool_usage(
+                        AsyncMock(), "user-1", "list", time.time() - 2.0, 200, None, uuid4()
+                    )
+                finally:
+                    reset_mcp_charge_workspace(token)
+                await asyncio.sleep(0.5)
+
+        kwargs = log_usage_mock.await_args.kwargs
+        assert kwargs["workspace_id"] == str(charged)
+        assert 2000 <= kwargs["response_time_ms"] < 2500
+
+    @pytest.mark.asyncio
+    async def test_rows_written_when_the_call_raises(self):
+        session, opened, fake_get_db = self._fake_db_env()
+        log_usage_mock = AsyncMock(return_value=True)
+
+        with (
+            patch("db.base.get_db", new=fake_get_db),
+            patch("utils.usage_logger.log_usage", new=log_usage_mock),
+            pytest.raises(RuntimeError),
+        ):
+            async with deferred_tool_usage():
+                await _log_tool_usage(AsyncMock(), "user-1", "list", time.time(), 500)
+                await _log_tool_usage(AsyncMock(), "user-1", "list", time.time(), 200)
+                raise RuntimeError("handler failed")
+
+        # Both rows, on one session.
+        assert len(opened) == 1
+        assert [c.kwargs["status_code"] for c in log_usage_mock.await_args_list] == [500, 200]
+
+    @pytest.mark.asyncio
+    async def test_one_failed_row_does_not_drop_the_next(self):
+        session, _, fake_get_db = self._fake_db_env()
+        log_usage_mock = AsyncMock(side_effect=[RuntimeError("boom"), True])
+
+        with (
+            patch("db.base.get_db", new=fake_get_db),
+            patch("utils.usage_logger.log_usage", new=log_usage_mock),
+        ):
+            async with deferred_tool_usage():
+                await _log_tool_usage(AsyncMock(), "user-1", "a", time.time(), 200)
+                await _log_tool_usage(AsyncMock(), "user-1", "b", time.time(), 200)
+
+        assert log_usage_mock.await_count == 2
+        session.rollback.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_child_task_rows_join_the_call(self):
+        """``execute_with_timeout`` runs handler work in a child task on
+        Python 3.11; its rows still wait for the end of the call."""
+        _, opened, fake_get_db = self._fake_db_env()
+        log_usage_mock = AsyncMock(return_value=True)
+
+        with (
+            patch("db.base.get_db", new=fake_get_db),
+            patch("utils.usage_logger.log_usage", new=log_usage_mock),
+        ):
+            async with deferred_tool_usage():
+                await asyncio.create_task(
+                    _log_tool_usage(AsyncMock(), "user-1", "list", time.time(), 200)
+                )
+                assert opened == []
+
+        log_usage_mock.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_row_after_the_call_is_written_at_once(self):
+        """A task the handler left running logs after the call ended: written
+        at once rather than into a list nobody writes any more."""
+        _, opened, fake_get_db = self._fake_db_env()
+        log_usage_mock = AsyncMock(return_value=True)
+        release = asyncio.Event()
+
+        async def late() -> None:
+            await release.wait()
+            await _log_tool_usage(AsyncMock(), "user-1", "late", time.time(), 200)
+
+        with (
+            patch("db.base.get_db", new=fake_get_db),
+            patch("utils.usage_logger.log_usage", new=log_usage_mock),
+        ):
+            async with deferred_tool_usage():
+                task = asyncio.create_task(late())
+            release.set()
+            await task
+
+        assert len(opened) == 1
+        assert log_usage_mock.await_args.kwargs["endpoint"] == "mcp:late"
+
+    @pytest.mark.asyncio
+    async def test_outside_a_call_written_at_once(self):
+        _, opened, fake_get_db = self._fake_db_env()
+        log_usage_mock = AsyncMock(return_value=True)
+
+        with (
+            patch("db.base.get_db", new=fake_get_db),
+            patch("utils.usage_logger.log_usage", new=log_usage_mock),
+        ):
+            await _log_tool_usage(AsyncMock(), "user-1", "list", time.time(), 200)
+            assert len(opened) == 1
+            log_usage_mock.assert_awaited_once()
