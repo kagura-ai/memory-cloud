@@ -323,6 +323,8 @@ class WorkspaceService:
         # Lazy import: permission_service imports WorkspaceService at module level.
         from services.permission_service import ORG_ROLE_WEIGHTS
 
+        # Set once the row is read: the error line below names the account (#3202).
+        account_id: int | None = None
         try:
             # Single query: fetch user with optional active workspace via LEFT JOIN
             ws_alias = aliased(Workspace)
@@ -433,7 +435,7 @@ class WorkspaceService:
             return None
 
         except Exception as e:
-            logger.error(f"Failed to ensure personal workspace: {e}")
+            logger.error(f"Failed to ensure personal workspace for account={account_id}: {e}")
             await self.db.rollback()
             return None
 
