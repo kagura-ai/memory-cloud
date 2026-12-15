@@ -377,6 +377,7 @@ async def test_the_reader_token_pages_the_operation_history_of_one_workspace(
         "/api/v1/workspaces/00000000-0000-4000-8000-000000000001/access-events",
         "/api/v1/workspaces",
         "/api/v1/contexts",
+        "/api/v1/me/sign-ins",
     ],
 )
 async def test_the_reader_token_is_refused_on_every_other_route(
