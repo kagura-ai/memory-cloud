@@ -5934,6 +5934,8 @@ class MemoryService:
         timings: RecallTimings | None = None,
         user_id: str | None = None,
         context_count: int = 1,
+        workspace_id: UUID | None = None,
+        searched_context_ids: list[UUID] | None = None,
     ) -> RecallResponse:
         """Build the zero-candidate ``recall()`` response.
 
@@ -5952,8 +5954,14 @@ class MemoryService:
                 ``recall_completed`` line is logged here with ``results=0``
                 (an empty page is still one recall, and a cold embedding or
                 a wide full-text scan that found nothing is still a tail).
-            user_id: Caller, for that log line.
+            user_id: Caller, for that log line and the access-event row.
             context_count: Contexts the recall spanned, for that log line.
+            workspace_id: #3165 the recall's (#708-aware) workspace: the
+                access-event success row is written there with
+                ``result_count=0``, as :meth:`_recall_finalize` writes it for a
+                recall with results. None writes no row.
+            searched_context_ids: #3165 the contexts of a cross-context recall
+                (one row each, as for a recall with results), or None.
 
         Returns:
             An empty RecallResponse carrying the full empty-recall contract.
@@ -5978,6 +5986,30 @@ class MemoryService:
             degraded=(degradation or {}).get("degraded"),
             degraded_reason=(degradation or {}).get("reason"),
         )
+        # #3165: a recall that found nothing is still one recall: its success
+        # row (result_count 0, one per searched context) as _recall_finalize
+        # writes it, so a probe that matched nothing is on the trail too.
+        if workspace_id is not None:
+            from services.memory_access_event_writer import emit_memory_access_event
+
+            first, more = _recall_audit_rows(
+                [],
+                {},
+                current_context_id=context_id,
+                searched_context_ids=searched_context_ids,
+                binding_row_filtered=0,
+            )
+            await emit_memory_access_event(
+                operation="recall",
+                outcome="success",
+                workspace_id=workspace_id,
+                user_id=user_id,
+                context_id=context_id,
+                result_count=0,
+                query=request.query,
+                extra_metadata=first.event_metadata,
+                more_contexts=more,
+            )
         if timings is not None:
             self._log_recall_completed(
                 timings,
@@ -7600,6 +7632,8 @@ class MemoryService:
                     timings=timings,
                     user_id=user_id,
                     context_count=context_count,
+                    workspace_id=effective_workspace_id,
+                    searched_context_ids=context_ids,
                 )
             )
 
@@ -7729,6 +7763,8 @@ class MemoryService:
                     timings=timings,
                     user_id=user_id,
                     context_count=context_count,
+                    workspace_id=effective_workspace_id,
+                    searched_context_ids=context_ids,
                 )
             )
 
