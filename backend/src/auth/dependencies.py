@@ -224,6 +224,9 @@ async def require_admin(
             logger.warning(
                 "unauthorized_admin_access",
                 user_role=user.get("role"),
+                # #3202: the route template, not the URL path: an admin path
+                # can carry a user_id, which is an OAuth account's IdP sub.
+                route=getattr(request.scope.get("route"), "path", None),
             )
             raise HTTPException(status_code=403, detail="Admin role required")
         return user
