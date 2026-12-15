@@ -6970,32 +6970,33 @@ class MemoryService:
         edge_threshold: float | None = None
         edge_dims = next((len(e) for e in embedding_map.values() if e), None)
         if edge_dims and current_context_id is not None:
-            # Resolve in an ISOLATED session: a transient DB error here
-            # must not abort the Hebbian session's transaction (which
-            # still has the neural graph writes below to commit). The lookup
-            # is READ-ONLY (get_by_context, never create_or_get) so the
-            # recall hot path never writes a config row. Missing config
-            # or any failure leaves edge_threshold=None → the gate falls
-            # back to the absolute config value in the gating calls.
-            from db.base import get_db
+            # Resolve under a SAVEPOINT of the Hebbian session: a transient
+            # DB error here rolls back to it and must not abort the
+            # transaction (which still has the neural graph writes below to
+            # commit). Not a session of its own (#3190): ``graph_db`` holds
+            # its connection here, and waiting for a second one while holding
+            # it starves the pool under concurrent recalls. The lookup is
+            # READ-ONLY (get_by_context, never create_or_get) so the recall
+            # hot path never writes a config row. Missing config or any
+            # failure leaves edge_threshold=None → the gate falls back to the
+            # absolute config value in the gating calls.
             from neural.calibration import resolve_edge_threshold
             from repositories.config_repository import (
                 ContextSearchConfigRepository,
             )
 
             try:
-                async for edge_db in get_db():
-                    ctx_search_cfg = await ContextSearchConfigRepository(edge_db).get_by_context(
+                async with graph_db.begin_nested():
+                    ctx_search_cfg = await ContextSearchConfigRepository(graph_db).get_by_context(
                         current_context_id
                     )
                     if ctx_search_cfg is not None:
                         edge_threshold = await resolve_edge_threshold(
-                            db=edge_db,
+                            db=graph_db,
                             config=config,
                             model_name=ctx_search_cfg.embedding_model,
                             dimensions=edge_dims,
                         )
-                    break
             except Exception:  # noqa: BLE001 — best-effort; never break recall
                 logger.debug("edge_threshold_resolve_failed", exc_info=True)
                 edge_threshold = None

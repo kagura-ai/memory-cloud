@@ -3825,3 +3825,75 @@ class TestFlooredUnscoredRerankCandidates:
         ids = [r["id"] for r in out[:3]]
         activations = [captured[str(memories[i].id)] for i in ids]
         assert activations == pytest.approx([0.6, 0.3, 0.3])
+
+    @pytest.mark.asyncio
+    async def test_edge_threshold_read_on_the_graph_session(self):
+        """#3190: the edge-gate threshold is read under a SAVEPOINT of the
+        learning session, never on a second pooled connection while that
+        session holds its own."""
+        from neural.config import NeuralMemoryConfig
+
+        out, memories = await self._reranked_pool()
+        opened: list[str] = []
+        seen: list[object] = []
+
+        class _Stop(Exception):
+            pass
+
+        async def recording_get_db():
+            opened.append("get_db")
+            yield MagicMock()
+
+        def record_activation(user_id, activated_nodes, **kwargs):
+            raise _Stop
+
+        class _Repo:
+            def __init__(self, db):
+                seen.append(db)
+
+            async def get_by_context(self, context_id):
+                return SimpleNamespace(embedding_model="m")
+
+        tracker = MagicMock()
+        tracker.load_from_redis = AsyncMock()
+        tracker.record_activation = record_activation
+        graph_repo = MagicMock()
+        graph_repo.get_or_create = AsyncMock()
+        graph_db = MagicMock()
+        savepoint = MagicMock()
+        savepoint.__aenter__ = AsyncMock(return_value=savepoint)
+        savepoint.__aexit__ = AsyncMock(return_value=False)
+        graph_db.begin_nested = MagicMock(return_value=savepoint)
+        resolve = AsyncMock(return_value=0.42)
+        with (
+            patch(
+                "services.memory_service.try_lock_graph_learning",
+                AsyncMock(return_value=True),
+            ),
+            patch(
+                "neural.config.NeuralMemoryConfig.from_db",
+                AsyncMock(return_value=NeuralMemoryConfig()),
+            ),
+            patch("repositories.graph.GraphRepository", return_value=graph_repo),
+            patch("services.graph_service.GraphService"),
+            patch("neural.hebbian.HebbianLearner"),
+            patch("db.base.get_db", recording_get_db),
+            patch("repositories.config_repository.ContextSearchConfigRepository", _Repo),
+            patch("neural.calibration.resolve_edge_threshold", resolve),
+            patch("neural.co_activation.CoActivationTracker", return_value=tracker),
+            pytest.raises(_Stop),
+        ):
+            await MemoryService(MagicMock())._recall_learn_on_session(
+                graph_db,
+                RecallRequest(query="q", k=4),
+                out,
+                memories,
+                user_id="u",
+                current_context_id=uuid4(),
+                effective_workspace_id=uuid4(),
+            )
+
+        assert opened == []
+        assert seen == [graph_db]
+        graph_db.begin_nested.assert_called_once()
+        assert resolve.await_args.kwargs["db"] is graph_db
