@@ -18,9 +18,9 @@ keeps its table and keyboard focus; a failed authorization check clears its data
 Operation history records changes. Access events (`memory_access_events`, see
 [Audit trails](../ops/audit-trails.md#memory_access_events)) record the reads,
 searches, refused operations and context exports of agents. For people they
-record only refused operations and context exports, and only when the deployment
-sets `MEMORY_ACCESS_EVENTS_PEOPLE=denies`. A person's reads and searches are not
-recorded.
+record what the deployment's `MEMORY_ACCESS_EVENTS_PEOPLE` sets: nothing (`off`,
+the default), refused operations and context exports (`denies`), or every read,
+search and change (`all`).
 
 ## Recorded changes
 

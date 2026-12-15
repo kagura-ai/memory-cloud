@@ -41,6 +41,7 @@ from mcp_server.tools._helpers import (
     execute_with_timeout,
     get_mcp_key_workspace_scope,
     get_mcp_tool_view_query,
+    lane_row,
 )
 from mcp_server.tools._profiles import is_google_view, not_listed_reason
 from mcp_server.tools._reference_adoption import mark_first_read, unmark_read
@@ -898,6 +899,14 @@ async def handle_recall_upcoming(
             await _log_tool_usage(
                 db, user_id, "recall_upcoming", start_time, 200, current_context_id, workspace_id
             )
+            # #3165 (§4.3): the lane's access-event row.
+            from services.memory_access_event_writer import emit_read_success
+
+            await emit_read_success(
+                "recall_upcoming",
+                user_id=user_id,
+                **lane_row(current_context, len(results), start_time),
+            )
             return [
                 TextContent(
                     type="text",
@@ -992,6 +1001,14 @@ async def handle_recall_nearby(
                 results = omit_field_to_fit(results, "details", _DETAILS_RESULTS_BUDGET)
             await _log_tool_usage(
                 db, user_id, "recall_nearby", start_time, 200, current_context_id, workspace_id
+            )
+            # #3165 (§4.3): the lane's access-event row.
+            from services.memory_access_event_writer import emit_read_success
+
+            await emit_read_success(
+                "recall_nearby",
+                user_id=user_id,
+                **lane_row(current_context, len(results), start_time),
             )
             return [
                 TextContent(

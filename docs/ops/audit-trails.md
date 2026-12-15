@@ -17,7 +17,7 @@ JSON lines, from the command line or over HTTP). This is not a certified audit r
 |---|---|---|---|---|
 | `audit_logs` | Admin actions, sign-up decisions, sign-ins and OAuth token issuance, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log and of the access events | A system admin, `GET /api/v1/admin/audit-logs`; an account owner, their own sign-ins (`GET /api/v1/me/sign-ins`); every trail is also exported by operators ([Export](#export)) | Without limit by default (`AUDIT_LOG_RETENTION_DAYS`); sync activity 90 days | Account erasure (pseudonyms), the sync prune, the retention purge when set |
 | `workspace_operation_history` | Changes to memories, contexts, members, credentials, integrations and Sleep runs, with changed field names only | A workspace owner or admin, in a browser session, on a plan with `operation_history` (every plan with `OPERATION_HISTORY_ALL_WORKSPACES`) | 90 days by default (`OPERATION_HISTORY_RETENTION_DAYS`), plus a per-workspace add-on | Account erasure (pseudonyms), the daily retention purge |
-| `memory_access_events` | Memory operations of requests made with an agent-bound API key; with `MEMORY_ACCESS_EVENTS_PEOPLE=denies`, also refused operations and context exports by people | A workspace owner or admin (their workspace, private contexts only their own), `GET /api/v1/workspaces/{id}/access-events`; a system admin (every workspace), `GET /api/v1/admin/access-events` | Without limit | Account erasure, on five columns only |
+| `memory_access_events` | Memory operations of requests made with an agent-bound API key; with `MEMORY_ACCESS_EVENTS_PEOPLE`, also people's refused operations and exports (`denies`) or all their memory operations (`all`) | A workspace owner or admin (their workspace, private contexts only their own), `GET /api/v1/workspaces/{id}/access-events`; a system admin (every workspace), `GET /api/v1/admin/access-events` | Without limit | Account erasure, on five columns only |
 
 ## `audit_logs`
 
@@ -255,9 +255,13 @@ salted pseudonym.
 One row per memory operation of a request made with an agent-bound API key: the
 account, principal type, the API key prefix (from v0.203.0; rows written before
 have none), agent, workspace, context, operation, outcome, policy decision and a
-keyed hash of the query, never the query text. Nine operations write success
-rows; `explore`, `list`, `changes_since`, `recall_upcoming` and `recall_nearby`
-write deny rows only. Every completed context export writes an `export` row.
+keyed hash of the query, never the query text. Ten operations write success
+rows for agents at every setting; `explore`, `list`, `changes_since`,
+`recall_upcoming`, `recall_nearby` and the session `bootstrap` (with the REST
+list and graph) write their success rows only with
+`MEMORY_ACCESS_EVENTS_AGENT_READ_LANES=true` (default `false`), and deny rows
+always. Every completed context export writes an `export` row. A recall over
+several contexts writes one row per context.
 
 **People** (requests made with a session, an OAuth token or a key without an
 agent, #3165) are recorded at the level `MEMORY_ACCESS_EVENTS_PEOPLE` sets:
@@ -266,6 +270,15 @@ agent, #3165) are recorded at the level `MEMORY_ACCESS_EVENTS_PEOPLE` sets:
 |---|---|
 | `off` (default) | Nothing |
 | `denies` | Every refused operation, and every completed context export |
+| `all` | Every memory operation, reads and writes, and every refusal |
+
+The read lanes write counts, never id lists: `lane` in `event_metadata` names the
+handler (`memory_list`, `memory_list_all`, `graph`, `session_bootstrap`), the REST
+list's `has_q` says a summary filter was given (its text is never stored), and a
+session start carries the counts of its components. The REST list without a context
+writes one row per context of its page, in that context's workspace, so a private
+context or another workspace is never counted in a row of the caller's current
+workspace. A recall that finds nothing writes its row too, with `result_count` 0.
 
 A refused request writes one row, for people and agents alike: the operation,
 `outcome="denied"`, the ids the caller sent (`requested_memory_id` or

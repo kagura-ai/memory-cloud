@@ -1192,3 +1192,20 @@ async def _log_tool_usage(
                 await log_db.commit()
     except Exception as e:
         logger.warning("tool_usage_log_failed: tool=%s error=%s", tool_name, str(e))
+
+
+def lane_row(context: Any, count: int, start: float) -> dict[str, Any]:
+    """The fields of a read lane's access-event row (#3165, §4.3).
+
+    For :func:`services.memory_access_event_writer.emit_read_success`: the
+    context's workspace and privacy, the number of items returned and the
+    latency since ``start`` (``time.time()``). Read lanes return summaries,
+    so the row holds a count, never ids.
+    """
+    return {
+        "workspace_id": context.workspace_id,
+        "context_id": context.id,
+        "context_private": bool(context.is_private),
+        "result_count": count,
+        "latency_ms": int((time.time() - start) * 1000),
+    }
