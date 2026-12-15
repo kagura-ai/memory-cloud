@@ -174,7 +174,7 @@ def operator_address(actor: str | None) -> str | None:
     return value.casefold() or None
 
 
-def _credential_digest(value: str) -> bytes:
+def credential_digest(value: str) -> bytes:
     # Digests of bytes: hmac.compare_digest raises on non-ASCII str, and a
     # header byte >= 0x80 arrives as one (latin-1). Same length both sides.
     return hashlib.sha256(value.encode("utf-8", "surrogatepass")).digest()
@@ -196,10 +196,10 @@ def verify_service_credential(authorization: str | None) -> int:
         raise SystemAdminNotConfiguredError()
     if authorization is None or not authorization.startswith(_BEARER_PREFIX):
         raise SystemAdminCredentialError()
-    presented = _credential_digest(authorization[len(_BEARER_PREFIX) :])
+    presented = credential_digest(authorization[len(_BEARER_PREFIX) :])
     matched: int | None = None
     for slot, candidate in enumerate((current, *settings.system_admin_service_previous_tokens)):
-        if hmac.compare_digest(presented, _credential_digest(candidate)) and matched is None:
+        if hmac.compare_digest(presented, credential_digest(candidate)) and matched is None:
             matched = slot
     if matched is None:
         raise SystemAdminCredentialError()

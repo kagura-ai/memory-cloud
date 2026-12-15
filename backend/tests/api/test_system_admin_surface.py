@@ -163,6 +163,38 @@ def test_own_account_routes_are_behind_the_gate_too():
     assert OWN_ACCOUNT_ROUTES <= ADMIN_SURFACE
 
 
+# #3166: routes that admit a system admin of this mode OR the audit reader
+# token. They call ``require_admin`` directly (after the token check), so they
+# are not in ``ADMIN_SURFACE``; ``tests/api/test_audit_export_route.py`` pins
+# their auth matrix in every mode. The token must reach nothing else.
+ADMIN_OR_READER_SURFACE = frozenset({("GET", "/api/v1/audit/export")})
+
+
+def test_the_admin_or_reader_surface_is_pinned():
+    from auth.audit_reader import routes_behind_audit_export_gate
+
+    found = {
+        (method, context.path)
+        for context in routes_behind_audit_export_gate(app)
+        for method in context.methods - {"HEAD", "OPTIONS"}
+    }
+    assert found == ADMIN_OR_READER_SURFACE
+    assert not found & ADMIN_SURFACE
+
+
+@pytest.mark.parametrize("caller", ["admin_session", "api_key", "anonymous"])
+def test_off_without_a_reader_token_hides_the_reader_surface_too(client, settings_for, caller):
+    settings_for("off")
+    principal = ADMIN_SESSION if caller == "admin_session" else None
+    headers = {"Authorization": "Bearer kagura_" + "a" * 40} if caller == "api_key" else {}
+    _as(principal)
+    expected = _unknown_path_404(client)
+    for method, path in sorted(ADMIN_OR_READER_SURFACE):
+        response = client.request(method, path, headers=headers)
+        assert response.status_code == 404, response.text
+        assert response.json() == expected
+
+
 @pytest.fixture
 def settings_for(monkeypatch):
     def _apply(mode: str, **values: str) -> None:
@@ -172,6 +204,9 @@ def settings_for(monkeypatch):
             "system_admin_service_token": "",
             "system_admin_service_token_previous": "",
             "system_admin_service_allowed_cidrs": "",
+            "audit_reader_token": "",
+            "audit_reader_token_previous": "",
+            "audit_reader_allowed_cidrs": "",
         }
         defaults.update(values)
         for field, value in defaults.items():

@@ -48,6 +48,8 @@ ROUTER_DEFAULTS: dict[str, str] = {
     "admin_sleep": NOT_APPLICABLE,
     "announcement_emails": NOT_APPLICABLE,  # #2761: the caller's own consent; public unsubscribe
     "api_keys": NOT_APPLICABLE,
+    # #3166: deployment-wide audit export for operators (identifiers, no memory content)
+    "audit_export": NOT_APPLICABLE,
     "auth": NOT_APPLICABLE,
     "beta_invites": NOT_APPLICABLE,
     "billing_handoff": NOT_APPLICABLE,

@@ -368,7 +368,18 @@ def client_in_networks(
     or an unparsable one is outside. Shared by the observability API and the
     ``service`` system-admin surface (#2767).
     """
-    host = request.client.host if request.client else None
+    return host_in_networks(request.client.host if request.client else None, networks)
+
+
+def host_in_networks(
+    host: str | None,
+    networks: Sequence[ipaddress.IPv4Network | ipaddress.IPv6Network],
+) -> bool:
+    """Whether a client address (``request.client.host``) is inside one of ``networks``.
+
+    No address or an unparsable one is outside; an IPv4-mapped IPv6 address
+    counts as its IPv4 address.
+    """
     if not host:
         return False
     try:

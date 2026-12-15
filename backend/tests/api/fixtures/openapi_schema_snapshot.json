@@ -23353,6 +23353,146 @@
         ]
       }
     },
+    "/api/v1/audit/export": {
+      "get": {
+        "operationId": "export_audit_trail_api_v1_audit_export_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "trail",
+            "required": true,
+            "schema": {
+              "enum": [
+                "audit_logs",
+                "operation_history",
+                "access_events"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "admin",
+                      "signup",
+                      "account",
+                      "account_security",
+                      "workspace",
+                      "workspace_membership",
+                      "credentials",
+                      "agent_registry",
+                      "public_mcp",
+                      "sync",
+                      "feedback",
+                      "export",
+                      "audit_read",
+                      "sign_in"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_rows",
+            "required": false,
+            "schema": {
+              "default": 10000,
+              "maximum": 100000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "429": {}
+        },
+        "tags": [
+          "audit-export"
+        ]
+      }
+    },
     "/api/v1/auth/accounts": {
       "get": {
         "operationId": "list_signed_in_accounts_api_v1_auth_accounts_get",
@@ -48324,6 +48464,9 @@
     },
     {
       "name": "attachments"
+    },
+    {
+      "name": "audit-export"
     },
     {
       "name": "authentication"

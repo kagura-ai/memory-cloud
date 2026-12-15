@@ -55,6 +55,8 @@ ROUTER_DEFAULTS: dict[str, str] = {
     "admin": SYSTEM_ADMIN,
     "admin_access_events": SYSTEM_ADMIN,  # #3165
     "admin_audit_logs": SYSTEM_ADMIN,
+    # #3166: system admins and the audit reader token; deployment-wide export
+    "audit_export": SYSTEM_ADMIN,
     "admin_environment": SYSTEM_ADMIN,
     "admin_erasure_requests": SYSTEM_ADMIN,
     "admin_mcp_notices": SYSTEM_ADMIN,
@@ -413,6 +415,8 @@ ADMIN_DEPENDENCIES = (
     "auth.dependencies:require_admin",
     "auth.dependencies:require_admin_account",
     "auth.dependencies:_require_service_operator",
+    # #3166: the audit reader token, else ``require_admin`` (called directly)
+    "auth.audit_reader:require_audit_export_principal",
 )
 
 # ---------------------------------------------------------------------------

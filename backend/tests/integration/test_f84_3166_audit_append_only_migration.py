@@ -161,7 +161,7 @@ def engine():
 def test_revision_ids() -> None:
     assert F84_REV == "f84_3166_audit_append_only"
     assert len(F84_REV) <= 32
-    assert PRIOR_REV == "f85_3165_mae_context_idx"
+    assert PRIOR_REV == "f86_3165_mae_user_idx"
 
 
 def test_upgrade_installs_downgrade_drops_and_the_round_trip_repeats(engine) -> None:

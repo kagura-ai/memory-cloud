@@ -276,6 +276,10 @@ binding) in this table. It lands in steps; this section grows with them.
 - `denies`: every refused operation (one row per refused request, below) and every
   completed context export (`operation="export"`, `result_count` = the exported memories).
   Successful reads and writes write nothing.
+- `all`: every operation of the vocabulary, reads and writes alike (`remember`, `update`,
+  `forget` and `feedback` included: operation history records changes only on plans that
+  have it), plus the read-lane rows below. Needs the `idx_mae_user_occurred` index
+  (`f86_3165`): the erasure UPDATE selects by account.
 
 Any level other than `off` refuses startup while `AUDIT_HMAC_KEY` is a public placeholder,
 in every environment: person rows store keyed query hashes and session refs that anyone
@@ -342,6 +346,67 @@ startup rather than meaning `off`.
 - **Export.** `GET /api/v1/contexts/{id}/export` writes its row after the export's own
   `audit_logs` row commits: always for agents, at `denies` for people.
 
+**Read lanes (`all`; agents with `MEMORY_ACCESS_EVENTS_AGENT_READ_LANES`).** The lanes
+that wrote only denies before v0.204.0 write one `success` row per read, through
+`memory_access_event_writer.emit_read_success`:
+
+| `operation` | Surface | Emit point | Row |
+|---|---|---|---|
+| `list` | MCP | `mcp_server/tools/listing.py` `handle_list` | the context; `result_count` = items returned; `latency_ms` |
+| `changes_since` | MCP | `listing.py` `handle_changes_since` | the same |
+| `recall_upcoming` | MCP | `mcp_server/tools/memory.py` `handle_recall_upcoming` | the same |
+| `recall_nearby` | MCP | `memory.py` `handle_recall_nearby` | the same |
+| `explore` | MCP and REST | `MemoryService.explore`, on every success return (the seed with no graph node included) | the seed's workspace and context; `memory_id` = the seed; `result_count` = related memories returned |
+| `bootstrap` | MCP (session) | `mcp_server/tools/bootstrap.py` `handle_bootstrap` | `{"lane": "session_bootstrap", "pinned_count", "upcoming_count", "changes_count"}` (a component not asked for has no count); `outcome="partial"` when a component failed |
+| `list` | REST, with `context_id` | `api/routes/memory.py` `list_memories` | `{"lane": "memory_list"}`, `{"has_q": true}` when `q` was given |
+| `list` | REST, without `context_id` | the same | one row per context of the page, in that context's workspace, with its share of the page; `{"lane": "memory_list_all"}`, `has_q` as above. An empty page: one row with no context, no count and no `has_q`, in the caller's scope as for a deny row |
+| `list` | REST | `api/routes/graph.py` `get_graph_data` | `{"lane": "graph"}`; `result_count` = nodes returned |
+
+- **Handler-level emit points (the exception to "service chokepoints").** The low-level
+  query functions (`memory_listing.changes_since`, `list_memories`,
+  `time_memory.query_upcoming_time_memories`, `geo_memory.query_nearby_memories`) take no
+  caller identity, so the narrowest place that knows the caller is the handler. Each lane
+  has one handler, so MCP and REST are still covered once each.
+- **Summaries, not ids.** List-shaped reads return summaries, so their rows carry counts
+  and no id list. The REST list's `q` (a substring filter on summaries) is neither stored
+  nor hashed: the row says only that it was given.
+- **Session bootstrap.** One `bootstrap` row per session start. Its pinned component calls
+  `MemoryService.load_pinned`, which writes its own `load_pinned` row as before; the
+  upcoming and changes components are covered by the `bootstrap` row's counts and write
+  no rows of their own, as the agent bootstrap summarizes its components.
+- **Refused REST list and graph.** Both now pass `operation="list"` to the resolver, so a
+  refused one writes the request's deny row (at `denies` and `all` for people, always for
+  agents).
+- **Cross-context recall: one row per searched context.** A recall over several contexts
+  (`context_ids`, at most 20) writes one `recall` row per searched context, in one write
+  (one transaction, one deadline). The rows share the trace id and the query hash; each
+  carries that context's `result_count` and `content_memory_ids`, and
+  `{"cross_context_count": n}`. Results are placed by their memory's context. So each row
+  falls under the visibility rule of its own context. This applies to agents too, at
+  every level.
+- **A recall that finds nothing** (no search hits, or an empty `analysis_cluster`) writes
+  its success row as well, with `result_count` 0 (one per searched context for a
+  cross-context recall), so a probe that matched nothing is on the trail too.
+- **REST list across contexts: one row per context of the page.** The list without
+  `context_id` reads the caller's own memories in every context it reaches, private
+  contexts and other workspaces included. One row with the page's count and `has_q` in
+  the caller's current workspace would tell that workspace's owners and admins about all
+  of them, so the page is split by its memories' contexts: each context gets a row with
+  its share of the page, in its own workspace (one write per workspace), and falls under
+  its own context's visibility rule, as a cross-context recall's rows do. An empty page
+  names no context and writes one row in the caller's scope with neither count nor
+  `has_q`.
+- **Agents (D10).** The lane rows above are written for agent-bound keys only with
+  `MEMORY_ACCESS_EVENTS_AGENT_READ_LANES=true` (default `false`): a polling agent would
+  otherwise add a row per poll. The agent rows written before v0.204.0 (`recall`,
+  `reference`, `load_pinned`, `load_guardrails`, `bootstrap` of `get_agent_bootstrap`,
+  writes, exports and every deny) do not depend on it.
+
+**Not recorded at any level** (counts and metadata, or content-delivering reads left for
+later): graph, context and memory statistics, tag listings, duplicates and analyses, Sleep
+reports, file and attachment downloads, the guardrail digest route, public endpoints and
+share keys, and admin-console reads.
+
 **Not recorded at `denies`:** a refusal raised where the caller passes no `operation`
 (context metadata routes, statistics, and the MCP context pre-gate of the edge tools,
 session rollback and sleep rollback), seat and slot refusals (`FEAT-001`,
@@ -360,17 +425,41 @@ the share-key and public surfaces, which never set a person principal.
 - Residuals: the trail is detection, not prevention; lost rows are an ERROR line; the cap
   is per process; `local:` account ids are stored as issued.
 
+**Privacy sign-off for `all`.** Reviewed against §5 of the #3165 design:
+
+- Population: every memory operation of a person joins the trail, successful reads
+  included. Workspace owners and admins will be able to see which member read which
+  shared context and memory, and when (private contexts stay their creator's); the
+  operator tells their users before enabling it.
+- Stored per row: identifiers, the operation, outcome, time, latency and counts. A
+  recall row also holds the per-account query hash and the ids of the memories whose
+  content it returned (at most 32), as agent rows did. List-shaped rows hold counts only.
+  Never stored: memory content, summaries, query text (the REST list's `q` included),
+  secrets, addresses, IP addresses or user agents. A marker test runs recall, list,
+  changes_since, bootstrap and the REST list with `q` as session, OAuth, plain-key and
+  `local:` accounts and finds no marker in any row.
+- Volume and load: one row per audited operation, written inline on a second pooled
+  connection under the 0.5 s deadline; past it the row is dropped with the ERROR line.
+  The sizing addendum of the retention plan applies before enabling.
+- Erasure: unchanged (account id pseudonymized, session ref cleared); the new index keeps
+  the erasure UPDATE off a table scan.
+- Residuals: as for `denies`, plus rows dropped at the deadline when the pool is short,
+  and a workspace owner remains all-powerful in their own workspace.
+
 - **Principal.** The per-request `HistoryPrincipal` (`auth/history_principal.py`) carries
   the key's public prefix, the keyed session ref and the bound workspace
   (`scope_workspace_id`: a workspace-scoped key's workspace on REST and MCP, or the
   workspace of an MCP connection bound by URL, key or default context). Recorded kinds:
   `session`, `api_key`, `oauth`. Resource tokens, management grants, operators, system
   jobs and unknown principals write nothing.
-- **Caller scope (deny rows).** A deny row is attributed to the caller's scope, never the
-  target's: the agent key's workspace; for a person the bound workspace, else the
-  account's current workspace; with none of them no row is written. Any other person
-  row with no target workspace is dropped, as on the agent path, never written in the
-  current workspace.
+- **Caller scope (deny rows, one success lane).** A deny row is attributed to the caller's
+  scope, never the target's: the agent key's workspace; for a person the bound workspace,
+  else the account's current workspace; with none of them no row is written. One success
+  row is attributed the same way: the REST list without `context_id` (lane
+  `memory_list_all`) whose page is empty, which has no context to be placed by, so its
+  row (with `context_id` NULL, no count and no `has_q`) can land in the account's current
+  workspace. Any other person row with no target workspace is dropped, as on the agent
+  path, never written in the current workspace.
 - **Query hash.** A person's row hashes the query per account
   (`HMAC("kagura-mae-q:v2:" + user_id + NUL + query)`), so hashes do not correlate across
   accounts. Agent rows keep the deployment-keyed hash.

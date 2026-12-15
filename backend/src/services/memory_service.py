@@ -104,7 +104,7 @@ from services.context_routing import resolve_collection_name
 from services.context_service import ContextService
 from services.embedding_service import EmbeddingService
 from services.identity_link_service import link_set_reads, owned_by
-from services.memory_access_event_writer import emit_request_deny
+from services.memory_access_event_writer import ContextRow, emit_request_deny
 from services.memory_ownership import is_private_context, own_memory_predicate
 from services.memory_versions import (
     check_expected_version,
@@ -660,6 +660,60 @@ def _recall_audit_metadata(
         metadata["content_memory_ids"] = content_ids[:MAX_METADATA_MEMORY_IDS]
         metadata["content_count"] = len(content_ids)
     return metadata or None
+
+
+def _recall_audit_rows(
+    responses: list[MemoryResponse],
+    memories: Mapping[str, Memory],
+    *,
+    current_context_id: UUID,
+    searched_context_ids: list[UUID] | None,
+    binding_row_filtered: int,
+) -> tuple[ContextRow, tuple[ContextRow, ...]]:
+    """The recall's access-event rows: the first context's, then the others' (#3165).
+
+    A single-context recall has one row. A cross-context recall has one per
+    searched context (``searched_context_ids``, the first being
+    ``current_context_id``): each carries that context's result count and
+    content ids and ``cross_context_count``. A result is placed by its
+    memory's context; one whose memory is not in ``memories`` stays with the
+    first context. The row-filter count is the whole request's, so it rides
+    the first row only.
+    """
+    contexts = list(dict.fromkeys(searched_context_ids or [current_context_id]))
+    if contexts[0] != current_context_id:
+        contexts.insert(0, current_context_id)
+    if len(contexts) == 1:
+        return (
+            ContextRow(
+                context_id=current_context_id,
+                result_count=len(responses),
+                event_metadata=_recall_audit_metadata(responses, binding_row_filtered),
+            ),
+            (),
+        )
+    context_of = {m.id: m.context_id for m in memories.values()}
+    per_context: dict[UUID, list[MemoryResponse]] = {cid: [] for cid in contexts}
+    for response in responses:
+        cid = context_of.get(response.memory_id)
+        per_context[cid if cid in per_context else current_context_id].append(response)
+    rows = [
+        ContextRow(
+            context_id=cid,
+            result_count=len(per_context[cid]),
+            event_metadata={
+                **(
+                    _recall_audit_metadata(
+                        per_context[cid], binding_row_filtered if index == 0 else 0
+                    )
+                    or {}
+                ),
+                "cross_context_count": len(contexts),
+            },
+        )
+        for index, cid in enumerate(contexts)
+    ]
+    return rows[0], tuple(rows[1:])
 
 
 def _hit_rank_score(hit: Mapping[str, Any]) -> float:
@@ -5880,6 +5934,8 @@ class MemoryService:
         timings: RecallTimings | None = None,
         user_id: str | None = None,
         context_count: int = 1,
+        workspace_id: UUID | None = None,
+        searched_context_ids: list[UUID] | None = None,
     ) -> RecallResponse:
         """Build the zero-candidate ``recall()`` response.
 
@@ -5898,8 +5954,14 @@ class MemoryService:
                 ``recall_completed`` line is logged here with ``results=0``
                 (an empty page is still one recall, and a cold embedding or
                 a wide full-text scan that found nothing is still a tail).
-            user_id: Caller, for that log line.
+            user_id: Caller, for that log line and the access-event row.
             context_count: Contexts the recall spanned, for that log line.
+            workspace_id: #3165 the recall's (#708-aware) workspace: the
+                access-event success row is written there with
+                ``result_count=0``, as :meth:`_recall_finalize` writes it for a
+                recall with results. None writes no row.
+            searched_context_ids: #3165 the contexts of a cross-context recall
+                (one row each, as for a recall with results), or None.
 
         Returns:
             An empty RecallResponse carrying the full empty-recall contract.
@@ -5924,6 +5986,30 @@ class MemoryService:
             degraded=(degradation or {}).get("degraded"),
             degraded_reason=(degradation or {}).get("reason"),
         )
+        # #3165: a recall that found nothing is still one recall: its success
+        # row (result_count 0, one per searched context) as _recall_finalize
+        # writes it, so a probe that matched nothing is on the trail too.
+        if workspace_id is not None:
+            from services.memory_access_event_writer import emit_memory_access_event
+
+            first, more = _recall_audit_rows(
+                [],
+                {},
+                current_context_id=context_id,
+                searched_context_ids=searched_context_ids,
+                binding_row_filtered=0,
+            )
+            await emit_memory_access_event(
+                operation="recall",
+                outcome="success",
+                workspace_id=workspace_id,
+                user_id=user_id,
+                context_id=context_id,
+                result_count=0,
+                query=request.query,
+                extra_metadata=first.event_metadata,
+                more_contexts=more,
+            )
         if timings is not None:
             self._log_recall_completed(
                 timings,
@@ -7010,6 +7096,7 @@ class MemoryService:
         context_count: int = 1,
         baseline_pool: list[dict] | None = None,
         list_hint_pool: list[dict] | None = None,
+        searched_context_ids: list[UUID] | None = None,
     ) -> RecallResponse:
         """Assemble the final response: hints, tags, confidence, audit row.
 
@@ -7038,6 +7125,9 @@ class MemoryService:
             context_count: Contexts the recall spanned, for the log line.
             list_hint_pool: #2754 the candidates the opt-in ``hint`` counts,
                 or None (the caller did not opt in: no hint).
+            searched_context_ids: #81 the contexts of a cross-context recall
+                (the first is ``current_context_id``), or None: #3165 writes
+                one access-event row per searched context.
 
         Returns:
             The completed RecallResponse.
@@ -7058,6 +7148,7 @@ class MemoryService:
                 degradation=degradation,
                 baseline_pool=baseline_pool,
                 list_hint_pool=list_hint_pool,
+                searched_context_ids=searched_context_ids,
             )
         # #1989: one line per recall, after everything the caller waits for.
         if timings is not None:
@@ -7099,6 +7190,7 @@ class MemoryService:
         degradation: dict[str, Any] | None,
         baseline_pool: list[dict] | None = None,
         list_hint_pool: list[dict] | None = None,
+        searched_context_ids: list[UUID] | None = None,
     ) -> RecallResponse:
         """The body of :meth:`_recall_finalize`, timed as one stage there.
 
@@ -7180,17 +7272,28 @@ class MemoryService:
         # #1299: enforce-mode row filtering is not a request deny — the count
         # rides this success row so the subtraction stays observable without
         # corrupting the deny metrics.
+        # #3165 (§4.3): a cross-context recall writes one row per searched
+        # context, each with that context's results, so each row falls under
+        # its own context's visibility rule.
         from services.memory_access_event_writer import emit_memory_access_event
 
+        first, more = _recall_audit_rows(
+            responses,
+            memories,
+            current_context_id=current_context_id,
+            searched_context_ids=searched_context_ids,
+            binding_row_filtered=binding_row_filtered,
+        )
         await emit_memory_access_event(
             operation="recall",
             outcome="success",
             workspace_id=effective_workspace_id,
             user_id=user_id,
             context_id=current_context_id,
-            result_count=len(responses),
+            result_count=first.result_count,
             query=request.query,
-            extra_metadata=_recall_audit_metadata(responses, binding_row_filtered),
+            extra_metadata=first.event_metadata,
+            more_contexts=more,
         )
 
         return RecallResponse(
@@ -7529,6 +7632,8 @@ class MemoryService:
                     timings=timings,
                     user_id=user_id,
                     context_count=context_count,
+                    workspace_id=effective_workspace_id,
+                    searched_context_ids=context_ids,
                 )
             )
 
@@ -7658,6 +7763,8 @@ class MemoryService:
                     timings=timings,
                     user_id=user_id,
                     context_count=context_count,
+                    workspace_id=effective_workspace_id,
+                    searched_context_ids=context_ids,
                 )
             )
 
@@ -7923,6 +8030,7 @@ class MemoryService:
                 binding_row_filtered=binding_row_filtered,
                 selection_evidence=selection_evidence,
                 cross_context=bool(context_ids),
+                searched_context_ids=context_ids,
                 degradation=degradation,
                 timings=timings,
                 context_count=context_count,
@@ -9098,6 +9206,30 @@ class MemoryService:
 
         return ForgetResponse(deleted_count=len(deleted_ids), memory_ids=deleted_ids)
 
+    @staticmethod
+    async def _emit_explore_row(
+        seed: tuple[UUID, UUID, UUID | None], user_id: str, related_count: int
+    ) -> None:
+        """The explore success row (#3165, §4.3), on every success return.
+
+        ``seed`` is the seed's ``(id, workspace_id, context_id)``, read before
+        the commits: the row is placed at the seed's own workspace and context,
+        with the seed as ``memory_id`` and the number of related memories
+        returned (summaries: no id list). People at ``all``; agents with the
+        read-lane setting.
+        """
+        from services.memory_access_event_writer import emit_read_success
+
+        seed_id, seed_workspace_id, seed_context_id = seed
+        await emit_read_success(
+            "explore",
+            workspace_id=seed_workspace_id,
+            user_id=user_id,
+            context_id=seed_context_id,
+            memory_id=seed_id,
+            result_count=related_count,
+        )
+
     async def explore(
         self,
         request: ExploreRequest,
@@ -9188,6 +9320,8 @@ class MemoryService:
 
         # #1941: after the access check, so the lock is no existence oracle.
         await self._ensure_capacity(user_id, workspace_id=seed_memory.workspace_id)
+        # #3165: the success row's placement, read before any commit.
+        seed_row = (seed_memory.id, seed_memory.workspace_id, seed_memory.context_id)
 
         # Migration 063: Get workspace_id and context_id directly from seed memory
         # CRITICAL: the seed needs a context to be placed (workspace_id is NOT NULL, e95)
@@ -9241,6 +9375,7 @@ class MemoryService:
 
             await self.memory_repo.update_access_stats(seed_memory.id, client="api")
             await self.db.commit()
+            await self._emit_explore_row(seed_row, user_id, 0)
 
             return ExploreResponse(
                 seed_memory=seed_response,
@@ -9297,6 +9432,7 @@ class MemoryService:
 
             await self.memory_repo.update_access_stats(seed_memory.id, client="api")
             await self.db.commit()
+            await self._emit_explore_row(seed_row, user_id, 0)
 
             return ExploreResponse(
                 seed_memory=seed_response,
@@ -9397,6 +9533,7 @@ class MemoryService:
             total_activated=len(activated),
             returned=len(related_memories),
         )
+        await self._emit_explore_row(seed_row, user_id, len(related_memories))
 
         return ExploreResponse(
             seed_memory=seed_response,

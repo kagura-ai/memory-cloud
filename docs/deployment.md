@@ -463,6 +463,7 @@ session, an OAuth token or a plain API key.
 |---|---|
 | `off` (default) | Nothing |
 | `denies` | Every refused operation (one row per refused request) and every completed context export |
+| `all` | Every memory operation: recall, reference, list, changes, time and location lanes, explore, session start, pinned and guardrail loads, the REST list and graph, writes, feedback, exports, and refusals |
 
 A row holds identifiers only: the account id, the principal type, the key's
 public id and prefix or the OAuth client, a keyed hash of the browser session
@@ -482,9 +483,10 @@ account id and clears the session hash.
   differently cased value refuses startup. A release that adds a level refuses
   to start under an older build that does not know it, so set `off` or `denies`
   before rolling back past such a release.
-- **Tell your users.** Refused requests and exports by members are recorded, and
-  a later release lets workspace owners and admins read them. Say so in your
-  terms or member notice before enabling it.
+- **Tell your users.** Refused requests and exports by members are recorded at
+  `denies`, and every read and write at `all`; a later release lets workspace
+  owners and admins read them. Say so in your terms or member notice before
+  enabling either level.
 - **Which workspace a row lands in.** A refused request is recorded in the
   caller's scope, never the target's: the workspace of a workspace-scoped key,
   else the workspace an MCP connection is bound to (URL, key or default
@@ -501,10 +503,35 @@ account id and clears the session hash.
   0.5 s. A row that fails or misses that deadline is dropped with the ERROR
   line `memory_access_event_write_failed`; alert on it. At `denies` only
   refusals and exports write, so the pool (`DB_POOL_SIZE` /
-  `DB_MAX_OVERFLOW` / `DB_POOL_TIMEOUT`) needs no change.
+  `DB_MAX_OVERFLOW` / `DB_POOL_TIMEOUT`) needs no change. At `all` every
+  audited operation holds a second connection for its write: raise
+  `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` so concurrent memory requests fit twice,
+  or rows are dropped at the deadline when the pool runs short.
+- **`all` needs the account index.** Migration `f86_3165_mae_user_idx` builds
+  `idx_mae_user_occurred` concurrently; account erasure pseudonymizes an
+  account's rows by account id, and without the index that UPDATE scans the
+  table inside the erasure transaction. Do not set `all` on a database where
+  `alembic current` is older than that revision. Before enabling `all`, follow
+  the `all` addendum in
+  [memory_access_events retention](ops/memory-access-events-retention.md).
+- **Rolling back past `all`.** A build that knows only `off|denies` refuses to
+  start with `all`: set `denies` (or unset the variable) before rolling back.
 - **`local:` accounts.** An admin created with the CLI has the account id
   `local:<login ID>`, and that id is stored on its rows as issued. Use a
   role-like login ID (`ops-admin`), not a person's name or address.
+
+### Read-lane rows for agents (`MEMORY_ACCESS_EVENTS_AGENT_READ_LANES`)
+
+Agent-bound keys are always recorded for recall, reference, pinned and guardrail
+loads, `get_agent_bootstrap`, writes, exports and refusals. The lanes recorded for
+people at `all` (list, changes, time and location lanes, explore, session start,
+the REST list and graph) are recorded for agents only with
+`MEMORY_ACCESS_EVENTS_AGENT_READ_LANES=true` (default `false`): an agent that polls
+`changes_since` or `list` adds one row per poll. Before turning it on, follow the
+agent-lane addendum in
+[memory_access_events retention](ops/memory-access-events-retention.md). Lane
+rows carry no query hash, so this setting does not require a non-default
+`AUDIT_HMAC_KEY` (the people levels do).
 
 Rows are read with SQL until the reader routes land; see
 [Audit trails](ops/audit-trails.md#memory_access_events).
@@ -537,7 +564,7 @@ does not set it behaves exactly as before.
 | Mode | Who reaches the admin routes | Web UI |
 |---|---|---|
 | `session` (default) | A signed-in user whose `users.role` is `admin` (as before). | Admin menu and `/admin/*` pages for system admins. |
-| `off` | Nobody. Every admin route answers `404` with the body an unknown path gets, before any session, API key or header is read; the admin operations are left out of `/openapi.json`, `/docs`, `/redoc`. | Admin menu hidden; `/admin/*` renders "not found". |
+| `off` | Nobody. Every admin route answers `404` with the body an unknown path gets, before any session, API key or header is read; the admin operations are left out of `/openapi.json`, `/docs`, `/redoc`. The one exception is opt-in: with `AUDIT_READER_TOKEN` set, `GET /api/v1/audit/export` answers that token (and nothing else); see [Audit export over HTTP](#audit-export-over-http). | Admin menu hidden; `/admin/*` renders "not found". |
 | `service` | Only an operator console presenting the service credential. Sessions are ignored (a cookie alone gets `401`). | Same as `off`: the console is the admin UI. |
 
 | Variable | Default | Effect |
@@ -1511,7 +1538,7 @@ SELECT created_at, action, resource, ip_address FROM audit_logs WHERE user_id = 
 ```
 
 To keep a copy of the audit trails outside the database, export them as JSON
-lines with `python -m src.cli.audit_export`; see
+lines with `python -m src.cli.audit_export` or `GET /api/v1/audit/export`; see
 [Audit trails: Export](ops/audit-trails.md#export).
 
 A sign-in dated after the `oauth_provider_unlinked` row that was not the
@@ -5734,6 +5761,25 @@ still hold the scheduler leadership. A rollback lifts both: the older processes
 delete the held rows at their next run, for good. Export what a hold protects
 before rolling back. (`AUDIT_LOG_RETENTION_DAYS` simply stops on a rollback;
 what it deleted stays deleted.)
+
+### Audit export over HTTP
+
+`GET /api/v1/audit/export` streams one trail as JSON lines for a log shipper
+([Audit trails: Over HTTP](ops/audit-trails.md#over-http)). A system admin of
+the process's `SYSTEM_ADMIN_MODE` may call it, and so may the holder of the
+audit reader token below, in every mode (`off` included). The token is accepted
+by this route only. All three default to empty (no reader credential) and need a
+restart to change; no migration.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `AUDIT_READER_TOKEN` | *(empty)* | Bearer credential (`Authorization: Bearer …`) of an audit shipper; reads the export only. No blanks or commas. Under `ENVIRONMENT=production` it must be 32+ characters, not a shipped placeholder, and differ from `SYSTEM_ADMIN_SERVICE_TOKEN` (and its previous values), `BILLING_SERVICE_TOKEN`, `WORKER_SERVICE_TOKEN` and `MCP_PUBLIC_DOMAINS_TLS_REPORTER_TOKEN`. Use `openssl rand -hex 32`. |
+| `AUDIT_READER_TOKEN_PREVIOUS` | *(empty)* | Comma-separated earlier tokens still accepted during a rotation (a startup WARNING while set; an `audit_reader_token_previous_used` log line with the slot when one matches). Production applies the same rules to each. |
+| `AUDIT_READER_ALLOWED_CIDRS` | *(empty)* | Optional comma-separated CIDR ranges of the shipper; a matching token from another address answers `404`. A malformed range stops startup. The address is the TCP peer unless `FORWARDED_ALLOW_IPS` trusts a proxy. |
+
+Each answer with rows stores one `audit_export_read` row: poll every 5 to 15
+minutes with a large `max_rows` (a one-minute poll of three trails can write
+4,320 rows a day). At most two exports run at once per process (`429` beyond).
 
 ## Observability API — Issue #2679
 

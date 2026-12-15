@@ -26,7 +26,7 @@ def test_revision_ids() -> None:
     assert f84.revision == "f84_3166_audit_append_only"
     assert len(f84.revision) <= 32
     # f85 (#3165) took f83 as its parent first; f84 follows it
-    assert f84.down_revision == "f85_3165_mae_context_idx"
+    assert f84.down_revision == "f86_3165_mae_user_idx"
 
 
 def test_every_audit_logs_column_is_in_exactly_one_class() -> None:
