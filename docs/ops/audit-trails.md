@@ -132,16 +132,24 @@ whenever the request was written: the id and the address come from the same
 admin session, so the row itself says whose address it is (the rule of a force
 transfer's `initiated_by_email` key above). Where the session had no address,
 the account id stands in its place and becomes the account's pseudonym. An
-address beside another admin's id stays. A request approved after its
-initiator's erasure copies the pseudonyms into its audit row; the approval
-locks the request row, so an erasure running at the same moment either
-rewrites the row before the approval reads it or waits for the approval and
-then rewrites its audit row. Erasures before the fix left these columns raw:
+address beside another admin's id stays. A request still `pending` when its
+initiator is erased is cancelled by the erasure (`decided_at` set, no
+decider): the four-eyes check compares the approver with the stored
+initiator by account id and address, and behind the pseudonyms it could no
+longer refuse the same person approving from the operator console or from
+an account signed up again. The approval locks the request row, so an
+erasure running at the same moment either cancels the request before the
+approval reads it (the approval is refused) or waits for the approval and
+then rewrites its audit row. Filing a request key-share-locks the target's
+user row, so a request for an account being erased waits for the erasure
+and is refused. Erasures before the fix left these columns raw:
 the re-run (`cli.reprocess_erasures`, plan, then `--apply`) rewrites them by
 the account id found on the requests (or on the audit rows) whose pseudonym is
 the request's, prints `force-transfer requests <request> N row(s)` and counts
-them as `force_transfer_requests_pseudonymized` on its audit row. An account
-id that belongs to an account again (re-registered) is left as it is. The
+them as `force_transfer_requests_pseudonymized` on its audit row (a pending
+request the subject initiated is cancelled there too). An account id that
+belongs to an account again (re-registered, also during the run: the
+request's transaction checks again) is left as it is. The
 pseudonym re-key covers these columns too, and finds the address pseudonyms
 beside a subject's id there.
 
