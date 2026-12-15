@@ -284,6 +284,21 @@ def _clear_pricing_cache():
 
 
 @pytest.fixture(autouse=True)
+def _clear_access_event_deny_state():
+    """Reset the access-event deny cap and the request's deny claim (#3165).
+
+    Both are process-local: the per-account cap would otherwise fill up across
+    tests that share fixture ids, and the claim would carry over between tests
+    run in one context.
+    """
+    from services.memory_access_event_writer import clear_deny_state
+
+    clear_deny_state()
+    yield
+    clear_deny_state()
+
+
+@pytest.fixture(autouse=True)
 def _clear_vocabulary_cache():
     """Reset the process-local write-lint tag vocabulary cache around every test (#1512).
 

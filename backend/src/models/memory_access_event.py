@@ -120,8 +120,9 @@ MAE_MUTABLE_COLUMNS: tuple[str, ...] = (
 # as the audit export (``services.audit_envelope``, #3166) carries them;
 # any other key is left out of the export. Writers: the binding row filter and
 # denies (``agent_binding_service``), RBAC denies (``permission_service``),
-# recall / bulk forget (``memory_service``), session rollback and the erasure
-# marker.
+# recall / bulk forget (``memory_service``), session rollback, the erasure
+# marker and the request deny rows and their cap marker
+# (``memory_access_event_writer``, #3165).
 MAE_METADATA_KEYS: dict[str, str] = {
     "memory_ids": "id_list",
     "content_memory_ids": "id_list",
@@ -134,6 +135,8 @@ MAE_METADATA_KEYS: dict[str, str] = {
     "access": "enum",
     "rollback_id": "id",
     "redacted": "enum",
+    # #3165: the one row a minute that marks where the deny cap dropped rows.
+    "deny_rows_capped": "bool",
 }
 
 
@@ -220,5 +223,13 @@ class MemoryAccessEvent(Base):
             "agent_id",
             "occurred_at",
             postgresql_where=text("agent_id IS NOT NULL"),
+        ),
+        # #3165 (f85_3165): the readers' "who read context C" filter. Rows
+        # written without a context (refused requests) are left out.
+        Index(
+            "idx_mae_context_occurred",
+            "context_id",
+            "occurred_at",
+            postgresql_where=text("context_id IS NOT NULL"),
         ),
     )

@@ -569,11 +569,15 @@ class TestCanAccessMemoryDenyCapture:
         assert kw["operation"] == "reference"
         assert kw["outcome"] == "denied"
         assert kw["policy_decision"] == "rbac_denied"
-        # Credential scope — never the memory's workspace param.
-        assert kw["workspace_id"] == ws
+        # Credential scope — never the memory's workspace param (#3165: the
+        # writer takes it from the agent scope, attribute_to_caller).
+        assert kw["workspace_id"] is None
+        assert kw["attribute_to_caller"] is True
         assert kw["user_id"] == "caller"
-        assert kw["extra_metadata"]["requested_context_id"] == str(ctx)
-        assert kw["extra_metadata"]["requested_memory_id"] == str(mid)
+        # #3165 (D6): the memory's own context comes from the database; a
+        # memory deny holds the requested memory id and the access only.
+        assert kw["extra_metadata"] == {"requested_memory_id": str(mid), "access": "read"}
+        assert str(ctx) not in str(kw)
         assert kw.get("context_id") is None
         assert kw.get("memory_id") is None
 
@@ -802,5 +806,5 @@ class TestCanAccessMemoryKeyScope:
         kw = emit.await_args.kwargs
         assert kw["policy_decision"] == "rbac_denied"
         assert kw["operation"] == "forget"
-        assert kw["workspace_id"] == key_ws
-        assert kw["extra_metadata"]["requested_memory_id"] == str(mid)
+        assert kw["workspace_id"] is None and kw["attribute_to_caller"] is True
+        assert kw["extra_metadata"] == {"requested_memory_id": str(mid), "access": "read"}

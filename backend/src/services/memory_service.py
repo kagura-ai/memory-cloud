@@ -104,6 +104,7 @@ from services.context_routing import resolve_collection_name
 from services.context_service import ContextService
 from services.embedding_service import EmbeddingService
 from services.identity_link_service import link_set_reads, owned_by
+from services.memory_access_event_writer import emit_request_deny
 from services.memory_ownership import is_private_context, own_memory_predicate
 from services.memory_versions import (
     check_expected_version,
@@ -137,6 +138,7 @@ from utils.event_dates import (
     normalize_event_dates,
 )
 from utils.exceptions import (
+    AuthorizationError,
     ConfigurationError,
     EmbeddingSpendCapExceeded,
     ExternalServiceError,
@@ -165,11 +167,19 @@ from utils.user_facts_arm import USER_FACT_PAYLOAD_KEY
 
 logger = get_logger(__name__)
 
+
+def slot_refusal(perm: object) -> bool:
+    """Whether ``perm``'s last ``can_access_memory`` refused only because the
+    workspace is slot-suspended (#3165): such a refusal writes no deny row."""
+    return getattr(perm, "last_refusal_was_slot", False) is True
+
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from auth.agent_scope import AgentScope
     from models.memory import Memory
+    from services.permission_service import PermissionService
     from services.resource_indexer import ResourceIndexer
     from services.supersede_verify import JudgeLane
     from utils.sparse_vector import MemoryFieldStats
@@ -850,27 +860,37 @@ class MemoryService:
         if not context_id:
             return None, None, None
 
-        # The slot gate runs below, after the key's workspace and the agent
-        # binding confine the caller.
-        context = await self.context_service.get_context(user_id, context_id, slot=None)
+        try:
+            # The slot gate runs below, after the key's workspace and the agent
+            # binding confine the caller.
+            context = await self.context_service.get_context(user_id, context_id, slot=None)
 
-        if key_workspace_id is not None and context.workspace_id != key_workspace_id:
-            raise NotFoundException("Context", str(context_id))
+            if key_workspace_id is not None and context.workspace_id != key_workspace_id:
+                raise NotFoundException("Context", str(context_id))
 
-        from services.agent_binding_service import agent_binding_permits
+            from services.agent_binding_service import agent_binding_permits
 
-        if not await agent_binding_permits(
-            self.db, context_id, access, operation=operation, user_id=user_id
-        ):
-            raise NotFoundException("Context", str(context_id))
+            if not await agent_binding_permits(
+                self.db, context_id, access, operation=operation, user_id=user_id
+            ):
+                raise NotFoundException("Context", str(context_id))
 
-        if access == ACCESS_WRITE:
-            # A write needs the member role or higher on the context's own
-            # workspace. Last, after every reach check above, so the 403 only
-            # answers for a context the caller can read.
-            from services.permission_service import PermissionService
+            if access == ACCESS_WRITE:
+                # A write needs the member role or higher on the context's own
+                # workspace. Last, after every reach check above, so the 403 only
+                # answers for a context the caller can read.
+                from services.permission_service import PermissionService
 
-            await PermissionService(self.db).ensure_memory_write_role(user_id, context.workspace_id)
+                await PermissionService(self.db).ensure_memory_write_role(
+                    user_id, context.workspace_id
+                )
+        except (NotFoundException, AuthorizationError):
+            # #3165 (D6): a refused write (or pinned read) into a named
+            # context writes the request's one deny row, the same for every
+            # branch: the named context and the access.
+            if operation is not None:
+                await emit_request_deny(operation, user_id, access=access, context_id=context_id)
+            raise
 
         # #2918: the slot gate, after every confinement and authorization step.
         from services.workspace_slot_gate import ensure_slot_active
@@ -2954,6 +2974,8 @@ class MemoryService:
 
         memory = await self.memory_repo.get(memory_id)
         if not memory:
+            # #3165 (D6): the same deny row as a refused update.
+            await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
         perm_service = PermissionService(self.db)
@@ -2973,6 +2995,8 @@ class MemoryService:
             key_workspace_id=key_workspace_id,
         )
         if not can_access:
+            if not slot_refusal(perm_service):
+                await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
         return memory
@@ -3165,6 +3189,8 @@ class MemoryService:
         # #1316: patch is the ONE by-id path that needs tombstones.
         memory = await self.memory_repo.get(memory_id, include_deleted=True)
         if not memory:
+            # #3165 (D6): the same deny row as a refused PATCH.
+            await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
         perm_service = PermissionService(self.db)
@@ -3185,8 +3211,11 @@ class MemoryService:
             key_workspace_id=key_workspace_id,
         )
         if not can_access:
+            if not slot_refusal(perm_service):
+                await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
+        # An authorized caller's tombstone is no refusal: no deny row.
         if memory.deleted_at is not None:
             raise MemoryGoneError("Memory", str(memory_id))
 
@@ -3800,18 +3829,29 @@ class MemoryService:
         # window, and a tombstone is indistinguishable from never-existed.
         memory = await self.memory_repo.get(memory_id)
 
+        # #3165 (D6): each refusal writes the request's one deny row, the same
+        # for a missing memory and a refused one (the gate writes it first for
+        # an agent; the claim makes these no-ops then).
         if not memory:
+            await emit_request_deny("reference", user_id, access="read", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
+        from services.permission_service import PermissionService
+
+        perm = PermissionService(self.db)
         if not await self._can_read_memory(
             memory,
             user_id,
             memory_id=memory_id,
             memory_type=memory.type,
             key_workspace_id=key_workspace_id,
+            perm=perm,
         ):
+            if not slot_refusal(perm):
+                await emit_request_deny("reference", user_id, access="read", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
         if context_id is not None and memory.context_id != context_id:
+            await emit_request_deny("reference", user_id, access="read", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
         # #1941: after the access check, so the lock is no existence oracle.
@@ -3826,15 +3866,19 @@ class MemoryService:
         memory_id: UUID,
         memory_type: str | None,
         key_workspace_id: UUID | None = None,
+        perm: PermissionService | None = None,
     ) -> bool:
         """The read gate of ``reference`` and ``list_revisions``, with the
         binding's per-memory filter (#1299) judged on ``memory_type``: the
         live row's, or an earlier version's for ``reference(version=N)``
-        (#2116) — one chokepoint, so the two cannot drift apart."""
+        (#2116) — one chokepoint, so the two cannot drift apart.
+
+        ``perm``: the ``PermissionService`` to ask, for a caller that reads
+        its ``last_refusal_was_slot`` afterwards (#3165)."""
         # Issue #XXX: Team collaboration - verify access permission
         from services.permission_service import CallerId, MemoryAuthorId, PermissionService
 
-        return await PermissionService(self.db).can_access_memory(
+        return await (perm or PermissionService(self.db)).can_access_memory(
             user_id=CallerId(user_id),
             memory_user_id=MemoryAuthorId(memory.user_id),
             workspace_id=memory.workspace_id,
@@ -8580,8 +8624,19 @@ class MemoryService:
         perm = PermissionService(self.db)
         allowed_groups: dict[tuple[str, str, str | None], bool] = {}
         guardrail_ok: bool | None = None
+        deny_recorded = False
 
         async def permitted(author: str, mtype: str, source: str | None, guard: bool) -> bool:
+            """forget's per-memory decision; a refusal writes the request's one
+            deny row (#3165, D6), naming the context the caller named."""
+            nonlocal deny_recorded
+            ok = await decide(author, mtype, source, guard)
+            if not ok and not deny_recorded and not slot_refusal(perm):
+                deny_recorded = True
+                await emit_request_deny("forget", user_id, access="write", context_id=context_id)
+            return ok
+
+        async def decide(author: str, mtype: str, source: str | None, guard: bool) -> bool:
             """forget's per-memory decision, which depends only on these four."""
             nonlocal guardrail_ok
             group = (author, mtype, source)
@@ -8847,11 +8902,18 @@ class MemoryService:
                         memory_id=str(request.memory_id),
                         user_id=user_id,
                     )
+                    if not slot_refusal(perm_service):
+                        await emit_request_deny(
+                            "forget", user_id, access="write", memory_id=request.memory_id
+                        )
                     # Return empty response instead of error for security
                     return ForgetResponse(deleted_count=0, memory_ids=[])
                 # Tool guardrails: context EDITOR or above (see
                 # _may_delete_guardrail); a deny is the silent deleted_count=0.
                 if not await self._may_delete_guardrail(user_id, memory):
+                    await emit_request_deny(
+                        "forget", user_id, access="write", memory_id=request.memory_id
+                    )
                     return ForgetResponse(deleted_count=0, memory_ids=[])
                 # Migration 063: Get workspace_id/context_id from memory directly
                 # CRITICAL: a row without a context cannot be placed (workspace_id is NOT NULL, e95)
@@ -8877,6 +8939,15 @@ class MemoryService:
                 logger.info(
                     "memory_soft_deleted", memory_id=str(request.memory_id), user_id=user_id
                 )
+            else:
+                # #3165 (D6): a missing (or already forgotten) memory writes
+                # the same deny row as a refused one; the answer stays the
+                # silent deleted_count=0, and no success row follows (one row
+                # per request; nothing was deleted).
+                await emit_request_deny(
+                    "forget", user_id, access="write", memory_id=request.memory_id
+                )
+                return ForgetResponse(deleted_count=0, memory_ids=[])
 
         # Case 2: Delete by query (search and delete)
         elif request.query:
@@ -9079,6 +9150,8 @@ class MemoryService:
         # tombstoned, never-existed, and denied id are indistinguishable.
         seed_memory = await self.memory_repo.get(request.memory_id)
         if not seed_memory:
+            # #3165 (D6): the same deny row as a refused seed.
+            await emit_request_deny("explore", user_id, access="read", memory_id=request.memory_id)
             raise NotFoundException("Memory", str(request.memory_id))
 
         # Issue #XXX: Team collaboration - verify access permission
@@ -9107,6 +9180,10 @@ class MemoryService:
             # Two-arg form — byte-identical message to the not-found raise
             # above (uniform 404; no existence oracle, and no doubled
             # "not found not found" from the constructor's own suffix).
+            if not slot_refusal(perm_service):
+                await emit_request_deny(
+                    "explore", user_id, access="read", memory_id=request.memory_id
+                )
             raise NotFoundException("Memory", str(request.memory_id))
 
         # #1941: after the access check, so the lock is no existence oracle.

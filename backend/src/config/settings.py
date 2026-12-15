@@ -899,6 +899,48 @@ class Settings(BaseSettings):
             "Override in production via AUDIT_HMAC_KEY (use: openssl rand -hex 32)."
         ),
     )
+    # Issue #3165: access events (memory_access_events) for people, i.e.
+    # requests without an agent-bound key (session, OAuth and plain API keys).
+    # ``off``: none (default). ``denies``: refused operations and completed
+    # context exports. Read through
+    # ``services.memory_access_event_writer.people_level()``.
+    memory_access_events_people: Literal["off", "denies"] = Field(
+        default="off",
+        description=(
+            "Access events for people (Issue #3165): off (default) or denies "
+            "(refused operations and completed context exports). Any level "
+            "other than off requires a non-default AUDIT_HMAC_KEY"
+        ),
+    )
+
+    @field_validator("memory_access_events_people", mode="before")
+    @classmethod
+    def _strip_memory_access_events_people(cls, v: Any) -> Any:
+        """Trim whitespace only; the ``Literal`` refuses anything else (#3165).
+
+        An empty value refuses startup rather than meaning ``off``, and case
+        is not folded (``DENIES`` refuses), as ``WORKSPACE_SLOT_SUSPENSION``.
+        """
+        return v.strip() if isinstance(v, str) else v
+
+    @model_validator(mode="after")
+    def _refuse_people_access_events_with_placeholder_key(self) -> "Settings":
+        """People access events need a private ``AUDIT_HMAC_KEY`` (#3165, D11).
+
+        In every environment, not only production: the shipped default key is
+        public, and person rows store keyed query hashes and session refs that
+        anyone with row access could test offline against it. The message
+        names the variables, never the value.
+        """
+        if self.memory_access_events_people != "off" and is_placeholder_secret(
+            str(self.audit_hmac_key)
+        ):
+            raise ValueError(
+                f"MEMORY_ACCESS_EVENTS_PEOPLE={self.memory_access_events_people} requires "
+                "a private AUDIT_HMAC_KEY (openssl rand -hex 32): the default key is "
+                "public. Set AUDIT_HMAC_KEY or MEMORY_ACCESS_EVENTS_PEOPLE=off and restart."
+            )
+        return self
 
     @model_validator(mode="after")
     def _refuse_development_secrets_in_production(self) -> "Settings":

@@ -70,6 +70,7 @@ class Guarded:
 # table: each new router needs its own paid-integration decision.
 PAID_INTEGRATION_ROUTERS: dict[str, str | Guarded] = {
     "admin": NONE,
+    "admin_access_events": NONE,  # #3165
     "admin_audit_logs": NONE,
     "admin_environment": NONE,
     "admin_erasure_requests": NONE,
@@ -132,6 +133,7 @@ PAID_INTEGRATION_ROUTERS: dict[str, str | Guarded] = {
     "observation_credentials": NONE,
     "oidc": Guarded(services=("services.sync_credentials",)),  # sync credential issuance
     "operation_history": NONE,
+    "access_events": NONE,  # #3165
     "passkeys": NONE,
     "password": NONE,
     "provider_link_confirm": NONE,
