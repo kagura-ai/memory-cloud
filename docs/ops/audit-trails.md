@@ -175,7 +175,10 @@ agent, #3165) are recorded at the level `MEMORY_ACCESS_EVENTS_PEOPLE` sets:
 The read lanes write counts, never id lists: `lane` in `event_metadata` names the
 handler (`memory_list`, `memory_list_all`, `graph`, `session_bootstrap`), the REST
 list's `has_q` says a summary filter was given (its text is never stored), and a
-session start carries the counts of its components.
+session start carries the counts of its components. The REST list without a context
+writes one row per context of its page, in that context's workspace, so a private
+context or another workspace is never counted in a row of the caller's current
+workspace. A recall that finds nothing writes its row too, with `result_count` 0.
 
 A refused request writes one row, for people and agents alike: the operation,
 `outcome="denied"`, the ids the caller sent (`requested_memory_id` or

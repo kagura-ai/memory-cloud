@@ -345,15 +345,19 @@ projection below before it is enabled, and `all` needs revision `f86_3165_mae_us
 
 `usage_stats` holds one row per MCP tool call (`endpoint = 'mcp:<tool>'`) and per REST
 request (`endpoint` = the request path); neither carries the API key (`api_key_id` is set
-on public endpoints only), so agent traffic cannot be split off there. It is taken from
-`memory_access_events` instead, where agent rows already exist.
+on public endpoints only), so agent traffic cannot be split off there. Both estimates
+below are therefore upper bounds over every principal, and both count rows, not
+requests: some calls write more than one row.
 
-1. **People, before enabling `all`.** The would-be rate is the memory-operation traffic
-   minus what the agent rows already cover, plus one row per additional searched context:
+1. **People, before enabling `all`.** Count the memory-operation calls per endpoint and
+   weigh each by the rows it writes. Agent calls are not subtracted: their existing rows
+   do not match `usage_stats` call for call (deny rows, one row per searched context and
+   per batch item), so a subtraction could go below the true rate or below zero, and the
+   agents' share stays in as headroom.
 
    ```sql
-   WITH usage AS (
-     SELECT count(*) / 30.0 AS per_day FROM usage_stats
+   WITH calls AS (
+     SELECT endpoint, count(*) / 30.0 AS per_day FROM usage_stats
      WHERE created_at >= now() - interval '30 days'
        AND (endpoint IN ('mcp:recall', 'mcp:reference', 'mcp:remember', 'mcp:remember_batch',
                          'mcp:update_memory', 'mcp:forget', 'mcp:feedback', 'mcp:load_pinned',
@@ -363,36 +367,43 @@ on public endpoints only), so agent traffic cannot be split off there. It is tak
             OR endpoint LIKE '/api/v1/memory/%'
             OR endpoint = '/api/v1/graph/data'
             OR endpoint LIKE '/api/v1/contexts/%/export')
-   ), agents AS (
-     SELECT count(*) / 30.0 AS per_day FROM memory_access_events
-     WHERE occurred_at >= now() - interval '30 days' AND agent_id IS NOT NULL
+     GROUP BY endpoint
    ), cross_ctx AS (
      SELECT count(*) / 30.0 AS per_day FROM context_read_attributions
      WHERE created_at >= now() - interval '30 days'
    )
-   SELECT usage.per_day - agents.per_day + cross_ctx.per_day AS people_rows_per_day
-   FROM usage, agents, cross_ctx;
+   SELECT sum(CASE WHEN endpoint = 'mcp:bootstrap' THEN 2 * per_day ELSE per_day END)
+          + (SELECT per_day FROM cross_ctx) AS people_rows_per_day
+   FROM calls;
    ```
 
-   The REST `LIKE` also counts statistics and other routes that write no row, so the
-   result is an upper bound; narrow it with the paths your clients use.
-2. **Agents, before enabling the read lanes.** An upper bound: the lane calls of accounts
-   that hold an agent-bound key (an account's own calls and its agents' calls share the
-   account id):
+   The weights: a session `bootstrap` writes its own row and its `load_pinned` row (2);
+   a cross-context recall one more row per further context (`cross_ctx`). Calls that fan
+   out by their input are counted once here and must be scaled by their average size:
+   `remember_batch` writes one row per item, a bulk `forget` one per chunk, and the REST
+   list without a context one per context of its page. The REST `LIKE` also counts
+   statistics and other routes that write no row; narrow it with the paths your clients
+   use.
+2. **Agents, before enabling the read lanes.** The accounts are those holding a live
+   agent-bound key (`api_keys.agent_id`), whether or not their agents have written an
+   access event yet; the lanes include the REST list, graph and explore. An account's own
+   calls and its agents' calls share the account id, so this is an upper bound:
 
    ```sql
    SELECT u.endpoint, count(*) / 30.0 AS per_day
    FROM usage_stats u
    WHERE u.created_at >= now() - interval '30 days'
      AND u.endpoint IN ('mcp:list', 'mcp:changes_since', 'mcp:recall_upcoming',
-                        'mcp:recall_nearby', 'mcp:explore', 'mcp:bootstrap')
-     AND u.user_id IN (SELECT DISTINCT user_id FROM memory_access_events
-                       WHERE agent_id IS NOT NULL
-                         AND occurred_at >= now() - interval '30 days')
+                        'mcp:recall_nearby', 'mcp:explore', 'mcp:bootstrap',
+                        '/api/v1/memory/list', '/api/v1/memory/explore',
+                        '/api/v1/graph/data')
+     AND u.user_id IN (SELECT DISTINCT user_id FROM api_keys
+                       WHERE agent_id IS NOT NULL AND revoked_at IS NULL)
    GROUP BY u.endpoint ORDER BY per_day DESC;
    ```
 
    A poller on a short interval shows here as a single endpoint dominating the list.
+   Scale the REST list by its contexts per page, as for people.
 3. **Projection.** Add the result to today's rate and recompute `days_to_100m`
    (measurement query 3). If the projection crosses 100M rows or the 12-month clock within
    12 months, execute the partitioning default first, then enable.

@@ -359,7 +359,7 @@ that wrote only denies before v0.204.0 write one `success` row per read, through
 | `explore` | MCP and REST | `MemoryService.explore`, on every success return (the seed with no graph node included) | the seed's workspace and context; `memory_id` = the seed; `result_count` = related memories returned |
 | `bootstrap` | MCP (session) | `mcp_server/tools/bootstrap.py` `handle_bootstrap` | `{"lane": "session_bootstrap", "pinned_count", "upcoming_count", "changes_count"}` (a component not asked for has no count); `outcome="partial"` when a component failed |
 | `list` | REST, with `context_id` | `api/routes/memory.py` `list_memories` | `{"lane": "memory_list"}`, `{"has_q": true}` when `q` was given |
-| `list` | REST, without `context_id` | the same | no context; the caller's scope as for a deny row; `{"lane": "memory_list_all"}` |
+| `list` | REST, without `context_id` | the same | one row per context of the page, in that context's workspace, with its share of the page; `{"lane": "memory_list_all"}`, `has_q` as above. An empty page: one row with no context, no count and no `has_q`, in the caller's scope as for a deny row |
 | `list` | REST | `api/routes/graph.py` `get_graph_data` | `{"lane": "graph"}`; `result_count` = nodes returned |
 
 - **Handler-level emit points (the exception to "service chokepoints").** The low-level
@@ -384,6 +384,18 @@ that wrote only denies before v0.204.0 write one `success` row per read, through
   `{"cross_context_count": n}`. Results are placed by their memory's context. So each row
   falls under the visibility rule of its own context. This applies to agents too, at
   every level.
+- **A recall that finds nothing** (no search hits, or an empty `analysis_cluster`) writes
+  its success row as well, with `result_count` 0 (one per searched context for a
+  cross-context recall), so a probe that matched nothing is on the trail too.
+- **REST list across contexts: one row per context of the page.** The list without
+  `context_id` reads the caller's own memories in every context it reaches, private
+  contexts and other workspaces included. One row with the page's count and `has_q` in
+  the caller's current workspace would tell that workspace's owners and admins about all
+  of them, so the page is split by its memories' contexts: each context gets a row with
+  its share of the page, in its own workspace (one write per workspace), and falls under
+  its own context's visibility rule, as a cross-context recall's rows do. An empty page
+  names no context and writes one row in the caller's scope with neither count nor
+  `has_q`.
 - **Agents (D10).** The lane rows above are written for agent-bound keys only with
   `MEMORY_ACCESS_EVENTS_AGENT_READ_LANES=true` (default `false`): a polling agent would
   otherwise add a row per poll. The agent rows written before v0.204.0 (`recall`,
@@ -444,8 +456,8 @@ the share-key and public surfaces, which never set a person principal.
   scope, never the target's: the agent key's workspace; for a person the bound workspace,
   else the account's current workspace; with none of them no row is written. One success
   row is attributed the same way: the REST list without `context_id` (lane
-  `memory_list_all`), which reads across every context and has no single target
-  workspace, so its row (with `context_id` NULL) can land in the account's current
+  `memory_list_all`) whose page is empty, which has no context to be placed by, so its
+  row (with `context_id` NULL, no count and no `has_q`) can land in the account's current
   workspace. Any other person row with no target workspace is dropped, as on the agent
   path, never written in the current workspace.
 - **Query hash.** A person's row hashes the query per account
