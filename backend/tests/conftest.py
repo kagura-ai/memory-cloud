@@ -102,6 +102,44 @@ def _restore_test_process_env_after_session() -> Generator[None, None, None]:
             os.environ[name] = prev
 
 
+_TESTS_DIR = Path(__file__).resolve().parent
+_DATABASE_TEST_DIRS = (_TESTS_DIR / "integration", _TESTS_DIR / "cli")
+
+
+def _uses_test_database(request: pytest.FixtureRequest) -> bool:
+    """A test of the integration run, or one that takes the ``async_engine``."""
+    if "async_engine" in request.fixturenames:
+        return True
+    path = Path(str(request.node.path)).resolve()
+    return any(base in path.parents for base in _DATABASE_TEST_DIRS)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _audit_triggers_connection() -> Generator[None, None, None]:
+    """Close the connection of the check below at session end."""
+    yield
+    from tests import audit_triggers
+
+    audit_triggers.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _audit_append_only_triggers_dropped(request: pytest.FixtureRequest) -> None:
+    """Drop the #3166 append-only triggers before a test that uses the database.
+
+    ``create_all`` does not install them, but the test database holds them
+    when it was built with ``alembic upgrade head`` or a migration test left it
+    at head earlier in the session; every cleanup that deletes the audit or
+    history rows a test wrote would then fail. A catalog read when they are
+    absent. Tests of the rules install the shipped DDL and drop it themselves
+    (``tests/audit_triggers.py``).
+    """
+    if _uses_test_database(request):
+        from tests import audit_triggers
+
+        audit_triggers.drop_if_present()
+
+
 @pytest.fixture(autouse=True)
 def _capacity_gate_needs_a_session(monkeypatch):
     """Run ``MemoryService._ensure_capacity`` only against a session (#1941).

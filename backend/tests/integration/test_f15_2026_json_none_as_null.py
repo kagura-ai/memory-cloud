@@ -319,7 +319,8 @@ def _cleanup(prefix: str, other: _Other | None) -> None:
                 # The append-only tables' triggers block DELETE: off for this
                 # transaction only.
                 conn.execute(text("SET LOCAL session_replication_role = replica"))
-                for table in ("memory_access_events", "secret_access_log"):
+                # (audit_logs since #3166's f84, which the head upgrade installs)
+                for table in ("memory_access_events", "secret_access_log", "audit_logs"):
                     for row_id in other.ids.get(table, {}).values():
                         conn.execute(text(f"DELETE FROM {table} WHERE id = :id"), {"id": row_id})
         if other is not None:
@@ -327,7 +328,7 @@ def _cleanup(prefix: str, other: _Other | None) -> None:
                 conn.execute(
                     text("DELETE FROM sleep_actions WHERE report_id = :r"), {"r": other.report}
                 )
-                for table in ("llm_call_log", "erasure_requests", "audit_logs", "sleep_reports"):
+                for table in ("llm_call_log", "erasure_requests", "sleep_reports"):
                     for row_id in other.ids.get(table, {}).values():
                         conn.execute(text(f"DELETE FROM {table} WHERE id = :id"), {"id": row_id})
                 conn.execute(text("DELETE FROM workspaces WHERE id = :id"), {"id": other.ws})

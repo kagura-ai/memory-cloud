@@ -6,10 +6,14 @@ This page says what each records, who can read it through the product, how long
 it is kept and what account erasure does to it. Since v0.203.0 (#3163) every
 `audit_logs` action is readable through the admin API.
 
-None of the three is an immutable external ledger. A database role that can
-update or delete rows, or drop triggers, can change them; back them up and ship
-copies off the host if you need that guarantee ([Export](#export) writes them as
-JSON lines, from the command line or over HTTP). This is not a certified audit retention guarantee.
+None of the three is an immutable external ledger. Database triggers keep all
+three append-only except for what account erasure and the retention purges
+change ([Append-only protection](#append-only-protection)), but a database role
+that can drop or disable triggers can change them, and the actor and target
+columns of `audit_logs` stay writable. Back them up and ship copies off the host
+if you need that guarantee ([Export](#export) writes them as JSON lines, from
+the command line or over HTTP). This is not a certified audit retention
+guarantee.
 
 ## Summary
 
@@ -75,7 +79,9 @@ every category except `audit_read`.
 
 **Kept.** Without limit by default, except sync activity (`sync.*`): rows older
 than 90 days are deleted. `AUDIT_LOG_RETENTION_DAYS` sets a retention for the
-other rows; see [Retention and holds](#retention-and-holds).
+other rows; see [Retention and holds](#retention-and-holds). A database trigger
+refuses to delete a row younger than 89 days and to change its action, time or
+value hashes ([Append-only protection](#append-only-protection)).
 
 **Erasure.** Account erasure rewrites the subject's id and address to their
 salted pseudonym in `user_id`, `user_email` (including the `<id>@api` and
@@ -245,7 +251,9 @@ context: only its creator.
 **Kept.** 90 days by default (`OPERATION_HISTORY_RETENTION_DAYS`, 30 to 36500),
 plus up to 3650 days per workspace through the `history_retention_days` add-on.
 Expired rows are hidden at once and deleted daily; see
-[Retention and holds](#retention-and-holds).
+[Retention and holds](#retention-and-holds). Database triggers refuse to change a
+row except its account ids, and to delete a row younger than 29 days while its
+workspace exists ([Append-only protection](#append-only-protection)).
 
 **Erasure.** Actor, affected user, context owner and member target ids become the
 salted pseudonym.
@@ -682,6 +690,56 @@ retention setting: its triggers refuse every delete (see
 in proportion. Check its size with
 `SELECT pg_size_pretty(pg_total_relation_size('workspace_operation_history'));`.
 
+## Append-only protection
+
+From v0.204.0 (revision `f84_3166_audit_append_only`), database triggers keep
+`audit_logs` and `workspace_operation_history` append-only, apart from what
+account erasure, the pseudonym re-key and the retention purges change. A refused
+statement fails with SQLSTATE `23001` (`restrict_violation`) and a message that
+names the table. `memory_access_events` has had its own triggers since it was
+added ([memory_access_events retention](memory-access-events-retention.md)).
+
+| Table | Never changes | May change | May be deleted |
+|---|---|---|---|
+| `audit_logs` | `id`, `action`, `created_at`, `old_value_hash`, `new_value_hash` | `user_id`, `user_email`, `resource`, `user_metadata` (erasure and the re-key rewrite them); `ip_address` and `user_agent`, to NULL only | A row older than 89 days (the retention purge keeps 90 days at least, the sync prune 90). Never TRUNCATE. |
+| `workspace_operation_history` | Every other column | `actor_user_id`, `subject_user_id`, `context_owner_id`; `target_id` on membership rows | A row older than 29 days (the purge keeps 30 days at least), and a younger row together with its workspace. Never TRUNCATE. |
+
+The history's delete rule is checked when the transaction commits: account
+erasure and user deletion delete a purged workspace's history and then the
+workspace in one transaction, and commit. A transaction that deletes a recent
+row of a workspace that still exists, soft-deleted or not, fails at `COMMIT`
+and changes nothing. The two floors (89 and 29 days) are fixed in the trigger
+functions, not settings; the retention settings' minimums are one day above
+them, so a configured purge never reaches a row the database refuses to delete.
+
+**What it does not cover.**
+
+- Who acted and on what. The columns erasure rewrites stay writable, so a
+  database role that can update `audit_logs` can still change the actor, the
+  resource and the metadata of a row. The triggers protect the action, the time
+  and the value hashes.
+- A role that can drop or disable triggers (the table owner, a superuser), and a
+  session with `session_replication_role = replica`, which skips them all.
+- A later migration that must change these rows drops and recreates the
+  triggers in its own transaction, and says so in its upgrade notes.
+
+To keep evidence that a database administrator cannot change, copy the rows off
+the host with the [export](#export). To remove a recent row by hand (a court
+order, say), a role that owns the table disables the trigger
+(`ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_no_mutate`), deletes the row
+and enables it again, in one transaction.
+
+**Upgrading.** The migration reads no rows. It installs the triggers one table
+per transaction under `KAGURA_MIGRATION_LOCK_TIMEOUT` (default 5 s): reads go on,
+writers to the table wait at most that long, and on a lock timeout the
+migration fails and is run again. The rerun replaces the triggers the first run
+committed in place instead of dropping them, so it takes the same locks and
+reads go on then too. The previous release's writers already fit the rules, so
+the code may switch before or after the migration, and a rollback of the code
+keeps working with the triggers in place. A downgrade of the revision removes
+them; dropping a trigger locks its table against reads as well, for at most the
+lock timeout while it waits and then until the step commits.
+
 ## Recording operation history for every workspace
 
 `OPERATION_HISTORY_ALL_WORKSPACES=true` gives every plan tier the
@@ -716,5 +774,6 @@ them.
 Forwarding of these trails to a log platform (#3166) is planned. The
 [sign-in records](#sign-in-records), the [export](#export) (CLI and HTTP, with
 the [audit reader token](#audit-reader-token)), the
-[retention settings](#retention-and-holds) and the access-event readers
-([`memory_access_events`](#memory_access_events)) are available.
+[retention settings](#retention-and-holds), the access-event readers
+([`memory_access_events`](#memory_access_events)) and the
+[append-only triggers](#append-only-protection) are available.

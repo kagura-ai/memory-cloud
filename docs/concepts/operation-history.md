@@ -160,8 +160,13 @@ rewrites the same columns. Explicit hard deletion
 of a workspace through these paths removes its history in the same transaction;
 soft deletion does not. History stores no foreign key that cascades away with a
 deleted memory or context.
+Database triggers refuse to change a row other than these account ids, to
+TRUNCATE the table, and to delete a row younger than 29 days while its workspace
+still exists (checked at commit, so a purged workspace's history goes with it);
+see [Append-only protection](../ops/audit-trails.md#append-only-protection).
 Normal database backup/deletion policies still apply. This is not an immutable
-external ledger or a certified audit retention guarantee.
+external ledger or a certified audit retention guarantee: a role that can drop
+or disable triggers can still change it.
 
 ## Verification
 
