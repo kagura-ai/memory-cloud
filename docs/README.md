@@ -5,7 +5,7 @@ Kagura Memory Cloud gives people and AI agents shared, persistent memory through
 | Your next step | Start here |
 |---|---|
 | Understand the product | [English README](../README.md) · [日本語 README](../README.ja.md) |
-| Use the released OpenAI Plugin in ChatGPT | [Add Kagura Memory Cloud](https://chatgpt.com/plugins/plugin_asdk_app_6adacc9eaf5481919a85fad2aaa7aade) · [Sign up for the cloud free](https://memory.kagura-ai.com/login) |
+| Use the released OpenAI Plugin in ChatGPT | [Add Kagura Memory Cloud](https://chatgpt.com/plugins/plugin_asdk_app_6adacc9eaf5481919a85fad2aaa7aade) · [Start the cloud for free](https://www.kagura-ai.com/en/#start) |
 | Run your own server | [Getting Started](getting-started.md) |
 | Find supported platforms | [Platform overview](../README.md#supported-platforms) · [MCP Client Setup](mcp-clients.md) |
 | Evaluate accuracy and cost | [Benchmarks](benchmarks.md) · [公開レポート（日本語）](https://www.kagura-ai.com/ja/benchmarks/) |
