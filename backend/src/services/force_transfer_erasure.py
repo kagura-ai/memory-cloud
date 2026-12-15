@@ -43,7 +43,12 @@ the erasure's audit step, later in its transaction, rewrites the audit row
 the approval wrote) or, once the erasure of its initiator committed, a
 cancelled request it refuses. ``initiate_force_transfer`` key-share-locks
 the target's user row, which the erasure holds FOR UPDATE, so no request
-for an account being erased is filed with its raw id.
+for an account being erased is filed with its raw id. Initiate, approve and
+cancel key-share-lock the acting admin's user row as well (approve also the
+initiator's), before the workspace and the request: users first, the
+erasure's order. An admin being erased waits for that erasure and is then
+refused, and an approval never holds the request row while the initiator's
+erasure, holding the memberships it rewrote (``invited_by``), waits for it.
 """
 
 from __future__ import annotations
@@ -167,18 +172,13 @@ async def erase_force_transfer_requests(
             account id in ``subjects`` that a user row has now is left out
             (the account signed up again after the run read the orphaned ids
             at its start: the rows are the new account's). Checked here, in
-            the transaction that writes, like the audit rows' re-check. Never
-            for the live erasure, whose subject's user row is deleted later
-            in the same transaction.
+            the transaction that writes, like the audit rows' re-check, after
+            the rows are locked. Never for the live erasure, whose subject's
+            user row is deleted later in the same transaction.
 
     Returns:
         The rows changed (would change).
     """
-    if live_account_ids_stay:
-        raw = [value for value, pseudonym in subjects.items() if value != pseudonym]
-        if raw:
-            live = set((await db.scalars(select(User.user_id).where(User.user_id.in_(raw)))).all())
-            subjects = {value: p for value, p in subjects.items() if value not in live}
     if not subjects:
         return 0
     values = sorted(subjects)
@@ -189,8 +189,19 @@ async def erase_force_transfer_requests(
     )
     if not dry_run:
         stmt = stmt.with_for_update()
+    rows = (await db.execute(stmt)).all()
+    if live_account_ids_stay:
+        # After the row locks: a request that names an account id signed up
+        # again was committed after that account's user row (the target and
+        # the acting admin are key-share-locked and must exist when a request
+        # is filed or decided, ``WorkspaceOwnershipService``), so every
+        # locked row naming the new account finds it in use here.
+        raw = [value for value, pseudonym in subjects.items() if value != pseudonym]
+        if raw:
+            live = set((await db.scalars(select(User.user_id).where(User.user_id.in_(raw)))).all())
+            subjects = {value: p for value, p in subjects.items() if value not in live}
     changed = 0
-    for row in (await db.execute(stmt)).all():
+    for row in rows:
         changes: dict[str, Any] = dict(force_transfer_changes(row, subjects))
         if cancels_request(row, subjects):
             changes["status"] = FORCE_TRANSFER_STATUS_CANCELLED

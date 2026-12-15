@@ -255,19 +255,22 @@ class TestTransfer:
     ) -> None:
         owner, x, y, z = await _owner_over_cap(slot_world, "approved")
         target = await slot_world.user("approved-target")
+        # #3176: the acting admins are accounts (their user rows are locked)
+        initiator = await slot_world.user("slot-admin-1")
+        approver = await slot_world.user("slot-admin-2")
         with slot_mode("enforce"):
             async with slot_world.maker() as s:
                 request = await WorkspaceOwnershipService(s).initiate_force_transfer(
                     workspace_id=x,
                     target_user_id=target,
-                    performed_by_user_id="slot-admin-1",
+                    performed_by_user_id=initiator,
                     performed_by_email="admin1@example.com",
                     reason="owner unavailable",
                 )
             async with slot_world.maker() as s:
                 result = await WorkspaceOwnershipService(s).approve_force_transfer(
                     request_id=request.id,
-                    approver_user_id="slot-admin-2",
+                    approver_user_id=approver,
                     approver_email="admin2@example.com",
                 )
         assert result.changed

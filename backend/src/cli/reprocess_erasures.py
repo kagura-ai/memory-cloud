@@ -149,7 +149,10 @@ erasure does
 (``would pseudonymize force-transfer requests  <request>  N row(s)``). An
 account id in use again is the new account's: its rows are left, also when
 it signed up again after the run read the orphaned ids (the request's
-transaction checks again before it writes).
+transaction checks again before it writes, after it locked the requests).
+An account id found only on the requests goes to the audit step of the same
+transaction as well: an approval of such a request after the run's scans
+leaves no raw account id in its audit row.
 
 Limits — fail closed, counts only (never an address, a hash or an id):
 
@@ -1001,7 +1004,11 @@ async def reprocess_erasures(
     # #2359: the plaintext of every address the run may need, in one pass
     subject_ids = set(tenures) | {
         sub
-        for pseudonym, sub in [*audit_subs.orphans.items(), *audit_subs.in_use.items()]
+        for pseudonym, sub in [
+            *audit_subs.orphans.items(),
+            *audit_subs.in_use.items(),
+            *forced_subs.items(),
+        ]
         if pseudonym in tenures
     }
     recovery = await recover_addresses(
@@ -1045,9 +1052,14 @@ async def reprocess_erasures(
         swept.add(pseudonym)
         # the raw sub, also one in use again: its sync rows and first audit
         # row up to the erasure are this account's (tenures are bounded by
-        # time; the re-created account's later rows are another holder's)
+        # time; the re-created account's later rows are another holder's).
+        # #3176: or the one found only on force-transfer requests
         ids = [pseudonym]
-        sub = audit_subs.orphans.get(pseudonym) or audit_subs.in_use.get(pseudonym)
+        sub = (
+            audit_subs.orphans.get(pseudonym)
+            or audit_subs.in_use.get(pseudonym)
+            or forced_subs.get(pseudonym)
+        )
         if sub is not None:
             ids.append(sub)
         return await email_holdings(
@@ -1069,7 +1081,11 @@ async def reprocess_erasures(
         if pseudonym in audit_subs.in_use:
             result.audit_kept.append(request_id)
             return None
-        account_id = audit_subs.orphans.get(pseudonym)
+        # #3176: an account id found only on force-transfer requests too: an
+        # approval of a request it initiated may write an audit row naming it
+        # after the scan above, and the audit step runs after the sweep has
+        # locked that request, in the same transaction
+        account_id = audit_subs.orphans.get(pseudonym) or forced_subs.get(pseudonym)
         if account_id is None or account_id in audited:
             return None
         audited.add(account_id)

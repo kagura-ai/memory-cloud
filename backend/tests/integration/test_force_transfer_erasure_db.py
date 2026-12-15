@@ -15,11 +15,20 @@ target account by id. Against Postgres:
   into its audit row, which the erasure then rewrites;
 - ``initiate_force_transfer`` key-share-locks the target's user row, so a
   request for an account being erased waits for the erasure and is refused;
+- the acting admin's user row is key-share-locked too (initiate, approve,
+  cancel), before the workspace and the request: an action of an admin
+  being erased waits for that erasure and is refused, and an approval of a
+  request whose initiator is being erased neither deadlocks with that
+  erasure nor writes the initiator's raw values;
+- the re-run's sweep reads which account ids are in use again after it
+  locked the requests;
 - ``cli.reprocess_erasures`` rewrites the rows an erasure before the fix left
   raw (the plan counts them, the apply writes them, a second run finds
   nothing), cancels a pending request the subject initiated, and leaves the
   rows of an account id that is in use again, also one signed up again
-  while the run was going.
+  while the run was going; an approval of a request whose raw initiator
+  the run found only on the requests leaves no raw account id in its audit
+  row.
 
 Run on a private database only (``REQUIRE_TEST_DATABASE=1 TEST_DATABASE_URL=...``).
 """
@@ -36,7 +45,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import Text, cast, delete, func, or_, select
+from sqlalchemy import Text, cast, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from api.routes.admin import list_force_transfer_requests
@@ -55,12 +64,13 @@ from models.auth import WorkspaceOwnershipForceTransferRequest as Request
 from models.erasure import ErasureRequest
 from services.account_erasure_service import AccountErasureService
 from services.erasure_details import erasure_pseudonym
+from services.force_transfer_erasure import erase_force_transfer_requests, subject_ids
 from services.workspace_ownership_service import (
     FORCE_OWNERSHIP_TRANSFER_ACTION,
     WorkspaceOwnershipService,
 )
 from utils.datetime import utcnow
-from utils.exceptions import BadRequestError, ConflictError
+from utils.exceptions import AuthenticationError, BadRequestError, ConflictError
 from utils.hashing import sha256_hex
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -433,7 +443,9 @@ async def test_the_four_eyes_check_is_repeated_under_the_lock(
     service_class = WorkspaceOwnershipService
     original = service_class._lock_transfer_workspace
 
-    async def lock_after_a_change(self: Any, workspace_id: UUID, target_user_id: str) -> Any:
+    async def lock_after_a_change(
+        self: Any, workspace_id: UUID, target_user_id: str, **kwargs: Any
+    ) -> Any:
         # between the unlocked read and the lock, the stored initiator
         # becomes the approver's principal
         async with maker() as other:
@@ -442,7 +454,7 @@ async def test_the_four_eyes_check_is_repeated_under_the_lock(
             row.initiated_by_user_id = ids["b"]
             row.initiated_by_email = emails["b"]
             await other.commit()
-        return await original(self, workspace_id, target_user_id)
+        return await original(self, workspace_id, target_user_id, **kwargs)
 
     with patch.object(service_class, "_lock_transfer_workspace", lock_after_a_change):
         async with maker() as s:
@@ -486,6 +498,155 @@ async def test_a_request_for_an_account_being_erased_waits_and_is_refused(
         await filing
     assert raised.value.error_code == "WS-OWNER-002"
     assert await world.carriers(ids["target"]) == []
+
+
+@pytest.mark.parametrize("action", ["initiate", "approve", "cancel"])
+async def test_an_action_of_an_admin_being_erased_waits_and_is_refused(
+    world: SimpleNamespace, maker: async_sessionmaker[AsyncSession], action: str
+) -> None:
+    """The acting admin passed ``require_admin`` before their erasure
+    committed: the action key-share-locks their user row before the
+    workspace, waits for the erasure, then finds no account and writes
+    nothing (no request keeps the raw id or address)."""
+    ids, emails = world.ids, world.emails
+    request_id = await world.request("c") if action != "initiate" else None
+    actor = "a" if action == "initiate" else "b"
+    async with maker() as erasure:
+        await erasure.execute(select(User.id).where(User.user_id == ids[actor]).with_for_update())
+
+        async def act() -> None:
+            async with maker() as s:
+                service = WorkspaceOwnershipService(s)
+                if action == "initiate":
+                    await service.initiate_force_transfer(
+                        workspace_id=world.workspace_id,
+                        target_user_id=ids["target"],
+                        performed_by_user_id=ids[actor],
+                        performed_by_email=emails[actor],
+                        reason="owner unreachable",
+                    )
+                elif action == "approve":
+                    assert request_id is not None
+                    await service.approve_force_transfer(
+                        request_id=request_id,
+                        approver_user_id=ids[actor],
+                        approver_email=emails[actor],
+                    )
+                else:
+                    assert request_id is not None
+                    await service.cancel_force_transfer(
+                        request_id=request_id,
+                        cancelled_by_user_id=ids[actor],
+                        cancelled_by_email=emails[actor],
+                    )
+
+        acting = asyncio.create_task(act())
+        await asyncio.sleep(0.5)
+        assert not acting.done(), "the action went past the erasure's row lock"
+        await erasure.execute(delete(User).where(User.user_id == ids[actor]))
+        await erasure.commit()
+
+    with pytest.raises(AuthenticationError) as raised:
+        await acting
+    assert raised.value.error_code == "WS-OWNER-003"
+    assert await world.carriers(ids[actor], emails[actor]) == []
+    if request_id is not None:
+        assert (await world.state(request_id))[:2] == (FORCE_TRANSFER_STATUS_PENDING, None)
+    async with maker() as s:
+        owner = await s.scalar(
+            select(Workspace.owner_user_id).where(Workspace.id == world.workspace_id)
+        )
+    assert owner == ids["owner"]
+
+
+async def test_an_operator_principal_needs_no_account(
+    world: SimpleNamespace, maker: async_sessionmaker[AsyncSession]
+) -> None:
+    """Service mode (#2767): ``operator:<address>`` has no user row and acts."""
+    ids = world.ids
+    operator = f"operator:{world.emails['c']}"
+    async with maker() as s:
+        filed = await WorkspaceOwnershipService(s).initiate_force_transfer(
+            workspace_id=world.workspace_id,
+            target_user_id=ids["target"],
+            performed_by_user_id=operator,
+            performed_by_email=operator,
+            reason="owner unreachable",
+        )
+    world.requests.append(filed.id)
+    async with maker() as s:
+        result = await WorkspaceOwnershipService(s).approve_force_transfer(
+            request_id=filed.id, approver_user_id=ids["b"], approver_email=world.emails["b"]
+        )
+    assert result.changed
+    second = await world.request("b", target="owner")
+    async with maker() as s:
+        cancelled = await WorkspaceOwnershipService(s).cancel_force_transfer(
+            request_id=second, cancelled_by_user_id=operator, cancelled_by_email=operator
+        )
+    assert cancelled.status == FORCE_TRANSFER_STATUS_CANCELLED
+
+
+async def test_an_approval_and_the_initiators_erasure_do_not_deadlock(
+    world: SimpleNamespace, maker: async_sessionmaker[AsyncSession]
+) -> None:
+    """a invited the target into the workspace. a's erasure holds a's user
+    row, then the target's membership (its ``invited_by`` sweep), then locks
+    a's requests; the approval of a's request updates that membership. The
+    approval key-share-locks a's user row before the workspace and the
+    request, so it waits for the erasure instead of holding the request the
+    erasure needs, and then refuses the request the erasure cancelled."""
+    ids, emails = world.ids, world.emails
+    async with maker() as s:
+        s.add(
+            WorkspaceMember(
+                workspace_id=world.workspace_id,
+                user_id=ids["target"],
+                role=WorkspaceRole.ADMIN,
+                invited_by=ids["a"],
+            )
+        )
+        await s.commit()
+    request_id = await world.request("a")
+
+    async with maker() as erasure:
+        # the erasure's order: the subject's user row, the memberships it
+        # invited (``authorship_sweeps``), then the requests
+        await erasure.execute(select(User.id).where(User.user_id == ids["a"]).with_for_update())
+        await erasure.execute(
+            update(WorkspaceMember)
+            .where(WorkspaceMember.invited_by == ids["a"])
+            .values(invited_by=_p(ids["a"]))
+        )
+
+        async def approve() -> None:
+            async with maker() as s:
+                await WorkspaceOwnershipService(s).approve_force_transfer(
+                    request_id=request_id, approver_user_id=ids["b"], approver_email=emails["b"]
+                )
+
+        approving = asyncio.create_task(approve())
+        await asyncio.sleep(0.5)
+        assert not approving.done()
+        changed = await erase_force_transfer_requests(erasure, subject_ids(ids["a"]))
+        assert changed == 1
+        await erasure.execute(delete(User).where(User.user_id == ids["a"]))
+        await erasure.commit()
+
+    with pytest.raises(ConflictError):
+        await approving
+    assert (await world.state(request_id))[:2] == (FORCE_TRANSFER_STATUS_CANCELLED, None)
+    assert await world.carriers(ids["a"], emails["a"]) == []
+    async with maker() as s:
+        audit = (
+            await s.execute(
+                select(AuditLog.id).where(
+                    AuditLog.action == FORCE_OWNERSHIP_TRANSFER_ACTION,
+                    AuditLog.resource == f"workspace:{world.workspace_id}",
+                )
+            )
+        ).all()
+    assert audit == []
 
 
 # ---------------------------------------------------------------------------
@@ -645,3 +806,105 @@ async def test_reprocess_rechecks_the_account_id_when_it_writes(
     assert "force-transfer" not in capsys.readouterr().out
     assert (await world.rows())[initiated] == before[initiated]
     assert (await world.state(initiated))[0] == FORCE_TRANSFER_STATUS_PENDING
+
+
+async def test_the_sweep_reads_the_accounts_in_use_after_its_locks(
+    world: SimpleNamespace, maker: async_sessionmaker[AsyncSession]
+) -> None:
+    """a signs up again, and a request naming the new account commits,
+    between the sweep's check of the accounts in use and its row locks.
+    The check runs after the locks: a request the locks return was committed
+    after the account it names, so its raw id is found in use and stays."""
+    ids = world.ids
+    await world.request("a")
+    await _erased_before_the_fix(world, maker, "a")
+    later: list[UUID] = []
+
+    async with maker() as s:
+        read = s.scalars
+
+        async def read_then_signed_up_again(*args: Any, **kwargs: Any) -> Any:
+            result = await read(*args, **kwargs)
+            if not later:
+                async with maker() as other:
+                    other.add(
+                        User(
+                            user_id=ids["a"],
+                            email=f"again-{world.emails['a']}",
+                            name="again",
+                            role="user",
+                            auth_method="oauth",
+                            auth_provider="google",
+                        )
+                    )
+                    await other.commit()
+                later.append(
+                    await world.request(
+                        "b", target="a", status=FORCE_TRANSFER_STATUS_CANCELLED, decider="c"
+                    )
+                )
+            return result
+
+        with patch.object(s, "scalars", read_then_signed_up_again):
+            await erase_force_transfer_requests(
+                s, subject_ids(ids["a"]), live_account_ids_stay=True
+            )
+        await s.commit()
+
+    assert later, "the sweep never read the accounts in use"
+    assert (await world.rows())[later[0]]["target_user_id"] == ids["a"]
+    assert (await world.state(later[0]))[0] == FORCE_TRANSFER_STATUS_CANCELLED
+
+
+async def test_reprocess_scrubs_an_approval_of_a_request_found_raw(
+    world: SimpleNamespace, maker: async_sessionmaker[AsyncSession], capsys
+) -> None:
+    """a was erased before the fix and wrote no audit row; a's pending
+    request is approved after the run's audit scan. The account id the run
+    found only on the requests is passed to the audit step of the same
+    transaction, which runs after the sweep locked the request: the
+    approval's audit row keeps no raw account id of a's."""
+    ids, emails = world.ids, world.emails
+    request_id = await world.request("a")
+    erasure_id = await _erased_before_the_fix(world, maker, "a")
+    found = cli.orphaned_force_transfer_subs
+    scans: list[bool] = []
+
+    async def found_then_approved(db: AsyncSession, pseudonyms: Any) -> dict[str, str]:
+        subs = await found(db, pseudonyms)
+        scans.append(True)
+        if len(scans) == 2:
+            # ``--apply`` runs the plan first, then the apply: approve after
+            # the apply's audit scan
+            async with maker() as s:
+                await WorkspaceOwnershipService(s).approve_force_transfer(
+                    request_id=request_id, approver_user_id=ids["b"], approver_email=emails["b"]
+                )
+        return subs
+
+    capsys.readouterr()
+    with patch.object(cli, "orphaned_force_transfer_subs", found_then_approved):
+        assert await _run(maker, ["--request", str(erasure_id), "--apply", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert len(scans) == 2
+
+    async with maker() as s:
+        audit = (
+            await s.execute(
+                select(AuditLog).where(
+                    AuditLog.action == FORCE_OWNERSHIP_TRANSFER_ACTION,
+                    AuditLog.resource == f"workspace:{world.workspace_id}",
+                )
+            )
+        ).scalar_one()
+    assert audit.user_metadata["initiated_by_user_id"] == _p(ids["a"])
+    # the address follows the address rules (#3168): here the run knows no
+    # start of a's holding, so it leaves the row's address and says so
+    # (fail closed, a count)
+    assert audit.user_metadata["initiated_by_email"] == _p(emails["a"]) or (
+        f"audit addresses  {erasure_id}  1 address holding(s) not recovered" in out
+    )
+    assert ids["a"] not in str(audit.user_metadata)
+    assert audit.user_id == ids["b"]
+    assert (await world.state(request_id))[:2] == ("approved", ids["b"])
+    assert await world.carriers(ids["a"], emails["a"]) == []
