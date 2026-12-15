@@ -65,7 +65,7 @@
 
 | | はじめ方 | 必要なもの |
 |---|---|---|
-| **クラウド版 Kagura AI** | [無料で登録](https://memory.kagura-ai.com/login) · [AIクライアントを接続](https://www.kagura-ai.com/ja/help/connect/) | アカウントと対応AIクライアント。招待は不要で、誰でも登録して無料のトライアルから始められます。 |
+| **クラウド版 Kagura AI** | [無料で登録](https://memory.kagura-ai.com/login) · [AIクライアントを接続](https://www.kagura-ai.com/ja/help/connect/) | アカウントと対応AIクライアント。招待は不要で、誰でも登録して無料のお試しプランから始められます。 |
 | **セルフホスト版 Memory Cloud** | 下のセットアップを実行 | Docker Compose、Python 3.11+、Bash、埋め込みプロバイダ。 |
 
 ### 対応プラットフォーム
