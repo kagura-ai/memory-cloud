@@ -26,7 +26,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 
@@ -111,6 +111,15 @@ class _Dropper:
             from config.database import to_sync_database_url
 
             url = os.environ.get("TEST_DATABASE_URL", _DEFAULT_TEST_URL)
+            # The drop is committed: never on a database that is not a test
+            # one (the guard of ``test_alembic_migrations._reset_alembic_state``),
+            # checked before any engine or connection exists.
+            database = make_url(url).database or ""
+            if not database.endswith("_test"):
+                raise RuntimeError(
+                    "Refusing to drop the #3166 audit triggers on a non-test database: "
+                    f"{database!r} (TEST_DATABASE_URL must name a database ending in '_test')"
+                )
             self.engine = create_engine(
                 to_sync_database_url(url),
                 pool_size=1,
@@ -153,7 +162,9 @@ def drop_if_present() -> None:
 
     A catalog read when none exists (no lock taken). A database that cannot be
     reached turns the check off for the rest of the run; a drop that fails
-    (``lock_timeout``) warns and goes on.
+    (``lock_timeout``) warns and goes on. A ``TEST_DATABASE_URL`` whose
+    database name does not end in ``_test`` raises ``RuntimeError`` before
+    connecting, on every call.
     """
     _DROPPER.drop_if_present()
 

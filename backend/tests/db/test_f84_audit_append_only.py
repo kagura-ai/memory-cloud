@@ -160,3 +160,55 @@ def test_upgrade_runs_offline_one_table_per_transaction() -> None:
     assert any(audit < i < history for i in commits)
     assert any(i > history for i in commits)
     assert "lock_timeout" not in sql
+
+
+# --- the per-test drop refuses a database that is not a test database -------
+
+
+def _dropper_with_url(monkeypatch, url: str):
+    """A fresh ``_Dropper`` reading ``url``, whose ``create_engine`` records calls."""
+    from tests import audit_triggers
+
+    calls: list[str] = []
+
+    def _create_engine(sync_url, **_kwargs):
+        calls.append(str(sync_url))
+        raise AssertionError("connected")
+
+    monkeypatch.setenv("TEST_DATABASE_URL", url)
+    monkeypatch.setattr(audit_triggers, "create_engine", _create_engine)
+    return audit_triggers._Dropper(), calls
+
+
+def test_the_trigger_drop_refuses_a_database_not_named_test(monkeypatch) -> None:
+    """A misconfigured run must not commit a DROP TRIGGER on a live database:
+    the name is checked before any engine or connection exists."""
+    import pytest
+
+    for url in (
+        "postgresql+asyncpg://kagura:pw@db.example:5432/kagura",
+        "postgresql+asyncpg://kagura:pw@db.example:5432/kagura?ssl=require",
+        "postgresql+asyncpg://kagura:pw@db.example:5432/kagura_test_copy",
+        "postgresql+asyncpg://kagura:pw@db.example:5432/",
+    ):
+        dropper, calls = _dropper_with_url(monkeypatch, url)
+        with pytest.raises(RuntimeError, match="non-test database"):
+            dropper.drop_if_present()
+        assert calls == []
+        # refused every time, never turned into "no database, carry on"
+        with pytest.raises(RuntimeError, match="non-test database"):
+            dropper.drop_if_present()
+        assert calls == []
+
+
+def test_the_trigger_drop_goes_on_for_a_test_database(monkeypatch) -> None:
+    import pytest
+
+    for url in (
+        "postgresql+asyncpg://kagura:pw@127.0.0.1:55446/kagura_test",
+        "postgresql+asyncpg://kagura:pw@127.0.0.1:55446/kagura_test?ssl=disable",
+    ):
+        dropper, calls = _dropper_with_url(monkeypatch, url)
+        with pytest.raises(AssertionError, match="connected"):
+            dropper.drop_if_present()
+        assert len(calls) == 1
