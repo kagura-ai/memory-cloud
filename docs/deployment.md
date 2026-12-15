@@ -5781,6 +5781,29 @@ Each answer with rows stores one `audit_export_read` row: poll every 5 to 15
 minutes with a large `max_rows` (a one-minute poll of three trails can write
 4,320 rows a day). At most two exports run at once per process (`429` beyond).
 
+## Audit trail stdout mirror — Issue #3166
+
+Writes every stored row of the named audit trails to the API's stdout as one
+JSON line, for a log agent to ship to a log platform. Off by default; needs a
+restart to change. Details and the line format:
+[Audit trails → Forwarding to a log platform](ops/audit-trails.md#forwarding-to-a-log-platform).
+
+| Variable | Default | Effect |
+|---|---|---|
+| `AUDIT_STDOUT_MIRROR` | *(empty)* | Comma-separated subset of `audit_logs`, `operation_history` and `access_events`. Empty: off, nothing changes on any write path. An unknown name stops startup, and so does any trail while `AUDIT_HMAC_KEY` is a shipped placeholder. Each line has `"logger":"kagura.audit"`; keep those lines on the log platform. |
+
+**Size the logs first.** One line is about 400-800 bytes per row. With the
+[json-file defaults](#changing-the-cap--issue-2025) (50 MB x 3 per API color)
+a busy deployment rotates mirrored lines out before a slow agent reads them:
+raise `API_LOG_MAX_SIZE` / `API_LOG_MAX_FILE` or run an agent that keeps up.
+The write is blocking: a log pipe that stops reading stalls the API.
+`access_events` writes one line per audited memory operation; mirror it only
+when the log pipeline is sized for that. A line is written at most once (a
+crash between the commit and the write loses it); reconcile with the export
+(`python -m src.cli.audit_export` or `GET /api/v1/audit/export`), where
+`(trail, id)` identifies a row. No
+migration; an older release ignores the variable.
+
 ## Observability API — Issue #2679
 
 An internal, read-only API under `/api/v1/observability/*` for a self-hosted dashboard ([Observability API](observability-api.md)). It is read only with a scoped **observation credential** (`kagura_obs_…`) that the workspace owner issues at `/api/v1/observation-credentials`; sessions and owner API keys are refused there, and the credential is refused everywhere else.

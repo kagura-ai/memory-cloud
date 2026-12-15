@@ -130,6 +130,9 @@ _DEV_SECRET_PREFIXES: tuple[str, ...] = ("change-me", "dev-secret", "dev-audit")
 # before and after it (#2225 gate1).
 _PRODUCTION_SECRET_MIN_LEN = 32
 _PRODUCTION_SECRET_LENGTH_EXEMPT: frozenset[str] = frozenset({"audit_pseudo_salt"})
+# #3166: the trails AUDIT_STDOUT_MIRROR may name (``services.audit_envelope.TRAILS``;
+# a test pins them equal, this module does not import the services).
+AUDIT_STDOUT_MIRROR_TRAILS: tuple[str, ...] = ("audit_logs", "operation_history", "access_events")
 
 
 def is_placeholder_secret(value: str) -> bool:
@@ -3065,6 +3068,53 @@ class Settings(BaseSettings):
             "its plan (#3166): every tier gets the operation_history feature."
         ),
     )
+
+    # #3166: the stdout mirror of the audit trails (``services.audit_mirror``).
+    audit_stdout_mirror: str = Field(
+        default="",
+        description=(
+            "Audit trails mirrored to stdout as one JSON line per stored row "
+            "(#3166): a comma-separated subset of audit_logs, operation_history "
+            "and access_events. Empty (default): off. The lines carry the export "
+            "envelope (identifiers only) under logger kagura.audit. Any trail "
+            "requires a non-default AUDIT_HMAC_KEY"
+        ),
+    )
+
+    @field_validator("audit_stdout_mirror")
+    @classmethod
+    def _parse_audit_stdout_mirror(cls, value: str) -> str:
+        """Comma-separated trail names; blanks stripped, an unknown name refuses
+        startup (#3166). Normalised to the sorted names joined by commas."""
+        names = {part.strip() for part in value.split(",") if part.strip()}
+        unknown = names.difference(AUDIT_STDOUT_MIRROR_TRAILS)
+        if unknown:
+            raise ValueError(
+                f"AUDIT_STDOUT_MIRROR names unknown trail(s) {', '.join(sorted(unknown))}; "
+                f"allowed: {', '.join(AUDIT_STDOUT_MIRROR_TRAILS)}"
+            )
+        return ",".join(sorted(names))
+
+    @property
+    def audit_stdout_mirror_trails(self) -> frozenset[str]:
+        """The trails ``AUDIT_STDOUT_MIRROR`` names (empty: the mirror is off)."""
+        return frozenset(name for name in self.audit_stdout_mirror.split(",") if name)
+
+    @model_validator(mode="after")
+    def _refuse_audit_mirror_with_placeholder_key(self) -> "Settings":
+        """The mirror needs a private ``AUDIT_HMAC_KEY`` (#3166).
+
+        A mirrored line carries an address only as its keyed hash; under the
+        shipped public key anyone reading the log platform could test guessed
+        addresses offline. In every environment, as MEMORY_ACCESS_EVENTS_PEOPLE
+        (#3165). The message names the variables, never the value.
+        """
+        if self.audit_stdout_mirror and is_placeholder_secret(str(self.audit_hmac_key)):
+            raise ValueError(
+                "AUDIT_STDOUT_MIRROR requires a private AUDIT_HMAC_KEY "
+                "(openssl rand -hex 32): the default key is public"
+            )
+        return self
 
     @field_validator("audit_log_retention_days")
     @classmethod

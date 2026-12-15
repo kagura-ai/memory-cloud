@@ -12,7 +12,8 @@ change ([Append-only protection](#append-only-protection)), but a database role
 that can drop or disable triggers can change them, and the actor and target
 columns of `audit_logs` stay writable. Back them up and ship copies off the host
 if you need that guarantee ([Export](#export) writes them as JSON lines, from
-the command line or over HTTP). This is not a certified audit retention
+the command line or over HTTP; [the stdout mirror](#forwarding-to-a-log-platform)
+forwards them as they are written). This is not a certified audit retention
 guarantee.
 
 ## Summary
@@ -306,7 +307,9 @@ OAuth client (`client_id`) or a keyed hash of the browser session
 
 **Lost rows.** A row is written on a connection of its own within 0.5 s. A row
 that fails or misses that deadline is not retried: the API logs
-`memory_access_event_write_failed` at ERROR. Alert on that line.
+`memory_access_event_write_failed` at ERROR. Alert on that line. A write that
+runs past the deadline after its commit (closing the session) lost nothing: it
+logs `memory_access_event_write_late_after_commit` at WARNING instead.
 
 **Who reads it.** Since #3165, two routes, both session or system-admin only, with a
 time window of at most 31 days (default the last 7) and 1 to 100 rows a page (`limit`,
@@ -611,6 +614,69 @@ the query text, one key per deployment) is in the operator export only: anyone
 who can both query the deployment and read export files can test guessed
 queries against it, so keep the files as private as the database.
 
+## Forwarding to a log platform
+
+`AUDIT_STDOUT_MIRROR` writes every stored row of the trails it names to the API
+process's stdout as one JSON line, as the row is written, so a log agent
+(Fluent Bit, Vector, the platform's own) can ship a copy off the host. It is
+off by default (empty); set a comma-separated subset of `audit_logs`,
+`operation_history` and `access_events` and restart. An unknown name stops
+startup, and so does any trail while `AUDIT_HMAC_KEY` is a shipped placeholder
+(an address is on a line only as its keyed hash).
+
+```json
+{"logger":"kagura.audit","level":"info","event":"audit_event","schema":"kagura-audit-event/1","trail":"audit_logs","id":"48213","occurred_at":"2026-12-15T09:30:00.123456Z", ...}
+```
+
+After the first three keys a line is the [event envelope](#the-event-envelope),
+the same object the export writes, without `query_hash`. The line does not
+depend on `LOG_COLORIZE`: it is plain JSON even when the application log lines
+around it are coloured. Keep the lines whose `logger` is `kagura.audit`; the
+other lines are application logs.
+
+**What is written, and when.**
+
+- Only rows that were stored, after their transaction committed. A rolled-back
+  transaction or savepoint writes nothing; an operation history event a
+  workspace is not entitled to, or a duplicate, writes nothing.
+- `audit_logs`: every insert, from request handlers and background tasks alike
+  (the sign-in rows included). A coalesced row (`sign_in_failed`,
+  `credential_rejected`) is written once, when it is inserted, with the count
+  of that moment; later raises of its count update the row and are not
+  mirrored. The export has the final count.
+- `access_events`: written just after the row's own write, not within it: the
+  line (and, for a row whose context privacy the database filled in, one read
+  of it back for all the rows of the event) does not count against the row's
+  0.5 s deadline, so a slow log pipe never turns a stored row into a lost one.
+- Updates are never mirrored: account erasure, the pseudonym re-key and the
+  retention purges change or delete rows without a line. A line written before
+  an erasure keeps the raw account id (see "Copies outside the database"
+  below).
+- Only the API processes mirror. The CLIs (`audit_export`, the admin and repair
+  commands) never do: the export CLI's stdout is the export, and the rows a CLI
+  writes reach the copy through the export.
+
+**At most once.** A line is written after the commit; a crash between the
+commit and the write, a failed write (`audit_mirror_emit_failed`, with the
+trail and the error class) or a process started without the setting loses it.
+Writing never fails the request. The export is the reconciliation path:
+`(trail, id)` identifies a row in both, so a consumer can fill gaps from the
+[export](#export) (CLI or `GET /api/v1/audit/export`) over the same window.
+
+**Blocking write, sizing.** The line is written and flushed in the request's
+event loop. A log pipe that stops reading stalls the API. One line is about
+400-800 bytes; with `access_events` mirrored there is one per audited memory
+operation. The default container log driver keeps 50 MB x 3 per API color
+([deployment: changing the cap](../deployment.md#changing-the-cap--issue-2025)):
+size it, or run an agent that keeps up, before turning the mirror on, and
+mirror `access_events` only when the pipeline is sized for it.
+
+**Copies outside the database.** Erasure cannot reach a line once it is
+written. A line keeps the account ids of its time and an address only as its
+keyed hash (a pseudonym under `AUDIT_HMAC_KEY`); never an e-mail address, an
+IP address, a user agent, a name, typed text or memory content. An operator
+who must honour an erasure in the copies deletes them on the log platform.
+
 ## Retention and holds
 
 | Setting | Default | Effect |
@@ -769,11 +835,12 @@ them.
 - `users.last_login_at`, `api_keys.last_used_at` (written at most once per
   `API_KEY_LAST_USED_THROTTLE_SECONDS`) and known devices are overwritten in place.
 - Application logs: JSON on stdout with `LOG_COLORIZE=false`, kept by the
-  container log driver.
+  container log driver. Lines with `"logger":"kagura.audit"` are the
+  [stdout mirror](#forwarding-to-a-log-platform) of the audit trails.
 
-Forwarding of these trails to a log platform (#3166) is planned. The
-[sign-in records](#sign-in-records), the [export](#export) (CLI and HTTP, with
-the [audit reader token](#audit-reader-token)), the
+The [sign-in records](#sign-in-records), the [export](#export) (CLI and HTTP,
+with the [audit reader token](#audit-reader-token)), the
+[stdout mirror](#forwarding-to-a-log-platform), the
 [retention settings](#retention-and-holds), the access-event readers
 ([`memory_access_events`](#memory_access_events)) and the
 [append-only triggers](#append-only-protection) are available.
