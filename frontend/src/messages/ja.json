@@ -1277,6 +1277,7 @@
       "succeededHeld": "ログインしました。先に 2 段階目の設定を求められました。",
       "locked": "失敗が続いたため、ログインを数分間停止しました。",
       "failed": "{count} 回失敗: {reason}",
+      "failedAtLeast": "{count} 回以上失敗: {reason}",
       "from": "接続元 {ip} · {agent}",
       "unknown": "不明",
       "outcomes": {
@@ -1294,6 +1295,7 @@
         "github": "GitHub",
         "device_flow": "デバイスでのログイン",
         "email_signup": "メールでの登録",
+        "provider_link_confirm": "メールのリンクで確認",
         "other": "その他"
       },
       "reasons": {

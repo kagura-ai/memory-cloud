@@ -40,6 +40,7 @@ const METHODS = new Set([
   "github",
   "device_flow",
   "email_signup",
+  "provider_link_confirm",
 ]);
 
 const REASONS = new Set([
@@ -51,6 +52,9 @@ const REASONS = new Set([
   "denied",
   "invalid_user_code",
 ]);
+
+/** The server keeps failure counts exact up to this value, then a lower bound. */
+const EXACT_COUNT_LIMIT = 16;
 
 const OUTCOME_VARIANT = {
   succeeded: "secondary",
@@ -74,6 +78,7 @@ export function RecentSignIns() {
         if (cancelled) return;
         setEntries(Array.isArray(page?.entries) ? page.entries : []);
         setNext(page?.next_before_id ?? null);
+        setError(null);
       },
       () => {
         if (!cancelled) setError(t("loadFailed"));
@@ -91,6 +96,7 @@ export function RecentSignIns() {
       const page = await getSignIns(next);
       setEntries((current) => [...(current ?? []), ...page.entries]);
       setNext(page.next_before_id);
+      setError(null);
     } catch {
       setError(t("loadFailed"));
     } finally {
@@ -113,7 +119,11 @@ export function RecentSignIns() {
       entry.reason && REASONS.has(entry.reason)
         ? t(`reasons.${entry.reason}`)
         : t("reasons.other");
-    return t("failed", { count: entry.count ?? 1, reason });
+    // Counts above EXACT_COUNT_LIMIT are stored as a lower bound (#3164).
+    const count = entry.count ?? 1;
+    return count > EXACT_COUNT_LIMIT
+      ? t("failedAtLeast", { count, reason })
+      : t("failed", { count, reason });
   };
 
   return (
@@ -140,7 +150,7 @@ export function RecentSignIns() {
                     {t(`outcomes.${entry.outcome}`)}
                   </Badge>
                   <span className="font-medium">{method(entry.method)}</span>
-                  <span className="text-sm text-slate-500">
+                  <span className="text-sm text-slate-500 dark:text-slate-400">
                     {when(entry.created_at)}
                     {entry.last_at && entry.outcome === "failed"
                       ? ` – ${when(entry.last_at)}`
@@ -148,7 +158,7 @@ export function RecentSignIns() {
                   </span>
                 </div>
                 <p className="text-sm">{summary(entry)}</p>
-                <p className="break-all text-xs text-slate-500">
+                <p className="break-all text-xs text-slate-500 dark:text-slate-400">
                   {t("from", {
                     ip: entry.ip_address ?? t("unknown"),
                     agent: entry.user_agent ?? t("unknown"),

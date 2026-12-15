@@ -1277,6 +1277,7 @@
       "succeededHeld": "Signed in; asked to set up a second step first.",
       "locked": "Too many failed attempts: sign-in was paused for a few minutes.",
       "failed": "{count, plural, one {# failed attempt} other {# failed attempts}}: {reason}",
+      "failedAtLeast": "At least {count} failed attempts: {reason}",
       "from": "From {ip} · {agent}",
       "unknown": "unknown",
       "outcomes": {
@@ -1294,6 +1295,7 @@
         "github": "GitHub",
         "device_flow": "Device sign-in",
         "email_signup": "Email sign-up",
+        "provider_link_confirm": "Emailed link confirmation",
         "other": "Other"
       },
       "reasons": {

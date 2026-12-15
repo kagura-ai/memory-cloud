@@ -106,4 +106,48 @@ describe("RecentSignIns", () => {
     expect(mockGet).toHaveBeenLastCalledWith(9);
     expect(screen.queryByText("showMore")).toBeNull();
   });
+
+  it("names the emailed link confirmation method", async () => {
+    mockGet.mockResolvedValue({
+      entries: [{ ...SUCCESS, method: "provider_link_confirm" }],
+      next_before_id: null,
+    });
+    render(<RecentSignIns />);
+    expect(await screen.findByText("methods.provider_link_confirm")).toBeInTheDocument();
+  });
+
+  it("shows counts above 16 as a lower bound", async () => {
+    mockGet.mockResolvedValue({
+      entries: [
+        { ...FAILED, id: 7, count: 16 },
+        { ...FAILED, id: 6, count: 32 },
+      ],
+      next_before_id: null,
+    });
+    render(<RecentSignIns />);
+    expect(
+      await screen.findByText(
+        `failed:${JSON.stringify({ count: 16, reason: "reasons.invalid_credentials" })}`,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        `failedAtLeast:${JSON.stringify({ count: 32, reason: "reasons.invalid_credentials" })}`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("clears the error after a failed Show more succeeds on retry", async () => {
+    mockGet
+      .mockResolvedValueOnce({ entries: [SUCCESS], next_before_id: 9 })
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValueOnce({ entries: [FAILED], next_before_id: null });
+    render(<RecentSignIns />);
+    fireEvent.click(await screen.findByText("showMore"));
+    expect(await screen.findByText("loadFailed")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("showMore"));
+    await waitFor(() => expect(screen.getByText("methods.password")).toBeInTheDocument());
+    expect(screen.queryByText("loadFailed")).toBeNull();
+  });
 });
