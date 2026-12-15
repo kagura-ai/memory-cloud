@@ -142,14 +142,22 @@ erasure running at the same moment either cancels the request before the
 approval reads it (the approval is refused) or waits for the approval and
 then rewrites its audit row. Filing a request key-share-locks the target's
 user row, so a request for an account being erased waits for the erasure
-and is refused. Erasures before the fix left these columns raw:
+and is refused. Filing, approving and cancelling also key-share-lock the
+acting admin's user row (approving also the initiator's) before the
+workspace and the request: an admin whose account is being erased waits for
+that erasure and is then refused (`401`, `WS-OWNER-003`; an `operator:`
+principal has no account and is not concerned), and an approval never holds
+the request while the initiator's erasure waits for it. Erasures before the fix left these columns raw:
 the re-run (`cli.reprocess_erasures`, plan, then `--apply`) rewrites them by
 the account id found on the requests (or on the audit rows) whose pseudonym is
 the request's, prints `force-transfer requests <request> N row(s)` and counts
 them as `force_transfer_requests_pseudonymized` on its audit row (a pending
 request the subject initiated is cancelled there too). An account id that
 belongs to an account again (re-registered, also during the run: the
-request's transaction checks again) is left as it is. The
+request's transaction checks again, after it locked the requests) is left as
+it is. An account id found only on the requests also goes to the audit step
+of the same transaction, so an approval of such a request during the run
+leaves no raw account id in its audit row. The
 pseudonym re-key covers these columns too, and finds the address pseudonyms
 beside a subject's id there.
 
