@@ -443,3 +443,31 @@ async def record_export_read(
         )
     )
     await db.commit()
+
+
+async def store_export_read(
+    window: ExportWindow,
+    *,
+    actor_id: str,
+    actor_email: str,
+    via: str,
+    cursor_given: bool,
+    max_rows: int,
+) -> None:
+    """``record_export_read`` in a short session of its own (the export API).
+
+    The read row is committed before the response starts; the stream's batches
+    open their own sessions, so no session outlives this call.
+    """
+    async with aclosing(get_db()) as gen:
+        async for db in gen:
+            await record_export_read(
+                db,
+                window,
+                actor_id=actor_id,
+                actor_email=actor_email,
+                via=via,
+                cursor_given=cursor_given,
+                max_rows=max_rows,
+            )
+            return
