@@ -532,10 +532,12 @@ async def emit_memory_access_event(
     both are given). A person's row hashes per account
     (:func:`person_query_hash`) and ignores a pre-hashed value.
 
-    ``attribute_to_caller`` (deny rows, D5): the row's workspace is the
-    caller's scope, never the target's — the agent key's workspace; for a
-    person the bound workspace (key or MCP binding), else the account's
-    current workspace; with none of them no row is written.
+    ``attribute_to_caller`` (deny rows, D5, and the one success lane with no
+    single target workspace, the REST list without ``context_id``, lane
+    ``memory_list_all``): the row's workspace is the caller's scope, never the
+    target's — the agent key's workspace; for a person the bound workspace
+    (key or MCP binding), else the account's current workspace; with none of
+    them no row is written.
 
     ``context_private``: the context's privacy flag; when omitted and
     ``context_id`` is set, the INSERT reads it from ``contexts``.
@@ -669,7 +671,8 @@ async def _emit_for_person(
         return
     # As on the agent branch: a row with no target workspace is dropped
     # rather than guessed. The account's current workspace is the fallback
-    # for rows attributed to the caller (deny rows, D5) only.
+    # for rows attributed to the caller only: deny rows (D5) and the REST
+    # list without context_id (lane memory_list_all).
     if workspace_id is None and not attribute_to_caller:
         return
     # D6: one deny row per refused request, capped per account.

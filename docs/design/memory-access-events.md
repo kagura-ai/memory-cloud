@@ -440,11 +440,14 @@ the share-key and public surfaces, which never set a person principal.
   workspace of an MCP connection bound by URL, key or default context). Recorded kinds:
   `session`, `api_key`, `oauth`. Resource tokens, management grants, operators, system
   jobs and unknown principals write nothing.
-- **Caller scope (deny rows).** A deny row is attributed to the caller's scope, never the
-  target's: the agent key's workspace; for a person the bound workspace, else the
-  account's current workspace; with none of them no row is written. Any other person
-  row with no target workspace is dropped, as on the agent path, never written in the
-  current workspace.
+- **Caller scope (deny rows, one success lane).** A deny row is attributed to the caller's
+  scope, never the target's: the agent key's workspace; for a person the bound workspace,
+  else the account's current workspace; with none of them no row is written. One success
+  row is attributed the same way: the REST list without `context_id` (lane
+  `memory_list_all`), which reads across every context and has no single target
+  workspace, so its row (with `context_id` NULL) can land in the account's current
+  workspace. Any other person row with no target workspace is dropped, as on the agent
+  path, never written in the current workspace.
 - **Query hash.** A person's row hashes the query per account
   (`HMAC("kagura-mae-q:v2:" + user_id + NUL + query)`), so hashes do not correlate across
   accounts. Agent rows keep the deployment-keyed hash.
