@@ -2980,7 +2980,9 @@ class AccountErasureService:
 
         # #3176: the dual-control force-transfer requests the subject
         # initiated or decided, or that target them: their account id and
-        # the address beside it become pseudonyms. Before the audit step:
+        # the address beside it become pseudonyms, and a request the subject
+        # initiated that is still pending is cancelled (the four-eyes check
+        # could not recognise them behind the pseudonyms). Before the audit step:
         # an approval holding a request row (under its workspace lock) makes
         # this wait for its commit, and the audit step below then rewrites
         # the audit row that approval wrote.

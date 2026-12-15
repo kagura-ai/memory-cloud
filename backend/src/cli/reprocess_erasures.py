@@ -143,9 +143,13 @@ and the target's account id, raw on ``workspace_ownership_force_transfer_request
 Once per pseudonym per run, in the request's transaction (after the
 memories, before the audit rows), the account id found among those columns
 (or among the orphaned audit subs) whose pseudonym is the request's becomes
-the pseudonym, and the address beside it the address's pseudonym
+the pseudonym, and the address beside it the address's pseudonym; a request
+the subject initiated that is still pending is cancelled, as the live
+erasure does
 (``would pseudonymize force-transfer requests  <request>  N row(s)``). An
-account id in use again is the new account's: its rows are left.
+account id in use again is the new account's: its rows are left, also when
+it signed up again after the run read the orphaned ids (the request's
+transaction checks again before it writes).
 
 Limits — fail closed, counts only (never an address, a hash or an id):
 
@@ -732,7 +736,9 @@ async def _reprocess_one(
         )
         # #3176: before the audit rows, as in the live erasure
         forced = (
-            await erase_force_transfer_requests(db, force_transfer, dry_run=dry_run)
+            await erase_force_transfer_requests(
+                db, force_transfer, dry_run=dry_run, live_account_ids_stay=True
+            )
             if force_transfer is not None
             else 0
         )

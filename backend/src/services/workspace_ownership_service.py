@@ -99,6 +99,41 @@ async def _reconcile_both_owners(
     await reconcile_after_commit(db, [previous_owner_id, new_owner_id], cause="ownership_transfer")
 
 
+def _refuse_self_approval(
+    request: WorkspaceOwnershipForceTransferRequest, approver_user_id: str, approver_email: str
+) -> None:
+    """Four-eyes: refuse an approver who is the request's initiator.
+
+    This is the exact attack the control exists to stop, so the denial is
+    logged as an alertable security signal. #2767: the same person under
+    another principal (a session admin and the operator console share one
+    database while a deployment moves from session to service) is refused
+    too: the bare addresses are compared as well as the account ids. Once
+    the initiator's account is erased the stored values are pseudonyms this
+    comparison cannot match, which is why that erasure cancels the request
+    (#3176, ``services.force_transfer_erasure.cancels_request``).
+
+    Raises:
+        BadRequestError: WS-OWNER-DUAL-001.
+    """
+    approver_address = operator_address(approver_email)
+    if approver_user_id == request.initiated_by_user_id or (
+        approver_address is not None
+        and approver_address == operator_address(request.initiated_by_email)
+    ):
+        logger.warning(
+            "workspace_ownership_force_transfer_self_approval_denied",
+            workspace_id=str(request.workspace_id),
+            request_id=str(request.id),
+            actor=approver_user_id,
+        )
+        raise BadRequestError(
+            "A force-transfer must be approved by a different system admin "
+            "than the one who initiated it",
+            error_code="WS-OWNER-DUAL-001",
+        )
+
+
 class WorkspaceOwnershipService:
     """Transactional workspace ownership transfer."""
 
@@ -562,19 +597,26 @@ class WorkspaceOwnershipService:
             NotFoundException: workspace missing or soft-deleted (404).
             BadRequestError: the target user does not exist (400, WS-OWNER-002).
         """
-        # Lock the workspace row (validates exists / not soft-deleted) and pin the
-        # epoch snapshot under the same serialization as every owner-mutating path.
-        workspace = await lock_workspace_for_update(self.db, workspace_id)
-
         # Don't file a request for a phantom target — same guard as the apply path.
-        target_user = (
-            await self.db.execute(select(User).where(User.user_id == target_user_id))
-        ).scalar_one_or_none()
+        # #3176: key-share-lock the target's user row, before the workspace (the
+        # order of ``_lock_transfer_workspace``): an account erasure holds that row
+        # FOR UPDATE, so a request for an account being erased waits for the
+        # erasure's commit and then finds no account, instead of committing the
+        # raw account id after the erasure rewrote the table.
+        target_user = await self.db.scalar(
+            select(User.user_id)
+            .where(User.user_id == target_user_id)
+            .with_for_update(read=True, key_share=True)
+        )
         if target_user is None:
             raise BadRequestError(
                 "Target user does not exist",
                 error_code="WS-OWNER-002",
             )
+
+        # Lock the workspace row (validates exists / not soft-deleted) and pin the
+        # epoch snapshot under the same serialization as every owner-mutating path.
+        workspace = await lock_workspace_for_update(self.db, workspace_id)
 
         # Supersede any existing pending request for this workspace, then flush so
         # the partial-unique (one pending per workspace) is satisfied before the
@@ -672,28 +714,9 @@ class WorkspaceOwnershipService:
             raise ConflictError(f"Force-transfer request is not pending (status={request.status})")
 
         # No self-approval — the whole point of dual-control is a second pair of
-        # eyes. Checked before the lock (cheap, request-only) so we fail fast. This
-        # is the exact attack the control exists to stop, so log the denial as an
-        # alertable security signal.
-        # #2767: also refuse the same person under another principal (a session
-        # admin and the operator console share one database while a deployment
-        # moves from session to service): compare the bare addresses too.
-        approver_address = operator_address(approver_email)
-        if approver_user_id == request.initiated_by_user_id or (
-            approver_address is not None
-            and approver_address == operator_address(request.initiated_by_email)
-        ):
-            logger.warning(
-                "workspace_ownership_force_transfer_self_approval_denied",
-                workspace_id=str(request.workspace_id),
-                request_id=str(request.id),
-                actor=approver_user_id,
-            )
-            raise BadRequestError(
-                "A force-transfer must be approved by a different system admin "
-                "than the one who initiated it",
-                error_code="WS-OWNER-DUAL-001",
-            )
+        # eyes. Checked before the lock (cheap, request-only) so we fail fast, and
+        # again on the locked re-read below.
+        _refuse_self_approval(request, approver_user_id, approver_email)
 
         # Lock the workspace — the shared serialization point that every owner- and
         # request-mutating path takes (approve, cancel, initiate-supersede).
@@ -713,11 +736,15 @@ class WorkspaceOwnershipService:
         # the audit row below are read under it: an account erasure that has
         # reached this row committed its pseudonyms before this read, and one
         # that has not waits for this commit, then rewrites the audit row too.
+        # An erasure of the initiator cancels the request (``cancels_request`` in
+        # ``services.force_transfer_erasure``): the pending check below refuses it.
         await self.db.refresh(request, with_for_update=True)
         if request.status != FORCE_TRANSFER_STATUS_PENDING:
             raise ConflictError(
                 f"Force-transfer request is no longer pending (status={request.status})"
             )
+        # The four-eyes check on the values read under the row lock (#3176).
+        _refuse_self_approval(request, approver_user_id, approver_email)
 
         # Staleness: if ownership moved since the request was filed, the approver
         # would be acting on a stale premise (confused deputy). Refuse and require a

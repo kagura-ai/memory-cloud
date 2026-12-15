@@ -6,6 +6,9 @@
 becomes its pseudonym, and the address beside an id that names the subject
 (``initiated_by_email``, ``decided_by_email``) becomes the address's
 pseudonym. Another admin's values, and an address beside another id, stay.
+``cancels_request``: a request still pending when its initiator is erased is
+cancelled (the four-eyes check could not recognise the initiator behind the
+pseudonyms any more, #2767).
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from services.force_transfer_erasure import (
     FORCE_TRANSFER_ACTOR_COLUMNS,
     FORCE_TRANSFER_EMAIL_COLUMNS,
     FORCE_TRANSFER_ID_COLUMNS,
+    cancels_request,
     force_transfer_changes,
     subject_ids,
 )
@@ -166,3 +170,30 @@ def test_a_pending_request_has_no_decider() -> None:
 )
 def test_rows_of_other_people_stay(row: dict[str, Any]) -> None:
     assert force_transfer_changes(row, subject_ids(SUB)) == {}
+
+
+def test_the_initiators_pending_request_is_cancelled() -> None:
+    p = erasure_pseudonym(SUB)
+    pending = _row(initiated_by_user_id=SUB, initiated_by_email=EMAIL, status="pending")
+    assert cancels_request(pending, subject_ids(SUB))
+    # the re-run and a row the erasure reached already: by the pseudonym
+    assert cancels_request({**pending, "initiated_by_user_id": p}, subject_ids(None, p))
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        # decided already
+        _row(initiated_by_user_id=SUB, status="approved", decided_by_user_id=OTHER),
+        _row(initiated_by_user_id=SUB, status="cancelled", decided_by_user_id=OTHER),
+        _row(initiated_by_user_id=SUB, status="superseded", decided_by_user_id=OTHER),
+        # the subject is the target, or another admin initiated it
+        _row(target_user_id=SUB, status="pending"),
+        _row(status="pending"),
+        _row(initiated_by_email=EMAIL, status="pending"),
+        # a service-mode operator is never an account
+        _row(initiated_by_user_id=f"operator:{EMAIL}", status="pending"),
+    ],
+)
+def test_other_requests_are_not_cancelled(row: dict[str, Any]) -> None:
+    assert not cancels_request(row, subject_ids(SUB))

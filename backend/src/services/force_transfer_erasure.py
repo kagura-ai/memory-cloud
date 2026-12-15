@@ -20,16 +20,30 @@ subject's pseudonym. An address beside another admin's id is that admin's
 and stays, even when it equals one the subject held at some other time; a
 service-mode operator (``operator:<address>``) is never an account.
 
+A request still pending when its initiator is erased is cancelled by that
+erasure (``cancels_request``: status ``cancelled``, ``decided_at`` the
+erasure's time, no decider). The four-eyes check of the approval compares the
+approver with the stored initiator by account id and bare address (#2767);
+behind the pseudonyms it could no longer recognise the same person approving
+under another principal (the operator console, or an account signed up again
+with the same IdP subject), so no request outlives its initiator's account.
+An admin who still wants the transfer files it again.
+
 Callers: the live erasure (``AccountErasureService._delete_postgres``, by
 the raw account id), ``cli.reprocess_erasures`` (the erasures that ran
 before this fix: by the raw account id found here among the orphaned values,
-and by the pseudonym), and ``cli.rekey_erasure_pseudonyms`` re-keys the
+and by the pseudonym; an account id with a user row again when the
+request's transaction writes is the new account's and stays,
+``live_account_ids_stay``), and ``cli.rekey_erasure_pseudonyms`` re-keys the
 pseudonyms after a salt rotation. The rows are locked in id order before
 they are rewritten; the approval locks the request row under its workspace
 lock (``WorkspaceOwnershipService.approve_force_transfer``), so it reads
 either the values from before an erasure that has not reached the row (and
 the erasure's audit step, later in its transaction, rewrites the audit row
-the approval wrote) or the pseudonyms.
+the approval wrote) or, once the erasure of its initiator committed, a
+cancelled request it refuses. ``initiate_force_transfer`` key-share-locks
+the target's user row, which the erasure holds FOR UPDATE, so no request
+for an account being erased is filed with its raw id.
 """
 
 from __future__ import annotations
@@ -41,9 +55,14 @@ from sqlalchemy import exists, or_, select, union, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-from models.auth import User
+from models.auth import (
+    FORCE_TRANSFER_STATUS_CANCELLED,
+    FORCE_TRANSFER_STATUS_PENDING,
+    User,
+)
 from models.auth import WorkspaceOwnershipForceTransferRequest as ForceTransferRequest
 from services.erasure_details import erasure_pseudonym, is_pseudonym
+from utils.datetime import utcnow
 
 # The account-id columns, and each admin's (id, address) pair.
 FORCE_TRANSFER_ID_COLUMNS: tuple[InstrumentedAttribute[Any], ...] = (
@@ -60,7 +79,12 @@ FORCE_TRANSFER_ACTOR_COLUMNS: tuple[
 FORCE_TRANSFER_EMAIL_COLUMNS: tuple[InstrumentedAttribute[Any], ...] = tuple(
     email for _actor, email in FORCE_TRANSFER_ACTOR_COLUMNS
 )
-_READ_COLUMNS = (ForceTransferRequest.id, *FORCE_TRANSFER_ID_COLUMNS, *FORCE_TRANSFER_EMAIL_COLUMNS)
+_READ_COLUMNS = (
+    ForceTransferRequest.id,
+    ForceTransferRequest.status,
+    *FORCE_TRANSFER_ID_COLUMNS,
+    *FORCE_TRANSFER_EMAIL_COLUMNS,
+)
 
 
 def subject_ids(sub: str | None, pseudonym: str | None = None) -> dict[str, str]:
@@ -85,13 +109,27 @@ def _address_pseudonym(value: str, actor: str, pseudonym: str) -> str:
     return erasure_pseudonym(value)
 
 
+def _column(row: Any, key: str) -> Any:
+    return row[key] if isinstance(row, Mapping) else getattr(row, key)
+
+
+def cancels_request(row: Any, subjects: Mapping[str, str]) -> bool:
+    """The request ``row`` is still pending and the subject initiated it:
+    the erasure cancels it (see the module docstring). A request that only
+    targets the subject stays: its approval finds no account and is refused."""
+    return (
+        _column(row, "status") == FORCE_TRANSFER_STATUS_PENDING
+        and _column(row, ForceTransferRequest.initiated_by_user_id.key) in subjects
+    )
+
+
 def force_transfer_changes(row: Any, subjects: Mapping[str, str]) -> dict[str, str]:
     """The columns of one request ``row`` (a mapping or an object with the
     columns as attributes) that change, with their new values. ``subjects``
     maps each value naming the subject to its pseudonym (``subject_ids``)."""
 
     def value(key: str) -> Any:
-        return row[key] if isinstance(row, Mapping) else getattr(row, key)
+        return _column(row, key)
 
     changes: dict[str, str] = {}
     for column in FORCE_TRANSFER_ID_COLUMNS:
@@ -110,20 +148,37 @@ def force_transfer_changes(row: Any, subjects: Mapping[str, str]) -> dict[str, s
 
 
 async def erase_force_transfer_requests(
-    db: AsyncSession, subjects: Mapping[str, str], *, dry_run: bool = False
+    db: AsyncSession,
+    subjects: Mapping[str, str],
+    *,
+    dry_run: bool = False,
+    live_account_ids_stay: bool = False,
 ) -> int:
-    """Rewrite the subject's values on every request that names them, in the
-    caller's transaction. The rows are locked in id order first (not on a dry
-    run, which only counts).
+    """Rewrite the subject's values on every request that names them, and
+    cancel the pending requests the subject initiated (``cancels_request``),
+    in the caller's transaction. The rows are locked in id order first (not
+    on a dry run, which only counts).
 
     Args:
         db: The session.
         subjects: ``subject_ids``' map.
         dry_run: Count the rows that would change; write and lock nothing.
+        live_account_ids_stay: The re-run (``cli.reprocess_erasures``): a raw
+            account id in ``subjects`` that a user row has now is left out
+            (the account signed up again after the run read the orphaned ids
+            at its start: the rows are the new account's). Checked here, in
+            the transaction that writes, like the audit rows' re-check. Never
+            for the live erasure, whose subject's user row is deleted later
+            in the same transaction.
 
     Returns:
         The rows changed (would change).
     """
+    if live_account_ids_stay:
+        raw = [value for value, pseudonym in subjects.items() if value != pseudonym]
+        if raw:
+            live = set((await db.scalars(select(User.user_id).where(User.user_id.in_(raw)))).all())
+            subjects = {value: p for value, p in subjects.items() if value not in live}
     if not subjects:
         return 0
     values = sorted(subjects)
@@ -136,7 +191,10 @@ async def erase_force_transfer_requests(
         stmt = stmt.with_for_update()
     changed = 0
     for row in (await db.execute(stmt)).all():
-        changes = force_transfer_changes(row, subjects)
+        changes: dict[str, Any] = dict(force_transfer_changes(row, subjects))
+        if cancels_request(row, subjects):
+            changes["status"] = FORCE_TRANSFER_STATUS_CANCELLED
+            changes["decided_at"] = utcnow()
         if not changes:
             continue
         changed += 1
