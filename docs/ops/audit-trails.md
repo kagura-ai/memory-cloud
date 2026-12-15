@@ -15,9 +15,9 @@ JSON lines). This is not a certified audit retention guarantee.
 
 | Trail | Records | Who can read it | Kept | Changed by |
 |---|---|---|---|---|
-| `audit_logs` | Admin actions, sign-up decisions, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log | A system admin, `GET /api/v1/admin/audit-logs` | Without limit by default (`AUDIT_LOG_RETENTION_DAYS`); sync activity 90 days | Account erasure (pseudonyms), the sync prune, the retention purge when set |
+| `audit_logs` | Admin actions, sign-up decisions, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log and of the access events | A system admin, `GET /api/v1/admin/audit-logs` | Without limit by default (`AUDIT_LOG_RETENTION_DAYS`); sync activity 90 days | Account erasure (pseudonyms), the sync prune, the retention purge when set |
 | `workspace_operation_history` | Changes to memories, contexts, members, credentials, integrations and Sleep runs, with changed field names only | A workspace owner or admin, in a browser session, on a plan with `operation_history` (every plan with `OPERATION_HISTORY_ALL_WORKSPACES`) | 90 days by default (`OPERATION_HISTORY_RETENTION_DAYS`), plus a per-workspace add-on | Account erasure (pseudonyms), the daily retention purge |
-| `memory_access_events` | Memory operations of requests made with an agent-bound API key; with `MEMORY_ACCESS_EVENTS_PEOPLE=denies`, also refused operations and context exports by people | Nobody through the product (SQL) | Without limit | Account erasure, on five columns only |
+| `memory_access_events` | Memory operations of requests made with an agent-bound API key; with `MEMORY_ACCESS_EVENTS_PEOPLE=denies`, also refused operations and context exports by people | A workspace owner or admin (their workspace, private contexts only their own), `GET /api/v1/workspaces/{id}/access-events`; a system admin (every workspace), `GET /api/v1/admin/access-events` | Without limit | Account erasure, on five columns only |
 
 ## `audit_logs`
 
@@ -47,7 +47,7 @@ address or name outside the actor columns, and no IP address or user agent.
 | `sync` | Synchronization activity (high volume) |
 | `feedback` | Host feedback on a memory |
 | `export` | A completed context export (`context_exported`): the context, its workspace and the memory count |
-| `audit_read` | Each read of the audit log (`audit_log_read`) and each export of an audit trail that wrote rows (`audit_export_read`) |
+| `audit_read` | Each read of the audit log (`audit_log_read`) and of the access events (`access_events_read`), and each export of an audit trail that wrote rows (`audit_export_read`) |
 
 The full list of actions is in the API description of
 `GET /api/v1/admin/audit-logs` and in [the API reference](../api-reference.md#audit-log).
@@ -187,7 +187,33 @@ OAuth client (`client_id`) or a keyed hash of the browser session
 that fails or misses that deadline is not retried: the API logs
 `memory_access_event_write_failed` at ERROR. Alert on that line.
 
-**Who reads it.** Nobody through the product: query the table with SQL.
+**Who reads it.** Since #3165, two routes, both session or system-admin only, with a
+time window of at most 31 days (default the last 7) and 1 to 100 rows a page (`limit`,
+default 50):
+
+- a workspace owner or admin reads their workspace's rows
+  (`GET /api/v1/workspaces/{id}/access-events`). A private context's rows are answered
+  only to its creator (and accounts linked to the creator), as in operation history; rows
+  of a purged context only when they were recorded as shared. Refused requests are
+  answered without the ids the caller named, and a row without a context without its
+  memory id list. On other rows a listed memory id is answered only when the memory is,
+  at read time, in the row's context or another context the reader may see (a
+  cross-context recall records its first context only); a recall row drops the id of a
+  memory that no longer exists.
+- a system admin reads every workspace's rows (`GET /api/v1/admin/access-events`),
+  soft-deleted and purged workspaces included, with the ids a refused caller named.
+
+Neither answers `query_hash` (`has_query` instead), nor `auth_session_ref`,
+`session_id` or `run_id`, the columns the [export](#export) leaves out. Both answer
+the metadata keys the export carries, the erasure marker
+(`{"redacted": "erased_subject"}`) included. Each read writes an
+`access_events_read` row to `audit_logs` (category `audit_read`): the filters, never the
+rows, and the `user_id` filter only as a keyed hash (the [export](#export) carries the
+boolean beside it only). `query_hash` stays with operators: SQL and the export.
+
+The export below does not go through these routes: it builds its access-event lines
+itself (`backend/src/services/audit_envelope.py`, with the metadata allow-list
+`MAE_METADATA_KEYS`), for operators, with no visibility rule.
 
 **Kept.** Without limit. Database triggers refuse `UPDATE`, `DELETE` and
 `TRUNCATE`, except on the five columns account erasure rewrites. See
@@ -476,6 +502,7 @@ them.
 - Application logs: JSON on stdout with `LOG_COLORIZE=false`, kept by the
   container log driver.
 
-Sign-in records (#3164) and access records for people (#3165) are planned, as
-are an export API, forwarding and retention settings for these trails (#3166).
-The [export CLI](#export) is available.
+Sign-in records (#3164) are planned, as are an export API and forwarding for
+these trails (#3166). The [export CLI](#export), the
+[retention settings](#retention-and-holds) and the access-event readers
+([`memory_access_events`](#memory_access_events)) are available.
