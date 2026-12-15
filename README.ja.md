@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="https://chatgpt.com/plugins/plugin_asdk_app_6adacc9eaf5481919a85fad2aaa7aade"><strong>ChatGPTで開く</strong></a> ·
-  <a href="https://www.kagura-ai.com/ja/waitlist/"><strong>クラウド版の招待をリクエスト</strong></a> ·
+  <a href="https://memory.kagura-ai.com/login"><strong>クラウド版に無料で登録</strong></a> ·
   <a href="#クイックスタート"><strong>セルフホストで試す</strong></a> ·
   <a href="#ベンチマーク精度とコストを一緒に見る">ベンチマーク</a> ·
   <a href="docs/README.md">ドキュメント</a>
@@ -65,7 +65,7 @@
 
 | | はじめ方 | 必要なもの |
 |---|---|---|
-| **クラウド版 Kagura AI** | [招待をリクエスト](https://www.kagura-ai.com/ja/waitlist/) · [AIクライアントを接続](https://www.kagura-ai.com/ja/help/connect/) | 招待済みのアカウントと対応AIクライアント。現在は招待制です。 |
+| **クラウド版 Kagura AI** | [無料で登録](https://memory.kagura-ai.com/login) · [AIクライアントを接続](https://www.kagura-ai.com/ja/help/connect/) | アカウントと対応AIクライアント。招待は不要で、誰でも登録して無料のトライアルから始められます。 |
 | **セルフホスト版 Memory Cloud** | 下のセットアップを実行 | Docker Compose、Python 3.11+、Bash、埋め込みプロバイダ。 |
 
 ### 対応プラットフォーム
