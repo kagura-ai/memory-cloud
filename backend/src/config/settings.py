@@ -3059,6 +3059,131 @@ class Settings(BaseSettings):
             )
         return value
 
+    # #3166: the audit reader token, a read-only service credential accepted by
+    # GET /api/v1/audit/export only (every SYSTEM_ADMIN_MODE, off included).
+    # Empty: the export admits system admins only. Use: openssl rand -hex 32.
+    audit_reader_token: str = Field(
+        default="",
+        repr=False,
+        description=(
+            "Bearer credential of an audit shipper: reads GET /api/v1/audit/export "
+            "and nothing else, in every SYSTEM_ADMIN_MODE; empty means no reader "
+            "credential (#3166)"
+        ),
+    )
+    audit_reader_token_previous: str = Field(
+        default="",
+        repr=False,
+        description=(
+            "Comma-separated earlier audit reader tokens still accepted during a "
+            "rotation; remove them once the shipper uses the new one"
+        ),
+    )
+    audit_reader_allowed_cidrs: str = Field(
+        default="",
+        description=(
+            "Comma-separated CIDR ranges whose client addresses may use the audit "
+            "reader token; a matching token from any other address gets 404. Empty "
+            "allows every address (the token is still required). The address is "
+            "request.client.host: behind a proxy, set FORWARDED_ALLOW_IPS."
+        ),
+    )
+
+    @field_validator("audit_reader_allowed_cidrs")
+    @classmethod
+    def _validate_audit_reader_cidrs(cls, value: str) -> str:
+        """Refuse a malformed range at startup rather than allowing nobody (#3166)."""
+        _parse_cidrs(value)
+        return value
+
+    @property
+    def audit_reader_allowed_networks(
+        self,
+    ) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+        """Parsed ``audit_reader_allowed_cidrs``."""
+        return _parse_cidrs(self.audit_reader_allowed_cidrs)
+
+    @property
+    def audit_reader_previous_tokens(self) -> tuple[str, ...]:
+        """The accepted earlier reader tokens, current one and blanks dropped."""
+        return split_previous_secrets(self.audit_reader_token_previous, self.audit_reader_token)
+
+    @model_validator(mode="after")
+    def _check_audit_reader_token(self) -> "Settings":
+        """Guard the audit reader token like a service credential (#3166).
+
+        A token with a blank (or, for the current one, a comma) could never be
+        presented or would split, so it refuses startup everywhere. Under
+        ENVIRONMENT=production the current token and every previous one must
+        be a private value of at least the secret guard's minimum length and
+        their own: not the system-admin service credential (current or
+        previous), the billing, worker or edge-reporter token. Optional, so not
+        in ``_PRODUCTION_SECRET_FIELDS`` (an empty value is fine). Values are
+        never echoed, only env names and counts.
+        """
+        current = self.audit_reader_token
+        previous = [part.strip() for part in self.audit_reader_token_previous.split(",")]
+        previous = [entry for entry in previous if entry]
+        if any(ch.isspace() or ch == "," for ch in current):
+            raise ValueError(
+                "AUDIT_READER_TOKEN must not contain blanks or a comma: use openssl rand -hex 32."
+            )
+        if any(any(ch.isspace() for ch in entry) for entry in previous):
+            raise ValueError(
+                "AUDIT_READER_TOKEN_PREVIOUS entries must not contain blanks: use "
+                "openssl rand -hex 32."
+            )
+        if previous and not current:
+            logger.warning(
+                "AUDIT_READER_TOKEN_PREVIOUS is set but AUDIT_READER_TOKEN is empty: no "
+                "reader token is accepted until AUDIT_READER_TOKEN is set."
+            )
+        if current and current in previous:
+            logger.warning(
+                "AUDIT_READER_TOKEN_PREVIOUS repeats AUDIT_READER_TOKEN; that entry is ignored."
+            )
+        if current and self.audit_reader_previous_tokens:
+            logger.warning(
+                "AUDIT_READER_TOKEN_PREVIOUS holds %d earlier audit reader token(s) that "
+                "still read the audit export: remove it once the shipper uses "
+                "AUDIT_READER_TOKEN (docs/ops/audit-trails.md, 'Audit reader token').",
+                len(self.audit_reader_previous_tokens),
+            )
+        if not self.is_production:
+            return self
+        refused: list[str] = []
+        if current and (
+            is_placeholder_secret(current) or len(current) < _PRODUCTION_SECRET_MIN_LEN
+        ):
+            refused.append("AUDIT_READER_TOKEN")
+        if any(
+            is_placeholder_secret(entry) or len(entry) < _PRODUCTION_SECRET_MIN_LEN
+            for entry in previous
+        ):
+            refused.append("AUDIT_READER_TOKEN_PREVIOUS")
+        if refused:
+            raise ValueError(
+                "ENVIRONMENT=production refuses development-default or short audit reader "
+                f"tokens: {', '.join(refused)}. Set each to a private value of at least "
+                f"{_PRODUCTION_SECRET_MIN_LEN} characters (openssl rand -hex 32) and restart."
+            )
+        others = {
+            self.system_admin_service_token,
+            *(part.strip() for part in self.system_admin_service_token_previous.split(",")),
+            self.billing_service_token,
+            self.worker_service_token,
+            self.mcp_public_domains_tls_reporter_token,
+        } - {""}
+        if others.intersection([current, *previous]):
+            raise ValueError(
+                "ENVIRONMENT=production refuses an AUDIT_READER_TOKEN (or a previous one) "
+                "equal to another service credential (SYSTEM_ADMIN_SERVICE_TOKEN, "
+                "BILLING_SERVICE_TOKEN, WORKER_SERVICE_TOKEN, "
+                "MCP_PUBLIC_DOMAINS_TLS_REPORTER_TOKEN): each must be its own value "
+                "(openssl rand -hex 32)."
+            )
+        return self
+
     bm25_reveal_rate_limit_per_hour: int = Field(
         default=10,
         description="Max BM25 reveal-terms calls per user per hour (Issue #377)",

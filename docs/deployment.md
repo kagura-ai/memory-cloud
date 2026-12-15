@@ -537,7 +537,7 @@ does not set it behaves exactly as before.
 | Mode | Who reaches the admin routes | Web UI |
 |---|---|---|
 | `session` (default) | A signed-in user whose `users.role` is `admin` (as before). | Admin menu and `/admin/*` pages for system admins. |
-| `off` | Nobody. Every admin route answers `404` with the body an unknown path gets, before any session, API key or header is read; the admin operations are left out of `/openapi.json`, `/docs`, `/redoc`. | Admin menu hidden; `/admin/*` renders "not found". |
+| `off` | Nobody. Every admin route answers `404` with the body an unknown path gets, before any session, API key or header is read; the admin operations are left out of `/openapi.json`, `/docs`, `/redoc`. The one exception is opt-in: with `AUDIT_READER_TOKEN` set, `GET /api/v1/audit/export` answers that token (and nothing else); see [Audit export over HTTP](#audit-export-over-http). | Admin menu hidden; `/admin/*` renders "not found". |
 | `service` | Only an operator console presenting the service credential. Sessions are ignored (a cookie alone gets `401`). | Same as `off`: the console is the admin UI. |
 
 | Variable | Default | Effect |
@@ -1511,7 +1511,7 @@ SELECT created_at, action, resource, ip_address FROM audit_logs WHERE user_id = 
 ```
 
 To keep a copy of the audit trails outside the database, export them as JSON
-lines with `python -m src.cli.audit_export`; see
+lines with `python -m src.cli.audit_export` or `GET /api/v1/audit/export`; see
 [Audit trails: Export](ops/audit-trails.md#export).
 
 A sign-in dated after the `oauth_provider_unlinked` row that was not the
@@ -5734,6 +5734,25 @@ still hold the scheduler leadership. A rollback lifts both: the older processes
 delete the held rows at their next run, for good. Export what a hold protects
 before rolling back. (`AUDIT_LOG_RETENTION_DAYS` simply stops on a rollback;
 what it deleted stays deleted.)
+
+### Audit export over HTTP
+
+`GET /api/v1/audit/export` streams one trail as JSON lines for a log shipper
+([Audit trails: Over HTTP](ops/audit-trails.md#over-http)). A system admin of
+the process's `SYSTEM_ADMIN_MODE` may call it, and so may the holder of the
+audit reader token below, in every mode (`off` included). The token is accepted
+by this route only. All three default to empty (no reader credential) and need a
+restart to change; no migration.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `AUDIT_READER_TOKEN` | *(empty)* | Bearer credential (`Authorization: Bearer …`) of an audit shipper; reads the export only. No blanks or commas. Under `ENVIRONMENT=production` it must be 32+ characters, not a shipped placeholder, and differ from `SYSTEM_ADMIN_SERVICE_TOKEN` (and its previous values), `BILLING_SERVICE_TOKEN`, `WORKER_SERVICE_TOKEN` and `MCP_PUBLIC_DOMAINS_TLS_REPORTER_TOKEN`. Use `openssl rand -hex 32`. |
+| `AUDIT_READER_TOKEN_PREVIOUS` | *(empty)* | Comma-separated earlier tokens still accepted during a rotation (a startup WARNING while set; an `audit_reader_token_previous_used` log line with the slot when one matches). Production applies the same rules to each. |
+| `AUDIT_READER_ALLOWED_CIDRS` | *(empty)* | Optional comma-separated CIDR ranges of the shipper; a matching token from another address answers `404`. A malformed range stops startup. The address is the TCP peer unless `FORWARDED_ALLOW_IPS` trusts a proxy. |
+
+Each answer with rows stores one `audit_export_read` row: poll every 5 to 15
+minutes with a large `max_rows` (a one-minute poll of three trails can write
+4,320 rows a day). At most two exports run at once per process (`429` beyond).
 
 ## Observability API — Issue #2679
 

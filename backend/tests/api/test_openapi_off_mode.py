@@ -12,14 +12,16 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.main import app
+from auth.audit_reader import routes_behind_audit_export_gate
 from auth.system_admin_mode import routes_behind_require_admin
 from config.settings import get_settings
 
 
 @pytest.fixture
 def mode(monkeypatch):
-    def _set(value: str) -> None:
+    def _set(value: str, *, reader_token: str = "") -> None:
         monkeypatch.setattr(get_settings(), "system_admin_mode", value)
+        monkeypatch.setattr(get_settings(), "audit_reader_token", reader_token)
 
     return _set
 
@@ -36,6 +38,12 @@ def _operations(schema: dict) -> set[tuple[str, str]]:
 ADMIN_OPERATIONS = {
     (method, context.path)
     for context in routes_behind_require_admin(app)
+    for method in context.methods - {"HEAD", "OPTIONS"}
+}
+# #3166: the audit export admits a system admin or the audit reader token.
+READER_OPERATIONS = {
+    (method, context.path)
+    for context in routes_behind_audit_export_gate(app)
     for method in context.methods - {"HEAD", "OPTIONS"}
 }
 
@@ -56,7 +64,24 @@ def test_off_document_has_no_admin_operation(mode):
     # Everything else stays.
     mode("session")
     stock = app.openapi()
-    assert _operations(schema) == _operations(stock) - ADMIN_OPERATIONS
+    assert _operations(schema) == _operations(stock) - ADMIN_OPERATIONS - READER_OPERATIONS
+
+
+def test_off_document_hides_the_audit_export_unless_a_reader_token_is_set(mode):
+    # D-E (#3166): with AUDIT_READER_TOKEN unset, off hides the export like the
+    # admin routes; with it set, the export is served and documented.
+    assert READER_OPERATIONS == {("GET", "/api/v1/audit/export")}
+    mode("off")
+    hidden = app.openapi()
+    assert not READER_OPERATIONS & _operations(hidden)
+    assert "audit-export" not in {tag["name"] for tag in hidden.get("tags", [])}
+    mode("off", reader_token="r" * 64)
+    shown = app.openapi()
+    assert READER_OPERATIONS <= _operations(shown)
+    assert not ADMIN_OPERATIONS & _operations(shown)
+    assert "audit-export" in {tag["name"] for tag in shown.get("tags", [])}
+    mode("off")
+    assert not READER_OPERATIONS & _operations(app.openapi())
 
 
 def test_off_document_drops_tags_left_without_an_operation(mode):
@@ -83,6 +108,7 @@ def test_session_and_service_serve_the_stock_document(mode, value):
     schema = app.openapi()
     assert schema == FastAPI.openapi(app)
     assert ADMIN_OPERATIONS <= _operations(schema)
+    assert READER_OPERATIONS <= _operations(schema)
 
 
 def test_every_served_copy_follows_the_mode(mode):
