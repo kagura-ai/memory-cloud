@@ -2832,7 +2832,7 @@ Some actions and what their three columns hold:
 | `context_exported` | the caller | the caller | `context:<id>` | `workspace_id`, `memory_count`, `via` (`session`, `api_key` or `oauth_bearer`), `key_prefix` |
 | `audit_log_read` | the reader | the reader | `audit_logs` | see above |
 | `access_events_read` | the reader | the reader | `memory_access_events` (system admin) or `workspace:<id>` | see [Access events](#access-events) |
-| `audit_export_read` | the exporter (`cli:audit-export` for the CLI) | the exporter | `audit_export:<trail>` | `trail`, `workspace_id`, `categories`, `from`, `to` (the end actually exported), `cursor_given`, `max_rows`, `via`; written only for an export that wrote rows |
+| `audit_export_read` | the exporter (`cli:audit-export` for the CLI, `audit_reader:<n>` for the audit reader token, the admin or `operator:<address>` over HTTP) | the exporter | `audit_export:<trail>` | `trail`, `workspace_id`, `categories`, `from`, `to` (the end actually exported), `cursor_given`, `max_rows`, `via`; written only for an export that wrote rows |
 
 - `old_value` and `new_value` are the stored values for `system_role_update`, `system_admin_promote`, `system_admin_demote`, `role_assign`, `workspace_slot_bonus_update` and `referral_grant_revoke` (roles and numbers) and for `agent_updated` and `agent_enforcement_widened` (the old and new agent status or enforcement mode), and `null` for every other action: their writers store nothing there or a keyed hash.
 - `metadata` holds the keys listed for the row's action that the row has, each as stored when it is a string, a number, a boolean or null (`plans`, `changed_fields`, `suspended_agent_ids`, `reowned_agent_ids`, `actions` and `categories` also a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none. `backend/src/services/audit_log_catalog.py` lists every action's keys; keys that hold free text, names, addresses or keyed hashes are never answered.
@@ -2869,6 +2869,27 @@ The answer: `{"items": [...], "next_cursor": <string or null>, "since", "until"}
 A page that takes longer than 5 seconds answers `503` with `"error": "access_events_query_timeout"`: ask for a narrower window or more filters. The answer carries `Cache-Control: no-store`.
 
 Every read writes one `audit_logs` row `access_events_read` (category `audit_read`), committed before the answer; a read whose row cannot be stored answers an error and no rows. Its `metadata`: `workspace_id`, `context_id`, `memory_id`, `agent_id`, `operation`, `outcome`, `principal_type`, `surface`, `since`, `until`, `limit`, `cursor_set`, `count`, and `user_id_filter`, `credential_id_filter`, `client_id_filter`, `auth_session_ref_filter` (whether the filter was given, never its value). The row also stores `user_id_filter_hash`, a keyed hash of the `user_id` filter, which neither `GET /api/v1/admin/audit-logs` nor the audit export answers.
+
+### Audit export
+
+Issue #3166. Read-only: the rows of one audit trail (`audit_logs`, `operation_history` or `access_events`) in a time window, as JSON lines in the `kagura-audit-event/1` envelope (identifiers only), oldest first. The same export as `python -m src.cli.audit_export`: [Audit trails: Export](ops/audit-trails.md#export).
+
+| Endpoint | Who | Purpose |
+|----------|-----|---------|
+| `GET /api/v1/audit/export` | A system admin of the deployment's `SYSTEM_ADMIN_MODE` (`404` in `off`), or the audit reader token (`Authorization: Bearer <AUDIT_READER_TOKEN>`) in every mode. The token is refused by every other route. | `200 application/x-ndjson`: one event line per row, then one end line. |
+
+| Parameter | Meaning |
+|-----------|---------|
+| `trail` | Required: `audit_logs`, `operation_history` or `access_events`. |
+| `from`, `to` | Required: `from` inclusive, `to` exclusive, ISO 8601 with a zone; `from` before `to`. |
+| `workspace_id` | One workspace (`operation_history` and `access_events` only; `422` with `audit_logs`). |
+| `category` | Repeatable, `audit_logs` only: the categories of [Audit log](#audit-log). |
+| `cursor` | Resume after this cursor (an event line's `cursor`, or the end line's `next_cursor`), at most 512 characters; one of another trail or before `from` is a `422`. |
+| `max_rows` | 1 to 100,000 (default 10,000). |
+
+An event line is `{"type": "event", "cursor": <cursor after this row>, ...envelope}`. The last line is `{"type": "end", "window_end", "next_cursor", "complete", "rows"}`: `window_end` is the end actually read (at most `to`, held back while a transaction that may still write into the window is open); `complete` false means `max_rows` was reached (call again with the same `from` / `to` and `cursor=<next_cursor>`); when true, the next window starts at `window_end`. An error after the first byte ends the stream with `{"type": "error", "code"}` and no end line. The answer carries `Cache-Control: no-store`. At most two exports run at once per API process; another answers `429 RATE-001`.
+
+An answer with at least one row first stores and commits one `audit_logs` row `audit_export_read` (see [Audit log](#audit-log)); one whose row cannot be stored answers an error and no line. An empty window answers the end line alone and stores nothing.
 
 ### Service notices over MCP
 
