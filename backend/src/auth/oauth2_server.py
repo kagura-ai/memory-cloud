@@ -76,6 +76,7 @@ from models.auth import (
     User,
     Workspace,
 )
+from services import sign_in_records
 from utils.datetime import utcnow
 from utils.logger import get_logger
 
@@ -529,11 +530,38 @@ def query_client(session: Session, client_id: str) -> OAuth2Client | None:
     return client
 
 
+def _add_issuance_row(
+    session: Session, request: Any, *, user_id: str, client_id: str, grant_type: str | None
+) -> None:
+    """Add the ``oauth_token_issued`` row beside the token (#3164).
+
+    In the token's own transaction, so a row is committed only with an issued
+    token. The token's writes are flushed first and the row is inserted in a
+    savepoint of its own: a row that cannot be written is logged and rolled
+    back alone, and the token is still issued (a failed audit write never
+    fails a sign-in).
+    """
+    # The token's own writes: a failure here is the token's, and raises.
+    session.flush()
+    try:
+        row = sign_in_records.token_issued_row(
+            user_id=user_id,
+            client_id=client_id,
+            grant_type=grant_type,
+            request=getattr(request, "_request", None),
+        )
+        with session.begin_nested():
+            session.add(row)
+    except Exception as exc:
+        logger.error("oauth_token_issued_row_failed", error_type=type(exc).__name__)
+
+
 def save_token(
     token: dict[str, Any],
     request: OAuth2Request,
     session: Session,
     resource: str | None = None,
+    grant_type: str | None = None,
 ) -> None:
     """Save access token to database.
 
@@ -545,6 +573,7 @@ def save_token(
         session: SQLAlchemy session
         resource: The token's audience (RFC 8707), as settled by the grant
             while it validated the token request; ``None`` for no audience.
+        grant_type: The grant that issues the token, for its audit row (#3164).
     """
     # Extract client and user from request. Authlib types request.client as
     # ClientMixin; the runtime object is our OAuth2Client.
@@ -583,6 +612,13 @@ def save_token(
     )
 
     session.add(oauth_token)
+    _add_issuance_row(
+        session,
+        request,
+        user_id=user_id,
+        client_id=client_id,
+        grant_type=grant_type or getattr(request, "grant_type", None),
+    )
     session.commit()
 
     logger.info(
@@ -639,7 +675,13 @@ class _ResourceBoundGrant:
 
     def save_token(self, token: dict[str, Any]) -> None:
         grant = cast(Any, self)
-        save_token(token, grant.request, grant.server.db_session, resource=self.token_resource)
+        save_token(
+            token,
+            grant.request,
+            grant.server.db_session,
+            resource=self.token_resource,
+            grant_type=getattr(grant, "GRANT_TYPE", None),
+        )
 
 
 # ============================================================================
@@ -1178,6 +1220,9 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
             session.rollback()
             logger.warning("refresh_token_kept_revoked", client_id=client_id)
             raise InvalidGrantError()
+        _add_issuance_row(
+            session, self.request, user_id=user_id, client_id=client_id, grant_type="refresh_token"
+        )
         session.commit()
         logger.info("oauth_refresh_token_kept", client_id=client_id, user_id=user_id)
 

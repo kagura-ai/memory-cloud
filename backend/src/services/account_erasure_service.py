@@ -187,6 +187,7 @@ from services.erasure_details import (
     RestoreReport,
     StripCounts,
     Tenure,
+    clear_anonymous_sign_in_metadata,
     count_audit_mentions_kept,
     email_holdings,
     erase_subject_details,
@@ -3594,11 +3595,18 @@ class AccountErasureService:
         )
         kept = await count_audit_mentions_kept(self.db, holdings.addresses, exclude_user_id=user_id)
         own, mentions = await pseudonymize_audit_trail(self.db, user_id, holdings.addresses)
+        # #3164: failed sign-ins that named the subject by an identifier no
+        # account answered to (an unverified address, a mistyped login id).
+        sign_in_cleared = await clear_anonymous_sign_in_metadata(
+            self.db,
+            [*(held.email for held in holdings.addresses), getattr(target, "login_id", None) or ""],
+        )
         return {
             "audit_logs_pseudonymized": own,
             "audit_mentions_pseudonymized": mentions,
             "audit_mentions_kept": kept,
             "audit_addresses_not_recovered": holdings.not_recovered,
+            "audit_sign_in_attempts_cleared": sign_in_cleared,
         }
 
     async def _clear_redis(self, user_id: str) -> dict[str, int]:

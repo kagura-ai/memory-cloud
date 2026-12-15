@@ -197,6 +197,7 @@ async def test_the_live_erasure_leaves_the_address_in_no_audit_row(world: World)
         "audit_mentions_pseudonymized": 5,
         "audit_mentions_kept": 0,
         "audit_addresses_not_recovered": 0,
+        "audit_sign_in_attempts_cleared": 0,
     }
     invited_row, forced_row, promote_row, demote_row, assign_row = await _rows(
         world, invited, forced, promote, demote, assign

@@ -351,6 +351,13 @@ async def authenticate_mcp_request(
         logger.warning("MCP auth failed: method=oauth2, reason=invalid_or_expired_token")
     else:
         logger.warning(f"MCP auth failed: token={token[:8]}...")
+    # #3164: off by default (``AUDIT_REJECTED_CREDENTIALS``); no request here,
+    # so the row has no IP address or user agent.
+    from services.sign_in_records import record_rejected_credential
+
+    await record_rejected_credential(
+        None, kind="oauth_bearer" if oauth_bearer else "api_key", credential=token, surface="mcp"
+    )
     raise InvalidTokenError("Invalid or expired Bearer token")
 
 

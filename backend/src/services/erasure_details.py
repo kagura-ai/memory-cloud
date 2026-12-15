@@ -1993,6 +1993,53 @@ async def clear_audit_request_metadata(
     return set(result.scalars())
 
 
+def _anonymous_sign_in_rows(row: Any, hashes: Sequence[str]) -> tuple[ColumnElement[bool], ...]:
+    from services.sign_in_records import ANONYMOUS_ACTOR, OWNER_ACTIONS
+
+    return (
+        row.user_id == ANONYMOUS_ACTOR,
+        row.action.in_(OWNER_ACTIONS),
+        row.new_value_hash.in_(hashes),
+        or_(row.ip_address.is_not(None), row.user_agent.is_not(None)),
+    )
+
+
+async def clear_anonymous_sign_in_metadata(db: AsyncSession, identifiers: Iterable[str]) -> int:
+    """Clear ``ip_address`` / ``user_agent`` of the anonymous sign-in rows of
+    ``identifiers`` (#3164).
+
+    A failed sign-in whose identifier named no account (an address not yet
+    verified, a mistyped login id) is stored under ``anonymous`` with a keyed
+    hash of what was typed. The erasure passes the subject's addresses and
+    login id: the rows whose hash is one of theirs keep their action, time
+    and hash, and lose the request metadata, as the subject's own rows do.
+    Rows locked in id order. Idempotent.
+
+    Returns:
+        The rowcount.
+    """
+    from services.sign_in_records import identifier_hash
+
+    hashes = sorted({identifier_hash(value) for value in identifiers if value})
+    if not hashes:
+        return 0
+    result = cast(
+        CursorResult[Any],
+        await db.execute(
+            update(AuditLog)
+            .where(
+                AuditLog.id.in_(
+                    locked_ids(AuditLog, lambda row: _anonymous_sign_in_rows(row, hashes))
+                ),
+                *_anonymous_sign_in_rows(AuditLog, hashes),
+            )
+            .values(ip_address=None, user_agent=None)
+            .execution_options(synchronize_session=False)
+        ),
+    )
+    return result.rowcount or 0
+
+
 async def pseudonymize_erasure_audit_initiator(
     db: AsyncSession, pseudonym: str, *, dry_run: bool = False
 ) -> set[int]:

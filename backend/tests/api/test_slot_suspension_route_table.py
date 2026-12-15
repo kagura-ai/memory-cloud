@@ -92,6 +92,7 @@ ROUTER_DEFAULTS: dict[str, str] = {
     "me_account": ACCOUNT,
     "me_oauth": ACCOUNT,
     "me_oauth_grants": ACCOUNT,  # grant settings; the context is resolved per call
+    "me_sign_ins": ACCOUNT,  # #3164: account rows, no workspace
     "me_terms": ACCOUNT,
     # The owner's slot overview, selection and exportable contexts (#2918):
     # account-scoped, and usable while the owner's workspaces are suspended.

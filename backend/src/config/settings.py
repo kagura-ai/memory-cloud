@@ -2639,6 +2639,18 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Issue #3164: an ``audit_logs`` row (``credential_rejected``) per rejected
+    # API key or Bearer token, coalesced per keyed hash of the credential and
+    # window. Off by default: callers without an account drive the volume.
+    # Sign-in rows (``sign_in_*``) are always written.
+    audit_rejected_credentials: bool = Field(
+        default=False,
+        description=(
+            "Record rejected API keys and Bearer tokens in audit_logs "
+            "(credential_rejected, coalesced per credential hash and 15-minute window)"
+        ),
+    )
+
     # Issue #3162: the switch for password sign-in. False refuses the password
     # step, both second steps of a password sign-in and the emailed password
     # links (403 AUTH-312), ends every session opened with a password, and

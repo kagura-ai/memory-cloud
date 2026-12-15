@@ -45,6 +45,7 @@ AuditCategory = Literal[
     "feedback",
     "export",
     "audit_read",
+    "sign_in",
 ]
 AUDIT_CATEGORIES: tuple[str, ...] = get_args(AuditCategory)
 
@@ -73,6 +74,19 @@ ACCESS_EVENTS_READ_ACTION = "access_events_read"
 # Each export of an audit trail that disclosed rows (#3166, the
 # ``audit_export`` CLI): the window and filters, never the rows.
 AUDIT_EXPORT_READ_ACTION = "audit_export_read"
+
+# --- actions added by #3164 (``services.sign_in_records``) ----------------------------
+
+# One sign-in that opened a session (or, device flow, approved a device).
+SIGN_IN_SUCCEEDED_ACTION = "sign_in_succeeded"
+# Failed attempts of one account (or keyed identifier) in one window, with a count.
+SIGN_IN_FAILED_ACTION = "sign_in_failed"
+# The failed attempt that spent a sign-in budget.
+SIGN_IN_LOCKED_ACTION = "sign_in_locked"
+# A token issued by the OAuth token endpoint (authorization code, refresh, device code).
+OAUTH_TOKEN_ISSUED_ACTION = "oauth_token_issued"  # noqa: S105 - an action name
+# Rejected API keys or Bearer tokens in one window (``AUDIT_REJECTED_CREDENTIALS``).
+CREDENTIAL_REJECTED_ACTION = "credential_rejected"
 
 
 @dataclass(frozen=True)
@@ -481,6 +495,22 @@ AUDIT_ACTIONS: dict[str, AuditActionSpec] = {
         "credential_id_filter",
         "client_id_filter",
         "auth_session_ref_filter",
+    ),
+    # --- sign_in (#3164) -------------------------------------------------------------
+    # ``method`` and ``reason`` are enum values (``sign_in_records``); the
+    # failure rows' ``count`` / ``window_start`` / ``last_at`` describe the
+    # coalescing window. ``new_value_hash`` of an anonymous row is a keyed hash
+    # of the typed identifier: never answered.
+    SIGN_IN_SUCCEEDED_ACTION: _spec(
+        "sign_in", "method", "held", "added_to_session", "client_id", "provider"
+    ),
+    SIGN_IN_FAILED_ACTION: _spec(
+        "sign_in", "method", "reason", "count", "window_start", "last_at", "overflow"
+    ),
+    SIGN_IN_LOCKED_ACTION: _spec("sign_in", "method"),
+    OAUTH_TOKEN_ISSUED_ACTION: _spec("sign_in", "client_id", "grant_type"),
+    CREDENTIAL_REJECTED_ACTION: _spec(
+        "sign_in", "method", "surface", "count", "window_start", "last_at", "overflow"
     ),
     # ``to`` is the settled end of the window actually exported; ``via`` is
     # the principal's kind (``cli``, later ``session``, ``operator`` or
