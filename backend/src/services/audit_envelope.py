@@ -345,6 +345,7 @@ _REPROCESS: dict[str, Kind] = {
     "audit_metadata_cleared": "int",
     "audit_mentions_kept": "int",
     "audit_addresses_not_recovered": "int",
+    "force_transfer_requests_pseudonymized": "int",
     "tool": "enum",
 }
 # The coalescing window of a failed sign-in or a rejected credential (#3164).

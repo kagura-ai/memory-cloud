@@ -32,6 +32,7 @@ from auth.workspace_roles import WorkspaceRole
 from cli import rekey_erasure_pseudonyms as cli
 from cli import reprocess_erasures
 from models.auth import AuditLog, Context, User, Workspace, WorkspaceMember
+from models.auth import WorkspaceOwnershipForceTransferRequest as ForceTransferRequest
 from models.erasure import (
     NOTE_PSEUDONYM_REKEY_PAYLOADS_KEY,
     NOTE_PSEUDONYM_SALT_KEY,
@@ -289,6 +290,9 @@ async def _cleanup(db: AsyncSession, world: dict[str, Any]) -> None:
     await db.execute(delete(ErasureRequest).where(ErasureRequest.id.in_(world["requests"])))
     await db.execute(
         delete(OperationHistory).where(OperationHistory.workspace_id == world["workspace"])
+    )
+    await db.execute(
+        delete(ForceTransferRequest).where(ForceTransferRequest.workspace_id == world["workspace"])
     )
     await db.execute(delete(Workspace).where(Workspace.id == world["workspace"]))
     # an account the test did not erase
@@ -845,3 +849,81 @@ async def test_an_email_pseudonym_at_an_address_key_is_re_keyed(
     assert invited == {"workspace_id": "w", "target": e_b, "via": "api_key"}
     for value in (email, e_a):
         assert "audit_logs.user_metadata" not in await _carriers(db_session, value)
+
+
+@pytest.mark.asyncio
+async def test_force_transfer_requests_are_re_keyed(
+    db_session: AsyncSession, subject: dict[str, Any], stores: None
+) -> None:
+    """#3176: the erasure writes the subject's pseudonyms on the
+    force-transfer requests it initiated or decided; the re-key moves them to
+    the new salt, an address no audit row names included (found beside the
+    subject's id on the request row)."""
+    sub, email = subject["sub"], subject["email"]
+    other, other_email = f"other-{uuid4().hex[:8]}", "other-3176@example.com"
+    older = f"older-{uuid4().hex[:8]}@example.com"
+    initiated, decided = uuid4(), uuid4()
+    db_session.add_all(
+        [
+            ForceTransferRequest(
+                id=initiated,
+                workspace_id=subject["workspace"],
+                target_user_id=other,
+                reason="r",
+                ownership_epoch_at_initiation=0,
+                initiated_by_user_id=sub,
+                initiated_by_email=email,
+                status="pending",
+            ),
+            ForceTransferRequest(
+                id=decided,
+                workspace_id=subject["workspace"],
+                target_user_id=other,
+                reason="r",
+                ownership_epoch_at_initiation=0,
+                initiated_by_user_id=other,
+                initiated_by_email=other_email,
+                status="cancelled",
+                decided_by_user_id=sub,
+                decided_by_email=older,
+                decided_at=utcnow(),
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    async def rows() -> dict[UUID, tuple[Any, ...]]:
+        found = (
+            await db_session.execute(
+                select(
+                    ForceTransferRequest.id,
+                    ForceTransferRequest.initiated_by_user_id,
+                    ForceTransferRequest.initiated_by_email,
+                    ForceTransferRequest.decided_by_user_id,
+                    ForceTransferRequest.decided_by_email,
+                )
+                .where(ForceTransferRequest.id.in_([initiated, decided]))
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+        return {row[0]: tuple(row[1:]) for row in found}
+
+    await _erase(db_session, subject, sub)
+    salt_a = _audit_salt()
+    p_a = sha256_hex(sub, salt=salt_a)
+    e_a, o_a = sha256_hex(email, salt=salt_a), sha256_hex(older, salt=salt_a)
+    assert await rows() == {
+        initiated: (p_a, e_a, None, None),
+        decided: (other, other_email, p_a, o_a),
+    }
+
+    plan = await _rekey(db_session, _Vectors({subject["authored"]: p_a}), dry_run=True)
+    assert plan.columns["workspace_ownership_force_transfer_requests.initiated_by_user_id"] == 1
+    assert plan.columns["workspace_ownership_force_transfer_requests.decided_by_email"] == 1
+    await _rekey(db_session, _Vectors({subject["authored"]: p_a}), dry_run=False)
+
+    p_b = sha256_hex(p_a, salt=SALT_B)
+    assert await rows() == {
+        initiated: (p_b, sha256_hex(e_a, salt=SALT_B), None, None),
+        decided: (other, other_email, p_b, sha256_hex(o_a, salt=SALT_B)),
+    }

@@ -188,6 +188,7 @@ _REPROCESS_KEYS = (
     "audit_metadata_cleared",
     "audit_mentions_kept",
     "audit_addresses_not_recovered",
+    "force_transfer_requests_pseudonymized",
     "tool",
 )
 # Account-security rows store request metadata (IP address, user agent) and,
