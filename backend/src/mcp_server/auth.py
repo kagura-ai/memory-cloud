@@ -253,9 +253,12 @@ async def authenticate_mcp_request(
     from auth.history_principal import set_history_principal
     from auth.oauth2_bearer import is_oauth_bearer_token
     from mcp_server.tools._helpers import set_mcp_credential_default_context
+    from services.memory_access_event_writer import reset_request_deny_claim
 
     set_agent_scope(None)
     set_history_principal()
+    # #3165: the request's one access-event deny row is unclaimed.
+    reset_request_deny_claim()
     _mcp_oauth_scopes.set(None)
     _mcp_connector_credential.set(False)
     _mcp_connector_scope.set(None)

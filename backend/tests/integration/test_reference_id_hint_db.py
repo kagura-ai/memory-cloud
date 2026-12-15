@@ -375,7 +375,12 @@ async def test_a_row_the_agent_binding_filters_out_is_never_named_and_leaves_no_
 
     assert _named(payload) == [str(shown)]
     events_after = await _access_events(w)
-    assert len(events_after) == len(events_before)
+    # #3165 (D6): the miss writes the request's one deny row, naming only the
+    # asked id; the hint's candidate checks write nothing more.
+    seen = {event.id for event in events_before}
+    (miss,) = [event for event in events_after if event.id not in seen]
+    assert miss.outcome == "denied"
+    assert miss.event_metadata == {"requested_memory_id": str(asked), "access": "read"}
     for event in events_after:
         assert event.memory_id not in (hidden, shown)
         assert json.dumps(event.event_metadata or {}).count(str(hidden)) == 0

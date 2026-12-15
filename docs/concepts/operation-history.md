@@ -15,6 +15,13 @@ page discards previous results when the workspace, role, or plan changes and
 revalidates on focus and periodically while visible. Refreshing the same view
 keeps its table and keyboard focus; a failed authorization check clears its data.
 
+Operation history records changes. Access events (`memory_access_events`, see
+[Audit trails](../ops/audit-trails.md#memory_access_events)) record the reads,
+searches, refused operations and context exports of agents. For people they
+record only refused operations and context exports, and only when the deployment
+sets `MEMORY_ACCESS_EVENTS_PEOPLE=denies`. A person's reads and searches are not
+recorded.
+
 ## Recorded changes
 
 Recording begins when this version is deployed, or, for a workspace on another

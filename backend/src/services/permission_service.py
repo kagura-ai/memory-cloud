@@ -209,6 +209,9 @@ class PermissionService:
         """
         self.db = db
         self.workspace_service = WorkspaceService(db)
+        # Set by ``can_access_memory`` (#3165): its last ``False`` came from
+        # the slot gate alone.
+        self.last_refusal_was_slot = False
 
     # ========================================================================
     # Workspace-level Permissions
@@ -491,6 +494,21 @@ class PermissionService:
                 ``members``) — raised after membership is established, so it
                 never answers for a context in someone else's workspace.
         """
+
+        async def _record_deny() -> None:
+            # #3165 (D6): the refused request's one access-event row, the same
+            # in every branch (the reason stays on the log line), holding the
+            # context id the caller named.
+            if operation is not None:
+                from services.memory_access_event_writer import emit_request_deny
+
+                await emit_request_deny(
+                    operation,
+                    user_id,
+                    access=access_for_workspace_role(required_role),
+                    context_id=context_id,
+                )
+
         context_result = await self.db.execute(
             select(Context).where(
                 Context.id == context_id,
@@ -505,6 +523,7 @@ class PermissionService:
                 context_id=str(context_id),
                 user_id=user_id,
             )
+            await _record_deny()
             raise NotFoundException("Context", str(context_id))
 
         # Issue #963: confine a workspace-scoped caller (API key carrying
@@ -524,6 +543,7 @@ class PermissionService:
                 key_workspace_id=str(key_workspace_id),
                 user_id=user_id,
             )
+            await _record_deny()
             raise NotFoundException("Context", str(context_id))
 
         # Private context: creator-only. Enforce here so graph / other
@@ -543,6 +563,7 @@ class PermissionService:
                 context_workspace_id=str(context.workspace_id),
                 user_id=user_id,
             )
+            await _record_deny()
             raise NotFoundException("Context", str(context_id))
 
         try:
@@ -562,6 +583,7 @@ class PermissionService:
                 context_workspace_id=str(context.workspace_id),
                 user_id=user_id,
             )
+            await _record_deny()
             raise NotFoundException("Context", str(context_id)) from None
 
         # The member's context access list (``reaches_context``, Migration
@@ -578,6 +600,7 @@ class PermissionService:
                 context_workspace_id=str(context.workspace_id),
                 user_id=user_id,
             )
+            await _record_deny()
             raise NotFoundException("Context", str(context_id))
 
         # Issue #1275 (RFC-0002 P0-2): purely subtractive agent-binding
@@ -837,9 +860,29 @@ class PermissionService:
                 a CWE-639 enumeration vector. Use structured logs / sentry
                 breadcrumbs for the deny reason.
         """
-        context, effective_role = await self._check_context_access_rbac(
-            user_id, context_id, required_role, key_workspace_id=key_workspace_id
-        )
+        try:
+            context, effective_role = await self._check_context_access_rbac(
+                user_id, context_id, required_role, key_workspace_id=key_workspace_id
+            )
+        except (NotFoundException, AuthorizationError):
+            # #3165 (D6): every RBAC deny branch (not found, other workspace,
+            # private, not a member, outside the access list, role too low,
+            # delegated cap) writes the same row: the named context and the
+            # access, the reason on the log line only.
+            if operation is not None:
+                from services.memory_access_event_writer import emit_request_deny
+
+                await emit_request_deny(
+                    operation,
+                    user_id,
+                    access=access_for_context_role(
+                        required_role
+                        if isinstance(required_role, ContextRole)
+                        else ContextRole(required_role)
+                    ),
+                    context_id=context_id,
+                )
+            raise
 
         # ContextRole is a str-comparable enum here only via its value set;
         # normalize the same way the RBAC core does.
@@ -1363,7 +1406,13 @@ class PermissionService:
         remembered per workspace for this ``PermissionService`` (one request
         or one pass of a batch), so a loop over memories of one workspace
         costs one lookup.
+
+        ``last_refusal_was_slot`` is ``True`` after a call that answered
+        ``False`` only because of the slot gate, ``False`` after any other
+        call: the operation sites read it so a slot refusal writes no deny
+        access event (#3165: seat and slot refusals are not recorded).
         """
+        self.last_refusal_was_slot = False
         allowed = await self._can_access_memory_rbac(
             user_id=user_id,
             memory_user_id=memory_user_id,
@@ -1384,6 +1433,7 @@ class PermissionService:
                 memory_workspace_id=str(workspace_id),
                 user_id=str(user_id),
             )
+            self.last_refusal_was_slot = True
             return False
         return allowed
 
@@ -1499,33 +1549,29 @@ class PermissionService:
 
         async def _emit_rbac_denied() -> None:
             # #1286 item 2 (P0-5): persist the rbac-shaped deny for agent
-            # traffic. workspace_id = the CREDENTIAL scope (never the
-            # memory's workspace param — that is derived from the requested,
-            # unverified identifier); requested ids ride event_metadata.
+            # traffic, attributed to the CREDENTIAL scope (never the memory's
+            # workspace).
+            # #3165 (D6): a memory deny holds the requested memory id and the
+            # access only — never the memory's context, which comes from the
+            # database and would tell a caller where a memory it cannot read
+            # lives. A group-level gate (no memory id) keeps the context the
+            # caller named. People are not written here: this gate also
+            # filters candidates of successful reads (related memories), so a
+            # person's deny row is written at the operation's own raise site.
             if operation is None:
                 return
             from auth.agent_scope import get_agent_scope
 
-            scope = get_agent_scope()
-            if scope is None:
-                # D34: only verified-agent traffic is audited.
+            if get_agent_scope() is None:
                 return
-            from services.agent_binding_service import DECISION_RBAC_DENIED
-            from services.memory_access_event_writer import emit_memory_access_event
+            from services.memory_access_event_writer import emit_request_deny
 
-            metadata: dict[str, str] = {
-                "requested_context_id": str(context_id),
-                "access": access,
-            }
-            if memory_id is not None:
-                metadata["requested_memory_id"] = str(memory_id)
-            await emit_memory_access_event(
-                operation=operation,
-                outcome="denied",
-                workspace_id=scope.workspace_id,
-                user_id=str(user_id),
-                policy_decision=DECISION_RBAC_DENIED,
-                extra_metadata=metadata,
+            await emit_request_deny(
+                operation,
+                str(user_id),
+                access=access,
+                memory_id=memory_id,
+                context_id=context_id if memory_id is None else None,
             )
 
         def _read_only(member: WorkspaceMember | None) -> bool:

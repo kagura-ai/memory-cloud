@@ -178,6 +178,7 @@ async def test_export_forwards_key_workspace_id():
         key_workspace_id=key_ws,
         capacity=CapacityPolicy.ALLOWED,  # export is the way out of the lock (#1948)
         slot=SlotPolicy.OWNER_MANAGEMENT,  # and of a slot suspension (#2918)
+        operation="export",  # #3165: a refused export writes its deny row
     )
 
 
