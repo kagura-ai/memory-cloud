@@ -100,7 +100,9 @@ def test_each_retention_minimum_is_one_day_above_its_trigger_floor() -> None:
 
 def test_the_revision_installs_the_five_triggers_and_drops_them() -> None:
     created = [
-        s for s in (*f84.AUDIT_LOGS_STEP, *f84.HISTORY_STEP) if "CREATE" in s and "TRIGGER" in s
+        " ".join(s.split())
+        for s in (*f84.AUDIT_LOGS_STEP, *f84.HISTORY_STEP)
+        if "CREATE" in s and "TRIGGER" in s
     ]
     assert len(created) == len(f84.TRIGGERS) == 5
     for table, trigger in f84.TRIGGERS:
@@ -111,6 +113,22 @@ def test_the_revision_installs_the_five_triggers_and_drops_them() -> None:
         )
     for function in f84.FUNCTIONS:
         assert f"DROP FUNCTION IF EXISTS {function}()" in (*f84.AUDIT_LOGS_DROP, *f84.HISTORY_DROP)
+
+
+def test_a_rerun_drops_no_trigger() -> None:
+    """Dropping a trigger that exists takes ACCESS EXCLUSIVE, which stops the
+    table's readers too. The upgrade replaces the plain triggers in place
+    (``CREATE OR REPLACE TRIGGER``) and creates the constraint trigger only
+    when it is missing, so a rerun takes no stronger lock than the first run."""
+    steps = (*f84.AUDIT_LOGS_STEP, *f84.HISTORY_STEP)
+    assert not [s for s in steps if "DROP TRIGGER" in s]
+    plain = [
+        name for _, name in f84.TRIGGERS if name != "workspace_operation_history_recent_delete"
+    ]
+    for trigger in plain:
+        assert any(f"CREATE OR REPLACE TRIGGER {trigger} " in s for s in steps)
+    (constraint,) = (s for s in steps if "CREATE CONSTRAINT TRIGGER" in s)
+    assert "IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger" in constraint
 
 
 def test_the_functions_pin_their_search_path() -> None:
@@ -135,8 +153,8 @@ def test_upgrade_runs_offline_one_table_per_transaction() -> None:
     with Operations.context(ctx):
         f84.upgrade()
     sql = buffer.getvalue()
-    audit = sql.index("CREATE TRIGGER audit_logs_no_mutate")
-    history = sql.index("CREATE TRIGGER workspace_operation_history_no_update")
+    audit = sql.index("CREATE OR REPLACE TRIGGER audit_logs_no_mutate")
+    history = sql.index("CREATE OR REPLACE TRIGGER workspace_operation_history_no_update")
     commits = [i for i in range(len(sql)) if sql.startswith("COMMIT;", i)]
     assert any(i < audit for i in commits)
     assert any(audit < i < history for i in commits)

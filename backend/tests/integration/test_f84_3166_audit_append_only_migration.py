@@ -8,7 +8,9 @@
   writes ``audit_logs``);
 - a lock timeout on the history leaves ``audit_logs`` done and the version at
   the revision before; running the upgrade again finishes it. A downgrade
-  stopped after its first step finishes the same way.
+  stopped after its first step finishes the same way;
+- neither the upgrade nor its rerun over installed triggers waits for a
+  reader of the two tables (no ``DROP TRIGGER``, so no ACCESS EXCLUSIVE).
 
 The revision before f84 is read from the migration module itself. Not executed
 in the local unit run: needs the DB container.
@@ -120,6 +122,29 @@ def _history_written_by_another_transaction(engine) -> Iterator[None]:
             blocker.rollback()
 
 
+@contextmanager
+def _read_by_another_transaction(engine, *tables: str) -> Iterator[None]:
+    """A transaction that holds a reader's lock (ACCESS SHARE: a ``pg_dump``, a
+    long export) on each table until the block ends."""
+    with engine.connect() as reader:
+        reader.execute(text("SET idle_in_transaction_session_timeout = '60s'"))
+        for table in tables:
+            reader.execute(text(f"LOCK TABLE {table} IN ACCESS SHARE MODE"))
+        try:
+            yield
+        finally:
+            reader.rollback()
+
+
+def _trigger_oids(engine) -> dict[str, int]:
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text("SELECT tgname, oid FROM pg_trigger WHERE tgname = ANY(:names)"),
+            {"names": [name for _, name in MIGRATION.TRIGGERS]},
+        ).tuples()
+        return {name: int(oid) for name, oid in rows}
+
+
 @pytest.fixture
 def engine():
     eng = _sync_engine()
@@ -212,6 +237,27 @@ def test_a_lock_timeout_between_the_steps_is_finished_by_a_rerun(engine) -> None
 
     _upgrade(F84_REV)
     assert _state(engine) == (F84_REV, set(MIGRATION.TRIGGERS), set(MIGRATION.FUNCTIONS))
+
+
+def test_a_reader_holds_up_neither_the_upgrade_nor_its_rerun(engine) -> None:
+    """The rerun after a lock timeout finds the triggers of the committed step
+    in place. Dropping one would take ACCESS EXCLUSIVE and queue behind every
+    reader; the upgrade replaces the plain triggers in place and skips the
+    constraint trigger, so both runs pass while a reader holds the tables."""
+    tables = ("audit_logs", "workspace_operation_history")
+    with _read_by_another_transaction(engine, *tables):
+        with _alembic_at_test_db(), _lock_timeout("1s"):
+            command.upgrade(_get_alembic_config(), F84_REV)
+    assert _state(engine) == (F84_REV, set(MIGRATION.TRIGGERS), set(MIGRATION.FUNCTIONS))
+    installed = _trigger_oids(engine)
+
+    with _alembic_at_test_db():
+        command.stamp(_get_alembic_config(), PRIOR_REV)
+    with _read_by_another_transaction(engine, *tables):
+        with _alembic_at_test_db(), _lock_timeout("1s"):
+            command.upgrade(_get_alembic_config(), F84_REV)
+    assert _state(engine) == (F84_REV, set(MIGRATION.TRIGGERS), set(MIGRATION.FUNCTIONS))
+    assert _trigger_oids(engine) == installed, "replaced in place, none dropped"
 
 
 def test_a_downgrade_stopped_after_its_first_step_is_finished_by_a_rerun(engine) -> None:

@@ -520,10 +520,13 @@ and enables it again, in one transaction.
 **Upgrading.** The migration reads no rows. It installs the triggers one table
 per transaction under `KAGURA_MIGRATION_LOCK_TIMEOUT` (default 5 s): reads go on,
 writers to the table wait at most that long, and on a lock timeout the
-migration fails and is run again. The previous release's writers already fit
-the rules, so the code may switch before or after the migration, and a rollback
-of the code keeps working with the triggers in place. A downgrade of the
-revision removes them.
+migration fails and is run again. The rerun replaces the triggers the first run
+committed in place instead of dropping them, so it takes the same locks and
+reads go on then too. The previous release's writers already fit the rules, so
+the code may switch before or after the migration, and a rollback of the code
+keeps working with the triggers in place. A downgrade of the revision removes
+them; dropping a trigger locks its table against reads as well, for at most the
+lock timeout while it waits and then until the step commits.
 
 ## Recording operation history for every workspace
 

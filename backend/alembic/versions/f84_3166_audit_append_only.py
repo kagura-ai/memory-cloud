@@ -56,11 +56,14 @@ Locks: no ``lock_timeout`` of its own (``alembic/env.py`` sets
 ``KAGURA_MIGRATION_LOCK_TIMEOUT`` on every migration transaction). One table per
 transaction: a commit point releases the locks of the revisions before it,
 another the lock on ``audit_logs`` before the history's, a third the history's
-before any revision after this one. ``CREATE TRIGGER`` takes SHARE ROW
+before any revision after this one. Creating a trigger takes SHARE ROW
 EXCLUSIVE: reads go on, writers wait at most the lock timeout; a timeout fails
-the step and the upgrade is run again. Each step is re-runnable
-(``CREATE OR REPLACE FUNCTION``, ``DROP TRIGGER IF EXISTS`` + ``CREATE
-TRIGGER``). No backfill, no read of the data.
+the step and the upgrade is run again. Each step is re-runnable without a
+``DROP TRIGGER``, which would take ACCESS EXCLUSIVE on a trigger that exists
+and stop the readers too: ``CREATE OR REPLACE FUNCTION``, ``CREATE OR REPLACE
+TRIGGER`` (replaced in place), and the constraint trigger (which cannot be
+replaced) created only when ``pg_trigger`` does not hold it. A rerun takes the
+same locks as the first run. No backfill, no read of the data.
 
 Blue/green: the previous release's writers fit the rules (its erasure and user
 deletion delete history before the workspace in one transaction, its purges
@@ -69,7 +72,8 @@ left in place.
 
 Downgrade checks the floors below it first
 (``db.migration_helpers.check_downgrade_floors``), then drops the history's
-triggers and functions, commits, and drops ``audit_logs``'s.
+triggers and functions, commits, and drops ``audit_logs``'s. Each drop takes
+ACCESS EXCLUSIVE on its table: readers wait too, at most the lock timeout.
 
 Order: f85 (#3165) reached ``main`` first with f83 as its parent, so this
 revision follows f85 although its id is lower.
@@ -180,6 +184,23 @@ END;
 $$ {_FUNCTION_OPTIONS}
 """  # noqa: S608 - DDL from the module constants
 
+# CREATE OR REPLACE does not take a constraint trigger: created when missing.
+HISTORY_RECENT_DELETE_SQL = f"""
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+                   WHERE tgrelid = 'workspace_operation_history'::regclass
+                     AND tgname = 'workspace_operation_history_recent_delete') THEN
+        CREATE CONSTRAINT TRIGGER workspace_operation_history_recent_delete
+            AFTER DELETE ON workspace_operation_history
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+            WHEN (OLD.occurred_at >= now() - interval '{HISTORY_FLOOR_DAYS} days')
+            EXECUTE FUNCTION workspace_operation_history_delete_guard();
+    END IF;
+END
+$$
+"""  # noqa: S608 - DDL from the module constants
+
 # (table, trigger) of every trigger this revision installs.
 TRIGGERS = (
     ("audit_logs", "audit_logs_no_mutate"),
@@ -194,33 +215,26 @@ FUNCTIONS = (
     "workspace_operation_history_delete_guard",
 )
 
+# Re-runnable without DROP TRIGGER (ACCESS EXCLUSIVE on a trigger that exists):
+# the plain triggers are replaced in place, the constraint trigger (which
+# CREATE OR REPLACE does not take) is created only when it is missing.
 AUDIT_LOGS_STEP = (
     AUDIT_LOGS_GUARD_SQL,
-    "DROP TRIGGER IF EXISTS audit_logs_no_mutate ON audit_logs",
-    "CREATE TRIGGER audit_logs_no_mutate BEFORE UPDATE OR DELETE ON audit_logs "
+    "CREATE OR REPLACE TRIGGER audit_logs_no_mutate BEFORE UPDATE OR DELETE ON audit_logs "
     "FOR EACH ROW EXECUTE FUNCTION audit_logs_append_only()",
-    "DROP TRIGGER IF EXISTS audit_logs_no_truncate ON audit_logs",
-    "CREATE TRIGGER audit_logs_no_truncate BEFORE TRUNCATE ON audit_logs "
+    "CREATE OR REPLACE TRIGGER audit_logs_no_truncate BEFORE TRUNCATE ON audit_logs "
     "FOR EACH STATEMENT EXECUTE FUNCTION audit_logs_append_only()",
 )
 HISTORY_STEP = (
     HISTORY_GUARD_SQL,
     HISTORY_DELETE_GUARD_SQL,
-    "DROP TRIGGER IF EXISTS workspace_operation_history_no_update ON workspace_operation_history",
-    "CREATE TRIGGER workspace_operation_history_no_update "
+    "CREATE OR REPLACE TRIGGER workspace_operation_history_no_update "
     "BEFORE UPDATE ON workspace_operation_history "
     "FOR EACH ROW EXECUTE FUNCTION workspace_operation_history_append_only()",
-    "DROP TRIGGER IF EXISTS workspace_operation_history_no_truncate ON workspace_operation_history",
-    "CREATE TRIGGER workspace_operation_history_no_truncate "
+    "CREATE OR REPLACE TRIGGER workspace_operation_history_no_truncate "
     "BEFORE TRUNCATE ON workspace_operation_history "
     "FOR EACH STATEMENT EXECUTE FUNCTION workspace_operation_history_append_only()",
-    "DROP TRIGGER IF EXISTS workspace_operation_history_recent_delete "
-    "ON workspace_operation_history",
-    "CREATE CONSTRAINT TRIGGER workspace_operation_history_recent_delete "
-    "AFTER DELETE ON workspace_operation_history "
-    "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW "
-    f"WHEN (OLD.occurred_at >= now() - interval '{HISTORY_FLOOR_DAYS} days') "
-    "EXECUTE FUNCTION workspace_operation_history_delete_guard()",
+    HISTORY_RECENT_DELETE_SQL,
 )
 HISTORY_DROP = (
     *(
