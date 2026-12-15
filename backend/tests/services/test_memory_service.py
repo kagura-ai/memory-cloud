@@ -3037,8 +3037,8 @@ class TestAccessEventEmission:
     @pytest.mark.asyncio
     async def test_forget_denied_by_id_emits_no_success_event(self):
         # The silent-filter deny (empty success-shaped response) must not
-        # produce a success audit row. (The denied row itself lands via the
-        # can_access_memory deny-capture — pinned in the permission tests.)
+        # produce a success audit row. #3165: the silent return writes the
+        # request's one deny row (the gate's own is mocked away here).
         service = MemoryService(MagicMock())
         ws, ctx, mid = uuid4(), uuid4(), uuid4()
         service.memory_repo.get = AsyncMock(return_value=self._memory_row(ws, ctx, mid))
@@ -3055,7 +3055,10 @@ class TestAccessEventEmission:
             res = await service.forget(ForgetRequest(memory_id=mid), "caller")
 
         assert res.deleted_count == 0
-        emit.assert_not_awaited()
+        emit.assert_awaited_once()
+        kw = emit.await_args.kwargs
+        assert kw["outcome"] == "denied"
+        assert kw["extra_metadata"] == {"requested_memory_id": str(mid), "access": "write"}
 
     @pytest.mark.asyncio
     async def test_forget_by_query_multi_row_metadata_contract(self):

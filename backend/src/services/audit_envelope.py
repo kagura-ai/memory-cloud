@@ -1003,6 +1003,11 @@ def access_event_event(row: Any, *, include_query_hash: bool) -> dict[str, Any]:
     if include_query_hash and isinstance(query_hash, str) and query_hash:
         details["query_hash"] = query_hash
     metadata = filtered(row.event_metadata, MAE_METADATA_KEYS)
+    if "requested_memory_id" in metadata:
+        # #3165 (D6): a memory deny names what the caller named. Rows written
+        # before v0.204.0 may hold the memory's own context next to it, read
+        # from the database; it is not exported.
+        metadata.pop("requested_context_id", None)
     if metadata:
         details["metadata"] = metadata
     context_id = _uuid_text(row.context_id)

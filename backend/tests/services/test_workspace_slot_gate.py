@@ -329,3 +329,33 @@ async def test_a_batch_over_one_workspace_reads_the_suspension_once() -> None:
         ]
     assert answers == [True, True, True, False, False]
     assert lookup.await_count == 2
+
+
+async def test_the_last_refusal_names_the_slot_gate() -> None:
+    """#3165: a refusal that came from the slot gate alone is marked, so the
+    operation sites write no deny row; an access refusal is not marked."""
+    from services.permission_service import PermissionService
+
+    perm = PermissionService(MagicMock())
+    ws_open, ws_suspended = uuid4(), uuid4()
+    rbac = AsyncMock(return_value=True)
+    lookup = AsyncMock(side_effect=lambda _db, wid: wid == ws_suspended)
+    with (
+        patch.object(PermissionService, "_can_access_memory_rbac", rbac),
+        patch("services.permission_service.slot_suspended", lookup),
+        patch("services.permission_service.workspace_slots_enforced", return_value=True),
+    ):
+
+        async def ask(wid):
+            return await perm.can_access_memory(
+                user_id="u", memory_user_id="u", workspace_id=wid, context_id=uuid4()
+            )
+
+        assert perm.last_refusal_was_slot is False
+        assert await ask(ws_suspended) is False
+        assert perm.last_refusal_was_slot is True
+        assert await ask(ws_open) is True
+        assert perm.last_refusal_was_slot is False
+        rbac.return_value = False
+        assert await ask(ws_suspended) is False
+        assert perm.last_refusal_was_slot is False

@@ -408,6 +408,96 @@ class TestOperationHistoryMapping:
         assert event["actor"] == {"kind": "unknown", "id": None}
 
 
+class TestAccessEventDenyRows:
+    """#3165 deny rows: what the caller named and the access, the cap marker,
+    and never a memory's own context next to the memory id."""
+
+    def test_memory_deny_drops_a_stored_context_claim(self) -> None:
+        # Rows written before v0.204.0 (agent gate rows) may hold the memory's
+        # context, read from the database: the export leaves it out.
+        mid, ctx = str(uuid4()), str(uuid4())
+        row = access_row(
+            outcome="denied",
+            policy_decision="binding_denied",
+            context_id=None,
+            event_metadata={
+                "requested_memory_id": mid,
+                "requested_context_id": ctx,
+                "access": "read",
+            },
+        )
+        event = env.access_event_event(row, include_query_hash=False)
+        assert event["details"]["metadata"] == {"requested_memory_id": mid, "access": "read"}
+        assert ctx not in line(event)
+
+    def test_context_deny_keeps_the_named_context(self) -> None:
+        ctx = str(uuid4())
+        row = access_row(
+            outcome="denied",
+            context_id=None,
+            event_metadata={"requested_context_id": ctx, "access": "write"},
+        )
+        event = env.access_event_event(row, include_query_hash=False)
+        assert event["details"]["metadata"] == {"requested_context_id": ctx, "access": "write"}
+
+    def test_cap_marker_is_exported(self) -> None:
+        row = access_row(
+            outcome="denied",
+            event_metadata={
+                "requested_memory_id": str(uuid4()),
+                "access": "write",
+                "deny_rows_capped": True,
+            },
+        )
+        metadata = env.access_event_event(row, include_query_hash=False)["details"]["metadata"]
+        assert metadata["deny_rows_capped"] is True
+
+    async def test_the_writers_deny_keys_are_known(self) -> None:
+        """Every key the deny writers store is an export key: the request
+        deny (memory and context), the cap marker and the binding gate."""
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from auth.agent_scope import AgentScope, set_agent_scope
+        from services import memory_access_event_writer as writer
+        from services.agent_binding_service import AgentBindingService
+
+        stored: list[dict[str, Any]] = []
+
+        async def capture(**kw: Any) -> None:
+            stored.append(kw.get("event_metadata") or {})
+
+        scope = AgentScope(agent_id=uuid4(), enforcement_mode="enforce", workspace_id=uuid4())
+        set_agent_scope(scope)
+        try:
+            with patch.object(writer, "_record_or_log_gap", capture):
+                for kw in ({"memory_id": uuid4()}, {"context_id": uuid4()}):
+                    writer.reset_request_deny_claim()
+                    await writer.emit_request_deny("forget", "u", access="write", **kw)
+                writer.reset_request_deny_claim()
+                with patch.object(writer, "_deny_cap", return_value="write_capped"):
+                    await writer.emit_request_deny("forget", "u", access="write", memory_id=uuid4())
+                no_binding = MagicMock()
+                no_binding.scalar_one_or_none.return_value = None
+                db = MagicMock()
+                db.execute = AsyncMock(return_value=no_binding)
+                for memory_id in (None, uuid4()):
+                    writer.reset_request_deny_claim()
+                    await AgentBindingService(db).evaluate_context_access(
+                        scope,
+                        uuid4(),
+                        "read",
+                        operation="reference",
+                        user_id="u",
+                        requested_memory_id=memory_id,
+                    )
+        finally:
+            set_agent_scope(None)
+            writer.clear_deny_state()
+        keys = {key for metadata in stored for key in metadata}
+        assert "deny_rows_capped" in keys
+        assert keys <= set(MAE_METADATA_KEYS), keys - set(MAE_METADATA_KEYS)
+
+
 class TestAccessEventMapping:
     def test_fields(self) -> None:
         row = access_row(

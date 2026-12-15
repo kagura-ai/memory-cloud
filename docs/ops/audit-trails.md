@@ -17,7 +17,7 @@ JSON lines). This is not a certified audit retention guarantee.
 |---|---|---|---|---|
 | `audit_logs` | Admin actions, sign-up decisions, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log | A system admin, `GET /api/v1/admin/audit-logs` | Without limit by default (`AUDIT_LOG_RETENTION_DAYS`); sync activity 90 days | Account erasure (pseudonyms), the sync prune, the retention purge when set |
 | `workspace_operation_history` | Changes to memories, contexts, members, credentials, integrations and Sleep runs, with changed field names only | A workspace owner or admin, in a browser session, on a plan with `operation_history` (every plan with `OPERATION_HISTORY_ALL_WORKSPACES`) | 90 days by default (`OPERATION_HISTORY_RETENTION_DAYS`), plus a per-workspace add-on | Account erasure (pseudonyms), the daily retention purge |
-| `memory_access_events` | Memory operations of requests made with an agent-bound API key | Nobody through the product (SQL) | Without limit | Account erasure, on five columns only |
+| `memory_access_events` | Memory operations of requests made with an agent-bound API key; with `MEMORY_ACCESS_EVENTS_PEOPLE=denies`, also refused operations and context exports by people | Nobody through the product (SQL) | Without limit | Account erasure, on five columns only |
 
 ## `audit_logs`
 
@@ -155,10 +155,37 @@ salted pseudonym.
 One row per memory operation of a request made with an agent-bound API key: the
 account, principal type, the API key prefix (from v0.203.0; rows written before
 have none), agent, workspace, context, operation, outcome, policy decision and a
-keyed hash of the query, never the query text. Requests made with a session, an
-OAuth token or a key without an agent write no row. Nine operations write success
+keyed hash of the query, never the query text. Nine operations write success
 rows; `explore`, `list`, `changes_since`, `recall_upcoming` and `recall_nearby`
-write deny rows only.
+write deny rows only. Every completed context export writes an `export` row.
+
+**People** (requests made with a session, an OAuth token or a key without an
+agent, #3165) are recorded at the level `MEMORY_ACCESS_EVENTS_PEOPLE` sets:
+
+| Level | Recorded for people |
+|---|---|
+| `off` (default) | Nothing |
+| `denies` | Every refused operation, and every completed context export |
+
+A refused request writes one row, for people and agents alike: the operation,
+`outcome="denied"`, the ids the caller sent (`requested_memory_id` or
+`requested_context_id` in `event_metadata`) and `access`, never the reason and
+never an id read from the database, so a missing target and a refused one look
+the same (an agent binding's refusal of a named memory included: it is stored as
+`rbac_denied`). A refusal because the workspace's slot is suspended writes
+nothing. The row's workspace is the caller's: the key's workspace, the
+workspace an MCP connection is bound to, else the account's current workspace.
+Each MCP tool call is a request of its own, also inside a JSON-RPC batch.
+Deny rows are capped at 60 per account (agents: per agent) per minute and API
+process; a row with `deny_rows_capped` (at most one a minute) marks where the
+rest was dropped. A person row also stores the key's public id (`credential_id`), the
+OAuth client (`client_id`) or a keyed hash of the browser session
+(`auth_session_ref`), never the cookie. The level needs a private
+`AUDIT_HMAC_KEY`; see [Deployment](../deployment.md#access-events-for-people-issue-3165).
+
+**Lost rows.** A row is written on a connection of its own within 0.5 s. A row
+that fails or misses that deadline is not retried: the API logs
+`memory_access_event_write_failed` at ERROR. Alert on that line.
 
 **Who reads it.** Nobody through the product: query the table with SQL.
 
@@ -299,7 +326,9 @@ actions whose value columns hold a role, a number or a state; for operation
 history `count`, `changed_fields`, `subject_user_id` and `context_private`;
 for access events `policy_decision`, `policy_revision_id`, `result_count`,
 `latency_ms`, `trace_id`, `span_id`, `context_private`, `query_hash` and
-`metadata` (the ids, counts and enum values the writers store). An access event
+`metadata` (the ids, counts and enum values the writers store; a deny row that
+names a memory never exports a `requested_context_id` next to it, which rows
+written before v0.204.0 may hold). An access event
 with the key's public id (#3165) carries it as `credential.id`, as operation
 history does, and the key prefix in `details.api_key_prefix`; a row without one
 keeps the prefix as `credential.id`.

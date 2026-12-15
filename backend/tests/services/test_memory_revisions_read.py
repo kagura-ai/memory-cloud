@@ -717,16 +717,16 @@ class TestReferenceVersionRealBindingGate:
                 return e, emit
 
     @pytest.mark.asyncio
-    async def test_enforce_denies_with_a_type_source_binding_denied_event(self) -> None:
-        from services.agent_binding_service import DECISION_BINDING_DENIED, ROW_FILTER_KIND
-
+    async def test_enforce_denies_with_the_missing_memory_event(self) -> None:
         outcome, emit = await self._read("enforce")
         assert isinstance(outcome, NotFoundException)
         (call,) = emit.await_args_list  # the deny; no success audit
         assert call.kwargs["outcome"] == "denied"
         assert call.kwargs["operation"] == "reference"
-        assert call.kwargs["policy_decision"] == DECISION_BINDING_DENIED
-        assert call.kwargs["extra_metadata"]["filter_kind"] == ROW_FILTER_KIND
+        # #3165 (D6): a memory deny is the missing memory's row, without the
+        # binding's filter cause.
+        assert call.kwargs["policy_decision"] == "rbac_denied"
+        assert set(call.kwargs["extra_metadata"]) == {"requested_memory_id", "access"}
 
     @pytest.mark.asyncio
     async def test_shadow_serves_the_version_and_records_would_deny(self) -> None:
@@ -1052,16 +1052,15 @@ class TestListRevisionsRealBindingGate:
         return page, emit
 
     @pytest.mark.asyncio
-    async def test_enforce_blanks_both_edits_with_one_binding_denied_event(self) -> None:
-        from services.agent_binding_service import DECISION_BINDING_DENIED, ROW_FILTER_KIND
-
+    async def test_enforce_blanks_both_edits_with_one_deny_event(self) -> None:
         page, emit = await self._list("enforce")
         assert [r.changed_fields for r in page.revisions] == [["summary"], [], [], []]
         (call,) = emit.await_args_list  # one deny for two affected events
         assert call.kwargs["outcome"] == "denied"
         assert call.kwargs["operation"] == "reference"
-        assert call.kwargs["policy_decision"] == DECISION_BINDING_DENIED
-        assert call.kwargs["extra_metadata"]["filter_kind"] == ROW_FILTER_KIND
+        # #3165 (D6): the missing memory's row shape (no filter cause).
+        assert call.kwargs["policy_decision"] == "rbac_denied"
+        assert set(call.kwargs["extra_metadata"]) == {"requested_memory_id", "access"}
 
     @pytest.mark.asyncio
     async def test_shadow_shows_the_names_and_records_one_would_deny(self) -> None:
