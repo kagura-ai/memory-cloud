@@ -45,8 +45,10 @@ error class. So a line is written at most once; a crash between the commit and
 the write, a failed write or a process without the mirror loses it, and the
 export (``(trail, id)`` is unique) is the reconciliation path.
 
-**Blocking write.** ``sys.stdout.write`` and ``flush`` under a module lock, in
-the event loop: a stalled log pipe stalls the process. The operator sizes the
+**Blocking write.** ``sys.stdout.write`` and ``flush`` under the lock structlog's
+``PrintLogger`` holds for the same stream (it writes a message and its newline
+as two writes, so a line written under another lock could land between them
+and join two JSON objects on one line), in the event loop: a stalled log pipe stalls the process. The operator sizes the
 log pipeline (``docs/ops/audit-trails.md``, "Forwarding to a log platform").
 """
 
@@ -74,6 +76,7 @@ EVENT_NAME = "audit_event"
 # Lines queued in a session and not written yet: ``(transaction, trail, envelope)``.
 _INFO_KEY = "audit_mirror"
 
+# Used only when structlog's per-stream lock cannot be had (see _lock_for).
 _write_lock = threading.Lock()
 _trails: frozenset[str] = frozenset()
 # Access-event lines still being written (``schedule_access_events``), held so
@@ -132,6 +135,23 @@ def _failed(trail: str, exc: BaseException) -> None:
         pass
 
 
+def _lock_for(stream: Any) -> Any:
+    """The lock structlog's ``PrintLogger`` takes for *stream*, else the module lock.
+
+    Application logs reach stdout through ``structlog.PrintLoggerFactory``
+    (``utils/logger.py``), whose ``print`` writes the message and the newline
+    separately under a lock shared per stream. Taking that lock keeps a mirror
+    line from landing between the two. The helper is private to structlog, so a
+    version without it falls back to the module lock.
+    """
+    try:
+        from structlog._output import _get_lock_for_file
+
+        return _get_lock_for_file(stream)
+    except Exception:  # noqa: BLE001 — fall back rather than lose the line
+        return _write_lock
+
+
 def write_line(trail: str, envelope: dict[str, Any]) -> None:
     """Write one envelope as one JSON line to stdout and flush. Never raises."""
     try:
@@ -140,8 +160,8 @@ def write_line(trail: str, envelope: dict[str, Any]) -> None:
             separators=(",", ":"),
             ensure_ascii=True,
         )
-        with _write_lock:
-            stream = sys.stdout
+        stream = sys.stdout
+        with _lock_for(stream):
             stream.write(line + "\n")
             stream.flush()
     except Exception as exc:  # noqa: BLE001 — fail-open: the row is stored

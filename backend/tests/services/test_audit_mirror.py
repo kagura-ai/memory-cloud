@@ -907,3 +907,59 @@ async def test_write_line_never_raises_and_logs_the_error_class(monkeypatch):
         ("operation_history", "TypeError"),
     ]
     assert all(f["log_level"] == "error" for f in failures)
+
+
+# --- one stdout lock with the application logs ---------------------------------------------
+
+
+def test_a_line_waits_for_the_lock_structlog_holds_on_the_same_stream(monkeypatch):
+    """structlog's PrintLogger writes a message and its newline as two writes
+    under a lock per stream: a mirror line taken under any other lock could
+    land between them and join two JSON objects on one line."""
+    import threading
+
+    import structlog
+
+    stream = io.StringIO()
+    monkeypatch.setattr("sys.stdout", stream)
+    logger_lock = structlog.PrintLogger(stream)._lock
+    done = threading.Event()
+
+    with logger_lock:
+        writer = threading.Thread(
+            target=lambda: (audit_mirror.write_line("audit_logs", {"id": "1"}), done.set())
+        )
+        writer.start()
+        assert not done.wait(0.2), "the mirror wrote while the logger held the stream lock"
+        assert stream.getvalue() == ""
+    writer.join(5)
+    assert done.is_set()
+    assert json.loads(stream.getvalue())["id"] == "1"
+
+
+def test_mirror_and_logger_lines_never_share_a_line(monkeypatch):
+    import threading
+
+    import structlog
+
+    stream = io.StringIO()
+    monkeypatch.setattr("sys.stdout", stream)
+    printer = structlog.PrintLogger(stream)
+
+    def log_lines():
+        for i in range(300):
+            printer.msg(json.dumps({"event": "app", "i": i}))
+
+    def mirror_lines():
+        for i in range(300):
+            audit_mirror.write_line("audit_logs", {"id": str(i)})
+
+    threads = [threading.Thread(target=log_lines), threading.Thread(target=mirror_lines)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    lines = stream.getvalue().splitlines()
+    assert len(lines) == 600
+    for line in lines:
+        json.loads(line)
