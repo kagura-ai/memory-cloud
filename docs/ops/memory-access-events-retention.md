@@ -330,8 +330,77 @@ add nothing, so legacy recalls gain no hot-path INSERT.
   exceed 10 % of the trailing week's rows; if they do, find the client producing them
   (query 4 grouped by `principal_type`, `credential_id` or `client_id`) and fix it at the
   source before any storage escalation.
-- **Not covered here.** Success rows for people (`all`) and agent read-lane rows need their
-  own addendum, with the projection of step 1, before they may be enabled.
+- **Not covered here.** Success rows for people (`all`) and agent read-lane rows: see the
+  next addendum.
+
+### Addendum 2026-12-15: people at `all` and agent read lanes (#3165)
+
+`MEMORY_ACCESS_EVENTS_PEOPLE=all` writes one row per memory operation of a person, reads
+included (one per searched context for a cross-context recall).
+`MEMORY_ACCESS_EVENTS_AGENT_READ_LANES=true` adds, for agent-bound keys, one row per
+`list`, `changes_since`, `recall_upcoming`, `recall_nearby`, `explore`, session `bootstrap`,
+REST list and graph read. Both change the volume class to total traffic, so each needs the
+projection below before it is enabled, and `all` needs revision `f86_3165_mae_user_idx`
+(the account index the erasure UPDATE uses).
+
+`usage_stats` holds one row per MCP tool call (`endpoint = 'mcp:<tool>'`) and per REST
+request (`endpoint` = the request path); neither carries the API key (`api_key_id` is set
+on public endpoints only), so agent traffic cannot be split off there. It is taken from
+`memory_access_events` instead, where agent rows already exist.
+
+1. **People, before enabling `all`.** The would-be rate is the memory-operation traffic
+   minus what the agent rows already cover, plus one row per additional searched context:
+
+   ```sql
+   WITH usage AS (
+     SELECT count(*) / 30.0 AS per_day FROM usage_stats
+     WHERE created_at >= now() - interval '30 days'
+       AND (endpoint IN ('mcp:recall', 'mcp:reference', 'mcp:remember', 'mcp:remember_batch',
+                         'mcp:update_memory', 'mcp:forget', 'mcp:feedback', 'mcp:load_pinned',
+                         'mcp:load_guardrails', 'mcp:bootstrap', 'mcp:get_agent_bootstrap',
+                         'mcp:explore', 'mcp:list', 'mcp:changes_since',
+                         'mcp:recall_upcoming', 'mcp:recall_nearby')
+            OR endpoint LIKE '/api/v1/memory/%'
+            OR endpoint = '/api/v1/graph/data'
+            OR endpoint LIKE '/api/v1/contexts/%/export')
+   ), agents AS (
+     SELECT count(*) / 30.0 AS per_day FROM memory_access_events
+     WHERE occurred_at >= now() - interval '30 days' AND agent_id IS NOT NULL
+   ), cross_ctx AS (
+     SELECT count(*) / 30.0 AS per_day FROM context_read_attributions
+     WHERE created_at >= now() - interval '30 days'
+   )
+   SELECT usage.per_day - agents.per_day + cross_ctx.per_day AS people_rows_per_day
+   FROM usage, agents, cross_ctx;
+   ```
+
+   The REST `LIKE` also counts statistics and other routes that write no row, so the
+   result is an upper bound; narrow it with the paths your clients use.
+2. **Agents, before enabling the read lanes.** An upper bound: the lane calls of accounts
+   that hold an agent-bound key (an account's own calls and its agents' calls share the
+   account id):
+
+   ```sql
+   SELECT u.endpoint, count(*) / 30.0 AS per_day
+   FROM usage_stats u
+   WHERE u.created_at >= now() - interval '30 days'
+     AND u.endpoint IN ('mcp:list', 'mcp:changes_since', 'mcp:recall_upcoming',
+                        'mcp:recall_nearby', 'mcp:explore', 'mcp:bootstrap')
+     AND u.user_id IN (SELECT DISTINCT user_id FROM memory_access_events
+                       WHERE agent_id IS NOT NULL
+                         AND occurred_at >= now() - interval '30 days')
+   GROUP BY u.endpoint ORDER BY per_day DESC;
+   ```
+
+   A poller on a short interval shows here as a single endpoint dominating the list.
+3. **Projection.** Add the result to today's rate and recompute `days_to_100m`
+   (measurement query 3). If the projection crosses 100M rows or the 12-month clock within
+   12 months, execute the partitioning default first, then enable.
+4. **Load.** At `all` each audited request writes on a second pooled connection within
+   0.5 s; size `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` for twice the concurrent memory requests
+   and watch `memory_access_event_write_failed` (`error_type="deadline"`) after enabling.
+5. **Record** the measurement in the deployment's own operations log, not in this public
+   document, and re-run query 4 a week after enabling.
 
 ## Migration reality notes
 
