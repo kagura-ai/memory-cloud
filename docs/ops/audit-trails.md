@@ -15,7 +15,7 @@ JSON lines). This is not a certified audit retention guarantee.
 
 | Trail | Records | Who can read it | Kept | Changed by |
 |---|---|---|---|---|
-| `audit_logs` | Admin actions, sign-up decisions, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log and of the access events | A system admin, `GET /api/v1/admin/audit-logs` | Without limit by default (`AUDIT_LOG_RETENTION_DAYS`); sync activity 90 days | Account erasure (pseudonyms), the sync prune, the retention purge when set |
+| `audit_logs` | Admin actions, sign-up decisions, sign-ins and OAuth token issuance, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log and of the access events | A system admin, `GET /api/v1/admin/audit-logs`; an account owner, their own sign-ins (`GET /api/v1/me/sign-ins`) | Without limit by default (`AUDIT_LOG_RETENTION_DAYS`); sync activity 90 days | Account erasure (pseudonyms), the sync prune, the retention purge when set |
 | `workspace_operation_history` | Changes to memories, contexts, members, credentials, integrations and Sleep runs, with changed field names only | A workspace owner or admin, in a browser session, on a plan with `operation_history` (every plan with `OPERATION_HISTORY_ALL_WORKSPACES`) | 90 days by default (`OPERATION_HISTORY_RETENTION_DAYS`), plus a per-workspace add-on | Account erasure (pseudonyms), the daily retention purge |
 | `memory_access_events` | Memory operations of requests made with an agent-bound API key; with `MEMORY_ACCESS_EVENTS_PEOPLE`, also people's refused operations and exports (`denies`) or all their memory operations (`all`) | A workspace owner or admin (their workspace, private contexts only their own), `GET /api/v1/workspaces/{id}/access-events`; a system admin (every workspace), `GET /api/v1/admin/access-events` | Without limit | Account erasure, on five columns only |
 
@@ -48,6 +48,7 @@ address or name outside the actor columns, and no IP address or user agent.
 | `feedback` | Host feedback on a memory |
 | `export` | A completed context export (`context_exported`): the context, its workspace and the memory count |
 | `audit_read` | Each read of the audit log (`audit_log_read`) and of the access events (`access_events_read`), and each export of an audit trail that wrote rows (`audit_export_read`) |
+| `sign_in` | Sign-ins and failed attempts (`sign_in_succeeded`, `sign_in_failed`, `sign_in_locked`), OAuth token issuance (`oauth_token_issued`), rejected API keys and Bearer tokens (`credential_rejected`, off by default). From v0.204.0; see [Sign-in records](#sign-in-records) |
 
 The full list of actions is in the API description of
 `GET /api/v1/admin/audit-logs` and in [the API reference](../api-reference.md#audit-log).
@@ -113,6 +114,104 @@ to the release that rewrites these address keys, run the re-run once
 it rewrites the addresses that erasures before the fix left at these keys. The re-run also rewrites
 `user:<id>` and `target_user_id` of an account that no longer exists, such as
 the subject of a `user_deleted` row.
+
+### Sign-in records
+
+From v0.204.0 (#3164) every interactive sign-in writes a row in `audit_logs`,
+category `sign_in`. There is nothing to turn on; there is no backfill.
+
+| Action | Written | `metadata` |
+|---|---|---|
+| `sign_in_succeeded` | One row per sign-in that opened a session; for the device flow, per approved device | `method`; `held` (a password sign-in or an e-mail sign-up held at the second-step set-up page by `REQUIRE_MFA_FOR_PASSWORD`; for a password sign-in the `mfa_enrolment_required` row is written too); `added_to_session` (Google or GitHub "add another account"); `client_id` (device flow); `provider` (`google` or `github`, for `provider_link_confirm`) |
+| `sign_in_failed` | One row per account (or typed identifier), method and reason per 15-minute window, however many attempts fail in it | `method`, `reason`, `count`, `window_start`, `last_at`; `overflow` on the shared row described below |
+| `sign_in_locked` | One row for the failed attempt that spent a sign-in budget: five wrong passwords or second factors per account in 5 minutes, or five refused passkeys | `method` |
+| `oauth_token_issued` | One row per token the OAuth token endpoint issues (authorization code, refresh, device code), in the token's transaction | `client_id`, `grant_type` |
+| `credential_rejected` | Only with `AUDIT_REJECTED_CREDENTIALS=true`: one row per rejected credential per 15-minute window | `method` (`api_key` or `oauth_bearer`), `surface` (`rest` or `mcp`), `count`, `window_start`, `last_at` |
+
+`method` is one of `password`, `password_totp`, `password_recovery_code`,
+`password_passkey` (the second step of a password sign-in), `passkey`,
+`google`, `github`, `device_flow`, `email_signup` (the completion of an
+e-mail sign-up) and `provider_link_confirm` (the e-mailed confirmation that
+connects a Google or GitHub account to an e-mail sign-up account and signs
+the browser in). `reason` is one of `invalid_credentials`, `invalid_code`,
+`invalid_passkey`, `password_changed` (the password changed between the check
+and the session), `cancelled`, `oauth_failed`, `oauth_expired`,
+`oauth_other_browser`, `provider_unlinked`, `email_in_use`,
+`registration_disabled`, `terms_required` (the `error` the login page shows
+after a Google or GitHub sign-in), `denied`, `invalid_user_code` (device flow),
+`invalid_link`, `signup_refused`, `email_in_use` (the address has an
+account), `invalid_request` (e-mail sign-up), `password_login_disabled` and
+`other`. A password step that stops at the second step writes nothing until
+the second step ends.
+
+`password_login_disabled`: with `PASSWORD_LOGIN_ENABLED=false` the password
+step is refused (403 `AUTH-312`) before any account is looked up, so its row
+is anonymous, keyed by the hash of the typed identifier and coalesced like
+other anonymous failures (a login id that cannot be hashed counts in the
+shared anonymous row); it spends no sign-in budget and writes no
+`sign_in_locked` row. The refused second steps (TOTP and passkey, which carry
+only a pending token) and the e-mailed password links write no row: the
+account behind a pending token is not read while the switch is off.
+
+**Who.** `user_id` is the account. A failed attempt that named no account (an
+unknown login id or address, an address not yet verified, a passkey nobody
+registered) is stored with `user_id` `anonymous` and a keyed hash
+(`AUDIT_HMAC_KEY`) of what was typed in `new_value_hash`, never the identifier
+itself; the API never answers that column. Google and GitHub failures, e-mail
+sign-up failures, and rejected credentials are anonymous. `user_email` is
+`self-service` on every sign-in row. The IP address and user agent of the
+request are stored (for a coalesced row, those of its first attempt; the user
+agent cut to 512 characters); MCP credential rejections have none.
+
+**Coalescing.** The first failure of a window inserts the row; the next ones
+raise its `count` and `last_at`, on every failure up to 16 and then at each
+power of two (so past 16 the count is a lower bound, at most half below the
+true number). Failures that arrive while the row is being inserted are added
+once it is stored, and a row whose insert failed is inserted by the window's
+next failure with the whole count. The window is that of the failed request, not of the
+moment its queued row is written. The counters live in Redis for two windows. At most 1,000
+anonymous rows of each action are started per window; past that, new identifiers count in one
+shared row per method and reason without a hash (`overflow: true`) and leave no Redis key of
+their own, and the attempts of an identifier that met the cap while racing its first attempt
+all count in the shared row. A row of an account is written only while the account exists: a
+row queued before the account's erasure and written after it is dropped (the
+`sign_in_record_skipped_account_gone` line), so the erasure's audit sweep is not undone. Attempts
+refused with 429 while a budget is spent write no row: the lockout row covers
+them.
+
+**Writes never fail or slow a sign-in.** The rows (all but the token's) are
+written by a task of the API process after the request has its answer: at
+most 4 at a time, 1,000 waiting; past that a row is dropped and the
+`sign_in_records_dropped` line counts it. At shutdown the process waits up to
+5 seconds for them. A row that cannot be written is logged
+(`sign_in_record_failed`, `credential_rejection_record_failed`,
+`oauth_token_issued_row_failed`) and the sign-in goes on. A token's row is
+written in a savepoint of the token's transaction.
+
+**Account owners** read their own rows (sign-ins, failed attempts and
+lockouts; not token issuance, which a client repeats every hour, nor rejected
+credentials, which are stored without an account) through `GET /api/v1/me/sign-ins` in a browser
+session: the last 30 days, newest first, pages of at most 100. Anonymous rows
+are never listed, not even those whose hash matches the owner's address.
+
+**Export.** The [export](#export) of `audit_logs` carries the metadata above
+(a failed sign-in's `reason` only when it is one of the values listed) and
+the target `sign_in` with the method, `oauth_client` with the client id or
+`credential` with the credential kind. An anonymous row's actor is
+`{"kind": "anonymous", "id": null}`; its keyed hash, `user_email`, the IP
+address and the user agent are not exported.
+
+**Erasure.** The account's own sign-in rows go through the erasure like every
+row of the account (pseudonymized `user_id`, IP address and user agent
+cleared). Anonymous failed attempts whose keyed hash is that of one of the
+subject's addresses or its login id keep their action, time and hash, and lose
+their IP address and user agent. The Redis counters of the account are deleted
+with its other rate-limit keys.
+
+**Volume.** One row per sign-in, per token issuance (a connected client
+refreshes about once an hour) and per failure window. Rejected credentials are
+off by default because callers without an account drive their volume; turn
+them on with `AUDIT_REJECTED_CREDENTIALS=true` on every API process.
 
 ## `workspace_operation_history`
 
@@ -349,7 +448,7 @@ Every exported line is one JSON object (schema `kagura-audit-event/1`):
 | `id` | The row's id in its trail, as text (`(trail, id)` is unique) |
 | `occurred_at` | UTC, ISO 8601 with `Z` |
 | `workspace_id` | The workspace, or null (an `audit_logs` row with no workspace) |
-| `actor` | `kind` (`user`, `operator`, `system`, `audit_reader`, `cli`, `unknown`) and `id` |
+| `actor` | `kind` (`user`, `operator`, `system`, `audit_reader`, `cli`, `anonymous`, `unknown`) and `id` (none for `anonymous`, a sign-in attempt that named no account) |
 | `credential` | `kind` (`session`, `api_key`, `oauth`, an operation history principal kind, `cli`, `unknown` or null), `id` (an API key prefix or public credential id), `client_id`, `agent_id` |
 | `target` | `type` (the resource type, the operation history target type, `context` or `memory`), `id`, `context_id`, `memory_id` |
 | `operation` | The `audit_logs` action or the operation |
@@ -392,7 +491,8 @@ apart from `query_hash`: a search for an address does not share its first 16
 hex with that address's `h:` id. Keys
 that hold an address, a name or a typed reason (`promoted_by`, `demoted_by`,
 `initiated_by_email`, `name`, `renamed_from`, `reason`, `aborted_reason`) and
-client-supplied tokens (`run_id`, `issuer`) are never exported, and a value is
+client-supplied tokens (`run_id`, `issuer`) are never exported (a failed
+sign-in's `reason` is, when it is one of the values its writer picks), and a value is
 kept only when it has the kind its key expects (an id, a list of ids, an enum
 value, a number, a boolean or a time). Addresses, IP addresses and user agents
 stay readable through `GET /api/v1/admin/audit-logs`.

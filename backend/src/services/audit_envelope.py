@@ -23,8 +23,10 @@ typed text, in any field. Three rules enforce it:
 - ``details`` of an ``audit_logs`` row carry only the keys of
   ``ENVELOPE_METADATA_KEYS`` for its action, each with a kind its value must
   match; ``ENVELOPE_DROPPED_KEYS`` (addresses, names, typed reasons, client
-  tokens) are never exported. Access-event metadata goes through
-  ``models.memory_access_event.MAE_METADATA_KEYS`` the same way.
+  tokens) are never exported, except a value of a closed vocabulary that
+  ``CLOSED_VALUE_KEYS`` lists (``reason`` of a failed sign-in). Access-event
+  metadata goes through ``models.memory_access_event.MAE_METADATA_KEYS`` the
+  same way.
 - The request metadata columns (``user_email``, ``ip_address``,
   ``user_agent``; ``session_id``, ``run_id`` and ``auth_session_ref`` of an
   access event) are not read, except ``user_email`` as the actor of
@@ -56,12 +58,18 @@ from services.audit_log_catalog import (
     AUDIT_EXPORT_READ_ACTION,
     AUDIT_LOG_READ_ACTION,
     CONTEXT_EXPORTED_ACTION,
+    CREDENTIAL_REJECTED_ACTION,
     INVITATION_ACCEPTED_ACTION,
+    OAUTH_TOKEN_ISSUED_ACTION,
+    SIGN_IN_FAILED_ACTION,
+    SIGN_IN_LOCKED_ACTION,
+    SIGN_IN_SUCCEEDED_ACTION,
     SIGNUP_ALLOWLIST_ADDED_ACTION,
     SIGNUP_ALLOWLIST_REMOVED_ACTION,
     SIGNUP_GATE_CONFIG_UPDATED_ACTION,
     USER_DELETED_ACTION,
 )
+from services.sign_in_records import ANONYMOUS_ACTOR, FAILURE_REASONS
 from utils.hashing import hmac_sha256_hex
 
 SCHEMA = "kagura-audit-event/1"
@@ -160,13 +168,16 @@ def _uuid_text(value: object) -> str | None:
     return None
 
 
-ActorKind = Literal["user", "operator", "system", "audit_reader", "cli", "unknown"]
+ActorKind = Literal["user", "operator", "system", "audit_reader", "cli", "anonymous", "unknown"]
 
 
 def actor_kind(stored: str | None) -> ActorKind:
     """The kind of a stored actor string."""
     if not stored:
         return "unknown"
+    if stored == ANONYMOUS_ACTOR:
+        # a sign-in attempt that named no account (#3164)
+        return "anonymous"
     if stored.startswith(OPERATOR_PRINCIPAL_PREFIX):
         return "operator"
     if stored == "system" or stored.startswith(("system:", "service:")):
@@ -179,8 +190,12 @@ def actor_kind(stored: str | None) -> ActorKind:
 
 
 def actor_of(stored: str | None) -> dict[str, str | None]:
-    """``{"kind", "id"}`` of a stored actor string; the id through the value rule."""
-    return {"kind": actor_kind(stored), "id": id_value(stored)}
+    """``{"kind", "id"}`` of a stored actor string; the id through the value rule.
+
+    An anonymous actor has no id: ``anonymous`` names no account.
+    """
+    kind = actor_kind(stored)
+    return {"kind": kind, "id": None if kind == "anonymous" else id_value(stored)}
 
 
 def kind_value(kind: str, value: object) -> object | None:
@@ -331,6 +346,13 @@ _REPROCESS: dict[str, Kind] = {
     "audit_mentions_kept": "int",
     "audit_addresses_not_recovered": "int",
     "tool": "enum",
+}
+# The coalescing window of a failed sign-in or a rejected credential (#3164).
+_SIGN_IN_WINDOW: dict[str, Kind] = {
+    "count": "int",
+    "window_start": "time",
+    "last_at": "time",
+    "overflow": "bool",
 }
 _USER_DELETED_COUNTS = (
     "memories",
@@ -619,6 +641,21 @@ def _per_action() -> dict[str, dict[str, Kind]]:
             "max_rows": "int",
             "via": "enum",
         },
+        # --- sign_in (#3164) -----------------------------------------------------
+        # ``reason`` of a failed sign-in goes through ``CLOSED_VALUE_KEYS``. The
+        # keyed hash of the identifier an anonymous row names (``new_value_hash``)
+        # is not exported: the admin read never answers it either.
+        SIGN_IN_SUCCEEDED_ACTION: {
+            "method": "enum",
+            "held": "bool",
+            "added_to_session": "bool",
+            "client_id": "id",
+            "provider": "enum",
+        },
+        SIGN_IN_FAILED_ACTION: {"method": "enum", **_SIGN_IN_WINDOW},
+        SIGN_IN_LOCKED_ACTION: {"method": "enum"},
+        OAUTH_TOKEN_ISSUED_ACTION: {"client_id": "id", "grant_type": "enum"},
+        CREDENTIAL_REJECTED_ACTION: {"method": "enum", "surface": "enum", **_SIGN_IN_WINDOW},
     }
     for action in (
         "password_set",
@@ -665,6 +702,14 @@ def _per_action() -> dict[str, dict[str, Kind]]:
 # are never exported.
 ENVELOPE_METADATA_KEYS: dict[str, dict[str, Kind]] = _per_action()
 
+# Keys of ``ENVELOPE_DROPPED_KEYS`` that an action stores as a closed
+# vocabulary: exported only when the stored value is one of the listed values.
+# ``reason`` of a failed sign-in is a ``FailureReason`` its writer picks, never
+# typed text; any other value is dropped as the key is for every other action.
+CLOSED_VALUE_KEYS: dict[str, dict[str, frozenset[str]]] = {
+    SIGN_IN_FAILED_ACTION: {"reason": frozenset(FAILURE_REASONS)},
+}
+
 # The actions whose ``user_id`` holds the affected account and whose
 # ``user_email`` holds the acting admin (an address, ``operator:<address>``
 # or ``system``): the actor comes from ``user_email``, the target from
@@ -702,6 +747,11 @@ RESOURCE_TYPES: frozenset[str] = frozenset(
         "mcp_notice",
         "user_pseudonym",
         "audit_export",
+        # #3164: ``sign_in:<method>``, ``oauth_client:<client id>``,
+        # ``credential:<api_key or oauth_bearer>``
+        "sign_in",
+        "oauth_client",
+        "credential",
         "sync",
         "sync-workspace",
         "sync-service",
@@ -884,6 +934,10 @@ def audit_log_event(row: Any) -> dict[str, Any]:
     kinds = ENVELOPE_METADATA_KEYS.get(action, {})
     stored = row.user_metadata if isinstance(row.user_metadata, Mapping) else {}
     details = filtered(stored, kinds)
+    for key, allowed in CLOSED_VALUE_KEYS.get(action, {}).items():
+        value = stored.get(key)
+        if isinstance(value, str) and value in allowed:
+            details[key] = value
     if action in PLAIN_VALUE_ACTIONS:
         for key, column in (("old_value", row.old_value_hash), ("new_value", row.new_value_hash)):
             kept = kind_value("enum", column)
