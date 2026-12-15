@@ -199,3 +199,25 @@ async def test_usage_row_written_when_the_handler_raises(world: World) -> None:
 
     assert body.get("status") != "success", body
     assert await _usage_rows(world, "mcp:list") - before == 1
+
+
+async def test_concurrent_session_starts(world: World) -> None:
+    """``bootstrap`` reads the plan headroom and the service notices, and
+    claims the notices, in sessions of their own: it ends its own read
+    transaction first, so twelve concurrent session starts on three
+    connections never wait out the pool timeout."""
+    before = await _usage_rows(world, "mcp:bootstrap")
+
+    started = time.monotonic()
+    bodies = await asyncio.wait_for(
+        asyncio.gather(
+            *(_call("bootstrap", {"context_id": str(world.ctx)}, world) for _ in range(CALLS))
+        ),
+        timeout=4 * POOL_TIMEOUT_S,
+    )
+    elapsed = time.monotonic() - started
+
+    assert all(body.get("status") == "success" for body in bodies), bodies
+    assert all(body.get("context_id") == str(world.ctx) for body in bodies), bodies[0]
+    assert elapsed < POOL_TIMEOUT_S, f"calls waited on the pool for {elapsed:.1f}s"
+    assert await _usage_rows(world, "mcp:bootstrap") - before == CALLS
