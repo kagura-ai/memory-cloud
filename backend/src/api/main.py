@@ -68,6 +68,9 @@ async def _start_scheduler_leader(app: FastAPI) -> None:
     logger.info("background_tasks_scheduled", scheduler_leader="pending")
 
 
+# Upper bound on writing the audit mirror's pending lines at shutdown (#3166).
+_AUDIT_MIRROR_DRAIN_TIMEOUT_S = 2.0
+
 # Upper bound on closing the worker's Redis pool at shutdown (#1995).
 _REDIS_CLOSE_TIMEOUT_SECONDS = 5.0
 
@@ -276,6 +279,13 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     logger.info("application_shutting_down")
+
+    # #3166: the access-event lines of the stdout mirror still being written
+    # (a read back each), before the pool goes away; bounded.
+    if mirrored_trails:
+        from services.audit_mirror import wait_for_pending_lines
+
+        await wait_for_pending_lines(timeout=_AUDIT_MIRROR_DRAIN_TIMEOUT_S)
 
     # Stop the geo backfill first (#1332 Copilot review): later shutdown
     # steps close the DB/loop out from under a still-running sweep, which

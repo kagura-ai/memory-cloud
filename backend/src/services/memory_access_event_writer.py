@@ -43,7 +43,9 @@ own: past the deadline it is cancelled and unwinds (rollback, connection
 close) without the request waiting for it. A lost row is an ERROR line
 ``memory_access_event_write_failed`` (``error_type="deadline"`` for the
 deadline) and increments :func:`dropped_row_count`; that line is the alert
-signal for lost rows.
+signal for lost rows. A failure or the deadline after the commit (the session
+teardown) loses no row: it logs ``memory_access_event_write_late_after_commit``
+at WARNING and counts nothing.
 """
 
 from __future__ import annotations
@@ -381,7 +383,12 @@ async def record_memory_access_event(
     from db.base import get_db
     from models.memory_access_event import MemoryAccessEvent
 
+    # Set once the rows are committed: a failure or the deadline after that
+    # (session teardown) loses nothing.
+    committed = False
+
     async def _write() -> None:
+        nonlocal committed
         # aclosing() forces get_db()'s post-yield teardown (session.close) to run
         # synchronously HERE, inside the caller's try/except. A bare early
         # `return`/`break` out of `async for` defers async-generator finalization
@@ -470,9 +477,10 @@ async def record_memory_access_event(
                 for row in rows:
                     db.add(row)
                 await db.commit()
-                # #3166: the stdout mirror's lines, after the commit; never raise.
-                for row in rows:
-                    await audit_mirror.emit_access_event(db, row)
+                committed = True
+                # #3166: the stdout mirror's lines, written by a task of their
+                # own, off this deadline; never raises.
+                audit_mirror.schedule_access_events(rows)
                 break
 
     # The write runs as its own task so the caller waits for the deadline only:
@@ -493,6 +501,14 @@ async def record_memory_access_event(
             raise TimeoutError
         task.result()
     except Exception as exc:  # fail-open — never break the caller's path
+        if committed:
+            # #3166: the rows are stored; only the teardown was late or failed.
+            logger.warning(
+                "memory_access_event_write_late_after_commit",
+                operation=operation,
+                error_type="deadline" if isinstance(exc, TimeoutError) else type(exc).__name__,
+            )
+            return
         global _dropped_rows
         _dropped_rows += 1
         logger.error(

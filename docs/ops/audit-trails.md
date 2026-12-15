@@ -299,7 +299,9 @@ OAuth client (`client_id`) or a keyed hash of the browser session
 
 **Lost rows.** A row is written on a connection of its own within 0.5 s. A row
 that fails or misses that deadline is not retried: the API logs
-`memory_access_event_write_failed` at ERROR. Alert on that line.
+`memory_access_event_write_failed` at ERROR. Alert on that line. A write that
+runs past the deadline after its commit (closing the session) lost nothing: it
+logs `memory_access_event_write_late_after_commit` at WARNING instead.
 
 **Who reads it.** Since #3165, two routes, both session or system-admin only, with a
 time window of at most 31 days (default the last 7) and 1 to 100 rows a page (`limit`,
@@ -634,6 +636,10 @@ other lines are application logs.
   `credential_rejected`) is written once, when it is inserted, with the count
   of that moment; later raises of its count update the row and are not
   mirrored. The export has the final count.
+- `access_events`: written just after the row's own write, not within it: the
+  line (and, for a row whose context privacy the database filled in, one read
+  of it back for all the rows of the event) does not count against the row's
+  0.5 s deadline, so a slow log pipe never turns a stored row into a lost one.
 - Updates are never mirrored: account erasure, the pseudonym re-key and the
   retention purges change or delete rows without a line. A line written before
   an erasure keeps the raw account id (see "Copies outside the database"

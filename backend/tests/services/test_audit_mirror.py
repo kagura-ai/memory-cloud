@@ -595,6 +595,8 @@ async def _record_access(workspace_id: UUID, **overrides: Any) -> None:
     }
     values.update(overrides)
     await record_memory_access_event(**values)
+    # The lines are written by a task of their own, after the write (#3166).
+    await audit_mirror.wait_for_pending_lines()
 
 
 async def test_an_access_event_writes_its_line_after_the_commit(mirror, access_db, maker, capsys):
@@ -740,25 +742,156 @@ async def test_a_closed_stdout_does_not_fail_the_history_commit(
     assert await _history_count(maker, workspaces["entitled"]) == 1
 
 
-async def test_a_failing_access_line_does_not_fail_the_write(
+async def _access_count(maker: async_sessionmaker, workspace_id: UUID) -> int:
+    async with maker() as session:
+        return await session.scalar(
+            select(func.count())
+            .select_from(MemoryAccessEvent)
+            .where(MemoryAccessEvent.workspace_id == workspace_id)
+        )
+
+
+async def test_an_unserializable_access_line_does_not_fail_the_write(
     mirror, access_db, maker, monkeypatch, capsys
 ):
+    from structlog.testing import capture_logs
+
     mirror("access_events")
     monkeypatch.setattr(
         audit_envelope,
         "access_event_event",
         lambda row, *, include_query_hash: {"bad": object()},
     )
-    await _record_access(access_db)
+    with capture_logs() as logs:
+        await _record_access(access_db)
+    assert await _access_count(maker, access_db) == 1
+    assert _lines(capsys) == []
+    failures = [entry for entry in logs if entry["event"] == "audit_mirror_emit_failed"]
+    assert [(f["trail"], f["error_type"]) for f in failures] == [("access_events", "TypeError")]
+    assert not [entry for entry in logs if entry["event"] == "memory_access_event_write_failed"]
+
+
+async def test_a_closed_stdout_does_not_fail_the_access_write(
+    mirror, access_db, maker, monkeypatch
+):
+    from structlog.testing import capture_logs
+
+    mirror("access_events")
     monkeypatch.setattr("sys.stdout", _ClosedStdout())
-    await _record_access(access_db)
-    async with maker() as session:
-        count = await session.scalar(
-            select(func.count())
-            .select_from(MemoryAccessEvent)
-            .where(MemoryAccessEvent.workspace_id == access_db)
+    with capture_logs() as logs:
+        await _record_access(access_db)
+    assert await _access_count(maker, access_db) == 1
+    # The write itself failed (not the envelope): the line reached the stream.
+    failures = [entry for entry in logs if entry["event"] == "audit_mirror_emit_failed"]
+    assert [(f["trail"], f["error_type"]) for f in failures] == [("access_events", "ValueError")]
+    assert not [entry for entry in logs if entry["event"] == "memory_access_event_write_failed"]
+
+
+# --- access_events: off the write deadline -----------------------------------------------
+
+
+async def test_a_slow_mirror_line_is_not_a_dropped_access_row(
+    mirror, access_db, maker, workspaces, monkeypatch, capsys
+):
+    """The read back and the stdout write run after the deadline-bound write:
+    a slow one neither holds the caller nor counts the stored row as dropped."""
+    import asyncio
+    import time
+
+    from structlog.testing import capture_logs
+
+    from services import memory_access_event_writer as writer
+
+    mirror("access_events")
+    read_back = audit_mirror._read_context_privacy
+
+    async def _slow(ids: list[int]) -> dict[int, bool | None]:
+        await asyncio.sleep(writer.MAE_WRITE_DEADLINE_S + 0.3)
+        return await read_back(ids)
+
+    monkeypatch.setattr(audit_mirror, "_read_context_privacy", _slow)
+    dropped = writer.dropped_row_count()
+    with capture_logs() as logs:
+        started = time.monotonic()
+        await record_memory_access_event(
+            workspace_id=access_db,
+            user_id="agent-user-1",
+            principal_type="api_key",
+            operation="recall",
+            outcome="success",
+            surface="mcp",
+            agent_id=uuid4(),
+            context_id=workspaces["private_context"],
         )
-    assert count == 2
+        waited = time.monotonic() - started
+        assert _lines(capsys) == []  # not written yet: the read back is still running
+        await audit_mirror.wait_for_pending_lines()
+    assert waited < writer.MAE_WRITE_DEADLINE_S
+    assert writer.dropped_row_count() == dropped
+    assert not [entry for entry in logs if entry["event"] == "memory_access_event_write_failed"]
+    (line,) = _lines(capsys)
+    assert line["details"]["context_private"] is True
+    assert await _access_count(maker, access_db) == 1
+
+
+async def test_a_write_past_the_deadline_after_its_commit_is_not_a_drop(
+    mirror, access_db, maker, monkeypatch, capsys
+):
+    """The commit happened; only the session teardown ran past the deadline."""
+    import asyncio
+
+    from structlog.testing import capture_logs
+
+    from services import memory_access_event_writer as writer
+
+    mirror("access_events")
+
+    async def _slow_teardown_db() -> AsyncIterator[AsyncSession]:
+        async with maker() as session:
+            try:
+                yield session
+            finally:
+                await asyncio.sleep(writer.MAE_WRITE_DEADLINE_S + 0.3)
+
+    monkeypatch.setattr("db.base.get_db", _slow_teardown_db)
+    dropped = writer.dropped_row_count()
+    with capture_logs() as logs:
+        await _record_access(access_db)
+        # Let the cancelled write finish unwinding.
+        await asyncio.gather(*writer._write_tasks, return_exceptions=True)
+    assert await _access_count(maker, access_db) == 1
+    assert writer.dropped_row_count() == dropped
+    assert not [entry for entry in logs if entry["event"] == "memory_access_event_write_failed"]
+    assert len(_lines(capsys)) == 1
+
+
+async def test_the_privacy_of_several_access_rows_is_read_back_in_one_query(
+    mirror, access_db, maker, workspaces, async_engine, capsys
+):
+    from services.memory_access_event_writer import ContextRow
+
+    mirror("access_events")
+    selects: list[str] = []
+
+    def _count(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+        lowered = statement.lower()
+        if lowered.lstrip().startswith("select") and "from memory_access_events" in lowered:
+            selects.append(statement)
+
+    event.listen(async_engine.sync_engine, "before_cursor_execute", _count)
+    try:
+        await _record_access(
+            access_db,
+            context_id=workspaces["private_context"],
+            more_contexts=[
+                ContextRow(context_id=uuid4(), result_count=1, event_metadata=None)
+                for _ in range(3)
+            ],
+        )
+    finally:
+        event.remove(async_engine.sync_engine, "before_cursor_execute", _count)
+    assert len(_lines(capsys)) == 4
+    assert len(selects) == 1
 
 
 async def test_write_line_never_raises_and_logs_the_error_class(monkeypatch):

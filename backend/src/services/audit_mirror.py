@@ -26,8 +26,12 @@ transaction committed:
 - ``operation_history``: the writer's INSERT (``operation_history_writer``)
   returns the stored row when the trail is mirrored (a row that came back was
   stored: entitled, not a duplicate) and queues its envelope the same way.
-- ``access_events``: ``record_memory_access_event`` writes the line after its
-  own commit (``emit_access_event``).
+- ``access_events``: ``record_memory_access_event`` hands its rows over right
+  after its own commit (``schedule_access_events``); a task of their own reads
+  back ``context_private`` (one SELECT for all of them, only for the rows whose
+  INSERT computed it) and writes the lines. The writer's 0.5 s deadline covers
+  its checkout, insert and commit only, so a slow read back or log pipe
+  neither holds the caller nor turns a stored row into a dropped one.
 
 Queued lines are keyed by the transaction they were recorded in (the savepoint
 when one is open, else the root): a rolled-back savepoint drops its own lines
@@ -48,14 +52,17 @@ log pipeline (``docs/ops/audit-trails.md``, "Forwarding to a log platform").
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
+from contextlib import aclosing
 from typing import Any
 
-from sqlalchemy import event, inspect
+from sqlalchemy import event, inspect, select
 from sqlalchemy.orm import Session, SessionTransaction
+from sqlalchemy.orm.attributes import set_committed_value
 
 from config.settings import AUDIT_STDOUT_MIRROR_TRAILS as MIRROR_TRAILS
 from utils.logger import get_logger
@@ -69,6 +76,9 @@ _INFO_KEY = "audit_mirror"
 
 _write_lock = threading.Lock()
 _trails: frozenset[str] = frozenset()
+# Access-event lines still being written (``schedule_access_events``), held so
+# a task is not garbage-collected before it ran.
+_pending: set[asyncio.Task[None]] = set()
 
 
 def mirrored(trail: str) -> bool:
@@ -272,22 +282,67 @@ def queue_operation_history_rows(session: Session, rows: Iterable[Any]) -> None:
         queue_line(session, "operation_history", lambda row=row: operation_history_event(row))
 
 
-async def emit_access_event(db: Any, row: Any) -> None:
-    """Write the line of an access event its writer has committed. Never raises.
+def schedule_access_events(rows: Sequence[Any]) -> None:
+    """Write the lines of access events their writer has just committed.
 
-    ``context_private`` may have been given to the INSERT as a subquery; it is
-    not returned by the INSERT, so it is read back first (one primary-key read,
-    only while ``access_events`` is mirrored).
+    Called inside the writer's deadline-bound task, right after its commit: the
+    work runs on a task of its own, so neither the read back nor the stdout
+    write counts against that deadline. Never raises.
     """
-    if "access_events" not in _trails:
+    if "access_events" not in _trails or not rows:
         return
     try:
-        from services.audit_envelope import access_event_event
-
-        if "context_private" in inspect(row).unloaded:
-            await db.refresh(row, attribute_names=["context_private"])
-        envelope = access_event_event(row, include_query_hash=False)
-    except Exception as exc:  # noqa: BLE001 — fail-open: the row is stored
+        rows = list(rows)
+        # ``context_private`` given to the INSERT as a subquery is not returned
+        # by it; the other attributes stay loaded (``expire_on_commit=False``).
+        unread = [row.id for row in rows if "context_private" in inspect(row).unloaded]
+        task = asyncio.get_running_loop().create_task(_emit_access_events(rows, unread))
+    except Exception as exc:  # noqa: BLE001 — fail-open: the rows are stored
         _failed("access_events", exc)
         return
-    write_line("access_events", envelope)
+    _pending.add(task)
+    task.add_done_callback(_pending.discard)
+
+
+async def _read_context_privacy(ids: list[int]) -> dict[int, bool | None]:
+    """``context_private`` of stored access events: one SELECT, own session."""
+    from db.base import get_db
+    from models.memory_access_event import MemoryAccessEvent
+
+    async with aclosing(get_db()) as gen:
+        async for db in gen:
+            result = await db.execute(
+                select(MemoryAccessEvent.id, MemoryAccessEvent.context_private).where(
+                    MemoryAccessEvent.id.in_(ids)
+                )
+            )
+            return dict(result.tuples().all())
+    return {}
+
+
+async def _emit_access_events(rows: list[Any], unread: list[int]) -> None:
+    from services.audit_envelope import access_event_event
+
+    try:
+        if unread:
+            privacy = await _read_context_privacy(unread)
+            for row in rows:
+                if row.id in privacy:
+                    set_committed_value(row, "context_private", privacy[row.id])
+    except Exception as exc:  # noqa: BLE001 — fail-open: the rows are stored
+        _failed("access_events", exc)
+        return
+    for row in rows:
+        try:
+            envelope = access_event_event(row, include_query_hash=False)
+        except Exception as exc:  # noqa: BLE001 — fail-open
+            _failed("access_events", exc)
+            continue
+        write_line("access_events", envelope)
+
+
+async def wait_for_pending_lines(timeout: float | None = None) -> None:
+    """Wait until the access-event lines handed over so far are written
+    (tests; the API's shutdown, bounded)."""
+    if _pending:
+        await asyncio.wait(set(_pending), timeout=timeout)
