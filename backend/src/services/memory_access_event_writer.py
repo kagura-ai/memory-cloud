@@ -152,12 +152,13 @@ def _write_task_done(task: asyncio.Task[None]) -> None:
 class ContextRow:
     """One more row of the same event, for another context (#3165).
 
-    A cross-context recall writes one row per searched context, all in one
+    A cross-context recall writes one row per searched context, and the REST
+    list across contexts one per context of its page, each workspace in one
     write: the other fields (principal, operation, trace, query hash) are the
-    first row's.
+    first row's. ``context_id`` is None only for memories with no context.
     """
 
-    context_id: UUID
+    context_id: UUID | None
     result_count: int | None
     event_metadata: dict[str, Any] | None
 
@@ -532,10 +533,10 @@ async def emit_memory_access_event(
     both are given). A person's row hashes per account
     (:func:`person_query_hash`) and ignores a pre-hashed value.
 
-    ``attribute_to_caller`` (deny rows, D5, and the one success lane with no
-    single target workspace, the REST list without ``context_id``, lane
-    ``memory_list_all``): the row's workspace is the caller's scope, never the
-    target's — the agent key's workspace; for a person the bound workspace
+    ``attribute_to_caller`` (deny rows, D5, and the one success row with
+    nothing to place it by, the REST list without ``context_id`` whose page is
+    empty, lane ``memory_list_all``): the row's workspace is the caller's
+    scope, never the target's — the agent key's workspace; for a person the bound workspace
     (key or MCP binding), else the account's current workspace; with none of
     them no row is written.
 
@@ -672,7 +673,7 @@ async def _emit_for_person(
     # As on the agent branch: a row with no target workspace is dropped
     # rather than guessed. The account's current workspace is the fallback
     # for rows attributed to the caller only: deny rows (D5) and the REST
-    # list without context_id (lane memory_list_all).
+    # list without context_id whose page is empty (lane memory_list_all).
     if workspace_id is None and not attribute_to_caller:
         return
     # D6: one deny row per refused request, capped per account.
@@ -736,15 +737,18 @@ async def emit_read_success(
     context_private: bool | None = None,
     outcome: str = "success",
     attribute_to_caller: bool = False,
+    more_contexts: Sequence[ContextRow] = (),
 ) -> None:
     """The success row of a read lane (#3165, §4.3); never raises.
 
     Written for people at ``all`` and, for agent-bound traffic, only when
     :func:`agent_read_lanes_on` (D10). List-shaped reads return summaries, so
     the row carries counts and ``lane`` (which handler wrote it), never id
-    lists. ``attribute_to_caller``: a read with no single target workspace
-    (the REST list across every context) lands in the caller's scope, as a
-    deny row does (D5).
+    lists. ``attribute_to_caller``: a read with nothing to place it by (the
+    REST list across every context with an empty page) lands in the caller's
+    scope, as a deny row does (D5). ``more_contexts``: further rows of the same
+    read in the same workspace, one per other context, written with this one
+    (the REST list across contexts).
     """
     from auth.agent_scope import get_agent_scope
 
@@ -766,6 +770,7 @@ async def emit_read_success(
             extra_metadata=metadata or None,
             attribute_to_caller=attribute_to_caller,
             context_private=context_private,
+            more_contexts=more_contexts,
         )
     except Exception as exc:  # fail-open: a lane row never changes the answer
         logger.error(

@@ -180,6 +180,29 @@ class TestPeopleLevels:
         assert kw["caller_scope_workspace_id"] == scope_ws
         assert kw["context_id"] is None
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("agent", [False, True])
+    async def test_more_contexts_ride_the_lane_row(self, agent):
+        """A lane row over several contexts of one workspace writes them together."""
+        other = ContextRow(
+            context_id=uuid.uuid4(), result_count=2, event_metadata={"lane": "memory_list_all"}
+        )
+        set_history_principal("session", session_ref="r" * 32)
+        with ExitStack() as stack:
+            recorder = _patches(stack, scope=_agent_scope() if agent else None, lanes=True)
+            await emit_read_success(
+                "list",
+                workspace_id=WS,
+                user_id="person-1",
+                context_id=CTX,
+                result_count=1,
+                lane="memory_list_all",
+                more_contexts=(other,),
+            )
+        kw = recorder.await_args.kwargs
+        assert (kw["workspace_id"], kw["context_id"], kw["result_count"]) == (WS, CTX, 1)
+        assert kw["more_contexts"] == (other,)
+
 
 class TestAgentReadLanes:
     @pytest.mark.asyncio

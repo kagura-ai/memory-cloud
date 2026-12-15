@@ -1164,6 +1164,57 @@ def _list_geo_filters(
     return filters
 
 
+async def _emit_list_all_rows(
+    memories: list[Memory], *, user_id: str, extra: dict[str, Any] | None
+) -> None:
+    """The access-event rows of the REST list without ``context_id`` (#3165).
+
+    The page spans every context the caller reaches, private ones and other
+    workspaces included, so one row with the page's count would tell the
+    readers of one workspace about all of them. Instead each context of the
+    page gets its own row, with its share of the page and ``extra``, in its
+    own workspace (one write per workspace), so each row falls under its own
+    context's visibility rule, as a cross-context recall's rows do. An empty
+    page names no context: one row in the caller's scope (D5), without a
+    count or ``extra``, which would describe every context reached.
+    """
+    from services.memory_access_event_writer import ContextRow, emit_read_success
+
+    lane = "memory_list_all"
+    if not memories:
+        await emit_read_success(
+            "list",
+            workspace_id=None,
+            user_id=user_id,
+            context_id=None,
+            result_count=None,
+            lane=lane,
+            attribute_to_caller=True,
+        )
+        return
+    # Page order: the first context seen in each workspace leads its write.
+    places: dict[UUID, dict[UUID | None, int]] = {}
+    for memory in memories:
+        contexts = places.setdefault(memory.workspace_id, {})
+        contexts[memory.context_id] = contexts.get(memory.context_id, 0) + 1
+    metadata = {"lane": lane, **(extra or {})}
+    for workspace_id, contexts in places.items():
+        (first_id, first_count), *others = contexts.items()
+        await emit_read_success(
+            "list",
+            workspace_id=workspace_id,
+            user_id=user_id,
+            context_id=first_id,
+            result_count=first_count,
+            lane=lane,
+            extra=extra,
+            more_contexts=tuple(
+                ContextRow(context_id=cid, result_count=n, event_metadata=dict(metadata))
+                for cid, n in others
+            ),
+        )
+
+
 def _list_memory_item(m: Memory) -> MemoryListItem:
     """Serialize one row for the list response.
 
@@ -1445,7 +1496,7 @@ async def list_memories(
         # #3165 (§4.3): the list's access-event row (people at ``all``, agents
         # with the read-lane setting). ``q`` is recorded as given, never its
         # text. Without a context the view spans every context the caller
-        # reaches: no context, the caller's scope.
+        # reaches: one row per context of the page (_emit_list_all_rows).
         from services.memory_access_event_writer import emit_read_success
 
         list_extra = {"has_q": True} if q_normalized is not None else None
@@ -1461,16 +1512,7 @@ async def list_memories(
                 extra=list_extra,
             )
         else:
-            await emit_read_success(
-                "list",
-                workspace_id=None,
-                user_id=user_id,
-                context_id=None,
-                result_count=len(memories),
-                lane="memory_list_all",
-                extra=list_extra,
-                attribute_to_caller=True,
-            )
+            await _emit_list_all_rows(memories, user_id=user_id, extra=list_extra)
 
         return MemoryListResponse(memories=memory_items, total=total, has_more=has_more)
 
