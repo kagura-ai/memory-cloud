@@ -352,7 +352,8 @@ async def test_forget_by_id_silent_deny_leaves_its_only_record(env, db_session):
     assert len(denied) == 1
     row = denied[0]
     assert row.operation == "forget"
-    assert row.policy_decision == "binding_denied"
+    # #3165 (D6): a refused memory writes the missing memory's row.
+    assert row.policy_decision == "rbac_denied"
     assert row.memory_id is None  # requested id is a claim, not a column
     assert row.event_metadata["requested_memory_id"] == str(env["mem_unbound"])
     # No success row — the delete never happened.

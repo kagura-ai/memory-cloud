@@ -267,12 +267,98 @@ the chain remains the designated P1 upgrade).
 The P1 extension records people (session, OAuth and plain-key principals with no agent
 binding) in this table. It lands in steps; this section grows with them.
 
-**Plumbing (inert).** The schema columns above, the `export` operation, the fifth
-carve-out column and the writer's person branch exist, but
-`memory_access_event_writer.people_level()` returns `"off"` and nothing calls the writer
-with a person row yet, so no row is written for a person in any configuration. At `off`
-an emit for a person costs one function call and one contextvar read: no I/O, no HMAC,
-and no session ref is computed by the authentication adapters.
+**Levels.** `MEMORY_ACCESS_EVENTS_PEOPLE` (read through
+`memory_access_event_writer.people_level()`) chooses what is written for people:
+
+- `off` (default): nothing. An emit for a person costs one cached settings read and one
+  contextvar read: no I/O, no HMAC, and no session ref is computed by the authentication
+  adapters.
+- `denies`: every refused operation (one row per refused request, below) and every
+  completed context export (`operation="export"`, `result_count` = the exported memories).
+  Successful reads and writes write nothing.
+
+Any level other than `off` refuses startup while `AUDIT_HMAC_KEY` is a public placeholder,
+in every environment: person rows store keyed query hashes and session refs that anyone
+with row access could otherwise test against the public key. Values are matched exactly
+(no case folding; an empty value refuses), so a level a build does not know refuses
+startup rather than meaning `off`.
+
+**One deny row per refused request (normative).** Every refused request writes exactly one
+`denied` row, for agents and people, at the operation's raise or silent-return site:
+
+| Operation (MAE op, access) | Site | Missing | Refused |
+|---|---|---|---|
+| reference, `reference(version=N)`, list_revisions (`reference`, read) | `MemoryService._load_readable_memory` | yes | yes; also a memory outside the named context |
+| update (`update`, write) | `MemoryService._update_load_authorized` | yes | yes |
+| PATCH (`update`, write) | `MemoryService._patch_load_authorized` | yes | yes; a tombstone the caller may write (410) is no refusal and writes nothing |
+| forget by id (`forget`, write) | `MemoryService.forget` | yes (the silent `deleted_count=0`) | yes, and the guardrail refusal |
+| forget_bulk (`forget`, write) | `MemoryService.forget_bulk` | n/a | one row if any group was refused, naming the context |
+| session rollback (`update`, write) | `session_rollback._WriteCheck` | n/a | one row if any memory was refused, naming the context |
+| explore (`explore`, read) | `MemoryService.explore` (the seed) | yes | yes |
+| feedback (`feedback`, write) | `FeedbackService._stage_feedback` (agent provenance) | yes (missing, or another context) | context level |
+| context reads | every deny branch of `PermissionService.resolve_context_for_workspace_read` and `check_context_access` when the caller threads `operation` | yes | yes |
+| context writes and pinned reads | `MemoryService._get_context_isolation_params` (remember, forget, forget_bulk, load_pinned, load_guardrails) | yes | yes, the viewer write refusal included |
+| MCP context writes (`remember`, `update`, `forget`; write) | the MCP write pre-gate `_resolve_context` (remember, remember_batch, update_memory, forget by id and by `memory_ids`), which refuses before the service site above runs | yes | yes: another workspace than the key's, the viewer write refusal |
+| export (`export`, read) | the resolver of `ContextService.export_context` | yes | yes |
+
+- **Same row for missing and refused.** `policy_decision="rbac_denied"`, `context_id` and
+  `memory_id` NULL, and metadata holding only what the caller named:
+  `{"requested_memory_id", "access"}` when a memory was named,
+  `{"requested_context_id", "access"}` otherwise. No reason is stored (it stays on the log
+  line), and a memory deny never stores the memory's own context, which would come from
+  the database (this applies to agent rows too; rows written before v0.204.0 may still
+  hold it).
+- **The claim.** The first deny of a request claims it; later denies in the same request
+  write nothing. A request is one REST request or one MCP tool call: the REST correlation
+  middleware and the MCP authentication install a fresh claim per HTTP request, and
+  `execute_tool_call` one per tool call, so each element of a 2025-03-26 JSON-RPC batch
+  has its own. The contextvar holds a mutable claim that the request's child tasks share
+  (each MCP service call runs under `asyncio.wait_for`, which copies the context), so a
+  handler that makes several refused service calls (`forget` with `memory_ids`) writes
+  one row. So the memory-level gate (`PermissionService.can_access_memory`,
+  which writes agent denies) and the operation's raise site never both write, and a
+  per-group gate (forget_bulk, session rollback) writes once.
+- **Binding refusals of a memory.** An agent binding that refuses a named memory
+  (context level or the per-memory type/source filter) writes the missing memory's row:
+  `rbac_denied` with `{"requested_memory_id", "access"}`, without the memory's context or
+  `filter_kind`, both read from the stored row. Context-level binding refusals keep
+  `binding_denied` with the context the caller named, and shadow `would_deny` rows are
+  unchanged. The export drops `requested_context_id` from any row that holds
+  `requested_memory_id`.
+- **Slot refusals write nothing.** `can_access_memory` answers `False` for a
+  slot-suspended workspace after authorization passed; `last_refusal_was_slot` tells the
+  operation sites, which then write no row.
+- **The gate is silent for people.** `can_access_memory` also filters the candidates of
+  successful reads (related memories of a recall, readable revisions), so a person's
+  memory deny is written only at the operation sites above. Agents keep their gate rows,
+  now one per request.
+- **The cap.** Deny rows are permanent (the trigger refuses `DELETE`), so the caller would
+  otherwise decide how fast the table grows: at most 60 deny rows per account (agents: per
+  agent) per minute and process. When the cap is hit one more row is written with
+  `{"deny_rows_capped": true}`; the marker takes a place in the window and no other marker
+  is written while it is in it, so any 60 seconds hold at most 60 rows and one marker. The
+  rest is dropped with a debug line `mae_deny_capped`. The effective cap is this times the
+  worker count.
+- **Export.** `GET /api/v1/contexts/{id}/export` writes its row after the export's own
+  `audit_logs` row commits: always for agents, at `denies` for people.
+
+**Not recorded at `denies`:** a refusal raised where the caller passes no `operation`
+(context metadata routes, statistics, and the MCP context pre-gate of the edge tools,
+session rollback and sleep rollback), seat and slot refusals (`FEAT-001`,
+`SLOT-001`, raised after membership is established), the capacity lock, and refusals on
+the share-key and public surfaces, which never set a person principal.
+
+**Privacy sign-off for `denies`.** Reviewed against D5/D6 of the #3165 design:
+
+- Population: refused requests and exports by people join the trail. A refused request
+  names only the ids the caller sent; an export names the context and the count.
+- Existence oracle: rows are attributed to the caller's scope, look the same for a missing
+  and a refused target, are written once per request, and carry no database-derived id.
+  A multi-workspace account's refusal of an id in workspace B, made while its scope is A,
+  lands in A; the reader rules (a later change) keep requested ids from workspace readers.
+- Query text and memory content are never stored; deny rows carry no query hash.
+- Residuals: the trail is detection, not prevention; lost rows are an ERROR line; the cap
+  is per process; `local:` account ids are stored as issued.
 
 - **Principal.** The per-request `HistoryPrincipal` (`auth/history_principal.py`) carries
   the key's public prefix, the keyed session ref and the bound workspace
