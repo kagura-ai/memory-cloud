@@ -7,8 +7,8 @@
   ``audit_logs`` step is committed and holds nothing (another transaction
   writes ``audit_logs``);
 - a lock timeout on the history leaves ``audit_logs`` done and the version at
-  f83; running the upgrade again finishes it. A downgrade stopped after its
-  first step finishes the same way.
+  the revision before; running the upgrade again finishes it. A downgrade
+  stopped after its first step finishes the same way.
 
 The revision before f84 is read from the migration module itself. Not executed
 in the local unit run: needs the DB container.
@@ -136,7 +136,7 @@ def engine():
 def test_revision_ids() -> None:
     assert F84_REV == "f84_3166_audit_append_only"
     assert len(F84_REV) <= 32
-    assert PRIOR_REV == "f83_3166_ophist_time_idx"
+    assert PRIOR_REV == "f85_3165_mae_context_idx"
 
 
 def test_upgrade_installs_downgrade_drops_and_the_round_trip_repeats(engine) -> None:

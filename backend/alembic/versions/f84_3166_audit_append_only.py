@@ -65,8 +65,11 @@ Downgrade checks the floors below it first
 (``db.migration_helpers.check_downgrade_floors``), then drops the history's
 triggers and functions, commits, and drops ``audit_logs``'s.
 
+Order: f85 (#3165) reached ``main`` first with f83 as its parent, so this
+revision follows f85 although its id is lower.
+
 Revision ID: f84_3166_audit_append_only
-Revises: f83_3166_ophist_time_idx
+Revises: f85_3165_mae_context_idx
 """
 
 import sqlalchemy as sa
@@ -76,7 +79,7 @@ from db.migration_helpers import check_downgrade_floors, commit_point
 
 # revision identifiers, used by Alembic.
 revision: str = "f84_3166_audit_append_only"
-down_revision: str | None = "f83_3166_ophist_time_idx"
+down_revision: str | None = "f85_3165_mae_context_idx"
 branch_labels: str | None = None
 depends_on: str | None = None
 
