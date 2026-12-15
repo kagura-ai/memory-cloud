@@ -222,13 +222,18 @@ def _assert_lane_row(
     assert (row.operation, row.outcome) == (operation, "success")
     assert row.user_id == user
     assert row.workspace_id == w.ws
-    assert row.result_count == count
+    if name == "rest_list_all" and count == 0:
+        assert row.result_count is None
+    else:
+        assert row.result_count == count
     assert row.query_hash is None
     assert row.policy_decision is None
     metadata = row.event_metadata or {}
     assert metadata.get("lane") == lane_meta
     assert set(metadata) <= set(MAE_METADATA_KEYS), set(metadata) - set(MAE_METADATA_KEYS)
-    if name == "rest_list_all":
+    if name == "rest_list_all" and count == 0:
+        # An empty page has no context to place it in: the caller's scope,
+        # no count (see test_rest_list_all_writes_one_row_per_context).
         assert row.context_id is None
         assert row.context_private is None
     else:
@@ -374,6 +379,91 @@ async def test_rest_list_all_lands_in_the_caller_scope(world: World, mark: int) 
     (row,) = await _rows(world, mark)
     assert row.workspace_id == world.ws2
     assert row.context_id is None
+    assert row.result_count is None
+
+
+async def _memory_places(w: World, ids: list[str]) -> dict[tuple[UUID, UUID | None], int]:
+    """How many of ``ids`` each (workspace, context) holds."""
+    from sqlalchemy import select
+
+    async with w.factory() as s:
+        rows = (
+            await s.execute(
+                select(Memory.workspace_id, Memory.context_id).where(
+                    Memory.id.in_([UUID(i) for i in ids])
+                )
+            )
+        ).all()
+    places: dict[tuple[UUID, UUID | None], int] = {}
+    for ws, ctx in rows:
+        places[(ws, ctx)] = places.get((ws, ctx), 0) + 1
+    return places
+
+
+async def test_rest_list_all_writes_one_row_per_context(world: World, mark: int) -> None:
+    """The list across every context: one row per context of the page, in that
+    context's workspace, so each falls under its own context's visibility rule.
+
+    O reaches A and its private P in W and C2 in W2, and lists with ``q``. No
+    row has a NULL context (which every owner and admin of W would see): the
+    P row is private, and the C2 row lands in W2, not in O's current W.
+    """
+    from api.routes.memory import list_memories
+    from services.memory_access_event_reader import visibility_conditions
+
+    _as("session", session_ref="l" * 32)
+    with ExitStack() as stack:
+        _levels(stack)
+        async with _session(world) as s:
+            page = await list_memories(
+                user={"user_id": world.owner}, db=s, **_rest_list_kwargs(q=MARK_TEXT)
+            )
+    places = await _memory_places(world, [m.id for m in page.memories])
+    assert {ctx for _, ctx in places} == {world.ctx_a, world.ctx_p, world.ctx_w2}
+    rows = await _rows(world, mark)
+    assert all(r.operation == "list" and r.outcome == "success" for r in rows)
+    assert {(r.workspace_id, r.context_id): r.result_count for r in rows} == places
+    assert len(rows) == len(places)
+    for row in rows:
+        assert row.event_metadata == {"lane": "memory_list_all", "has_q": True}
+        assert row.context_private is (row.context_id == world.ctx_p)
+    assert len({r.trace_id for r in rows}) == 1
+    # A reader of W who did not create P sees the A row only.
+    async with world.factory() as s:
+        from sqlalchemy import select
+
+        seen = (
+            await s.execute(
+                select(MemoryAccessEvent.context_id).where(
+                    MemoryAccessEvent.id.in_([r.id for r in rows]),
+                    *visibility_conditions(world.ws, frozenset({world.member})),
+                )
+            )
+        ).scalars()
+        assert list(seen) == [world.ctx_a]
+
+
+async def test_rest_list_all_empty_page_writes_no_count_and_no_q(world: World, mark: int) -> None:
+    """An empty page names no context: one caller-scope row, without the count
+    and ``has_q``, which would say something about every context reached."""
+    from api.routes.memory import list_memories
+
+    _as("session", session_ref="e" * 32)
+    with ExitStack() as stack:
+        _levels(stack)
+        async with _session(world) as s:
+            page = await list_memories(
+                user={"user_id": world.owner},
+                db=s,
+                **_rest_list_kwargs(q=f"nothing-matches-{uuid4().hex}"),
+            )
+    assert page.memories == []
+    (row,) = await _rows(world, mark)
+    assert (row.operation, row.outcome) == ("list", "success")
+    assert row.workspace_id == world.ws  # the account's current workspace
+    assert row.context_id is None
+    assert row.result_count is None
+    assert row.event_metadata == {"lane": "memory_list_all"}
 
 
 @pytest.mark.parametrize("route", ["rest_list", "rest_graph"])
@@ -514,6 +604,93 @@ async def test_cross_context_recall_writes_one_row_per_context(
     assert all(r.result_count >= 1 for r in rows), [r.result_count for r in rows]
     if who == "agent":
         assert {r.agent_id for r in rows} == {world.agent}
+
+
+async def _bind_agent_to(world: World, contexts: list[UUID]) -> None:
+    from models.agent import Agent
+    from services.agent_binding_service import AgentBindingService
+
+    async with world.factory() as s:
+        agent = await s.get(Agent, world.agent)
+        for cid in contexts:
+            await AgentBindingService(s).create_binding(
+                agent=agent,
+                context_id=cid,
+                created_by=world.owner,
+                can_read=True,
+                write_policy="direct",
+                is_default=False,
+            )
+        await s.commit()
+
+
+@pytest.mark.parametrize("exit_", ["no_hits", "empty_cluster"])
+@pytest.mark.parametrize("who", ["person", "agent"])
+async def test_zero_hit_recall_writes_its_row(
+    world: World, mark: int, who: str, exit_: str
+) -> None:
+    """A recall that finds nothing still writes its success row, result_count 0
+    (both empty exits: no search hits, and an empty ``analysis_cluster``)."""
+    from services.memory_service import MemoryService
+
+    if who == "agent":
+        _agent(world)
+        user = world.owner
+    else:
+        _as("session", session_ref="z" * 32)
+        user = world.member
+    with ExitStack() as stack:
+        _levels(stack, level="all" if who == "person" else "off")
+        stack.enter_context(
+            patch("services.search_service.SearchService.hybrid_search", AsyncMock(return_value=[]))
+        )
+        if exit_ == "empty_cluster":
+            stack.enter_context(
+                patch.object(
+                    MemoryService, "_recall_resolve_cluster_filter", AsyncMock(return_value=[])
+                )
+            )
+        body = await _mcp(
+            "recall", {"context_id": str(world.ctx_a), "query": f"x {MARK_TEXT}"}, user, world.ws
+        )
+    assert body["status"] == "success", body
+    assert body["results"] == []
+    (row,) = [r for r in await _rows(world, mark) if r.operation == "recall"]
+    assert (row.outcome, row.result_count) == ("success", 0)
+    assert (row.workspace_id, row.context_id) == (world.ws, world.ctx_a)
+    assert row.query_hash is not None
+    assert row.user_id == user
+
+
+@pytest.mark.parametrize("who", ["person", "agent"])
+async def test_zero_hit_cross_context_recall_writes_one_row_per_context(
+    world: World, mark: int, three_contexts, who: str
+) -> None:
+    contexts, _ = three_contexts
+    if who == "agent":
+        await _bind_agent_to(world, contexts[1:])
+        _agent(world)
+    else:
+        _as("oauth", client_id="client-cross-empty")
+    with ExitStack() as stack:
+        _levels(stack, level="all" if who == "person" else "off")
+        stack.enter_context(
+            patch("services.search_service.SearchService.hybrid_search", AsyncMock(return_value=[]))
+        )
+        body = await _mcp(
+            "recall",
+            {"context_ids": [str(c) for c in contexts], "query": "nothing", "k": 10},
+            world.owner,
+            world.ws,
+        )
+    assert body["status"] == "success", body
+    assert body["results"] == []
+    rows = [r for r in await _rows(world, mark) if r.operation == "recall"]
+    assert [r.context_id for r in rows] == contexts
+    for row in rows:
+        assert (row.outcome, row.result_count) == ("success", 0)
+        assert row.event_metadata == {"cross_context_count": 3}
+    assert len({r.query_hash for r in rows}) == 1 and rows[0].query_hash is not None
 
 
 # ---------------------------------------------------------------------------
