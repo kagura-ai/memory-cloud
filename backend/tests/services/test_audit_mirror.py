@@ -626,6 +626,35 @@ async def test_an_access_event_with_a_context_reads_its_privacy_back(
     assert line["details"]["context_private"] is True
 
 
+async def test_an_access_event_of_several_contexts_writes_one_line_per_row(
+    mirror, access_db, maker, workspaces, capsys
+):
+    from services.memory_access_event_writer import ContextRow
+
+    mirror("access_events")
+    other = uuid4()
+    await _record_access(
+        access_db,
+        context_id=workspaces["private_context"],
+        more_contexts=[ContextRow(context_id=other, result_count=1, event_metadata=None)],
+    )
+    lines = _lines(capsys)
+    async with maker() as session:
+        stored = (
+            await session.scalars(
+                select(MemoryAccessEvent.id)
+                .where(MemoryAccessEvent.workspace_id == access_db)
+                .order_by(MemoryAccessEvent.id)
+            )
+        ).all()
+    assert len(stored) == 2
+    assert [line["id"] for line in lines] == [str(i) for i in stored]
+    by_context = {line["target"]["context_id"]: line for line in lines}
+    assert by_context[str(workspaces["private_context"])]["details"]["context_private"] is True
+    # A context that does not exist: the stored NULL, read back.
+    assert "context_private" not in by_context[str(other)]["details"]
+
+
 async def test_access_events_without_the_mirror_write_no_line(mirror, access_db, capsys):
     mirror("audit_logs")
     await _record_access(access_db)

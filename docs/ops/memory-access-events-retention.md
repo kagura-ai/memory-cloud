@@ -330,8 +330,88 @@ add nothing, so legacy recalls gain no hot-path INSERT.
   exceed 10 % of the trailing week's rows; if they do, find the client producing them
   (query 4 grouped by `principal_type`, `credential_id` or `client_id`) and fix it at the
   source before any storage escalation.
-- **Not covered here.** Success rows for people (`all`) and agent read-lane rows need their
-  own addendum, with the projection of step 1, before they may be enabled.
+- **Not covered here.** Success rows for people (`all`) and agent read-lane rows: see the
+  next addendum.
+
+### Addendum 2026-12-15: people at `all` and agent read lanes (#3165)
+
+`MEMORY_ACCESS_EVENTS_PEOPLE=all` writes one row per memory operation of a person, reads
+included (one per searched context for a cross-context recall).
+`MEMORY_ACCESS_EVENTS_AGENT_READ_LANES=true` adds, for agent-bound keys, one row per
+`list`, `changes_since`, `recall_upcoming`, `recall_nearby`, `explore`, session `bootstrap`,
+REST list and graph read. Both change the volume class to total traffic, so each needs the
+projection below before it is enabled, and `all` needs revision `f86_3165_mae_user_idx`
+(the account index the erasure UPDATE uses).
+
+`usage_stats` holds one row per MCP tool call (`endpoint = 'mcp:<tool>'`) and per REST
+request (`endpoint` = the request path); neither carries the API key (`api_key_id` is set
+on public endpoints only), so agent traffic cannot be split off there. Both estimates
+below are therefore upper bounds over every principal, and both count rows, not
+requests: some calls write more than one row.
+
+1. **People, before enabling `all`.** Count the memory-operation calls per endpoint and
+   weigh each by the rows it writes. Agent calls are not subtracted: their existing rows
+   do not match `usage_stats` call for call (deny rows, one row per searched context and
+   per batch item), so a subtraction could go below the true rate or below zero, and the
+   agents' share stays in as headroom.
+
+   ```sql
+   WITH calls AS (
+     SELECT endpoint, count(*) / 30.0 AS per_day FROM usage_stats
+     WHERE created_at >= now() - interval '30 days'
+       AND (endpoint IN ('mcp:recall', 'mcp:reference', 'mcp:remember', 'mcp:remember_batch',
+                         'mcp:update_memory', 'mcp:forget', 'mcp:feedback', 'mcp:load_pinned',
+                         'mcp:load_guardrails', 'mcp:bootstrap', 'mcp:get_agent_bootstrap',
+                         'mcp:explore', 'mcp:list', 'mcp:changes_since',
+                         'mcp:recall_upcoming', 'mcp:recall_nearby')
+            OR endpoint LIKE '/api/v1/memory/%'
+            OR endpoint = '/api/v1/graph/data'
+            OR endpoint LIKE '/api/v1/contexts/%/export')
+     GROUP BY endpoint
+   ), cross_ctx AS (
+     SELECT count(*) / 30.0 AS per_day FROM context_read_attributions
+     WHERE created_at >= now() - interval '30 days'
+   )
+   SELECT sum(CASE WHEN endpoint = 'mcp:bootstrap' THEN 2 * per_day ELSE per_day END)
+          + (SELECT per_day FROM cross_ctx) AS people_rows_per_day
+   FROM calls;
+   ```
+
+   The weights: a session `bootstrap` writes its own row and its `load_pinned` row (2);
+   a cross-context recall one more row per further context (`cross_ctx`). Calls that fan
+   out by their input are counted once here and must be scaled by their average size:
+   `remember_batch` writes one row per item, a bulk `forget` one per chunk, and the REST
+   list without a context one per context of its page. The REST `LIKE` also counts
+   statistics and other routes that write no row; narrow it with the paths your clients
+   use.
+2. **Agents, before enabling the read lanes.** The accounts are those holding a live
+   agent-bound key (`api_keys.agent_id`), whether or not their agents have written an
+   access event yet; the lanes include the REST list, graph and explore. An account's own
+   calls and its agents' calls share the account id, so this is an upper bound:
+
+   ```sql
+   SELECT u.endpoint, count(*) / 30.0 AS per_day
+   FROM usage_stats u
+   WHERE u.created_at >= now() - interval '30 days'
+     AND u.endpoint IN ('mcp:list', 'mcp:changes_since', 'mcp:recall_upcoming',
+                        'mcp:recall_nearby', 'mcp:explore', 'mcp:bootstrap',
+                        '/api/v1/memory/list', '/api/v1/memory/explore',
+                        '/api/v1/graph/data')
+     AND u.user_id IN (SELECT DISTINCT user_id FROM api_keys
+                       WHERE agent_id IS NOT NULL AND revoked_at IS NULL)
+   GROUP BY u.endpoint ORDER BY per_day DESC;
+   ```
+
+   A poller on a short interval shows here as a single endpoint dominating the list.
+   Scale the REST list by its contexts per page, as for people.
+3. **Projection.** Add the result to today's rate and recompute `days_to_100m`
+   (measurement query 3). If the projection crosses 100M rows or the 12-month clock within
+   12 months, execute the partitioning default first, then enable.
+4. **Load.** At `all` each audited request writes on a second pooled connection within
+   0.5 s; size `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` for twice the concurrent memory requests
+   and watch `memory_access_event_write_failed` (`error_type="deadline"`) after enabling.
+5. **Record** the measurement in the deployment's own operations log, not in this public
+   document, and re-run query 4 a week after enabling.
 
 ## Migration reality notes
 

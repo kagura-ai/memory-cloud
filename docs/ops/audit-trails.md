@@ -9,16 +9,16 @@ it is kept and what account erasure does to it. Since v0.203.0 (#3163) every
 None of the three is an immutable external ledger. A database role that can
 update or delete rows, or drop triggers, can change them; back them up and ship
 copies off the host if you need that guarantee ([Export](#export) writes them as
-JSON lines, [the stdout mirror](#forwarding-to-a-log-platform) forwards them as
-they are written). This is not a certified audit retention guarantee.
+JSON lines, from the command line or over HTTP; [the stdout mirror](#forwarding-to-a-log-platform)
+forwards them as they are written). This is not a certified audit retention guarantee.
 
 ## Summary
 
 | Trail | Records | Who can read it | Kept | Changed by |
 |---|---|---|---|---|
-| `audit_logs` | Admin actions, sign-up decisions, sign-ins and OAuth token issuance, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log and of the access events | A system admin, `GET /api/v1/admin/audit-logs`; an account owner, their own sign-ins (`GET /api/v1/me/sign-ins`) | Without limit by default (`AUDIT_LOG_RETENTION_DAYS`); sync activity 90 days | Account erasure (pseudonyms), the sync prune, the retention purge when set |
+| `audit_logs` | Admin actions, sign-up decisions, sign-ins and OAuth token issuance, account-security changes, member, invitation and credential changes, agent registry changes, context exports, sync activity, reads of the audit log and of the access events | A system admin, `GET /api/v1/admin/audit-logs`; an account owner, their own sign-ins (`GET /api/v1/me/sign-ins`); every trail is also exported by operators ([Export](#export)) | Without limit by default (`AUDIT_LOG_RETENTION_DAYS`); sync activity 90 days | Account erasure (pseudonyms), the sync prune, the retention purge when set |
 | `workspace_operation_history` | Changes to memories, contexts, members, credentials, integrations and Sleep runs, with changed field names only | A workspace owner or admin, in a browser session, on a plan with `operation_history` (every plan with `OPERATION_HISTORY_ALL_WORKSPACES`) | 90 days by default (`OPERATION_HISTORY_RETENTION_DAYS`), plus a per-workspace add-on | Account erasure (pseudonyms), the daily retention purge |
-| `memory_access_events` | Memory operations of requests made with an agent-bound API key; with `MEMORY_ACCESS_EVENTS_PEOPLE=denies`, also refused operations and context exports by people | A workspace owner or admin (their workspace, private contexts only their own), `GET /api/v1/workspaces/{id}/access-events`; a system admin (every workspace), `GET /api/v1/admin/access-events` | Without limit | Account erasure, on five columns only |
+| `memory_access_events` | Memory operations of requests made with an agent-bound API key; with `MEMORY_ACCESS_EVENTS_PEOPLE`, also people's refused operations and exports (`denies`) or all their memory operations (`all`) | A workspace owner or admin (their workspace, private contexts only their own), `GET /api/v1/workspaces/{id}/access-events`; a system admin (every workspace), `GET /api/v1/admin/access-events` | Without limit | Account erasure, on five columns only |
 
 ## `audit_logs`
 
@@ -193,7 +193,8 @@ written in a savepoint of the token's transaction.
 lockouts; not token issuance, which a client repeats every hour, nor rejected
 credentials, which are stored without an account) through `GET /api/v1/me/sign-ins` in a browser
 session: the last 30 days, newest first, pages of at most 100. Anonymous rows
-are never listed, not even those whose hash matches the owner's address.
+are never listed, not even those whose hash matches the owner's address. The
+account settings page shows them under "Recent sign-ins".
 
 **Export.** The [export](#export) of `audit_logs` carries the metadata above
 (a failed sign-in's `reason` only when it is one of the values listed) and
@@ -255,9 +256,13 @@ salted pseudonym.
 One row per memory operation of a request made with an agent-bound API key: the
 account, principal type, the API key prefix (from v0.203.0; rows written before
 have none), agent, workspace, context, operation, outcome, policy decision and a
-keyed hash of the query, never the query text. Nine operations write success
-rows; `explore`, `list`, `changes_since`, `recall_upcoming` and `recall_nearby`
-write deny rows only. Every completed context export writes an `export` row.
+keyed hash of the query, never the query text. Ten operations write success
+rows for agents at every setting; `explore`, `list`, `changes_since`,
+`recall_upcoming`, `recall_nearby` and the session `bootstrap` (with the REST
+list and graph) write their success rows only with
+`MEMORY_ACCESS_EVENTS_AGENT_READ_LANES=true` (default `false`), and deny rows
+always. Every completed context export writes an `export` row. A recall over
+several contexts writes one row per context.
 
 **People** (requests made with a session, an OAuth token or a key without an
 agent, #3165) are recorded at the level `MEMORY_ACCESS_EVENTS_PEOPLE` sets:
@@ -266,6 +271,15 @@ agent, #3165) are recorded at the level `MEMORY_ACCESS_EVENTS_PEOPLE` sets:
 |---|---|
 | `off` (default) | Nothing |
 | `denies` | Every refused operation, and every completed context export |
+| `all` | Every memory operation, reads and writes, and every refusal |
+
+The read lanes write counts, never id lists: `lane` in `event_metadata` names the
+handler (`memory_list`, `memory_list_all`, `graph`, `session_bootstrap`), the REST
+list's `has_q` says a summary filter was given (its text is never stored), and a
+session start carries the counts of its components. The REST list without a context
+writes one row per context of its page, in that context's workspace, so a private
+context or another workspace is never counted in a row of the caller's current
+workspace. A recall that finds nothing writes its row too, with `result_count` 0.
 
 A refused request writes one row, for people and agents alike: the operation,
 `outcome="denied"`, the ids the caller sent (`requested_memory_id` or
@@ -326,8 +340,15 @@ after the key's owner is erased.
 
 ## Export
 
-`python -m src.cli.audit_export` writes the rows of one trail in a time window
-as JSON lines, oldest first, in the [event envelope](#the-event-envelope). Run
+The rows of one trail in a time window, as JSON lines, oldest first, in the
+[event envelope](#the-event-envelope): from the command line
+(`python -m src.cli.audit_export`, below) or over HTTP
+([`GET /api/v1/audit/export`](#over-http)). Both read the same rows, write the
+same lines and store the same read row.
+
+### From the command line
+
+`python -m src.cli.audit_export` writes the export. Run
 it where the API runs (same environment: `DATABASE_URL`, `AUDIT_HMAC_KEY`), for
 example inside the API container:
 
@@ -384,6 +405,57 @@ python -m src.cli.audit_export --trail access_events \
 If a run was cut off in the middle of a line, delete that partial line first:
 the resume refuses a file that does not end with a complete line.
 
+### Over HTTP
+
+`GET /api/v1/audit/export` answers the same lines as `application/x-ndjson`, for
+a log shipper or a script that pages the trails on a schedule. A system admin of
+the deployment's `SYSTEM_ADMIN_MODE` may call it (a signed-in admin in `session`,
+the operator console in `service`), and so may a holder of the
+[audit reader token](#audit-reader-token):
+
+```bash
+curl -sS -H "Authorization: Bearer $AUDIT_READER_TOKEN" \
+  "https://memory.example.com/api/v1/audit/export?trail=operation_history&workspace_id=<uuid>&from=2026-11-01T00:00:00Z&to=2026-12-01T00:00:00Z" \
+  > history.jsonl
+```
+
+Query parameters: `trail` and `from` / `to` (required, as the CLI's `--trail`,
+`--from`, `--to`; percent-encode the `+` of an offset as `%2B`), `workspace_id`,
+`category` (repeatable), `cursor` and `max_rows` (1 to 100,000, default
+10,000). A request the export cannot answer (no zone, `from` not before `to`,
+`workspace_id` with `audit_logs`, `category` with another trail, a cursor of
+another trail or before `from`) is a `422`.
+
+Every event line carries its `cursor`; the last line is the end line, the one
+the CLI writes to stderr:
+
+```json
+{"type":"end","window_end":"2026-11-30T23:55:00Z","next_cursor":null,"complete":true,"rows":5120}
+```
+
+When `complete` is false, `max_rows` was reached: call again with the same
+`from` / `to` and `cursor=<next_cursor>`. When it is true, start the next window
+at `from=<window_end>`. A stream that broke resumes with the `cursor` of its last
+complete line. The status is sent before the rows, so an error in the middle of
+the stream cannot change it: the stream then ends with
+`{"type":"error","code":"<error code>"}` and no end line (the server logs
+`audit_export_failed` with the error class); resume from the last event line.
+The answer carries `Cache-Control: no-store`.
+
+At most two exports run at once per API process; a third answers `429`
+(`RATE-001`, `Retry-After`). Each batch of 1,000 rows runs in a short database
+session of its own, as for the CLI.
+
+**Poll interval.** A shipper that polls an empty window stores nothing (see
+below), but every poll that finds rows stores one `audit_export_read` row per
+trail: polling three trails every minute during continuous activity writes up
+to 4,320 rows a day. Poll every 5 to 15 minutes with a large `max_rows`, leave
+the `audit_read` category out of the `audit_logs` export if you do not want
+your own reads back, and consider `AUDIT_LOG_RETENTION_DAYS`
+([Retention and holds](#retention-and-holds)).
+
+### The window, the read row, what is read
+
 **The window end is settled.** Every trail takes its time before the row
 commits (the start of the writing transaction, or a time set by the API during
 it), so a row of a long transaction (an erasure, a workspace purge, a CLI run)
@@ -394,7 +466,7 @@ for an API clock behind the database's): no row below that end can still
 commit. Writers stamp a row with the time they write it, never with an earlier
 time carried over from a transaction that already committed (a workspace purge
 commits per chunk and stamps each chunk's history rows when it writes them). `window_end` is the end actually used, at most
-`--to`. A consumer that exports windows back to back starts the next window at
+`--to` (`to` over HTTP). A consumer that exports windows back to back starts the next window at
 `window_end`; it needs no overlap and no de-duplication (`(trail, id)` is
 unique if it overlaps anyway). A session left idle in a transaction holds the
 end back; the export logs `audit_export_window_held` with the age when that
@@ -403,10 +475,12 @@ to the export; only the 5-minute margin covers them, so run every API, worker
 and CLI process under the same role.
 
 **Recorded as a read.** An export that writes at least one row first stores one
-`audit_export_read` row (category `audit_read`) and commits it: the actor
-(`cli:audit-export` for the CLI), the trail, the workspace and categories asked
+`audit_export_read` row (category `audit_read`) and commits it before the first
+line (an export whose row cannot be stored answers an error and no line): the
+actor (`cli:audit-export` for the CLI, `audit_reader:<n>` for the reader token,
+the admin's account id or `operator:<address>` over HTTP), the trail, the workspace and categories asked
 for, `from`, the `to` actually used, whether a cursor was given, `max_rows` and
-`via`. An export that finds nothing to write stores no row, so polling an empty
+`via` (`cli`, `audit_reader`, `session` or `operator`). An export that finds nothing to write stores no row, so polling an empty
 window does not grow `audit_logs`. These rows come back in the next
 `audit_logs` export; ask for the other categories to leave them out.
 
@@ -424,6 +498,43 @@ were at export time and the keyed hash of any address. A later account erasure
 does not reach it: lines exported before the erasure carry the raw account id,
 lines exported after it the pseudonym. An operator who must honour erasure in
 copies deletes them where they are kept.
+
+## Audit reader token
+
+`AUDIT_READER_TOKEN` is a read-only service credential for the
+[export over HTTP](#over-http): a script presents it as
+`Authorization: Bearer <token>` and pages any trail, operation history of one
+workspace or of every workspace included. It is accepted by
+`GET /api/v1/audit/export` and by no other route; everything else refuses it
+like any unknown bearer. It is deployment-wide and not an account: no user row,
+nothing for account erasure to reach. Its read rows name it
+`audit_reader:0` (the current token) or `audit_reader:<n>` (the n-th previous
+one), never an address.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `AUDIT_READER_TOKEN` | *(empty)* | The token. Empty: no reader credential, the export admits system admins only. No blanks or commas. Under `ENVIRONMENT=production` it must be 32+ characters, not a shipped placeholder, and differ from every other service credential (`SYSTEM_ADMIN_SERVICE_TOKEN` and its previous values, `BILLING_SERVICE_TOKEN`, `WORKER_SERVICE_TOKEN`, `MCP_PUBLIC_DOMAINS_TLS_REPORTER_TOKEN`). Use `openssl rand -hex 32`. |
+| `AUDIT_READER_TOKEN_PREVIOUS` | *(empty)* | Comma-separated earlier tokens, still accepted during a rotation (a WARNING at startup while it is set, and an `audit_reader_token_previous_used` log line with the slot each time one matches). The production rules apply to each. |
+| `AUDIT_READER_ALLOWED_CIDRS` | *(empty)* | Optional comma-separated CIDR ranges of the shipper; a matching token from any other address answers `404`. Empty allows every address. A malformed range stops startup. The address is the TCP peer unless `FORWARDED_ALLOW_IPS` trusts a proxy. |
+
+**`SYSTEM_ADMIN_MODE`.** The token works in every mode, `off` included: setting
+it is an explicit opt-in to this one read-only route, so a deployment that
+turned the admin surface off can still ship its audit trail over HTTP. With the
+token unset, `off` stays absolute: the export answers `404` before any
+credential is read, and `/openapi.json` leaves it out. In `service` the token
+needs no `X-Operator-Email`. A bearer that is not the reader token (an API key,
+the operator credential) goes on to the system-admin check, which admits or
+refuses it as on `GET /api/v1/admin/audit-logs`. Two `Authorization` headers
+count as none.
+
+The token is compared in constant time against the current and every previous
+value and is never logged (the log lines carry the slot number only). Rotation:
+set the new value, move the old one to `AUDIT_READER_TOKEN_PREVIOUS`, restart,
+switch the shipper, then remove the previous value and restart again. After a
+suspected leak, rotate without a previous value. The token reads every trail
+of every workspace, including `query_hash` of the access events (see
+[the event envelope](#the-event-envelope)): keep it, and the files it writes,
+as private as the database.
 
 ## The event envelope
 
@@ -535,8 +646,8 @@ other lines are application logs.
 commit and the write, a failed write (`audit_mirror_emit_failed`, with the
 trail and the error class) or a process started without the setting loses it.
 Writing never fails the request. The export is the reconciliation path:
-`(trail, id)` identifies a row in both, so a consumer can fill gaps from
-`python -m src.cli.audit_export` over the same window.
+`(trail, id)` identifies a row in both, so a consumer can fill gaps from the
+[export](#export) (CLI or `GET /api/v1/audit/export`) over the same window.
 
 **Blocking write, sizing.** The line is written and flushed in the request's
 event loop. A log pipe that stops reading stalls the API. One line is about
@@ -663,8 +774,8 @@ them.
   container log driver. Lines with `"logger":"kagura.audit"` are the
   [stdout mirror](#forwarding-to-a-log-platform) of the audit trails.
 
-An export API for these trails is planned (#3166). The [export CLI](#export),
-the [stdout mirror](#forwarding-to-a-log-platform), the
-[retention settings](#retention-and-holds), the
-[sign-in records](#sign-in-records) and the access-event readers
+The [sign-in records](#sign-in-records), the [export](#export) (CLI and HTTP,
+with the [audit reader token](#audit-reader-token)), the
+[stdout mirror](#forwarding-to-a-log-platform), the
+[retention settings](#retention-and-holds) and the access-event readers
 ([`memory_access_events`](#memory_access_events)) are available.

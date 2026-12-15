@@ -57,6 +57,9 @@ STATUS_ERROR = "error"
 # Lane priority when the envelope has to be cut: pinned first, then what is
 # due, then what changed.
 _LANES = (("pinned", "memories"), ("upcoming", "results"), ("changes", "changes"))
+# Each component's item list, by component name (#3165: the access-event
+# row's counts).
+COMPONENT_ITEM_KEYS: tuple[tuple[str, str], ...] = _LANES
 # #2126: in index mode the guardrails items are a lane too, right after pinned.
 # #2485: a cut envelope fits them in two passes — the first
 # INDEX_GUARDRAIL_ROWS rows (the provider's order, importance first) in that

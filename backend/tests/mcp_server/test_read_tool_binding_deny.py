@@ -281,3 +281,56 @@ async def test_vocabulary_gap_lets_a_shadow_request_proceed():
     assert resolved is context
     assert _audit_rows(db) == []
     assert error.call_args.args[0] == "mae_vocabulary_gap"
+
+
+# #3165 (PR 2): every operation of the vocabulary has a success row.
+_SRC_DIR = Path(__file__).resolve().parents[2] / "src"
+_SUCCESS_EMITTERS = {"emit_memory_access_event": "operation", "emit_read_success": 0}
+
+
+def _success_literal(call: ast.Call, name: str) -> bool:
+    """Whether the call writes ``outcome="success"`` on at least one branch.
+
+    ``emit_read_success`` defaults to it; a conditional outcome counts when
+    either branch is the literal.
+    """
+    outcome = next((kw.value for kw in call.keywords if kw.arg == "outcome"), None)
+    if outcome is None:
+        return name == "emit_read_success"
+    candidates = [outcome.body, outcome.orelse] if isinstance(outcome, ast.IfExp) else [outcome]
+    return any(isinstance(c, ast.Constant) and c.value == "success" for c in candidates)
+
+
+def _operation_literal(call: ast.Call, name: str) -> str | None:
+    where = _SUCCESS_EMITTERS[name]
+    value: ast.expr | None
+    if isinstance(where, int):
+        value = call.args[where] if len(call.args) > where else None
+        if value is None:
+            value = next((kw.value for kw in call.keywords if kw.arg == "operation"), None)
+    else:
+        value = next((kw.value for kw in call.keywords if kw.arg == where), None)
+    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+        return value.value
+    return None
+
+
+def test_every_vocabulary_operation_has_a_success_emit():
+    """A vocabulary operation with no success emit would be one ``all`` never
+    records: each needs at least one ``outcome="success"`` emit literal in
+    ``backend/src`` (#3165, §4.3)."""
+    found: dict[str, list[str]] = {}
+    for path in sorted(_SRC_DIR.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = _callee_name(node.func)
+            if name not in _SUCCESS_EMITTERS or not _success_literal(node, name):
+                continue
+            operation = _operation_literal(node, name)
+            if operation is not None:
+                found.setdefault(operation, []).append(f"{path.name}:{node.lineno}")
+    assert set(found) <= set(MAE_OPERATIONS), set(found) - set(MAE_OPERATIONS)
+    missing = [op for op in MAE_OPERATIONS if op not in found]
+    assert not missing, f"no success emit for {missing}"

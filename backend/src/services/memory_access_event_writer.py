@@ -18,7 +18,16 @@ default ``off``): at ``off``, :func:`emit_memory_access_event` returns after
 one cached settings read and one contextvar read, so legacy (unbound) traffic
 gains no hot-path write — the RFC-0002 backward-compatibility contract. At
 ``denies`` a person's refused operations and completed context exports are
-written.
+written; at ``all`` every operation of the vocabulary, writes included.
+
+**Read lanes** (#3165, D10): the success rows of the lanes that wrote only
+denies before v0.204.0 (``list``, ``changes_since``, ``recall_upcoming``,
+``recall_nearby``, ``explore``, the REST list and graph, the session
+``bootstrap``) go through :func:`emit_read_success`. People get them at
+``all``; agent-bound traffic only with ``MEMORY_ACCESS_EVENTS_AGENT_READ_LANES``
+(:func:`agent_read_lanes_on`, default off), because a polling agent would
+otherwise add a row per poll. Their emit points are the handlers, not a
+service chokepoint: the low-level query functions take no caller identity.
 
 **One deny row per refused request** (#3165, D6): every refused request
 writes at most one ``denied`` row, for agents and people alike — the first
@@ -42,8 +51,10 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
+from collections.abc import Sequence
 from contextlib import aclosing
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
@@ -138,17 +149,42 @@ def _write_task_done(task: asyncio.Task[None]) -> None:
         task.exception()  # marks it retrieved; the caller already logged the drop
 
 
+@dataclass(frozen=True)
+class ContextRow:
+    """One more row of the same event, for another context (#3165).
+
+    A cross-context recall writes one row per searched context, and the REST
+    list across contexts one per context of its page, each workspace in one
+    write: the other fields (principal, operation, trace, query hash) are the
+    first row's. ``context_id`` is None only for memories with no context.
+    """
+
+    context_id: UUID | None
+    result_count: int | None
+    event_metadata: dict[str, Any] | None
+
+
 def people_level() -> PeopleLevel:
     """Which access events are written for people (#3165).
 
     ``off``: none. ``denies``: refused operations and completed context
-    exports. ``all``: every operation in the MAE vocabulary (not accepted by
-    the setting yet). Reads ``MEMORY_ACCESS_EVENTS_PEOPLE`` through the cached
-    settings.
+    exports. ``all``: every operation in the MAE vocabulary. Reads
+    ``MEMORY_ACCESS_EVENTS_PEOPLE`` through the cached settings.
     """
     from config.settings import get_settings
 
     return get_settings().memory_access_events_people
+
+
+def agent_read_lanes_on() -> bool:
+    """Whether agent-bound traffic writes the read-lane success rows (#3165, D10).
+
+    Reads ``MEMORY_ACCESS_EVENTS_AGENT_READ_LANES`` through the cached
+    settings. The agent rows written before v0.204.0 do not depend on it.
+    """
+    from config.settings import get_settings
+
+    return bool(get_settings().memory_access_events_agent_read_lanes)
 
 
 def reset_request_deny_claim() -> None:
@@ -310,6 +346,7 @@ async def record_memory_access_event(
     context_private: bool | None = None,
     caller_scope_workspace_id: UUID | None = None,
     require_live_user: bool = False,
+    more_contexts: Sequence[ContextRow] = (),
 ) -> None:
     """Write one audit row on an independent session; fail-open.
 
@@ -327,6 +364,11 @@ async def record_memory_access_event(
     locked ``FOR KEY SHARE`` (``lock_timeout`` 500 ms). No row means the
     account is gone or being erased, and nothing is written, so no row with a
     raw account id lands after the erasure's UPDATE.
+
+    ``more_contexts``: further rows of the same event, one per other context
+    (cross-context recall), in the same transaction and under the same
+    deadline; each takes the first row's fields but its context, result count
+    and metadata.
     """
     _validate_enums(
         operation=operation,
@@ -369,45 +411,68 @@ async def record_memory_access_event(
                 if row_workspace_id is None:
                     logger.debug("mae_person_deny_unscoped", operation=operation)
                     return
-                private: Any = context_private
-                if private is None and context_id is not None:
+
+                def _private(row_context_id: UUID | None, given: bool | None) -> Any:
+                    if given is not None or row_context_id is None:
+                        return given
                     from sqlalchemy import select
 
                     from models.auth import Context
 
                     # Evaluated by the INSERT: no extra round trip.
-                    private = (
-                        select(Context.is_private).where(Context.id == context_id).scalar_subquery()
+                    return (
+                        select(Context.is_private)
+                        .where(Context.id == row_context_id)
+                        .scalar_subquery()
                     )
-                row = MemoryAccessEvent(
-                    workspace_id=row_workspace_id,
-                    context_id=context_id,
-                    user_id=user_id,
-                    principal_type=principal_type,
-                    api_key_prefix=api_key_prefix,
-                    agent_id=agent_id,
-                    session_id=session_id,
-                    run_id=run_id,
-                    trace_id=trace_id,
-                    span_id=span_id,
-                    surface=surface,
-                    operation=operation,
-                    outcome=outcome,
-                    policy_decision=policy_decision,
-                    memory_id=memory_id,
-                    result_count=result_count,
-                    latency_ms=latency_ms,
-                    query_hash=query_hash,
-                    event_metadata=event_metadata,
-                    credential_id=credential_id,
-                    client_id=client_id,
-                    auth_session_ref=auth_session_ref,
-                    context_private=private,
+
+                # The fields every row of this event shares.
+                common: dict[str, Any] = {
+                    "workspace_id": row_workspace_id,
+                    "user_id": user_id,
+                    "principal_type": principal_type,
+                    "api_key_prefix": api_key_prefix,
+                    "agent_id": agent_id,
+                    "session_id": session_id,
+                    "run_id": run_id,
+                    "trace_id": trace_id,
+                    "span_id": span_id,
+                    "surface": surface,
+                    "operation": operation,
+                    "outcome": outcome,
+                    "policy_decision": policy_decision,
+                    "memory_id": memory_id,
+                    "latency_ms": latency_ms,
+                    "query_hash": query_hash,
+                    "credential_id": credential_id,
+                    "client_id": client_id,
+                    "auth_session_ref": auth_session_ref,
+                }
+                rows = [
+                    MemoryAccessEvent(
+                        **common,
+                        context_id=context_id,
+                        context_private=_private(context_id, context_private),
+                        result_count=result_count,
+                        event_metadata=event_metadata,
+                    )
+                ]
+                rows.extend(
+                    MemoryAccessEvent(
+                        **common,
+                        context_id=more.context_id,
+                        context_private=_private(more.context_id, None),
+                        result_count=more.result_count,
+                        event_metadata=more.event_metadata,
+                    )
+                    for more in more_contexts
                 )
-                db.add(row)
+                for row in rows:
+                    db.add(row)
                 await db.commit()
-                # #3166: the stdout mirror's line, after the commit; never raises.
-                await audit_mirror.emit_access_event(db, row)
+                # #3166: the stdout mirror's lines, after the commit; never raise.
+                for row in rows:
+                    await audit_mirror.emit_access_event(db, row)
                 break
 
     # The write runs as its own task so the caller waits for the deadline only:
@@ -457,6 +522,7 @@ async def emit_memory_access_event(
     extra_metadata: dict[str, Any] | None = None,
     attribute_to_caller: bool = False,
     context_private: bool | None = None,
+    more_contexts: Sequence[ContextRow] = (),
 ) -> None:
     """Chokepoint entry point for the agent population and, by level, people.
 
@@ -473,13 +539,18 @@ async def emit_memory_access_event(
     both are given). A person's row hashes per account
     (:func:`person_query_hash`) and ignores a pre-hashed value.
 
-    ``attribute_to_caller`` (deny rows, D5): the row's workspace is the
-    caller's scope, never the target's — the agent key's workspace; for a
-    person the bound workspace (key or MCP binding), else the account's
-    current workspace; with none of them no row is written.
+    ``attribute_to_caller`` (deny rows, D5, and the one success row with
+    nothing to place it by, the REST list without ``context_id`` whose page is
+    empty, lane ``memory_list_all``): the row's workspace is the caller's
+    scope, never the target's — the agent key's workspace; for a person the bound workspace
+    (key or MCP binding), else the account's current workspace; with none of
+    them no row is written.
 
     ``context_private``: the context's privacy flag; when omitted and
     ``context_id`` is set, the INSERT reads it from ``contexts``.
+
+    ``more_contexts``: one more row per other context of the same event
+    (cross-context recall), written with this one.
     """
     from auth.agent_scope import get_agent_scope
 
@@ -499,6 +570,7 @@ async def emit_memory_access_event(
             extra_metadata=extra_metadata,
             attribute_to_caller=attribute_to_caller,
             context_private=context_private,
+            more_contexts=more_contexts,
         )
         return
     # P0 audited population: credential-bound agent identity. (The P0-4 verified
@@ -571,6 +643,7 @@ async def emit_memory_access_event(
         latency_ms=latency_ms,
         query_hash=query_hash,
         event_metadata=metadata,
+        more_contexts=more_contexts,
     )
 
 
@@ -589,6 +662,7 @@ async def _emit_for_person(
     extra_metadata: dict[str, Any] | None,
     attribute_to_caller: bool,
     context_private: bool | None,
+    more_contexts: Sequence[ContextRow] = (),
 ) -> None:
     """The person branch (#3165): session, OAuth and plain-key principals."""
     level = people_level()
@@ -604,7 +678,8 @@ async def _emit_for_person(
         return
     # As on the agent branch: a row with no target workspace is dropped
     # rather than guessed. The account's current workspace is the fallback
-    # for rows attributed to the caller (deny rows, D5) only.
+    # for rows attributed to the caller only: deny rows (D5) and the REST
+    # list without context_id whose page is empty (lane memory_list_all).
     if workspace_id is None and not attribute_to_caller:
         return
     # D6: one deny row per refused request, capped per account.
@@ -650,7 +725,66 @@ async def _emit_for_person(
         query_hash=person_query_hash(user_id, query) if query else None,
         event_metadata=metadata,
         require_live_user=True,
+        more_contexts=more_contexts,
     )
+
+
+async def emit_read_success(
+    operation: str,
+    *,
+    workspace_id: UUID | None,
+    user_id: str | None,
+    context_id: UUID | None,
+    result_count: int | None,
+    latency_ms: int | None = None,
+    lane: str | None = None,
+    extra: dict[str, Any] | None = None,
+    memory_id: UUID | None = None,
+    context_private: bool | None = None,
+    outcome: str = "success",
+    attribute_to_caller: bool = False,
+    more_contexts: Sequence[ContextRow] = (),
+) -> None:
+    """The success row of a read lane (#3165, §4.3); never raises.
+
+    Written for people at ``all`` and, for agent-bound traffic, only when
+    :func:`agent_read_lanes_on` (D10). List-shaped reads return summaries, so
+    the row carries counts and ``lane`` (which handler wrote it), never id
+    lists. ``attribute_to_caller``: a read with nothing to place it by (the
+    REST list across every context with an empty page) lands in the caller's
+    scope, as a deny row does (D5). ``more_contexts``: further rows of the same
+    read in the same workspace, one per other context, written with this one
+    (the REST list across contexts).
+    """
+    from auth.agent_scope import get_agent_scope
+
+    if get_agent_scope() is not None and not agent_read_lanes_on():
+        return
+    metadata: dict[str, Any] = {"lane": lane} if lane else {}
+    if extra:
+        metadata.update(extra)
+    try:
+        await emit_memory_access_event(
+            operation=operation,
+            outcome=outcome,
+            workspace_id=workspace_id,
+            user_id=user_id,
+            context_id=context_id,
+            memory_id=memory_id,
+            result_count=result_count,
+            latency_ms=latency_ms,
+            extra_metadata=metadata or None,
+            attribute_to_caller=attribute_to_caller,
+            context_private=context_private,
+            more_contexts=more_contexts,
+        )
+    except Exception as exc:  # fail-open: a lane row never changes the answer
+        logger.error(
+            "memory_access_event_write_failed",
+            operation=operation,
+            outcome=outcome,
+            error_type=type(exc).__name__,
+        )
 
 
 async def emit_request_deny(

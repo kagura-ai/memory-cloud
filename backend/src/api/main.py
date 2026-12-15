@@ -596,6 +596,14 @@ openapi_tags = [
     {"name": "admin", "description": "Admin: user management and system stats"},
     {"name": "admin-plans", "description": "Admin: plan tier and quota management"},
     {
+        "name": "audit-export",
+        "description": (
+            "Export of the audit trails as JSON lines (Issue #3166): system admins "
+            "and the audit reader token (AUDIT_READER_TOKEN), which no other route "
+            "accepts"
+        ),
+    },
+    {
         "name": "admin-operations",
         "description": (
             "Admin: scheduled job runs, work queue backlogs and platform LLM lane "
@@ -995,6 +1003,7 @@ from api.routes import (  # noqa: E402
     announcement_emails,  # Issue #2761: announcement-email consent + unsubscribe link
     api_keys,
     attachments,  # Issue #330 → deprecated by #555 (returns HTTP 410 Gone)
+    audit_export,  # Issue #3166: export of the audit trails (admins, audit reader token)
     auth,
     beta_invites,  # Issue #1581: closed-beta invite links
     billing_handoff,  # Issue #1093: owner-only billing handoff token (/api/v1/billing/handoff)
@@ -1215,6 +1224,10 @@ app.include_router(admin_erasure_requests.router, prefix="/api/v1")
 # Admin read of the audit log: admin actions and sign-up decisions (Issue #2835)
 app.include_router(admin_audit_logs.router, prefix="/api/v1")
 
+# Export of the audit trails as JSON lines: system admins and the audit reader
+# token (Issue #3166)
+app.include_router(audit_export.router, prefix="/api/v1")
+
 # Admin read of the effective environment settings (Issue #2837)
 app.include_router(admin_environment.router, prefix="/api/v1")
 
@@ -1343,17 +1356,24 @@ def _system_admin_mode_openapi() -> dict:
     from fastapi.openapi.utils import get_openapi
     from fastapi.routing import APIRoute, iter_route_contexts
 
+    from auth.audit_reader import audit_reader_enabled, route_accepts_audit_reader
     from auth.system_admin_mode import route_requires_admin, system_admin_mode
 
     if system_admin_mode() != "off":
         return FastAPI.openapi(app)
+    # #3166: the audit export accepts the reader token in every mode; with no
+    # token set it is as closed as the admin routes in ``off``.
+    reader = audit_reader_enabled()
     # Built once per route table, like FastAPI caches the stock document.
-    cached = _off_mode_openapi_cache.get(len(app.routes))
+    key = (len(app.routes), reader)
+    cached = _off_mode_openapi_cache.get(key)
     if cached is not None:
         return cached
     shown, hidden = [], []
     for context in iter_route_contexts(app.routes):
-        gated = isinstance(context.original_route, APIRoute) and route_requires_admin(context)
+        gated = isinstance(context.original_route, APIRoute) and (
+            route_requires_admin(context) or (not reader and route_accepts_audit_reader(context))
+        )
         (hidden if gated else shown).append(context)
     shown_tags = {tag for context in shown for tag in getattr(context, "tags", None) or []}
     emptied = {tag for context in hidden for tag in context.tags or []} - shown_tags
@@ -1375,11 +1395,11 @@ def _system_admin_mode_openapi() -> dict:
         external_docs=app.openapi_external_docs,
     )
     _off_mode_openapi_cache.clear()
-    _off_mode_openapi_cache[len(app.routes)] = schema
+    _off_mode_openapi_cache[key] = schema
     return schema
 
 
-_off_mode_openapi_cache: dict[int, dict] = {}
+_off_mode_openapi_cache: dict[tuple[int, bool], dict] = {}
 app.openapi = _system_admin_mode_openapi  # type: ignore[method-assign]
 
 # In-process Stripe billing plugin removed (#1096): the OSS backend is now
