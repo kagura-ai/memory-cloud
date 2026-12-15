@@ -902,14 +902,31 @@ class Settings(BaseSettings):
     # Issue #3165: access events (memory_access_events) for people, i.e.
     # requests without an agent-bound key (session, OAuth and plain API keys).
     # ``off``: none (default). ``denies``: refused operations and completed
-    # context exports. Read through
+    # context exports. ``all``: every operation in the access-event
+    # vocabulary, reads and writes. Read through
     # ``services.memory_access_event_writer.people_level()``.
-    memory_access_events_people: Literal["off", "denies"] = Field(
+    memory_access_events_people: Literal["off", "denies", "all"] = Field(
         default="off",
         description=(
-            "Access events for people (Issue #3165): off (default) or denies "
-            "(refused operations and completed context exports). Any level "
-            "other than off requires a non-default AUDIT_HMAC_KEY"
+            "Access events for people (Issue #3165): off (default), denies "
+            "(refused operations and completed context exports) or all (every "
+            "memory operation). Any level other than off requires a non-default "
+            "AUDIT_HMAC_KEY"
+        ),
+    )
+    # Issue #3165 (D10): success rows of the read lanes added in v0.204.0
+    # (list, changes_since, recall_upcoming, recall_nearby, explore, the REST
+    # list and graph, the session bootstrap) for agent-bound keys. Off by
+    # default: a polling agent would otherwise add a row per poll. The agent
+    # rows written before (recall, reference, load_pinned, ...) are not
+    # affected. Read through
+    # ``services.memory_access_event_writer.agent_read_lanes_on()``.
+    memory_access_events_agent_read_lanes: bool = Field(
+        default=False,
+        description=(
+            "Access events of the read lanes (list, changes_since, "
+            "recall_upcoming, recall_nearby, explore, REST list and graph, "
+            "session bootstrap) for agent-bound keys (Issue #3165). Default false"
         ),
     )
 
@@ -919,7 +936,8 @@ class Settings(BaseSettings):
         """Trim whitespace only; the ``Literal`` refuses anything else (#3165).
 
         An empty value refuses startup rather than meaning ``off``, and case
-        is not folded (``DENIES`` refuses), as ``WORKSPACE_SLOT_SUSPENSION``.
+        is not folded (``DENIES`` and ``ALL`` refuse), as
+        ``WORKSPACE_SLOT_SUSPENSION``.
         """
         return v.strip() if isinstance(v, str) else v
 

@@ -498,6 +498,93 @@ class TestAccessEventDenyRows:
         assert keys <= set(MAE_METADATA_KEYS), keys - set(MAE_METADATA_KEYS)
 
 
+class TestAccessEventLaneRows:
+    """#3165 (PR 2): the read-lane and cross-context recall rows export whole."""
+
+    def test_lane_rows_are_exported(self) -> None:
+        row = access_row(
+            operation="bootstrap",
+            event_metadata={
+                "lane": "session_bootstrap",
+                "pinned_count": 2,
+                "upcoming_count": 0,
+                "changes_count": 5,
+            },
+        )
+        metadata = env.access_event_event(row, include_query_hash=False)["details"]["metadata"]
+        assert metadata == {
+            "lane": "session_bootstrap",
+            "pinned_count": 2,
+            "upcoming_count": 0,
+            "changes_count": 5,
+        }
+
+    def test_list_and_cross_context_keys_are_exported(self) -> None:
+        mid = str(uuid4())
+        row = access_row(
+            operation="list",
+            event_metadata={"lane": "memory_list", "has_q": True, "q": "a guess"},
+        )
+        metadata = env.access_event_event(row, include_query_hash=False)["details"]["metadata"]
+        assert metadata == {"lane": "memory_list", "has_q": True}
+        row = access_row(
+            event_metadata={
+                "content_memory_ids": [mid],
+                "content_count": 1,
+                "cross_context_count": 3,
+            }
+        )
+        metadata = env.access_event_event(row, include_query_hash=False)["details"]["metadata"]
+        assert metadata["cross_context_count"] == 3
+
+    async def test_the_lane_writers_keys_are_known(self) -> None:
+        """Every key a lane emit or the per-context recall rows store is an export key."""
+        from unittest.mock import patch
+
+        from services import memory_access_event_writer as writer
+        from services.memory_service import _recall_audit_metadata
+
+        stored: list[dict[str, Any]] = []
+
+        async def capture(**kw: Any) -> None:
+            stored.append(kw.get("event_metadata") or {})
+            for more in kw.get("more_contexts") or ():
+                stored.append(more.event_metadata or {})
+
+        from auth.history_principal import set_history_principal
+
+        set_history_principal("session", session_ref="s" * 32)
+        try:
+            with (
+                patch.object(writer, "_record_or_log_gap", capture),
+                patch.object(writer, "people_level", return_value="all"),
+            ):
+                for lane, extra in (
+                    ("memory_list", {"has_q": True}),
+                    ("memory_list_all", None),
+                    ("graph", None),
+                    (
+                        "session_bootstrap",
+                        {"pinned_count": 1, "upcoming_count": 1, "changes_count": 1},
+                    ),
+                ):
+                    await writer.emit_read_success(
+                        "list",
+                        workspace_id=uuid4(),
+                        user_id="u",
+                        context_id=uuid4(),
+                        result_count=1,
+                        lane=lane,
+                        extra=extra,
+                    )
+        finally:
+            set_history_principal()
+        stored.append({**(_recall_audit_metadata([], 2) or {}), "cross_context_count": 2})
+        keys = {key for metadata in stored for key in metadata}
+        assert {"lane", "has_q", "pinned_count", "cross_context_count"} <= keys
+        assert keys <= set(MAE_METADATA_KEYS), keys - set(MAE_METADATA_KEYS)
+
+
 class TestAccessEventMapping:
     def test_fields(self) -> None:
         row = access_row(

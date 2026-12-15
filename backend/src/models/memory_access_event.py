@@ -121,8 +121,9 @@ MAE_MUTABLE_COLUMNS: tuple[str, ...] = (
 # any other key is left out of the export. Writers: the binding row filter and
 # denies (``agent_binding_service``), RBAC denies (``permission_service``),
 # recall / bulk forget (``memory_service``), session rollback, the erasure
-# marker and the request deny rows and their cap marker
-# (``memory_access_event_writer``, #3165).
+# marker, the request deny rows and their cap marker
+# (``memory_access_event_writer``, #3165) and the read-lane rows
+# (``emit_read_success`` callers, #3165).
 MAE_METADATA_KEYS: dict[str, str] = {
     "memory_ids": "id_list",
     "content_memory_ids": "id_list",
@@ -137,6 +138,17 @@ MAE_METADATA_KEYS: dict[str, str] = {
     "redacted": "enum",
     # #3165: the one row a minute that marks where the deny cap dropped rows.
     "deny_rows_capped": "bool",
+    # #3165 (PR 2): the read lanes. ``lane`` names the handler that wrote a
+    # list-shaped row (memory_list, memory_list_all, graph, session_bootstrap);
+    # ``has_q`` that the REST list had a summary filter (its text is never
+    # stored); the session bootstrap's component counts; and the number of
+    # contexts a cross-context recall searched (one row per context).
+    "lane": "enum",
+    "has_q": "bool",
+    "pinned_count": "int",
+    "upcoming_count": "int",
+    "changes_count": "int",
+    "cross_context_count": "int",
 }
 
 
@@ -224,4 +236,8 @@ class MemoryAccessEvent(Base):
             "occurred_at",
             postgresql_where=text("agent_id IS NOT NULL"),
         ),
+        # #3165 (f86_3165): the account's rows, for the erasure UPDATE
+        # ``WHERE user_id = :u`` and the readers' account filter once people
+        # are recorded at ``all``.
+        Index("idx_mae_user_occurred", "user_id", "occurred_at"),
     )
