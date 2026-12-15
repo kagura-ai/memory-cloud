@@ -209,6 +209,7 @@ from services.erasure_details import (
     subject_memory_ids,
     sync_restored_payloads,
 )
+from services.force_transfer_erasure import erase_force_transfer_requests, subject_ids
 from services.oauth_grant_revocation import revoke_oauth_grants
 from services.system_admin_service import SystemAdminService
 from services.user_deletion_service import (
@@ -2975,6 +2976,18 @@ class AccountErasureService:
 
         counts["operation_history_pseudonymized"] = await erase_operation_history(
             self.db, user_id, self._pseudonym(user_id)
+        )
+
+        # #3176: the dual-control force-transfer requests the subject
+        # initiated or decided, or that target them: their account id and
+        # the address beside it become pseudonyms, and a request the subject
+        # initiated that is still pending is cancelled (the four-eyes check
+        # could not recognise them behind the pseudonyms). Before the audit step:
+        # an approval holding a request row (under its workspace lock) makes
+        # this wait for its commit, and the audit step below then rewrites
+        # the audit row that approval wrote.
+        counts["force_transfer_requests_pseudonymized"] = await erase_force_transfer_requests(
+            self.db, subject_ids(user_id)
         )
 
         # #2287: the subject's audit rows, inside this transaction — a failure

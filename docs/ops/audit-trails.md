@@ -122,6 +122,45 @@ it rewrites the addresses that erasures before the fix left at these keys. The r
 `user:<id>` and `target_user_id` of an account that no longer exists, such as
 the subject of a `user_deleted` row.
 
+The dual-control requests themselves (`workspace_ownership_force_transfer_requests`,
+read by `GET /api/v1/admin/force-transfer-requests`) are rewritten by the same
+erasure, in the same transaction, before the audit rows (#3176): the subject's
+account id in `target_user_id`, `initiated_by_user_id` and `decided_by_user_id`
+becomes its pseudonym, and the address beside the subject's id
+(`initiated_by_email`, `decided_by_email`) becomes the address's pseudonym,
+whenever the request was written: the id and the address come from the same
+admin session, so the row itself says whose address it is (the rule of a force
+transfer's `initiated_by_email` key above). Where the session had no address,
+the account id stands in its place and becomes the account's pseudonym. An
+address beside another admin's id stays. A request still `pending` when its
+initiator is erased is cancelled by the erasure (`decided_at` set, no
+decider): the four-eyes check compares the approver with the stored
+initiator by account id and address, and behind the pseudonyms it could no
+longer refuse the same person approving from the operator console or from
+an account signed up again. The approval locks the request row, so an
+erasure running at the same moment either cancels the request before the
+approval reads it (the approval is refused) or waits for the approval and
+then rewrites its audit row. Filing a request key-share-locks the target's
+user row, so a request for an account being erased waits for the erasure
+and is refused. Filing, approving and cancelling also key-share-lock the
+acting admin's user row (approving also the initiator's) before the
+workspace and the request: an admin whose account is being erased waits for
+that erasure and is then refused (`401`, `WS-OWNER-003`; an `operator:`
+principal has no account and is not concerned), and an approval never holds
+the request while the initiator's erasure waits for it. Erasures before the fix left these columns raw:
+the re-run (`cli.reprocess_erasures`, plan, then `--apply`) rewrites them by
+the account id found on the requests (or on the audit rows) whose pseudonym is
+the request's, prints `force-transfer requests <request> N row(s)` and counts
+them as `force_transfer_requests_pseudonymized` on its audit row (a pending
+request the subject initiated is cancelled there too). An account id that
+belongs to an account again (re-registered, also during the run: the
+request's transaction checks again, after it locked the requests) is left as
+it is. An account id found only on the requests also goes to the audit step
+of the same transaction, so an approval of such a request during the run
+leaves no raw account id in its audit row. The
+pseudonym re-key covers these columns too, and finds the address pseudonyms
+beside a subject's id there.
+
 ### Sign-in records
 
 From v0.204.0 (#3164) every interactive sign-in writes a row in `audit_logs`,

@@ -412,6 +412,31 @@ class TestTheColumnList:
         assert set(cli.CONDITIONAL_SUB_COLUMNS) == {OperationHistory.context_owner_id}
         assert OperationHistory.context_owner_id in cli.SUB_COLUMNS
 
+    def test_it_covers_the_force_transfer_requests(self):
+        """#3176: every column the erasure writes on a force-transfer request
+        (``services.force_transfer_erasure``), rewritten before the audit
+        rows like the erasure does."""
+        from services import force_transfer_erasure as erasure
+
+        source = (_BACKEND_SRC / "cli" / "rekey_erasure_pseudonyms.py").read_text()
+        assert "for c in FORCE_TRANSFER_ID_COLUMNS" in source
+        assert "for c in FORCE_TRANSFER_EMAIL_COLUMNS" in source
+        assert [c.key for c in erasure.FORCE_TRANSFER_ID_COLUMNS] == [
+            "target_user_id",
+            "initiated_by_user_id",
+            "decided_by_user_id",
+        ]
+        assert [c.key for c in erasure.FORCE_TRANSFER_EMAIL_COLUMNS] == [
+            "initiated_by_email",
+            "decided_by_email",
+        ]
+        rekey = source.index("await _rewrite_force_transfer_requests(")
+        assert rekey < source.index("audit = await _rewrite_audit_logs(")
+        erasure_source = (_BACKEND_SRC / "services" / "account_erasure_service.py").read_text()
+        assert erasure_source.index("await erase_force_transfer_requests(") < (
+            erasure_source.index("counts.update(await self._pseudonymize_audit_logs(target))")
+        )
+
     def test_contexts_come_before_memories_and_memories_before_revisions(self):
         order = [cli._label(c) for c in cli.SUB_COLUMNS]
         assert order.index("contexts.created_by") < order.index("memories.user_id")
