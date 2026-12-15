@@ -708,7 +708,12 @@ class WorkspaceOwnershipService:
         # epoch. refresh() re-SELECTs the row; under READ COMMITTED a concurrent
         # committed transition is now visible, and because the mutators serialize on
         # this lock the re-check is authoritative.
-        await self.db.refresh(request)
+        # #3176: the request row is locked too (after the workspace, the order
+        # of every path that writes it). The initiator's values copied into
+        # the audit row below are read under it: an account erasure that has
+        # reached this row committed its pseudonyms before this read, and one
+        # that has not waits for this commit, then rewrites the audit row too.
+        await self.db.refresh(request, with_for_update=True)
         if request.status != FORCE_TRANSFER_STATUS_PENDING:
             raise ConflictError(
                 f"Force-transfer request is no longer pending (status={request.status})"
