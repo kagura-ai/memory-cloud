@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 from collections.abc import AsyncIterator, Iterator
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -247,6 +248,95 @@ async def test_a_commit_refused_by_the_database_writes_no_line(mirror, maker, ac
     ids = await _stored_ids(maker, actor)
     assert len(ids) == 1
     assert [line["id"] for line in lines] == [str(ids[0])]
+
+
+def test_a_synchronous_session_mirrors_too(mirror, async_engine, actor, capsys):
+    """The OAuth2 server's synchronous ``Session`` (``oauth_token_issued`` rows)
+    goes through the same listeners."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    url = async_engine.url.set(drivername="postgresql+psycopg2")
+    engine = create_engine(url, poolclass=NullPool)
+    mirror("audit_logs")
+    try:
+        with Session(engine, expire_on_commit=False) as session:
+            session.add(_audit_row(actor))
+            session.commit()
+            stored = session.scalar(select(AuditLog.id).where(AuditLog.user_id == actor))
+            assert [line["id"] for line in _lines(capsys)] == [str(stored)]
+            session.add(_audit_row(actor))
+            session.flush()
+            session.rollback()
+        assert _lines(capsys) == []
+    finally:
+        with engine.begin() as conn:
+            conn.execute(delete(AuditLog).where(AuditLog.user_id == actor))
+        engine.dispose()
+
+
+async def test_a_sign_in_row_written_by_a_background_task_is_mirrored(
+    mirror, maker, actor, capsys, monkeypatch, sign_in_sink
+):
+    """The sign-in rows (#3164) are inserted by a task of the process, in a
+    session of their own, after the request answered: the same choke point."""
+    from types import SimpleNamespace
+
+    from services import sign_in_records
+
+    async def _get_db() -> AsyncIterator[AsyncSession]:
+        async with maker() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+
+    monkeypatch.setattr(sign_in_records, "get_db", _get_db)
+    monkeypatch.setattr(sign_in_records, "_insert", sign_in_sink.real["_insert"])
+    monkeypatch.setattr(sign_in_records, "_schedule", sign_in_sink.real["_schedule"])
+    async with maker() as session:
+        session.add(User(user_id=actor, email=actor + "@example.test", name="Signer"))
+        await session.commit()
+    mirror("audit_logs")
+    try:
+        request = SimpleNamespace(
+            client=SimpleNamespace(host="203.0.113.7"), headers={"user-agent": "Browser Example"}
+        )
+        await sign_in_records.record_success(request, user_id=actor, method="password")
+        await sign_in_records.stop_writes(timeout=5.0)
+        raw = capsys.readouterr().out
+        lines = [json.loads(r) for r in raw.splitlines() if '"logger":"kagura.audit"' in r]
+        ids = await _stored_ids(maker, actor)
+        assert len(ids) == 1
+        assert [(line["id"], line["operation"]) for line in lines] == [
+            (str(ids[0]), "sign_in_succeeded")
+        ]
+        assert lines[0]["details"]["method"] == "password"
+        for leaked in ("203.0.113.7", "Browser Example", actor + "@example.test"):
+            assert leaked not in raw
+    finally:
+        async with maker() as session:
+            await session.execute(delete(User).where(User.user_id == actor))
+            await session.commit()
+
+
+async def test_a_flush_of_named_objects_queues_only_those(mirror, maker, actor, capsys):
+    mirror("audit_logs")
+    async with maker() as session:
+        # ``second`` has its time set, so an envelope built before its INSERT
+        # would not fail: only the flush filter keeps it out of the first flush.
+        first = _audit_row(actor)
+        second = _audit_row(actor, created_at=datetime(2026, 1, 2, 3, 4, 5))
+        session.add_all([first, second])
+        await session.run_sync(lambda sync: sync.flush([first]))
+        await session.flush()
+        await session.commit()
+    lines = _lines(capsys)
+    ids = await _stored_ids(maker, actor)
+    assert len(ids) == 2
+    assert sorted(line["id"] for line in lines) == sorted(str(i) for i in ids)
 
 
 async def test_log_colorize_does_not_change_the_line(mirror, maker, actor, capsys, monkeypatch):

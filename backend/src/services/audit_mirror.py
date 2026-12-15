@@ -172,14 +172,23 @@ def queue_line(session: Session, trail: str, build: Callable[[], dict[str, Any]]
         _failed(trail, exc)
 
 
-def _queue_audit_logs(session: Session, _flush_context: Any) -> None:
-    """``after_flush``: queue the envelope of every ``AuditLog`` just inserted."""
+def _queue_audit_logs(session: Session, flush_context: Any) -> None:
+    """``after_flush``: queue the envelope of every ``AuditLog`` just inserted.
+
+    ``session.new`` still lists the objects pending before the flush; a flush
+    of named objects (``flush([obj])``) leaves the others pending, so only the
+    states this flush handled (``flush_context.states``) are queued: a row is
+    queued once, by the flush that inserted it.
+    """
     if "audit_logs" not in _trails:
         return
     from models.auth import AuditLog
 
     try:
-        inserted = [obj for obj in session.new if isinstance(obj, AuditLog)]
+        handled = flush_context.states
+        inserted = [
+            obj for obj in session.new if isinstance(obj, AuditLog) and inspect(obj) in handled
+        ]
     except Exception as exc:  # noqa: BLE001 — fail-open
         _failed("audit_logs", exc)
         return
