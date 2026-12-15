@@ -899,6 +899,48 @@ class Settings(BaseSettings):
             "Override in production via AUDIT_HMAC_KEY (use: openssl rand -hex 32)."
         ),
     )
+    # Issue #3165: access events (memory_access_events) for people, i.e.
+    # requests without an agent-bound key (session, OAuth and plain API keys).
+    # ``off``: none (default). ``denies``: refused operations and completed
+    # context exports. Read through
+    # ``services.memory_access_event_writer.people_level()``.
+    memory_access_events_people: Literal["off", "denies"] = Field(
+        default="off",
+        description=(
+            "Access events for people (Issue #3165): off (default) or denies "
+            "(refused operations and completed context exports). Any level "
+            "other than off requires a non-default AUDIT_HMAC_KEY"
+        ),
+    )
+
+    @field_validator("memory_access_events_people", mode="before")
+    @classmethod
+    def _strip_memory_access_events_people(cls, v: Any) -> Any:
+        """Trim whitespace only; the ``Literal`` refuses anything else (#3165).
+
+        An empty value refuses startup rather than meaning ``off``, and case
+        is not folded (``DENIES`` refuses), as ``WORKSPACE_SLOT_SUSPENSION``.
+        """
+        return v.strip() if isinstance(v, str) else v
+
+    @model_validator(mode="after")
+    def _refuse_people_access_events_with_placeholder_key(self) -> "Settings":
+        """People access events need a private ``AUDIT_HMAC_KEY`` (#3165, D11).
+
+        In every environment, not only production: the shipped default key is
+        public, and person rows store keyed query hashes and session refs that
+        anyone with row access could test offline against it. The message
+        names the variables, never the value.
+        """
+        if self.memory_access_events_people != "off" and is_placeholder_secret(
+            str(self.audit_hmac_key)
+        ):
+            raise ValueError(
+                f"MEMORY_ACCESS_EVENTS_PEOPLE={self.memory_access_events_people} requires "
+                "a private AUDIT_HMAC_KEY (openssl rand -hex 32): the default key is "
+                "public. Set AUDIT_HMAC_KEY or MEMORY_ACCESS_EVENTS_PEOPLE=off and restart."
+            )
+        return self
 
     @model_validator(mode="after")
     def _refuse_development_secrets_in_production(self) -> "Settings":
@@ -2597,6 +2639,21 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Issue #3162: the switch for password sign-in. False refuses the password
+    # step, both second steps of a password sign-in and the emailed password
+    # links (403 AUTH-312), ends every session opened with a password, and
+    # turns email sign-up off with it. Passkeys, Google and GitHub keep
+    # working. The recovery CLIs still write passwords. See
+    # docs/deployment.md, "Turning password sign-in off".
+    password_login_enabled: bool = Field(
+        default=True,
+        description=(
+            "Allow sign-in with a password (default true). False refuses the password "
+            "step, its second steps and the emailed password links (403 AUTH-312), "
+            "ends the sessions opened with a password, and turns email sign-up off"
+        ),
+    )
+
     @field_validator("require_mfa_for_password", mode="before")
     @classmethod
     def _strip_require_mfa_for_password(cls, v: Any) -> Any:
@@ -3714,6 +3771,33 @@ class Settings(BaseSettings):
                 f"{self.system_admin_mode}: no session is a system admin on this "
                 "process, so only the owners and admins of a workspace are covered "
                 "(docs/deployment.md, 'Requiring a second step for password sign-in')."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _warn_password_login_disabled(self) -> "Settings":
+        """Warn about the settings ``PASSWORD_LOGIN_ENABLED=false`` overrides (#3162).
+
+        Email sign-up creates a password account, so it is treated as off;
+        ``REQUIRE_MFA_FOR_PASSWORD`` governs password sign-in, so it has no
+        effect. Warnings, never a refusal: the recovery CLIs must always start.
+        """
+        if self.password_login_enabled:
+            return self
+        if self.enable_email_signup:
+            logger.warning(
+                "PASSWORD_LOGIN_ENABLED=false with ENABLE_EMAIL_SIGNUP=true: email sign-up "
+                "creates a password account, so it is treated as off "
+                "(docs/deployment.md, 'Turning password sign-in off')."
+            )
+        if self.require_mfa_for_password != "off":  # noqa: S105 - a mode, not a secret
+            # The message names the mode by a fixed literal, not the setting's
+            # value, so code scanning does not read it as a logged password.
+            mode = "admins" if self.require_mfa_for_password == "admins" else "all"  # noqa: S105
+            logger.warning(
+                f"PASSWORD_LOGIN_ENABLED=false with REQUIRE_MFA_FOR_PASSWORD={mode}: nobody "
+                "signs in with a password, so the requirement has no effect "
+                "(docs/deployment.md, 'Turning password sign-in off')."
             )
         return self
 

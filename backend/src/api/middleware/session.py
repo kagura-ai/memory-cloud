@@ -27,7 +27,7 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from auth.session import SESSION_COOKIE_NAME, SessionManager
-from auth.sign_in_policy import RequestCheck, check_request, enforcement_mode, unavailable_check
+from auth.sign_in_policy import RequestCheck, check_request, unavailable_check, verdict_needed
 
 logger = logging.getLogger(__name__)
 
@@ -123,8 +123,9 @@ class SessionMiddleware(BaseHTTPMiddleware):
             if session_data:
                 # Inject user into request state, unless the sign-in policy
                 # holds this session (#3162). With REQUIRE_MFA_FOR_PASSWORD
-                # off this is the one settings read and nothing else.
-                if enforcement_mode() == "off":
+                # off and password sign-in on this is two settings reads and
+                # nothing else.
+                if not verdict_needed():
                     request.state.user = session_data
                 else:
                     check = await _policy_check(request, session_data)

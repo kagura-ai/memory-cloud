@@ -72,8 +72,8 @@ async def workspace(maker: async_sessionmaker) -> AsyncIterator[UUID]:
     yield ws
     async with maker() as session:
         await session.execute(delete(OperationHistory).where(OperationHistory.workspace_id == ws))
-        # memory_access_events is append-only (e66): on a migrated test
-        # database its trigger is off for this transaction only
+        # The append-only trigger (when the schema came from the migrations)
+        # refuses DELETE; this test's own rows are removed with it off.
         await session.execute(text("ALTER TABLE memory_access_events DISABLE TRIGGER USER"))
         await session.execute(delete(MemoryAccessEvent).where(MemoryAccessEvent.workspace_id == ws))
         await session.execute(text("ALTER TABLE memory_access_events ENABLE TRIGGER USER"))

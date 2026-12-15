@@ -632,9 +632,16 @@ async def execute_tool_call(
 
     #2773: on the google view (``?profile=google``) the reply's static
     pointers to other tools are dropped last (``scrub_google_reply``).
+
+    #3165: each call starts with its access-event deny row unclaimed.
     """
     from mcp_server.tools._google_profile import google_mode_active, scrub_google_reply
+    from services.memory_access_event_writer import reset_request_deny_claim
 
+    # #3165 (D6): one access-event deny row per tool call. A 2025-03-26
+    # JSON-RPC batch runs several calls in one HTTP request and one task, so
+    # the per-request reset in the MCP authentication is not enough.
+    reset_request_deny_claim()
     result = await _execute_tool_call(tool_name, arguments, user_id, workspace_id)
     if google_mode_active():
         return scrub_google_reply(tool_name, result)

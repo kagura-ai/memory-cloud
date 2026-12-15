@@ -13,11 +13,19 @@ not security — P0 policy decisions are advisory.
 
 **Audited population**: requests carrying **verified agent identity** are
 written (D34). People (session, OAuth and plain-key principals, #3165) are
-written only at the level :func:`people_level` returns, and that is ``"off"``
-until the setting that turns it on exists: at ``off``,
-:func:`emit_memory_access_event` returns after one function call and one
-contextvar read, so legacy (unbound) traffic gains no hot-path write — the
-RFC-0002 backward-compatibility contract.
+written at the level :func:`people_level` returns (``MEMORY_ACCESS_EVENTS_PEOPLE``,
+default ``off``): at ``off``, :func:`emit_memory_access_event` returns after
+one cached settings read and one contextvar read, so legacy (unbound) traffic
+gains no hot-path write — the RFC-0002 backward-compatibility contract. At
+``denies`` a person's refused operations and completed context exports are
+written.
+
+**One deny row per refused request** (#3165, D6): every refused request
+writes at most one ``denied`` row, for agents and people alike — the first
+deny emitted in the request claims it (:func:`_claim_request_deny`), so a gate
+and the operation's own raise site never both write. Deny rows are capped per
+account (agents: per agent) and process (:data:`DENY_CAP_PER_WINDOW` a
+minute), because the append-only trigger never lets them be deleted.
 
 **Bounded and loud** (#3165): a write runs under a 0.5 s deadline
 (:data:`MAE_WRITE_DEADLINE_S`) around checkout, guard, insert and commit, so a
@@ -32,6 +40,8 @@ signal for lost rows.
 from __future__ import annotations
 
 import asyncio
+import time
+from collections import deque
 from contextlib import aclosing
 from contextvars import ContextVar
 from typing import Any, Literal
@@ -56,11 +66,46 @@ MAX_METADATA_MEMORY_IDS = 32
 # context-level gate's would_deny for the same (operation, context, access) —
 # they are different ramp signals. Task-context isolation gives each ASGI
 # request a fresh empty set — the same per-request guarantee AgentScope
-# relies on. Hard denies are never deduped: they stop the request, so only
-# one gate can ever emit.
+# relies on. Hard denies are not deduped here: they go through the request's
+# one deny claim instead (#3165, :func:`_gate_deny`), which drops every deny
+# after the first of the operation and every one past the per-agent cap.
 _would_deny_emitted: ContextVar[frozenset[tuple[str, str | None, str | None, str | None]]] = (
     ContextVar("mae_would_deny_emitted", default=frozenset())
 )
+
+
+class _DenyClaim:
+    """Whether the current operation already wrote (or the cap dropped) its
+    one deny row. Mutated in place: the contextvar holds the same object in
+    the child tasks of the request (``asyncio.wait_for`` under
+    ``execute_with_timeout`` copies the context on Python 3.11), so a claim
+    taken in one is seen by the request and by the next."""
+
+    __slots__ = ("taken",)
+
+    def __init__(self) -> None:
+        self.taken = False
+
+
+# #3165 (D6): the current operation's deny claim. A fresh one is installed per
+# operation (:func:`reset_request_deny_claim`): by the REST correlation
+# middleware and the MCP authentication per HTTP request, and by
+# ``execute_tool_call`` per MCP tool call (a 2025-03-26 JSON-RPC batch runs
+# several in one request).
+_request_deny_claim: ContextVar[_DenyClaim | None] = ContextVar(
+    "mae_request_deny_claim", default=None
+)
+
+# #3165: deny rows per account (agents: per agent) and process in a sliding
+# window. Past the cap, one more row marks ``deny_rows_capped`` and the rest of
+# the window is dropped. Per process: the effective cap is this times the
+# worker count.
+DENY_CAP_PER_WINDOW = 60
+DENY_CAP_WINDOW_S = 60.0
+# The window map is swept of idle keys once it holds this many.
+_DENY_CAP_SWEEP_AT = 4096
+_deny_windows: dict[str, deque[float]] = {}
+_deny_capped_until: dict[str, float] = {}
 
 
 class MemoryAccessVocabularyError(ValueError):
@@ -96,11 +141,97 @@ def people_level() -> PeopleLevel:
     """Which access events are written for people (#3165).
 
     ``off``: none. ``denies``: refused operations and completed context
-    exports. ``all``: every operation in the MAE vocabulary. Always ``off``
-    for now: the setting that chooses the level comes in a later change, so
-    the person branch below writes nothing in any configuration yet.
+    exports. ``all``: every operation in the MAE vocabulary (not accepted by
+    the setting yet). Reads ``MEMORY_ACCESS_EVENTS_PEOPLE`` through the cached
+    settings.
     """
-    return "off"
+    from config.settings import get_settings
+
+    return get_settings().memory_access_events_people
+
+
+def reset_request_deny_claim() -> None:
+    """Start a request (an MCP tool call) with its deny row unclaimed (#3165).
+
+    Call it in the task the operation's handler runs in or in a parent of it,
+    before any child task: the children share the claim installed here.
+    """
+    _request_deny_claim.set(_DenyClaim())
+
+
+def clear_deny_state() -> None:
+    """Forget every deny window and the current request's claim (tests)."""
+    _deny_windows.clear()
+    _deny_capped_until.clear()
+    reset_request_deny_claim()
+
+
+def _claim_request_deny() -> bool:
+    """True once per request: the one deny row it may write (#3165, D6)."""
+    claim = _request_deny_claim.get()
+    if claim is None:
+        # Outside any request (a background task, a test): a claim for this
+        # task's context from here on.
+        claim = _DenyClaim()
+        _request_deny_claim.set(claim)
+    if claim.taken:
+        return False
+    claim.taken = True
+    return True
+
+
+DenyCapVerdict = Literal["write", "write_capped", "drop"]
+
+
+def _deny_cap(key: str) -> DenyCapVerdict:
+    """The per-account deny cap (#3165): ``write`` under it; ``write_capped``
+    for the one marker row when it is first hit in a window; ``drop`` after.
+
+    The marker counts in the window and no second marker is written within a
+    window of the first, so any 60 s hold at most :data:`DENY_CAP_PER_WINDOW`
+    rows plus one marker.
+    """
+    now = time.monotonic()
+    if len(_deny_windows) >= _DENY_CAP_SWEEP_AT:
+        idle = [k for k, w in _deny_windows.items() if not w or now - w[-1] >= DENY_CAP_WINDOW_S]
+        for stale in idle:
+            _deny_windows.pop(stale, None)
+            _deny_capped_until.pop(stale, None)
+    window = _deny_windows.setdefault(key, deque())
+    while window and now - window[0] >= DENY_CAP_WINDOW_S:
+        window.popleft()
+    if len(window) < DENY_CAP_PER_WINDOW:
+        window.append(now)
+        return "write"
+    if _deny_capped_until.get(key, 0.0) <= now:
+        # One marker a window: it takes a place in the window, and no other
+        # marker is written until it has left it. Rows still go in as places
+        # free up; the rest is dropped.
+        window.append(now)
+        _deny_capped_until[key] = now + DENY_CAP_WINDOW_S
+        return "write_capped"
+    logger.debug("mae_deny_capped")
+    return "drop"
+
+
+def _gate_deny(
+    key: str, outcome: str, metadata: dict[str, Any] | None
+) -> tuple[bool, dict[str, Any] | None]:
+    """The claim and the cap of a deny row: ``(write?, the row's metadata)``.
+
+    The marker row gets ``deny_rows_capped``. Rows other than ``denied`` pass
+    unchanged.
+    """
+    if outcome != "denied":
+        return True, metadata
+    if not _claim_request_deny():
+        return False, metadata
+    verdict = _deny_cap(key)
+    if verdict == "drop":
+        return False, metadata
+    if verdict == "write_capped":
+        return True, {**(metadata or {}), "deny_rows_capped": True}
+    return True, metadata
 
 
 def dropped_row_count() -> int:
@@ -407,6 +538,11 @@ async def emit_memory_access_event(
             return
         _would_deny_emitted.set(seen | {key})
 
+    # #3165 (D6): one deny row per refused request, capped per agent.
+    write, metadata = _gate_deny(f"agent:{scope.agent_id}", outcome, metadata)
+    if not write:
+        return
+
     await _record_or_log_gap(
         workspace_id=workspace_id,
         user_id=user_id,
@@ -469,6 +605,12 @@ async def _emit_for_person(
     # for rows attributed to the caller (deny rows, D5) only.
     if workspace_id is None and not attribute_to_caller:
         return
+    # D6: one deny row per refused request, capped per account.
+    write, metadata = _gate_deny(
+        f"user:{user_id}", outcome, dict(extra_metadata) if extra_metadata else None
+    )
+    if not write:
+        return
 
     from api.correlation import get_correlation
 
@@ -504,9 +646,51 @@ async def _emit_for_person(
         result_count=result_count,
         latency_ms=latency_ms,
         query_hash=person_query_hash(user_id, query) if query else None,
-        event_metadata=dict(extra_metadata) if extra_metadata else None,
+        event_metadata=metadata,
         require_live_user=True,
     )
+
+
+async def emit_request_deny(
+    operation: str,
+    user_id: str | None,
+    *,
+    access: str,
+    memory_id: UUID | str | None = None,
+    context_id: UUID | str | None = None,
+) -> None:
+    """The deny row of a refused request, for agents and people (#3165, D6).
+
+    Written at the operation's raise or silent-return site. It holds only
+    what the caller named: ``requested_memory_id`` when a memory was named
+    (never the memory's context, which would come from the database),
+    otherwise ``requested_context_id``; plus ``access``. No reason is stored,
+    so a missing target and a refused one give the same row, attributed to
+    the caller's scope (D5). The first deny of a request claims it, so a
+    second call in the same request writes nothing. Never raises.
+    """
+    metadata: dict[str, Any] = {"access": access}
+    if memory_id is not None:
+        metadata["requested_memory_id"] = str(memory_id)
+    elif context_id is not None:
+        metadata["requested_context_id"] = str(context_id)
+    try:
+        await emit_memory_access_event(
+            operation=operation,
+            outcome="denied",
+            workspace_id=None,
+            user_id=user_id,
+            policy_decision="rbac_denied",
+            extra_metadata=metadata,
+            attribute_to_caller=True,
+        )
+    except Exception as exc:  # fail-open: a deny row never changes the answer
+        logger.error(
+            "memory_access_event_write_failed",
+            operation=operation,
+            outcome="denied",
+            error_type=type(exc).__name__,
+        )
 
 
 async def _record_or_log_gap(**kwargs: Any) -> None:

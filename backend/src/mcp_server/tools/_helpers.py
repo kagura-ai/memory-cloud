@@ -609,12 +609,25 @@ async def _resolve_context(
     from services.context_service import ContextService
     from utils.exceptions import AuthorizationError, NotFoundException
 
+    async def _record_deny() -> None:
+        # #3165 (D6): the refused write's one access-event row, the same for
+        # every refusal below (the reason stays on the log line): the context
+        # the caller named and the access. REST writes it in
+        # MemoryService._get_context_isolation_params, which an MCP write
+        # refused here never reaches. An agent's binding deny wrote its own
+        # row first; the request's claim makes this a no-op then.
+        if operation is not None:
+            from services.memory_access_event_writer import emit_request_deny
+
+            await emit_request_deny(operation, user_id, access="write", context_id=context_id)
+
     context_service = ContextService(db)
     try:
         # The slot gate runs below, after the key's workspace and the agent
         # binding confine the caller.
         context = await context_service.get_context(user_id, context_id, slot=None)
     except (NotFoundException, AuthorizationError) as e:
+        await _record_deny()
         raise _ContextNotFoundError(
             context_id, "Context not found or you don't have access to it."
         ) from e
@@ -641,6 +654,7 @@ async def _resolve_context(
             str(key_workspace_id),
             user_id,
         )
+        await _record_deny()
         raise _ContextNotFoundError(context_id, "Context not found or you don't have access to it.")
 
     # Issue #1275 (RFC-0002 P0-2): subtractive agent-binding WRITE gate for the
@@ -678,6 +692,7 @@ async def _resolve_context(
                 str(scope.agent_id),
                 user_id,
             )
+            await _record_deny()
             raise _ContextNotFoundError(
                 context_id, "Context not found or you don't have access to it."
             )
@@ -687,6 +702,7 @@ async def _resolve_context(
     if write_role is not None:
         refusal = await _check_viewer_permission(db, user_id, context.workspace_id, write_role)
         if refusal:
+            await _record_deny()
             raise _WriteRoleRefusedError(context_id, refusal)
 
     # #2918: the slot gate, after every confinement and authorization step.

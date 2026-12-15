@@ -603,6 +603,48 @@ class TestDenyCaptureEmission:
         assert kw.get("memory_id") is None
 
     @pytest.mark.asyncio
+    async def test_memory_hard_deny_writes_the_missing_memory_row(self):
+        """#3165 (D6): a hard deny of a named memory is the row a missing
+        memory writes: rbac_denied, the requested id and the access. The
+        memory's context and the filter cause would come from the database."""
+        ws, mid = uuid.uuid4(), uuid.uuid4()
+        (allowed, decision), emit, ctx = await self._evaluate(
+            _binding(can_read=True, allowed_memory_types=["note"]),
+            _scope(mode="enforce", workspace_id=ws),
+            ACCESS_READ,
+            operation="reference",
+            user_id="caller",
+            requested_memory_id=mid,
+            memory_type="time",
+            memory_source_type="manual",
+        )
+        assert (allowed, decision) == (False, DECISION_BINDING_DENIED)
+        emit.assert_awaited_once()
+        kw = emit.await_args.kwargs
+        assert kw["outcome"] == "denied"
+        assert kw["policy_decision"] == "rbac_denied"
+        assert kw["extra_metadata"] == {"access": ACCESS_READ, "requested_memory_id": str(mid)}
+        assert kw.get("context_id") is None and kw.get("memory_id") is None
+        assert str(ctx) not in repr(kw)
+
+    @pytest.mark.asyncio
+    async def test_memory_shadow_would_deny_keeps_its_shape(self):
+        mid = uuid.uuid4()
+        (_, decision), emit, ctx = await self._evaluate(
+            None,
+            _scope(mode="shadow", workspace_id=uuid.uuid4()),
+            ACCESS_READ,
+            operation="reference",
+            user_id="caller",
+            requested_memory_id=mid,
+        )
+        assert decision == DECISION_WOULD_DENY
+        kw = emit.await_args.kwargs
+        assert kw["policy_decision"] == DECISION_WOULD_DENY
+        assert kw["extra_metadata"]["requested_context_id"] == str(ctx)
+        assert kw["extra_metadata"]["requested_memory_id"] == str(mid)
+
+    @pytest.mark.asyncio
     async def test_agent_binding_permits_threads_audit_kwargs(self):
         from auth.agent_scope import set_agent_scope
         from services.agent_binding_service import agent_binding_permits
