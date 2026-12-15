@@ -113,6 +113,17 @@ def test_the_revision_installs_the_five_triggers_and_drops_them() -> None:
         assert f"DROP FUNCTION IF EXISTS {function}()" in (*f84.AUDIT_LOGS_DROP, *f84.HISTORY_DROP)
 
 
+def test_the_functions_pin_their_search_path() -> None:
+    """A session's temporary ``workspaces`` table (``pg_temp`` is searched first
+    for relations) must not answer the delete rule's lookup: the functions run
+    with a fixed path and the rule names the history's own schema."""
+    for sql in (f84.AUDIT_LOGS_GUARD_SQL, f84.HISTORY_GUARD_SQL, f84.HISTORY_DELETE_GUARD_SQL):
+        assert "SET search_path = pg_catalog, pg_temp" in sql
+    guard = f84.HISTORY_DELETE_GUARD_SQL
+    assert "FROM workspaces" not in guard
+    assert "%I.workspaces" in guard and "TG_TABLE_SCHEMA" in guard
+
+
 def test_upgrade_runs_offline_one_table_per_transaction() -> None:
     """Commit points before, between and after the two tables, and no read of
     the database (``alembic upgrade --sql`` works)."""

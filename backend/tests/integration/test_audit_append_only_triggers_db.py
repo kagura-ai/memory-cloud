@@ -302,6 +302,23 @@ async def test_a_recent_row_of_an_existing_workspace_is_refused_at_commit(
     assert await history_row(world.maker, event_id) is not None
 
 
+async def test_a_temporary_workspaces_table_does_not_hide_the_workspace(
+    world: AppendOnlyWorld, triggers: None
+) -> None:
+    """The rule looks the workspace up in the history's own schema with a fixed
+    search path. A session's temporary ``workspaces`` table (``pg_temp`` comes
+    first in the default path) lets no role with only DML rights delete a
+    recent row of a workspace that still exists."""
+    event_id = await world.history(await world.workspace())
+    async with world.maker() as db:
+        await db.execute(text("CREATE TEMP TABLE workspaces (id uuid) ON COMMIT DROP"))
+        await db.execute(delete(OperationHistory).where(OperationHistory.id == event_id))
+        with pytest.raises(IntegrityError) as error:
+            await db.commit()
+    assert sqlstate(error.value) == RESTRICT_VIOLATION
+    assert await history_row(world.maker, event_id) is not None
+
+
 async def test_a_soft_deleted_workspace_still_keeps_its_recent_rows(
     world: AppendOnlyWorld, triggers: None
 ) -> None:

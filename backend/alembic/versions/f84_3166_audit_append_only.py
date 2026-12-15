@@ -31,7 +31,13 @@
   the row's workspace still exists. Account erasure and user deletion delete a
   purged workspace's history before the workspace in one transaction; by
   commit the workspace is gone, so the statement order does not matter. The
-  retention purge deletes only rows older than its minimum of 30 days.
+  retention purge deletes only rows older than its minimum of 30 days. The
+  lookup names ``workspaces`` in the history's own schema (``TG_TABLE_SCHEMA``):
+  a session's temporary ``workspaces`` table, which an unqualified name would
+  find first, does not answer it.
+
+The three functions run with ``search_path = pg_catalog, pg_temp``, so no
+session path decides which function, operator or table they use.
 
 The floors are literals in the function bodies, never a setting: the
 retention settings' minimums sit one day above them
@@ -105,6 +111,8 @@ _NULL_ONLY = "\n               OR ".join(
     for c in sorted(AUDIT_LOGS_NULL_ONLY)
 )
 _HISTORY_CARVE_OUT = ", ".join(f"'{c}'" for c in (*HISTORY_ERASURE_COLUMNS, HISTORY_MEMBER_COLUMN))
+# No session path decides what the functions resolve; pg_temp named last.
+_FUNCTION_OPTIONS = "LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp"
 
 AUDIT_LOGS_GUARD_SQL = f"""
 CREATE OR REPLACE FUNCTION audit_logs_append_only() RETURNS trigger AS $$
@@ -130,7 +138,7 @@ BEGIN
     RAISE EXCEPTION 'audit_logs is append-only; % is not permitted', TG_OP
         USING ERRCODE = 'restrict_violation';
 END;
-$$ LANGUAGE plpgsql
+$$ {_FUNCTION_OPTIONS}
 """
 
 HISTORY_GUARD_SQL = f"""
@@ -150,20 +158,26 @@ BEGIN
     RAISE EXCEPTION 'workspace_operation_history is append-only; % is not permitted', TG_OP
         USING ERRCODE = 'restrict_violation';
 END;
-$$ LANGUAGE plpgsql
+$$ {_FUNCTION_OPTIONS}
 """
 
 HISTORY_DELETE_GUARD_SQL = f"""
 CREATE OR REPLACE FUNCTION workspace_operation_history_delete_guard() RETURNS trigger AS $$
+DECLARE
+    live boolean;
 BEGIN
-    -- runs at COMMIT: a purge has deleted the workspace row by then
-    IF EXISTS (SELECT 1 FROM workspaces w WHERE w.id = OLD.workspace_id) THEN
+    -- runs at COMMIT: a purge has deleted the workspace row by then. The
+    -- history's own schema, never a session's temporary workspaces table.
+    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I.workspaces w WHERE w.id = $1)',
+                   TG_TABLE_SCHEMA)
+        INTO live USING OLD.workspace_id;
+    IF live THEN
         RAISE EXCEPTION 'workspace_operation_history is append-only; a row newer than {HISTORY_FLOOR_DAYS} days may only be deleted with its workspace'
             USING ERRCODE = 'restrict_violation';
     END IF;
     RETURN NULL;
 END;
-$$ LANGUAGE plpgsql
+$$ {_FUNCTION_OPTIONS}
 """  # noqa: S608 - DDL from the module constants
 
 # (table, trigger) of every trigger this revision installs.
