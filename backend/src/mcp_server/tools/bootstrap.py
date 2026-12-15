@@ -19,7 +19,6 @@ import re
 import time
 from datetime import datetime, timedelta
 from functools import partial
-from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -36,7 +35,6 @@ from mcp_server.tools._helpers import (
     _resolve_context_for_read,
     _resolve_context_id,
     execute_with_timeout,
-    lane_row,
 )
 from utils.datetime import parse_iso8601_to_aware, to_naive_utc, utcnow
 from utils.response_budget import (
@@ -238,11 +236,6 @@ async def handle_bootstrap(
             # Read before any lane runs: the guardrails read and the lanes roll
             # the session back when they fail, which expires this instance.
             context_fields = _context_response_fields(context)
-            # #3165: the scalars the access-event row needs, read before a lane
-            # can expire the instance.
-            context_lane = SimpleNamespace(
-                id=context.id, workspace_id=context.workspace_id, is_private=context.is_private
-            )
             # #2800: the plan a targeted service notice is matched against is
             # that of the context's workspace, never the handler's
             # ``workspace_id`` (a session / OAuth / global-key caller's current
@@ -304,14 +297,19 @@ async def handle_bootstrap(
             # load_pinned row; upcoming and changes are covered by this one.
             from services.memory_access_event_writer import emit_read_success
 
+            # Scalars read before the lanes (a failed lane expires the context
+            # instance); the INSERT reads the context's privacy itself.
             counts = bootstrap_component_counts(envelope)
             await emit_read_success(
                 "bootstrap",
+                workspace_id=notice_workspace_id,
                 user_id=user_id,
+                context_id=context_id,
+                result_count=sum(counts.values()),
+                latency_ms=int((time.time() - start) * 1000),
                 outcome="partial" if envelope.get("degraded") else "success",
                 lane="session_bootstrap",
                 extra=counts,
-                **lane_row(context_lane, sum(counts.values()), start),
             )
             return [TextContent(type="text", text=_dumps(envelope))]
         except _ContextNotFoundError as e:
