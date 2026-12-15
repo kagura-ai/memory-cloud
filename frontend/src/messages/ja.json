@@ -1205,6 +1205,7 @@
       "password": "パスワード",
       "appearance": "表示",
       "emails": "メール",
+      "recentSignIns": "最近のログイン",
       "mcpNotices": "AI ツールでのお知らせ",
       "deletion": "アカウント削除",
       "workspaces": "ワークスペース管理"
@@ -1264,6 +1265,49 @@
       "failed": "設定を保存できませんでした。もう一度お試しください。",
       "stale": "ページを開いた後にこの設定が変更されました。内容を確認してもう一度お試しください。",
       "loadFailed": "メール設定を読み込めませんでした。"
+    },
+    "recentSignIns": {
+      "title": "最近のログイン",
+      "description": "過去 30 日間のあなたのアカウントへのログインを新しい順に、接続元のアドレスとブラウザとともに表示します。失敗した試行は 15 分ごとにまとめて表示します。心当たりのないものがあれば、パスワードを変更し、ログイン方法を確認してください。",
+      "loadFailed": "最近のログインを読み込めませんでした。",
+      "emptyTitle": "ログインの記録はありません",
+      "empty": "過去 30 日間のログインがここに表示されます。",
+      "showMore": "さらに表示",
+      "succeeded": "ログインしました。",
+      "succeededHeld": "ログインしました。先に 2 段階目の設定を求められました。",
+      "locked": "失敗が続いたため、ログインを数分間停止しました。",
+      "failed": "{count} 回失敗: {reason}",
+      "failedAtLeast": "{count} 回以上失敗: {reason}",
+      "from": "接続元 {ip} · {agent}",
+      "unknown": "不明",
+      "outcomes": {
+        "succeeded": "成功",
+        "failed": "失敗",
+        "locked": "停止"
+      },
+      "methods": {
+        "password": "パスワード",
+        "password_totp": "パスワードと認証アプリのコード",
+        "password_recovery_code": "パスワードとリカバリーコード",
+        "password_passkey": "パスワードとパスキー",
+        "passkey": "パスキー",
+        "google": "Google",
+        "github": "GitHub",
+        "device_flow": "デバイスでのログイン",
+        "email_signup": "メールでの登録",
+        "provider_link_confirm": "メールのリンクで確認",
+        "other": "その他"
+      },
+      "reasons": {
+        "invalid_credentials": "パスワードが違います",
+        "invalid_code": "コードが違うか使用済みです",
+        "invalid_passkey": "パスキーが受け付けられませんでした",
+        "password_changed": "ログイン中にパスワードが変更されました",
+        "cancelled": "キャンセルされました",
+        "denied": "デバイスが拒否されました",
+        "invalid_user_code": "デバイスのコードが不明か期限切れです",
+        "other": "受け付けられませんでした"
+      }
     },
     "mcpNotices": {
       "title": "AI ツールでのお知らせ",
