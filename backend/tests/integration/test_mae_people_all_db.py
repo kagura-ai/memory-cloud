@@ -21,7 +21,7 @@ import json
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -523,7 +523,10 @@ async def test_cross_context_recall_writes_one_row_per_context(
 
 @pytest.mark.parametrize("principal", PEOPLE, ids=[p[0] for p in PEOPLE])
 async def test_all_records_the_existing_operations_too(world: World, mark: int, principal):
-    """D3: reads and writes alike, on MCP and REST."""
+    """D3, the reads: recall, reference, load_pinned and list on MCP and REST.
+
+    The writes are driven for real in ``test_all_records_the_mcp_writes``.
+    """
     from services.memory_service import MemoryService
 
     kind, kw = principal
@@ -561,6 +564,81 @@ async def test_all_records_the_existing_operations_too(world: World, mark: int, 
         assert (op, "success", kind) in ops, ops
     assert len([o for o in ops if o[0] == "reference"]) == 2
     assert len([o for o in ops if o[0] == "list"]) == 2
+
+
+@pytest.mark.parametrize("principal", PEOPLE, ids=[p[0] for p in PEOPLE])
+async def test_all_records_the_mcp_writes(world: World, mark: int, principal) -> None:
+    """D3, the writes: a person's real MCP remember, update_memory, feedback
+    and forget each write one success row at ``all`` (none at ``denies``,
+    which the denies module covers), in the target's workspace and context,
+    with the person's principal type. Embeddings, vectors and quotas are
+    stubbed; the handlers, services and the writer run for real."""
+    from services.memory_service import MemoryService
+
+    kind, kw = principal
+    _as(kind, **kw)
+    ctx = str(world.ctx_a)
+    quota = MagicMock(
+        check_memory_quota=AsyncMock(return_value=(True, None)),
+        check_memories_per_day=AsyncMock(return_value=None),
+        reserve_memories_per_day=AsyncMock(return_value=None),
+        release_memories_per_day=AsyncMock(return_value=None),
+    )
+    with ExitStack() as stack:
+        _levels(stack, level="all")
+        for target, value in (
+            ("services.memory_service.process_pending_embedding", AsyncMock()),
+            (
+                "services.embedding_service.EmbeddingService",
+                MagicMock(return_value=MagicMock(embed=AsyncMock(return_value=[0.1]))),
+            ),
+            ("services.quota_service.QuotaService", MagicMock(return_value=quota)),
+            ("services.memory_service.add_memory_to_qdrant", AsyncMock()),
+            ("services.memory_service.delete_memory_from_qdrant", AsyncMock()),
+            ("services.content_chunk_writer.write_content_chunks", AsyncMock()),
+            ("db.qdrant.delete_points_from_qdrant", AsyncMock()),
+            ("db.qdrant.update_memory_payload_in_qdrant", AsyncMock()),
+            ("services.memory_service.update_memory_payload_in_qdrant", AsyncMock()),
+        ):
+            stack.enter_context(patch(target, new=value))
+        stack.enter_context(patch.object(MemoryService, "_delete_memory_point", new=AsyncMock()))
+        stack.enter_context(
+            patch.object(MemoryService, "_point_to_delete", new=AsyncMock(return_value=None))
+        )
+        written = await _mcp(
+            "remember",
+            {
+                "context_id": ctx,
+                "summary": f"Written at all {kind}",
+                "content": "x",
+                "type": "note",
+                "dedupe": "off",
+            },
+            world.owner,
+            world.ws,
+        )
+        assert written.get("status") == "success", written
+        mid = written["memory_id"]
+        for tool, args in (
+            ("update_memory", {"context_id": ctx, "memory_id": mid, "importance": 0.7}),
+            ("feedback", {"context_id": ctx, "memory_id": mid, "helpful": True}),
+            ("forget", {"context_id": ctx, "memory_id": mid}),
+        ):
+            body = await _mcp(tool, args, world.owner, world.ws)
+            assert body.get("status") == "success", (tool, body)
+    rows = await _rows(world, mark)
+    assert [r.operation for r in rows] == ["remember", "update", "feedback", "forget"], [
+        (r.operation, r.outcome) for r in rows
+    ]
+    for row in rows:
+        assert row.outcome == "success"
+        assert row.principal_type == kind
+        assert row.user_id == world.owner
+        assert row.agent_id is None
+        assert row.workspace_id == world.ws
+        assert row.context_id == world.ctx_a
+        assert row.memory_id == UUID(mid)
+        assert row.context_private is False
 
 
 @pytest.mark.parametrize("principal", PEOPLE, ids=[p[0] for p in PEOPLE])
