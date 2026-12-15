@@ -236,6 +236,14 @@ class MemoryAccessEvent(Base):
             "occurred_at",
             postgresql_where=text("agent_id IS NOT NULL"),
         ),
+        # #3165 (f85_3165): the readers' "who read context C" filter. Rows
+        # written without a context (refused requests) are left out.
+        Index(
+            "idx_mae_context_occurred",
+            "context_id",
+            "occurred_at",
+            postgresql_where=text("context_id IS NOT NULL"),
+        ),
         # #3165 (f86_3165): the account's rows, for the erasure UPDATE
         # ``WHERE user_id = :u`` and the readers' account filter once people
         # are recorded at ``all``.

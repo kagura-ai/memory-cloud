@@ -464,6 +464,71 @@ the share-key and public surfaces, which never set a person principal.
   increments `dropped_row_count()`; that line is the alert signal for lost rows. A durable
   marker in the same database would fail together with the write, so none is attempted.
 
+## Readers (#3165, normative)
+
+Two routes read this table, both through `services/memory_access_event_reader.py`, where
+their visibility rule and answered fields live. The operator export of #3166
+(`services/audit_envelope.py`, `services/audit_export.py`) does not use this module: it
+builds its access-event lines itself, with its own metadata allow-list
+(`models.memory_access_event.MAE_METADATA_KEYS`), no visibility rule, and `query_hash`
+included ([Audit trails](../ops/audit-trails.md#export)). A new reader that is not
+operator-only goes through this module or applies the same rules:
+
+- `GET /api/v1/workspaces/{workspace_id}/access-events`: an owner or admin of the
+  workspace, browser session only, no plan gate. Rows are filtered by the caller-attributed
+  `workspace_id` column (the rule of the CSO review below), then by the operation-history
+  rule for private contexts: a row is answered when it has no context; or its context
+  still belongs to this workspace and is shared or created by the reader (or an account
+  linked to the reader), and the row was not recorded private unless the reader created
+  the context; or its context no longer exists and the row was recorded as shared
+  (`context_private` false). A moved context's rows are hidden from the old workspace. A
+  purged private context's rows, and rows of a purged context written before
+  `context_private` existed, are hidden from every workspace reader, the context's
+  creator included (the creator is not recorded on the row).
+- `GET /api/v1/admin/access-events`: the system admin, every workspace (soft-deleted and
+  purged ones included), no visibility condition.
+
+What a row answers, on both routes:
+
+- `query_hash` is never answered; `has_query` says whether the row holds one. A workspace
+  admin could otherwise confirm a guessed query against a member's rows, and a system
+  admin one account at a time. The column is for operators only (SQL and the export).
+- `auth_session_ref`, `session_id` and `run_id` are not answered, the export's rule
+  (`ACCESS_EVENT_COLUMNS_LEFT_OUT`): the session ref links one person's rows and erasure
+  cannot reach a copy of it; the other two are client-supplied tokens. `auth_session_ref`
+  remains a filter, for an operator who computes the ref of a known session.
+- `event_metadata` passes the export's allow-list, `MAE_METADATA_KEYS` with the kind of
+  each value (`audit_envelope.filtered`); a test keeps the reader on that list. The
+  erasure marker (`{"redacted": "erased_subject"}`) is answered on both routes. The ids a
+  refused caller named (`requested_context_id`, `requested_memory_id`) are answered on the
+  system-admin route only, and `requested_context_id` is dropped whenever
+  `requested_memory_id` is present: agent rows written before #3165 stored the memory's
+  own context there, read from the database. On the workspace route the memory id lists
+  (`content_memory_ids`, `memory_ids`) are answered only on rows that have a context: a
+  row without one (a refused request, a shadow row-filter aggregate) can name memories of
+  a context the reader does not see. On a row with a context, each listed id is answered
+  only when its memory is, at read time, in the row's own context or in another context
+  the reader may see (in the workspace, shared or created by the reader or a linked
+  account): a cross-context recall records its first context but lists the content ids of
+  every context it read, and a context can turn private, or a memory move, after the row
+  was written. One query per page looks up the listed ids' memory rows (soft-deleted rows
+  included). An id with no memory row left is dropped from a `recall` row, whose context
+  cannot be established, and kept on the other writers' rows, which list memories of the
+  row's own context only. A list left empty is left out. The `memory_id` filter follows
+  the same rules, so a row is not found through an id it would not answer.
+- Every read needs a time window (`since` defaults to `until` minus 7 days, `until` to
+  now, at most 31 days) and runs under a 5 s transaction-local `statement_timeout` (503
+  `access_events_query_timeout`), because the `credential_id`, `client_id`,
+  `auth_session_ref` and metadata filters have no index of their own. `context_id` uses
+  `idx_mae_context_occurred` (revision `f85_3165`).
+- Each read writes one `audit_logs` row `access_events_read` (category `audit_read`),
+  committed before the answer: the non-personal filter values, the window, the page size
+  and the count, whether each of `user_id`, `credential_id`, `client_id` and
+  `auth_session_ref` was given, and `user_id_filter_hash`, a keyed hash of the `user_id`
+  filter (`HMAC("kagura-aer-user:v1:" + user_id)`, 32 hex characters) that the audit-log
+  read and the audit export do not answer. A read whose row cannot be stored answers an
+  error and no rows.
+
 ## Data-boundary classification + erasure lane (normative)
 
 **Erasure = pseudonymize-and-keep, wired in from day one, for every new table**
@@ -534,7 +599,9 @@ and the deny-attribution rule):
 - **The audit read surface (P1 fleet dashboard) MUST be workspace-scoped** — filtered by
   the caller-attributed `workspace_id` column — so the table never becomes a cross-tenant
   existence oracle in the read direction either. This is a standing requirement on any
-  future read/export surface over this table, including the P1 OTel export.
+  future read/export surface over this table, including the P1 OTel export. The readers
+  of #3165 meet it: the workspace route filters on that column and answers no requested
+  id; only the system admin reads across workspaces ("Readers" above).
 - **Deny-capture layer (deferred question, settled here): service-layer post-resolve
   capture in P0.** RFC-0002 left "MCP dispatch pre-resolve vs service post-resolve" to F3.
   Decision: capture denies at the same service-layer chokepoints as success events.

@@ -2831,11 +2831,44 @@ Some actions and what their three columns hold:
 | `member_api_key_provisioned`, `member_api_key_revoked` | the actor | the actor | `api_key:<public id>` | `workspace_id`, `target`, `via`, `key_prefix`; a mint `minted_key_prefix`, `expires_days`, `agent_id`; a revoke `revoked_key_prefix`, `self_revoke` |
 | `context_exported` | the caller | the caller | `context:<id>` | `workspace_id`, `memory_count`, `via` (`session`, `api_key` or `oauth_bearer`), `key_prefix` |
 | `audit_log_read` | the reader | the reader | `audit_logs` | see above |
+| `access_events_read` | the reader | the reader | `memory_access_events` (system admin) or `workspace:<id>` | see [Access events](#access-events) |
 | `audit_export_read` | the exporter (`cli:audit-export` for the CLI) | the exporter | `audit_export:<trail>` | `trail`, `workspace_id`, `categories`, `from`, `to` (the end actually exported), `cursor_given`, `max_rows`, `via`; written only for an export that wrote rows |
 
 - `old_value` and `new_value` are the stored values for `system_role_update`, `system_admin_promote`, `system_admin_demote`, `role_assign`, `workspace_slot_bonus_update` and `referral_grant_revoke` (roles and numbers) and for `agent_updated` and `agent_enforcement_widened` (the old and new agent status or enforcement mode), and `null` for every other action: their writers store nothing there or a keyed hash.
 - `metadata` holds the keys listed for the row's action that the row has, each as stored when it is a string, a number, a boolean or null (`plans`, `changed_fields`, `suspended_agent_ids`, `reowned_agent_ids`, `actions` and `categories` also a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none. `backend/src/services/audit_log_catalog.py` lists every action's keys; keys that hold free text, names, addresses or keyed hashes are never answered.
 - A row of an action no writer stores (a removed writer, a row written by hand) is not returned; asking for one with `action` is a `422`. Plan changes have their own read, `GET /api/v1/admin/plans/audit`.
+
+### Access events
+
+Issue #3165. Read-only: the rows of `memory_access_events` (who read, searched or changed which context and memory), newest first. What the table records and who reads it: [Audit trails](ops/audit-trails.md#memory_access_events).
+
+| Endpoint | Who | Purpose |
+|----------|-----|---------|
+| `GET /api/v1/workspaces/{workspace_id}/access-events` | An owner or admin of the workspace, browser session (an API key is refused). No plan gate. | The workspace's rows. A private context's rows only for its creator (and accounts linked to the creator); rows of a purged context only when recorded as shared. `403` for anyone else; `404` for an owner or admin of a soft-deleted workspace. |
+| `GET /api/v1/admin/access-events` | A system admin, as every system-admin route (`404` in `off`). | Every workspace's rows, soft-deleted and purged workspaces included. |
+
+Query parameters, all optional and combined with AND. A value outside these rules is a `422`:
+
+| Parameter | Meaning |
+|-----------|---------|
+| `since`, `until` | The window `[since, until)`, ISO 8601 with a zone (percent-encode the `+` of an offset as `%2B`). `until` defaults to now, `since` to `until` minus 7 days. At most 31 days; a value without a zone, or a window that would start before year 1, is refused. |
+| `limit` | 1 to 100 (default 50). |
+| `cursor` | The previous answer's `next_cursor` (at most 512 characters); send the same filters and window. |
+| `workspace_id` | System-admin route only: one workspace. |
+| `user_id` | 1-255 characters without a NUL, exact. |
+| `context_id`, `agent_id` | Exact. |
+| `memory_id` | The row's `memory_id`, or the memory in the row's `content_memory_ids` / `memory_ids` (the workspace route: on rows with a context, where the list would answer the id; the system-admin route also `requested_memory_id`). |
+| `credential_id`, `client_id`, `auth_session_ref` | Exact (`auth_session_ref`: 32 lowercase hex characters, a keyed hash of a browser session that an operator holding `AUDIT_HMAC_KEY` computes; no answer carries it). |
+| `principal_type` | `api_key`, `oauth` or `session`. |
+| `operation` | One of the table's operations (`recall`, `reference`, `remember`, `update`, `forget`, `load_pinned`, `bootstrap`, `feedback`, `explore`, `load_guardrails`, `list`, `changes_since`, `recall_upcoming`, `recall_nearby`, `export`). |
+| `outcome` | `success`, `denied`, `error` or `partial`. |
+| `surface` | `mcp` or `rest`. |
+
+The answer: `{"items": [...], "next_cursor": <string or null>, "since", "until"}` (`since` / `until` are the window read, UTC). An item: `{"id", "occurred_at", "workspace_id", "context_id", "memory_id", "user_id", "principal_type", "credential_id", "client_id", "api_key_prefix", "agent_id", "trace_id", "surface", "operation", "outcome", "policy_decision", "result_count", "latency_ms", "has_query", "metadata"}`, times in UTC with `Z`. `query_hash` is never answered: `has_query` says whether the row holds one. As in the [audit export](ops/audit-trails.md#export), `auth_session_ref`, `session_id` and `run_id` are not answered: the session ref links one person's rows and account erasure cannot reach a copy of it, the other two are client-supplied tokens. `metadata` holds the keys the export carries (`MAE_METADATA_KEYS` in `backend/src/models/memory_access_event.py`), each only when its value has the listed kind: `access`, `filter_kind`, `content_memory_ids`, `content_count`, `memory_ids`, `binding_row_filtered_count`, `would_deny_count`, `rollback_id`, and `redacted` (`"erased_subject"` on the rows of an erased account); on the system-admin route also `requested_memory_id`, or `requested_context_id` when no memory was named. On the workspace route a row without a context answers no memory id list, and a row with one answers only the listed ids whose memory is, at read time, in the row's context or another context the reader may see (a cross-context recall records its first context only); a `recall` row drops the id of a memory that no longer exists. The `memory_id` filter matches the lists by the same rule.
+
+A page that takes longer than 5 seconds answers `503` with `"error": "access_events_query_timeout"`: ask for a narrower window or more filters. The answer carries `Cache-Control: no-store`.
+
+Every read writes one `audit_logs` row `access_events_read` (category `audit_read`), committed before the answer; a read whose row cannot be stored answers an error and no rows. Its `metadata`: `workspace_id`, `context_id`, `memory_id`, `agent_id`, `operation`, `outcome`, `principal_type`, `surface`, `since`, `until`, `limit`, `cursor_set`, `count`, and `user_id_filter`, `credential_id_filter`, `client_id_filter`, `auth_session_ref_filter` (whether the filter was given, never its value). The row also stores `user_id_filter_hash`, a keyed hash of the `user_id` filter, which neither `GET /api/v1/admin/audit-logs` nor the audit export answers.
 
 ### Service notices over MCP
 

@@ -954,7 +954,9 @@ for _exc_cls in (
 # ============================================================================
 
 from api.routes import (  # noqa: E402
+    access_events,  # Issue #3165: a workspace's memory access events
     admin,
+    admin_access_events,  # Issue #3165: system-admin read of the access events
     admin_audit_logs,  # Issue #2835: admin read of the audit log
     admin_environment,  # Issue #2837: admin read of the effective environment settings
     admin_erasure_requests,  # Issue #2834: admin reads of erasure requests
@@ -1263,6 +1265,9 @@ app.include_router(observability.router, prefix="/api/v1")
 # Workspace connector setup route (Issue #851 - ai-worker connector provisioning)
 app.include_router(workspace_connectors.router, prefix="/api/v1")
 app.include_router(operation_history.router, prefix="/api/v1")
+# Issue #3165: memory access events, scoped by workspace / for the system admin
+app.include_router(access_events.router, prefix="/api/v1")
+app.include_router(admin_access_events.router, prefix="/api/v1")
 app.include_router(workers.router, prefix="/api/v1")
 app.include_router(worker_apps.router, prefix="/api/v1")
 # Issue #954: internal billing entitlement push. Mounted WITHOUT /api/v1 — it

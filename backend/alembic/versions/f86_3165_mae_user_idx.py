@@ -22,14 +22,14 @@ Re-runnable (``IF NOT EXISTS``; an INVALID leftover is dropped and built again).
 Downgrade drops the index.
 
 Revision ID: f86_3165_mae_user_idx
-Revises: f83_3166_ophist_time_idx
+Revises: f85_3165_mae_context_idx
 """
 
 from alembic import op
 from db.migration_helpers import check_downgrade_floors, commit_point, index_is_invalid
 
 revision: str = "f86_3165_mae_user_idx"
-down_revision: str | None = "f83_3166_ophist_time_idx"
+down_revision: str | None = "f85_3165_mae_context_idx"
 branch_labels: str | None = None
 depends_on: str | None = None
 

@@ -53,6 +53,7 @@ _DEFAULTABLE = {ACCOUNT, INTERNAL, SYSTEM_ADMIN}
 ROUTER_DEFAULTS: dict[str, str] = {
     # ---- the operator surface ---------------------------------------------
     "admin": SYSTEM_ADMIN,
+    "admin_access_events": SYSTEM_ADMIN,  # #3165
     "admin_audit_logs": SYSTEM_ADMIN,
     "admin_environment": SYSTEM_ADMIN,
     "admin_erasure_requests": SYSTEM_ADMIN,
