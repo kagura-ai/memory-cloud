@@ -193,13 +193,16 @@ def test_upgrade_installs_downgrade_drops_and_the_round_trip_repeats(engine) -> 
 
 
 def test_audit_logs_is_committed_while_the_history_waits(engine) -> None:
-    errors: list[BaseException] = []
+    errors: list[Exception] = []
 
     def _work() -> None:
+        # An Exception is reported by the main thread; anything else ends the
+        # thread through threading.excepthook (pytest reports it) and leaves
+        # the revision unapplied, which the final _state check catches.
         try:
             with _alembic_at_test_db(), _lock_timeout("20s"):
                 command.upgrade(_get_alembic_config(), F84_REV)
-        except BaseException as exc:  # reported by the main thread
+        except Exception as exc:
             errors.append(exc)
 
     with _history_written_by_another_transaction(engine):
