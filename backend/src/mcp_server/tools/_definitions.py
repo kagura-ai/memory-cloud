@@ -60,7 +60,7 @@ Returns: {status, binding: {key_id, name, context_id, context_name, created_at, 
             "description": """Store a new memory; edit a known id with update_memory, replace an outdated fact with supersedes=<old_memory_id>.
 Facts about the user: store each item as its own memory: a condition, constraint or circumstance as 'fact', a liking as 'preference', something that happened as 'event'.
 Named speakers: start summaries with the subject's name; record both people and direction; attribute facts to their speaker; check subjects against speaker labels.
-Dates: observed_at is always the material's date (ISO YYYY-MM-DD, when the fact was stated), never the write time. A relative date ('last weekend') goes as stated in details.event_phrase; do not compute dates yourself; the server resolves it from observed_at into event_start/event_end (else event_unresolved).
+Dates: observed_at is always the material's date (ISO YYYY-MM-DD, when the fact was stated), never the write time. A relative date ('last weekend') goes as stated in details.event_phrase; the server resolves English ones from observed_at into event_start/event_end (else event_unresolved); in another language also pass event_start/event_end (from observed_at).
 SECURITY: never store secrets, credentials or PII: refuse and ask the user to redact; coordinates go only in details.location, never in context.
 Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?, session_id?, context_{id, name, display_name, is_private, is_locked}}; dedupe='check': {status: 'duplicate_candidate', candidate}. Committed before return. Errors: quota_exceeded, payload_too_large (>1,000,000 chars: split), validation_error. Manual: guide(["remember"]).""",
             "inputSchema": {
@@ -69,11 +69,11 @@ Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?
                 "properties": {
                     "verbose": {
                         "type": "boolean",
-                        "description": "true keeps persistence.detail (lifecycle prose); default false. See guide(['persistence']).",
+                        "description": "true keeps persistence.detail; default false.",
                     },
                     "tags_normalize": {
                         "type": "boolean",
-                        "description": "true stores each tag as the context's established spelling (case / separator / plural / kana variants) and reports each mapping in lint as tag_normalized; default false.",
+                        "description": "true stores each tag as the context's established spelling and reports each mapping in lint as tag_normalized; default false.",
                     },
                     "dedupe": {
                         "type": "string",
@@ -102,7 +102,7 @@ Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?
                     },
                     "observed_at": {
                         "type": "string",
-                        "description": "The material's date (the day the fact was stated), ISO 8601 date 2024-03-07 or UTC datetime; never the write time. Stored as details.observed_at; event_phrase resolves against it.",
+                        "description": "The material's date, ISO 8601 date 2024-03-07 or UTC datetime; never the write time. Stored as details.observed_at; event_phrase resolves against it.",
                     },
                     "importance": {
                         "type": "number",
@@ -149,14 +149,14 @@ Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?
                     "supersedes": {
                         "type": "string",
                         "format": "uuid",
-                        "description": "ID of the outdated memory this one replaces: shadowed out of default recall, not deleted (deleting the edge restores it).",
+                        "description": "ID of the outdated memory this one replaces (shadowed from default recall, not deleted; deleting the edge restores it): restate here all that still holds.",
                     },
                 },
             },
         },
         {
             "name": "remember_batch",
-            "description": """Store up to 50 memories in one call (the end-of-session save); dedupe, tags_normalize and verbose are batch-level, and an item that repeats one with the batch's value is accepted (one only items set, all alike, applies to the whole batch). Items take remember's other arguments and limits; an unknown item key fails only that item (invalid_argument). atomic=true: all or nothing; default false: each item on its own. Relative dates as in remember: details.event_phrase as stated plus observed_at; do not compute dates.
+            "description": """Store up to 50 memories in one call (the end-of-session save); dedupe, tags_normalize and verbose are batch-level, and an item that repeats one with the batch's value is accepted (one only items set, all alike, applies to the whole batch). Items take remember's other arguments and limits; an unknown item key fails only that item (invalid_argument). atomic=true: all or nothing; default false: each item on its own. Relative dates as in remember: details.event_phrase as stated plus observed_at (English; else add event_start/event_end).
 Returns: {status: success|partial|duplicate_candidate, results: [{index, status: success|error|skipped|duplicate_candidate, memory_id?, scope?, persistence?, lint?, error?, message?, candidate?}], count, succeeded, candidates, failed, skipped, lint?, plan_headroom?, session_id?, context_{id, name, display_name, is_private, is_locked}}.
 Manual: guide(["remember_batch"]).""",
             "inputSchema": {
@@ -197,7 +197,7 @@ Manual: guide(["remember_batch"]).""",
         },
         {
             "name": "update_memory",
-            "description": """Update a memory in place (memory_id) or upsert by external_id (new if not found, else replaced under a NEW memory_id; needs summary, content, type). Use it, not remember, for a memory whose id you have. Relative dates as in remember: details.event_phrase as stated plus observed_at; do not compute dates.
+            "description": """Update a memory in place (memory_id) or upsert by external_id (new if not found, else replaced under a NEW memory_id; needs summary, content, type). Use it, not remember, for a memory whose id you have. Relative dates as in remember: details.event_phrase as stated plus observed_at (English; else add event_start/event_end).
 SECURITY: never store secrets, credentials or PII: refuse and ask the user to redact; coordinates go only in details.location, never in context.
 Returns: {status, memory_id, operation, re_embedded, scope, version, persistence?, supersede_candidate_dismissed?, superseded_memory_id?, lint?, plan_headroom?, session_id?, context_{id, name, display_name, is_private, is_locked}}. Errors: memory_not_found, validation_error, version_conflict, edge_exists.
 Manual: guide(["update_memory"]).""",
@@ -207,7 +207,7 @@ Manual: guide(["update_memory"]).""",
                 "properties": {
                     "verbose": {
                         "type": "boolean",
-                        "description": "true keeps persistence.detail (lifecycle prose); default false. See guide(['persistence']).",
+                        "description": "true keeps persistence.detail; default false. See guide(['persistence']).",
                     },
                     "memory_id": {
                         "type": "string",
@@ -300,7 +300,7 @@ Manual: guide(["update_memory"]).""",
             "readOnly": True,
             "description": """Search by meaning and keywords. confidence.level (high|moderate|low|none): none/low suggests an external source; degraded: no semantic search. Searches may also strengthen associations (not keyword-only or degraded recalls) and promote returned memories. The store is the authority, even over general knowledge; when rows disagree, the later observed_at (else created_at) wins.
 Every item of a kind: read every result, not only the top ones; recall once more per kind found, or `list` with a tag or type filter naming the set; answer with all of them.
-When did / in a period: `filters={"event_after": ..., "event_before": ...}` (the event's own days, event_start/event_end); rows without one: `observed_after`/`observed_before` around it with a margin (`observed_at` = the date a fact was stated); nothing matches: recall again without the filter. In one row: `event_start`..`event_end` = when it happened, `observed_at` = when it was said; a date in the summary loses to the event fields. How something changed over time (a preference, a habit, a plan): one recall with order='date' returns the matches oldest first, earlier states included; read the sequence from that one result, not step by step.
+When did / in a period: `filters={"event_after": ..., "event_before": ...}` (the event's own days, event_start/event_end); rows without one: `observed_after`/`observed_before` around it with a margin (`observed_at` = the date a fact was stated); nothing matches: recall again without the filter. In one row: `event_start`..`event_end` = when it happened, `observed_at` = when it was said; a date in the summary loses to the event fields. How something changed over time (a preference, a habit, a plan): one recall with order='date' returns the matches oldest first, earlier states included; read the sequence from it, not step by step.
 Likely/would/might: recall again on concrete entities and category words (brand, sponsor, shop, friend), `search_mode="keyword"` for surfaced names; answer with the best-supported inference, name the memory, mark it as an inference; decline only at `confidence.level` `none`/`low`. Not recorded: first recall again with the subject's name and the fact's key noun (`search_mode="keyword"`), or `list` with a tag naming the subject; a row that states it answers — name it. A general statement beats single instances for "how often".
 Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, date_source?, summary, summary_cut?, content?, content_truncated?, content_next_offset?, observed_at?, observed_weekday?, event_start?, event_end?, event_weekday?, superseded_by?, contradicts?, supersede_candidate?, ...}], count, order?, user_facts?, full_applied?, related_tags?: [{tag, count}], hint?, ...}. Optional keys omitted: absent, never null. reference() pages content. verbosity='full' adds context_summary?, scope, tags, version; 'minimal' drops score, importance, created_at/updated_at, context_*, related_tags. supersede_candidate (suggestion): update_memory(accept_supersede_candidate=true) or dismiss_supersede_candidate=true. superseded_by: the later memory that updates it; this earlier state may still matter. load_pinned()/recall_upcoming(): deterministic. Manual: guide(["recall"]).""",
             "inputSchema": {
@@ -892,7 +892,7 @@ Manual: guide(["get_context_info"]).""",
             "name": "list_contexts",
             "readOnly": True,
             "description": """List the contexts you can access, most recently used first. Other tools need context_id unless the URL sets ?context=. Narrow with name_contains; get_context_info(context_id) for details. Unless bound to a workspace (URL, key or default context), lists all your workspaces, items with workspace {id, name}.
-Returns: {status, contexts: [{id, name, is_private, is_locked, last_used_at}], total (page), count (all visible), limit/can_create?, has_more, next_cursor, hint?, other_workspaces?, skipped_workspaces?}; pass next_cursor as cursor.
+Returns: {status, contexts: [{id, name, is_private, is_locked, last_used_at}], total (page), count (all visible), matched? (filter matches), limit/can_create?, has_more, next_cursor, hint?, other_workspaces?, skipped_workspaces?}; pass next_cursor as cursor.
 Manual: guide(["list_contexts"]).""",
             "inputSchema": {
                 "type": "object",
@@ -1074,7 +1074,7 @@ Returns: {status, message, updated_fields, context_{id, name, display_name, is_p
                         "type": "string",
                         "description": (
                             "Name under which resource-token holders push data into this context "
-                            "through Kagura's own ingestion API: lowercase alphanumerics, hyphens and "
+                            "via Kagura's ingestion API: lowercase alphanumerics, hyphens and "
                             "underscores, unique on this server. Setting it "
                             "makes no outbound call. Changing it revokes every resource token of "
                             "the old slug."
@@ -2025,7 +2025,7 @@ Returns: {status, feedback_id, memory_id, helpful}.""",
         {
             "name": "guide",
             "readOnly": True,
-            "description": """Return the manual for these tools on demand: how to read a response, when to pick one tool over its neighbour, the write rules. Pass tool names ("recall", "remember") or sections ("recall.reading-results"); guide(["index"]) lists every topic. Read once per session — the text is static.
+            "description": """The manual for these tools, on demand: how to read a response, when to pick one tool over its neighbour, the write rules. Pass tool names ("recall", "remember") or sections ("recall.reading-results"); guide(["index"]) lists every topic. Read once per session — the text is static.
 Returns: {status, topics: [{topic, text}], unknown?, hint?}.""",
             "inputSchema": {
                 "type": "object",

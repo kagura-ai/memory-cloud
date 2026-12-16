@@ -80,24 +80,21 @@ _RETURNS_CONTEXT = "context_{id, name, display_name, is_private, is_locked}"
 GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     "remember": {
         _D: (
-            "d50d661b7776e999",
+            "7b031457bf9cccfc",
             "Store a new memory; to replace an outdated fact, pass supersedes=<old_memory_id>.\n"
             "People: start summaries with the subject's name; attribute each fact to the person "
             "who stated it.\n"
             "Dates: observed_at is always the material's date (ISO YYYY-MM-DD, when the fact was "
             "stated), never the write time. A relative date ('last weekend') goes as stated in "
-            "details.event_phrase; do not compute dates yourself; the server resolves it from "
-            "observed_at into event_start/event_end (else event_unresolved).\n"
+            "details.event_phrase; the server resolves English ones from observed_at into "
+            "event_start/event_end (else event_unresolved); in another language also pass "
+            "event_start/event_end (from observed_at).\n"
             "SECURITY: never store secrets, credentials or PII: refuse and ask the user to "
             "redact; coordinates go only in details.location, never in context.\n"
             "Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?, "
             f"session_id?, {_RETURNS_CONTEXT}}}; dedupe='check': {{status: "
             "'duplicate_candidate', candidate}. Committed before return. Errors: "
             "quota_exceeded, payload_too_large (>1,000,000 chars: split), validation_error.",
-        ),
-        _p("verbose"): (
-            "9f382958fc8406f3",
-            "true keeps persistence.detail (lifecycle prose); default false.",
         ),
         _p("summary"): (
             "18fdf32fa7e0d6fe",
@@ -126,21 +123,22 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "Target context UUID. Do NOT guess or fabricate IDs.",
         ),
         _p("supersedes"): (
-            "5ad0606121530c86",
-            "ID of the outdated memory this one replaces: shadowed out of default search "
-            "results, not deleted (deleting the edge restores it).",
+            "6d1b0dc00e1fcc42",
+            "ID of the outdated memory this one replaces (shadowed from default search "
+            "results, not deleted; deleting the edge restores it): restate here all that "
+            "still holds.",
         ),
     },
     "remember_batch": {
         _D: (
-            "752bd37f3feb1bf5",
+            "8a35d55fed633720",
             "Store up to 50 memories the user asks to keep in one call; dedupe, tags_normalize "
             "and verbose are batch-level, and an item that repeats one with the batch's value is "
             "accepted (one only items set, all alike, applies to the whole batch). Each item is "
             "one memory (fields under items); an unknown item key fails only that item "
             "(invalid_argument). atomic=true: all or nothing; default false: each item "
-            "on its own. Relative dates: details.event_phrase as stated plus observed_at; do not "
-            "compute dates.\n"
+            "on its own. Relative dates: details.event_phrase as stated plus observed_at "
+            "(English; else add event_start/event_end).\n"
             "Returns: {status: success|partial|duplicate_candidate, results: [{index, status: "
             "success|error|skipped|duplicate_candidate, memory_id?, scope?, persistence?, lint?, "
             "error?, message?, candidate?}], count, succeeded, candidates, failed, skipped, "
@@ -169,10 +167,11 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "update_memory": {
         _D: (
-            "59b0474f6bffecd0",
+            "6aebe9c27448d668",
             "Update a memory in place (memory_id) or upsert by external_id (new if not found, "
             "else replaced under a NEW memory_id; needs summary, content, type). Relative dates: "
-            "details.event_phrase as stated plus observed_at; do not compute dates.\n"
+            "details.event_phrase as stated plus observed_at (English; else add "
+            "event_start/event_end).\n"
             "SECURITY: never store secrets, credentials or PII: refuse and ask the user to "
             "redact; coordinates go only in details.location, never in context.\n"
             "Returns: {status, memory_id, operation, re_embedded, scope, version, persistence?, "
@@ -181,7 +180,7 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "version_conflict, edge_exists.",
         ),
         _p("verbose"): (
-            "9f382958fc8406f3",
+            "3998b5cf18eba82c",
             "true keeps persistence.detail (lifecycle prose); default false.",
         ),
         _p("memory_id"): (
@@ -203,7 +202,7 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "recall": {
         _D: (
-            "e6bc3da40f578a35",
+            "39b7b74cbd86c032",
             "Search by meaning and keywords. Read-only here: a search changes no memory and no "
             "association. confidence.level (high|moderate|low|none): none/low suggests an "
             "external source; degraded=true: no semantic search. The store is the authority, "
@@ -329,13 +328,14 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "list_contexts": {
         _D: (
-            "ef6afea83bb77953",
+            "4620743c016eee72",
             "List the contexts you can access as a name→id directory (the id is the "
             "context_id argument; the URL's ?context= sets a default), most recently used "
             "first. Narrow with name_contains. A connection not bound to a workspace lists "
             "every workspace of yours; items then carry workspace.\n"
             "Returns: {status, contexts: [{id, name, is_private, is_locked, last_used_at, "
-            "workspace?: {id, name}}], total (page), count (all visible), limit/can_create?, "
+            "workspace?: {id, name}}], total (page), count (all visible), matched? (filter "
+            "matches), limit/can_create?, "
             "has_more, next_cursor, hint?, other_workspaces?, skipped_workspaces?}; pass "
             "next_cursor as cursor for the next page.",
         ),
