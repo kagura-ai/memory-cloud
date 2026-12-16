@@ -507,6 +507,97 @@ async def test_a_row_left_in_another_context_is_snapshotted_and_put_back(db_sess
     assert (edge.edge_type, edge.origin, edge.weight) == ("neural_association", "hebbian", 0.3)
 
 
+# ------------------------------------------------- target already replaced (#3210)
+
+
+@pytest.mark.asyncio
+async def test_an_older_memory_another_memory_supersedes_is_left_alone(db_session):
+    """#3210: a second superseder would leave two current versions; the
+    suggestion stays so reads still show it (with the successor named)."""
+    db = db_session
+    s = await scope(db)
+    newer, older = await verified_pair(db, s, created_at=_base())
+    stored = dict(newer.supersede_candidate)
+    successor = memory(s, created_at=_base() + timedelta(hours=1))
+    db.add(successor)
+    await db.flush()
+    await add_edge(db, s, successor, older, origin="declared")
+    report = await new_report(db, s, utcnow() - timedelta(hours=1))
+
+    _, result = await run_phase(db, s, report)
+
+    assert result.details["applied"] == 0
+    assert result.details["no_action_reasons"] == {"target_superseded": 1}
+    assert await edge_row(db, s.owner, newer.id, older.id) is None
+    assert await apply_actions(db, report.id) == []
+    _, _, value = await candidate_column(db, newer.id)
+    assert value == stored
+
+
+@pytest.mark.asyncio
+async def test_the_pairs_own_edge_reason_is_counted_before_target_superseded(db_session):
+    db = db_session
+    s = await scope(db)
+    newer, older = await verified_pair(db, s, created_at=_base())
+    successor = memory(s, created_at=_base() + timedelta(hours=1))
+    db.add(successor)
+    await db.flush()
+    await add_edge(db, s, successor, older, origin="declared")
+    await add_edge(db, s, older, newer, "contradicts", origin="declared")
+    report = await new_report(db, s, utcnow() - timedelta(hours=1))
+
+    _, result = await run_phase(db, s, report)
+
+    assert result.details["no_action_reasons"] == {"contradicts": 1}
+
+
+@pytest.mark.asyncio
+async def test_two_carriers_naming_one_memory_in_one_run_link_only_the_first(db_session):
+    """The page read sees no superseder; the locked re-check sees the link the
+    run just wrote for the first carrier."""
+    db = db_session
+    s = await scope(db)
+    first, older = await verified_pair(db, s, created_at=_base())
+    second_summary, second_content = "the office moved to floor 7", "floor 7 since winter"
+    second = memory(
+        s,
+        summary=second_summary,
+        content=second_content,
+        created_at=_base() + timedelta(minutes=5),
+        supersede_candidate=verified_candidate(
+            older, newer_summary=second_summary, newer_content=second_content
+        ),
+    )
+    db.add(second)
+    await db.flush()
+    report = await new_report(db, s, utcnow() - timedelta(hours=1))
+
+    _, result = await run_phase(db, s, report)
+
+    assert result.details["applied"] == 1
+    assert result.details["no_action_reasons"] == {"target_superseded": 1}
+    assert await edge_row(db, s.owner, first.id, older.id) is not None
+    assert await edge_row(db, s.owner, second.id, older.id) is None
+    _, _, value = await candidate_column(db, second.id)
+    assert value is not None and value["memory_id"] == str(older.id)
+
+
+@pytest.mark.asyncio
+async def test_a_superseder_deleted_since_does_not_refuse(db_session):
+    db = db_session
+    s = await scope(db)
+    newer, older = await verified_pair(db, s, created_at=_base())
+    gone = memory(s, created_at=_base() + timedelta(hours=1), deleted_at=utcnow())
+    db.add(gone)
+    await db.flush()
+    await add_edge(db, s, gone, older, origin="declared")
+    report = await new_report(db, s, utcnow() - timedelta(hours=1))
+
+    _, result = await run_phase(db, s, report)
+
+    assert result.details["applied"] == 1
+
+
 # ---------------------------------------------------------- judged heads
 
 

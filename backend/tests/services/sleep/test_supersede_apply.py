@@ -35,6 +35,15 @@ T0 = datetime(2026, 1, 1)
 REPORT_ID = UUID("6d0c9a52-63cf-4c0e-9a3b-3f0b8f9a0003")
 
 
+@pytest.fixture(autouse=True)
+def _no_successors():
+    """#3210: the successor read is Postgres' (test_3020_sleep_supersede_apply_db)."""
+    with patch(
+        "services.sleep.supersede_apply.target_successors", AsyncMock(return_value={})
+    ) as successors:
+        yield successors
+
+
 def _record(older, new_summary, new_head, *, verdict="supersedes", confidence=0.9):
     return verification_record(
         verdict,

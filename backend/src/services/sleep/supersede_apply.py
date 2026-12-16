@@ -20,7 +20,10 @@ read by the same ``read_text_edit_times``: the later of creation and the last
 logged text edit, #3019, walked from a context-merge copy's carried edit
 time, #3051; a pair the revision log cannot order is left alone), with no
 ``supersedes`` or ``contradicts`` edge on the pair (either direction, any
-author) and no declared edge of the run user from the newer to the older. A dismissed,
+author), no declared edge of the run user from the newer to the older, and
+no other live memory already superseding the older one (#3210,
+``services.supersede_successor``: a second superseder would leave two
+current versions; the suggestion is kept, so reads still show it). A dismissed,
 ``parallel``, ``unclear``, unverified or stale suggestion is never applied,
 and neither is one a rollback restored (``SLEEP_APPLY_REVERTED_KEY``).
 
@@ -75,6 +78,7 @@ from services.sleep.pair_write import (
     write_sleep_supersedes_edge,
 )
 from services.sleep.reporter import PhaseResult, SleepBudget, SleepReporter, phase_outcome
+from services.supersede_successor import target_successors
 from services.supersede_verify import (
     CONTENT_HEAD_CHARS,
     SUMMARY_CHARS,
@@ -110,6 +114,9 @@ REASON_OLDER_PAST_JUDGED_HEAD = "older_past_judged_head"
 REASON_ALREADY_LINKED = "already_linked"
 REASON_CONTRADICTS = "contradicts"
 REASON_DECLARED_EDGE_CONFLICT = "declared_edge_conflict"
+# #3210: another live memory already supersedes the older one; a second
+# superseder would leave two current versions. The suggestion is kept.
+REASON_TARGET_SUPERSEDED = "target_superseded"
 REASON_CHANGED_SINCE_READ = "changed_since_read"
 REASON_WRITE_FAILED = "write_failed"
 
@@ -264,6 +271,15 @@ class SupersedeApplyPhase:
             {tid for tid in targets_of.values() if tid is not None}, eligible, exempt
         )
         edges = await self._read_pair_edges({row.id for row in carriers} | set(targets))
+        # #3210: one read for the page; decided again under the row locks.
+        replaced = await target_successors(
+            self.db,
+            {
+                carrier_id: target_id
+                for carrier_id, target_id in targets_of.items()
+                if target_id is not None and target_id in targets
+            },
+        )
         await self._load_text_edit_times([*carriers, *targets.values()])
 
         reasons: dict[str, int] = {}
@@ -274,7 +290,14 @@ class SupersedeApplyPhase:
             target_id = targets_of[carrier.id]
             target = targets.get(target_id) if target_id is not None else None
             reason = await self._refusal(
-                carrier, candidate, target_id, target, edges, user_id=user_id, floor=floor
+                carrier,
+                candidate,
+                target_id,
+                target,
+                edges,
+                user_id=user_id,
+                floor=floor,
+                target_replaced=carrier.id in replaced,
             )
             if reason is None and target is not None:
                 try:
@@ -496,8 +519,13 @@ class SupersedeApplyPhase:
         *,
         user_id: str,
         floor: float,
+        target_replaced: bool = False,
     ) -> str | None:
-        """The rules on the values read, in order; None when the pair may be written."""
+        """The rules on the values read, in order; None when the pair may be written.
+
+        ``target_replaced`` (#3210): another live memory already supersedes
+        the older one, counted after the pair's own edge reasons.
+        """
         if target_id is None:
             return REASON_MALFORMED
         if not is_verified(candidate, min_confidence=floor):
@@ -517,7 +545,10 @@ class SupersedeApplyPhase:
             return REASON_VERDICT_STALE
         if _past_judged_head(target):
             return REASON_OLDER_PAST_JUDGED_HEAD
-        return _edge_refusal(edges, user_id=user_id, newer_id=carrier.id, older_id=target.id)
+        edge_reason = _edge_refusal(edges, user_id=user_id, newer_id=carrier.id, older_id=target.id)
+        if edge_reason is not None:
+            return edge_reason
+        return REASON_TARGET_SUPERSEDED if target_replaced else None
 
     async def _apply_pair(
         self,
@@ -575,6 +606,10 @@ class SupersedeApplyPhase:
             )
             if edge_reason is not None:
                 raise _PairRefused(edge_reason)
+            # #3210: under the older row's lock, so a link this run (another
+            # carrier naming the same memory) or an accept since the read is seen.
+            if carrier.id in await target_successors(self.db, {carrier.id: target.id}):
+                raise _PairRefused(REASON_TARGET_SUPERSEDED)
 
             prior_edge, edge = await write_sleep_supersedes_edge(
                 self.edge_repo,
