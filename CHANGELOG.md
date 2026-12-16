@@ -4,6 +4,31 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.207.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.207.0) — 2026-12-16
+
+Replacing one of two duplicate memories no longer leaves the old fact looking current, and the guide says what clients had to guess.
+
+### Added
+- `remember(supersedes=...)` lists the memories that still read as current for the fact just replaced, as `supersede_sibling` lint entries (at most five, with the call that resolves each). Nothing is replaced automatically ([#3210](https://github.com/kagura-ai/memory-cloud/issues/3210)).
+- A `supersede_candidate` on `recall` and `reference` says when its target is already replaced: `target_superseded_by` names the current memory, or `already_current` says that this memory is the current one ([#3210](https://github.com/kagura-ai/memory-cloud/issues/3210)).
+- `list_contexts(name_contains=...)` returns `matched`, the number of contexts the filter matches ([#3211](https://github.com/kagura-ai/memory-cloud/issues/3211)).
+
+### Fixed
+- **Accepting a suggestion could put an old fact back on top** ([#3210](https://github.com/kagura-ai/memory-cloud/issues/3210)). When A was already superseded by B, accepting the suggestion on A', a copy of A, made A' a second current version. The accept is now refused and names the current memory; Sleep skips such a pair.
+- **A force-erase's audit row could keep the id of an admin erased during the run** ([#3206](https://github.com/kagura-ai/memory-cloud/issues/3206)). The row now carries that admin's erasure pseudonym, whichever erasure finishes first.
+- **`recall(order="date")` ignored the time of day** ([#3212](https://github.com/kagura-ai/memory-cloud/issues/3212)). Rows sort by their full time, then `created_at`, then id. A date without a time counts as 00:00 UTC of that day.
+- **The short-summary hint fired on nearly every Japanese summary** ([#3215](https://github.com/kagura-ai/memory-cloud/issues/3215)). A kana or CJK ideograph now counts as two characters, for the long-summary hint too.
+
+### Changed
+- `update_memory(accept_supersede_candidate=true)` and the REST equivalent answer `target_superseded` (409 on REST) for a target that is already replaced, and the retryable `supersede_target_busy` while another write holds it ([#3210](https://github.com/kagura-ai/memory-cloud/issues/3210)).
+- The guide and the tool descriptions say that a superseding memory must restate what still holds, that event phrases resolve in English only (pass the dates too in another language), that `score` is the value before re-ranking, and what can bring a forgotten memory back ([#3211](https://github.com/kagura-ai/memory-cloud/issues/3211)).
+
+### Notes
+- No migration, no new environment variables.
+- Optional, once after the deploy: `python -m src.cli.reprocess_erasures --all` (dry run), then `--all --apply --yes` if it reports rows. It rewrites the id of an admin erased earlier in the audit rows of erasures they started.
+- Memories that already have two superseders are not changed by the upgrade. A new write with `supersedes` on the same memory lists them.
+- A rollback to v0.206.0 is safe: no schema change.
+
 ## [v0.206.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.206.0) — 2026-12-16
 
 Concurrent first recalls on a new context no longer fail, admin writes no longer keep the raw identity of an admin erased mid-request, and the sign-in log lines carry no email addresses.
