@@ -69,6 +69,10 @@ export interface SupersedeCandidate {
   // Absent on an older backend or when the evaluation failed — the UI then
   // keeps the action enabled and the server decides on click.
   acceptance?: SupersedeAcceptance | null;
+  // #3210: the current memory (head of the chain) that already replaced the
+  // suggested one, when the caller may see it. Set whatever `acceptance` says
+  // (a viewer sees it too); absent when the suggested memory is current.
+  target_superseded_by?: string | null;
 }
 
 // #2427 mirror of backend `SupersedeAcceptance`. `reason` is set only when
@@ -78,10 +82,13 @@ export interface SupersedeCandidate {
 // kept by the memory's author since #2614), reported before it. #2614:
 // `not_writable` also covers a guardrail carrier (`details.tool_trigger`)
 // the caller may not edit — below context editor, or an agent credential.
+// #3210: `target_superseded` — another memory already replaced the suggested
+// one, so accepting would leave two current versions.
 export type SupersedeAcceptanceReason =
   | "not_writable"
   | "not_owner"
   | "newer_candidate"
+  | "target_superseded"
   | "edge_exists";
 
 export interface SupersedeAcceptance {

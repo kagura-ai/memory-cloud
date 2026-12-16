@@ -127,6 +127,8 @@ export function MemoryDetailDialog({
         return t("supersede.unavailable.newerCandidate");
       case "edge_exists":
         return t("supersede.unavailable.edgeExists");
+      case "target_superseded":
+        return t("supersede.unavailable.targetSuperseded");
       case "not_owner":
       default:
         // An unknown reason from a newer backend reads as the coarsest one.
@@ -399,6 +401,23 @@ export function MemoryDetailDialog({
                         })}
                       </code>
                     </button>
+                    {/* #3210: the suggested memory is already replaced; the
+                      current one is the memory to compare this one with. */}
+                    {supersedeCandidate.target_superseded_by &&
+                      onOpenLinkedMemory && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            onOpenLinkedMemory(
+                              supersedeCandidate.target_superseded_by as string,
+                            )
+                          }
+                        >
+                          {t("supersede.openSuccessor")}
+                        </Button>
+                      )}
                     <div className="flex flex-col items-end gap-1">
                       {/* #2427: disabled, not hidden, when the server says the
                         caller may not accept it; the reason is inline text

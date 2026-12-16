@@ -508,6 +508,45 @@ describe("MemoryDetailDialog — supersede acceptance (#2427)", () => {
     expect(onAccept).not.toHaveBeenCalled();
   });
 
+  // #3210: the suggested memory is already replaced by another one.
+  it("explains a replaced candidate and opens the current memory", () => {
+    const successor = "77777777-7777-7777-7777-777777777777";
+    const onOpen = vi.fn();
+    const onAccept = renderWith(
+      makeCandidate({
+        acceptance: { allowed: false, reason: "target_superseded" },
+        target_superseded_by: successor,
+      }),
+      { onOpenLinkedMemory: onOpen },
+    );
+
+    expect(confirm()).toBeDisabled();
+    const reason = screen.getByText("supersede.unavailable.targetSuperseded");
+    expect(confirm()).toHaveAttribute("aria-describedby", reason.id);
+    fireEvent.click(confirm());
+    expect(onAccept).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "supersede.openSuccessor" }),
+    );
+    expect(onOpen).toHaveBeenCalledWith(successor);
+  });
+
+  it("offers no successor button when the successor is not named", () => {
+    renderWith(
+      makeCandidate({
+        acceptance: { allowed: false, reason: "target_superseded" },
+      }),
+      { onOpenLinkedMemory: vi.fn() },
+    );
+
+    expect(
+      screen.getByText("supersede.unavailable.targetSuperseded"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "supersede.openSuccessor" }),
+    ).toBeNull();
+  });
+
   it("keeps today's behaviour when the server sends no acceptance", () => {
     const onAccept = renderWith(makeCandidate());
 

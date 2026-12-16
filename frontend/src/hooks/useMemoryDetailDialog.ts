@@ -57,9 +57,10 @@ function linkedRefsFromMemoryReference(ref: MemoryReference): LinkedRefsState {
 // error) rather than as a toast. `description` carries the server's text only
 // for an unmapped failure. `blocksRetry` (a 409: another declared edge links
 // the pair — one declared after the memory was read, since one already there
-// is `acceptance.reason === "edge_exists"`, #2518) keeps the action disabled
+// is `acceptance.reason === "edge_exists"`, #2518; or #3210 a memory
+// replaced the suggested one since it was read) keeps the action disabled
 // until the dialog shows another memory, so the click cannot repeat the
-// conflict.
+// conflict. A busy target (#3210, `supersede_target_busy`) does not block.
 export interface SupersedeError {
   title: string;
   description?: string;
@@ -407,8 +408,16 @@ export function useMemoryDetailDialog(
         // 422 an accept the server refused (no live suggestion, not the
         // caller's own, a newer candidate). Each re-reads the memory first,
         // so the message and the block follow the server's current answer.
+        // #3210: a 409 is told apart by `details.reason`: the suggested
+        // memory already replaced (`target_superseded`, blocks like the edge
+        // conflict) or held by another request (`supersede_target_busy`,
+        // retryable: nothing to re-read).
         const status = err instanceof ApiError ? err.status : undefined;
-        if (
+        const reason =
+          err instanceof ApiError ? err.details?.reason : undefined;
+        if (status === 409 && reason === "supersede_target_busy") {
+          setSupersedeError({ title: tDetail("supersede.acceptFailed") });
+        } else if (
           status === 403 ||
           status === 404 ||
           status === 409 ||
@@ -418,7 +427,9 @@ export function useMemoryDetailDialog(
           const refreshed = await refreshHydrated(sourceId, generation);
           if (refreshed.stale) return;
           let title: string;
-          if (status === 409) {
+          if (status === 409 && reason === "target_superseded") {
+            title = tDetail("supersede.errors.targetSuperseded");
+          } else if (status === 409) {
             title = tDetail("supersede.errors.conflict");
           } else if (
             status !== 403 &&
