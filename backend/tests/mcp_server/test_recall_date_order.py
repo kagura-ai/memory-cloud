@@ -467,3 +467,17 @@ def test_a_legacy_observed_value_with_its_day_sorts_at_the_start_of_it():
     row.observed_at = "2026-08-15 around noon"
     instant, _, _ = date_sort_key(row)
     assert instant == datetime(2026, 8, 15, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "observed_at",
+    ["2026-08-15T24:00:00Z", "2026-08-15T10:61:00Z", "2026-08-15T23:59:60Z"],
+)
+def test_a_stored_form_with_an_invalid_time_sorts_at_the_start_of_its_day(observed_at):
+    # Matches the stored-form regex but is no valid time (legacy data): the
+    # day is valid, so it stays an "observed" row, sorted at 00:00 that day.
+    row = _memory(_day(9, 1))
+    row.observed_at = observed_at
+    assert row_date(row) == ("2026-08-15", "observed")
+    instant, _, _ = date_sort_key(row)
+    assert instant == datetime(2026, 8, 15, tzinfo=UTC)
