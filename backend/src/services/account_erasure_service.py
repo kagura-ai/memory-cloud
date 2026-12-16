@@ -209,6 +209,7 @@ from services.erasure_details import (
     subject_memory_ids,
     sync_restored_payloads,
 )
+from services.erasure_write_guard import hold_recorded_account
 from services.force_transfer_erasure import erase_force_transfer_requests, subject_ids
 from services.oauth_grant_revocation import revoke_oauth_grants
 from services.system_admin_service import SystemAdminService
@@ -3667,9 +3668,16 @@ class AccountErasureService:
         # decided by comparing with the subject, not by `is_self_service`
         # (an admin request the subject started themselves is the subject's
         # sub too). Another admin's id is audit-trail evidence and stays.
-        initiated_by_value = (
-            user_pseudonym if request.initiated_by == request.user_id else request.initiated_by
-        )
+        # #3206: while that admin's account stays. The filing locked them
+        # (#3198), but this transaction is a later one: the first lock here
+        # holds their user row to the commit (every step before committed,
+        # so it holds nothing else), or gives their erasure pseudonym when
+        # that erasure committed since. An erasure that comes later waits
+        # for this commit and rewrites the key.
+        if request.initiated_by == request.user_id:
+            initiated_by_value = user_pseudonym
+        else:
+            initiated_by_value = await hold_recorded_account(self.db, request.initiated_by)
         self.db.add(
             AuditLog(
                 user_email=email_pseudonym,

@@ -1285,10 +1285,12 @@ def test_held_at_excludes_another_holders_interval_closed_at_both_ends() -> None
 # Metadata keys the audit writers fill with an account id (#3163): the
 # referral revoke, the role and slot-bonus updates (``actor_user_id``), the
 # creator-transfer CLI, the dual-control force transfer, the context restore
-# (the deleting member) and the on-behalf-of agent bootstrap.
+# (the deleting member), the on-behalf-of agent bootstrap and the admin who
+# filed an account erasure (#3206).
 @pytest.mark.parametrize(
     "key",
     [
+        "initiated_by",
         "actor_user_id",
         "referrer_user_id",
         "referred_user_id",
