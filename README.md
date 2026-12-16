@@ -19,7 +19,7 @@
 
 <p align="center">
   <a href="https://chatgpt.com/plugins/plugin_asdk_app_6adacc9eaf5481919a85fad2aaa7aade"><strong>Open in ChatGPT</strong></a> ·
-  <a href="https://www.kagura-ai.com/waitlist/"><strong>Request a cloud invite</strong></a> ·
+  <a href="https://www.kagura-ai.com/en/#start"><strong>Start the cloud for free</strong></a> ·
   <a href="#quick-start"><strong>Self-host</strong></a> ·
   <a href="docs/benchmarks.md">Benchmarks</a> ·
   <a href="docs/README.md">Documentation</a>
@@ -65,7 +65,7 @@ It works with **ChatGPT, Claude, Codex, Cursor, Gemini, Muse, Grok, and Microsof
 
 | | Start here | What you need |
 |---|---|---|
-| **Hosted Kagura AI** | [Request an invite](https://www.kagura-ai.com/waitlist/) · [Connect your AI client](https://www.kagura-ai.com/help/connect/) | An invited account and a compatible AI client. Cloud registration is currently invite-only. |
+| **Hosted Kagura AI** | [Start for free](https://www.kagura-ai.com/en/#start) · [Connect your AI client](https://www.kagura-ai.com/help/connect/) | An account and a compatible AI client. Anyone can sign up and start with the free Trial; no invite is needed. |
 | **Self-hosted Memory Cloud** | Run the setup below | Docker Compose, Python 3.11+, Bash, and an embedding provider. |
 
 ### Supported platforms

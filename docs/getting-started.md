@@ -1,6 +1,6 @@
 # Getting Started
 
-Set up a local Memory Cloud server, connect an AI client, and save your first memory. For the hosted service, use the [cloud connection guide](https://www.kagura-ai.com/help/connect/); registration is currently invite-only via the [waitlist](https://www.kagura-ai.com/waitlist/).
+Set up a local Memory Cloud server, connect an AI client, and save your first memory. For the hosted service, use the [cloud connection guide](https://www.kagura-ai.com/help/connect/); anyone can [sign up](https://www.kagura-ai.com/en/#start) and start with the free Trial, no invite needed.
 
 ## Prerequisites
 
