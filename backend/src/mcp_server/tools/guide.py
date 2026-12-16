@@ -140,7 +140,8 @@ GUIDE_TOPICS: dict[str, str] = {
         "update_memory(dismiss_supersede_candidate=true). The reply's lint lists, as "
         "supersede_sibling {subject, summary, hint}, memories that still read as current "
         "for the old fact (a paraphrase whose suggestion names it, another memory "
-        "that also supersedes it, or the memory the old one's own suggestion names): "
+        "that also supersedes it, or the memory the old one's own suggestion names; "
+        "one replaced since is named by the head of its chain): "
         "link one with create_edge(edge_type='supersedes') "
         "or dismiss its suggestion; nothing is changed for them."
     ),

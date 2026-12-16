@@ -4800,9 +4800,14 @@ class MemoryService:
         on a read (``_resolve_supersede_candidates``: parallel verdicts,
         dismissals and sub-threshold pairs drop out). X is hidden once
         replaced, so its own suggestion is never shown on a read; this is the
-        one place it is. The agent binding's row filter holds them. A
-        paraphrase still being embedded has no suggestion yet and is missed;
-        the read side reports it later.
+        one place it is. A superseder of X or a suggestion's target that was
+        itself replaced since is followed to the head of its chain
+        (:func:`services.supersede_successor.superseder_heads`, the new
+        memory's edge left out): the fact was updated before, and the head is
+        what still reads as current, as the read side's
+        ``target_superseded_by`` names it. The agent binding's row filter
+        holds them. A paraphrase still being embedded has no suggestion yet
+        and is missed; the read side reports it later.
 
         Fail-open in a savepoint: the memory is stored either way, so a failed
         lookup returns no entries.
@@ -4811,6 +4816,7 @@ class MemoryService:
 
         from models.memory import EDGE_TYPE_SUPERSEDES, NeuralMemoryEdge
         from services.agent_binding_service import filter_memory_rows_by_binding
+        from services.supersede_successor import superseder_heads
 
         try:
             async with self.db.begin_nested():
@@ -4829,6 +4835,13 @@ class MemoryService:
                     if (candidate := restated.get(superseded_id)) is not None
                     else None
                 )
+                heads = await superseder_heads(
+                    self.db,
+                    [superseded_id, *([restated_id] if restated_id else [])],
+                    excluding=memory_id,
+                )
+                replaced_heads = set(heads.get(superseded_id, ()))
+                restated_heads = set(heads.get(restated_id, ())) if restated_id else set()
                 edge = aliased(NeuralMemoryEdge)
                 live_src = aliased(Memory)
                 superseders_of_x = (
@@ -4867,6 +4880,11 @@ class MemoryService:
                                     Memory.supersede_candidate["memory_id"].as_string()
                                     == str(superseded_id),
                                     *([Memory.id == restated_id] if restated_id else []),
+                                    *(
+                                        [Memory.id.in_(replaced_heads | restated_heads)]
+                                        if replaced_heads or restated_heads
+                                        else []
+                                    ),
                                 ),
                             )
                             .order_by(Memory.created_at.desc(), Memory.id.desc())
@@ -4882,7 +4900,10 @@ class MemoryService:
                 kept, _denied = await filter_memory_rows_by_binding(
                     self.db, list(rows), operation="remember", user_id=user_id
                 )
-                pending = {m.id: m for m in kept if m.id not in successors and m.id != restated_id}
+                listed = successors | replaced_heads | restated_heads
+                if restated_id:
+                    listed.add(restated_id)
+                pending = {m.id: m for m in kept if m.id not in listed}
                 surfacing = (
                     await self._resolve_supersede_candidates(
                         pending, user_id=user_id, operation="remember"
@@ -4893,8 +4914,7 @@ class MemoryService:
                 siblings = [
                     m
                     for m in kept
-                    if m.id in successors
-                    or m.id == restated_id
+                    if m.id in listed
                     or (
                         (candidate := surfacing.get(m.id)) is not None
                         and candidate.memory_id == superseded_id
@@ -4928,6 +4948,8 @@ class MemoryService:
                     kind=(
                         "superseder"
                         if m.id in successors
+                        else "current_version"
+                        if m.id in replaced_heads or m.id in restated_heads
                         else "restated"
                         if m.id == restated_id
                         else "carrier"
@@ -10152,13 +10174,15 @@ def _sibling_hint_text(
     *,
     new_id: UUID,
     sibling_id: UUID,
-    kind: Literal["superseder", "carrier", "restated"],
+    kind: Literal["superseder", "current_version", "carrier", "restated"],
     own: bool,
 ) -> str:
     """The ``supersede_sibling`` hint (#3210).
 
-    ``kind``: the sibling also supersedes the replaced memory, carries a
-    suggestion naming it, or is what the replaced memory's suggestion names.
+    ``kind``: the sibling also supersedes the replaced memory, heads the
+    chain of an earlier update of the same fact (of the replaced memory or
+    of what its suggestion names), carries a suggestion naming the replaced
+    memory, or is what the replaced memory's suggestion names.
     The first sentence names no tool, so it survives the Google view's
     scrub; the summary travels in its own field for the same reason.
     """
@@ -10174,10 +10198,13 @@ def _sibling_hint_text(
             f'create_edge(source_id="{new_id}", target_id="{sibling_id}", '
             'edge_type="supersedes").'
         )
-    if kind == "superseder":
+    if kind in ("superseder", "current_version"):
         lead = (
             "This memory also replaces the memory you just replaced, so two versions "
             "of the fact read as current."
+            if kind == "superseder"
+            else "The fact you just updated was updated before, and this memory is the "
+            "current version of that update, so two versions of the fact read as current."
         )
         if not own:
             return f"{lead} It is another member's; only its author can link it."

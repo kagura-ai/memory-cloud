@@ -16,7 +16,7 @@ A deleted superseder breaks the chain there, as it stops shadowing.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Any
 from uuid import UUID
 
@@ -109,19 +109,27 @@ def _head(
     others = [src for _, src in first if src != carrier_id]
     if not others:
         return False, None
-    current = others[-1]
+    return True, _walk(superseders, target_id, others[-1])
+
+
+def _walk(
+    superseders: Mapping[UUID, list[tuple[Any, UUID]]], target_id: UUID, first: UUID
+) -> UUID | None:
+    """The head of the chain from ``first`` (a superseder of ``target_id``),
+    following the newest superseder at every hop; None past the depth bound."""
+    current = first
     visited = {target_id, current}
     hops = 1
     while True:
         later = superseders.get(current)
         if not later:
-            return True, current
+            return current
         following = later[-1][1]
         if following in visited:
             # A cycle: the last memory not yet seen heads it.
-            return True, current
+            return current
         if hops >= MAX_CHAIN_DEPTH:
-            return True, None
+            return None
         visited.add(following)
         current = following
         hops += 1
@@ -146,6 +154,38 @@ async def target_successors(
         replaced, head = _head(superseders, target_id, carrier_id)
         if replaced:
             result[carrier_id] = head
+    return result
+
+
+async def superseder_heads(
+    db: AsyncSession, targets: Collection[UUID], *, excluding: UUID
+) -> dict[UUID, list[UUID]]:
+    """Per target, the head of the chain through each of its live superseders.
+
+    The memories that read as current for a target's fact: a superseder no
+    one replaced is its own head; one replaced since is followed to the head
+    as :func:`target_successors` follows it. ``excluding`` is the memory
+    just written: its edges are left out, so it neither counts as a
+    superseder nor ends a chain. Heads are deduplicated per target, oldest
+    first superseder first; a chain past the depth bound has none. Nothing
+    is checked for visibility: the caller holds the heads to its own rules.
+    """
+    if not targets:
+        return {}
+    superseders = {
+        dst: kept
+        for dst, entries in (await _superseders(db, set(targets))).items()
+        if (kept := [entry for entry in entries if entry[1] != excluding])
+    }
+    result: dict[UUID, list[UUID]] = {}
+    for target_id in targets:
+        heads: list[UUID] = []
+        for _, first in superseders.get(target_id, []):
+            head = _walk(superseders, target_id, first)
+            if head is not None and head not in heads:
+                heads.append(head)
+        if heads:
+            result[target_id] = heads
     return result
 
 

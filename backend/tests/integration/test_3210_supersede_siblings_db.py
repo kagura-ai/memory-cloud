@@ -840,7 +840,7 @@ async def test_replacing_the_paraphrase_lists_the_memory_it_restates(db_session)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("how", ["dismissed", "weak", "deleted", "replaced", "elsewhere"])
+@pytest.mark.parametrize("how", ["dismissed", "weak", "deleted", "elsewhere"])
 async def test_a_restated_memory_that_would_not_surface_is_not_listed(db_session, how):
     from services.supersede_dismissal import build_tombstone
 
@@ -856,8 +856,6 @@ async def test_a_restated_memory_that_would_not_surface_is_not_listed(db_session
     await _store(db_session, a2, stored)
     if how == "deleted":
         await _delete(db_session, a)
-    if how == "replaced":
-        await _supersede(db_session, ctx, me, await _mem(db_session, ctx, me, age_minutes=80), a)
     await db_session.commit()
     await db_session.refresh(ws)
     await db_session.refresh(ctx)
@@ -877,6 +875,156 @@ async def test_another_members_restated_memory_names_its_author(db_session):
     await db_session.refresh(ctx)
 
     response = await _replace(db_session, a_user.user_id, ws, ctx, "the fact as stated now", mine)
+
+    (sibling,) = _siblings(response)
+    assert sibling["subject"] == str(theirs)
+    assert "another member's" in sibling["hint"]
+    assert "create_edge" not in sibling["hint"]
+
+
+# --------------------------------------------------------------------------
+# A fact already updated through a chain: the head is the one still current
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_memory_replaced_through_a_chain_lists_the_head(db_session):
+    """X <- S <- H: an agent still holding X's id replaces it. S is hidden,
+    but H reads as current next to the new memory, and the reply names it."""
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    x = await _mem(db_session, ctx, me, age_minutes=100, summary="the office opens at nine")
+    s = await _mem(db_session, ctx, me, age_minutes=90, summary="the office opens at ten")
+    await _supersede(db_session, ctx, me, s, x)
+    h = await _mem(db_session, ctx, me, age_minutes=80, summary="the office opens at eleven")
+    await _supersede(db_session, ctx, me, h, s)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    response = await _replace(db_session, owner, ws, ctx, "the office opens at noon", x)
+
+    (sibling,) = _siblings(response)
+    assert sibling["subject"] == str(h)
+    assert sibling["summary"] == "the office opens at eleven"
+    assert "current version" in sibling["hint"]
+    assert (
+        f'create_edge(source_id="{response.memory_id}", target_id="{h}", '
+        'edge_type="supersedes")' in sibling["hint"]
+    )
+    rows = await _recall_rows(db_session, owner, ws, ctx, [response.memory_id, h, s, x])
+    assert set(rows) == {response.memory_id, h}  # the two the hint is about
+
+
+@pytest.mark.asyncio
+async def test_a_chain_head_and_a_direct_superseder_are_both_listed_once(db_session):
+    """X has two superseders: S (since replaced by H) and T (current)."""
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    x = await _mem(db_session, ctx, me, age_minutes=100)
+    s = await _mem(db_session, ctx, me, age_minutes=90)
+    await _supersede(db_session, ctx, me, s, x)
+    t = await _mem(db_session, ctx, me, age_minutes=85)
+    await _supersede(db_session, ctx, me, t, x)
+    h = await _mem(db_session, ctx, me, age_minutes=80)
+    await _supersede(db_session, ctx, me, h, s)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", x)
+
+    siblings = _siblings(response)
+    assert [s_["subject"] for s_ in siblings] == [str(h), str(t)]
+    assert "current version" in siblings[0]["hint"]
+    assert "also replaces" in siblings[1]["hint"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["other_context", "binding"])
+async def test_a_chain_head_the_caller_may_not_see_is_not_listed(db_session, how):
+    from unittest.mock import patch
+
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    x = await _mem(db_session, ctx, me, age_minutes=100)
+    s = await _mem(db_session, ctx, me, age_minutes=90)
+    await _supersede(db_session, ctx, me, s, x)
+    home = await _other_context(db_session, ws, owner) if how == "other_context" else ctx
+    h = await _mem(db_session, home, me, age_minutes=80)
+    await _supersede(db_session, home, me, h, s)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    async def deny(db, rows, *, operation, user_id):
+        return [r for r in rows if r.id != h], 1
+
+    if how == "binding":
+        with patch("services.agent_binding_service.filter_memory_rows_by_binding", deny):
+            response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", x)
+    else:
+        response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", x)
+
+    assert _siblings(response) == []
+
+
+@pytest.mark.asyncio
+async def test_the_issue_scenario_updated_again_lists_the_current_version(db_session):
+    """A, A' (suggesting A), B with supersedes=A; then C with supersedes=A'.
+    A is what A' restates but is already replaced by B, so B is named."""
+    owner, ws, ctx = await _scope(db_session)
+    a = await _write(db_session, owner, ws, ctx, "Breakfast is at 7 every morning.", age_days=3)
+    a2 = await _write(db_session, owner, ws, ctx, "Every morning breakfast is at 7.", age_days=2)
+    await _store(db_session, a2, _cand(a))
+    b = await _replace(db_session, owner, ws, ctx, "Moved breakfast from 7 to 8.", a)
+
+    c = await _replace(db_session, owner, ws, ctx, "Moved breakfast from 8 to 9.", a2)
+
+    (sibling,) = _siblings(c)
+    assert sibling["subject"] == str(b.memory_id)
+    assert sibling["summary"] == "Moved breakfast from 7 to 8."
+    assert "current version" in sibling["hint"]
+    assert (
+        f'create_edge(source_id="{c.memory_id}", target_id="{b.memory_id}", '
+        'edge_type="supersedes")' in sibling["hint"]
+    )
+    rows = await _recall_rows(db_session, owner, ws, ctx, [c.memory_id, b.memory_id, a2, a])
+    assert set(rows) == {c.memory_id, b.memory_id}  # the two the hint is about
+
+
+@pytest.mark.asyncio
+async def test_a_restated_memory_replaced_twice_lists_the_head(db_session):
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    a = await _mem(db_session, ctx, me, age_minutes=100)
+    a2 = await _mem(db_session, ctx, me, age_minutes=90, candidate=a)
+    r1 = await _mem(db_session, ctx, me, age_minutes=80)
+    await _supersede(db_session, ctx, me, r1, a)
+    r2 = await _mem(db_session, ctx, me, age_minutes=70)
+    await _supersede(db_session, ctx, me, r2, r1)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", a2)
+
+    assert [s["subject"] for s in _siblings(response)] == [str(r2)]
+
+
+@pytest.mark.asyncio
+async def test_another_members_chain_head_names_its_author(db_session):
+    a_user, b_user, ws, ctx, _ = await _seed(db_session, private=False, link=False)
+    x = await _mem(db_session, ctx, a_user, age_minutes=100)
+    s = await _mem(db_session, ctx, a_user, age_minutes=90)
+    await _supersede(db_session, ctx, a_user, s, x)
+    theirs = await _mem(db_session, ctx, b_user, age_minutes=80)
+    await _supersede(db_session, ctx, b_user, theirs, s)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    response = await _replace(db_session, a_user.user_id, ws, ctx, "the fact as stated now", x)
 
     (sibling,) = _siblings(response)
     assert sibling["subject"] == str(theirs)
