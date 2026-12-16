@@ -3,13 +3,14 @@
 The search is unchanged; only the presentation moves. Each row gets ``date``
 (``YYYY-MM-DD``) and ``date_source``: the event's own day (``event_start``),
 else the day the fact was stated (``observed_at``), else ``created_at``'s day,
-all in UTC as the rows already render them. Ties keep relevance order. ``full``
-and the ``max_chars`` trimming still decide by relevance rank, and a default
+all in UTC as the rows already render them. Rows of one day go by time, then
+created_at, then id (#3212). ``full`` and the ``max_chars`` trimming still decide by relevance rank, and a default
 recall (no ``order``, or ``order="relevance"``) is byte-identical to before.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
@@ -22,7 +23,7 @@ from mcp_server.tools import memory as mcp_memory
 from mcp_server.tools._helpers import _dumps, set_mcp_tool_view_query
 from mcp_server.tools.memory import handle_recall
 from models.schemas import MemoryResponse, RecallConfidence, RecallRequest, RecallResponse
-from utils.recall_order import date_ordered, row_date
+from utils.recall_order import date_ordered, date_sort_key, row_date
 
 
 def _memory(created: datetime, **overrides: Any) -> MemoryResponse:
@@ -122,10 +123,11 @@ class TestDateOrdered:
         ]
         assert result.order == "date"
 
-    def test_ties_keep_relevance_order(self):
+    def test_the_same_day_sorts_by_time_not_relevance(self):
+        # #3212: the full created_at, not its day; relevance order does not decide.
         rows = [_memory(_day(9, 1, hour), summary=f"r{hour}") for hour in (20, 8, 14)]
         result = date_ordered(RecallResponse(results=rows))
-        assert [r.summary for r in result.results] == ["r20", "r8", "r14"]
+        assert [r.summary for r in result.results] == ["r8", "r14", "r20"]
 
     def test_confidence_and_other_keys_are_kept(self):
         confidence = RecallConfidence(level="high", top_score=0.9, result_count=2, rationale="r")
@@ -141,6 +143,86 @@ class TestDateOrdered:
         assert "order" not in dumped
         assert "date" not in dumped["results"][0]
         assert "date_source" not in dumped["results"][0]
+
+
+# ============================================================================
+# The same day (#3212): the full time, then created_at, then the id
+# ============================================================================
+
+
+def _order(rows: list[MemoryResponse]) -> list[str]:
+    return [r.summary for r in date_ordered(RecallResponse(results=rows)).results]
+
+
+class TestSameDay:
+    def test_two_observed_times_of_one_day(self):
+        later = _memory(_day(9, 1), summary="later", observed_at="2026-08-15T15:00:00Z")
+        earlier = _memory(_day(9, 2), summary="earlier", observed_at="2026-08-15T09:00:00Z")
+        assert _order([later, earlier]) == ["earlier", "later"]
+
+    def test_two_dates_without_a_time_go_by_created_at(self):
+        # Stored in this order, the second one ranked first by relevance.
+        second = _memory(_day(9, 1, 18), summary="second", observed_at="2026-08-15")
+        first = _memory(_day(9, 1, 7), summary="first", observed_at="2026-08-15")
+        assert _order([second, first]) == ["first", "second"]
+
+    def test_equal_dates_and_created_at_go_by_id(self):
+        created = _day(9, 1)
+        b = _memory(created, summary="b", memory_id=UUID(int=11), observed_at="2026-08-15")
+        a = _memory(created, summary="a", memory_id=UUID(int=10), observed_at="2026-08-15")
+        assert _order([b, a]) == ["a", "b"]
+
+    def test_a_date_without_a_time_is_the_start_of_its_day(self):
+        timed = _memory(_day(9, 1, 6), summary="timed", observed_at="2026-08-15T00:00:01Z")
+        dated = _memory(_day(9, 1, 7), summary="dated", observed_at="2026-08-15")
+        # Midnight exactly ties with the date; created_at then decides.
+        midnight = _memory(_day(9, 1, 5), summary="midnight", observed_at="2026-08-15T00:00:00Z")
+        assert _order([timed, dated, midnight]) == ["midnight", "dated", "timed"]
+
+    def test_an_event_day_is_the_start_of_that_day(self):
+        created = _memory(datetime(2026, 7, 4, 0, 30, tzinfo=UTC), summary="created")
+        event = _memory(_day(9, 1), summary="event", event_start="2026-07-04")
+        assert _order([created, event]) == ["event", "created"]
+
+    def test_naive_and_aware_created_at_compare_in_utc(self):
+        naive = _memory(datetime(2026, 9, 1, 10, 0), summary="naive-10:00")
+        after = _memory(
+            datetime(2026, 9, 1, 19, 30, tzinfo=timezone(timedelta(hours=9))),
+            summary="tokyo-10:30",
+        )
+        before = _memory(
+            datetime(2026, 9, 1, 4, 0, tzinfo=timezone(timedelta(hours=-5))),
+            summary="ny-09:00",
+        )
+        assert _order([after, naive, before]) == ["ny-09:00", "naive-10:00", "tokyo-10:30"]
+
+    def test_the_day_shown_is_unchanged(self):
+        row = _memory(_day(9, 1), observed_at="2026-08-15T23:30:00Z")
+        [out] = date_ordered(RecallResponse(results=[row])).results
+        assert (out.date, out.date_source) == ("2026-08-15", "observed")
+
+    def test_any_input_order_gives_one_order(self):
+        # A total order: every permutation of a mix sorts the same way.
+        created = _day(9, 1, 8)
+        rows = [
+            _memory(created, summary="event", event_start="2026-08-15"),
+            _memory(_day(9, 1, 9), summary="date", observed_at="2026-08-15"),
+            _memory(created, summary="date-id1", memory_id=UUID(int=1), observed_at="2026-08-15"),
+            _memory(created, summary="midnight", observed_at="2026-08-15T00:00:00Z"),
+            _memory(_day(9, 1, 1), summary="noon", observed_at="2026-08-15T12:00:00Z"),
+            _memory(datetime(2026, 8, 15, 6, 0), summary="created-06"),
+        ]
+        orders = {tuple(_order(list(p))) for p in itertools.permutations(rows)}
+        assert len(orders) == 1
+        [order] = orders
+        assert order[-2:] == ("created-06", "noon")
+
+    def test_the_key_is_a_tuple_of_utc_instant_created_at_and_id(self):
+        row = _memory(datetime(2026, 9, 1, 10, 0), observed_at="2026-08-15")
+        instant, created, memory_id = date_sort_key(row)
+        assert instant == datetime(2026, 8, 15, tzinfo=UTC)
+        assert created == datetime(2026, 9, 1, 10, 0, tzinfo=UTC)
+        assert memory_id == str(row.memory_id)
 
 
 # ============================================================================
@@ -168,6 +250,15 @@ class TestReply:
         assert first["observed_at"] == "2026-06-01"
         assert reply["order"] == "date"
         assert list(reply).index("order") == list(reply).index("count") + 1
+
+    def test_the_same_day_sorts_by_time_in_the_reply(self):
+        # #3212: the MCP reply uses the REST helper's key, not only the day.
+        later = _memory(_day(9, 1, 7), summary="later", observed_at="2026-08-15T15:00:00Z")
+        dated = _memory(_day(9, 1, 6), summary="dated", observed_at="2026-08-15")
+        earlier = _memory(_day(9, 1, 5), summary="earlier", observed_at="2026-08-15T09:00:00Z")
+        reply = _reply(RecallResponse(results=[later, dated, earlier]), order="date")
+        assert [i["summary"] for i in reply["results"]] == ["dated", "earlier", "later"]
+        assert {i["date"] for i in reply["results"]} == {"2026-08-15"}
 
     @pytest.mark.parametrize("verbosity", ["compact", "full"])
     def test_relevance_reply_is_unchanged(self, verbosity):
@@ -368,3 +459,11 @@ class TestHandler:
         item = json.loads(text)["results"][0]
         assert item["date"] == "2026-09-01"
         assert item["tags"] == ["falcon"]
+
+
+def test_a_legacy_observed_value_with_its_day_sorts_at_the_start_of_it():
+    # Begins with a day but is not the stored datetime form: never raises.
+    row = _memory(_day(9, 1))
+    row.observed_at = "2026-08-15 around noon"
+    instant, _, _ = date_sort_key(row)
+    assert instant == datetime(2026, 8, 15, tzinfo=UTC)
