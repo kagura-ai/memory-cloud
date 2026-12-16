@@ -27,8 +27,6 @@ from models.auth import AuditLog, User
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-ADMIN_SESSION = {"user_id": "1001", "email": "admin@example.com", "role": "admin"}
-
 
 @dataclass
 class World:
@@ -68,6 +66,7 @@ async def world(async_engine, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     async with maker() as db:
         db.add(User(user_id=target, email=f"{target}@example.com", role="user"))
         # A second admin, so the demotion back to ``user`` is not the last admin's.
+        # It is also the caller: the acting admin is a real account (#3198).
         db.add(User(user_id=other_admin, email=f"{other_admin}@example.com", role="admin"))
         await db.commit()
 
@@ -85,7 +84,7 @@ async def world(async_engine, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             yield db
 
     async def _admin() -> dict:
-        return dict(ADMIN_SESSION)
+        return {"user_id": other_admin, "email": f"{other_admin}@example.com", "role": "admin"}
 
     monkeypatch.setattr(get_settings(), "system_admin_mode", "session")
     app.dependency_overrides[get_db] = _db

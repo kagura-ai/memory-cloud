@@ -186,7 +186,7 @@ def test_put_answers_the_initial_admin_as_the_demote_route_does(serve, session_a
 
 
 def test_put_keeping_the_initial_admin_an_admin_is_not_refused(serve, session_admin):
-    session = role_change_session(account("2002", "admin", initial=True))
+    session = role_change_session(account("1001", "admin"), account("2002", "admin", initial=True))
     response = serve(session).put("/api/v1/admin/users/2002/role", json={"role": "admin"})
     assert response.status_code == 200, response.text
 
@@ -250,7 +250,9 @@ def test_the_last_admin_is_kept_for_an_operator_in_service_mode_on_both_routes(
 
 def test_put_on_the_last_admin_is_403_admin_001_in_session_mode(serve, session_admin):
     last = account("2002", "admin")
-    session = role_change_session(last, account("3003", "user"))
+    # The caller's row is locked too (#3198); demoted since its session began,
+    # so 2002 is the last admin.
+    session = role_change_session(account("1001", "user"), last, account("3003", "user"))
     response = serve(session).put("/api/v1/admin/users/2002/role", json={"role": "user"})
     _assert_refused(response, session, LAST_ADMIN_MESSAGE)
     assert last.role == "admin"
@@ -361,6 +363,24 @@ def test_self_demotion_is_refused_before_any_statement(serve, session_admin):
     assert session.statements == []
 
 
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_caller_whose_account_is_gone_is_401_and_writes_nothing(serve, session_admin, route):
+    """#3198: the lock takes the caller's row too; a caller whose account was
+    erased after ``require_admin`` (no row comes back) is refused before any
+    write: no role change, no audit row with the erased admin's id."""
+    target = account("2002", "admin")
+    session = role_change_session(target, account("3003", "admin"))
+    response = _take_admin_role(serve(session), route, "2002", {})
+    assert response.status_code == 401, response.text
+    assert response.json()["error"] == "SYSADMIN-005"
+    assert target.role == "admin"
+    assert audit_rows(session) == []
+    session.add.assert_not_called()
+    session.commit.assert_not_awaited()
+    lock = " ".join(_sql(session.statements[0]).split())
+    assert "users.user_id IN ('1001')" in lock
+
+
 @pytest.mark.parametrize("role", ["read_only", "owner", "Admin", "", None, 1])
 def test_an_invalid_role_is_422_before_any_statement(serve, session_admin, role):
     # #2854: ``admin`` and ``user`` are the only system roles the
@@ -390,8 +410,8 @@ def test_put_for_an_unknown_user_is_404_and_writes_nothing(serve, session_admin)
 def test_both_routes_go_through_the_shared_check(serve, session_admin, monkeypatch):
     calls: list[tuple[str, str]] = []
 
-    async def _refuse(self, user_id: str, new_role: str):
-        calls.append((user_id, new_role))
+    async def _refuse(self, user_id: str, new_role: str, *, actor: str | None = None):
+        calls.append((user_id, new_role, actor))
         raise AdminProtectionError("refused by the shared check", reason="last_admin")
 
     monkeypatch.setattr(SystemAdminService, "lock_for_role_change", _refuse)
@@ -401,7 +421,7 @@ def test_both_routes_go_through_the_shared_check(serve, session_admin, monkeypat
     put = client.put("/api/v1/admin/users/2002/role", json={"role": "user"})
     demote = client.delete("/api/v1/admin/system-admins/2002")
 
-    assert calls == [("2002", "user"), ("2002", "user")]
+    assert calls == [("2002", "user", "1001"), ("2002", "user", "1001")]
     assert put.status_code == demote.status_code == 403
     assert put.json()["message"] == demote.json()["message"] == "refused by the shared check"
     # Neither route read or wrote a row on its own.

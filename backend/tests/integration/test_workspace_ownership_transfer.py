@@ -28,6 +28,13 @@ from services.workspace_ownership_service import (
 from utils.exceptions import BadRequestError, ConflictError
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("admin_runner")
+
+
 async def _add_user(db: AsyncSession, uid: str) -> None:
     db.add(
         User(

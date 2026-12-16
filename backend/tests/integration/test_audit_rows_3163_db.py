@@ -46,6 +46,14 @@ from services.signup_gate_service import SignupGateService
 from utils.datetime import utcnow
 from utils.exceptions import NotFoundException
 
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("admin-3163")
+
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 ADMIN = {"user_id": "admin-3163", "email": "admin-3163@example.test", "role": "admin"}

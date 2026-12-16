@@ -204,6 +204,19 @@ def _gate_audit_row(actor: dict, action: str, resource: str, metadata: dict) -> 
     )
 
 
+async def _hold_gate_actor(db: AsyncSession, actor: dict | None) -> None:
+    """Key-share-lock the acting admin's user row before the change (#3198).
+
+    First in the transaction that commits the change with its audit row: an
+    admin whose account erasure runs meanwhile waits for it and is refused
+    (401 ``SYSADMIN-005``) instead of being recorded after it.
+    """
+    if actor is not None:
+        from services.erasure_write_guard import hold_acting_admin
+
+        await hold_acting_admin(db, str(actor["user_id"]))
+
+
 class SignupGateService:
     """Gatekeeper for OAuth signup callbacks + admin CRUD for allowlist."""
 
@@ -734,6 +747,7 @@ class SignupGateService:
                 ``signup_gate.config_updated`` audit row commits with the
                 change (#3163).
         """
+        await _hold_gate_actor(self.db, actor)
         config = await self._load_config()
         if actor is not None:
             self.db.add(
@@ -909,6 +923,7 @@ class SignupGateService:
             legacy_user_id = _legacy_user_id_for_non_github(provider, subject_id)
             legacy_username = subject_label
 
+        await _hold_gate_actor(self.db, actor)
         existing = await self.db.execute(
             select(SignupAllowlistEntry).where(
                 SignupAllowlistEntry.provider == provider,
@@ -980,6 +995,7 @@ class SignupGateService:
         Raises:
             ValueError: No such entry.
         """
+        await _hold_gate_actor(self.db, actor)
         entry = await self.db.get(SignupAllowlistEntry, entry_id)
         if entry is None:
             raise ValueError(f"Allowlist entry {entry_id} not found")

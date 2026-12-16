@@ -1,0 +1,379 @@
+"""#3198: an admin write and the account erasure of the admin who makes it.
+
+An admin request passes ``require_admin`` before that admin's own account
+erasure commits. Every admin write that records its actor (an
+``audit_logs`` row, ``plan_changes.changed_by``,
+``workspace_addons.created_by``) locks the actor's ``users`` row in the
+transaction that writes it (``services.erasure_write_guard``). Against
+Postgres:
+
+- a write whose actor's account is gone is refused (401 ``SYSADMIN-005``)
+  and leaves nothing that names the actor, for each class of path: the
+  system-role decisions (the actor in the admin-rows lock statement), the
+  writes that hold the actor before their other row locks, and those that
+  hold it right after the live workspace row they wait on;
+- a write that meets a running erasure of its actor waits for that
+  erasure's commit and is then refused;
+- a write that holds the actor's row first makes the erasure wait; the
+  erasure then rewrites the audit row the write committed.
+
+The single-control force transfer is in ``test_force_transfer_erasure_db``.
+Run on a private database only (``REQUIRE_TEST_DATABASE=1 TEST_DATABASE_URL=...``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import Text, cast, delete, func, or_, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.requests import Request
+
+from api.routes.admin import (
+    ContextRestoreRequest,
+    RoleUpdateRequest,
+    delete_user,
+    restore_context,
+    update_user_role,
+    update_workspace_slot_bonus,
+)
+from api.routes.admin_mcp_notices import withdraw_mcp_notice
+from api.routes.admin_plans import (
+    AdminUpdateEligibleOnGrantRequest,
+    AdminUpdatePlanRequest,
+    UpdateAddonRequest,
+    update_workspace_eligible_on_grant,
+    update_workspace_plan,
+    update_workspace_quotas,
+)
+from api.routes.admin_referrals import RevokeRequest, revoke_referral_grant
+from api.routes.admin_sleep import (
+    SleepRunForUserRequest,
+    trigger_sleep_run_for_user,
+    undo_merge_for_report,
+)
+from api.routes.system_admins import demote_system_admin, promote_to_system_admin
+from auth.workspace_roles import WorkspaceRole
+from models.auth import AuditLog, PlanChange, User, Workspace, WorkspaceMember
+from models.resource import WorkspaceAddon
+from models.schemas import PromoteToSystemAdminRequest, UpdateWorkspaceSlotBonusRequest
+from services.account_erasure_service import AccountErasureService
+from services.erasure_details import erasure_pseudonym
+from services.signup_gate_service import SignupGateService
+from utils.exceptions import ActingAdminGoneError
+
+pytestmark = [pytest.mark.asyncio(loop_scope="session"), pytest.mark.timeout(120)]
+
+
+@dataclass
+class World:
+    maker: async_sessionmaker[AsyncSession]
+    actor: str
+    email: str
+    other_admin: str
+    target: str
+    workspace_id: UUID
+
+    @property
+    def admin(self) -> dict[str, Any]:
+        """The principal ``require_admin`` answered before the erasure."""
+        return {"user_id": self.actor, "email": self.email, "role": "admin"}
+
+    async def remove_actor(self) -> None:
+        """The actor's account is gone (an erasure committed)."""
+        async with self.maker() as s:
+            await s.execute(delete(User).where(User.user_id == self.actor))
+            await s.commit()
+
+    async def carriers(self) -> list[str]:
+        """Where the actor's raw id or address is still written."""
+        found: list[str] = []
+        values = (self.actor, self.email)
+        async with self.maker() as s:
+            audit_text = func.concat_ws(
+                "|", AuditLog.user_id, AuditLog.user_email, cast(AuditLog.user_metadata, Text)
+            )
+            audits = await s.scalar(
+                select(func.count())
+                .select_from(AuditLog)
+                .where(or_(*(func.strpos(audit_text, v) > 0 for v in values)))
+            )
+            if audits:
+                found.append(f"audit_logs: {audits}")
+            plans = await s.scalar(
+                select(func.count())
+                .select_from(PlanChange)
+                .where(PlanChange.changed_by == self.actor)
+            )
+            if plans:
+                found.append(f"plan_changes: {plans}")
+            addons = await s.scalar(
+                select(func.count())
+                .select_from(WorkspaceAddon)
+                .where(WorkspaceAddon.created_by == self.actor)
+            )
+            if addons:
+                found.append(f"workspace_addons: {addons}")
+        return found
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def world(async_engine) -> AsyncIterator[World]:
+    """An acting admin, a second admin, a target account and a workspace."""
+    maker = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
+    tag = uuid4().hex[:8]
+    actor, other, target, owner = (
+        f"google-oauth2|{name}-{tag}" for name in ("acting", "other", "target", "owner")
+    )
+    email = f"acting-{tag}@example.com"
+    workspace_id = uuid4()
+    async with maker() as s:
+        s.add(User(user_id=actor, email=email, role="admin"))
+        s.add(User(user_id=other, email=f"other-{tag}@example.com", role="admin"))
+        s.add(User(user_id=target, email=f"target-{tag}@example.com", role="user"))
+        s.add(User(user_id=owner, email=f"owner-{tag}@example.com", role="user"))
+        await s.flush()
+        s.add(
+            Workspace(
+                id=workspace_id,
+                name=f"acting-3198-{tag}",
+                plan_name="free",
+                owner_user_id=owner,
+                daily_api_limit=500,
+                weekly_api_limit=2500,
+            )
+        )
+        await s.flush()
+        s.add(WorkspaceMember(workspace_id=workspace_id, user_id=owner, role=WorkspaceRole.OWNER))
+        await s.commit()
+
+    yield World(maker, actor, email, other, target, workspace_id)
+
+    ids = [actor, other, target, owner]
+    pseudonym = erasure_pseudonym(actor)
+    async with maker() as s:
+        await s.execute(
+            delete(AuditLog).where(
+                or_(
+                    AuditLog.user_id.in_([*ids, pseudonym]),
+                    AuditLog.user_email == email,
+                    AuditLog.resource.in_([f"user:{u}" for u in ids]),
+                    AuditLog.resource == f"workspace:{workspace_id}",
+                )
+            )
+        )
+        await s.execute(delete(PlanChange).where(PlanChange.workspace_id == workspace_id))
+        await s.execute(delete(WorkspaceAddon).where(WorkspaceAddon.workspace_id == workspace_id))
+        await s.execute(delete(WorkspaceMember).where(WorkspaceMember.workspace_id == workspace_id))
+        await s.execute(delete(Workspace).where(Workspace.id == workspace_id))
+        await s.execute(delete(User).where(User.user_id.in_(ids)))
+        await s.commit()
+
+
+def _request() -> Request:
+    return Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
+
+
+async def _signup_gate_config(db: AsyncSession, w: World) -> Any:
+    config = await SignupGateService(db)._load_config()
+    return await SignupGateService(db).update_config(
+        enabled=config.enabled, mode=config.mode, actor=w.admin
+    )
+
+
+# Each admin write that records its actor, as its route (or service) runs it.
+Write = Callable[[AsyncSession, World], Awaitable[Any]]
+# The system-role decisions: the actor is in the admin-rows lock statement.
+ROLE_WRITES: dict[str, Write] = {
+    "role_put": lambda db, w: update_user_role(
+        w.target, RoleUpdateRequest(role="admin"), w.admin, db
+    ),
+    "promote": lambda db, w: promote_to_system_admin(
+        PromoteToSystemAdminRequest(user_id=w.target), w.admin, db
+    ),
+    "demote": lambda db, w: demote_system_admin(w.other_admin, w.admin, db),
+    "delete_user": lambda db, w: delete_user(w.target, w.admin, db),
+}
+# The writes that hold the actor before their other row locks.
+HELD_WRITES: dict[str, Write] = {
+    "slot_bonus": lambda db, w: update_workspace_slot_bonus(
+        user_id=w.target,
+        request=UpdateWorkspaceSlotBonusRequest(delta=1, reason=None),
+        admin=w.admin,
+        db=db,
+    ),
+    "quotas": lambda db, w: update_workspace_quotas(
+        w.workspace_id, UpdateAddonRequest(addon_member_bonus=1), w.admin, db
+    ),
+    "sleep_run": lambda db, w: trigger_sleep_run_for_user(
+        SleepRunForUserRequest(context_id=uuid4()), w.admin, w.target, db
+    ),
+    "undo_merge": lambda db, w: undo_merge_for_report(uuid4(), w.admin, 1, db),
+    "context_restore": lambda db, w: restore_context(
+        uuid4(), ContextRestoreRequest(dry_run=False), w.admin, db
+    ),
+    "mcp_notice_withdraw": lambda db, w: withdraw_mcp_notice(uuid4(), _request(), w.admin, db),
+    "referral_revoke": lambda db, w: revoke_referral_grant(
+        uuid4(), RevokeRequest(reason="test"), w.admin, db
+    ),
+    "signup_gate_config": _signup_gate_config,
+}
+# The writes that hold the actor right after the live workspace row they
+# wait on (a transaction holding a users row never waits on one).
+WORKSPACE_WRITES: dict[str, Write] = {
+    "plan": lambda db, w: update_workspace_plan(
+        w.workspace_id, AdminUpdatePlanRequest(plan_name="pro", reason="comp"), w.admin, db
+    ),
+    "eligible_on_grant": lambda db, w: update_workspace_eligible_on_grant(
+        w.workspace_id, AdminUpdateEligibleOnGrantRequest(eligible_on_grant=True), w.admin, db
+    ),
+}
+WRITES = {**ROLE_WRITES, **HELD_WRITES, **WORKSPACE_WRITES}
+
+
+async def _run(world: World, name: str) -> Any:
+    async with world.maker() as db:
+        return await WRITES[name](db, world)
+
+
+async def _pid(db: AsyncSession) -> int:
+    return await db.scalar(text("SELECT pg_backend_pid()"))
+
+
+async def _blocked_by(world: World, holder: int, timeout: float = 15) -> int:
+    """The backend waiting on a lock ``holder`` holds."""
+
+    async def poll() -> int:
+        while True:
+            async with world.maker() as observer:
+                waiter = await observer.scalar(
+                    text(
+                        "SELECT pid FROM pg_stat_activity "
+                        "WHERE :pid = ANY(pg_blocking_pids(pid)) LIMIT 1"
+                    ),
+                    {"pid": holder},
+                )
+            if waiter is not None:
+                return waiter
+            await asyncio.sleep(0.02)
+
+    return await asyncio.wait_for(poll(), timeout)
+
+
+@pytest.mark.parametrize("name", list(WRITES))
+async def test_a_write_by_an_admin_whose_account_is_gone_is_refused(
+    world: World, name: str
+) -> None:
+    """The erasure committed between ``require_admin`` and the write: the
+    write finds no account behind its actor, writes nothing and answers 401
+    ``SYSADMIN-005``."""
+    await world.remove_actor()
+
+    with pytest.raises(ActingAdminGoneError) as refused:
+        await _run(world, name)
+
+    assert refused.value.status_code == 401
+    assert refused.value.error_code == "SYSADMIN-005"
+    assert await world.carriers() == []
+    async with world.maker() as s:
+        target_role = await s.scalar(select(User.role).where(User.user_id == world.target))
+        other_role = await s.scalar(select(User.role).where(User.user_id == world.other_admin))
+        plan = await s.scalar(select(Workspace.plan_name).where(Workspace.id == world.workspace_id))
+    assert (target_role, other_role, plan) == ("user", "admin", "free")
+
+
+@pytest.mark.parametrize("name", ["role_put", "delete_user", "slot_bonus", "quotas", "plan"])
+async def test_a_write_waits_for_a_running_erasure_of_its_actor_and_is_refused(
+    world: World, name: str
+) -> None:
+    """The erasure holds its subject's ``users`` row ``FOR UPDATE`` from its
+    first step to its commit, and rewrites ``audit_logs`` before it. The
+    write waits on that row, then finds no account and writes nothing."""
+    async with world.maker() as erasure:
+        await erasure.execute(select(User.id).where(User.user_id == world.actor).with_for_update())
+        holder = await _pid(erasure)
+        writing = asyncio.create_task(_run(world, name))
+        await _blocked_by(world, holder)
+        assert not writing.done(), "the write went past the erasure's row lock"
+        await erasure.execute(delete(User).where(User.user_id == world.actor))
+        await erasure.commit()
+
+    with pytest.raises(ActingAdminGoneError) as refused:
+        await writing
+    assert refused.value.error_code == "SYSADMIN-005"
+    assert await world.carriers() == []
+
+
+@pytest.mark.parametrize("name", ["role_put", "slot_bonus"])
+async def test_an_erasure_waits_for_a_write_that_holds_its_actor_and_rewrites_its_row(
+    world: World, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The write holds the actor's row first and is paused before its
+    commit; the erasure (``_delete_postgres``) waits for that commit, then
+    rewrites the audit row the write committed: no raw id or address of the
+    erased admin is left."""
+    release = asyncio.Event()
+
+    async with world.maker() as db:
+        commit = db.commit
+        holder: dict[str, int] = {}
+
+        async def paused_commit() -> None:
+            holder.setdefault("pid", await _pid(db))
+            await release.wait()
+            await commit()
+
+        monkeypatch.setattr(db, "commit", paused_commit)
+        writing = asyncio.create_task(WRITES[name](db, world))
+
+        async def at_commit() -> None:
+            while "pid" not in holder:
+                await asyncio.sleep(0.02)
+
+        await asyncio.wait_for(at_commit(), 15)
+
+        async def erase() -> None:
+            async with world.maker() as s:
+                subject = await s.scalar(select(User).where(User.user_id == world.actor))
+                await AccountErasureService(s)._delete_postgres(subject)
+
+        erasing = asyncio.create_task(erase())
+        await _blocked_by(world, holder["pid"])
+        assert not erasing.done(), "the erasure went past the write's row lock"
+        release.set()
+        await writing
+        await erasing
+
+    assert await world.carriers() == []
+    async with world.maker() as s:
+        rewritten = await s.scalar(
+            select(func.count())
+            .select_from(AuditLog)
+            .where(AuditLog.user_id == erasure_pseudonym(world.actor))
+        )
+    assert rewritten
+
+
+async def test_an_operator_principal_needs_no_account(world: World) -> None:
+    """Service mode (#2767): ``operator:<address>`` has no ``users`` row and
+    is never refused for it."""
+    operator = {"user_id": "operator:ops@example.com", "email": "operator:ops@example.com"}
+    async with world.maker() as db:
+        response = await update_user_role(
+            world.target, RoleUpdateRequest(role="admin"), operator, db
+        )
+    assert response["new_role"] == "admin"
+    async with world.maker() as s:
+        await s.execute(
+            delete(AuditLog).where(
+                AuditLog.user_id == operator["user_id"],
+                AuditLog.resource == f"user:{world.target}",
+            )
+        )
+        await s.commit()

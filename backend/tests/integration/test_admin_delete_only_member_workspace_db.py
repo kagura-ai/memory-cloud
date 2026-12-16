@@ -13,6 +13,7 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy import func, select
 
@@ -26,6 +27,14 @@ from services.user_deletion_service import (
     WORKSPACE_HAS_OTHER_MEMBERS,
     WORKSPACE_PURGED_ACTION,
 )
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("operator")
+
 
 NO_LONGER_MATCH = "Transfer selections no longer match the user's resources"
 

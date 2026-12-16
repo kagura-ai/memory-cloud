@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+import pytest_asyncio
 import structlog
 from sqlalchemy import select, text, update
 
@@ -32,6 +33,14 @@ from utils.exceptions import (
 
 from ._slot_world import T0, SlotWorld, StatementRecorder, slot_mode
 from .test_erasure_lock_order_db import _external_stores_stubbed
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("slot-admin")
+
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 

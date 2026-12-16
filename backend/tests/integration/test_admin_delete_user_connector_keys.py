@@ -11,6 +11,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +26,14 @@ from ._connector_world import (
     assert_rekeyed_for_owner,
     connector_version,
 )
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("admin-runner")
+
 
 _ADMIN = {"user_id": "admin-runner", "email": "admin-runner@example.com"}
 

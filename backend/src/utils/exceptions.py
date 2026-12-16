@@ -170,6 +170,20 @@ class SystemAdminCredentialError(AuthenticationError):
         self.response_headers = {"WWW-Authenticate": "Bearer"}
 
 
+class ActingAdminGoneError(AuthenticationError):
+    """The acting admin's account is gone (401, #3198).
+
+    The admin passed ``require_admin`` before their account erasure (or
+    deletion) committed; the write that would record them as its actor is
+    refused (``services.erasure_write_guard.refuse_gone_actor``). The
+    force-transfer routes answer it as ``WS-OWNER-003`` (#3176), every other
+    admin write as ``SYSADMIN-005``.
+    """
+
+    def __init__(self, *, error_code: str = "SYSADMIN-005") -> None:
+        super().__init__("The acting admin account no longer exists", error_code=error_code)
+
+
 class OperatorPrincipalNotSupportedError(MemoryCloudException):
     """A service operator called a route that acts on the caller's own account (403)."""
 

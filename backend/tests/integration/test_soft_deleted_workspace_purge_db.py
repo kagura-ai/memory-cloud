@@ -18,6 +18,7 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy import delete, func, select, update
 
@@ -33,6 +34,13 @@ from tests.integration.test_account_erasure_integration import (  # noqa: F401 -
     patched_external_stores,
 )
 from utils.datetime import utcnow
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("operator")
 
 
 async def _context(db, workspace_id, creator, *, private: bool = False) -> UUID:

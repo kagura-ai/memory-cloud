@@ -53,6 +53,13 @@ from ._admin_helpers import make_user, make_workspace, mock_admin
 # --- fixtures ---------------------------------------------------------------
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("admin_runner", "admin_A_original", "admin_B_later")
+
+
 @pytest_asyncio.fixture
 async def pro_workspace(db_session: AsyncSession) -> dict:
     """Bare PRO workspace with an OWNER member, no addon rows."""

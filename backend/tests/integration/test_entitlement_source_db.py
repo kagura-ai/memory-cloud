@@ -28,6 +28,13 @@ from models.auth import Workspace, WorkspaceMember
 from ._admin_helpers import make_user, make_workspace, mock_admin
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("admin_runner")
+
+
 async def _reload_workspace(db: AsyncSession, workspace_id: str) -> Workspace:
     """Re-read the workspace under lock-free fresh state after a handler commit."""
     ws = (

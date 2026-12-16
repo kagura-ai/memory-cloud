@@ -43,6 +43,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy import event, func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -75,6 +76,14 @@ from .test_delete_admin_cli_db import (  # noqa: F401 (fixtures)
     sole_password_admin,
     transfer_audits,
 )
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("admin-runner", "operator")
+
 
 pytestmark = pytest.mark.timeout(90)
 
