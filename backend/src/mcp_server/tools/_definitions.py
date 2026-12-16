@@ -82,7 +82,7 @@ Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?
                     },
                     "summary": {
                         "type": "string",
-                        "description": "Search summary (what recall matches), 10-500 chars, best 100-250; longer is cut at a sentence end (summary_truncated; full text kept in content).",
+                        "description": "Search summary (what recall matches), 10-500 chars, best 100-250 (CJK: half); longer is cut at a sentence end (summary_truncated; full text kept in content).",
                     },
                     "content": {
                         "type": "string",
@@ -620,9 +620,9 @@ Returns: {status, format, version, pinned: [item], tool_triggered: [item], total
         },
         {
             "name": "forget",
-            "description": """Soft-delete memories. DESTRUCTIVE: recall() first, show the summary and get the user's explicit approval (warn when importance > 0.8). To replace a fact instead, use remember(supersedes=...).
-Supply exactly ONE of memory_id (deletes that memory), memory_ids (up to 50, one result per id) or query (deletes its top-k matches; bulk cleanup only). Deleted memories stay recoverable for the deployment's cleanup window (default 30 days).
-Returns: {status, deleted_count, memory_ids, session_id?, context_id, context_name}; a target you may not delete, or already gone, is skipped, so deleted_count can be 0. memory_ids adds results: [{memory_id, status: deleted|skipped|error, error?, message?}], count, succeeded, skipped, failed; status is partial when an id failed, error batch_failed when all did.
+            "description": """Soft-delete memories. DESTRUCTIVE: recall() first, show the summary, get the user's explicit approval (warn if importance > 0.8). To replace a fact, use remember(supersedes=...).
+Exactly ONE of memory_id, memory_ids (up to 50, per-id results) or query (top-k matches; bulk cleanup only). No single-memory restore: only a rollback of the forgetting session (or your writes in a time window) brings one back, until the purge (default 30 days).
+Returns: {status, deleted_count, memory_ids, session_id?, context_id, context_name}; a target you may not delete, or already gone, is skipped (deleted_count can be 0). memory_ids adds results: [{memory_id, status: deleted|skipped|error, error?, message?}], count, succeeded, skipped, failed; status is partial if an id failed, error batch_failed if all did.
 Manual: guide(["forget"]).""",
             "inputSchema": {
                 "type": "object",
@@ -1073,8 +1073,8 @@ Returns: {status, message, updated_fields, context_{id, name, display_name, is_p
                     "resource_id": {
                         "type": "string",
                         "description": (
-                            "Name under which resource-token holders push data into this context "
-                            "through Kagura's own ingestion API: lowercase alphanumerics, hyphens and "
+                            "Name under which resource-token holders push data here "
+                            "via Kagura's own ingestion API: lowercase alphanumerics, hyphens and "
                             "underscores, unique on this server. Setting it "
                             "makes no outbound call. Changing it revokes every resource token of "
                             "the old slug."

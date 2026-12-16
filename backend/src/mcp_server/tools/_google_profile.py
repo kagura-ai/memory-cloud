@@ -97,9 +97,9 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "quota_exceeded, payload_too_large (>1,000,000 chars: split), validation_error.",
         ),
         _p("summary"): (
-            "18fdf32fa7e0d6fe",
-            "Search summary (what searches match), 10-500 chars, best 100-250; longer is cut at "
-            "a sentence end (summary_truncated; full text kept in content).",
+            "0af3581d8ba62767",
+            "Search summary (what searches match), 10-500 chars, best 100-250 (CJK: half); longer is cut "
+            "at a sentence end (summary_truncated; full text kept in content).",
         ),
         _p("importance"): (
             "ef156ac40754c3f1",
@@ -284,12 +284,14 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "forget": {
         _D: (
-            "0daae51438dca617",
+            "bf4b7dc114e7a00d",
             "Soft-delete memories. DESTRUCTIVE: show the user the summary of what will be "
             "deleted and get their explicit approval first (warn when importance > 0.8).\n"
-            "Supply exactly ONE of memory_id (deletes that memory), memory_ids (up to 50, one "
-            "result per id) or query (deletes its top-k matches; bulk cleanup only). Deleted "
-            "memories stay recoverable for the deployment's cleanup window (default 30 days).\n"
+            "Supply exactly ONE of memory_id (deletes that memory), memory_ids (up to 50, per-id "
+            "results) or query (deletes its top-k matches; bulk cleanup only). No single-"
+            "memory restore: only a rollback of the forgetting session (or of your own writes "
+            "in a time window), from a client with every tool, brings one back, until the "
+            "purge (default 30 days).\n"
             "Returns: {status, deleted_count, memory_ids, session_id?, context_id, "
             "context_name}; a target you may not delete, or already gone, is skipped, so "
             "deleted_count can be 0. memory_ids adds results: [{memory_id, status: "

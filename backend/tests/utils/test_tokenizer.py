@@ -58,3 +58,12 @@ class TestTokenizeForSearch:
         tokens = result.split()
         assert "サーバー" in tokens
         assert "構築" in tokens
+
+
+def test_cjk_char_count_counts_kana_and_ideographs_only():
+    from utils.tokenizer import cjk_char_count
+
+    assert cjk_char_count("abc 123") == 0
+    assert cjk_char_count("認証エラーはJWT") == 6
+    # Full-width digits and Japanese punctuation are not counted.
+    assert cjk_char_count("１２３、。！") == 0

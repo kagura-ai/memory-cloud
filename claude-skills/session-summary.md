@@ -92,7 +92,7 @@ Show the candidates (type + one-line summary) and save only the ones the user ch
 
 For each kept item (a batch item or a single `remember`), set the fields below. Each says a thing once — the wait is the length of what is written:
 
-- **summary**: Searchable conclusion (not process), with the terms a later search would use. 100-250 chars (a single stated fact: 50 or more, naming who or what it is about).
+- **summary**: Searchable conclusion (not process), with the terms a later search would use. 100-250 chars, half in CJK (a single stated fact: 50 or more, 25 in CJK, naming who or what it is about).
 - **content**: Required. Only what the summary leaves out — the why, the evidence, numbers, the rejected option. Never restate the summary; when the summary holds the whole fact, one short line naming the evidence or source (a PR, a file, a command).
 - **type**: From the table above
 - **details.observed_at**: the session's date as `YYYY-MM-DD` when the conversation is dated (the date the fact was stated, never the time you write it); a relative date in the material ("last Tuesday") goes in `details.event_phrase` as stated — an English phrase is not computed, a phrase in another language also gets `event_start` / `event_end` computed from the session's date; keep the phrase as stated and add no date; the row carries the resolved days (the item's response returns `event_start` / `event_end`). For an upcoming day named by a bare weekday ("on Sunday") add `details.event_direction: "future"`.
