@@ -46,6 +46,14 @@ from services.user_deletion_service import clear_allowlist_inviter, delete_user_
 from utils.datetime import utcnow
 from utils.hashing import sha256_hex
 
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("operator")
+
+
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 

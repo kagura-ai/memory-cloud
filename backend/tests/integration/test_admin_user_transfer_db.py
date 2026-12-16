@@ -4,12 +4,20 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 from sqlalchemy import select
 
 from api.routes.admin import UserDeleteRequest, delete_user
 from models.auth import AuditLog, Context, ContextMember, OAuth2Client, User, Workspace
 from models.memory import Memory
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("operator")
 
 
 async def _context(db, workspace, creator, *, private: bool = False):

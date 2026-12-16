@@ -1,14 +1,18 @@
 """Hold the live author before quota/context locks; reject stale erased auth."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth.system_admin_mode import OPERATOR_PRINCIPAL_PREFIX
 from models.auth import User
 from services.erasure_details import erasure_pseudonym, erasure_request_pseudonyms
-from utils.exceptions import NotFoundException
+from utils.exceptions import ActingAdminGoneError, NotFoundException
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 async def hold_remember_author(db: AsyncSession, user_id: str) -> None:
@@ -26,6 +30,89 @@ async def hold_remember_author(db: AsyncSession, user_id: str) -> None:
     erased = erasure_pseudonym(user_id) in subjects
     if erased:
         raise NotFoundException("User")
+
+
+def account_ids(*user_ids: str | None) -> set[str]:
+    """The values among ``user_ids`` that name an account. A service-mode
+    operator (``operator:<address>``, #2767) has no user row, and no account
+    may carry that prefix (``RESERVED_USER_ID_PREFIXES``)."""
+    return {u for u in user_ids if u and not u.startswith(OPERATOR_PRINCIPAL_PREFIX)}
+
+
+async def key_share_accounts(db: AsyncSession, user_ids: Collection[str]) -> set[str]:
+    """Key-share-lock the user rows of ``user_ids`` in id order, in one
+    statement; returns the ones that exist.
+
+    Users first (#3176, #3198): an account erasure holds its subject's row
+    ``FOR UPDATE`` from its first step to its commit, and rewrites
+    ``audit_logs`` in that transaction; ``FOR KEY SHARE`` conflicts with it
+    (and with the ``DELETE`` of the row). A caller that takes these before
+    its other locks either waits for that erasure's commit, holding nothing
+    it needs, and then finds the row gone, or makes the erasure wait for its
+    own commit, after which the erasure rewrites what it wrote.
+    """
+    if not user_ids:
+        return set()
+    return set(
+        (
+            await db.execute(
+                select(User.user_id)
+                .where(User.user_id.in_(set(user_ids)))
+                .order_by(User.user_id)
+                .with_for_update(read=True, key_share=True)
+            )
+        ).scalars()
+    )
+
+
+def refuse_gone_actor(
+    actor: str | None, locked: Collection[str], *, error_code: str = "SYSADMIN-005"
+) -> None:
+    """Refuse an acting admin whose account is gone (#3176, #3198).
+
+    The admin passed ``require_admin`` before their account erasure
+    committed; their user row, locked by the caller in this transaction
+    (``locked``: the user ids that lock returned), is gone now. Writing
+    their raw id and address into an audit row after the erasure rewrote
+    ``audit_logs`` would leave them there. An operator principal has no
+    account and is never refused here.
+
+    Raises:
+        ActingAdminGoneError: 401 ``error_code`` (``SYSADMIN-005``; the
+            force-transfer routes ``WS-OWNER-003``).
+    """
+    if account_ids(actor) - set(locked):
+        logger.warning("acting_admin_account_gone", error_code=error_code)
+        raise ActingAdminGoneError(error_code=error_code)
+
+
+async def hold_acting_admin(
+    db: AsyncSession, actor: str | None, *, error_code: str = "SYSADMIN-005"
+) -> None:
+    """Key-share-lock the acting admin's user row to the commit, or refuse.
+
+    For an admin write that records its actor (``audit_logs.user_id`` /
+    ``user_email``, or another actor column): call it in the transaction
+    that writes the row, before it commits. Where it goes in that
+    transaction follows the global lock order
+    (``tests/integration/test_erasure_lock_order_db.py``): before the other
+    row locks, except after a live workspace row the transaction waits on
+    and after a waited owner slot lock (a transaction holding a ``users`` row
+    waits on neither). A path whose first lock statement already takes
+    ``users`` rows takes the actor in that statement instead and calls
+    ``refuse_gone_actor`` (``SystemAdminService``, the force transfers, the
+    workspace slot bonus).
+
+    Erasure holds its subject's row ``FOR UPDATE`` from its first step: the
+    caller either waits for that commit and is refused, or holds the row
+    first and the erasure waits, then rewrites the row the caller wrote.
+
+    Raises:
+        ActingAdminGoneError: The actor's account is gone (401).
+    """
+    refuse_gone_actor(
+        actor, await key_share_accounts(db, account_ids(actor)), error_code=error_code
+    )
 
 
 async def lock_merge_contexts(db: AsyncSession, context_ids: Sequence[UUID]) -> None:

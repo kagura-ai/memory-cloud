@@ -147,7 +147,8 @@ acting admin's user row (approving also the initiator's) before the
 workspace and the request: an admin whose account is being erased waits for
 that erasure and is then refused (`401`, `WS-OWNER-003`; an `operator:`
 principal has no account and is not concerned), and an approval never holds
-the request while the initiator's erasure waits for it. Erasures before the fix left these columns raw:
+the request while the initiator's erasure waits for it. The single-control
+force transfer locks the acting admin's row the same way (#3198). Erasures before the fix left these columns raw:
 the re-run (`cli.reprocess_erasures`, plan, then `--apply`) rewrites them by
 the account id found on the requests (or on the audit rows) whose pseudonym is
 the request's, prints `force-transfer requests <request> N row(s)` and counts
@@ -160,6 +161,28 @@ of the same transaction, so an approval of such a request during the run
 leaves no raw account id in its audit row. The
 pseudonym re-key covers these columns too, and finds the address pseudonyms
 beside a subject's id there.
+
+### Admin writes and the erasure of the acting admin
+
+From #3198 every admin write that records its actor (an `audit_logs` row,
+`plan_changes.changed_by`, `workspace_addons.created_by`,
+`worker_app_identities.created_by` / `updated_by`, a recovered context's
+`created_by` or memory's `user_id`) locks the acting
+admin's `users` row in the transaction that writes it. An account erasure
+holds its subject's row from its first step to its commit, and rewrites
+`audit_logs` in that transaction. So a write by an admin whose erasure is
+running waits for it and is then refused (`401 SYSADMIN-005`; the
+force-transfer routes `WS-OWNER-003`), and a write that locked the row first
+makes the erasure wait and is then rewritten by it. Either way no row
+written after the erasure keeps the erased admin's raw id or address. An
+`operator:` principal has no account and is not concerned. Covered: the
+role change, promote and demote, the admin user deletion, the force
+transfers, the workspace slot bonus, the plan, `eligible_on_grant` and
+add-on changes, the referral revoke, the sign-up gate changes, the MCP
+notices, the Sleep run and undo of a named user's report, the context
+restore, the applied context recovery (`dry_run=false`), the worker app
+create, update and secret rotation, and the BM25 term reveal. The admin force-erase locks its initiator
+when it files the request; the run's own audit row is written later.
 
 ### Sign-in records
 

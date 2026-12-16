@@ -397,7 +397,13 @@ async def _write_reveal_audit(
     Called from every terminal branch that has an authenticated identity so
     security teams have a reconstructable access trail (success / row_not_found
     / rate_limited). Term content is never logged.
+
+    #3198: the caller's user row is key-share-locked first, in the row's
+    transaction: an admin erased meanwhile is refused (401 SYSADMIN-005).
     """
+    from services.erasure_write_guard import hold_acting_admin
+
+    await hold_acting_admin(db, user_sub)
     db.add(
         AuditLog(
             user_email=admin.get("email", "unknown"),

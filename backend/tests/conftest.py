@@ -546,6 +546,53 @@ async def db_session(async_engine) -> AsyncGenerator[AsyncSession, None]:
                 pass  # Ignore close errors
 
 
+@pytest_asyncio.fixture
+async def acting_accounts(async_engine):
+    """Real ``users`` rows for the actor ids a test passes to admin writes (#3198).
+
+    An admin write that records its actor locks the actor's ``users`` row
+    first and refuses an id with no account (``SYSADMIN-005``). ``role``
+    defaults to ``user`` so the row does not count as a remaining system
+    admin in a test about the admin protections. The rows this fixture
+    created are deleted afterwards.
+    """
+    from uuid import uuid4
+
+    from sqlalchemy import delete, select
+
+    from models.auth import User
+
+    maker = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
+    created: list[str] = []
+
+    async def _make(*user_ids: str, role: str = "user") -> None:
+        async with maker() as session:
+            existing = set(
+                (
+                    await session.execute(select(User.user_id).where(User.user_id.in_(user_ids)))
+                ).scalars()
+            )
+            for user_id in user_ids:
+                if user_id in existing:
+                    continue
+                session.add(
+                    User(
+                        user_id=user_id,
+                        email=f"actor-{uuid4().hex[:12]}@example.com",
+                        role=role,
+                    )
+                )
+                created.append(user_id)
+            await session.commit()
+
+    yield _make
+
+    if created:
+        async with maker() as session:
+            await session.execute(delete(User).where(User.user_id.in_(created)))
+            await session.commit()
+
+
 @pytest.fixture
 def fernet_api_key_secret(monkeypatch) -> str:
     """A fresh Fernet key as ``API_KEY_SECRET``, with a new encryptor (#2239).
@@ -610,6 +657,7 @@ def _erasure_fences_need_a_session(monkeypatch):
         monkeypatch.setattr(module, name, guarded)
 
     gate(erasure_write_guard, "hold_remember_author", None)
+    gate(erasure_write_guard, "hold_acting_admin", None)
     gate(erasure_write_guard, "lock_merge_contexts", None)
     gate(vector_erasure, "embedding_author_current", True)
     gate(vector_erasure, "reconcile_erased_writer", False)

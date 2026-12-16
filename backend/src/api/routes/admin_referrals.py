@@ -171,6 +171,11 @@ async def revoke_referral_grant(
     actor_id = user.get("user_id", "unknown")
 
     async with db_transaction(db, "revoke_referral_grant", "Failed to revoke referral grant"):
+        # #3198: the caller's user row first, to the commit that writes the
+        # audit row (401 SYSADMIN-005 once the caller's account is erased).
+        from services.erasure_write_guard import hold_acting_admin
+
+        await hold_acting_admin(db, actor_id)
         # #2443: the recompute takes the workspace rows NOWAIT. A ConflictError
         # for one still held after its tries propagates: ``db_transaction``
         # rolls back and re-raises it, and the global handler answers 409.

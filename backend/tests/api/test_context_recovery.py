@@ -289,6 +289,12 @@ class TestRecoverIntoTheContextsWorkspace:
     any other workspace, so the route must pick the context's own.
     """
 
+    @pytest.fixture(autouse=True)
+    async def _acting_admin_account(self, acting_accounts) -> None:
+        """The acting admin is a real account (#3198): an applied recovery
+        locks its actor's ``users`` row and refuses an id with none."""
+        await acting_accounts(_mock_admin_user()["user_id"])
+
     @staticmethod
     async def _workspace_and_context(db_session) -> tuple[str, str]:
         from models.auth import Context, Workspace

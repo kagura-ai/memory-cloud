@@ -21,6 +21,15 @@ from utils.datetime import utcnow
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
+ADMIN = "admin"
+
+
+@pytest_asyncio.fixture(loop_scope="session", autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an applied recovery locks
+    its actor's ``users`` row and refuses an id with none."""
+    await acting_accounts(ADMIN)
+
 
 @pytest_asyncio.fixture(loop_scope="session")
 async def recovery_world(db_session):
@@ -84,7 +93,7 @@ async def recover(db, world, points, *, dry_run=False):
     with patch("db.qdrant.get_qdrant_client", return_value=client):
         result = await recover_context(
             request_body=ContextRecoveryRequest(context_id=str(world.context_id), dry_run=dry_run),
-            user={"user_id": "admin"},
+            user={"user_id": ADMIN},
             db=db,
         )
     client.delete.assert_not_awaited()

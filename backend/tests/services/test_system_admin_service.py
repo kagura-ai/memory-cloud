@@ -19,6 +19,9 @@ from models.auth import AuditLog, User
 from services.system_admin_service import SystemAdminService
 from utils.exceptions import AdminProtectionError, BadRequestError, NotFoundException
 
+# A service-mode operator: no users row, so no acting account to lock (#3198).
+OPERATOR = {"user_id": "operator:ops@example.com", "email": "operator:ops@example.com"}
+
 
 @pytest_asyncio.fixture(autouse=True)
 async def cleanup_admin_test_data(db_session):
@@ -131,10 +134,12 @@ class TestListSystemAdmins:
 
 class TestPromoteToSystemAdmin:
     @pytest.mark.asyncio
-    async def test_promote_success(self, db_session, fixture_regular):
+    async def test_promote_success(self, db_session, fixture_admin, fixture_regular):
         service = SystemAdminService(db_session)
         result = await service.promote_to_system_admin(
-            fixture_regular.user_id, promoted_by="promoter@example.com"
+            fixture_regular.user_id,
+            promoted_by="promoter@example.com",
+            actor_user_id=fixture_admin.user_id,
         )
         assert result.role == "admin"
 
@@ -144,10 +149,12 @@ class TestPromoteToSystemAdmin:
         assert user.role == "admin"
 
     @pytest.mark.asyncio
-    async def test_promote_creates_audit_log(self, db_session, fixture_regular):
+    async def test_promote_creates_audit_log(self, db_session, fixture_admin, fixture_regular):
         service = SystemAdminService(db_session)
         await service.promote_to_system_admin(
-            fixture_regular.user_id, promoted_by="promoter@example.com"
+            fixture_regular.user_id,
+            promoted_by="promoter@example.com",
+            actor_user_id=fixture_admin.user_id,
         )
         await db_session.flush()
 
@@ -163,10 +170,12 @@ class TestPromoteToSystemAdmin:
         assert audit.user_metadata["promoted_by"] == "promoter@example.com"
 
     @pytest.mark.asyncio
-    async def test_promote_user_not_found_raises_404(self, db_session):
+    async def test_promote_user_not_found_raises_404(self, db_session, fixture_admin):
         service = SystemAdminService(db_session)
         with pytest.raises(NotFoundException) as exc:
-            await service.promote_to_system_admin("nonexistent", "promoter@example.com")
+            await service.promote_to_system_admin(
+                "nonexistent", "promoter@example.com", actor_user_id=fixture_admin.user_id
+            )
         assert exc.value.status_code == 404
         assert exc.value.error_code == "RES-001"
         assert "User not found" in exc.value.message
@@ -175,7 +184,9 @@ class TestPromoteToSystemAdmin:
     async def test_promote_already_admin_raises_400(self, db_session, fixture_admin):
         service = SystemAdminService(db_session)
         with pytest.raises(BadRequestError) as exc:
-            await service.promote_to_system_admin(fixture_admin.user_id, "promoter@example.com")
+            await service.promote_to_system_admin(
+                fixture_admin.user_id, "promoter@example.com", actor_user_id=fixture_admin.user_id
+            )
         assert exc.value.status_code == 400
         assert exc.value.error_code == "REQ-101"
         assert "already a system admin" in exc.value.message
@@ -186,7 +197,9 @@ class TestDemoteSystemAdmin:
     async def test_demote_success(self, db_session, fixture_admin, fixture_second_admin):
         service = SystemAdminService(db_session)
         result = await service.demote_system_admin(
-            fixture_second_admin.user_id, demoted_by="demoter@example.com"
+            fixture_second_admin.user_id,
+            demoted_by="demoter@example.com",
+            actor_user_id=fixture_admin.user_id,
         )
         assert result.role == "user"
 
@@ -194,7 +207,9 @@ class TestDemoteSystemAdmin:
     async def test_demote_creates_audit_log(self, db_session, fixture_admin, fixture_second_admin):
         service = SystemAdminService(db_session)
         await service.demote_system_admin(
-            fixture_second_admin.user_id, demoted_by="demoter@example.com"
+            fixture_second_admin.user_id,
+            demoted_by="demoter@example.com",
+            actor_user_id=fixture_admin.user_id,
         )
         await db_session.flush()
 
@@ -212,7 +227,9 @@ class TestDemoteSystemAdmin:
     async def test_demote_user_not_found_raises_404(self, db_session):
         service = SystemAdminService(db_session)
         with pytest.raises(NotFoundException) as exc:
-            await service.demote_system_admin("nonexistent", "demoter@example.com")
+            await service.demote_system_admin(
+                "nonexistent", "demoter@example.com", actor_user_id=OPERATOR["user_id"]
+            )
         assert exc.value.status_code == 404
         assert exc.value.error_code == "RES-001"
 
@@ -220,7 +237,9 @@ class TestDemoteSystemAdmin:
     async def test_demote_not_admin_raises_400(self, db_session, fixture_regular):
         service = SystemAdminService(db_session)
         with pytest.raises(BadRequestError) as exc:
-            await service.demote_system_admin(fixture_regular.user_id, "demoter@example.com")
+            await service.demote_system_admin(
+                fixture_regular.user_id, "demoter@example.com", actor_user_id=OPERATOR["user_id"]
+            )
         assert exc.value.status_code == 400
         assert exc.value.error_code == "REQ-102"
         assert "not a system admin" in exc.value.message
@@ -229,7 +248,9 @@ class TestDemoteSystemAdmin:
     async def test_demote_initial_admin_raises_403(self, db_session, fixture_admin):
         service = SystemAdminService(db_session)
         with pytest.raises(AdminProtectionError) as exc:
-            await service.demote_system_admin(fixture_admin.user_id, "demoter@example.com")
+            await service.demote_system_admin(
+                fixture_admin.user_id, "demoter@example.com", actor_user_id=OPERATOR["user_id"]
+            )
         assert exc.value.status_code == 403
         assert exc.value.error_code == "ADMIN-001"
         assert exc.value.reason == "initial_admin"
@@ -250,14 +271,14 @@ class TestDemoteSystemAdmin:
 
         service = SystemAdminService(db_session)
         with pytest.raises(AdminProtectionError) as exc:
-            await service.demote_system_admin(lone_admin.user_id, "demoter@example.com")
+            await service.demote_system_admin(
+                lone_admin.user_id, "demoter@example.com", actor_user_id=OPERATOR["user_id"]
+            )
         assert exc.value.status_code == 403
         assert exc.value.error_code == "ADMIN-001"
         assert exc.value.reason == "last_admin"
         assert "last" in exc.value.message.lower()
 
-
-OPERATOR = {"user_id": "operator:ops@example.com", "email": "operator:ops@example.com"}
 
 # The two routes that take the admin role from an account (#2828). The role
 # PUT moves an admin to ``user``, the only other system role (#2854).
@@ -269,7 +290,9 @@ async def _take_admin_role(db_session, route: str, user_id: str):
     if route.startswith("put:"):
         request = RoleUpdateRequest(role=route.removeprefix("put:"))
         return await update_user_role(user_id, request, OPERATOR, db_session)
-    return await SystemAdminService(db_session).demote_system_admin(user_id, OPERATOR["email"])
+    return await SystemAdminService(db_session).demote_system_admin(
+        user_id, OPERATOR["email"], actor_user_id=OPERATOR["user_id"]
+    )
 
 
 async def _stored(db_session, user_id: str) -> tuple[str | None, int]:

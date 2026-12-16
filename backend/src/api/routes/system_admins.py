@@ -159,7 +159,9 @@ async def promote_to_system_admin(
     """
     service = SystemAdminService(db)
     user = await service.promote_to_system_admin(
-        user_id=request.user_id, promoted_by=current_user["email"]
+        user_id=request.user_id,
+        promoted_by=current_user["email"],
+        actor_user_id=current_user["user_id"],
     )
 
     # Get stats
@@ -226,7 +228,9 @@ async def demote_system_admin(
         }
     """
     service = SystemAdminService(db)
-    user = await service.demote_system_admin(user_id=user_id, demoted_by=current_user["email"])
+    user = await service.demote_system_admin(
+        user_id=user_id, demoted_by=current_user["email"], actor_user_id=current_user["user_id"]
+    )
 
     logger.info(
         "demote_system_admin_success", user_email=user.email, demoted_by=current_user["email"]

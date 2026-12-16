@@ -20,6 +20,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+import pytest_asyncio
 import structlog
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,6 +44,14 @@ from models.worker_app import WorkerAppIdentity
 
 from ._admin_helpers import make_context, make_user, make_workspace
 from ._admin_http import admin_http
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("admin_runner")
+
 
 pytestmark = pytest.mark.asyncio
 

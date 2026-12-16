@@ -172,16 +172,30 @@ class ContextSearchConfigRepository:
         # content chunk default (#2015 D8): this is an existing context, its
         # memories already written, and any reader materialises the row —
         # turning chunks on stays its owner's choice.
+        #
+        # #3197: concurrent first recalls each reach this INSERT. ON CONFLICT
+        # DO NOTHING lets the losers wait for the winner's row instead of
+        # failing on the unique index, and the SAVEPOINT keeps any other
+        # failure (a context deleted meanwhile) from leaving the caller's
+        # session needing a rollback.
         logger.info("config_creating_default", context_id=str(context_id))
-        config = ContextSearchConfig(
-            context_id=context_id, **search_config_defaults(get_settings())
-        )
-        self.db.add(config)
+        async with self.db.begin_nested():
+            result = await self.db.execute(
+                pg_insert(ContextSearchConfig)
+                .values(context_id=context_id, **search_config_defaults(get_settings()))
+                .on_conflict_do_nothing(index_elements=[ContextSearchConfig.context_id])
+                .returning(ContextSearchConfig.id)
+            )
+            inserted = result.scalar_one_or_none() is not None
         await self.db.commit()
-        await self.db.refresh(config)
+
+        config = await self.get_by_context(context_id)
+        if config is None:
+            # Only if the row was deleted between the commit and this read.
+            raise LookupError(f"Search config for context {context_id} vanished after insert")
 
         logger.info(
-            "config_created",
+            "config_created" if inserted else "config_created_concurrently",
             context_id=str(context_id),
             semantic_weight=float(config.semantic_weight),
             bm25_weight=float(config.bm25_weight),

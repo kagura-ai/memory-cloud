@@ -11,6 +11,7 @@ before any row lock of their transaction. Each path below runs in
 from __future__ import annotations
 
 import pytest
+import pytest_asyncio
 
 from api.routes.admin import update_workspace_slot_bonus
 from api.routes.admin_plans import AdminUpdatePlanRequest, update_workspace_plan
@@ -24,6 +25,14 @@ from services.workspace_slots import save_selection, sweep_workspace_slots
 from ._slot_world import SlotWorld, slot_mode
 from .test_erasure_lock_order_db import _assert_global_order, _LockTrace
 from .test_workspace_slots_triggers_db import ADMIN, _snapshot
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("slot-admin")
+
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 

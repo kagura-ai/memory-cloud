@@ -22,12 +22,11 @@ from api.main import app
 from auth.dependencies import get_current_user_optional
 from config.settings import get_settings
 from db.base import get_db
-from models.auth import User
+from models.auth import AuditLog, User
 from models.erasure import ErasureRequest
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-ADMIN_SESSION = {"user_id": "1001", "email": "admin@example.com", "role": "admin"}
 ERASE_BODY = {"reason_code": "user_request_via_support"}
 
 
@@ -37,8 +36,11 @@ async def world(async_engine, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     marker = uuid4().hex[:8]
     # A control character other than a NUL, a space and a percent sign.
     target = f"local:nul-{marker}\x01 %"
+    # #3198: the acting admin is a real account (its row is locked first).
+    admin = {"user_id": f"local:nul-admin-{marker}", "email": f"nul-admin-{marker}@example.com"}
     async with maker() as db:
         db.add(User(user_id=target, email=f"nul-{marker}@example.com", role="user"))
+        db.add(User(user_id=admin["user_id"], email=admin["email"], role="admin"))
         await db.commit()
 
     async def _db() -> AsyncIterator[AsyncSession]:
@@ -46,7 +48,7 @@ async def world(async_engine, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             yield db
 
     async def _admin() -> dict:
-        return dict(ADMIN_SESSION)
+        return {**admin, "role": "admin"}
 
     monkeypatch.setattr(get_settings(), "system_admin_mode", "session")
     app.dependency_overrides[get_db] = _db
@@ -59,7 +61,8 @@ async def world(async_engine, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         app.dependency_overrides.clear()
         async with maker() as db:
             await db.execute(delete(ErasureRequest).where(ErasureRequest.user_id == target))
-            await db.execute(delete(User).where(User.user_id == target))
+            await db.execute(delete(AuditLog).where(AuditLog.user_id == admin["user_id"]))
+            await db.execute(delete(User).where(User.user_id.in_([target, admin["user_id"]])))
             await db.commit()
 
 

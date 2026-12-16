@@ -803,8 +803,13 @@ async def trigger_sleep_run_for_user(
     actor_id = admin["user_id"]
     actor_email = admin.get("email") or actor_id
 
-    # (a) The target account. The caller is never looked up: an operator
-    # principal has no users row.
+    # #3198: the caller's user row first, to the commit that writes the audit
+    # row (an operator principal has none; 401 SYSADMIN-005 once erased).
+    from services.erasure_write_guard import hold_acting_admin
+
+    await hold_acting_admin(db, actor_id)
+
+    # (a) The target account.
     target = (
         await db.execute(select(User.user_id).where(User.user_id == user_id))
     ).scalar_one_or_none()
@@ -924,6 +929,11 @@ async def undo_merge_for_report(
     actor_id = admin["user_id"]
     actor_email = admin.get("email") or actor_id
 
+    # #3198: the caller's user row before the undo's locks, to the commit
+    # that writes the audit row (401 SYSADMIN-005 once erased).
+    from services.erasure_write_guard import hold_acting_admin
+
+    await hold_acting_admin(db, actor_id)
     try:
         summary = await undo_merge_action(
             db,

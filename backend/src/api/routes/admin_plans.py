@@ -717,6 +717,16 @@ async def update_workspace_plan(
         if not workspace:
             raise HTTPException(status_code=404, detail=f"Workspace {workspace_id} not found")
 
+        # #3198: the caller's user row, to the commit that records them
+        # (``plan_changes.changed_by``; 401 SYSADMIN-005 once erased). After
+        # the workspace row: a transaction holding a users row never waits on
+        # a live workspace (the global lock order of
+        # ``test_erasure_lock_order_db``); an erasure of the caller takes that
+        # row NOWAIT and is tried again.
+        from services.erasure_write_guard import hold_acting_admin
+
+        await hold_acting_admin(db, admin_user["user_id"])
+
         # Validate new plan tier
         try:
             new_plan_tier = get_plan_tier(request.plan_name)
@@ -894,6 +904,12 @@ async def update_workspace_eligible_on_grant(
         ).scalar_one_or_none()
         if workspace is None:
             raise WorkspaceNotFoundError
+
+        # #3198: the caller's user row after the workspace row, as on the
+        # plan change.
+        from services.erasure_write_guard import hold_acting_admin
+
+        await hold_acting_admin(db, admin_user["user_id"])
 
         plan_name = workspace.plan_name
         entitlement_source = workspace.entitlement_source
@@ -1554,6 +1570,12 @@ async def update_workspace_quotas(
     """
     ws_uuid = workspace_id
     now = utcnow()
+
+    # #3198: the caller's user row first, to the commit that records them
+    # (``workspace_addons.created_by``; 401 SYSADMIN-005 once erased).
+    from services.erasure_write_guard import hold_acting_admin
+
+    await hold_acting_admin(db, admin_user["user_id"])
 
     # 1. Fetch + soft-delete-safe workspace lookup (#687 / #681 pattern).
     result = await db.execute(

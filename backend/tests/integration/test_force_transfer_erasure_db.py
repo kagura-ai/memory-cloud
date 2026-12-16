@@ -16,8 +16,9 @@ target account by id. Against Postgres:
 - ``initiate_force_transfer`` key-share-locks the target's user row, so a
   request for an account being erased waits for the erasure and is refused;
 - the acting admin's user row is key-share-locked too (initiate, approve,
-  cancel), before the workspace and the request: an action of an admin
-  being erased waits for that erasure and is refused, and an approval of a
+  cancel, and the single-control force transfer, #3198), before the
+  workspace and the request: an action of an admin being erased waits for
+  that erasure and is refused, and an approval of a
   request whose initiator is being erased neither deadlocks with that
   erasure nor writes the initiator's raw values;
 - the re-run's sweep reads which account ids are in use again after it
@@ -500,17 +501,18 @@ async def test_a_request_for_an_account_being_erased_waits_and_is_refused(
     assert await world.carriers(ids["target"]) == []
 
 
-@pytest.mark.parametrize("action", ["initiate", "approve", "cancel"])
+@pytest.mark.parametrize("action", ["initiate", "approve", "cancel", "force"])
 async def test_an_action_of_an_admin_being_erased_waits_and_is_refused(
     world: SimpleNamespace, maker: async_sessionmaker[AsyncSession], action: str
 ) -> None:
     """The acting admin passed ``require_admin`` before their erasure
     committed: the action key-share-locks their user row before the
     workspace, waits for the erasure, then finds no account and writes
-    nothing (no request keeps the raw id or address)."""
+    nothing (no request keeps the raw id or address). ``force`` is the
+    single-control break-glass transfer (#3198): no audit row is written."""
     ids, emails = world.ids, world.emails
-    request_id = await world.request("c") if action != "initiate" else None
-    actor = "a" if action == "initiate" else "b"
+    request_id = await world.request("c") if action in ("approve", "cancel") else None
+    actor = "a" if action in ("initiate", "force") else "b"
     async with maker() as erasure:
         await erasure.execute(select(User.id).where(User.user_id == ids[actor]).with_for_update())
 
@@ -519,6 +521,14 @@ async def test_an_action_of_an_admin_being_erased_waits_and_is_refused(
                 service = WorkspaceOwnershipService(s)
                 if action == "initiate":
                     await service.initiate_force_transfer(
+                        workspace_id=world.workspace_id,
+                        target_user_id=ids["target"],
+                        performed_by_user_id=ids[actor],
+                        performed_by_email=emails[actor],
+                        reason="owner unreachable",
+                    )
+                elif action == "force":
+                    await service.force_transfer_ownership(
                         workspace_id=world.workspace_id,
                         target_user_id=ids["target"],
                         performed_by_user_id=ids[actor],
@@ -550,6 +560,12 @@ async def test_an_action_of_an_admin_being_erased_waits_and_is_refused(
         await acting
     assert raised.value.error_code == "WS-OWNER-003"
     assert await world.carriers(ids[actor], emails[actor]) == []
+    async with maker() as s:
+        assert not await s.scalar(
+            select(func.count())
+            .select_from(AuditLog)
+            .where(or_(AuditLog.user_id == ids[actor], AuditLog.user_email == emails[actor]))
+        )
     if request_id is not None:
         assert (await world.state(request_id))[:2] == (FORCE_TRANSFER_STATUS_PENDING, None)
     async with maker() as s:

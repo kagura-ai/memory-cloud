@@ -54,6 +54,41 @@ def _settings(**overrides) -> Settings:
     return Settings(_env_file=None, **overrides)
 
 
+def _row_less_session() -> MagicMock:
+    """A session where the context has no search config row yet.
+
+    ``create_or_get`` inserts it with ``ON CONFLICT DO NOTHING`` (#3197) and
+    reads it back: the read returns a row built from the INSERT's values, the
+    ORM Python defaults standing in for the columns the INSERT leaves out.
+    """
+    from contextlib import asynccontextmanager
+
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.sql.dml import Insert
+
+    db = MagicMock()
+    stored: dict = {}
+
+    async def _execute(stmt, *args, **kwargs):
+        if isinstance(stmt, Insert):
+            stored.update(stmt.compile(dialect=postgresql.dialect()).params)
+            return MagicMock(scalar_one_or_none=lambda: 1)
+        if not stored:
+            return MagicMock(scalar_one_or_none=lambda: None)
+        row = ContextSearchConfig(**stored)
+        row.semantic_weight, row.bm25_weight, row.fetch_factor = 0.6, 0.4, 3
+        return MagicMock(scalar_one_or_none=lambda: row)
+
+    @asynccontextmanager
+    async def _savepoint():
+        yield
+
+    db.execute = _execute
+    db.begin_nested = _savepoint
+    db.commit = AsyncMock()
+    return db
+
+
 # ---------------------------------------------------------------------------
 # default_reranker_model_for
 # ---------------------------------------------------------------------------
@@ -154,19 +189,11 @@ class TestCreateOrGet:
         monkeypatch.setattr(
             "repositories.config_repository.get_settings", _self_hosted_default_settings
         )
-        db = MagicMock()
-        db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=lambda: None))
-        db.commit = AsyncMock()
-
-        async def _refresh(obj):
-            # The ORM Python defaults land on INSERT; stand in for the reload.
-            obj.semantic_weight, obj.bm25_weight, obj.fetch_factor = 0.6, 0.4, 3
-
-        db.refresh = _refresh
+        db = _row_less_session()
 
         row = await ContextSearchConfigRepository(db).create_or_get(uuid4())
 
-        db.add.assert_called_once()
+        db.commit.assert_awaited_once()
         assert row.use_rerank is True
         assert row.reranker_provider == "self_hosted"
         assert row.reranker_model == "qwen3-reranker-0.6b"
@@ -340,15 +367,7 @@ class TestContentChunksDefault:
             "repositories.config_repository.get_settings",
             lambda: _settings(default_content_chunks_enabled=True),
         )
-        db = MagicMock()
-        db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=lambda: None))
-        db.commit = AsyncMock()
-
-        async def _refresh(obj):
-            obj.semantic_weight, obj.bm25_weight, obj.fetch_factor = 0.6, 0.4, 3
-
-        db.refresh = _refresh
-        repo = ContextSearchConfigRepository(db)
+        repo = ContextSearchConfigRepository(_row_less_session())
         backfill = AsyncMock()
         monkeypatch.setattr(repo, "_queue_content_chunk_backfill", backfill)
 

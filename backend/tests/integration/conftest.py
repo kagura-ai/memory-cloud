@@ -136,12 +136,15 @@ def _restore_database_url_after_session() -> Generator[None, None, None]:
 
 
 @pytest_asyncio.fixture
-async def connector_world(db_session):
+async def connector_world(db_session, acting_accounts):
     """Workspaces, members and connectors for the connector-key tests
     (#2305, #2352); everything it seeded is deleted afterwards."""
     from unittest.mock import AsyncMock, patch
 
     from ._connector_world import _ConnectorWorld
+
+    # ``erase`` force-erases as this admin: a real account (#3198).
+    await acting_accounts("admin-runner")
 
     # The auto-created write-target context would create a Qdrant collection.
     with patch(
