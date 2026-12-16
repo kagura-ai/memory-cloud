@@ -718,7 +718,7 @@ GUIDE_TOPICS: dict[str, str] = {
         "days). There is no single-memory restore: rollback_session (outside the core "
         'profile, describe_tools(["rollback_session"])) brings one back only by undoing '
         "the session that forgot it (with its other writes in the context) or your own "
-        "writes in a window of up to 7 days, as an editor and the same user and agent "
+        "writes in a time window of up to 7 days, as an editor and the same user and agent "
         "credential (a context owner may name any session), and skips it when someone "
         "else changed it since. Returns: {status, "
         "deleted_count, memory_ids, session_id?, context_id, context_name}. A target "
