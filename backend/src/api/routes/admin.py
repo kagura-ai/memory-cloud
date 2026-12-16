@@ -2625,6 +2625,13 @@ async def recover_context(
 
     # Users precede the global writer and context/memory locks. Recovery must
     # serialize with erasure before trusting a raw author from an old snapshot.
+    # #3198: the acting admin too, held to the commit: the recreated context's
+    # created_by and an authorless point's memory name them, and an erasure
+    # of theirs that commits first (the scroll above can take long) leaves a
+    # 401 SYSADMIN-005 here instead of their raw id on the new rows.
+    from services.erasure_write_guard import hold_acting_admin
+
+    await hold_acting_admin(db, get_user_id(user))
     live_authors = await lock_recovery_authors(db, authors)
     await hold_point_writer_lock(db)
     erasure_overrides = await recovered_erasure_overrides(db, point_payloads, live_authors)

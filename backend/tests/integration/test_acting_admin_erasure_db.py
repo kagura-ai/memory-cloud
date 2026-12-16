@@ -3,7 +3,9 @@
 An admin request passes ``require_admin`` before that admin's own account
 erasure commits. Every admin write that records its actor (an
 ``audit_logs`` row, ``plan_changes.changed_by``,
-``workspace_addons.created_by``) locks the actor's ``users`` row in the
+``workspace_addons.created_by``, ``worker_app_identities.created_by`` /
+``updated_by``, a recovered context's ``created_by`` or memory's
+``user_id``) locks the actor's ``users`` row in the
 transaction that writes it (``services.erasure_write_guard``). Against
 Postgres:
 
@@ -26,7 +28,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -36,9 +40,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import Request
 
 from api.routes.admin import (
+    ContextRecoveryRequest,
     ContextRestoreRequest,
     RoleUpdateRequest,
     delete_user,
+    recover_context,
     restore_context,
     update_user_role,
     update_workspace_slot_bonus,
@@ -59,10 +65,20 @@ from api.routes.admin_sleep import (
     undo_merge_for_report,
 )
 from api.routes.system_admins import demote_system_admin, promote_to_system_admin
+from api.routes.worker_apps import (
+    WorkerAppCreateRequest,
+    WorkerAppRotateSecretRequest,
+    WorkerAppUpdateRequest,
+    create_worker_app,
+    rotate_worker_app_secret,
+    update_worker_app,
+)
 from auth.workspace_roles import WorkspaceRole
-from models.auth import AuditLog, PlanChange, User, Workspace, WorkspaceMember
+from models.auth import AuditLog, Context, PlanChange, User, Workspace, WorkspaceMember
+from models.memory import Memory
 from models.resource import WorkspaceAddon
 from models.schemas import PromoteToSystemAdminRequest, UpdateWorkspaceSlotBonusRequest
+from models.worker_app import WorkerAppIdentity
 from services.account_erasure_service import AccountErasureService
 from services.erasure_details import erasure_pseudonym
 from services.signup_gate_service import SignupGateService
@@ -79,6 +95,11 @@ class World:
     other_admin: str
     target: str
     workspace_id: UUID
+    # A worker app identity the other admin created, and the key a create uses.
+    app_key: str
+    new_app_key: str
+    # A context with no row left whose Qdrant points a recovery finds.
+    lost_context_id: UUID
 
     @property
     def admin(self) -> dict[str, Any]:
@@ -120,12 +141,35 @@ class World:
             )
             if addons:
                 found.append(f"workspace_addons: {addons}")
+            apps = await s.scalar(
+                select(func.count())
+                .select_from(WorkerAppIdentity)
+                .where(
+                    or_(
+                        WorkerAppIdentity.created_by == self.actor,
+                        WorkerAppIdentity.updated_by == self.actor,
+                    )
+                )
+            )
+            if apps:
+                found.append(f"worker_app_identities: {apps}")
+            contexts = await s.scalar(
+                select(func.count()).select_from(Context).where(Context.created_by == self.actor)
+            )
+            if contexts:
+                found.append(f"contexts: {contexts}")
+            memories = await s.scalar(
+                select(func.count()).select_from(Memory).where(Memory.user_id == self.actor)
+            )
+            if memories:
+                found.append(f"memories: {memories}")
         return found
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def world(async_engine) -> AsyncIterator[World]:
-    """An acting admin, a second admin, a target account and a workspace."""
+async def world(async_engine, fernet_api_key_secret) -> AsyncIterator[World]:
+    """An acting admin, a second admin, a target account, a workspace and a
+    worker app identity (its secrets need ``fernet_api_key_secret``)."""
     maker = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
     tag = uuid4().hex[:8]
     actor, other, target, owner = (
@@ -133,6 +177,7 @@ async def world(async_engine) -> AsyncIterator[World]:
     )
     email = f"acting-{tag}@example.com"
     workspace_id = uuid4()
+    app_key, new_app_key = f"acting-{tag}", f"acting-new-{tag}"
     async with maker() as s:
         s.add(User(user_id=actor, email=email, role="admin"))
         s.add(User(user_id=other, email=f"other-{tag}@example.com", role="admin"))
@@ -151,9 +196,20 @@ async def world(async_engine) -> AsyncIterator[World]:
         )
         await s.flush()
         s.add(WorkspaceMember(workspace_id=workspace_id, user_id=owner, role=WorkspaceRole.OWNER))
+        s.add(
+            WorkerAppIdentity(
+                platform="discord",
+                app_key=app_key,
+                display_name="Acting 3198",
+                status="unconfigured",
+                config_version=1,
+                created_by=other,
+                updated_by=other,
+            )
+        )
         await s.commit()
 
-    yield World(maker, actor, email, other, target, workspace_id)
+    yield World(maker, actor, email, other, target, workspace_id, app_key, new_app_key, uuid4())
 
     ids = [actor, other, target, owner]
     pseudonym = erasure_pseudonym(actor)
@@ -170,6 +226,11 @@ async def world(async_engine) -> AsyncIterator[World]:
         )
         await s.execute(delete(PlanChange).where(PlanChange.workspace_id == workspace_id))
         await s.execute(delete(WorkspaceAddon).where(WorkspaceAddon.workspace_id == workspace_id))
+        await s.execute(
+            delete(WorkerAppIdentity).where(WorkerAppIdentity.app_key.in_([app_key, new_app_key]))
+        )
+        await s.execute(delete(Memory).where(Memory.workspace_id == workspace_id))
+        await s.execute(delete(Context).where(Context.workspace_id == workspace_id))
         await s.execute(delete(WorkspaceMember).where(WorkspaceMember.workspace_id == workspace_id))
         await s.execute(delete(Workspace).where(Workspace.id == workspace_id))
         await s.execute(delete(User).where(User.user_id.in_(ids)))
@@ -185,6 +246,27 @@ async def _signup_gate_config(db: AsyncSession, w: World) -> Any:
     return await SignupGateService(db).update_config(
         enabled=config.enabled, mode=config.mode, actor=w.admin
     )
+
+
+async def _recover(db: AsyncSession, w: World) -> Any:
+    """Recover a context whose row is gone from one Qdrant point with no
+    author: the context gets ``created_by`` and the memory ``user_id`` of
+    the acting admin."""
+    point = SimpleNamespace(
+        id=str(uuid4()), payload={"workspace_id": str(w.workspace_id), "summary": "kept"}
+    )
+    client = AsyncMock()
+    client.scroll.return_value = ([point], None)
+    with patch("db.qdrant.get_qdrant_client", return_value=client):
+        return await recover_context(
+            ContextRecoveryRequest(
+                context_id=str(w.lost_context_id),
+                workspace_id=str(w.workspace_id),
+                dry_run=False,
+            ),
+            w.admin,
+            db,
+        )
 
 
 # Each admin write that records its actor, as its route (or service) runs it.
@@ -223,6 +305,30 @@ HELD_WRITES: dict[str, Write] = {
         uuid4(), RevokeRequest(reason="test"), w.admin, db
     ),
     "signup_gate_config": _signup_gate_config,
+    "worker_app_create": lambda db, w: create_worker_app(
+        WorkerAppCreateRequest(
+            platform="discord",
+            app_key=w.new_app_key,
+            display_name="Acting 3198 new",
+            signing_secret="acting-secret",  # noqa: S106 - test value
+        ),
+        w.admin,
+        db,
+    ),
+    "worker_app_update": lambda db, w: update_worker_app(
+        WorkerAppUpdateRequest(display_name="Renamed"), "discord", w.app_key, w.admin, db
+    ),
+    "worker_app_rotate": lambda db, w: rotate_worker_app_secret(
+        WorkerAppRotateSecretRequest(
+            signing_secret="acting-rotated",  # noqa: S106 - test value
+            retiring_for_seconds=0,
+        ),
+        "discord",
+        w.app_key,
+        w.admin,
+        db,
+    ),
+    "context_recover": _recover,
 }
 # The writes that hold the actor right after the live workspace row they
 # wait on (a transaction holding a users row never waits on one).
@@ -288,7 +394,18 @@ async def test_a_write_by_an_admin_whose_account_is_gone_is_refused(
     assert (target_role, other_role, plan) == ("user", "admin", "free")
 
 
-@pytest.mark.parametrize("name", ["role_put", "delete_user", "slot_bonus", "quotas", "plan"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "role_put",
+        "delete_user",
+        "slot_bonus",
+        "quotas",
+        "plan",
+        "worker_app_update",
+        "context_recover",
+    ],
+)
 async def test_a_write_waits_for_a_running_erasure_of_its_actor_and_is_refused(
     world: World, name: str
 ) -> None:

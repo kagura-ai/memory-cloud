@@ -165,7 +165,9 @@ beside a subject's id there.
 ### Admin writes and the erasure of the acting admin
 
 From #3198 every admin write that records its actor (an `audit_logs` row,
-`plan_changes.changed_by`, `workspace_addons.created_by`) locks the acting
+`plan_changes.changed_by`, `workspace_addons.created_by`,
+`worker_app_identities.created_by` / `updated_by`, a recovered context's
+`created_by` or memory's `user_id`) locks the acting
 admin's `users` row in the transaction that writes it. An account erasure
 holds its subject's row from its first step to its commit, and rewrites
 `audit_logs` in that transaction. So a write by an admin whose erasure is
@@ -178,7 +180,8 @@ role change, promote and demote, the admin user deletion, the force
 transfers, the workspace slot bonus, the plan, `eligible_on_grant` and
 add-on changes, the referral revoke, the sign-up gate changes, the MCP
 notices, the Sleep run and undo of a named user's report, the context
-restore and the BM25 term reveal. The admin force-erase locks its initiator
+restore, the applied context recovery (`dry_run=false`), the worker app
+create, update and secret rotation, and the BM25 term reveal. The admin force-erase locks its initiator
 when it files the request; the run's own audit row is written later.
 
 ### Sign-in records
