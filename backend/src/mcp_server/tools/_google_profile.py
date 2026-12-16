@@ -284,12 +284,13 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "forget": {
         _D: (
-            "0daae51438dca617",
+            "779e0540fd5015fa",
             "Soft-delete memories. DESTRUCTIVE: show the user the summary of what will be "
             "deleted and get their explicit approval first (warn when importance > 0.8).\n"
             "Supply exactly ONE of memory_id (deletes that memory), memory_ids (up to 50, one "
-            "result per id) or query (deletes its top-k matches; bulk cleanup only). Deleted "
-            "memories stay recoverable for the deployment's cleanup window (default 30 days).\n"
+            "result per id) or query (deletes its top-k matches; bulk cleanup only). No single-"
+            "memory restore: only a rollback of the forgetting session, from a client with "
+            "every tool, brings one back, until the purge (default 30 days).\n"
             "Returns: {status, deleted_count, memory_ids, session_id?, context_id, "
             "context_name}; a target you may not delete, or already gone, is skipped, so "
             "deleted_count can be 0. memory_ids adds results: [{memory_id, status: "

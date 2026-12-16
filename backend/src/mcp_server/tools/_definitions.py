@@ -620,8 +620,8 @@ Returns: {status, format, version, pinned: [item], tool_triggered: [item], total
         },
         {
             "name": "forget",
-            "description": """Soft-delete memories. DESTRUCTIVE: recall() first, show the summary and get the user's explicit approval (warn when importance > 0.8). To replace a fact instead, use remember(supersedes=...).
-Supply exactly ONE of memory_id (deletes that memory), memory_ids (up to 50, one result per id) or query (deletes its top-k matches; bulk cleanup only). Deleted memories stay recoverable for the deployment's cleanup window (default 30 days).
+            "description": """Soft-delete memories. DESTRUCTIVE: recall() first, show the summary and get the user's explicit approval (warn when importance > 0.8). To replace a fact, use remember(supersedes=...).
+Exactly ONE of memory_id, memory_ids (up to 50, one result per id) or query (deletes its top-k matches; bulk cleanup only). No single-memory restore: only a rollback of the forgetting session brings one back, until the purge (default 30 days).
 Returns: {status, deleted_count, memory_ids, session_id?, context_id, context_name}; a target you may not delete, or already gone, is skipped, so deleted_count can be 0. memory_ids adds results: [{memory_id, status: deleted|skipped|error, error?, message?}], count, succeeded, skipped, failed; status is partial when an id failed, error batch_failed when all did.
 Manual: guide(["forget"]).""",
             "inputSchema": {
