@@ -39,6 +39,7 @@ from utils.event_dates import event_dates_from_details
 from utils.logger import get_logger
 from utils.tag_normalize import is_near_duplicate, is_specialisation, normalize_tag
 from utils.text import normalize_for_search
+from utils.tokenizer import cjk_char_count
 from utils.tool_trigger import carries_tool_trigger
 
 logger = get_logger(__name__)
@@ -238,19 +239,34 @@ def _user_fact_type_hints(
     ]
 
 
+def _summary_length(summary: str) -> tuple[int, str]:
+    """The summary's length as the thresholds compare it, and how it was counted.
+
+    #3215: a kana or CJK ideograph counts as two, since one carries about as
+    much as two Latin letters; a summary without one keeps its plain length.
+    """
+    cjk = cjk_char_count(summary)
+    if not cjk:
+        return len(summary), f"summary is {len(summary)} chars"
+    weight = len(summary) + cjk
+    return weight, (
+        f"summary is {len(summary)} chars, {weight} with each CJK character counted as two"
+    )
+
+
 def _summary_hints(summary: str) -> list[WriteLintHint]:
     """Style checks on the searchable layer."""
     from models.schemas import SUMMARY_LONG_THRESHOLD, SUMMARY_SHORT_THRESHOLD
 
     hints: list[WriteLintHint] = []
-    length = len(summary)
+    length, measured = _summary_length(summary)
 
     if length < SUMMARY_SHORT_THRESHOLD:
         hints.append(
             WriteLintHint(
                 code="summary_short",
                 hint=(
-                    f"summary is {length} chars; under {SUMMARY_SHORT_THRESHOLD} rarely "
+                    f"{measured}; under {SUMMARY_SHORT_THRESHOLD} rarely "
                     "carries enough terms to match a future query. Add the domain "
                     "and the outcome."
                 ),
@@ -261,7 +277,7 @@ def _summary_hints(summary: str) -> list[WriteLintHint]:
             WriteLintHint(
                 code="summary_long",
                 hint=(
-                    f"summary is {length} chars; over {SUMMARY_LONG_THRESHOLD} dilutes "
+                    f"{measured}; over {SUMMARY_LONG_THRESHOLD} dilutes "
                     "the embedding. Consider splitting into several semantic memories."
                 ),
             )

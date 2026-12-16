@@ -861,7 +861,7 @@ filters={"within": {"polygon": [{"lat": 35.6, "lon": 139.7}, ...]}}  # geofence,
 - Bad: "Discussed auth errors in today's meeting."
 - Bad: "JSONB index optimization" — too narrow; it will not match "database performance".
 
-**Chunk long documents by meaning.** The best summary length is 100-250 characters (max 500). For anything over ~2,000 characters create several memories, one per topic — "User authentication module", "Database models", "API routes" — never "Document part 1/3". Link the pieces with common tags or `context={"parent_doc_id": "...", "section": "intro"}`, and carry 50-100 characters of overlap from the adjacent section in `context_summary`.
+**Chunk long documents by meaning.** The best summary length is 100-250 characters, half in CJK (max 500 characters). For anything over ~2,000 characters create several memories, one per topic — "User authentication module", "Database models", "API routes" — never "Document part 1/3". Link the pieces with common tags or `context={"parent_doc_id": "...", "section": "intro"}`, and carry 50-100 characters of overlap from the adjacent section in `context_summary`.
 
 ```
 Bad:  remember(summary="auth.py file", content=<entire 5000-line file>)

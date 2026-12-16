@@ -55,7 +55,7 @@ If only one context exists, use it. If multiple, pick the one whose name best ma
 
 **When the fact held.** If the material is dated (a session date, a document date, a meeting date), put that date in `details.observed_at` as a date only, `YYYY-MM-DD` (`"2024-03-07"`, no time or offset, so exact filters and sorting work). Leave it out when the material has no date.
 
-**Summary length.** Write the reusable conclusion, not the process, with the terms a later search would use ("JWT expiry caused 401; fixed with refresh token rotation", not "Discussed auth errors in today's meeting"). Best at 100-250 characters; a single stated fact can be shorter (50 characters or more): name who or what it is about so it stands alone.
+**Summary length.** Write the reusable conclusion, not the process, with the terms a later search would use ("JWT expiry caused 401; fixed with refresh token rotation", not "Discussed auth errors in today's meeting"). Best at 100-250 characters, half in CJK; a single stated fact can be shorter (50 characters or more): name who or what it is about so it stands alone.
 
 <!-- SYNC: keep the named-speaker rules and worked example identical in the Remember section of plugins/kagura-memory/skills/kagura-memory/SKILL.md. -->
 

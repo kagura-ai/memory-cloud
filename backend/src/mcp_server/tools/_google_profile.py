@@ -97,9 +97,9 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "quota_exceeded, payload_too_large (>1,000,000 chars: split), validation_error.",
         ),
         _p("summary"): (
-            "18fdf32fa7e0d6fe",
-            "Search summary (what searches match), 10-500 chars, best 100-250; longer is cut at "
-            "a sentence end (summary_truncated; full text kept in content).",
+            "0af3581d8ba62767",
+            "Search summary (what searches match), 10-500 chars, best 100-250 (CJK: half); longer is cut "
+            "at a sentence end (summary_truncated; full text kept in content).",
         ),
         _p("importance"): (
             "ef156ac40754c3f1",

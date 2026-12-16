@@ -82,7 +82,7 @@ Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?
                     },
                     "summary": {
                         "type": "string",
-                        "description": "Search summary (what recall matches), 10-500 chars, best 100-250; longer is cut at a sentence end (summary_truncated; full text kept in content).",
+                        "description": "Search summary (what recall matches), 10-500 chars, best 100-250 (CJK: half); longer is cut at a sentence end (summary_truncated; full text kept in content).",
                     },
                     "content": {
                         "type": "string",

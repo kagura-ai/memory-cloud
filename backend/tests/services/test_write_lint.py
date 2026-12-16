@@ -142,6 +142,83 @@ class TestSummaryRules:
             assert "summary_narrative" not in _codes(await _lint(summary=summary))
 
 
+class TestCjkSummaryLength:
+    """#3215: a CJK character counts as two against the summary thresholds."""
+
+    @pytest.mark.asyncio
+    async def test_a_complete_japanese_summary_of_33_characters_is_not_short(self):
+        summary = "認証エラーはJWT期限切れが原因。リフレッシュトークン回転で解消。"
+        assert len(summary) < SUMMARY_SHORT_THRESHOLD
+        assert "summary_short" not in _codes(await _lint(summary=summary))
+
+    @pytest.mark.asyncio
+    async def test_japanese_at_the_threshold_is_not_short(self):
+        assert "summary_short" not in _codes(await _lint(summary="あ" * 25))
+
+    @pytest.mark.asyncio
+    async def test_japanese_just_below_the_threshold_is_short_and_says_how_it_counted(self):
+        hints = await _lint(summary="あ" * 24)
+        hint = next(h.hint for h in hints if h.code == "summary_short")
+        assert "24 chars" in hint
+        assert "48" in hint
+        assert "each CJK character counted as two" in hint
+        assert str(SUMMARY_SHORT_THRESHOLD) in hint
+
+    @pytest.mark.asyncio
+    async def test_mixed_text_counts_each_character_by_its_own_weight(self):
+        # 20 kanji (40) + 10 ASCII letters (10) = 50: at the threshold.
+        assert "summary_short" not in _codes(await _lint(summary="漢" * 20 + "a" * 10))
+        # 20 kanji (40) + 9 ASCII letters (9) = 49: one under.
+        assert "summary_short" in _codes(await _lint(summary="漢" * 20 + "a" * 9))
+
+    @pytest.mark.asyncio
+    async def test_full_width_digits_and_punctuation_count_once(self):
+        # 20 kana (40) + 9 full-width digits / punctuation (9) = 49: short.
+        summary = "あ" * 20 + "１２３４５、。！？"
+        assert "summary_short" in _codes(await _lint(summary=summary))
+        # One more full-width digit reaches 50.
+        assert "summary_short" not in _codes(await _lint(summary=summary + "６"))
+
+    @pytest.mark.asyncio
+    async def test_japanese_over_half_the_long_threshold_is_long(self):
+        half = SUMMARY_LONG_THRESHOLD // 2
+        assert "summary_long" not in _codes(await _lint(summary="あ" * half))
+        hints = await _lint(summary="あ" * (half + 1))
+        hint = next(h.hint for h in hints if h.code == "summary_long")
+        assert f"{half + 1} chars" in hint
+        assert "each CJK character counted as two" in hint
+
+    @pytest.mark.asyncio
+    async def test_english_hint_text_is_unchanged(self):
+        hints = await _lint(summary="x" * (SUMMARY_SHORT_THRESHOLD - 1))
+        assert next(h.hint for h in hints if h.code == "summary_short") == (
+            f"summary is {SUMMARY_SHORT_THRESHOLD - 1} chars; under "
+            f"{SUMMARY_SHORT_THRESHOLD} rarely carries enough terms to match a "
+            "future query. Add the domain and the outcome."
+        )
+        hints = await _lint(summary="x" * (SUMMARY_LONG_THRESHOLD + 1))
+        assert next(h.hint for h in hints if h.code == "summary_long") == (
+            f"summary is {SUMMARY_LONG_THRESHOLD + 1} chars; over "
+            f"{SUMMARY_LONG_THRESHOLD} dilutes the embedding. Consider splitting "
+            "into several semantic memories."
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_update_path_lints_the_same_way(self):
+        """update_memory lints through the same lint_write (with memory_id)."""
+        db = _db_with_vocabulary({"auth": 12})
+        hints = await lint_write(
+            db,
+            workspace_id=WS,
+            context_id=CTX,
+            user_id=USER,
+            summary="認証エラーはJWT期限切れが原因。リフレッシュトークン回転で解消。",
+            tags=["auth"],
+            memory_id=uuid4(),
+        )
+        assert "summary_short" not in _codes(hints)
+
+
 class TestTagRules:
     @pytest.mark.asyncio
     async def test_missing_tags_are_flagged(self):

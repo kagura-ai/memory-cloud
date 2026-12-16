@@ -27,6 +27,11 @@ def contains_cjk(text: str) -> bool:
     return bool(_CJK_PATTERN.search(text))
 
 
+def cjk_char_count(text: str) -> int:
+    """How many kana and CJK ideographs ``text`` holds (full-width forms are not counted)."""
+    return len(_CJK_PATTERN.findall(text))
+
+
 # Parts of speech to exclude (functional words with low search value)
 _STOP_POS = frozenset({"助詞", "助動詞", "補助記号", "空白"})
 
