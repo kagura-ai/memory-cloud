@@ -564,8 +564,14 @@ class SupersedeCandidate(TZAwareBaseModel):
     # one. A bare id, like ``superseded_by``; but ``superseded_by`` names a
     # row's direct newest superseder and this the chain's head, so the two can
     # differ on one page. Absent (None) when the candidate is current, the
-    # head is not visible to the caller, or acceptance was not evaluated.
+    # head is not visible to the caller, or acceptance was not evaluated, and
+    # when the head is this very memory (``already_current`` instead).
     target_superseded_by: UUID | None = None
+    # #3210: True when the memory carrying the suggestion heads the chain
+    # that already replaced the candidate: it is the current version, so there
+    # is nothing to compare and the suggestion can be ignored (or dismissed);
+    # the accept is still refused (``target_superseded``). Absent otherwise.
+    already_current: bool | None = None
 
 
 class FoldedVersions(TZAwareBaseModel):

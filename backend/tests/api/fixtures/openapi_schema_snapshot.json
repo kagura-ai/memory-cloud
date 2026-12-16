@@ -14426,6 +14426,7 @@
       "SupersedeCandidate": {
         "properties": {
           "acceptance": {},
+          "already_current": {},
           "detected_at": {},
           "memory_id": {},
           "similarity": {},

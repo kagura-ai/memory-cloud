@@ -4243,6 +4243,7 @@
         "confirm": "Mark as superseded",
         "accepted": "Marked as superseded",
         "acceptFailed": "Could not mark as superseded",
+        "alreadyCurrent": "This memory is already the current version: it replaces the suggested memory through later updates, so you can ignore this suggestion.",
         "openSuccessor": "Open the current memory",
         "unavailable": {
           "notWritable": "You don't have write access to this context.",

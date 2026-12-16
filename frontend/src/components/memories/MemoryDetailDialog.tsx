@@ -116,6 +116,13 @@ export function MemoryDetailDialog({
   // one already there is `acceptance.reason === "edge_exists"`, #2518); the
   // inline alert explains it, so the button just stays disabled.
   const supersedeBlocked = supersedeError?.blocksRetry === true;
+  // #3210: this memory heads the chain that replaced the candidate, so it is
+  // the current version and there is no other memory to compare it with. An
+  // older server names this memory itself as target_superseded_by.
+  const supersedeSuccessor = supersedeCandidate?.target_superseded_by ?? null;
+  const supersedeAlreadyCurrent =
+    supersedeCandidate?.already_current === true ||
+    (supersedeSuccessor !== null && supersedeSuccessor === memory?.memory_id);
   // Literal keys, one per reason (the i18n parity scan and TS exhaustiveness).
   const unavailableText = (
     reason: SupersedeAcceptanceReason | null | undefined,
@@ -403,17 +410,14 @@ export function MemoryDetailDialog({
                     </button>
                     {/* #3210: the suggested memory is already replaced; the
                       current one is the memory to compare this one with. */}
-                    {supersedeCandidate.target_superseded_by &&
+                    {supersedeSuccessor &&
+                      !supersedeAlreadyCurrent &&
                       onOpenLinkedMemory && (
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
-                          onClick={() =>
-                            onOpenLinkedMemory(
-                              supersedeCandidate.target_superseded_by as string,
-                            )
-                          }
+                          onClick={() => onOpenLinkedMemory(supersedeSuccessor)}
                         >
                           {t("supersede.openSuccessor")}
                         </Button>
@@ -429,10 +433,13 @@ export function MemoryDetailDialog({
                           supersedeAccepting ||
                           !onAcceptSupersede ||
                           supersedeRefused ||
+                          supersedeAlreadyCurrent ||
                           supersedeBlocked
                         }
                         aria-describedby={
-                          supersedeRefused ? supersedeReasonId : undefined
+                          supersedeRefused || supersedeAlreadyCurrent
+                            ? supersedeReasonId
+                            : undefined
                         }
                       >
                         {supersedeAccepting ? (
@@ -442,12 +449,14 @@ export function MemoryDetailDialog({
                         )}
                         {t("supersede.confirm")}
                       </Button>
-                      {supersedeRefused && (
+                      {(supersedeRefused || supersedeAlreadyCurrent) && (
                         <p
                           id={supersedeReasonId}
                           className="text-right text-xs text-slate-600 dark:text-slate-400"
                         >
-                          {unavailableText(supersedeAcceptance?.reason)}
+                          {supersedeAlreadyCurrent
+                            ? t("supersede.alreadyCurrent")
+                            : unavailableText(supersedeAcceptance?.reason)}
                         </p>
                       )}
                     </div>

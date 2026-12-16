@@ -5472,7 +5472,8 @@ class MemoryService:
         #3210: a candidate another live memory already supersedes is
         ``target_superseded``, and ``target_superseded_by`` names the head of
         that chain whatever the reason (a viewer sees it too), when the caller
-        may see it: held to the carrier's context, the recall's trusted filter
+        may see it, or ``already_current`` when that head is the carrier
+        itself: held to the carrier's context, the recall's trusted filter
         (``filters``) and the binding (:func:`services.supersede_successor.
         visible_heads`). No query when no candidate's target is replaced.
         """
@@ -5511,7 +5512,13 @@ class MemoryService:
             return
         for carrier_id, acceptance in acceptances.items():
             candidates[carrier_id].acceptance = acceptance
-            candidates[carrier_id].target_superseded_by = heads.get(carrier_id)
+            head = heads.get(carrier_id)
+            if head is not None and head == carrier_id:
+                # The carrier heads the chain (X <- B <- carrier): it is the
+                # current version, never a memory to compare with itself.
+                candidates[carrier_id].already_current = True
+            else:
+                candidates[carrier_id].target_superseded_by = head
 
     async def _resolve_supersede_candidates(
         self,

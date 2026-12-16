@@ -73,6 +73,10 @@ export interface SupersedeCandidate {
   // suggested one, when the caller may see it. Set whatever `acceptance` says
   // (a viewer sees it too); absent when the suggested memory is current.
   target_superseded_by?: string | null;
+  // #3210: true when the memory carrying the suggestion heads that chain
+  // itself (target_superseded_by is then absent): it is the current version
+  // and the suggestion can be ignored. The accept is still refused.
+  already_current?: boolean | null;
 }
 
 // #2427 mirror of backend `SupersedeAcceptance`. `reason` is set only when
