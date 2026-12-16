@@ -234,9 +234,14 @@ def test_a_different_declared_edge_is_a_409_with_the_existing_edge():
             None,
         ),
         ({"reason": "target_superseded"}, {"reason": "target_superseded"}, None),
+        (
+            {"reason": "target_superseded", "already_current": True},
+            {"reason": "target_superseded", "already_current": True},
+            None,
+        ),
         ({"reason": "supersede_target_busy"}, {"reason": "supersede_target_busy"}, "1"),
     ],
-    ids=["named_successor", "hidden_successor", "busy"],
+    ids=["named_successor", "hidden_successor", "already_current", "busy"],
 )
 def test_a_replaced_or_busy_target_is_a_409_and_writes_nothing(error, details, retry_after):
     """#3210: the successor is machine-readable, as edge_exists' edge is."""

@@ -236,12 +236,18 @@ async def test_a_successor_that_is_the_memory_itself_only_offers_the_dismissal()
     carrier = uuid4()
     service = MagicMock()
     service.update_memory = AsyncMock(
-        side_effect=SupersedeTargetError(reason="target_superseded", target_superseded_by=carrier)
+        side_effect=SupersedeTargetError(reason="target_superseded", already_current=True)
     )
 
     body = await _call(service, {"memory_id": str(carrier), "accept_supersede_candidate": True})
 
-    assert body["target_superseded_by"] == str(carrier)
+    assert body["error"] == "target_superseded"
+    # Never the memory's own id: there is nothing to link it to.
+    assert "target_superseded_by" not in body
+    assert body["already_current"] is True
+    assert str(carrier) not in body["message"]
+    assert "already replaces the suggested" in body["message"]
+    assert "cannot see" not in body["help"]
     assert "create_edge" not in body["help"]
     assert "dismiss_supersede_candidate=true" in body["help"]
 

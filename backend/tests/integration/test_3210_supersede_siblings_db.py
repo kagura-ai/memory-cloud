@@ -908,6 +908,9 @@ async def test_a_memory_replaced_through_a_chain_lists_the_head(db_session):
     assert sibling["subject"] == str(h)
     assert sibling["summary"] == "the office opens at eleven"
     assert "current version" in sibling["hint"]
+    # Declared edges link it to the fact just updated: one of the two goes.
+    assert "Keep one" in sibling["hint"]
+    assert "separate fact" not in sibling["hint"]
     assert (
         f'create_edge(source_id="{response.memory_id}", target_id="{h}", '
         'edge_type="supersedes")' in sibling["hint"]
@@ -969,6 +972,17 @@ async def test_a_chain_head_the_caller_may_not_see_is_not_listed(db_session, how
     assert _siblings(response) == []
 
 
+def _assert_conditional_head_hint(hint: str) -> None:
+    """A head linked to the fact just updated only through a suggestion: the
+    link is near, not declared, so the hint is conditional and offers leaving
+    a separate fact alone."""
+    assert "suggestion" in hint
+    assert "If it states the old fact" in hint
+    assert "separate fact" in hint
+    assert "Keep one" not in hint
+    assert "is the current version of that update" not in hint
+
+
 @pytest.mark.asyncio
 async def test_the_issue_scenario_updated_again_lists_the_current_version(db_session):
     """A, A' (suggesting A), B with supersedes=A; then C with supersedes=A'.
@@ -984,7 +998,7 @@ async def test_the_issue_scenario_updated_again_lists_the_current_version(db_ses
     (sibling,) = _siblings(c)
     assert sibling["subject"] == str(b.memory_id)
     assert sibling["summary"] == "Moved breakfast from 7 to 8."
-    assert "current version" in sibling["hint"]
+    _assert_conditional_head_hint(sibling["hint"])
     assert (
         f'create_edge(source_id="{c.memory_id}", target_id="{b.memory_id}", '
         'edge_type="supersedes")' in sibling["hint"]
@@ -1025,6 +1039,151 @@ async def test_another_members_chain_head_names_its_author(db_session):
     await db_session.refresh(ctx)
 
     response = await _replace(db_session, a_user.user_id, ws, ctx, "the fact as stated now", x)
+
+    (sibling,) = _siblings(response)
+    assert sibling["subject"] == str(theirs)
+    assert "another member's" in sibling["hint"]
+    assert "create_edge" not in sibling["hint"]
+
+
+@pytest.mark.asyncio
+async def test_a_head_reached_only_through_the_replaced_memorys_suggestion_is_conditional(
+    db_session,
+):
+    """A; X carries a suggestion naming A; B supersedes A. Replacing X lists
+    B, but only a near-duplicate suggestion ties B to X's fact: B may state
+    a different fact, so the hint does not tell the caller to keep one."""
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    a = await _mem(db_session, ctx, me, age_minutes=100, summary="Alice parks in bay 12")
+    x = await _mem(db_session, ctx, me, age_minutes=90, summary="Bob parks in bay 12", candidate=a)
+    b = await _mem(db_session, ctx, me, age_minutes=80, summary="Alice parks in bay 14")
+    await _supersede(db_session, ctx, me, b, a)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    response = await _replace(db_session, owner, ws, ctx, "Bob parks in bay 15", x)
+
+    (sibling,) = _siblings(response)
+    assert sibling["subject"] == str(b)
+    assert "carried a supersede suggestion" in sibling["hint"]
+    _assert_conditional_head_hint(sibling["hint"])
+    assert (
+        f'create_edge(source_id="{response.memory_id}", target_id="{b}", '
+        'edge_type="supersedes")' in sibling["hint"]
+    )
+    rows = await _recall_rows(db_session, owner, ws, ctx, [response.memory_id, b, x, a])
+    assert set(rows) == {response.memory_id, b}
+
+
+@pytest.mark.asyncio
+async def test_a_head_reached_through_declared_edges_too_keeps_the_keep_one_hint(db_session):
+    """X carries a suggestion naming A; X <- S1 <- H and A <- S2 <- H. H is
+    the head of X's own chain, so the declared wording wins."""
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    a = await _mem(db_session, ctx, me, age_minutes=100)
+    x = await _mem(db_session, ctx, me, age_minutes=90, candidate=a)
+    s1 = await _mem(db_session, ctx, me, age_minutes=80)
+    await _supersede(db_session, ctx, me, s1, x)
+    s2 = await _mem(db_session, ctx, me, age_minutes=75)
+    await _supersede(db_session, ctx, me, s2, a)
+    h = await _mem(db_session, ctx, me, age_minutes=70)
+    await _supersede(db_session, ctx, me, h, s1)
+    await _supersede(db_session, ctx, me, h, s2)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", x)
+
+    (sibling,) = _siblings(response)
+    assert sibling["subject"] == str(h)
+    assert "Keep one" in sibling["hint"]
+    assert "separate fact" not in sibling["hint"]
+
+
+# --------------------------------------------------------------------------
+# A paraphrase naming the replaced memory was itself replaced since
+# --------------------------------------------------------------------------
+
+
+async def _replaced_paraphrase(db, *, head_elsewhere: bool = False, dismissed: bool = False):
+    """A; A' carrying a suggestion naming A; D supersedes A'."""
+    from services.supersede_dismissal import build_tombstone
+
+    owner, ws, ctx = await _scope(db)
+    me = await _owner(db, owner)
+    a = await _mem(db, ctx, me, age_minutes=100, summary="Breakfast is at 7 every morning.")
+    a2 = await _mem(db, ctx, me, age_minutes=90, summary="Every morning breakfast is at 7.")
+    await _store(db, a2, build_tombstone(_cand(a)) if dismissed else _cand(a))
+    home = await _other_context(db, ws, owner) if head_elsewhere else ctx
+    d = await _mem(db, home, me, age_minutes=80, summary="Moved breakfast from 7 to 8.")
+    await _supersede(db, home, me, d, a2)
+    await db.commit()
+    await db.refresh(ws)
+    await db.refresh(ctx)
+    return owner, ws, ctx, a, a2, d
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_paraphrase_naming_the_replaced_memory_lists_its_head(db_session):
+    """The mirror of replacing the paraphrase: A' (suggesting A) was replaced
+    by D, then A is replaced. D still reads as current next to the new
+    memory, and only A''s suggestion ties it to A's fact."""
+    owner, ws, ctx, a, a2, d = await _replaced_paraphrase(db_session)
+
+    response = await _replace(db_session, owner, ws, ctx, "Moved breakfast from 7 to 9.", a)
+
+    (sibling,) = _siblings(response)
+    assert sibling["subject"] == str(d)
+    assert sibling["summary"] == "Moved breakfast from 7 to 8."
+    assert "was replaced since" in sibling["hint"]
+    _assert_conditional_head_hint(sibling["hint"])
+    assert (
+        f'create_edge(source_id="{response.memory_id}", target_id="{d}", '
+        'edge_type="supersedes")' in sibling["hint"]
+    )
+    rows = await _recall_rows(db_session, owner, ws, ctx, [response.memory_id, d, a2, a])
+    assert set(rows) == {response.memory_id, d}  # the two the hint is about
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["dismissed", "other_context", "binding"])
+async def test_a_replaced_paraphrases_head_is_not_listed_when_hidden(db_session, how):
+    from unittest.mock import patch
+
+    owner, ws, ctx, a, _, d = await _replaced_paraphrase(
+        db_session,
+        dismissed=how == "dismissed",
+        head_elsewhere=how == "other_context",
+    )
+
+    async def deny(db, rows, *, operation, user_id):
+        return [r for r in rows if r.id != d], 1
+
+    if how == "binding":
+        with patch("services.agent_binding_service.filter_memory_rows_by_binding", deny):
+            response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", a)
+    else:
+        response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", a)
+
+    assert _siblings(response) == []
+
+
+@pytest.mark.asyncio
+async def test_another_members_replaced_paraphrase_head_names_its_author(db_session):
+    a_user, b_user, ws, ctx, _ = await _seed(db_session, private=False, link=False)
+    a = await _mem(db_session, ctx, a_user, age_minutes=100)
+    a2 = await _mem(db_session, ctx, a_user, age_minutes=90, candidate=a)
+    theirs = await _mem(db_session, ctx, b_user, age_minutes=80)
+    await _supersede(db_session, ctx, b_user, theirs, a2)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    response = await _replace(db_session, a_user.user_id, ws, ctx, "the fact as stated now", a)
 
     (sibling,) = _siblings(response)
     assert sibling["subject"] == str(theirs)
@@ -1091,7 +1250,12 @@ async def test_a_carrier_heading_the_chain_still_cannot_accept(db_session):
     await db_session.rollback()
 
     assert refused.value.reason == "target_superseded"
-    assert refused.value.target_superseded_by == carrier
+    # Never the carrier's own id: there is nothing to link it to.
+    assert refused.value.target_superseded_by is None
+    assert refused.value.already_current is True
+    assert refused.value.details == {"reason": "target_superseded", "already_current": True}
+    assert str(carrier) not in refused.value.message
+    assert "already replaces the suggested" in refused.value.message
     assert await _superseder_count(db_session, x) == 1
 
 
