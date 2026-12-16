@@ -307,9 +307,10 @@ class WriteLintHint(BaseModel):
 
     ``supersede_sibling`` (#3210) is about the memory a ``supersedes`` write
     replaced: one entry per memory that still reads as current for it (a
-    paraphrase whose supersede suggestion names it, or another memory that
-    also supersedes it), with its id in ``subject`` and the head of its
-    summary in ``summary``. Nothing is changed for them.
+    paraphrase whose supersede suggestion names it, another memory that
+    also supersedes it, or the memory its own suggestion names), with its id
+    in ``subject`` and the head of its summary in ``summary``. Nothing is
+    changed for them.
     """
 
     code: str = Field(

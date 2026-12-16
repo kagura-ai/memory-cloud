@@ -792,3 +792,93 @@ async def test_a_write_after_an_accept_lists_the_accepted_carrier(db_session):
     (sibling,) = _siblings(response)
     assert sibling["subject"] == str(carrier)
     assert "also replaces" in sibling["hint"]
+
+
+# --------------------------------------------------------------------------
+# The other direction: the replaced memory's own suggestion names a live one
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_replacing_the_paraphrase_lists_the_memory_it_restates(db_session):
+    """B replaces A' (the newer paraphrase, carrying a suggestion → A): A
+    still reads as current next to B, and A' is hidden, so its suggestion is
+    never shown. The reply names A."""
+    owner, ws, ctx = await _scope(db_session)
+    a = await _write(db_session, owner, ws, ctx, "Breakfast is at 7 every morning.", age_days=3)
+    a2 = await _write(db_session, owner, ws, ctx, "Every morning breakfast is at 7.", age_days=2)
+    await _store(db_session, a2, _cand(a))
+
+    b = await _replace(db_session, owner, ws, ctx, "Moved breakfast from 7 to 8.", a2)
+
+    (sibling,) = _siblings(b)
+    assert sibling["subject"] == str(a)
+    assert sibling["summary"] == "Breakfast is at 7 every morning."
+    assert "suggestion" in sibling["hint"] and "restates" in sibling["hint"]
+    assert (
+        f'create_edge(source_id="{b.memory_id}", target_id="{a}", edge_type="supersedes")'
+        in sibling["hint"]
+    )
+    assert "dismiss_supersede_candidate" not in sibling["hint"]
+
+    # The remedy the hint names leaves B alone as current.
+    from tests.integration.test_2427_supersede_acceptance_db import _declare
+
+    await _declare(
+        db_session,
+        await _owner(db_session, owner),
+        ws,
+        ctx,
+        b.memory_id,
+        a,
+        edge_type=EDGE_TYPE_SUPERSEDES,
+        weight=1.0,
+        confidence=1.0,
+    )
+    rows = await _recall_rows(db_session, owner, ws, ctx, [b.memory_id, a2, a])
+    assert list(rows) == [b.memory_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["dismissed", "weak", "deleted", "replaced", "elsewhere"])
+async def test_a_restated_memory_that_would_not_surface_is_not_listed(db_session, how):
+    from services.supersede_dismissal import build_tombstone
+
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    target_ctx = await _other_context(db_session, ws, owner) if how == "elsewhere" else ctx
+    a = await _mem(db_session, target_ctx, me, age_minutes=100)
+    a2 = await _mem(db_session, ctx, me, age_minutes=90)
+    stored = {
+        "dismissed": build_tombstone(_cand(a)),
+        "weak": {**_cand(a), "similarity": 0.80},
+    }.get(how, _cand(a))
+    await _store(db_session, a2, stored)
+    if how == "deleted":
+        await _delete(db_session, a)
+    if how == "replaced":
+        await _supersede(db_session, ctx, me, await _mem(db_session, ctx, me, age_minutes=80), a)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", a2)
+
+    assert _siblings(response) == []
+
+
+@pytest.mark.asyncio
+async def test_another_members_restated_memory_names_its_author(db_session):
+    a_user, b_user, ws, ctx, _ = await _seed(db_session, private=False, link=False)
+    theirs = await _mem(db_session, ctx, b_user, age_minutes=100)
+    mine = await _mem(db_session, ctx, a_user, age_minutes=90, candidate=theirs)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    response = await _replace(db_session, a_user.user_id, ws, ctx, "the fact as stated now", mine)
+
+    (sibling,) = _siblings(response)
+    assert sibling["subject"] == str(theirs)
+    assert "another member's" in sibling["hint"]
+    assert "create_edge" not in sibling["hint"]

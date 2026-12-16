@@ -139,8 +139,9 @@ GUIDE_TOPICS: dict[str, str] = {
         "update_memory(accept_supersede_candidate=true) or reject it with "
         "update_memory(dismiss_supersede_candidate=true). The reply's lint lists, as "
         "supersede_sibling {subject, summary, hint}, memories that still read as current "
-        "for the old fact (a paraphrase whose suggestion names it, or another memory "
-        "that also supersedes it): link one with create_edge(edge_type='supersedes') "
+        "for the old fact (a paraphrase whose suggestion names it, another memory "
+        "that also supersedes it, or the memory the old one's own suggestion names): "
+        "link one with create_edge(edge_type='supersedes') "
         "or dismiss its suggestion; nothing is changed for them."
     ),
     "remember.delivery": (

@@ -4786,19 +4786,23 @@ class MemoryService:
         """#3210: the memories that still read as current for the fact just replaced.
 
         ``remember(supersedes=X)`` writes one edge; a paraphrase of X saved
-        earlier (carrying ``supersede_candidate`` → X) or another memory that
-        already supersedes X stays current next to the new one. They are
-        listed as ``supersede_sibling`` lint entries, newest first, at most
+        earlier (carrying ``supersede_candidate`` → X), another memory that
+        already supersedes X, or the memory X's own suggestion names (X is the
+        newer paraphrase) stays current next to the new one. They are listed
+        as ``supersede_sibling`` lint entries, newest first, at most
         ``_SIBLING_HINT_LIMIT``, so the caller can link or dismiss them; none
         is changed here (a candidate is only "near").
 
         A sibling is live, in the same (workspace, context), not the new
         memory, not itself superseded by a live memory, and either a live
-        superseder of X or the carrier of a suggestion naming X that would
-        surface on a read (``_resolve_supersede_candidates``: parallel
-        verdicts, dismissals and sub-threshold pairs drop out). The agent
-        binding's row filter holds them. A paraphrase still being embedded has
-        no suggestion yet and is missed; the read side reports it later.
+        superseder of X, the carrier of a suggestion naming X, or the target
+        of X's suggestion, the suggestion in both cases one that would surface
+        on a read (``_resolve_supersede_candidates``: parallel verdicts,
+        dismissals and sub-threshold pairs drop out). X is hidden once
+        replaced, so its own suggestion is never shown on a read; this is the
+        one place it is. The agent binding's row filter holds them. A
+        paraphrase still being embedded has no suggestion yet and is missed;
+        the read side reports it later.
 
         Fail-open in a savepoint: the memory is stored either way, so a failed
         lookup returns no entries.
@@ -4810,6 +4814,21 @@ class MemoryService:
 
         try:
             async with self.db.begin_nested():
+                replaced = (
+                    await self.db.execute(select(Memory).where(Memory.id == superseded_id))
+                ).scalar_one_or_none()
+                restated = (
+                    await self._resolve_supersede_candidates(
+                        {superseded_id: replaced}, user_id=user_id, operation="remember"
+                    )
+                    if replaced is not None and replaced.supersede_candidate is not None
+                    else {}
+                )
+                restated_id = (
+                    candidate.memory_id
+                    if (candidate := restated.get(superseded_id)) is not None
+                    else None
+                )
                 edge = aliased(NeuralMemoryEdge)
                 live_src = aliased(Memory)
                 superseders_of_x = (
@@ -4847,6 +4866,7 @@ class MemoryService:
                                     Memory.id.in_(superseders_of_x),
                                     Memory.supersede_candidate["memory_id"].as_string()
                                     == str(superseded_id),
+                                    *([Memory.id == restated_id] if restated_id else []),
                                 ),
                             )
                             .order_by(Memory.created_at.desc(), Memory.id.desc())
@@ -4862,7 +4882,7 @@ class MemoryService:
                 kept, _denied = await filter_memory_rows_by_binding(
                     self.db, list(rows), operation="remember", user_id=user_id
                 )
-                pending = {m.id: m for m in kept if m.id not in successors}
+                pending = {m.id: m for m in kept if m.id not in successors and m.id != restated_id}
                 surfacing = (
                     await self._resolve_supersede_candidates(
                         pending, user_id=user_id, operation="remember"
@@ -4874,6 +4894,7 @@ class MemoryService:
                     m
                     for m in kept
                     if m.id in successors
+                    or m.id == restated_id
                     or (
                         (candidate := surfacing.get(m.id)) is not None
                         and candidate.memory_id == superseded_id
@@ -4904,7 +4925,13 @@ class MemoryService:
                 hint=_sibling_hint_text(
                     new_id=memory_id,
                     sibling_id=m.id,
-                    supersedes_too=m.id in successors,
+                    kind=(
+                        "superseder"
+                        if m.id in successors
+                        else "restated"
+                        if m.id == restated_id
+                        else "carrier"
+                    ),
                     own=m.id in owned,
                 ),
                 subject=str(m.id),
@@ -10121,13 +10148,33 @@ _SIBLING_SCAN_LIMIT = 20
 _SIBLING_SUMMARY_CHARS = 80
 
 
-def _sibling_hint_text(*, new_id: UUID, sibling_id: UUID, supersedes_too: bool, own: bool) -> str:
+def _sibling_hint_text(
+    *,
+    new_id: UUID,
+    sibling_id: UUID,
+    kind: Literal["superseder", "carrier", "restated"],
+    own: bool,
+) -> str:
     """The ``supersede_sibling`` hint (#3210).
 
+    ``kind``: the sibling also supersedes the replaced memory, carries a
+    suggestion naming it, or is what the replaced memory's suggestion names.
     The first sentence names no tool, so it survives the Google view's
     scrub; the summary travels in its own field for the same reason.
     """
-    if supersedes_too:
+    if kind == "restated":
+        lead = (
+            "The memory you just replaced carried a supersede suggestion naming this "
+            "one: it restates this memory, so this one still reads as current."
+        )
+        if not own:
+            return f"{lead} It is another member's; only its author can link it."
+        return (
+            f"{lead} If it states the old fact: "
+            f'create_edge(source_id="{new_id}", target_id="{sibling_id}", '
+            'edge_type="supersedes").'
+        )
+    if kind == "superseder":
         lead = (
             "This memory also replaces the memory you just replaced, so two versions "
             "of the fact read as current."
