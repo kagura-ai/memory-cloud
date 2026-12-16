@@ -66,6 +66,7 @@ from utils.exceptions import (
     NotFoundException,
     QuotaExceededError,
     SupersedeEdgeConflictError,
+    SupersedeTargetError,
     VersionConflictError,
 )
 from utils.hybrid_weights import validate_hybrid_weights
@@ -116,6 +117,33 @@ _DETAILS_RESULTS_BUDGET = DEFAULT_MAX_CHARS - 1_000
 
 
 _CONTEXT_SUMMARY_OMITTED_RESERVE = len('"context_summary_omitted":true,')
+
+
+def _target_superseded_help(memory_id: Any, successor: Any | None) -> str:
+    """What to do when an accept met a candidate already replaced (#3210).
+
+    Neither memory is assumed stale: the carrier may be the old fact or a
+    newer update than the successor, so both links are offered.
+    """
+    if successor is None:
+        return (
+            "The suggested memory is already replaced by a memory you cannot see; "
+            "dismiss the suggestion (dismiss_supersede_candidate=true) or leave it."
+        )
+    if str(successor) == str(memory_id):
+        return (
+            "This memory already replaces the suggested one through a newer link; "
+            "dismiss the suggestion (dismiss_supersede_candidate=true)."
+        )
+    this = str(memory_id) if memory_id else "<this memory>"
+    return (
+        f"reference() both memories. If this memory states the old fact: "
+        f'create_edge(source_id="{successor}", target_id="{this}", edge_type="supersedes"). '
+        f"If it is the newer fact: "
+        f'create_edge(source_id="{this}", target_id="{successor}", edge_type="supersedes"), '
+        "then update_memory(dismiss_supersede_candidate=true). "
+        "If they are separate facts: dismiss the suggestion."
+    )
 
 
 def _bound_list_envelope(
@@ -723,6 +751,30 @@ async def handle_update_memory(
                 db, user_id, "update_memory", start_time, 409, current_context_id, workspace_id
             )
             return _error_response("edge_exists", e.message, existing_edge=e.existing)
+        except SupersedeTargetError as e:
+            # #3210: the candidate is already replaced (or held by another
+            # transaction); nothing was written.
+            await db.rollback()
+            await _log_tool_usage(
+                db, user_id, "update_memory", start_time, 409, current_context_id, workspace_id
+            )
+            if e.reason == "supersede_target_busy":
+                return _error_response(
+                    "supersede_target_busy",
+                    e.message,
+                    retryable=True,
+                    help="Send the same update_memory call again in a moment.",
+                )
+            return _error_response(
+                "target_superseded",
+                e.message,
+                **(
+                    {"target_superseded_by": str(e.target_superseded_by)}
+                    if e.target_superseded_by is not None
+                    else {}
+                ),
+                help=_target_superseded_help(args.get("memory_id"), e.target_superseded_by),
+            )
         except NotFoundException as e:
             # #1323: structured envelope for a missing/inaccessible memory,
             # mirroring handle_reference — previously this fell through to the

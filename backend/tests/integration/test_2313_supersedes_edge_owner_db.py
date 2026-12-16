@@ -257,21 +257,28 @@ async def test_unavailable_endpoint_has_uniform_denial_without_mutation(
 
 @pytest.mark.asyncio
 async def test_accept_after_candidate_is_deleted_reports_supersedes_denial(db_session):
-    """A separate transaction deletes the target after resolution, before linking."""
+    """A separate transaction deletes the target after resolution, before linking.
+
+    #3210: the accept locks the target before it links, so the delete lands
+    just before that lock (a later one would wait for the accept's commit).
+    """
+    from services.memory_service import MemoryService
+
     a, _, ws, ctx, _ = await _seed(db_session, private=False, link=False)
     src, dst = await _pair(db_session, ctx, a, a)
     caller, ws_id, ctx_id = a.user_id, ws.id, ctx.id
     candidate = (await _row(db_session, src)).supersede_candidate.copy()
+    check_target = MemoryService._ensure_supersede_target_current
 
-    async def delete_then_link(db, **kwargs):
-        async with AsyncSession(bind=db.bind) as other_session:
+    async def delete_then_check(self, *args, **kwargs):
+        async with AsyncSession(bind=self.db.bind) as other_session:
             await other_session.execute(
                 update(Memory).where(Memory.id == dst).values(deleted_at=utcnow())
             )
             await other_session.commit()
-        return await create_declared_edge(db, **kwargs)
+        return await check_target(self, *args, **kwargs)
 
-    with patch("services.edge_service.create_declared_edge", delete_then_link):
+    with patch.object(MemoryService, "_ensure_supersede_target_current", delete_then_check):
         response = await _call_mcp(
             db_session,
             handle_update_memory,

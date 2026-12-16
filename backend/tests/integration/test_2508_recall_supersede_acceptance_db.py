@@ -163,7 +163,8 @@ async def test_a_cross_context_page_evaluates_each_context(db_session):
         own_second: {"allowed": True},
     }
     assert len(_ownership_reads(executed)) == 2
-    assert len(_edge_reads(executed)) == 1
+    # The declared-edge lookup and, #3210, the one successor read.
+    assert len(_edge_reads(executed)) == 2
 
 
 @pytest.mark.asyncio
@@ -360,6 +361,11 @@ def _edge_reads(executed: list[str]) -> list[str]:
     return [s for s in executed if "FROM neural_memory_edges" in s]
 
 
+def _successor_reads(executed: list[str]) -> list[str]:
+    """#3210: the recursive read of the candidates' superseders."""
+    return [s for s in executed if "WITH RECURSIVE" in s]
+
+
 async def _page_of_carriers(db, ctx: Context, author: User, n: int) -> list[UUID]:
     """``n`` own carriers, each suggesting its own older target."""
     now = utcnow()
@@ -412,14 +418,16 @@ async def test_measurement_k100_statement_count_is_bounded_and_timed(db_session)
 
     # Independent of the row count: the same statements for 1 row and 100.
     assert len(page) == len(single), (page, single)
-    # One ownership query and one edge query; the rest are the savepoint and
-    # the context's access checks (write access, privacy), none of which
-    # grows with the page.
+    # One ownership query, one declared-edge query and, #3210, one successor
+    # read (no target is replaced, so no visibility read); the rest are the
+    # savepoint and the context's access checks (write access, privacy), none
+    # of which grows with the page.
     assert len(_ownership_reads(page)) == 1
-    assert len(_edge_reads(page)) == 1
+    assert len(_edge_reads(page)) == 2
+    assert len(_successor_reads(page)) == 1
     savepoint = [s for s in page if "SAVEPOINT" in s]
     assert len(savepoint) == 2
-    access_checks = len(page) - 2 - len(savepoint)
+    access_checks = len(page) - 3 - len(savepoint)
 
     async def timed(runs: int = 5) -> float:
         samples = []
@@ -437,8 +445,67 @@ async def test_measurement_k100_statement_count_is_bounded_and_timed(db_session)
     # The measurement the issue asks for (#2508); run with -s to read it.
     print(
         f"\n#2508 measurement k=100: acceptance statements={len(page)} "
-        f"(ownership=1, edges=1, savepoint=2, access checks={access_checks}); "
+        f"(ownership=1, edges=1, successors=1, savepoint=2, access checks={access_checks}); "
         f"recall median ms with={with_acceptance:.1f} without={without_acceptance:.1f} "
         f"delta={with_acceptance - without_acceptance:.1f}\n"
         + "\n".join(" ".join(s.split())[:90] for s in page)
     )
+
+
+@pytest.mark.asyncio
+async def test_measurement_replaced_targets_cost_one_more_read_for_1_or_100_rows(db_session):
+    """#3210: a page whose candidates' targets are already replaced adds the
+    head's visibility read, once for the page however many rows it holds."""
+    from models.memory import EDGE_TYPE_SUPERSEDES, NeuralMemoryEdge
+
+    a, _, ws, ctx, _ = await _seed(db_session, private=False, link=False)
+    carriers = await _page_of_carriers(db_session, ctx, a, 100)
+    targets = {
+        row.id: row.supersede_candidate["memory_id"]
+        for row in (
+            await db_session.execute(Memory.__table__.select().where(Memory.id.in_(carriers)))
+        ).all()
+    }
+    for n, carrier in enumerate(carriers):
+        successor = Memory(
+            id=uuid4(),
+            user_id=a.user_id,
+            workspace_id=ctx.workspace_id,
+            context_id=ctx.id,
+            summary=f"a replacement {n}",
+            content="content",
+            type="note",
+            client="pytest",
+            embedding_status="success",
+        )
+        db_session.add(successor)
+        db_session.add(
+            NeuralMemoryEdge(
+                user_id=a.user_id,
+                src_id=successor.id,
+                dst_id=UUID(targets[carrier]),
+                edge_type=EDGE_TYPE_SUPERSEDES,
+                weight=1.0,
+                confidence=1.0,
+                workspace_id=ctx.workspace_id,
+                context_id=ctx.id,
+                origin="declared",
+            )
+        )
+    await db_session.commit()
+
+    with _statements(db_session) as page:
+        result = await _recall(db_session, a, ws, ctx, carriers, k=100)
+    assert all(
+        v == {"allowed": False, "reason": "target_superseded"}
+        for v in _acceptances(result).values()
+    )
+    with _statements(db_session) as single:
+        await _recall(db_session, a, ws, ctx, carriers[:1], k=1)
+
+    assert len(page) == len(single), (page, single)
+    assert len(_successor_reads(page)) == 1
+    # The declared-edge probe is skipped: no carrier is still allowed.
+    assert len(_edge_reads(page)) == 1
+    heads = [s for s in page if "FROM memories" in s]
+    assert len(heads) == 2  # ownership + the heads' visibility

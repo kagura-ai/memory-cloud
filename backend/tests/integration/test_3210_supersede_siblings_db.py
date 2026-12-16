@@ -1,0 +1,794 @@
+"""A suggestion whose target another memory already replaced (#3210), on Postgres.
+
+A fact saved twice (A and a paraphrase A' carrying ``supersede_candidate`` →
+A) and replaced once (B with ``supersedes=A``) used to leave A' current next
+to B, and accepting A''s suggestion added a second superseder of A. Now:
+
+* ``services.supersede_successor.target_successors`` tells whether a
+  carrier's target has a live superseder other than the carrier, and which
+  memory heads that chain;
+* recall / reference show it as ``supersede_candidate.target_superseded_by``
+  and ``acceptance.reason = "target_superseded"``;
+* the accept is refused (409, ``SupersedeTargetError``), as is Sleep's apply;
+* ``remember(supersedes=X)`` lists the memories still current for X as
+  ``supersede_sibling`` lint entries.
+
+Stubbed at the module boundary only: ``search_service.hybrid_search`` (the
+candidate pool) and, for writes, the embedding task and the quota service.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import func, select, update
+
+from models.auth import Context, User
+from models.memory import EDGE_ORIGIN_DECLARED, EDGE_TYPE_SUPERSEDES, Memory, NeuralMemoryEdge
+from models.schemas import RecallRequest, RememberRequest, UpdateMemoryRequest
+from services.memory_service import MemoryService
+from services.supersede_successor import MAX_CHAIN_DEPTH, target_successors
+from tests.integration.test_2308_accept_supersede_candidate_db import (
+    _scope,
+    _store,
+    _write,
+    quiet_write,  # noqa: F401  (the fixture, applied to every test below)
+)
+from tests.integration.test_identity_link_writes_db import _seed
+from utils.datetime import utcnow
+from utils.exceptions import SupersedeTargetError
+
+# remember() runs without its embedding task and Redis quota.
+pytestmark = pytest.mark.usefixtures("quiet_write")
+
+
+async def _mem(
+    db,
+    ctx: Context,
+    author: User,
+    *,
+    age_minutes: int,
+    summary: str = "a summary long enough",
+    candidate: UUID | None = None,
+) -> UUID:
+    memory = Memory(
+        id=uuid4(),
+        user_id=author.user_id,
+        workspace_id=ctx.workspace_id,
+        context_id=ctx.id,
+        summary=summary,
+        content=summary,
+        type="note",
+        client="pytest",
+        embedding_status="success",
+        created_at=utcnow() - timedelta(minutes=age_minutes),
+        supersede_candidate=(
+            {"memory_id": str(candidate), "similarity": 0.93, "detected_at": "2026-12-01T00:00:00Z"}
+            if candidate is not None
+            else None
+        ),
+    )
+    db.add(memory)
+    await db.flush()
+    return memory.id
+
+
+async def _supersede(db, ctx: Context, author: User, newer: UUID, older: UUID, **extra: Any):
+    db.add(
+        NeuralMemoryEdge(
+            user_id=author.user_id,
+            src_id=newer,
+            dst_id=older,
+            edge_type=EDGE_TYPE_SUPERSEDES,
+            weight=1.0,
+            confidence=1.0,
+            workspace_id=ctx.workspace_id,
+            context_id=ctx.id,
+            origin=extra.pop("origin", EDGE_ORIGIN_DECLARED),
+            **extra,
+        )
+    )
+    await db.flush()
+
+
+async def _delete(db, memory_id: UUID) -> None:
+    await db.execute(update(Memory).where(Memory.id == memory_id).values(deleted_at=utcnow()))
+    await db.flush()
+
+
+# --------------------------------------------------------------------------
+# target_successors: the chain walk
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_no_superseder_and_only_the_carrier_give_no_entry(db_session):
+    a, _, _, ctx, _ = await _seed(db_session, private=False, link=False)
+    x = await _mem(db_session, ctx, a, age_minutes=30)
+    carrier = await _mem(db_session, ctx, a, age_minutes=20, candidate=x)
+    assert await target_successors(db_session, {carrier: x}) == {}
+
+    # The carrier already supersedes the target: an accept adds nothing.
+    other = await _mem(db_session, ctx, a, age_minutes=10)
+    await _supersede(db_session, ctx, a, carrier, x)
+    await _supersede(db_session, ctx, a, other, x)
+    assert await target_successors(db_session, {carrier: x}) == {}
+
+
+@pytest.mark.asyncio
+async def test_the_head_of_the_chain_is_reported(db_session):
+    a, _, _, ctx, _ = await _seed(db_session, private=False, link=False)
+    x = await _mem(db_session, ctx, a, age_minutes=50)
+    carrier = await _mem(db_session, ctx, a, age_minutes=40, candidate=x)
+    b = await _mem(db_session, ctx, a, age_minutes=30)
+    c = await _mem(db_session, ctx, a, age_minutes=20)
+    await _supersede(db_session, ctx, a, b, x)
+    assert await target_successors(db_session, {carrier: x}) == {carrier: b}
+    await _supersede(db_session, ctx, a, c, b)
+    assert await target_successors(db_session, {carrier: x}) == {carrier: c}
+
+
+@pytest.mark.asyncio
+async def test_the_newest_superseder_is_followed_at_every_hop(db_session):
+    a, _, _, ctx, _ = await _seed(db_session, private=False, link=False)
+    x = await _mem(db_session, ctx, a, age_minutes=50)
+    carrier = await _mem(db_session, ctx, a, age_minutes=45, candidate=x)
+    older_b = await _mem(db_session, ctx, a, age_minutes=40)
+    newer_b = await _mem(db_session, ctx, a, age_minutes=30)
+    tail = await _mem(db_session, ctx, a, age_minutes=10)
+    await _supersede(db_session, ctx, a, older_b, x)
+    await _supersede(db_session, ctx, a, newer_b, x)
+    await _supersede(db_session, ctx, a, tail, older_b)  # not on the newest path
+    assert await target_successors(db_session, {carrier: x}) == {carrier: newer_b}
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_superseder_breaks_the_chain(db_session):
+    a, _, _, ctx, _ = await _seed(db_session, private=False, link=False)
+    x = await _mem(db_session, ctx, a, age_minutes=50)
+    carrier = await _mem(db_session, ctx, a, age_minutes=40, candidate=x)
+    b = await _mem(db_session, ctx, a, age_minutes=30)
+    c = await _mem(db_session, ctx, a, age_minutes=20)
+    await _supersede(db_session, ctx, a, b, x)
+    await _supersede(db_session, ctx, a, c, b)
+
+    await _delete(db_session, c)
+    assert await target_successors(db_session, {carrier: x}) == {carrier: b}
+    # X <- B (deleted) <- C: X is current again.
+    await _delete(db_session, b)
+    assert await target_successors(db_session, {carrier: x}) == {}
+
+
+@pytest.mark.asyncio
+async def test_the_head_may_be_the_carrier_itself(db_session):
+    a, _, _, ctx, _ = await _seed(db_session, private=False, link=False)
+    x = await _mem(db_session, ctx, a, age_minutes=50)
+    b = await _mem(db_session, ctx, a, age_minutes=40)
+    carrier = await _mem(db_session, ctx, a, age_minutes=30, candidate=x)
+    await _supersede(db_session, ctx, a, b, x)
+    await _supersede(db_session, ctx, a, carrier, b)
+    assert await target_successors(db_session, {carrier: x}) == {carrier: carrier}
+
+
+@pytest.mark.asyncio
+async def test_a_cycle_heads_at_the_last_unvisited_memory(db_session):
+    a, _, _, ctx, _ = await _seed(db_session, private=False, link=False)
+    x = await _mem(db_session, ctx, a, age_minutes=50)
+    carrier = await _mem(db_session, ctx, a, age_minutes=45, candidate=x)
+    b = await _mem(db_session, ctx, a, age_minutes=40)
+    c = await _mem(db_session, ctx, a, age_minutes=30)
+    await _supersede(db_session, ctx, a, b, x)
+    await _supersede(db_session, ctx, a, c, b)
+    await _supersede(db_session, ctx, a, b, c)
+    assert await target_successors(db_session, {carrier: x}) == {carrier: c}
+
+
+@pytest.mark.asyncio
+async def test_a_chain_past_the_depth_bound_is_still_replaced_with_no_head(db_session):
+    a, _, _, ctx, _ = await _seed(db_session, private=False, link=False)
+    x = await _mem(db_session, ctx, a, age_minutes=10_000)
+    carrier = await _mem(db_session, ctx, a, age_minutes=9_999, candidate=x)
+    previous = x
+    chain: list[UUID] = []
+    for i in range(MAX_CHAIN_DEPTH + 1):
+        node = await _mem(db_session, ctx, a, age_minutes=9_000 - i)
+        await _supersede(db_session, ctx, a, node, previous)
+        chain.append(node)
+        previous = node
+    assert await target_successors(db_session, {carrier: x}) == {carrier: None}
+
+    # Exactly at the bound the head is known.
+    await _delete(db_session, chain[-1])
+    assert await target_successors(db_session, {carrier: x}) == {carrier: chain[-2]}
+
+
+@pytest.mark.asyncio
+async def test_any_author_and_sleep_links_count(db_session):
+    from models.memory import EDGE_ORIGIN_SEMANTIC, EDGE_SOURCE_SLEEP_SUPERSEDE_APPLY
+
+    a, b_user, _, ctx, _ = await _seed(db_session, private=False, link=False)
+    x = await _mem(db_session, ctx, a, age_minutes=50)
+    carrier = await _mem(db_session, ctx, a, age_minutes=40, candidate=x)
+    by_other = await _mem(db_session, ctx, b_user, age_minutes=30)
+    await _supersede(
+        db_session,
+        ctx,
+        b_user,
+        by_other,
+        x,
+        origin=EDGE_ORIGIN_SEMANTIC,
+        edge_metadata={"source": EDGE_SOURCE_SLEEP_SUPERSEDE_APPLY, "report_id": str(uuid4())},
+    )
+    assert await target_successors(db_session, {carrier: x}) == {carrier: by_other}
+
+
+@pytest.mark.asyncio
+async def test_many_pairs_are_answered_together(db_session):
+    a, _, _, ctx, _ = await _seed(db_session, private=False, link=False)
+    x = await _mem(db_session, ctx, a, age_minutes=50)
+    y = await _mem(db_session, ctx, a, age_minutes=50)
+    first = await _mem(db_session, ctx, a, age_minutes=40, candidate=x)
+    second = await _mem(db_session, ctx, a, age_minutes=40, candidate=x)
+    free = await _mem(db_session, ctx, a, age_minutes=40, candidate=y)
+    b = await _mem(db_session, ctx, a, age_minutes=30)
+    await _supersede(db_session, ctx, a, b, x)
+    assert await target_successors(db_session, {first: x, second: x, free: y}) == {
+        first: b,
+        second: b,
+    }
+    assert await target_successors(db_session, {}) == {}
+
+
+# --------------------------------------------------------------------------
+# End to end: remember(supersedes=) hint, recall annotation, accept refusal
+# --------------------------------------------------------------------------
+
+
+def _cand(target: UUID) -> dict[str, Any]:
+    return {"memory_id": str(target), "similarity": 0.93, "detected_at": "2026-12-01T00:00:00Z"}
+
+
+async def _replace(db, owner, ws, ctx, summary: str, supersedes: UUID):
+    return await MemoryService(db).remember(
+        RememberRequest(
+            summary=summary, content=summary, type="fact", importance=0.5, supersedes=supersedes
+        ),
+        user_id=owner,
+        client="pytest",
+        current_context_id=ctx.id,
+        current_workspace_id=ws.id,
+    )
+
+
+async def _recall_rows(db, owner, ws, ctx, pool: list[UUID], **request: Any):
+    svc = MemoryService(db)
+    svc.search_service.hybrid_search = AsyncMock(  # type: ignore[method-assign]
+        return_value=[{"id": str(m), "score": 0.9 - 0.01 * i} for i, m in enumerate(pool)]
+    )
+    response = await svc.recall(
+        RecallRequest(query="breakfast time", k=10, **request),
+        user_id=owner,
+        current_context_id=ctx.id,
+        current_workspace_id=ws.id,
+    )
+    return {r.memory_id: r for r in response.results}
+
+
+async def _accept(db, owner, ws, ctx, memory_id: UUID):
+    return await MemoryService(db).update_memory(
+        UpdateMemoryRequest(memory_id=memory_id, accept_supersede_candidate=True),
+        user_id=owner,
+        client="pytest",
+        current_context_id=ctx.id,
+        current_workspace_id=ws.id,
+    )
+
+
+async def _superseder_count(db, older: UUID) -> int:
+    return (
+        await db.execute(
+            select(func.count())
+            .select_from(NeuralMemoryEdge)
+            .where(
+                NeuralMemoryEdge.dst_id == older,
+                NeuralMemoryEdge.edge_type == EDGE_TYPE_SUPERSEDES,
+            )
+        )
+    ).scalar_one()
+
+
+def _siblings(response) -> list[dict[str, Any]]:
+    return [
+        hint.model_dump(exclude_none=True)
+        for hint in response.lint
+        if hint.code == "supersede_sibling"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_issue_scenario_end_to_end(db_session):
+    owner, ws, ctx = await _scope(db_session)
+    a = await _write(db_session, owner, ws, ctx, "Breakfast is at 7 every morning.", age_days=3)
+    a2 = await _write(db_session, owner, ws, ctx, "Every morning breakfast is at 7.", age_days=2)
+    await _store(db_session, a2, _cand(a))
+
+    b = await _replace(db_session, owner, ws, ctx, "Moved breakfast from 7 to 8.", a)
+
+    siblings = _siblings(b)
+    assert [s["subject"] for s in siblings] == [str(a2)]
+    assert siblings[0]["summary"] == "Every morning breakfast is at 7."
+    assert f'create_edge(source_id="{b.memory_id}", target_id="{a2}"' in siblings[0]["hint"]
+
+    rows = await _recall_rows(db_session, owner, ws, ctx, [b.memory_id, a2, a])
+    assert a not in rows  # shadowed by B
+    candidate = rows[a2].supersede_candidate
+    assert candidate is not None and candidate.memory_id == a
+    assert candidate.target_superseded_by == b.memory_id
+    assert candidate.acceptance is not None
+    assert candidate.acceptance.model_dump(exclude_none=True) == {
+        "allowed": False,
+        "reason": "target_superseded",
+    }
+    # The MCP rows drop None: the key is on this row only.
+    dumped = rows[a2].model_dump(mode="json", exclude_none=True)["supersede_candidate"]
+    assert dumped["target_superseded_by"] == str(b.memory_id)
+
+    with pytest.raises(SupersedeTargetError) as refused:
+        await _accept(db_session, owner, ws, ctx, a2)
+    await db_session.rollback()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+    assert refused.value.reason == "target_superseded"
+    assert refused.value.target_superseded_by == b.memory_id
+    assert refused.value.details == {
+        "reason": "target_superseded",
+        "target_superseded_by": str(b.memory_id),
+    }
+    assert await _superseder_count(db_session, a) == 1
+
+    # The remedy the hint names: B supersedes A' too, and only B stays.
+    from tests.integration.test_2427_supersede_acceptance_db import _declare
+
+    owner_user = (await db_session.execute(select(User).where(User.user_id == owner))).scalar_one()
+    await _declare(
+        db_session,
+        owner_user,
+        ws,
+        ctx,
+        b.memory_id,
+        a2,
+        edge_type=EDGE_TYPE_SUPERSEDES,
+        weight=1.0,
+        confidence=1.0,
+    )
+    rows = await _recall_rows(db_session, owner, ws, ctx, [b.memory_id, a2, a])
+    assert list(rows) == [b.memory_id]
+
+
+@pytest.mark.asyncio
+async def test_a_memory_replaced_twice_lists_the_first_replacement(db_session):
+    owner, ws, ctx = await _scope(db_session)
+    x = await _write(db_session, owner, ws, ctx, "The office opens at nine.", age_days=3)
+    first = await _replace(db_session, owner, ws, ctx, "The office opens at ten now.", x)
+    assert _siblings(first) == []
+
+    second = await _replace(db_session, owner, ws, ctx, "The office opens at eleven now.", x)
+
+    siblings = _siblings(second)
+    assert [s["subject"] for s in siblings] == [str(first.memory_id)]
+    assert "also replaces" in siblings[0]["hint"]
+
+    # The read side agrees: a carrier naming X sees the newest as current.
+    carrier = await _write(db_session, owner, ws, ctx, "Office opening time is nine.", age_days=1)
+    await _store(db_session, carrier, _cand(x))
+    rows = await _recall_rows(db_session, owner, ws, ctx, [carrier])
+    assert rows[carrier].supersede_candidate.target_superseded_by == second.memory_id
+
+
+# --------------------------------------------------------------------------
+# A head the caller may not see is not named (read and accept)
+# --------------------------------------------------------------------------
+
+
+async def _other_context(db, ws, owner: str) -> Context:
+    ctx = Context(
+        id=uuid4(),
+        workspace_id=ws.id,
+        name=f"other-{uuid4().hex[:8]}",
+        created_by=owner,
+        is_private=False,
+    )
+    db.add(ctx)
+    await db.commit()
+    return ctx
+
+
+async def _hidden_case(db, how: str):
+    """A, A' (suggesting A) and a successor of A the caller may not see."""
+    owner, ws, ctx = await _scope(db)
+    owner_user = (await db.execute(select(User).where(User.user_id == owner))).scalar_one()
+    a = await _mem(db, ctx, owner_user, age_minutes=60)
+    a2 = await _mem(db, ctx, owner_user, age_minutes=50, candidate=a)
+    home = await _other_context(db, ws, owner) if how == "other_context" else ctx
+    successor = await _mem(db, home, owner_user, age_minutes=40)
+    await _supersede(db, home, owner_user, successor, a)
+    if how == "connector":
+        await db.execute(
+            update(Memory).where(Memory.id == successor).values(source_type="connector")
+        )
+    await db.commit()
+    await db.refresh(ws)
+    await db.refresh(ctx)
+    return owner, ws, ctx, a, a2, successor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["other_context", "binding"])
+async def test_an_invisible_successor_is_not_named_on_read_or_accept(db_session, how):
+    from contextlib import ExitStack
+    from unittest.mock import patch
+
+    owner, ws, ctx, a, a2, successor = await _hidden_case(db_session, how)
+
+    async def deny_heads(db, rows, *, operation, user_id):
+        return [r for r in rows if r.id != successor], 1
+
+    with ExitStack() as stack:
+        if how == "binding":
+            stack.enter_context(
+                patch("services.agent_binding_service.filter_memory_rows_by_binding", deny_heads)
+            )
+        rows = await _recall_rows(db_session, owner, ws, ctx, [a2])
+        candidate = rows[a2].supersede_candidate
+        assert candidate.acceptance.reason == "target_superseded"
+        assert candidate.target_superseded_by is None
+        assert (
+            "target_superseded_by"
+            not in rows[a2].model_dump(exclude_none=True)["supersede_candidate"]
+        )
+
+        with pytest.raises(SupersedeTargetError) as refused:
+            await _accept(db_session, owner, ws, ctx, a2)
+        await db_session.rollback()
+    assert refused.value.target_superseded_by is None
+    assert refused.value.details == {"reason": "target_superseded"}
+    assert await _superseder_count(db_session, a) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_head_outside_the_trusted_filter_is_not_named(db_session):
+    from services.supersede_successor import visible_heads
+
+    owner, ws, ctx, _a, a2, successor = await _hidden_case(db_session, "connector")
+    await db_session.execute(
+        update(Context).where(Context.id == ctx.id).values(trust_tier="trusted")
+    )
+    await db_session.commit()
+    carrier = (await db_session.execute(select(Memory).where(Memory.id == a2))).scalar_one()
+
+    trusted = await visible_heads(
+        db_session,
+        {a2: successor},
+        {a2: carrier},
+        filters={"trust_tier": "trusted"},
+        user_id=owner,
+    )
+    unfiltered = await visible_heads(
+        db_session, {a2: successor}, {a2: carrier}, filters=None, user_id=owner
+    )
+
+    assert trusted == {}
+    assert unfiltered == {a2: successor}
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_sees_the_successor_too(db_session):
+    """``target_superseded_by`` is set whatever the acceptance reason."""
+    from tests.integration.test_2427_supersede_acceptance_db import _viewer
+
+    owner, ws, ctx = await _scope(db_session)
+    owner_user = (await db_session.execute(select(User).where(User.user_id == owner))).scalar_one()
+    a = await _mem(db_session, ctx, owner_user, age_minutes=60)
+    a2 = await _mem(db_session, ctx, owner_user, age_minutes=50, candidate=a)
+    b = await _mem(db_session, ctx, owner_user, age_minutes=40)
+    await _supersede(db_session, ctx, owner_user, b, a)
+    await db_session.commit()
+    viewer = await _viewer(db_session, ws)
+
+    rows = await _recall_rows(db_session, viewer.user_id, ws, ctx, [a2])
+
+    candidate = rows[a2].supersede_candidate
+    assert candidate.acceptance.reason == "not_writable"
+    assert candidate.target_superseded_by == b
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_extra", [{"include_superseded": True}, {"order": "date"}])
+async def test_include_superseded_and_date_order_rows_carry_the_successor(
+    db_session, request_extra
+):
+    owner, ws, ctx = await _scope(db_session)
+    owner_user = (await db_session.execute(select(User).where(User.user_id == owner))).scalar_one()
+    a = await _mem(db_session, ctx, owner_user, age_minutes=60)
+    a2 = await _mem(db_session, ctx, owner_user, age_minutes=50, candidate=a)
+    b = await _mem(db_session, ctx, owner_user, age_minutes=40)
+    c = await _mem(db_session, ctx, owner_user, age_minutes=30)
+    await _supersede(db_session, ctx, owner_user, b, a)
+    await _supersede(db_session, ctx, owner_user, c, b)
+    await db_session.commit()
+
+    rows = await _recall_rows(db_session, owner, ws, ctx, [c, b, a2, a], **request_extra)
+
+    # superseded_by is the direct superseder, target_superseded_by the head.
+    assert rows[a2].supersede_candidate.target_superseded_by == c
+    if request_extra.get("include_superseded"):
+        assert rows[a].superseded_by == b
+        assert rows[b].superseded_by == c
+
+
+@pytest.mark.asyncio
+async def test_reference_reports_the_successor(db_session):
+    owner, ws, ctx = await _scope(db_session)
+    owner_user = (await db_session.execute(select(User).where(User.user_id == owner))).scalar_one()
+    a = await _mem(db_session, ctx, owner_user, age_minutes=60)
+    a2 = await _mem(db_session, ctx, owner_user, age_minutes=50, candidate=a)
+    b = await _mem(db_session, ctx, owner_user, age_minutes=40)
+    await _supersede(db_session, ctx, owner_user, b, a)
+    await db_session.commit()
+
+    referenced = await MemoryService(db_session).reference(a2, owner)
+
+    candidate = referenced.supersede_candidate
+    assert candidate is not None
+    assert candidate.target_superseded_by == b
+    assert candidate.acceptance.reason == "target_superseded"
+
+
+# --------------------------------------------------------------------------
+# remember(supersedes=X): which memories are listed
+# --------------------------------------------------------------------------
+
+
+async def _owner(db, owner: str) -> User:
+    return (await db.execute(select(User).where(User.user_id == owner))).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_only_siblings_whose_suggestion_would_surface_are_listed(db_session):
+    from services.supersede_dismissal import build_tombstone
+    from tests.integration._supersede_apply_support import verified_candidate
+
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    x = await _mem(db_session, ctx, me, age_minutes=100, summary="the fact as first stated")
+    listed = await _mem(db_session, ctx, me, age_minutes=90, candidate=x)
+    dismissed = await _mem(db_session, ctx, me, age_minutes=89)
+    await _store(db_session, dismissed, build_tombstone(_cand(x)))
+    parallel = await _mem(db_session, ctx, me, age_minutes=88, summary="a parallel fact here")
+    x_row = (await db_session.execute(select(Memory).where(Memory.id == x))).scalar_one()
+    await _store(
+        db_session,
+        parallel,
+        verified_candidate(
+            x_row,
+            newer_summary="a parallel fact here",
+            newer_content="a parallel fact here",
+            verdict="parallel",
+        ),
+    )
+    weak = await _mem(db_session, ctx, me, age_minutes=87)
+    await _store(db_session, weak, {**_cand(x), "similarity": 0.80})
+    deleted = await _mem(db_session, ctx, me, age_minutes=86, candidate=x)
+    await _delete(db_session, deleted)
+    replaced = await _mem(db_session, ctx, me, age_minutes=85, candidate=x)
+    replacer = await _mem(db_session, ctx, me, age_minutes=84)
+    await _supersede(db_session, ctx, me, replacer, replaced)
+    elsewhere_ctx = await _other_context(db_session, ws, owner)
+    elsewhere = await _mem(db_session, elsewhere_ctx, me, age_minutes=83, candidate=x)
+    unrelated = await _mem(db_session, ctx, me, age_minutes=82, candidate=replacer)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", x)
+
+    subjects = [s["subject"] for s in _siblings(response)]
+    assert subjects == [str(listed)]
+    for absent in (dismissed, parallel, weak, deleted, replaced, elsewhere, unrelated):
+        assert str(absent) not in subjects
+
+
+@pytest.mark.asyncio
+async def test_at_most_five_siblings_newest_first(db_session):
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    x = await _mem(db_session, ctx, me, age_minutes=100)
+    carriers = [await _mem(db_session, ctx, me, age_minutes=90 - i, candidate=x) for i in range(7)]
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", x)
+
+    assert [s["subject"] for s in _siblings(response)] == [str(c) for c in reversed(carriers[-5:])]
+
+
+@pytest.mark.asyncio
+async def test_another_members_sibling_is_named_with_its_author_as_the_one_to_act(
+    db_session,
+):
+    a, b, ws, ctx, _ = await _seed(db_session, private=False, link=False)
+    x = await _mem(db_session, ctx, a, age_minutes=100)
+    theirs = await _mem(db_session, ctx, b, age_minutes=90, candidate=x)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    response = await _replace(db_session, a.user_id, ws, ctx, "the fact as stated now", x)
+
+    (sibling,) = _siblings(response)
+    assert sibling["subject"] == str(theirs)
+    assert "another member's" in sibling["hint"]
+    assert "create_edge" not in sibling["hint"]
+
+
+@pytest.mark.asyncio
+async def test_a_binding_denied_sibling_is_not_listed(db_session):
+    from unittest.mock import patch
+
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    x = await _mem(db_session, ctx, me, age_minutes=100)
+    hidden = await _mem(db_session, ctx, me, age_minutes=90, candidate=x)
+    shown = await _mem(db_session, ctx, me, age_minutes=80, candidate=x)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    async def deny(db, rows, *, operation, user_id):
+        return [r for r in rows if r.id != hidden], 1
+
+    with patch("services.agent_binding_service.filter_memory_rows_by_binding", deny):
+        response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", x)
+
+    assert [s["subject"] for s in _siblings(response)] == [str(shown)]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_lookup_leaves_the_write_successful(db_session):
+    from unittest.mock import patch
+
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    x = await _mem(db_session, ctx, me, age_minutes=100)
+    await _mem(db_session, ctx, me, age_minutes=90, candidate=x)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    with patch.object(
+        MemoryService,
+        "_resolve_supersede_candidates",
+        AsyncMock(side_effect=RuntimeError("lookup down")),
+    ):
+        response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", x)
+
+    assert response.status == "success"
+    assert _siblings(response) == []
+    assert await _superseder_count(db_session, x) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_supersedes_means_no_lookup(db_session):
+    from unittest.mock import patch
+
+    owner, ws, ctx = await _scope(db_session)
+    probe = AsyncMock(return_value=[])
+    with patch.object(MemoryService, "_supersede_sibling_hints", probe):
+        await _write(db_session, owner, ws, ctx, "a plain memory without a link", age_days=0)
+    probe.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_atomic_batch_item_lists_its_siblings(db_session):
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    x = await _mem(db_session, ctx, me, age_minutes=100)
+    sibling = await _mem(db_session, ctx, me, age_minutes=90, candidate=x)
+    await db_session.commit()
+    await db_session.refresh(ws)
+    await db_session.refresh(ctx)
+
+    responses = await MemoryService(db_session).remember_many(
+        [
+            RememberRequest(
+                summary="the fact as stated now",
+                content="the fact as stated now",
+                type="fact",
+                importance=0.5,
+                supersedes=x,
+            ),
+            RememberRequest(
+                summary="an unrelated memory", content="x", type="fact", importance=0.5
+            ),
+        ],
+        user_id=owner,
+        client="pytest",
+        current_context_id=ctx.id,
+        current_workspace_id=ws.id,
+    )
+
+    assert [s["subject"] for s in _siblings(responses[0])] == [str(sibling)]
+    assert _siblings(responses[1]) == []
+
+
+# --------------------------------------------------------------------------
+# Two sessions
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_accept_while_the_target_is_held_is_busy_then_refused(db_session):
+    """A second accept on one X meets the first's lock (busy), and once the
+    first has committed, ``target_superseded``."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    x = await _mem(db_session, ctx, me, age_minutes=100)
+    first = await _mem(db_session, ctx, me, age_minutes=90, candidate=x)
+    second = await _mem(db_session, ctx, me, age_minutes=80, candidate=x)
+    await db_session.commit()
+    ws_id, ctx_id = ws.id, ctx.id
+
+    async with AsyncSession(bind=db_session.bind) as other:
+        await other.execute(select(Memory.id).where(Memory.id == x).with_for_update())
+        with pytest.raises(SupersedeTargetError) as busy:
+            await _accept(db_session, owner, ws, ctx, second)
+        await db_session.rollback()
+        await other.rollback()
+    assert busy.value.reason == "supersede_target_busy"
+    assert busy.value.response_headers == {"Retry-After": "1"}
+
+    ws = await db_session.get(type(ws), ws_id)
+    ctx = await db_session.get(Context, ctx_id)
+    # As the app's sessions: attributes stay loaded across the commit.
+    async with AsyncSession(bind=db_session.bind, expire_on_commit=False) as other:
+        accepted = await MemoryService(other).update_memory(
+            UpdateMemoryRequest(memory_id=first, accept_supersede_candidate=True),
+            user_id=owner,
+            client="pytest",
+            current_context_id=ctx_id,
+            current_workspace_id=ws_id,
+        )
+    assert accepted.superseded_memory_id == x
+
+    with pytest.raises(SupersedeTargetError) as refused:
+        await _accept(db_session, owner, ws, ctx, second)
+    await db_session.rollback()
+    assert refused.value.reason == "target_superseded"
+    assert refused.value.target_superseded_by == first
+    assert await _superseder_count(db_session, x) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_write_after_an_accept_lists_the_accepted_carrier(db_session):
+    owner, ws, ctx = await _scope(db_session)
+    me = await _owner(db_session, owner)
+    x = await _mem(db_session, ctx, me, age_minutes=100)
+    carrier = await _mem(db_session, ctx, me, age_minutes=90, candidate=x)
+    await db_session.commit()
+    ws_id, ctx_id = ws.id, ctx.id
+    await _accept(db_session, owner, ws, ctx, carrier)
+    ws = await db_session.get(type(ws), ws_id)
+    ctx = await db_session.get(Context, ctx_id)
+
+    response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", x)
+
+    (sibling,) = _siblings(response)
+    assert sibling["subject"] == str(carrier)
+    assert "also replaces" in sibling["hint"]

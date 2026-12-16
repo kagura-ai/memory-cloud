@@ -304,13 +304,19 @@ class WriteLintHint(BaseModel):
     the server caches for up to two minutes (#1512). Tags written through this
     API are reflected immediately; a tag removed by forget() or an update may
     still be cited for up to that window.
+
+    ``supersede_sibling`` (#3210) is about the memory a ``supersedes`` write
+    replaced: one entry per memory that still reads as current for it (a
+    paraphrase whose supersede suggestion names it, or another memory that
+    also supersedes it), with its id in ``subject`` and the head of its
+    summary in ``summary``. Nothing is changed for them.
     """
 
     code: str = Field(
         description=(
             "Stable machine-readable hint id: summary_short, summary_long, "
             "summary_narrative, no_tags, tag_near_duplicate, tag_normalized, "
-            "event_date_mismatch, user_fact_type."
+            "event_date_mismatch, user_fact_type, supersede_sibling."
         )
     )
     hint: str = Field(description="What to do differently, in a few sentences at most.")
@@ -323,6 +329,13 @@ class WriteLintHint(BaseModel):
         description=(
             "tag_normalized only: the stored spelling that replaced ``subject`` "
             "(remember(tags_normalize=true), #1853)."
+        ),
+    )
+    summary: str | None = Field(
+        default=None,
+        description=(
+            "supersede_sibling only: the head of ``subject``'s summary, so the "
+            "caller can tell which memory is meant (#3210)."
         ),
     )
 
@@ -502,11 +515,18 @@ class SupersedeAcceptance(TZAwareBaseModel):
     ``newer_candidate`` (the candidate was written after this memory),
     ``edge_exists`` (a different declared edge already links the pair: keep it
     and dismiss the suggestion, or replace it with
-    ``create_edge(overwrite=true)``). The write path still checks on its own.
+    ``create_edge(overwrite=true)``), ``target_superseded`` (#3210: another
+    memory already supersedes the candidate, so accepting would make a second
+    current version; the candidate's ``target_superseded_by`` names the
+    current one when the caller may see it). The write path still checks on
+    its own.
     """
 
     allowed: bool
-    reason: Literal["not_writable", "not_owner", "newer_candidate", "edge_exists"] | None = None
+    reason: (
+        Literal["not_writable", "not_owner", "newer_candidate", "target_superseded", "edge_exists"]
+        | None
+    ) = None
 
 
 class SupersedeCandidate(TZAwareBaseModel):
@@ -538,6 +558,13 @@ class SupersedeCandidate(TZAwareBaseModel):
     # the PATCH reply and, #2508, recall rows; absent (None) where it was not
     # evaluated (a failed evaluation, a share-key read).
     acceptance: SupersedeAcceptance | None = None
+    # #3210: the current memory (head of the chain) that already replaced this
+    # candidate, when another memory supersedes it and the caller may see that
+    # one. A bare id, like ``superseded_by``; but ``superseded_by`` names a
+    # row's direct newest superseder and this the chain's head, so the two can
+    # differ on one page. Absent (None) when the candidate is current, the
+    # head is not visible to the caller, or acceptance was not evaluated.
+    target_superseded_by: UUID | None = None
 
 
 class FoldedVersions(TZAwareBaseModel):

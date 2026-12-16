@@ -101,7 +101,8 @@ class TestWireShape:
         assert dumped == {"allowed": False, "reason": "not_owner"}
 
     @pytest.mark.parametrize(
-        "reason", ["not_writable", "not_owner", "newer_candidate", "edge_exists"]
+        "reason",
+        ["not_writable", "not_owner", "newer_candidate", "target_superseded", "edge_exists"],
     )
     def test_every_reason_of_the_rule_is_on_the_wire(self, reason):
         """``AcceptanceReason`` and the wire Literal name the same set (#2518)."""
@@ -326,7 +327,9 @@ class _Probes:
     ``writable`` maps a context id to the write probe's answer (default True),
     ``may_author`` a context id to the guardrail gate's (default True),
     ``pairs`` a carrier id to its :class:`PairOwnership` (default own and
-    older), ``edges`` the carriers whose pair meets a different declared edge.
+    older), ``edges`` the carriers whose pair meets a different declared edge,
+    ``superseded`` the carriers whose target another memory already
+    supersedes (#3210).
     """
 
     def __init__(
@@ -337,7 +340,12 @@ class _Probes:
         pairs: dict[Any, PairOwnership] | None = None,
         edges: set[Any] | None = None,
         private: bool = False,
+        superseded: set[Any] | None = None,
     ) -> None:
+        self.superseded = superseded or set()
+        self.successors = AsyncMock(
+            side_effect=lambda _db, pairs: {cid: None for cid in pairs if cid in self.superseded}
+        )
         writable = writable or {}
         may_author = may_author or {}
         pairs = pairs or {}
@@ -367,12 +375,19 @@ class _Probes:
             ("is_private_context", self.private),
         ):
             stack.enter_context(patch(f"services.supersede_acceptance.{name}", mock))
+        stack.enter_context(
+            patch("services.supersede_successor.target_successors", self.successors)
+        )
         return stack
 
     async def run(self, memories, targets, *, user_id: str = "caller"):
         with self.patched():
             return await evaluate_many(
-                MagicMock(), user_id=user_id, memories=memories, targets=targets
+                MagicMock(),
+                user_id=user_id,
+                memories=memories,
+                targets=targets,
+                superseded=self.superseded,
             )
 
 
@@ -402,6 +417,7 @@ class TestEvaluatePrecedence:
         edge: bool,
         details: Any = None,
         may_author: bool = True,
+        superseded: bool = False,
     ):
         memory = _carrier(user_id="owner", details=details)
         probes = _Probes(
@@ -410,6 +426,7 @@ class TestEvaluatePrecedence:
             pairs={memory.id: pair},
             edges={memory.id} if edge else set(),
             private=True,
+            superseded={memory.id} if superseded else set(),
         )
         with probes.patched():
             result = await evaluate(MagicMock(), user_id="caller", memory=memory, target_id=uuid4())
@@ -485,6 +502,39 @@ class TestEvaluatePrecedence:
         assert probes.edges.await_count == 0
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pair", "reason"),
+        [
+            (_pair(target_own=False), "not_owner"),
+            (_pair(carrier_created_at=_OLD, target_created_at=_NEW), "newer_candidate"),
+        ],
+    )
+    async def test_the_pair_wins_over_target_superseded(self, pair, reason):
+        result, _, _ = await self._evaluate(writable=True, pair=pair, edge=True, superseded=True)
+        assert result.model_dump(exclude_none=True) == {"allowed": False, "reason": reason}
+
+    @pytest.mark.asyncio
+    async def test_target_superseded_wins_over_edge_exists_and_skips_the_edge_probe(self):
+        """#3210: the accept refuses a replaced target before it meets the edge."""
+        result, probes, memory = await self._evaluate(
+            writable=True, pair=_pair(), edge=True, superseded=True
+        )
+        assert result.model_dump(exclude_none=True) == {
+            "allowed": False,
+            "reason": "target_superseded",
+        }
+        assert probes.edges.await_count == 0
+        assert probes.successors.await_count == 1
+        assert set(probes.successors.await_args.args[1]) == {memory.id}
+
+    @pytest.mark.asyncio
+    async def test_not_writable_wins_over_target_superseded(self):
+        result, _, _ = await self._evaluate(
+            writable=False, pair=_pair(), edge=False, superseded=True
+        )
+        assert result.reason == "not_writable"
+
+    @pytest.mark.asyncio
     async def test_edge_exists_when_everything_else_passes(self):
         """#2614: the edge is looked up under the carrier's author alone."""
         result, probes, memory = await self._evaluate(writable=True, pair=_pair(), edge=True)
@@ -504,11 +554,17 @@ class TestEvaluatePrecedence:
         target = uuid4()
         answer = SupersedeAcceptance(allowed=False, reason="edge_exists")
         batch = AsyncMock(return_value={memory.id: answer})
-        with patch("services.supersede_acceptance.evaluate_many", batch):
+        successors = AsyncMock(return_value={})
+        with (
+            patch("services.supersede_acceptance.evaluate_many", batch),
+            patch("services.supersede_successor.target_successors", successors),
+        ):
             result = await evaluate(MagicMock(), user_id="caller", memory=memory, target_id=target)
         assert result is answer
         assert batch.await_args.kwargs["memories"] == {memory.id: memory}
         assert batch.await_args.kwargs["targets"] == {memory.id: target}
+        assert set(batch.await_args.kwargs["superseded"]) == set()
+        assert successors.await_args.args[1] == {memory.id: target}
 
     def test_a_candidate_without_acceptance_keeps_the_old_shape(self):
         """Unset (a failed evaluation, an older backend), exclude_none keeps

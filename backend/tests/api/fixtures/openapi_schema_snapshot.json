@@ -14430,6 +14430,7 @@
           "memory_id": {},
           "similarity": {},
           "summary": {},
+          "target_superseded_by": {},
           "verified": {}
         },
         "required": [
@@ -18086,6 +18087,16 @@
             ]
           },
           "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
             "anyOf": [
               {
                 "type": "string"

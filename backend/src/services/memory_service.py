@@ -1906,7 +1906,7 @@ class MemoryService:
         # BEFORE the embedding task: the post-embed detection checks for an
         # existing supersedes edge, and a cached embedding makes that check
         # race the edge write if the task is started first.
-        await self._create_declared_links(
+        superseded_id = await self._create_declared_links(
             memory_id=memory_id,
             request=request,
             user_id=user_id,
@@ -1957,6 +1957,18 @@ class MemoryService:
                 details=memory.details,  # #2752: event_date_mismatch
                 memory_type=request.type,  # #3068: user_fact_type
                 turn_kind=prepared.turn_kind,  # #3091
+            )
+            # #3210: what still reads as current for the fact just replaced.
+            + (
+                await self._supersede_sibling_hints(
+                    memory_id=memory_id,
+                    superseded_id=superseded_id,
+                    user_id=user_id,
+                    workspace_id=UUID(workspace_id_str),
+                    context_id=UUID(context_id_str),
+                )
+                if superseded_id is not None
+                else []
             ),
         )
 
@@ -2740,6 +2752,9 @@ class MemoryService:
                 owned when the edge writer rechecks after resolution (nothing written).
             SupersedeEdgeConflictError: a different declared edge links the
                 pair (nothing written).
+            SupersedeTargetError: another live memory already supersedes the
+                candidate, or another transaction holds it (#3210; nothing
+                written).
             RuntimeError: the edge or the clearing did not land as asserted;
                 the caller rolls back.
         """
@@ -2809,6 +2824,8 @@ class MemoryService:
                 "would hide the newer memory; dismiss the suggestion instead "
                 "(dismiss_supersede_candidate=true)."
             )
+        # #3210: never a second superseder of a memory already replaced.
+        await self._ensure_supersede_target_current(memory, target_id, user_id)
 
         result = await create_declared_edge(
             self.db,
@@ -2846,6 +2863,64 @@ class MemoryService:
             raise RuntimeError("supersede suggestion was not cleared on accept")
         await self.db.commit()
         return target_id
+
+    async def _ensure_supersede_target_current(
+        self, memory: Any, target_id: UUID, user_id: str
+    ) -> None:
+        """#3210: refuse an accept whose target another memory already supersedes.
+
+        The target row is locked first (``FOR NO KEY UPDATE SKIP LOCKED``, a
+        few short tries), so two accepts naming one memory, or an accept and
+        Sleep's apply, cannot both see it unreplaced and each add a
+        superseder. The carrier is already locked (``_lock_for_edit``) and
+        this never waits on the target, so it cannot deadlock with Sleep's
+        two-row lock. Then :func:`services.supersede_successor.
+        target_successors` decides; the error names the chain's head when the
+        caller may see it.
+
+        Raises:
+            SupersedeTargetError: ``supersede_target_busy`` while another
+                transaction holds the target, ``target_superseded`` when it is
+                already replaced.
+            ValueError: the target is gone (no suggestion to accept).
+        """
+        from services.supersede_successor import target_successors, visible_heads
+        from utils.exceptions import (
+            SUPERSEDE_TARGET_BUSY,
+            SUPERSEDE_TARGET_SUPERSEDED,
+            SupersedeTargetError,
+        )
+
+        lock = (
+            select(Memory.id)
+            .where(Memory.id == target_id)
+            .with_for_update(skip_locked=True, key_share=True)
+        )
+        for attempt in range(_SUPERSEDE_TARGET_LOCK_TRIES):
+            if (await self.db.execute(lock)).scalar_one_or_none() is not None:
+                break
+            exists = (
+                await self.db.execute(select(Memory.id).where(Memory.id == target_id))
+            ).scalar_one_or_none()
+            if exists is None:
+                raise ValueError(
+                    "This memory has no supersede_candidate to accept; recall() or "
+                    "reference() it to see its current suggestion."
+                )
+            if attempt + 1 < _SUPERSEDE_TARGET_LOCK_TRIES:
+                await asyncio.sleep(_SUPERSEDE_TARGET_LOCK_WAIT_SECONDS)
+        else:
+            raise SupersedeTargetError(reason=SUPERSEDE_TARGET_BUSY)
+
+        successors = await target_successors(self.db, {memory.id: target_id})
+        if memory.id not in successors:
+            return
+        heads = await visible_heads(
+            self.db, successors, {memory.id: memory}, filters=None, user_id=user_id
+        )
+        raise SupersedeTargetError(
+            reason=SUPERSEDE_TARGET_SUPERSEDED, target_superseded_by=heads.get(memory.id)
+        )
 
     async def _parallel_verdict_current(self, memory: Any) -> bool:
         """#2059: whether ``memory``'s stored ``parallel`` verdict still hides it.
@@ -2973,7 +3048,9 @@ class MemoryService:
         The edit paths authorize on an unlocked read, then lock the row here so
         the ``expected_version`` check, the diff of the versioned fields and the
         version bump all see the latest commit and hold until this edit
-        commits. One row, so no lock-order hazard with Sleep's two-row lock.
+        commits. One row, so no lock-order hazard with Sleep's two-row lock;
+        an accept also takes its candidate's row (#3210), but without waiting
+        (``_ensure_supersede_target_current``), so that adds none either.
 
         Args:
             memory_id: The target the caller was authorized for.
@@ -4512,28 +4589,34 @@ class MemoryService:
         user_id: str,
         workspace_id: str | None,
         context_id: str | None,
-    ) -> None:
+    ) -> UUID | None:
         """Create declared_link edges from linked_memory_ids and linked_source_uris.
 
         Issue #215: Best-effort — failures are logged but never roll back
         the memory creation. Forward references (source_uri not yet in DB)
         are silently skipped.
+
+        Returns:
+            The memory ``supersedes`` replaced, once its edge is committed
+            (#3210: the response then lists the memories still current for
+            it); None otherwise.
         """
         if (
             not request.linked_memory_ids
             and not request.linked_source_uris
             and not getattr(request, "supersedes", None)
         ):
-            return
+            return None
 
         if not workspace_id or not context_id:
             logger.warning("declared_links_skipped_no_isolation", memory_id=str(memory_id))
-            return
+            return None
 
         from repositories.neural_edge import NeuralEdgeRepository
 
         edge_repo = NeuralEdgeRepository(self.db)
         created = 0
+        superseded: UUID | None = None
 
         try:
             # #1803: a target must be the caller's own memory — and in a
@@ -4652,6 +4735,7 @@ class MemoryService:
                         return_fresh_edge=False,
                     )
                     created += 1
+                    superseded = supersedes_target
                     # #1403: count declared-supersedes adoption. The supersedes
                     # edge is the dominant stale-suppression lever (F3 factorial:
                     # +0.78, update_success@10 0.76 -> 1.00) and the one mechanism
@@ -4679,6 +4763,7 @@ class MemoryService:
                     memory_id=str(memory_id),
                     count=created,
                 )
+            return superseded
         except Exception as e:
             await self.db.rollback()
             logger.warning(
@@ -4687,6 +4772,146 @@ class MemoryService:
                 error=str(e),
             )
             # Best-effort: do not raise — memory creation already succeeded
+            return None
+
+    async def _supersede_sibling_hints(
+        self,
+        *,
+        memory_id: UUID,
+        superseded_id: UUID,
+        user_id: str,
+        workspace_id: UUID,
+        context_id: UUID,
+    ) -> list[WriteLintHint]:
+        """#3210: the memories that still read as current for the fact just replaced.
+
+        ``remember(supersedes=X)`` writes one edge; a paraphrase of X saved
+        earlier (carrying ``supersede_candidate`` → X) or another memory that
+        already supersedes X stays current next to the new one. They are
+        listed as ``supersede_sibling`` lint entries, newest first, at most
+        ``_SIBLING_HINT_LIMIT``, so the caller can link or dismiss them; none
+        is changed here (a candidate is only "near").
+
+        A sibling is live, in the same (workspace, context), not the new
+        memory, not itself superseded by a live memory, and either a live
+        superseder of X or the carrier of a suggestion naming X that would
+        surface on a read (``_resolve_supersede_candidates``: parallel
+        verdicts, dismissals and sub-threshold pairs drop out). The agent
+        binding's row filter holds them. A paraphrase still being embedded has
+        no suggestion yet and is missed; the read side reports it later.
+
+        Fail-open in a savepoint: the memory is stored either way, so a failed
+        lookup returns no entries.
+        """
+        from sqlalchemy.orm import aliased
+
+        from models.memory import EDGE_TYPE_SUPERSEDES, NeuralMemoryEdge
+        from services.agent_binding_service import filter_memory_rows_by_binding
+
+        try:
+            async with self.db.begin_nested():
+                edge = aliased(NeuralMemoryEdge)
+                live_src = aliased(Memory)
+                superseders_of_x = (
+                    select(edge.src_id)
+                    .join(live_src, live_src.id == edge.src_id)
+                    .where(
+                        edge.edge_type == EDGE_TYPE_SUPERSEDES,
+                        edge.dst_id == superseded_id,
+                        live_src.deleted_at.is_(None),
+                    )
+                )
+                own_edge = aliased(NeuralMemoryEdge)
+                own_src = aliased(Memory)
+                itself_superseded = exists(
+                    select(own_edge.id)
+                    .join(own_src, own_src.id == own_edge.src_id)
+                    .where(
+                        own_edge.edge_type == EDGE_TYPE_SUPERSEDES,
+                        own_edge.dst_id == Memory.id,
+                        own_src.deleted_at.is_(None),
+                    )
+                )
+                rows = (
+                    (
+                        await self.db.execute(
+                            select(Memory)
+                            .where(
+                                Memory.workspace_id == workspace_id,
+                                Memory.context_id == context_id,
+                                Memory.deleted_at.is_(None),
+                                Memory.id != memory_id,
+                                Memory.id != superseded_id,
+                                ~itself_superseded,
+                                or_(
+                                    Memory.id.in_(superseders_of_x),
+                                    Memory.supersede_candidate["memory_id"].as_string()
+                                    == str(superseded_id),
+                                ),
+                            )
+                            .order_by(Memory.created_at.desc(), Memory.id.desc())
+                            .limit(_SIBLING_SCAN_LIMIT)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if not rows:
+                    return []
+                successors = set((await self.db.execute(superseders_of_x)).scalars().all())
+                kept, _denied = await filter_memory_rows_by_binding(
+                    self.db, list(rows), operation="remember", user_id=user_id
+                )
+                pending = {m.id: m for m in kept if m.id not in successors}
+                surfacing = (
+                    await self._resolve_supersede_candidates(
+                        pending, user_id=user_id, operation="remember"
+                    )
+                    if pending
+                    else {}
+                )
+                siblings = [
+                    m
+                    for m in kept
+                    if m.id in successors
+                    or (
+                        (candidate := surfacing.get(m.id)) is not None
+                        and candidate.memory_id == superseded_id
+                    )
+                ][:_SIBLING_HINT_LIMIT]
+                if not siblings:
+                    return []
+                own = await self._own_memory_predicate(context_id, user_id)
+                owned = set(
+                    (
+                        await self.db.execute(
+                            select(Memory.id).where(Memory.id.in_([m.id for m in siblings]), own)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+        except Exception as e:
+            logger.warning(
+                "supersede_sibling_lookup_failed",
+                memory_id=str(memory_id),
+                error=str(e),
+            )
+            return []
+        return [
+            WriteLintHint(
+                code="supersede_sibling",
+                hint=_sibling_hint_text(
+                    new_id=memory_id,
+                    sibling_id=m.id,
+                    supersedes_too=m.id in successors,
+                    own=m.id in owned,
+                ),
+                subject=str(m.id),
+                summary=(m.summary or "")[:_SIBLING_SUMMARY_CHARS],
+            )
+            for m in siblings
+        ]
 
     @staticmethod
     def _compute_recall_confidence(
@@ -5184,6 +5409,8 @@ class MemoryService:
         memories: Iterable[Memory],
         candidates: Mapping[UUID, SupersedeCandidate],
         user_id: str,
+        *,
+        filters: Mapping[str, Any] | None = None,
     ) -> None:
         """Set ``acceptance`` on each of ``memories``' ``candidates`` (#2427, #2508).
 
@@ -5192,21 +5419,39 @@ class MemoryService:
         memory. Fail-open like the resolver: an error leaves every suggestion
         without ``acceptance`` — the client then behaves as before, and the
         accept call still enforces the rule.
+
+        #3210: a candidate another live memory already supersedes is
+        ``target_superseded``, and ``target_superseded_by`` names the head of
+        that chain whatever the reason (a viewer sees it too), when the caller
+        may see it: held to the carrier's context, the recall's trusted filter
+        (``filters``) and the binding (:func:`services.supersede_successor.
+        visible_heads`). No query when no candidate's target is replaced.
         """
         from services.supersede_acceptance import evaluate_many
+        from services.supersede_successor import target_successors, visible_heads
 
         carriers = {m.id: m for m in memories if m.id in candidates}
         if not carriers:
             return
+        targets = {cid: candidates[cid].memory_id for cid in carriers}
         try:
             # A savepoint, so a failed query here rolls back only itself and
             # the request's later statements (audit, commit) still run.
             async with self.db.begin_nested():
+                successors = await target_successors(self.db, targets)
+                heads = (
+                    await visible_heads(
+                        self.db, successors, carriers, filters=filters, user_id=user_id
+                    )
+                    if successors
+                    else {}
+                )
                 acceptances = await evaluate_many(
                     self.db,
                     user_id=user_id,
                     memories=carriers,
-                    targets={cid: candidates[cid].memory_id for cid in carriers},
+                    targets=targets,
+                    superseded=successors.keys(),
                 )
         except Exception as exc:
             logger.warning(
@@ -5217,6 +5462,7 @@ class MemoryService:
             return
         for carrier_id, acceptance in acceptances.items():
             candidates[carrier_id].acceptance = acceptance
+            candidates[carrier_id].target_superseded_by = heads.get(carrier_id)
 
     async def _resolve_supersede_candidates(
         self,
@@ -6519,7 +6765,7 @@ class MemoryService:
             # #2508: whether the caller may accept each shipped suggestion,
             # batched for the page (a bounded number of queries, not per row).
             await self._attach_supersede_acceptance(
-                page_memories.values(), supersede_candidates, user_id
+                page_memories.values(), supersede_candidates, user_id, filters=filters
             )
         fold_map = fold_map or {}
         # #2124: the first ``full`` eligible shipped rows carry their content (a
@@ -9862,6 +10108,50 @@ class MemoryService:
 # vs supersede_suggestion_accepted) shows it mis-fires across embedding models
 # with different score distributions.
 _SUPERSEDE_SUGGEST_THRESHOLD = 0.85
+
+# #3210: an accept locks the suggestion's target without waiting; these many
+# tries this far apart ride out a short edit before it answers "busy".
+_SUPERSEDE_TARGET_LOCK_TRIES = 3
+_SUPERSEDE_TARGET_LOCK_WAIT_SECONDS = 0.1
+
+# #3210: at most this many still-current memories are listed on a
+# remember(supersedes=) response, of at most _SIBLING_SCAN_LIMIT read.
+_SIBLING_HINT_LIMIT = 5
+_SIBLING_SCAN_LIMIT = 20
+_SIBLING_SUMMARY_CHARS = 80
+
+
+def _sibling_hint_text(*, new_id: UUID, sibling_id: UUID, supersedes_too: bool, own: bool) -> str:
+    """The ``supersede_sibling`` hint (#3210).
+
+    The first sentence names no tool, so it survives the Google view's
+    scrub; the summary travels in its own field for the same reason.
+    """
+    if supersedes_too:
+        lead = (
+            "This memory also replaces the memory you just replaced, so two versions "
+            "of the fact read as current."
+        )
+        if not own:
+            return f"{lead} It is another member's; only its author can link it."
+        return (
+            f"{lead} Keep one: create_edge(source_id=<the current one>, "
+            f'target_id=<the other>, edge_type="supersedes"), e.g. '
+            f'create_edge(source_id="{new_id}", target_id="{sibling_id}", '
+            f'edge_type="supersedes") if the new memory is the current fact.'
+        )
+    lead = (
+        "This memory's supersede suggestion names the memory you just replaced, "
+        "so it still reads as current."
+    )
+    if not own:
+        return f"{lead} It is another member's; only its author can link or dismiss it."
+    return (
+        f"{lead} If it states the old fact: "
+        f'create_edge(source_id="{new_id}", target_id="{sibling_id}", edge_type="supersedes"). '
+        f'If it is a separate fact: update_memory(memory_id="{sibling_id}", '
+        "dismiss_supersede_candidate=true)."
+    )
 
 
 def _supersede_clear_floor(memory: Memory, detect_threshold: float) -> float:

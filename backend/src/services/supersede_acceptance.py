@@ -18,6 +18,9 @@ the single read cannot drift. The rule is the accept path's:
   account counts, in a shared one only the caller;
 * a candidate not written after the memory carrying it (#2308): accepting it
   would hide the newer memory behind the older one;
+* a candidate no other live memory supersedes yet (#3210): a second
+  superseder would leave two current versions of one fact
+  (:mod:`services.supersede_successor`);
 * no different declared edge on the pair kept by the carrier's author
   (#2518): the edge writer's duplicate contract (#1321) refuses to retype it,
   the accept path's 409. Both transports write the accept under that author
@@ -37,7 +40,7 @@ to show the action is not a denied request.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
@@ -53,7 +56,9 @@ from services.memory_ownership import is_private_context, own_memory_clause
 from utils.exceptions import AuthorizationError, FeatureNotAvailableError
 from utils.tool_trigger import carries_tool_trigger
 
-AcceptanceReason = Literal["not_writable", "not_owner", "newer_candidate", "edge_exists"]
+AcceptanceReason = Literal[
+    "not_writable", "not_owner", "newer_candidate", "target_superseded", "edge_exists"
+]
 
 # The values the accept path writes its ``supersedes`` edge with:
 # ``create_edge``'s defaults for a user assertion (#738). A declared edge on
@@ -263,10 +268,18 @@ async def evaluate(
     """The ``acceptance`` for ``memory``'s current candidate ``target_id``.
 
     :func:`evaluate_many` over the one memory: the single read and a recall
-    page answer from the same code.
+    page answer from the same code. Whether the target is already replaced
+    is read here (:func:`services.supersede_successor.target_successors`).
     """
+    from services.supersede_successor import target_successors
+
+    superseded = await target_successors(db, {memory.id: target_id})
     acceptances = await evaluate_many(
-        db, user_id=user_id, memories={memory.id: memory}, targets={memory.id: target_id}
+        db,
+        user_id=user_id,
+        memories={memory.id: memory},
+        targets={memory.id: target_id},
+        superseded=superseded.keys(),
     )
     return acceptances[memory.id]
 
@@ -277,14 +290,19 @@ async def evaluate_many(
     user_id: str,
     memories: Mapping[UUID, Any],
     targets: Mapping[UUID, UUID],
+    superseded: Collection[UUID],
 ) -> dict[UUID, SupersedeAcceptance]:
     """The ``acceptance`` of each carrier's current candidate, keyed by carrier id.
 
     ``targets`` maps a carrier id to its candidate's id; each carrier among
-    ``memories`` that has one gets an answer. Reasons in the order the accept
-    path refuses: ``not_writable`` > ``not_owner`` > ``newer_candidate`` >
-    ``edge_exists``; each step after the first reads only the carriers still
-    allowed, and costs the same for one row or a hundred (#2508):
+    ``memories`` that has one gets an answer. ``superseded`` (#3210) are the
+    carriers whose candidate another live memory already supersedes
+    (:func:`services.supersede_successor.target_successors`, read by the
+    caller, which also reports the successor). Reasons in the order the
+    accept path refuses: ``not_writable`` > ``not_owner`` >
+    ``newer_candidate`` > ``target_superseded`` > ``edge_exists``; each step
+    after the first reads only the carriers still allowed, and costs the same
+    for one row or a hundred (#2508):
 
     1. write access (:func:`can_write_edges`) once per distinct (workspace,
        context) of the carriers; for the carriers of a tool guardrail
@@ -334,6 +352,10 @@ async def evaluate_many(
         for carrier_id, pair in owned.items():
             if (reason := acceptance_reason(pair)) is not None:
                 reasons[carrier_id] = reason
+
+    for carrier_id in carriers:
+        if carrier_id not in reasons and carrier_id in superseded:
+            reasons[carrier_id] = "target_superseded"
 
     # Last, as the accept path meets it last: only a pair it would write.
     probes = {

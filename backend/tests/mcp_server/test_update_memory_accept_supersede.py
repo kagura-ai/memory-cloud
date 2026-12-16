@@ -184,6 +184,84 @@ async def test_a_conflicting_declared_edge_is_edge_exists_like_create_edge():
 
 
 @pytest.mark.asyncio
+async def test_a_replaced_target_is_target_superseded_with_both_links_offered():
+    """#3210: the successor is named, and the help offers both directions,
+    since the carrier may be the stale copy or a newer update."""
+    from utils.exceptions import SupersedeTargetError
+
+    carrier, successor = uuid4(), uuid4()
+    service = MagicMock()
+    service.update_memory = AsyncMock(
+        side_effect=SupersedeTargetError(reason="target_superseded", target_superseded_by=successor)
+    )
+
+    body = await _call(service, {"memory_id": str(carrier), "accept_supersede_candidate": True})
+
+    assert body["status"] == "error"
+    assert body["error"] == "target_superseded"
+    assert body["target_superseded_by"] == str(successor)
+    assert str(successor) in body["message"]
+    help_text = body["help"]
+    assert (
+        f'create_edge(source_id="{successor}", target_id="{carrier}", edge_type="supersedes")'
+        in help_text
+    )
+    assert (
+        f'create_edge(source_id="{carrier}", target_id="{successor}", edge_type="supersedes")'
+        in help_text
+    )
+    assert "dismiss_supersede_candidate=true" in help_text
+    assert "retryable" not in body
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_successor_is_not_named():
+    from utils.exceptions import SupersedeTargetError
+
+    service = MagicMock()
+    service.update_memory = AsyncMock(side_effect=SupersedeTargetError(reason="target_superseded"))
+
+    body = await _call(service, {"memory_id": str(uuid4()), "accept_supersede_candidate": True})
+
+    assert body["error"] == "target_superseded"
+    assert "target_superseded_by" not in body
+    assert "cannot see" in body["help"]
+    assert "create_edge" not in body["help"]
+
+
+@pytest.mark.asyncio
+async def test_a_successor_that_is_the_memory_itself_only_offers_the_dismissal():
+    from utils.exceptions import SupersedeTargetError
+
+    carrier = uuid4()
+    service = MagicMock()
+    service.update_memory = AsyncMock(
+        side_effect=SupersedeTargetError(reason="target_superseded", target_superseded_by=carrier)
+    )
+
+    body = await _call(service, {"memory_id": str(carrier), "accept_supersede_candidate": True})
+
+    assert body["target_superseded_by"] == str(carrier)
+    assert "create_edge" not in body["help"]
+    assert "dismiss_supersede_candidate=true" in body["help"]
+
+
+@pytest.mark.asyncio
+async def test_a_busy_target_is_retryable():
+    from utils.exceptions import SupersedeTargetError
+
+    service = MagicMock()
+    service.update_memory = AsyncMock(
+        side_effect=SupersedeTargetError(reason="supersede_target_busy")
+    )
+
+    body = await _call(service, {"memory_id": str(uuid4()), "accept_supersede_candidate": True})
+
+    assert body["error"] == "supersede_target_busy"
+    assert body["retryable"] is True
+
+
+@pytest.mark.asyncio
 async def test_a_viewer_is_refused_as_create_edge_refuses_one():
     service = MagicMock()
     service.update_memory = AsyncMock()
