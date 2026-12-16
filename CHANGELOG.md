@@ -4,6 +4,29 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.206.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.206.0) — 2026-12-16
+
+Concurrent first recalls on a new context no longer fail, admin writes no longer keep the raw identity of an admin erased mid-request, and the sign-in log lines carry no email addresses.
+
+### Fixed
+- **Concurrent first recalls on a new context failed** ([#3197](https://github.com/kagura-ai/memory-cloud/issues/3197)). The first recalls on a context without search settings each inserted the settings row. All but one hit a unique violation and failed with `internal_error`. The row is now created with `INSERT ... ON CONFLICT DO NOTHING` under a savepoint, and every caller gets the stored row.
+- **An admin action racing that admin's own erasure kept the raw actor** ([#3198](https://github.com/kagura-ai/memory-cloud/issues/3198)).
+  - Every admin write that records its actor now locks the acting admin's account in the same transaction as the write, and refuses an account that no longer exists.
+  - Covered: single-control force transfer, role changes, promote and demote, admin user delete, filing an admin force-erase, plan changes, workspace slot bonus, MCP notices, the signup gate settings and allowlist, referrals, sleep actions, the BM25 reveal audit, worker app create, update and secret rotation, and context recovery.
+  - Erasure and such a write now always run one after the other: either the write is refused, or the erasure rewrites the write's row.
+- **Sign-in log lines carried email addresses** ([#3202](https://github.com/kagura-ai/memory-cloud/issues/3202)). OAuth, password and refresh sign-ins, workspace creation, invitation errors and admin refusals now log the internal account id (`users.id`) or a fixed event instead of an email address or provider subject.
+
+### Changed
+- An admin write by an admin whose account was erased while the request ran answers 401 `SYSADMIN-005`. The force-transfer paths keep `WS-OWNER-003`, and `operator:` principals are not affected ([#3198](https://github.com/kagura-ai/memory-cloud/issues/3198)).
+- Promoting a user to system admin now commits the role change and its audit row together ([#3198](https://github.com/kagura-ai/memory-cloud/issues/3198)).
+- The README and getting-started docs say that cloud sign-up is open and link the site's Get started section instead of the waitlist ([#3200](https://github.com/kagura-ai/memory-cloud/issues/3200)).
+- Dependency updates: the backend `uv.lock` group (#3159) and `sigstore/cosign-installer` (#3158).
+
+### Notes
+- No migration, no new environment variables, no operator action.
+- Log searches that matched an email address in the sign-in lines need the account id (`account=<users.id>`) instead.
+- A rollback to v0.205.0 is safe: no schema change.
+
 ## [v0.205.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.205.0) — 2026-12-15
 
 MCP tool calls no longer stall the database pool under concurrency, and account erasure now covers the dual-control force-transfer requests.
