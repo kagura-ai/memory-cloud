@@ -349,6 +349,10 @@ async def test_the_issue_scenario_end_to_end(db_session):
         "target_superseded_by": str(b.memory_id),
     }
     assert await _superseder_count(db_session, a) == 1
+    # The refused accept left recall as it was: same rows, order and suggestion.
+    after = await _recall_rows(db_session, owner, ws, ctx, [b.memory_id, a2, a])
+    assert list(after) == list(rows)
+    assert after[a2].supersede_candidate == candidate
 
     # The remedy the hint names: B supersedes A' too, and only B stays.
     from tests.integration.test_2427_supersede_acceptance_db import _declare
