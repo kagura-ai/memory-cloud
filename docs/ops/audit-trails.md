@@ -190,8 +190,10 @@ of the initiator that starts meanwhile waits for the row's commit and then
 rewrites it. An `operator:` principal, and an id that never had an account,
 stay as they are. The request row (`erasure_requests.initiated_by`) keeps the
 raw id. An admin's erasure from this release on rewrites every
-`account_erasure` row that names them there, older rows included; an admin
-erased before it may still be named raw on such a row (no backfill).
+`account_erasure` row that names them there, older rows included. An admin
+erased before it may still be named raw on such a row until the re-run
+(`python -m src.cli.reprocess_erasures --all`, then `--all --apply --yes`) is
+applied: it now finds the id at that key and writes the admin's pseudonym.
 
 ### Sign-in records
 
