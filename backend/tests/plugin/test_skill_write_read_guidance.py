@@ -476,7 +476,9 @@ RELATIVE_DATE_RULES = (
     "Relative dates.",
     "Pass the phrase as stated in `details.event_phrase`",
     "the material's date in `observed_at`",
-    "do not compute the dates yourself",
+    "for an English phrase do not compute the dates yourself",
+    "For a phrase in another language also pass `event_start` / `event_end`, computed "
+    "from `observed_at`",
     "topic `remember.observed_at`",
     "In a `remember_batch` the summaries are written before any response exists: "
     "keep the phrase as stated and add no date; the row carries the resolved days.",
@@ -498,8 +500,9 @@ def test_remember_passes_relative_dates_as_event_phrase(relative, rule):
 # guide(["remember"]) returns (#2751 / #2752 rules included).
 GUIDE_RELATIVE_DATE_RULES = (
     "put the phrase as stated ('last weekend', 'the last week of August', 'two weeks ago') "
-    "in details.event_phrase with observed_at the material's date, and do not compute "
-    "dates yourself",
+    "in details.event_phrase with observed_at the material's date; for an English "
+    "phrase do not compute dates yourself. The server resolves English phrases only",
+    "pass it as stated together with event_start / event_end you computed from observed_at",
     "tonight, this morning / afternoon / evening, last night, the day after tomorrow / "
     "before yesterday, N days / weeks / months / years ago",
     "this <weekday> (in observed_at's week), next <weekday> (in the week after)",
@@ -559,7 +562,8 @@ def test_session_summary_passes_relative_dates_as_event_phrase(relative):
     """session-summary writes dated memories too: the same rule, one line."""
     text = _codex("Session Summary") if relative == CODEX else _write_rules(relative)
     assert "`details.event_phrase` as stated" in text
-    assert "do not compute it" in text
+    assert "an English phrase is not computed" in text
+    assert "another language also gets `event_start` / `event_end`" in text
     assert "returns `event_start` / `event_end`" in text
     assert "resolve relative dates" not in text
     # #2752: a batch writer cannot copy dates from a response that does not exist yet.
@@ -574,7 +578,9 @@ def test_write_tool_descriptions_carry_the_relative_date_rule(name):
     tools = {tool["name"]: tool for tool in get_tool_definitions()}
     description = tools[name]["description"]
     assert "details.event_phrase" in description
-    assert "do not compute dates" in description
+    assert "English; else add event_start/event_end" in description or (
+        "in another language also pass event_start/event_end" in description
+    )
 
 
 @pytest.mark.parametrize("relative", [REMEMBER, CODEX])

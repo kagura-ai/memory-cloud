@@ -613,6 +613,23 @@ class TestNormalize:
         )
         assert details == {"observed_at": "2024-03-11", "event_phrase": "a few days ago"}
 
+    def test_a_phrase_in_another_language_keeps_the_pair_computed_for_it(self):
+        """#3211: the resolver knows English only; the writer passes the pair."""
+        details = normalize_event_dates(
+            {
+                "observed_at": "2024-03-11",
+                "event_phrase": "先週末",
+                "event_start": "2024-03-09",
+                "event_end": "2024-03-10",
+            }
+        )
+        assert details == {
+            "observed_at": "2024-03-11",
+            "event_phrase": "先週末",
+            "event_start": "2024-03-09",
+            "event_end": "2024-03-10",
+        }
+
     def test_no_observed_at_keeps_an_explicit_pair(self):
         details = normalize_event_dates({"event_phrase": "yesterday", "event_start": "2024-03-10"})
         assert details == {

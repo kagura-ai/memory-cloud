@@ -342,6 +342,38 @@ async def test_empty_filter_match_is_a_success_with_an_empty_list():
 
 
 @pytest.mark.asyncio
+async def test_matched_is_the_number_of_matches_across_pages():
+    """#3211: with a filter, ``matched`` counts every match; ``total`` is this
+    page and ``count`` every visible context."""
+    harness = _Harness(
+        [
+            _context("acme-web", age_days=2),
+            _context("Acme-Mobile", age_days=0),
+            _context("cooking", age_days=1),
+        ]
+    )
+
+    first = await _payload(harness, {"name_contains": "acme", "limit": 1})
+    second = await _payload(harness, {"name_contains": "acme", "limit": 1, "cursor": "1"})
+    miss = await _payload(harness, {"name_contains": "no-such-context"})
+
+    assert (first["count"], first["matched"], first["total"]) == (3, 2, 1)
+    assert (second["count"], second["matched"], second["total"]) == (3, 2, 1)
+    assert (miss["count"], miss["matched"], miss["total"]) == (3, 0, 0)
+    assert list(first).index("matched") == list(first).index("count") + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [{}, {"name_contains": "  "}, {"name_contains": None}])
+async def test_matched_is_absent_without_a_filter(args):
+    harness = _Harness([_context("a"), _context("b", age_days=1)])
+
+    payload = await _payload(harness, args)
+
+    assert "matched" not in payload
+
+
+@pytest.mark.asyncio
 async def test_filter_runs_after_the_permission_scoped_listing():
     """The filter narrows what the permission-scoped service call returned — it
     is never pushed into (or around) that call, so it cannot widen visibility."""
@@ -607,6 +639,7 @@ def test_definition_describes_the_slim_default_and_points_to_get_context_info():
     assert "get_context_info(context_id)" in description
     assert "contexts: [{id, name, is_private, is_locked, last_used_at}]" in description
     assert "total" in description
+    assert "matched?" in description
 
 
 def test_stringified_flags_are_coerced_before_validation():
@@ -818,6 +851,7 @@ async def test_no_hint_when_the_caller_can_see_a_context(args):
     payload = await _payload(harness, args, workspace_id="ws-1")
 
     assert "hint" not in payload
+    # #3211: a filter adds matched, nothing else.
     assert set(payload) == {
         "status",
         "contexts",
@@ -827,7 +861,7 @@ async def test_no_hint_when_the_caller_can_see_a_context(args):
         "can_create",
         "has_more",
         "next_cursor",
-    }
+    } | ({"matched"} if args else set())
 
 
 def test_list_contexts_description_mentions_the_hint():

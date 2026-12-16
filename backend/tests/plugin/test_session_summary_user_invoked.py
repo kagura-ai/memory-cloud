@@ -234,7 +234,7 @@ def test_session_summary_stamps_observed_at_in_every_mode():
     # ``light`` content is one evidence line, so a resolved date goes in the summary.
     # A relative date is handed to the server as details.event_phrase, not computed.
     assert "goes in `details.event_phrase` as stated" in save
-    assert "do not compute it" in save
+    assert "an English phrase is not computed" in save
     assert "into the content (`light`: the summary)" not in save
 
 
@@ -248,7 +248,7 @@ def test_codex_session_summary_carries_the_personal_fact_rules():
     assert "`details.trigger` on a `time` item" in section
     assert "never today's date" not in section
     assert "goes in `details.event_phrase` as stated" in section
-    assert "do not compute it" in section
+    assert "an English phrase is not computed" in section
     assert "into the content (`light`: the summary)" not in section
 
 
