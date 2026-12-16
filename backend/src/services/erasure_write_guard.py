@@ -86,6 +86,32 @@ def refuse_gone_actor(
         raise ActingAdminGoneError(error_code=error_code)
 
 
+async def hold_recorded_account(db: AsyncSession, user_id: str) -> str:
+    """The value to record for ``user_id`` in a row written now: the id,
+    its user row key-share-locked to the commit, or the erasure pseudonym
+    of an account erased meanwhile (#3206).
+
+    For a write that must not be refused when the account it names is gone
+    (an erasure's own audit row naming the admin who filed it). The lock is
+    the transaction's first, as in ``key_share_accounts``: an erasure of
+    the account either committed before it (the row is gone and its
+    request records the erasure: the pseudonym, the derivation that
+    erasure used) or waits for this commit and then rewrites the value
+    (``AUDIT_SUBJECT_METADATA_KEYS``). An id with no user row and no
+    erasure (never an account, or deleted without erasure, whose other
+    rows keep the raw id too) and an ``operator:`` principal are recorded
+    as they are.
+    """
+    if not account_ids(user_id) or await key_share_accounts(db, {user_id}):
+        return user_id
+    pseudonym = erasure_pseudonym(user_id)
+    # Read after the lock: the erasure deletes the row and marks its request
+    # (``deleted_data_summary.postgres``) in one transaction.
+    if pseudonym in set((await erasure_request_pseudonyms(db)).values()):
+        return pseudonym
+    return user_id
+
+
 async def hold_acting_admin(
     db: AsyncSession, actor: str | None, *, error_code: str = "SYSADMIN-005"
 ) -> None:
