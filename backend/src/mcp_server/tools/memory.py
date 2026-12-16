@@ -119,21 +119,24 @@ _DETAILS_RESULTS_BUDGET = DEFAULT_MAX_CHARS - 1_000
 _CONTEXT_SUMMARY_OMITTED_RESERVE = len('"context_summary_omitted":true,')
 
 
-def _target_superseded_help(memory_id: Any, successor: Any | None) -> str:
+def _target_superseded_help(
+    memory_id: Any, successor: Any | None, *, already_current: bool = False
+) -> str:
     """What to do when an accept met a candidate already replaced (#3210).
 
     Neither memory is assumed stale: the carrier may be the old fact or a
-    newer update than the successor, so both links are offered.
+    newer update than the successor, so both links are offered. When the
+    carrier itself heads the chain (``already_current``), only the dismissal.
     """
+    if already_current:
+        return (
+            "This memory already replaces the suggested one through later links; "
+            "dismiss the suggestion (dismiss_supersede_candidate=true)."
+        )
     if successor is None:
         return (
             "The suggested memory is already replaced by a memory you cannot see; "
             "dismiss the suggestion (dismiss_supersede_candidate=true) or leave it."
-        )
-    if str(successor) == str(memory_id):
-        return (
-            "This memory already replaces the suggested one through a newer link; "
-            "dismiss the suggestion (dismiss_supersede_candidate=true)."
         )
     this = str(memory_id) if memory_id else "<this memory>"
     return (
@@ -769,11 +772,17 @@ async def handle_update_memory(
                 "target_superseded",
                 e.message,
                 **(
-                    {"target_superseded_by": str(e.target_superseded_by)}
+                    {"already_current": True}
+                    if e.already_current
+                    else {"target_superseded_by": str(e.target_superseded_by)}
                     if e.target_superseded_by is not None
                     else {}
                 ),
-                help=_target_superseded_help(args.get("memory_id"), e.target_superseded_by),
+                help=_target_superseded_help(
+                    args.get("memory_id"),
+                    e.target_superseded_by,
+                    already_current=e.already_current,
+                ),
             )
         except NotFoundException as e:
             # #1323: structured envelope for a missing/inaccessible memory,

@@ -441,18 +441,33 @@ class SupersedeTargetError(ConflictError):
     ``details.reason`` is ``target_superseded``: another live memory already
     supersedes the suggestion's target, and a second superseder would leave
     two current versions of one fact. ``details.target_superseded_by`` names
-    the current memory (the head of the chain) when the caller may see it.
-    Or ``supersede_target_busy``: another transaction holds the target (a
+    the current memory (the head of the chain) when the caller may see it;
+    when that head is the carrier itself (target <- B <- carrier), it is left
+    out and ``details.already_current`` is true instead: the carrier already
+    replaces the target through later links, so the suggestion can be
+    dismissed. Or ``supersede_target_busy``: another transaction holds the target (a
     concurrent accept, an edit, a Sleep run); the answer carries
     ``Retry-After`` and the same request may be sent again. Nothing was
     written either way.
     """
 
-    def __init__(self, *, reason: str, target_superseded_by: Any | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        reason: str,
+        target_superseded_by: Any | None = None,
+        already_current: bool = False,
+    ) -> None:
         if reason == SUPERSEDE_TARGET_BUSY:
             message = (
                 "The suggested memory is being changed by another request, so the "
                 "suggestion was not accepted; send the same request again."
+            )
+        elif already_current:
+            message = (
+                "This memory already replaces the suggested memory through later links, "
+                "so accepting would add nothing; the suggestion was not accepted and can "
+                "be dismissed."
             )
         elif target_superseded_by is not None:
             message = (
@@ -465,11 +480,14 @@ class SupersedeTargetError(ConflictError):
                 "accepting would leave two current versions; the suggestion was not accepted."
             )
         details: dict[str, Any] = {"reason": reason}
-        if target_superseded_by is not None:
+        if already_current:
+            details["already_current"] = True
+        elif target_superseded_by is not None:
             details["target_superseded_by"] = str(target_superseded_by)
         super().__init__(message, **details)
         self.reason = reason
-        self.target_superseded_by = target_superseded_by
+        self.target_superseded_by = None if already_current else target_superseded_by
+        self.already_current = already_current
         if reason == SUPERSEDE_TARGET_BUSY:
             self.response_headers = {"Retry-After": str(LOCK_BUSY_RETRY_AFTER_SECONDS)}
 

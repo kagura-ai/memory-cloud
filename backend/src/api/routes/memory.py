@@ -665,7 +665,10 @@ async def patch_memory(
              ``details.target_superseded_by`` when the caller may see that
              memory): a second superseder would leave two current versions,
              so nothing was written; link the two with ``POST /graph/edges``
-             or dismiss the suggestion. ``supersede_target_busy`` (with
+             or dismiss the suggestion. When this memory itself heads that
+             chain, ``details.already_current`` is true instead of a
+             ``target_superseded_by``: it already replaces the candidate, so
+             dismiss the suggestion. ``supersede_target_busy`` (with
              ``Retry-After``): another request holds the candidate; resend.
         410: Memory was soft-deleted; the tombstone exists but the resource
              is gone. Distinguishing 410 from 404 lets clients stop retrying.

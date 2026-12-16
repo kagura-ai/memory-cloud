@@ -2876,7 +2876,8 @@ class MemoryService:
         this never waits on the target, so it cannot deadlock with Sleep's
         two-row lock. Then :func:`services.supersede_successor.
         target_successors` decides; the error names the chain's head when the
-        caller may see it.
+        caller may see it, or says ``already_current`` when that head is the
+        carrier itself.
 
         Raises:
             SupersedeTargetError: ``supersede_target_busy`` while another
@@ -2915,6 +2916,11 @@ class MemoryService:
         successors = await target_successors(self.db, {memory.id: target_id})
         if memory.id not in successors:
             return
+        if successors[memory.id] == memory.id:
+            # The carrier heads the chain (target <- B <- carrier): it already
+            # replaces the target, so there is no other memory to name, as
+            # recall's already_current says.
+            raise SupersedeTargetError(reason=SUPERSEDE_TARGET_SUPERSEDED, already_current=True)
         heads = await visible_heads(
             self.db, successors, {memory.id: memory}, filters=None, user_id=user_id
         )
