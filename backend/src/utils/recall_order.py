@@ -86,11 +86,17 @@ def date_sort_key(row: Any) -> tuple[datetime, datetime, str]:
     day, source = row_date(row)
     created = _utc(row.created_at)
     if source == "created":
-        instant = created
-    elif source == "observed" and _OBSERVED_DATETIME.fullmatch(row.observed_at):
-        # The stored datetime form, YYYY-MM-DDTHH:MM:SSZ (UTC).
-        instant = datetime.fromisoformat(row.observed_at[:19]).replace(tzinfo=UTC)
-    else:
+        return created, created, str(row.memory_id)
+    instant: datetime | None = None
+    if source == "observed" and _OBSERVED_DATETIME.fullmatch(row.observed_at):
+        # The stored datetime form, YYYY-MM-DDTHH:MM:SSZ (UTC). The pattern
+        # checks the digits only: a legacy value with an impossible time
+        # (T24:00:00Z, T10:61:00Z, a leap second) falls back to its day.
+        try:
+            instant = datetime.fromisoformat(row.observed_at[:19]).replace(tzinfo=UTC)
+        except ValueError:
+            instant = None
+    if instant is None:
         # An event day, a date-only observed_at, or a legacy value that only
         # begins with its day: the start of that day.
         instant = datetime.combine(date.fromisoformat(day), time(), tzinfo=UTC)
