@@ -92,8 +92,8 @@ salted pseudonym in `user_id`, `user_email` (including the `<id>@api` and
 `demoted_by`, `inviter_user_id`, `actor_user_id`, `referrer_user_id`,
 `referred_user_id`, `from_user_id`, `to_user_id`, `initiated_by_user_id`,
 `approved_by_user_id`, `initiated_by_email`, `deleted_by`, `on_behalf_of`,
-invitation inviters), and clears the IP address and user agent of the rows the
-subject acted on. Four keys hold the address an admin acted under:
+the `initiated_by` of an `account_erasure` row, invitation inviters), and
+clears the IP address and user agent of the rows the subject acted on. Four keys hold the address an admin acted under:
 `promoted_by`, `demoted_by`, `assigned_by` and the `initiated_by_email` of a
 dual-control force transfer. They become the address's pseudonym on the rows
 written while the subject held the address, by the same rule as `user_email`
@@ -182,7 +182,18 @@ add-on changes, the referral revoke, the sign-up gate changes, the MCP
 notices, the Sleep run and undo of a named user's report, the context
 restore, the applied context recovery (`dry_run=false`), the worker app
 create, update and secret rotation, and the BM25 term reveal. The admin force-erase locks its initiator
-when it files the request; the run's own audit row is written later.
+when it files the request. The run writes its `account_erasure` row later, in
+a transaction that locks the initiator's row first (#3206) and is not refused:
+when the initiator's erasure committed since the filing, the row carries the
+initiator's pseudonym (`initiated_by`); otherwise the raw id, and an erasure
+of the initiator that starts meanwhile waits for the row's commit and then
+rewrites it. An `operator:` principal, and an id that never had an account,
+stay as they are. The request row (`erasure_requests.initiated_by`) keeps the
+raw id. An admin's erasure from this release on rewrites every
+`account_erasure` row that names them there, older rows included. An admin
+erased before it may still be named raw on such a row until the re-run
+(`python -m src.cli.reprocess_erasures --all`, then `--all --apply --yes`) is
+applied: it now finds the id at that key and writes the admin's pseudonym.
 
 ### Sign-in records
 

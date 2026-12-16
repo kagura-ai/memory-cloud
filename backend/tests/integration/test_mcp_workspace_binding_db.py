@@ -655,6 +655,11 @@ async def test_same_names_in_two_workspaces_are_both_listed(world):
     assert _ids(payload) == _s(w["a_dup"], w["b_dup"])
     assert {item["workspace"]["id"] for item in payload["contexts"]} == _s(w["wa"], w["wb"])
     assert payload["count"] == 6  # counted before the filter, as in a bound listing
+    # #3211: the matches, across pages; absent without a filter.
+    assert (payload["matched"], payload["total"]) == (2, 2)
+    paged = await _list(w, {"name_contains": "DUP", "limit": 1})
+    assert (paged["count"], paged["matched"], paged["total"]) == (6, 2, 1)
+    assert "matched" not in await _list(w)
 
 
 @pytest.mark.asyncio(loop_scope="session")

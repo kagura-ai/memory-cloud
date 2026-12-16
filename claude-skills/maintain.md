@@ -140,7 +140,7 @@ Then `forget(memory_ids=[...], context_id=...)` with the ids still picked, 50 pe
 
 To keep a finished follow-up's outcome, save it first with `remember(context_id=..., type="note", summary=..., content=...)`, then delete the time memory: it leaves `recall_upcoming` only when forgotten.
 
-`forget` is a soft delete (recoverable for the cleanup window, default 30 days) and removes graph edges. A `skipped` or `error` row in `results` deleted nothing: report it, never retry with a query.
+`forget` drops graph edges; only rolling back its session or time window restores one, within 30 days (default). A `skipped` or `error` row in `results` deleted nothing: report it, never retry with a query.
 
 ### 6. Report
 

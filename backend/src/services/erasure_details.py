@@ -1073,6 +1073,10 @@ AUDIT_SUBJECT_METADATA_KEYS = (
     "deleted_by",
     # ``agent_bootstrap_on_behalf``: the member an agent acts for.
     "on_behalf_of",
+    # The ``account_erasure`` row's admin who filed the erasure (#3206). The
+    # subject's own sub there is the pseudonym already (#2345), so only
+    # another admin's id matches: their erasure rewrites it.
+    "initiated_by",
 )
 # Subjects inside a list of objects: ``(list key, item key)``. The
 # ``signup_admitted`` row names each invitation's inviter (#2785).

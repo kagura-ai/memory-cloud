@@ -64,7 +64,7 @@ class TestDefinitions:
         topic = GUIDE_TOPICS["remember.observed_at"]
         assert "a datetime's UTC day" in topic
         assert "details.event_phrase" in topic
-        assert "do not compute dates yourself" in topic
+        assert "for an English phrase do not compute dates yourself" in topic
         assert "never from the write time" in topic
 
     def test_the_bootstrap_description_names_both_exceptions(self):

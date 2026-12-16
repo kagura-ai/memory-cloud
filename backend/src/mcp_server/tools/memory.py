@@ -66,12 +66,13 @@ from utils.exceptions import (
     NotFoundException,
     QuotaExceededError,
     SupersedeEdgeConflictError,
+    SupersedeTargetError,
     VersionConflictError,
 )
 from utils.hybrid_weights import validate_hybrid_weights
 from utils.logger import get_logger
 from utils.observed_at import observed_fields
-from utils.recall_order import RECALL_ORDERS, row_date
+from utils.recall_order import RECALL_ORDERS, date_sort_key, row_date
 from utils.recall_projection import (
     COMPACT_SUMMARY_CHARS,
     RECALL_CONTENT_KEYS,
@@ -116,6 +117,36 @@ _DETAILS_RESULTS_BUDGET = DEFAULT_MAX_CHARS - 1_000
 
 
 _CONTEXT_SUMMARY_OMITTED_RESERVE = len('"context_summary_omitted":true,')
+
+
+def _target_superseded_help(
+    memory_id: Any, successor: Any | None, *, already_current: bool = False
+) -> str:
+    """What to do when an accept met a candidate already replaced (#3210).
+
+    Neither memory is assumed stale: the carrier may be the old fact or a
+    newer update than the successor, so both links are offered. When the
+    carrier itself heads the chain (``already_current``), only the dismissal.
+    """
+    if already_current:
+        return (
+            "This memory already replaces the suggested one through later links; "
+            "dismiss the suggestion (dismiss_supersede_candidate=true)."
+        )
+    if successor is None:
+        return (
+            "The suggested memory is already replaced by a memory you cannot see; "
+            "dismiss the suggestion (dismiss_supersede_candidate=true) or leave it."
+        )
+    this = str(memory_id) if memory_id else "<this memory>"
+    return (
+        f"reference() both memories. If this memory states the old fact: "
+        f'create_edge(source_id="{successor}", target_id="{this}", edge_type="supersedes"). '
+        f"If it is the newer fact: "
+        f'create_edge(source_id="{this}", target_id="{successor}", edge_type="supersedes"), '
+        "then update_memory(dismiss_supersede_candidate=true). "
+        "If they are separate facts: dismiss the suggestion."
+    )
 
 
 def _bound_list_envelope(
@@ -723,6 +754,36 @@ async def handle_update_memory(
                 db, user_id, "update_memory", start_time, 409, current_context_id, workspace_id
             )
             return _error_response("edge_exists", e.message, existing_edge=e.existing)
+        except SupersedeTargetError as e:
+            # #3210: the candidate is already replaced (or held by another
+            # transaction); nothing was written.
+            await db.rollback()
+            await _log_tool_usage(
+                db, user_id, "update_memory", start_time, 409, current_context_id, workspace_id
+            )
+            if e.reason == "supersede_target_busy":
+                return _error_response(
+                    "supersede_target_busy",
+                    e.message,
+                    retryable=True,
+                    help="Send the same update_memory call again in a moment.",
+                )
+            return _error_response(
+                "target_superseded",
+                e.message,
+                **(
+                    {"already_current": True}
+                    if e.already_current
+                    else {"target_superseded_by": str(e.target_superseded_by)}
+                    if e.target_superseded_by is not None
+                    else {}
+                ),
+                help=_target_superseded_help(
+                    args.get("memory_id"),
+                    e.target_superseded_by,
+                    already_current=e.already_current,
+                ),
+            )
         except NotFoundException as e:
             # #1323: structured envelope for a missing/inaccessible memory,
             # mirroring handle_reference — previously this fell through to the
@@ -1505,7 +1566,8 @@ def _recall_reply(
     #3004: under ``order="date"`` the content fit and the cut run on the
     relevance order, as without it (a row loses content or is cut because it
     ranks lowest, never because of its day); only then are the rows sorted by
-    day. Sorting moves no character, so the reply still fits ``max_chars``.
+    date (:func:`utils.recall_order.date_sort_key`). Sorting moves no
+    character, so the reply still fits ``max_chars``.
 
     #3155: only when the cut leaves no row of a recall that found some, or a
     recall that found none is over ``max_chars``, does :func:`_fit_recall_shell`
@@ -1523,7 +1585,9 @@ def _recall_reply(
     if not reply["results"] and (fitted["results"] or json_chars(reply) > max_chars):
         reply = _fit_recall_shell(fitted, max_chars)
     if order == "date":
-        reply["results"] = sorted(reply["results"], key=lambda item: item["date"])
+        # #3212: the rows' own key (instant, created_at, id), not the day alone.
+        keys = {str(r.memory_id): date_sort_key(r) for r in result.results}
+        reply["results"] = sorted(reply["results"], key=lambda item: keys[item["memory_id"]])
     return reply
 
 

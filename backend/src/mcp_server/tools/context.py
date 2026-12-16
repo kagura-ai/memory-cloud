@@ -1468,6 +1468,8 @@ async def _list_contexts_across_workspaces(
             visible_count = len(listed)
             if name_filter:
                 listed = [pair for pair in listed if _name_matches(pair[0], name_filter)]
+            # #3211: the matches across every page (before the cursor).
+            matched = {"matched": len(listed)} if name_filter else {}
             if position is not None:
                 listed = [pair for pair in listed if _cross_sort_key(pair[0]) < position]
             page = listed[:limit]
@@ -1501,6 +1503,7 @@ async def _list_contexts_across_workspaces(
                             "status": "success",
                             "contexts": items,
                             "count": visible_count,
+                            **matched,
                             "total": len(items),
                             "has_more": has_more,
                             "next_cursor": next_cursor,
@@ -1632,7 +1635,12 @@ async def handle_list_contexts(
             # (#1600). ``limit`` / ``can_create`` are the workspace's quota,
             # decided on every non-deleted context in it (private ones of
             # other members included).
-            quota_info: dict[str, Any] = {"count": visible_count, "total": len(context_list)}
+            # #3211: with name_contains, ``matched`` is the number of matches
+            # across every page; absent without a filter.
+            quota_info: dict[str, Any] = {"count": visible_count}
+            if name_filter:
+                quota_info["matched"] = matched_count
+            quota_info["total"] = len(context_list)
             full_with_unseen_contexts = False
             # #2884: no quota figures for a workspace the caller could not list.
             # #2972: nor for another workspace, where create_context does not create.

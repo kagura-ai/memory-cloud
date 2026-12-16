@@ -660,6 +660,16 @@ async def patch_memory(
              current_version``); nothing was written (#2043). Or an accept
              met a different declared edge on the pair (``details.reason`` =
              ``edge_exists``, ``details.existing_edge``); nothing was written.
+             Or an accept whose candidate another live memory already
+             supersedes (#3210, ``details.reason`` = ``target_superseded``,
+             ``details.target_superseded_by`` when the caller may see that
+             memory): a second superseder would leave two current versions,
+             so nothing was written; link the two with ``POST /graph/edges``
+             or dismiss the suggestion. When this memory itself heads that
+             chain, ``details.already_current`` is true instead of a
+             ``target_superseded_by``: it already replaces the candidate, so
+             dismiss the suggestion. ``supersede_target_busy`` (with
+             ``Retry-After``): another request holds the candidate; resend.
         410: Memory was soft-deleted; the tombstone exists but the resource
              is gone. Distinguishing 410 from 404 lets clients stop retrying.
         422: Request body validation failed (empty patch, importance out of

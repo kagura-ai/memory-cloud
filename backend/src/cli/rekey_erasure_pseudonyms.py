@@ -332,13 +332,12 @@ ADDRESS_METADATA_KEYS = tuple(
         for key in keys
     )
 )
-# the keys that hold a subject's sub (``pseudonymize_audit_trail``) and the
-# ``account_erasure`` row's initiator (``pseudonymize_erasure_audit_initiator``):
-# matched against the sub pseudonyms only
+# the keys that hold a subject's sub (``pseudonymize_audit_trail``; the
+# ``account_erasure`` row's initiator among them, also the subject's own,
+# ``pseudonymize_erasure_audit_initiator``): matched against the sub
+# pseudonyms only
 SUB_METADATA_KEYS = tuple(
-    key
-    for key in (*AUDIT_SUBJECT_METADATA_KEYS, "initiated_by")
-    if key not in ADDRESS_METADATA_KEYS
+    key for key in AUDIT_SUBJECT_METADATA_KEYS if key not in ADDRESS_METADATA_KEYS
 )
 METADATA_KEYS = (*SUB_METADATA_KEYS, *ADDRESS_METADATA_KEYS)
 AUDIT_COLUMNS = ("user_id", "user_email", "resource", "user_metadata")

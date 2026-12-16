@@ -2285,6 +2285,44 @@ async def test_the_request_metadata_leaves_the_subjects_audit_rows(
         assert await _snapshots(session, []) == after
 
 
+async def test_an_erased_admin_named_raw_as_an_erasures_initiator_gets_the_pseudonym(
+    async_engine: AsyncEngine, audit_case: _AuditCase, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#3206: an ``account_erasure`` row written while its admin was live names
+    them raw in ``initiated_by``; an erasure of that admin before the release
+    that matches the key left it raw. The re-run finds the id at that key and
+    writes the admin's pseudonym: it is the backfill."""
+    case = audit_case  # the subject is the admin, erased self-service
+    request = _request(case.p)
+    request.initiated_by, request.is_self_service, request.reason_code = (
+        case.p,
+        True,
+        "self_service",
+    )
+    other_p = _pseudonym()
+    row = AuditLog(
+        user_email="erased@example.com",
+        user_id=other_p,
+        action="account_erasure",
+        resource=f"user_pseudonym:{other_p[:16]}",
+        user_metadata={"initiated_by": case.sub, "is_self_service": False},
+    )
+    async with _maker(async_engine)() as session:
+        session.add_all([request, row])
+        await session.commit()
+    case.requests.append(request.id)
+    case.untouched.append(row.id)
+
+    code, _ = await _run(async_engine, ["--all", "--apply", "--yes"])
+    assert code == 0
+    assert case.sub not in capsys.readouterr().out
+    async with _maker(async_engine)() as session:
+        metadata = (
+            await session.execute(select(AuditLog.user_metadata).where(AuditLog.id == row.id))
+        ).scalar_one()
+    assert metadata == {"initiated_by": case.p, "is_self_service": False}
+
+
 async def test_the_plan_counts_what_the_apply_changes_for_an_email_named_only(
     async_engine: AsyncEngine, audit_case: _AuditCase, capsys: pytest.CaptureFixture[str]
 ) -> None:

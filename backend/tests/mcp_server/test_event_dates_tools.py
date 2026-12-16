@@ -4,8 +4,9 @@
 ``event_start`` / ``event_end`` / ``event_weekday`` after ``observed_weekday``
 when the stored memory has them, ``event_unresolved`` (``unknown_phrase`` or
 ``no_observed_at``) when it carries a phrase without dates, and nothing
-otherwise. The write-tool descriptions carry the rule itself: pass the phrase,
-do not compute dates.
+otherwise. The write-tool descriptions carry the rule itself: pass the phrase;
+the server resolves English ones, another language also gets event_start /
+event_end (#3211).
 """
 
 from __future__ import annotations
@@ -56,10 +57,13 @@ NO_ANCHOR = {"event_phrase": "yesterday"}
 
 class TestDefinitions:
     @pytest.mark.parametrize("name", ["remember", "remember_batch", "update_memory"])
-    def test_the_write_tools_say_pass_the_phrase_and_do_not_compute(self, name):
+    def test_the_write_tools_say_pass_the_phrase_and_when_to_add_dates(self, name):
         description = _definition(name)["description"]
         assert "details.event_phrase" in description
-        assert "do not compute dates" in description
+        # #3211: English is resolved; another language passes the pair too.
+        assert "do not compute dates" not in description
+        assert "English" in description
+        assert "event_start/event_end" in description
 
     def test_remember_names_the_material_date_as_observed_at(self):
         description = _definition("remember")["description"]
@@ -81,7 +85,11 @@ class TestDefinitions:
         from mcp_server.tools.guide import GUIDE_TOPICS
 
         topic = GUIDE_TOPICS["remember.observed_at"]
-        assert "details.event_phrase" in topic and "do not compute dates" in topic
+        assert "details.event_phrase" in topic
+        assert "for an English phrase do not compute dates yourself" in topic
+        assert "The server resolves English phrases only" in topic
+        assert "pass it as stated together with event_start / event_end" in topic
+        assert "computed from observed_at" in topic
         assert "no_observed_at" in topic and "unknown_phrase" in topic
         for name in ("remember.returns", "update_memory.returns"):
             assert (

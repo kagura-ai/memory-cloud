@@ -345,6 +345,55 @@ describe("useMemoryDetailDialog — supersede accept (#2427)", () => {
     expect(result.current.supersedeCandidate?.acceptance?.allowed).toBe(true);
   });
 
+  // #3210: a 409 is told apart by its `details.reason`.
+  it("maps a 409 target_superseded to its own message that blocks a retry", async () => {
+    const { result } = await openDialog(reference());
+    mockUpdateMemoryById.mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        error: "RES-002",
+        message: "server prose",
+        details: {
+          reason: "target_superseded",
+          target_superseded_by: "77777777-7777-7777-7777-777777777777",
+        },
+      }),
+    );
+    mockReferenceMemory.mockResolvedValueOnce(reference());
+
+    act(() => result.current.acceptSupersede());
+
+    await waitFor(() => expect(mockReferenceMemory).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(result.current.supersedeError).toEqual({
+        title: "supersede.errors.targetSuperseded",
+        blocksRetry: true,
+      }),
+    );
+  });
+
+  it("maps a busy 409 to a retryable failure without a re-read", async () => {
+    const { result } = await openDialog(reference());
+    mockUpdateMemoryById.mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        error: "RES-002",
+        message: "server prose",
+        details: { reason: "supersede_target_busy" },
+      }),
+    );
+
+    act(() => result.current.acceptSupersede());
+
+    await waitFor(() =>
+      expect(result.current.supersedeError).toEqual({
+        title: "supersede.acceptFailed",
+      }),
+    );
+    expect(mockReferenceMemory).toHaveBeenCalledTimes(1);
+    expect(result.current.supersedeAccepting).toBe(false);
+  });
+
   it("clears an accept failure when an edit's reply replaces the memory", async () => {
     const { result } = await openDialog(reference());
     mockUpdateMemoryById.mockRejectedValueOnce(apiError(409, "RES-002"));

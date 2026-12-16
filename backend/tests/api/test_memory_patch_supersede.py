@@ -79,7 +79,7 @@ def _pair(**overrides) -> PairOwnership:
     return PairOwnership(**values)
 
 
-def _client(memory, *, resolved: dict | None = None):
+def _client(memory, *, resolved: dict | None = None, target_check: AsyncMock | None = None):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -100,6 +100,8 @@ def _client(memory, *, resolved: dict | None = None):
     service._sync_metadata_payload = AsyncMock()  # type: ignore[method-assign]
     service._fetch_declared_link_refs = AsyncMock(return_value=([], False, [], False))  # type: ignore[method-assign]
     service._supersede_candidate_for = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    # #3210: the target lock and successor read (Postgres in the DB tests).
+    service._ensure_supersede_target_current = target_check or AsyncMock()  # type: ignore[method-assign]
     service._resolve_supersede_candidates = AsyncMock(  # type: ignore[method-assign]
         return_value={memory.id: SimpleNamespace(memory_id=TARGET_ID)}
         if resolved is None
@@ -124,8 +126,8 @@ def _written(memory) -> AsyncMock:
     return AsyncMock(side_effect=write)
 
 
-def _patch(memory, body, *, edge_writer=None, pair=None, resolved=None):
-    client, service, db = _client(memory, resolved=resolved)
+def _patch(memory, body, *, edge_writer=None, pair=None, resolved=None, target_check=None):
+    client, service, db = _client(memory, resolved=resolved, target_check=target_check)
     writer = edge_writer if edge_writer is not None else _written(memory)
     audit = AsyncMock()
     with (
@@ -219,6 +221,48 @@ def test_a_different_declared_edge_is_a_409_with_the_existing_edge():
     body = result.response.json()
     assert body["error"] == "RES-002"
     assert body["details"] == {"reason": "edge_exists", "existing_edge": existing}
+    result.db.commit.assert_not_awaited()
+    assert memory.supersede_candidate == _candidate()
+
+
+@pytest.mark.parametrize(
+    ("error", "details", "retry_after"),
+    [
+        (
+            {"reason": "target_superseded", "target_superseded_by": "SUCCESSOR"},
+            {"reason": "target_superseded", "target_superseded_by": "SUCCESSOR"},
+            None,
+        ),
+        ({"reason": "target_superseded"}, {"reason": "target_superseded"}, None),
+        (
+            {"reason": "target_superseded", "already_current": True},
+            {"reason": "target_superseded", "already_current": True},
+            None,
+        ),
+        ({"reason": "supersede_target_busy"}, {"reason": "supersede_target_busy"}, "1"),
+    ],
+    ids=["named_successor", "hidden_successor", "already_current", "busy"],
+)
+def test_a_replaced_or_busy_target_is_a_409_and_writes_nothing(error, details, retry_after):
+    """#3210: the successor is machine-readable, as edge_exists' edge is."""
+    from utils.exceptions import SupersedeTargetError
+
+    memory = _stored_row()
+    successor = uuid4()
+    kwargs = dict(error)
+    if kwargs.get("target_superseded_by") == "SUCCESSOR":
+        kwargs["target_superseded_by"] = successor
+    expected = {k: (str(successor) if v == "SUCCESSOR" else v) for k, v in details.items()}
+    refused = AsyncMock(side_effect=SupersedeTargetError(**kwargs))
+
+    result = _patch(memory, {"accept_supersede_candidate": True}, target_check=refused)
+
+    assert result.response.status_code == 409, result.response.text
+    body = result.response.json()
+    assert body["error"] == "RES-002"
+    assert body["details"] == expected
+    assert result.response.headers.get("Retry-After") == retry_after
+    result.writer.assert_not_awaited()
     result.db.commit.assert_not_awaited()
     assert memory.supersede_candidate == _candidate()
 
