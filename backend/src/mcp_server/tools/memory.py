@@ -72,7 +72,7 @@ from utils.exceptions import (
 from utils.hybrid_weights import validate_hybrid_weights
 from utils.logger import get_logger
 from utils.observed_at import observed_fields
-from utils.recall_order import RECALL_ORDERS, row_date
+from utils.recall_order import RECALL_ORDERS, date_sort_key, row_date
 from utils.recall_projection import (
     COMPACT_SUMMARY_CHARS,
     RECALL_CONTENT_KEYS,
@@ -1557,7 +1557,8 @@ def _recall_reply(
     #3004: under ``order="date"`` the content fit and the cut run on the
     relevance order, as without it (a row loses content or is cut because it
     ranks lowest, never because of its day); only then are the rows sorted by
-    day. Sorting moves no character, so the reply still fits ``max_chars``.
+    date (:func:`utils.recall_order.date_sort_key`). Sorting moves no
+    character, so the reply still fits ``max_chars``.
 
     #3155: only when the cut leaves no row of a recall that found some, or a
     recall that found none is over ``max_chars``, does :func:`_fit_recall_shell`
@@ -1575,7 +1576,9 @@ def _recall_reply(
     if not reply["results"] and (fitted["results"] or json_chars(reply) > max_chars):
         reply = _fit_recall_shell(fitted, max_chars)
     if order == "date":
-        reply["results"] = sorted(reply["results"], key=lambda item: item["date"])
+        # #3212: the rows' own key (instant, created_at, id), not the day alone.
+        keys = {str(r.memory_id): date_sort_key(r) for r in result.results}
+        reply["results"] = sorted(reply["results"], key=lambda item: keys[item["memory_id"]])
     return reply
 
 
