@@ -1073,8 +1073,8 @@ Returns: {status, message, updated_fields, context_{id, name, display_name, is_p
                     "resource_id": {
                         "type": "string",
                         "description": (
-                            "Name under which resource-token holders push data into this context "
-                            "via Kagura's own ingestion API: lowercase alphanumerics, hyphens, "
+                            "Name under which resource-token holders push data here "
+                            "via Kagura's own ingestion API: lowercase alphanumerics, hyphens and "
                             "underscores, unique on this server. Setting it "
                             "makes no outbound call. Changing it revokes every resource token of "
                             "the old slug."
