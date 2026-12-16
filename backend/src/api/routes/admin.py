@@ -987,20 +987,36 @@ async def update_workspace_slot_bonus(
         raise
     await db.execute(text("SET LOCAL lock_timeout = '0'"))
 
-    # #3198: the caller's user row, held to the commit that writes the audit
-    # row: a caller whose account erasure runs meanwhile waits for it and is
-    # refused (401 SYSADMIN-005). After the owner lock above, which is waited
-    # on only while no row is held (#2918), and before any other row lock.
-    from services.erasure_write_guard import hold_acting_admin
+    # #3198: the caller's and the target's user rows, in one statement in
+    # user_id order, FOR NO KEY UPDATE (what the UPDATE below takes), held to
+    # the commit that writes the audit row: a caller whose account erasure
+    # runs meanwhile waits for it and is refused (401 SYSADMIN-005). Two
+    # users rows in two statements could deadlock with an admin deletion,
+    # whose first statement takes every admin row and which later takes the
+    # deleted account's FOR UPDATE. After the owner lock above, which is
+    # waited on only while no row is held (#2918), and before any other row
+    # lock.
+    from services.erasure_write_guard import account_ids, refuse_gone_actor
 
-    await hold_acting_admin(db, actor_id)
+    locked = {
+        row.user_id: row
+        for row in (
+            await db.execute(
+                select(User)
+                .where(User.user_id.in_(account_ids(actor_id) | {user_id}))
+                .order_by(User.user_id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+        ).scalars()
+    }
+    refuse_gone_actor(actor_id, locked)
 
     # ---- Validation phase (read-only, outside db_transaction) ----
     # The structured BONUS-001/002 4xx guard raises propagate to
     # memory_cloud_exception_handler. (Until #2443 db_transaction turned
     # MemoryCloudException subclasses into 500s; it now re-raises them.)
-    target_result = await db.execute(select(User).where(User.user_id == user_id))
-    target_user = target_result.scalar_one_or_none()
+    target_user = locked.get(user_id)
     if target_user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 

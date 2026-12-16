@@ -494,3 +494,62 @@ async def test_an_operator_principal_needs_no_account(world: World) -> None:
             )
         )
         await s.commit()
+
+
+@pytest.mark.parametrize("bonus_of", ["actor", "other_admin"])
+async def test_a_slot_bonus_and_the_deletion_of_its_admin_never_deadlock(
+    world: World, bonus_of: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The slot bonus takes the actor's and the target's ``users`` rows in
+    one statement in ``user_id`` order, as the admin deletion's first
+    statement takes every counted admin row: with the bonus of an admin
+    paused after its locks, the other admin's deletion of the actor waits
+    for the bonus's commit and then runs, neither one a deadlock victim
+    (#3198). Holding the actor ``FOR KEY SHARE`` first and the target later
+    let the deletion take the target between them and wait on the actor."""
+    import api.routes.admin as admin_routes
+
+    target = getattr(world, bonus_of)
+    real_summary = admin_routes.get_user_workspace_cap_summary
+    paused = asyncio.Event()
+    release = asyncio.Event()
+    holder: dict[str, int] = {}
+
+    async def paused_summary(db: AsyncSession, user_id: str) -> Any:
+        holder["pid"] = await _pid(db)
+        paused.set()
+        await release.wait()
+        return await real_summary(db, user_id)
+
+    monkeypatch.setattr(admin_routes, "get_user_workspace_cap_summary", paused_summary)
+    async with world.maker() as s:
+        other_email = await s.scalar(select(User.email).where(User.user_id == world.other_admin))
+    deleter = {"user_id": world.other_admin, "email": other_email, "role": "admin"}
+
+    async def bonus() -> Any:
+        async with world.maker() as db:
+            return await update_workspace_slot_bonus(
+                user_id=target,
+                request=UpdateWorkspaceSlotBonusRequest(delta=1, reason=None),
+                admin=world.admin,
+                db=db,
+            )
+
+    async def deletion() -> Any:
+        async with world.maker() as db:
+            return await delete_user(world.actor, deleter, db)
+
+    granting = asyncio.create_task(bonus())
+    await asyncio.wait_for(paused.wait(), 15)
+    deleting = asyncio.create_task(deletion())
+    try:
+        await _blocked_by(world, holder["pid"])
+    finally:
+        release.set()
+    granted, deleted = await asyncio.gather(granting, deleting, return_exceptions=True)
+
+    assert not isinstance(granted, BaseException), granted
+    assert not isinstance(deleted, BaseException), deleted
+    async with world.maker() as s:
+        actor_left = await s.scalar(select(User.id).where(User.user_id == world.actor))
+    assert actor_left is None

@@ -100,7 +100,8 @@ async def hold_acting_admin(
     and after a waited owner slot lock (a transaction holding a ``users`` row
     waits on neither). A path whose first lock statement already takes
     ``users`` rows takes the actor in that statement instead and calls
-    ``refuse_gone_actor`` (``SystemAdminService``, the force transfers).
+    ``refuse_gone_actor`` (``SystemAdminService``, the force transfers, the
+    workspace slot bonus).
 
     Erasure holds its subject's row ``FOR UPDATE`` from its first step: the
     caller either waits for that commit and is refused, or holds the row
