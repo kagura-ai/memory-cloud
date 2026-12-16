@@ -55,3 +55,15 @@ def test_list_contexts_returns_and_guide_name_matched():
     assert "matched = the contexts name_contains matches, across every page" in topic
     assert "(absent without a filter)" in topic
     assert "total = contexts in this response, this page only" in topic
+
+
+def test_the_guide_says_an_already_current_memory_ignores_its_suggestion():
+    """#3210: the carrier heads the chain; nothing to compare it with."""
+    for name in ("recall.reading-results", "reference.returns"):
+        topic = GUIDE_TOPICS[name]
+        assert "already_current?" in topic, name
+        assert "already_current: true" in topic, name
+    assert (
+        "it is the current version, so ignore the suggestion or dismiss it"
+        in (GUIDE_TOPICS["recall.reading-results"])
+    )

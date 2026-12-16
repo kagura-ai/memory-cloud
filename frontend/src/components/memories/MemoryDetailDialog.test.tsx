@@ -531,6 +531,49 @@ describe("MemoryDetailDialog — supersede acceptance (#2427)", () => {
     expect(onOpen).toHaveBeenCalledWith(successor);
   });
 
+  // #3210: the memory carrying the suggestion heads the chain itself.
+  it("says this memory is already current and offers nothing to open", () => {
+    const onOpen = vi.fn();
+    const onAccept = renderWith(
+      makeCandidate({
+        acceptance: { allowed: false, reason: "target_superseded" },
+        already_current: true,
+      }),
+      { onOpenLinkedMemory: onOpen },
+    );
+
+    expect(confirm()).toBeDisabled();
+    const note = screen.getByText("supersede.alreadyCurrent");
+    expect(confirm()).toHaveAttribute("aria-describedby", note.id);
+    expect(
+      screen.queryByText("supersede.unavailable.targetSuperseded"),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "supersede.openSuccessor" }),
+    ).toBeNull();
+    fireEvent.click(confirm());
+    expect(onAccept).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("never offers to reopen this memory as its own successor", () => {
+    // A server that names the carrier itself (before already_current).
+    const onOpen = vi.fn();
+    renderWith(
+      makeCandidate({
+        acceptance: { allowed: false, reason: "target_superseded" },
+        target_superseded_by: makeRef().memory_id,
+      }),
+      { onOpenLinkedMemory: onOpen },
+    );
+
+    expect(screen.getByText("supersede.alreadyCurrent")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "supersede.openSuccessor" }),
+    ).toBeNull();
+    expect(confirm()).toBeDisabled();
+  });
+
   it("offers no successor button when the successor is not named", () => {
     renderWith(
       makeCandidate({

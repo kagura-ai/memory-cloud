@@ -1030,3 +1030,82 @@ async def test_another_members_chain_head_names_its_author(db_session):
     assert sibling["subject"] == str(theirs)
     assert "another member's" in sibling["hint"]
     assert "create_edge" not in sibling["hint"]
+
+
+# --------------------------------------------------------------------------
+# The carrier heads the chain: it is already the current version
+# --------------------------------------------------------------------------
+
+
+async def _carrier_heads_the_chain(db):
+    """X <- B <- carrier, the carrier's suggestion naming X."""
+    owner, ws, ctx = await _scope(db)
+    owner_user = await _owner(db, owner)
+    x = await _mem(db, ctx, owner_user, age_minutes=60)
+    b = await _mem(db, ctx, owner_user, age_minutes=50)
+    carrier = await _mem(db, ctx, owner_user, age_minutes=40, candidate=x)
+    await _supersede(db, ctx, owner_user, b, x)
+    await _supersede(db, ctx, owner_user, carrier, b)
+    await db.commit()
+    return owner, ws, ctx, x, b, carrier
+
+
+def _assert_already_current(candidate, x: UUID) -> None:
+    assert candidate is not None and candidate.memory_id == x
+    # Never this memory's own id: there is nothing to compare it with.
+    assert candidate.target_superseded_by is None
+    assert candidate.already_current is True
+    assert candidate.acceptance.model_dump(exclude_none=True) == {
+        "allowed": False,
+        "reason": "target_superseded",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_carrier_heading_the_chain_is_already_current_on_recall(db_session):
+    owner, ws, ctx, x, b, carrier = await _carrier_heads_the_chain(db_session)
+
+    rows = await _recall_rows(db_session, owner, ws, ctx, [carrier, b, x])
+
+    _assert_already_current(rows[carrier].supersede_candidate, x)
+    dumped = rows[carrier].model_dump(mode="json", exclude_none=True)["supersede_candidate"]
+    assert dumped["already_current"] is True
+    assert "target_superseded_by" not in dumped
+
+
+@pytest.mark.asyncio
+async def test_a_carrier_heading_the_chain_is_already_current_on_reference(db_session):
+    owner, _, _, x, _, carrier = await _carrier_heads_the_chain(db_session)
+
+    referenced = await MemoryService(db_session).reference(carrier, owner)
+
+    _assert_already_current(referenced.supersede_candidate, x)
+
+
+@pytest.mark.asyncio
+async def test_a_carrier_heading_the_chain_still_cannot_accept(db_session):
+    owner, ws, ctx, x, _, carrier = await _carrier_heads_the_chain(db_session)
+
+    with pytest.raises(SupersedeTargetError) as refused:
+        await _accept(db_session, owner, ws, ctx, carrier)
+    await db_session.rollback()
+
+    assert refused.value.reason == "target_superseded"
+    assert refused.value.target_superseded_by == carrier
+    assert await _superseder_count(db_session, x) == 1
+
+
+@pytest.mark.asyncio
+async def test_another_successor_is_not_already_current(db_session):
+    owner, ws, ctx = await _scope(db_session)
+    owner_user = await _owner(db_session, owner)
+    a = await _mem(db_session, ctx, owner_user, age_minutes=60)
+    a2 = await _mem(db_session, ctx, owner_user, age_minutes=50, candidate=a)
+    b = await _mem(db_session, ctx, owner_user, age_minutes=40)
+    await _supersede(db_session, ctx, owner_user, b, a)
+    await db_session.commit()
+
+    candidate = (await MemoryService(db_session).reference(a2, owner)).supersede_candidate
+
+    assert candidate.target_superseded_by == b
+    assert candidate.already_current is None
