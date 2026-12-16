@@ -148,7 +148,10 @@ GUIDE_TOPICS: dict[str, str] = {
         "that also supersedes it, or the memory the old one's own suggestion names; "
         "one replaced since is named by the head of its chain): "
         "link one with create_edge(edge_type='supersedes') "
-        "or dismiss its suggestion; nothing is changed for them."
+        "or dismiss its suggestion; nothing is changed for them. Only a memory that "
+        "also supersedes the old one, or the head of its chain, is surely the same "
+        "fact; one tied to it by a suggestion is only near, so link it only if it "
+        "states the old fact."
     ),
     "remember.delivery": (
         "delivery_mode is orthogonal to type. 'on_recall' (default): only via "
