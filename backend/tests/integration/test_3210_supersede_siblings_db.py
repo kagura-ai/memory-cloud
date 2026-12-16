@@ -596,8 +596,11 @@ async def test_only_siblings_whose_suggestion_would_surface_are_listed(db_sessio
 
     response = await _replace(db_session, owner, ws, ctx, "the fact as stated now", x)
 
-    subjects = [s["subject"] for s in _siblings(response)]
-    assert subjects == [str(listed)]
+    siblings = _siblings(response)
+    subjects = [s["subject"] for s in siblings]
+    # The replaced carrier is hidden; the head of its chain is listed instead.
+    assert subjects == [str(replacer), str(listed)]
+    assert "was replaced since" in siblings[0]["hint"]
     for absent in (dismissed, parallel, weak, deleted, replaced, elsewhere, unrelated):
         assert str(absent) not in subjects
 
