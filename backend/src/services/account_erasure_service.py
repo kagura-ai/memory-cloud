@@ -1210,8 +1210,12 @@ class AccountErasureService:
         # request row are one transaction, committed below. From that commit
         # on the open request makes every role change, deletion and erasure
         # count the subject as gone, so the run itself holds no admin row.
+        # #3198: the initiating admin's row in the same statement: an
+        # initiator erased meanwhile files no request (401 SYSADMIN-005).
         admin_service = SystemAdminService(self.db)
-        can_delete, reason = await admin_service.can_delete_admin(target_user_id)
+        can_delete, reason = await admin_service.can_delete_admin(
+            target_user_id, actor=initiator_user_id
+        )
         if not can_delete:
             raise ErasureForbiddenError(reason)
 

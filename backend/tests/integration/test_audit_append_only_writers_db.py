@@ -43,6 +43,14 @@ from tests import audit_triggers
 from tests.integration._append_only_world import AppendOnlyWorld, audit_row, history_row
 from utils.hashing import sha256_hex
 
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("operator", "admin-runner")
+
+
 pytestmark = [pytest.mark.asyncio(loop_scope="session"), pytest.mark.timeout(120)]
 
 SALT_B = "rotated-salt-for-3166-append-only"

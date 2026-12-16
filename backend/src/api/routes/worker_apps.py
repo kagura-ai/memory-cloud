@@ -7,6 +7,10 @@ underlying cause with ``exc_info=True`` before collapsing it into
 ``WorkerAppOperationError`` (whose fixed message the generic handler logs
 without the chained cause). Secret material and ciphertext must never
 appear in any log call — pinned by tests/api/test_worker_apps.py.
+
+#3198: each of them records its actor in ``created_by`` / ``updated_by``,
+which an account erasure rewrites (#1358), so it holds the actor's user row
+(``_hold_actor``) before the identity row lock.
 """
 
 from __future__ import annotations
@@ -78,6 +82,16 @@ class WorkerAppRotateSecretRequest(BaseModel):
     retiring_for_seconds: int = Field(3600, ge=0, le=MAX_RETIRING_WINDOW_SECONDS)
 
 
+async def _hold_actor(db: AsyncSession, admin: dict) -> None:
+    """Hold the acting admin's user row to the commit, or refuse (401
+    ``SYSADMIN-005``): an erasure of that admin either waits for this write
+    and then rewrites its actor columns, or commits first and this write is
+    refused. Users precede the identity row lock."""
+    from services.erasure_write_guard import hold_acting_admin
+
+    await hold_acting_admin(db, admin["user_id"])
+
+
 def _admin_response(identity: WorkerAppIdentity) -> WorkerAppAdminResponse:
     """Serialize lifecycle metadata while keeping both secret columns opaque."""
     return WorkerAppAdminResponse(
@@ -111,6 +125,7 @@ async def create_worker_app(
     db: AsyncSession = Depends(get_db),
 ) -> WorkerAppAdminResponse:
     try:
+        await _hold_actor(db, admin)
         identity = await WorkerAppIdentityService(db).create_identity(
             platform=request.platform,
             app_key=request.app_key,
@@ -163,6 +178,7 @@ async def update_worker_app(
     db: AsyncSession = Depends(get_db),
 ) -> WorkerAppAdminResponse:
     try:
+        await _hold_actor(db, admin)
         identity = await WorkerAppIdentityService(db).update_identity(
             platform=platform,
             app_key=app_key,
@@ -214,6 +230,7 @@ async def rotate_worker_app_secret(
     db: AsyncSession = Depends(get_db),
 ) -> WorkerAppAdminResponse:
     try:
+        await _hold_actor(db, admin)
         identity = await WorkerAppIdentityService(db).rotate_secret(
             platform=platform,
             app_key=app_key,

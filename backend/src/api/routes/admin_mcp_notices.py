@@ -171,6 +171,11 @@ async def create_mcp_notice(
         McpNoticeDailyLimitError: 409 ``MCPNOTICE-007``.
     """
     actor = _actor(admin, request)
+    # #3198: the caller's user row before the create lock, to the commit that
+    # writes the audit row (401 SYSADMIN-005 once erased).
+    from services.erasure_write_guard import hold_acting_admin
+
+    await hold_acting_admin(db, actor.user_id)
     view = await create_notice(
         db,
         raw_text=payload.text,
@@ -218,6 +223,10 @@ async def withdraw_mcp_notice(
         McpNoticeNotFoundError: 404 ``MCPNOTICE-004``.
     """
     actor = _actor(admin, request)
+    # #3198: as on create.
+    from services.erasure_write_guard import hold_acting_admin
+
+    await hold_acting_admin(db, actor.user_id)
     view, changed = await withdraw_notice(db, notice_id=notice_id, actor=actor)
     await db.commit()
     if changed:

@@ -12,6 +12,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes.admin_plans import _ADDON_FIELD_SPECS
@@ -24,6 +25,14 @@ from utils.datetime import utcnow
 
 from ._admin_helpers import make_user, make_workspace
 from ._admin_http import ADMIN_PRINCIPAL, admin_http
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("admin_runner")
+
 
 pytestmark = pytest.mark.asyncio
 

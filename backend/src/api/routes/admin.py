@@ -867,7 +867,11 @@ async def update_user_role(
         # #2828: the lock, the fresh read and both admin protections (initial
         # admin, last admin) of DELETE /admin/system-admins/{user_id}. A
         # refusal is raised before any write and the transaction rolls back.
-        target_user = await SystemAdminService(db).lock_for_role_change(user_id, request.role)
+        # #3198: the caller's row is locked in the same statement; a caller
+        # whose account was erased meanwhile is refused (401 SYSADMIN-005).
+        target_user = await SystemAdminService(db).lock_for_role_change(
+            user_id, request.role, actor=admin_id
+        )
 
         if not target_user:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
@@ -982,6 +986,14 @@ async def update_workspace_slot_bonus(
             ) from exc
         raise
     await db.execute(text("SET LOCAL lock_timeout = '0'"))
+
+    # #3198: the caller's user row, held to the commit that writes the audit
+    # row: a caller whose account erasure runs meanwhile waits for it and is
+    # refused (401 SYSADMIN-005). After the owner lock above, which is waited
+    # on only while no row is held (#2918), and before any other row lock.
+    from services.erasure_write_guard import hold_acting_admin
+
+    await hold_acting_admin(db, actor_id)
 
     # ---- Validation phase (read-only, outside db_transaction) ----
     # The structured BONUS-001/002 4xx guard raises propagate to
@@ -1224,6 +1236,8 @@ async def delete_user(
         # and under the role-change lock. Its statement also takes every
         # ``users`` row the transfer locks below, so those only strengthen
         # rows already held. A refusal rolls back and releases the locks.
+        # #3198: the caller's row too, so a caller erased meanwhile writes no
+        # audit row (401 SYSADMIN-005).
         can_delete, reason = await service.can_delete_admin(
             user_id,
             also_lock=deletion_users(
@@ -1231,6 +1245,7 @@ async def delete_user(
                 workspace_transfers=request.workspace_transfers,
                 context_transfers=request.context_transfers,
             ),
+            actor=admin_id,
         )
         if not can_delete:
             raise AdminProtectionError(reason, reason="admin_protected")
@@ -2130,7 +2145,12 @@ async def restore_context(
     workspace, or whose name or resource a live context now uses.
     """
     from services.context_restore import restore_deleted_context
+    from services.erasure_write_guard import hold_acting_admin
 
+    if not request_body.dry_run:
+        # #3198: the caller's user row before the restore's locks, to the
+        # commit that writes the audit row (401 SYSADMIN-005 once erased).
+        await hold_acting_admin(db, get_user_id(user))
     result = await restore_deleted_context(
         db,
         context_id,
@@ -2605,6 +2625,13 @@ async def recover_context(
 
     # Users precede the global writer and context/memory locks. Recovery must
     # serialize with erasure before trusting a raw author from an old snapshot.
+    # #3198: the acting admin too, held to the commit: the recreated context's
+    # created_by and an authorless point's memory name them, and an erasure
+    # of theirs that commits first (the scroll above can take long) leaves a
+    # 401 SYSADMIN-005 here instead of their raw id on the new rows.
+    from services.erasure_write_guard import hold_acting_admin
+
+    await hold_acting_admin(db, get_user_id(user))
     live_authors = await lock_recovery_authors(db, authors)
     await hold_point_writer_lock(db)
     erasure_overrides = await recovered_erasure_overrides(db, point_payloads, live_authors)

@@ -38,6 +38,13 @@ from utils.exceptions import (
 from ._connector_world import _live_connector_key
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("operator")
+
+
 @pytest.fixture(autouse=True)
 def _routing_enabled(monkeypatch):
     """The deployment flag on, unless a test turns it off."""

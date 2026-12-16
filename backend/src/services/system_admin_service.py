@@ -27,6 +27,12 @@ row is not part of the lock (#2855): an admin erasure decides under the lock
 in the transaction that inserts its request, and from that commit on every
 other decision counts the account as gone, while the run holds no admin row.
 A request that ends ``failed`` or ``cancelled`` makes the account count again.
+
+The acting admin's row is taken in the same statement (``actor``, #3198) and
+the decision is refused (401 ``SYSADMIN-005``) when it is gone: an erasure of
+that admin holds the row ``FOR UPDATE`` from its first step and rewrites
+``audit_logs`` before it commits, so the change waits for it and does not
+record the erased admin's raw id and address after that rewrite.
 """
 
 from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select
@@ -34,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.auth import AuditLog, User
 from models.erasure import ACTIVE_STATUSES, ErasureRequest
+from services.erasure_write_guard import account_ids, refuse_gone_actor
 from utils.exceptions import AdminProtectionError, BadRequestError, NotFoundException
 from utils.logger import get_logger
 
@@ -102,6 +109,29 @@ def _admin_rows_lock(user_id: str, also_lock: ColumnElement[bool] | None = None)
     )
 
 
+def _with_actor(
+    also_lock: ColumnElement[bool] | None, actor: str | None
+) -> ColumnElement[bool] | None:
+    """``also_lock`` and the acting admin's row (#3198); an operator
+    principal has none."""
+    actors = account_ids(actor)
+    if not actors:
+        return also_lock
+    actor_row = User.user_id.in_(actors)
+    return actor_row if also_lock is None else or_(also_lock, actor_row)
+
+
+async def _lock_admin_rows(
+    db: AsyncSession, user_id: str, also_lock: ColumnElement[bool] | None, actor: str | None
+) -> list[User]:
+    """Run ``_admin_rows_lock`` with the actor's row; refuse a gone actor."""
+    locked = list(
+        (await db.execute(_admin_rows_lock(user_id, _with_actor(also_lock, actor)))).scalars().all()
+    )
+    refuse_gone_actor(actor, {row.user_id for row in locked})
+    return locked
+
+
 class SystemAdminService:
     """Service for managing system administrators.
 
@@ -143,12 +173,20 @@ class SystemAdminService:
 
         return admins
 
-    async def promote_to_system_admin(self, user_id: str, promoted_by: str) -> User:
+    async def promote_to_system_admin(
+        self, user_id: str, promoted_by: str, *, actor_user_id: str
+    ) -> User:
         """Promote user to system administrator.
+
+        Under the role-change lock (``lock_for_role_change``, #3198): the
+        target and the acting admin are locked first, and the role and its
+        audit row are one commit.
 
         Args:
             user_id: OAuth2 user_id to promote
             promoted_by: Email of user performing the promotion
+            actor_user_id: ``users.user_id`` of the acting admin (or the
+                ``operator:<address>`` principal).
 
         Returns:
             Updated user object
@@ -156,18 +194,18 @@ class SystemAdminService:
         Raises:
             NotFoundException: 404 if user not found.
             BadRequestError: 400 (``REQ-101``) if user is already a system admin.
+            ActingAdminGoneError: 401 ``SYSADMIN-005`` when the acting
+                admin's account is gone (#3198).
 
         Example:
             >>> user = await service.promote_to_system_admin(
             ...     "google-oauth2|123456",
-            ...     "admin@example.com"
+            ...     "admin@example.com",
+            ...     actor_user_id="google-oauth2|654321",
             ... )
             >>> assert user.role == "admin"
         """
-        # Get user
-        stmt = select(User).where(User.user_id == user_id)
-        result = await self.db.execute(stmt)
-        user = result.scalar_one_or_none()
+        user = await self.lock_for_role_change(user_id, "admin", actor=actor_user_id)
 
         if not user:
             logger.warning(
@@ -184,25 +222,23 @@ class SystemAdminService:
                 error_code="REQ-101",
             )
 
-        # Update role
+        # Update role; the audit row rides the same commit.
         old_role = user.role
         user.role = "admin"
-        await self.db.commit()
-
-        # Audit log
-        audit = AuditLog(
-            user_email=promoted_by,
-            user_id=user_id,
-            action="system_admin_promote",
-            resource=f"user:{user.email}",
-            old_value_hash=old_role,
-            new_value_hash="admin",
-            user_metadata={
-                "promoted_by": promoted_by,
-                "is_initial_admin": user.is_initial_admin,
-            },
+        self.db.add(
+            AuditLog(
+                user_email=promoted_by,
+                user_id=user_id,
+                action="system_admin_promote",
+                resource=f"user:{user.email}",
+                old_value_hash=old_role,
+                new_value_hash="admin",
+                user_metadata={
+                    "promoted_by": promoted_by,
+                    "is_initial_admin": user.is_initial_admin,
+                },
+            )
         )
-        self.db.add(audit)
         await self.db.commit()
 
         logger.info(
@@ -214,7 +250,9 @@ class SystemAdminService:
 
         return user
 
-    async def lock_for_role_change(self, user_id: str, new_role: str) -> User | None:
+    async def lock_for_role_change(
+        self, user_id: str, new_role: str, *, actor: str | None = None
+    ) -> User | None:
         """Lock the rows a system-role change depends on, then check it.
 
         The one check behind ``PUT /admin/users/{id}/role`` and
@@ -234,9 +272,16 @@ class SystemAdminService:
         ``SYSTEM_ADMIN_MODE``: an operator in ``service`` mode is held by
         them too.
 
+        The acting admin's row is locked in the same statement (#3198), so a
+        change by an admin whose account erasure is running waits for that
+        erasure and is then refused.
+
         Args:
             user_id: ``users.user_id`` of the account whose role changes.
             new_role: The role it is about to get.
+            actor: The acting admin (``users.user_id``, or an
+                ``operator:<address>`` principal, which has no row); the
+                caller records it on the audit row.
 
         Returns:
             The target row, locked and freshly read, or ``None`` when there
@@ -245,8 +290,10 @@ class SystemAdminService:
         Raises:
             AdminProtectionError: 403 ``ADMIN-001`` when the change takes the
                 admin role from the initial admin or from the last admin.
+            ActingAdminGoneError: 401 ``SYSADMIN-005`` when ``actor`` names
+                an account that is gone.
         """
-        locked = (await self.db.execute(_admin_rows_lock(user_id))).scalars().all()
+        locked = await _lock_admin_rows(self.db, user_id, None, actor)
         target = next((row for row in locked if row.user_id == user_id), None)
         if target is None:
             return None
@@ -281,7 +328,9 @@ class SystemAdminService:
 
         return target
 
-    async def demote_system_admin(self, user_id: str, demoted_by: str) -> User:
+    async def demote_system_admin(
+        self, user_id: str, demoted_by: str, *, actor_user_id: str
+    ) -> User:
         """Demote system administrator to regular user.
 
         Protection Rules (``lock_for_role_change``, shared with the role PUT):
@@ -293,6 +342,8 @@ class SystemAdminService:
         Args:
             user_id: OAuth2 user_id to demote
             demoted_by: Email of user performing the demotion
+            actor_user_id: ``users.user_id`` of the acting admin (or the
+                ``operator:<address>`` principal).
 
         Returns:
             Updated user object
@@ -302,16 +353,19 @@ class SystemAdminService:
             BadRequestError: 400 (``REQ-102``) if user is not a system admin.
             AdminProtectionError: 403 if the target is the initial admin or
                 the last remaining admin.
+            ActingAdminGoneError: 401 ``SYSADMIN-005`` when the acting
+                admin's account is gone (#3198).
 
         Example:
             >>> user = await service.demote_system_admin(
             ...     "google-oauth2|123456",
-            ...     "admin@example.com"
+            ...     "admin@example.com",
+            ...     actor_user_id="google-oauth2|654321",
             ... )
             >>> assert user.role == "user"
         """
         # Lock, re-read and check (both protections), before any write.
-        user = await self.lock_for_role_change(user_id, "user")
+        user = await self.lock_for_role_change(user_id, "user", actor=actor_user_id)
 
         if not user:
             logger.warning("demote_system_admin_failed", user_id=user_id, reason="user_not_found")
@@ -350,7 +404,11 @@ class SystemAdminService:
         return user
 
     async def can_delete_admin(
-        self, user_id: str, *, also_lock: ColumnElement[bool] | None = None
+        self,
+        user_id: str,
+        *,
+        also_lock: ColumnElement[bool] | None = None,
+        actor: str | None = None,
     ) -> tuple[bool, str]:
         """Check if system admin can be deleted, under the role-change lock.
 
@@ -379,6 +437,8 @@ class SystemAdminService:
             user_id: OAuth2 user_id to check
             also_lock: The other ``users`` rows the caller's transaction
                 locks later, locked in the same statement.
+            actor: The acting admin the caller records (#3198), locked in
+                the same statement; a gone account is refused.
 
         Returns:
             Tuple of (can_delete, reason)
@@ -390,8 +450,12 @@ class SystemAdminService:
             >>> can_delete, reason = await service.can_delete_admin("user123")
             >>> if not can_delete:
             ...     print(f"Cannot delete: {reason}")
+
+        Raises:
+            ActingAdminGoneError: 401 ``SYSADMIN-005`` when ``actor`` names
+                an account that is gone.
         """
-        locked = (await self.db.execute(_admin_rows_lock(user_id, also_lock))).scalars().all()
+        locked = await _lock_admin_rows(self.db, user_id, also_lock, actor)
         user = next((row for row in locked if row.user_id == user_id), None)
 
         if not user or user.role != "admin":

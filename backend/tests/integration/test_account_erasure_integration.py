@@ -71,6 +71,13 @@ from ._connector_world import (
 # ---------------------------------------------------------------------------
 
 
+@pytest_asyncio.fixture(autouse=True)
+async def _admin_runner_account(acting_accounts) -> None:
+    """The force-erasing admin is a real account (#3198): the admin check
+    locks the initiator's ``users`` row and refuses an id with none."""
+    await acting_accounts("admin-runner")
+
+
 @pytest_asyncio.fixture
 async def erasure_scenario(db_session: AsyncSession):
     """Seed one target user with workspace + members + api_key + audit_log.

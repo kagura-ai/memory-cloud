@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import patch
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -14,6 +15,13 @@ from models.resource import WorkspaceConnector
 from services.connector_key_ownership import settle_departing_credentials
 from services.connector_provisioning import ConnectorProvisioningService
 from services.workspace_service import WorkspaceService
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _acting_admin_account(acting_accounts) -> None:
+    """The acting admin is a real account (#3198): an admin write locks its
+    actor's ``users`` row and refuses an id with none."""
+    await acting_accounts("operator")
 
 
 @pytest.mark.asyncio

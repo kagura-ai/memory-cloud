@@ -49,7 +49,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth.system_admin_mode import OPERATOR_PRINCIPAL_PREFIX, operator_address
+from auth.system_admin_mode import operator_address
 from auth.workspace_roles import WorkspaceRole
 from models.auth import (
     FORCE_TRANSFER_STATUS_APPROVED,
@@ -62,14 +62,10 @@ from models.auth import (
     WorkspaceMember,
     WorkspaceOwnershipForceTransferRequest,
 )
+from services.erasure_write_guard import account_ids, key_share_accounts, refuse_gone_actor
 from services.workspace_locks import lock_workspace_for_update
 from utils.datetime import utcnow
-from utils.exceptions import (
-    AuthenticationError,
-    BadRequestError,
-    ConflictError,
-    NotFoundException,
-)
+from utils.exceptions import BadRequestError, ConflictError, NotFoundException
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -104,50 +100,17 @@ async def _reconcile_both_owners(
     await reconcile_after_commit(db, [previous_owner_id, new_owner_id], cause="ownership_transfer")
 
 
-def _account_ids(*user_ids: str | None) -> set[str]:
-    """The values among ``user_ids`` that name an account. A service-mode
-    operator (``operator:<address>``, #2767) has no user row, and no account
-    may carry that prefix (``RESERVED_USER_ID_PREFIXES``)."""
-    return {u for u in user_ids if u and not u.startswith(OPERATOR_PRINCIPAL_PREFIX)}
-
-
-async def _key_share_accounts(db: AsyncSession, user_ids: set[str]) -> set[str]:
-    """Key-share-lock the user rows of ``user_ids`` in id order, in one
-    statement; returns the ones that exist. Users first (#3176): an account
-    erasure holds its subject's row FOR UPDATE from its start, so a path that
-    takes these before its workspace and request locks either waits for that
-    erasure's commit, holding nothing it needs, or makes it wait."""
-    if not user_ids:
-        return set()
-    return set(
-        (
-            await db.execute(
-                select(User.user_id)
-                .where(User.user_id.in_(user_ids))
-                .order_by(User.user_id)
-                .with_for_update(read=True, key_share=True)
-            )
-        ).scalars()
-    )
+# The force-transfer routes keep the code #3176 gave them.
+_ACTOR_GONE_CODE = "WS-OWNER-003"
 
 
 def _refuse_erased_actor(actor: str, locked: set[str]) -> None:
-    """Refuse an acting admin whose account is gone (#3176).
-
-    The admin passed ``require_admin`` before their account erasure
-    committed; their user row, key-share-locked by the caller, is gone now.
-    Writing their raw id and address into a request after the erasure
-    rewrote the table would leave them there. An operator principal has no
-    account and is never refused here.
+    """``refuse_gone_actor`` with ``WS-OWNER-003`` (#3176, #3198).
 
     Raises:
-        AuthenticationError: WS-OWNER-003 (401).
+        ActingAdminGoneError: WS-OWNER-003 (401).
     """
-    if actor in _account_ids(actor) and actor not in locked:
-        logger.warning("workspace_ownership_force_transfer_actor_gone")
-        raise AuthenticationError(
-            "The acting admin account no longer exists", error_code="WS-OWNER-003"
-        )
+    refuse_gone_actor(actor, locked, error_code=_ACTOR_GONE_CODE)
 
 
 def _refuse_self_approval(
@@ -201,9 +164,9 @@ class WorkspaceOwnershipService:
     ) -> Workspace:
         """Fence target deletion before acquiring the workspace without waiting.
 
-        #3176 (dual-control approval): the acting admin's and the request
-        initiator's user rows are key-share-locked in the same statement,
-        before the workspace and the request. An erasure of either holds
+        #3176 (dual-control approval), #3198 (single-control): the acting
+        admin's and the request initiator's user rows are key-share-locked in
+        the same statement, before the workspace and the request. An erasure of either holds
         that row first, so the approval waits for it instead of holding the
         request row that erasure locks after the memberships it rewrites
         (``invited_by``), which ``_apply_force_transfer`` updates. A gone
@@ -214,8 +177,8 @@ class WorkspaceOwnershipService:
         owner = await self.db.scalar(
             select(Workspace.owner_user_id).where(Workspace.id == workspace_id)
         )
-        users = await _key_share_accounts(
-            self.db, {u for u in (owner, target_user_id) if u} | _account_ids(actor, initiator)
+        users = await key_share_accounts(
+            self.db, {u for u in (owner, target_user_id) if u} | account_ids(actor, initiator)
         )
         if target_user_id not in users:
             raise BadRequestError("Target user no longer exists", error_code="WS-OWNER-002")
@@ -450,11 +413,19 @@ class WorkspaceOwnershipService:
         Raises:
             NotFoundException: workspace missing or soft-deleted (404).
             BadRequestError: the target user does not exist (400, WS-OWNER-002).
+            ActingAdminGoneError: the acting admin's account is gone (401,
+                WS-OWNER-003, #3198).
         """
         # 1. Fence account deletion, then take the shared workspace synchronization point
         # (#1102): break-glass serializes with the voluntary transfer, role change,
-        # and erasure auto-transfer on the SAME FOR UPDATE row.
-        workspace = await self._lock_transfer_workspace(workspace_id, target_user_id)
+        # and erasure auto-transfer on the SAME FOR UPDATE row. #3198: the acting
+        # admin's user row is key-share-locked in the same first statement, as on
+        # the dual-control paths (#3176): an admin whose erasure runs meanwhile
+        # waits for its commit and is refused, instead of writing their raw id
+        # and address into an audit row the erasure has already rewritten.
+        workspace = await self._lock_transfer_workspace(
+            workspace_id, target_user_id, actor=performed_by_user_id
+        )
 
         # 2. Single-control path (#1101): apply the seizure on the locked row and
         # commit. The shared core (_apply_force_transfer) stages the swap + epoch
@@ -660,7 +631,7 @@ class WorkspaceOwnershipService:
         Raises:
             NotFoundException: workspace missing or soft-deleted (404).
             BadRequestError: the target user does not exist (400, WS-OWNER-002).
-            AuthenticationError: the acting admin's account is gone (401,
+            ActingAdminGoneError: the acting admin's account is gone (401,
                 WS-OWNER-003, #3176).
         """
         # Don't file a request for a phantom target — same guard as the apply path.
@@ -671,8 +642,8 @@ class WorkspaceOwnershipService:
         # decider of the request it supersedes) waits for the erasure's commit
         # and then finds no account, instead of committing the raw account id
         # and address after the erasure rewrote the table.
-        users = await _key_share_accounts(
-            self.db, {target_user_id} | _account_ids(performed_by_user_id)
+        users = await key_share_accounts(
+            self.db, {target_user_id} | account_ids(performed_by_user_id)
         )
         if target_user_id not in users:
             raise BadRequestError(
@@ -767,7 +738,7 @@ class WorkspaceOwnershipService:
                 filing (409, stale — re-initiate).
             BadRequestError: approver is the initiator (400, WS-OWNER-DUAL-001)
                 or the target user no longer exists (400, WS-OWNER-002).
-            AuthenticationError: the approver's account is gone (401,
+            ActingAdminGoneError: the approver's account is gone (401,
                 WS-OWNER-003, #3176).
         """
         request = (
@@ -886,7 +857,7 @@ class WorkspaceOwnershipService:
         Raises:
             NotFoundException: no such request (404).
             ConflictError: request is not pending (409).
-            AuthenticationError: the cancelling admin's account is gone (401,
+            ActingAdminGoneError: the cancelling admin's account is gone (401,
                 WS-OWNER-003, #3176).
         """
         request = (
@@ -908,7 +879,7 @@ class WorkspaceOwnershipService:
         # #3176: the acting admin's user row first (``_lock_transfer_workspace``).
         _refuse_erased_actor(
             cancelled_by_user_id,
-            await _key_share_accounts(self.db, _account_ids(cancelled_by_user_id)),
+            await key_share_accounts(self.db, account_ids(cancelled_by_user_id)),
         )
         await lock_workspace_for_update(self.db, request.workspace_id)
         await self.db.refresh(request)
