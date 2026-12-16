@@ -481,6 +481,7 @@ class TestPasswordLogin:
     @pytest.fixture
     def password_user(self, monkeypatch):
         user = SimpleNamespace(
+            id=1,
             user_id="admin-1",
             email="admin@example.test",
             name="Admin",

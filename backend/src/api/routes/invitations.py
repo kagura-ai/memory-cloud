@@ -174,13 +174,15 @@ async def create_invitation(
 
         logger.info(
             f"User {user_id} created invitation for workspace={workspace_id} "
-            f"role={request.role} email={request.email or 'any'}"
+            f"role={request.role} address_bound={'yes' if request.email else 'no'}"
         )
 
         return response
 
     except ValidationError as e:
-        logger.warning(f"Validation error creating invitation: {e}")
+        # #3202: the message can name the invitee ("User with email … is
+        # already a member"); it goes to the caller in the 400, not the log.
+        logger.warning("invitation_create_rejected", workspace_id=str(workspace_id))
         raise HTTPException(status_code=400, detail=str(e)) from e
     except NotFoundException as e:
         logger.warning(f"Workspace not found: {e}")
@@ -366,7 +368,9 @@ async def accept_invitation(
         )
 
     except ValidationError as e:
-        logger.warning(f"Validation error accepting invitation: {e}")
+        # #3202: the message can name both addresses ("restricted to … You
+        # are logged in as …"); it goes to the caller in the 400, not the log.
+        logger.warning("invitation_accept_rejected")
         raise HTTPException(status_code=400, detail=str(e)) from e
     except NotFoundException as e:
         logger.warning(f"Invitation not found: {e}")

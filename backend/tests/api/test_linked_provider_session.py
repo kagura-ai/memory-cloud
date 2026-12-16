@@ -582,3 +582,61 @@ async def test_the_accounts_own_identity_keeps_the_provider_profile(
     session_data = manager.create_session.call_args.args[0]
     assert session_data["name"] == IDP_NAME
     assert session_data["picture"] == IDP_PICTURE
+
+
+# --- #3202: the sign-in log lines carry no address --------------------------
+
+
+def _logged_text(logger: MagicMock) -> list[str]:
+    """Every call made on the patched logger, rendered as text."""
+    return [repr(c) for c in logger.mock_calls]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "sub", "idp"), PROVIDERS)
+async def test_sign_in_success_log_carries_the_account_id_not_the_address(
+    manager, signed_in_path, request, monkeypatch, provider, sub, idp
+) -> None:
+    request.getfixturevalue(idp)
+    signed_in_path.owning.return_value = linked_owner()._replace(account_id=4242)
+    logger = MagicMock()
+    monkeypatch.setattr(auth_routes, "logger", logger)
+
+    response = await _callback(provider)
+
+    assert response.status_code == 303
+    success = [
+        c.args[0]
+        for c in logger.info.call_args_list
+        if c.args and "OAuth2 login successful" in c.args[0]
+    ]
+    prefix = "OAuth2" if provider == "google" else "GitHub OAuth2"
+    assert len(success) == 1
+    assert success[0].startswith(
+        f"{prefix} login successful: account=4242 provider={provider} role="
+    )
+    for text in _logged_text(logger):
+        # Neither address, nor the account's IdP sub, nor the identity's.
+        assert OWNER_EMAIL not in text
+        assert IDP_EMAIL not in text
+        assert OWNER_ID not in text
+        assert f"'{sub}'" not in text and f"={sub}" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "sub", "idp"), PROVIDERS)
+async def test_sign_in_logs_carry_no_address_when_old_sessions_are_swept(
+    manager, signed_in_path, request, monkeypatch, provider, sub, idp
+) -> None:
+    # The #114 invalidation line used to name the address too.
+    request.getfixturevalue(idp)
+    signed_in_path.owning.return_value = linked_owner()._replace(account_id=7)
+    manager.delete_user_sessions.return_value = 2
+    logger = MagicMock()
+    monkeypatch.setattr(auth_routes, "logger", logger)
+
+    await _callback(provider)
+
+    texts = _logged_text(logger)
+    assert any("Invalidated" in t and "account=7" in t for t in texts)
+    assert not any(OWNER_EMAIL in t or IDP_EMAIL in t for t in texts)

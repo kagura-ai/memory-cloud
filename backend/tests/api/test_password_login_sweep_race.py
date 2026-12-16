@@ -60,6 +60,7 @@ def _request() -> SimpleNamespace:
 
 def _user(**kw) -> SimpleNamespace:
     base = {
+        "id": 1,
         "user_id": "u-1",
         "email": "person@example.test",
         "name": "Person",

@@ -61,6 +61,7 @@ def redis(monkeypatch) -> FakeRedis:
 
 def _password_user(monkeypatch, password_hash: str) -> SimpleNamespace:
     user = SimpleNamespace(
+        id=1,
         user_id="admin-1",
         email="admin@example.test",
         name="Admin",

@@ -865,6 +865,15 @@ async def test_sign_in_owner_is_the_linked_account_not_a_stale_same_sub_row(
     assert resolved.provider_linked_at is not None
     assert abs(utcnow() - resolved.provider_linked_at) < timedelta(minutes=1)
     assert resolved.account_created_at is not None
+    # #3202: the internal row id the sign-in log lines carry, in its own field.
+    assert resolved.account_id == owner.id
+    # The fallback for a provider without link rows: the row keyed by the sub,
+    # with no link time, and its own row id last.
+    fallback = await _owning_user(db_session, "legacy", sub)
+    assert (fallback.user_id, fallback.email) == (sub, stale.email)
+    assert fallback.provider_linked_at is None
+    assert fallback.account_created_at is not None
+    assert fallback.account_id == stale.id
     # An identity with no link row owns nothing — the row keyed by its sub is
     # the account that removed this sign-in method, not this identity's.
     unlinked = User(

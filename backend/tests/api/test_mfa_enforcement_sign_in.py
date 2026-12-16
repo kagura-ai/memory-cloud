@@ -200,6 +200,7 @@ async def test_a_failed_insert_does_not_fail_the_sign_in(monkeypatch, redis, sig
 
     monkeypatch.setattr(auth_routes, "get_db", _broken_db)
     user = SimpleNamespace(
+        id=1,
         user_id="u-1",
         email="p@example.test",
         name="P",
@@ -229,6 +230,7 @@ async def test_a_failed_policy_read_is_503_and_opens_nothing(monkeypatch, redis,
 
     monkeypatch.setattr(auth_routes, "get_db", _db)
     user = SimpleNamespace(
+        id=1,
         user_id="u-1",
         email="p@example.test",
         name="P",

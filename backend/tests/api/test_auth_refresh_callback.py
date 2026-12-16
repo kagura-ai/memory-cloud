@@ -203,3 +203,19 @@ class TestMaybeRefreshRedirect:
         assert "oauth2_return_to:s1" in deleted, (
             "return_to key must be cleared even when the state-expired branch fires"
         )
+
+
+@pytest.mark.asyncio
+async def test_refresh_success_logs_the_account_id_not_the_sub(monkeypatch):
+    """#3202: ``user_id`` is the IdP sub of an OAuth account; the line logs ``users.id``."""
+    monkeypatch.setenv("FRONTEND_URL", "http://localhost:3000")
+    sm, _redis = _mock_session_manager_with_redis(
+        {"oauth2_state_intent:s1": "refresh", "oauth2_state_user:s1": "sub-42"}
+    )
+    logger = MagicMock()
+    monkeypatch.setattr(auth_module, "logger", logger)
+    with patch.object(auth_module, "_session_manager", sm):
+        await _maybe_refresh_redirect(state="s1", user_id="sub-42", account_id=42)
+
+    logger.info.assert_called_once_with("refresh_oauth_success", account_id=42)
+    assert not any("sub-42" in repr(c) for c in logger.mock_calls)
