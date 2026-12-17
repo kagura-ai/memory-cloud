@@ -8,19 +8,23 @@
  * disappears without a trace: the folded count plus one button per folded
  * memory id, and a "superseded" badge with a button to the newer memory.
  * A row that is one of two current versions of a fact (#3217, `also_current`)
- * gets a badge and one button per other version, with its day (#3228).
+ * gets a badge and one button per other version, with its date (#3228): a
+ * date-only `observed_at` as stored, a datetime (`observed_at` or
+ * `created_at`, UTC) in the user's timezone, as `formatObservedAt` shows it.
  * Every button opens a memory through `onOpen(id)` — the caller routes that to
  * the memory detail dialog.
  */
 
 import { Eye, SearchX } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 
 import { SpinnerLoading } from "@/components/common/LoadingState";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
+import { useAuth } from "@/contexts/AuthContext";
 import { FoldedMemoryLinks } from "./FoldedMemoryLinks";
+import { formatObservedAt } from "./observedAt";
 import type { RecallResultItem } from "@/lib/types/memory";
 
 interface RecallResultsListProps {
@@ -41,6 +45,8 @@ export function RecallResultsList({
   onOpen,
 }: RecallResultsListProps) {
   const t = useTranslations("contextDetail.memoriesPanel.recall");
+  const { user } = useAuth();
+  const locale = useLocale();
 
   if (loading && results.length === 0) {
     return (
@@ -127,7 +133,11 @@ export function RecallResultsList({
                           {alsoCurrentDates[index] && (
                             <span>
                               {t("alsoCurrentDate", {
-                                date: alsoCurrentDates[index].slice(0, 10),
+                                date: formatObservedAt(
+                                  alsoCurrentDates[index],
+                                  user?.timezone,
+                                  locale,
+                                ),
                               })}
                             </span>
                           )}
