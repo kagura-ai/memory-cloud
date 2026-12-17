@@ -398,12 +398,12 @@ Which revision a client negotiates is the client's choice; a quick check is the 
 
 ## List fewer tools
 
-By default `tools/list` returns the 21 core tools (≈ 40k characters of JSON); the whole registry is 73 tools (≈ 110k). A client that puts every schema into the model's context when a session starts pays for the list in each session, so the default is the small one; `describe_tools` names the rest from inside a session, and `?profile=full` lists them for a client that needs them. To change what is listed, add a query parameter to the endpoint URL your client already stores:
+By default `tools/list` returns the 22 core tools (≈ 43k characters of JSON); the whole registry is 74 tools (≈ 111k). A client that puts every schema into the model's context when a session starts pays for the list in each session, so the default is the small one; `describe_tools` names the rest from inside a session, and `?profile=full` lists them for a client that needs them. To change what is listed, add a query parameter to the endpoint URL your client already stores:
 
 | URL suffix | `tools/list` returns |
 |---|---|
-| *(none)* or `?profile=core` | The 21 core memory and context tools (incl. `create_edge`, `create_context`, `update_context`, `delete_context`, `guide`, `describe_tools`, `list`, `changes_since`, `bootstrap`; `explore` is opt-in) — the default, ≈ 40k characters |
-| `?profile=full` | Everything — 73 tools, ≈ 110k characters |
+| *(none)* or `?profile=core` | The 22 core memory and context tools (incl. `restore_memory`, `create_edge`, `create_context`, `update_context`, `delete_context`, `guide`, `describe_tools`, `list`, `changes_since`, `bootstrap`; `explore` is opt-in) — the default, ≈ 40k characters |
+| `?profile=full` | Everything — 74 tools, ≈ 111k characters |
 | `?profile=google` | For Google's connected apps: the core tools without `describe_tools` and `guide`, descriptions that name no other tool, a read-only `recall` (no learning writes) and server instructions without a guardrail digest — see [Google Connected Apps](google-connected-apps.md) |
 | `?profile=microsoft` | For Microsoft 365 Copilot: an alias of `?profile=google` (the same list, text and read-only `recall`) — see [Microsoft 365 Copilot](microsoft-365-copilot.md) |
 | `?profile=write` | The four write tools (`remember`, `remember_batch`, `update_memory`, `forget`), ≈ 12k characters — for an agent that only saves memories ([below](#an-agent-that-only-writes)) |

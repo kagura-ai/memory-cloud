@@ -35,8 +35,8 @@ Karpathy's pattern describes any "living knowledge base" as 5 layers. Kagura's i
                               ↓
 ┌──────────────────────┬──────────────────────────────────────┐
 │   MCP Server (HTTP)  │          REST API (FastAPI)          │
-│  - 73 MCP Tools      │  - Memory CRUD                       │
-│    (21 listed by     │                                      │
+│  - 74 MCP Tools      │  - Memory CRUD                       │
+│    (22 listed by     │                                      │
 │     default: `core`) │                                      │
 │    (memory / agent   │  - OAuth2 endpoints                  │
 │     substrate/control│  - API Key + Agent management        │

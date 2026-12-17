@@ -591,15 +591,15 @@ Read the memory again (`POST /reference`) and decide. Two patches racing with th
 
 `accept_supersede_candidate` and `dismiss_supersede_candidate` ([#2600](https://github.com/kagura-ai/memory-cloud/issues/2600), JSON booleans, default `false`) accept or reject the memory's current `supersede_candidate` with the rules of [`update_memory`](mcp-tools.md#update_memory): `{"accept_supersede_candidate": true}` writes the declared `supersedes` edge from this memory to the candidate and clears the suggestion — the web app's accept. The edge is kept under the author of the memory carrying the suggestion (in a private context an account linked to yours may be that author), the account supersede detection looks the pair's edge up under, unlike `POST /api/v1/graph/edges`, which keeps an edge under the caller. Either flag set to `true` is a patch on its own; both together, or an accept with any field edit (`"details": null` included), is `422`. A dismissal may share the patch with edits, and `expected_version` applies to both. An accept with no live suggestion, with a memory that is not your own at either end, or with a candidate written after this memory is `422` and writes nothing; a different declared edge already linking the pair is `409` with `details.reason` = `edge_exists` and `details.existing_edge`; a candidate another live memory already supersedes is `409` with `details.reason` = `target_superseded` and, when you may see it, `details.target_superseded_by` ([#3210](https://github.com/kagura-ai/memory-cloud/issues/3210)), or `details.already_current` = `true` (no `target_superseded_by`) when this memory itself heads that chain: it already replaces the candidate, so dismiss the suggestion; while another request holds the candidate it is `409` with `details.reason` = `supersede_target_busy` and `Retry-After` (send it again); an endpoint that stops being yours between resolving the suggestion and writing the edge is `403`. An accept or dismissal-only patch leaves `version` and `updated_at` alone; the reply shows the memory without the suggestion (and, after an accept, the new edge in `outgoing_links`).
 
-Every write records its session ([#2044](https://github.com/kagura-ai/memory-cloud/issues/2044)): a REST `PATCH` (and the other memory writes) takes it from the `gen_ai.conversation.id` / `session.id` baggage key of the request, the agent from the API key's agent binding only — a `gen_ai.agent.id` baggage value never becomes the writer's agent. MCP `changes_since(session_id=...)` lists one session's writes and `rollback_session` undoes them ([MCP Tools](mcp-tools.md#rollback_session)); there is no REST route for either.
+Every write records its session ([#2044](https://github.com/kagura-ai/memory-cloud/issues/2044)): a REST `PATCH` (and the other memory writes) takes it from the `gen_ai.conversation.id` / `session.id` baggage key of the request, the agent from the API key's agent binding only — a `gen_ai.agent.id` baggage value never becomes the writer's agent. MCP `changes_since(session_id=...)` lists one session's writes and `rollback_session` undoes them, a session or a time window ([MCP Tools](mcp-tools.md#rollback_session)); there is no REST route for either. One deleted memory comes back with [`POST /api/v1/memory/{memory_id}/restore`](#post-apiv1memorymemory_idrestore).
 
 ---
 
-### DELETE /api/v1/memory/forget
+### POST /api/v1/memory/forget
 
-Permanently delete a memory by ID or search query.
+Soft-delete one memory by ID. The row is kept until the cleanup purge (`CLEANUP_DELETED_MEMORIES_RETENTION_DAYS`, default 30 days) and can be brought back with [`POST /api/v1/memory/{memory_id}/restore`](#post-apiv1memorymemory_idrestore) until then; its graph edges are removed at once.
 
-**Request Body (by ID):**
+**Request Body:**
 
 ```json
 {
@@ -607,33 +607,53 @@ Permanently delete a memory by ID or search query.
 }
 ```
 
-**Request Body (by query):**
-
-```json
-{
-  "query": "outdated test data",
-  "k": 10
-}
-```
-
-**Parameters:**
-
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `memory_id` | string (UUID) | No* | Specific memory to delete |
-| `query` | string | No* | Search query to find memories to delete |
-| `k` | integer | No | Max number to delete (default: 10, safety limit) |
-
-*One of `memory_id` or `query` is required.
+| `memory_id` | string (UUID) | Yes* | The memory to delete |
+| `query` | string | No | Ignored next to `memory_id`; alone it is `422`, since deleting by query searches one context and this route takes no `context_id` (use `POST /api/v1/memory/forget-bulk`) |
 
 **Response:**
 
 ```json
 {
-  "deleted_count": 3,
-  "message": "Successfully deleted 3 memories"
+  "status": "success",
+  "deleted_count": 1,
+  "memory_ids": ["550e8400-e29b-41d4-a716-446655440000"]
 }
 ```
+
+A memory you may not delete, or one already gone, is skipped: `deleted_count: 0`.
+
+---
+
+### POST /api/v1/memory/{memory_id}/restore
+
+Bring back one memory `/forget` deleted ([#3216](https://github.com/kagura-ai/memory-cloud/issues/3216)), until the cleanup purge removes the row. No request body. The memory counts against the plan's memory limit again and is searchable once it is re-embedded (`embedding_status: "pending"`). The graph edges the delete removed do not come back: an older memory this one superseded is visible beside it again, and if a newer memory superseded this one, both are visible (`note` says so).
+
+**Response:**
+
+```json
+{
+  "status": "success",
+  "restored": true,
+  "memory_id": "550e8400-e29b-41d4-a716-446655440000",
+  "context_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "version": 3,
+  "embedding_status": "pending",
+  "edges_restored": false,
+  "note": "Searchable once re-embedded. The graph edges the delete removed are not restored. ..."
+}
+```
+
+| Status | When |
+|--------|------|
+| `200` | Restored, or `restored: false` when the memory was not deleted (nothing changed; repeating the call is safe) |
+| `403` | The memory is a tool guardrail and you are below context editor |
+| `404` | No such memory, or you may not change it (the same answer) |
+| `409` | It may not be restored; `details.reason` is `merged_by_sleep` (undo the Sleep run instead), `resource_row`, `author_erased`, `rolled_back`, `replaced` (a newer memory has its `external_id`), `turn_not_private` or `not_forgotten` (removed by a cleanup, a context or account deletion, or a connector) |
+| `429` | The plan's memory limit (or the stored-turn limit) is reached |
+
+Permission: what `/forget` needs plus a write (workspace member, the agent binding, private-context rules; a workspace-scoped key reaches its own workspace only). The MCP tool is [`restore_memory`](mcp-tools.md#restore_memory).
 
 ---
 

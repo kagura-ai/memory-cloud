@@ -5626,6 +5626,10 @@
       "title": "記憶を削除",
       "description": "不要になった記憶を削除状態にします。"
     },
+    "restore_memory": {
+      "title": "記憶を復元",
+      "description": "削除した記憶を一件、完全に消えるまでの間に元に戻します。"
+    },
     "explore": {
       "title": "関連する記憶",
       "description": "記憶どうしのつながりをたどって関連情報を探します。"

@@ -5626,6 +5626,10 @@
       "title": "Delete memories",
       "description": "Soft-delete memories that are no longer needed."
     },
+    "restore_memory": {
+      "title": "Restore a memory",
+      "description": "Bring back one deleted memory until the purge."
+    },
     "explore": {
       "title": "Explore related memories",
       "description": "Follow connections to discover related information."
