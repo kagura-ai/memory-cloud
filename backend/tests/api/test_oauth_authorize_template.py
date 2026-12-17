@@ -108,13 +108,24 @@ class TestConsentRedirectHost:
         assert OAUTH_MESSAGES["en"]["loopback_warning_title"] in body
         assert OAUTH_MESSAGES["en"]["loopback_warning_body"] in body
 
-    def test_mixed_client_has_no_loopback_warning(self):
+    def test_mixed_client_warns_for_its_loopback_callback(self):
+        # #3207: the warning follows the requested redirect_uri, not the
+        # client's whole list: this sign-in lands on this computer.
         status, body = _render_consent(
             ["https://claude.ai/api/mcp/auth_callback", "http://localhost:3118/callback"],
             "http://localhost:40000/callback",
         )
         assert status == 200, body[:300]
         assert '<strong class="redirect-host">localhost:40000</strong>' in body
+        assert OAUTH_MESSAGES["en"]["loopback_warning_title"] in body
+
+    def test_mixed_client_has_no_warning_for_its_web_callback(self):
+        status, body = _render_consent(
+            ["https://claude.ai/api/mcp/auth_callback", "http://localhost:3118/callback"],
+            "https://claude.ai/api/mcp/auth_callback",
+        )
+        assert status == 200, body[:300]
+        assert '<strong class="redirect-host">claude.ai</strong>' in body
         assert OAUTH_MESSAGES["en"]["loopback_warning_title"] not in body
 
     def test_japanese_strings(self):
@@ -128,6 +139,57 @@ class TestConsentRedirectHost:
 
     def test_message_keys_match_between_locales(self):
         assert set(OAUTH_MESSAGES["en"]) == set(OAUTH_MESSAGES["ja"])
+
+
+_CURSOR_NATIVE = "cursor://anysphere.cursor-mcp/oauth/callback"
+_CURSOR_WEB = "https://www.cursor.com/agents/mcp/oauth/callback"
+_CURSOR_LOOPBACK = "http://localhost:8787/callback"
+_CURSOR_SET = [_CURSOR_WEB, _CURSOR_LOOPBACK, _CURSOR_NATIVE]
+
+
+class TestConsentCursorNativeCallback:
+    """The consent page for Cursor's ``cursor://`` callback (#3207)."""
+
+    @pytest.mark.parametrize("registered", [[_CURSOR_NATIVE], _CURSOR_SET])
+    def test_names_the_app_scheme_and_warns(self, registered):
+        status, body = _render_consent(registered, _CURSOR_NATIVE)
+        assert status == 200, body[:300]
+        assert '<strong class="redirect-host">cursor://anysphere.cursor-mcp</strong>' in body
+        assert OAUTH_MESSAGES["en"]["loopback_warning_title"] in body
+        assert OAUTH_MESSAGES["en"]["loopback_warning_body"] in body
+
+    def test_loopback_callback_of_the_cursor_client_warns(self):
+        status, body = _render_consent(_CURSOR_SET, _CURSOR_LOOPBACK)
+        assert status == 200, body[:300]
+        assert '<strong class="redirect-host">localhost:8787</strong>' in body
+        assert OAUTH_MESSAGES["en"]["loopback_warning_title"] in body
+
+    def test_web_callback_of_the_cursor_client_does_not_warn(self):
+        status, body = _render_consent(_CURSOR_SET, _CURSOR_WEB)
+        assert status == 200, body[:300]
+        assert '<strong class="redirect-host">www.cursor.com</strong>' in body
+        assert OAUTH_MESSAGES["en"]["loopback_warning_title"] not in body
+
+    def test_japanese_warning(self):
+        status, body = _render_consent([_CURSOR_NATIVE], _CURSOR_NATIVE, "ja")
+        assert status == 200, body[:300]
+        assert OAUTH_MESSAGES["ja"]["loopback_warning_title"] in body
+
+    @pytest.mark.parametrize(
+        "variant",
+        [
+            "cursor://anysphere.cursor-mcp/oauth/callback/",
+            "CURSOR://anysphere.cursor-mcp/oauth/callback",
+            "cursor://anysphere.cursor-mcp/oauth/callback?x=1",
+            "cursor://anysphere.cursor-mcp/oauth/other",
+            "cursor://evil.example/oauth/callback",
+        ],
+    )
+    def test_a_variant_gets_the_error_page(self, variant):
+        response = _consent_response([_CURSOR_NATIVE], variant)
+        assert response.status_code == 400, response.text[:300]
+        assert "location" not in response.headers
+        assert "Authorize</button>" not in response.text
 
 
 class TestOAuthAuthorizeTemplate:
