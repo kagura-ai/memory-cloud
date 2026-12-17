@@ -921,3 +921,32 @@ async def test_the_3218_hints_stay_readable(handlers, google_view, tool):
     assert shorter["code"] == "supersedes_shorter"
     assert "(300 against 1200" in shorter["hint"]
     assert "Was every part that still holds restated?" in shorter["hint"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["remember", "remember_batch", "update_memory"])
+async def test_event_unresolved_keeps_its_next_step_without_a_tool(handlers, google_view, tool):
+    # #3229: the hint's first sentences name no tool, so the next step stays.
+    from services.write_lint import _event_unresolved_hints
+
+    lint = [
+        h.model_dump(exclude_none=True)
+        for details in (
+            {"observed_at": "2026-12-17", "event_phrase": "今度の土曜日"},
+            {"event_phrase": "yesterday"},
+        )
+        for h in _event_unresolved_hints(details)
+    ]
+    body = {"status": "success", "memory_id": "m", "lint": copy.deepcopy(lint)}
+    reply = {"results": [{"index": 0, **body}], "count": 1} if tool == "remember_batch" else body
+    handlers[tool] = (False, reply)
+    args = {"context_id": str(uuid4()), **({"items": []} if tool == "remember_batch" else {})}
+    payload = _payload(await execute_tool_call(tool, args, "u", None))
+    assert _names_a_tool(payload, tool) == set()
+    scrubbed = payload["results"][0]["lint"] if tool == "remember_batch" else payload["lint"]
+    unknown, no_anchor = (entry["hint"] for entry in scrubbed)
+    assert "event_start / event_end (YYYY-MM-DD) in details_patch" in unknown
+    assert "Send observed_at" in no_anchor
+    for hint in (unknown, no_anchor):
+        assert "details_patch merges; details replaces every key." in hint
+        assert ("update_memory()" in hint) is (tool == "update_memory")

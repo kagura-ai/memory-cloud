@@ -204,6 +204,41 @@ def _event_date_hints(summary: str, content: str | None, details: Any) -> list[W
     return []
 
 
+# #3229: how details go back without losing the other keys, in every hint below.
+_DETAILS_MERGE = "details_patch merges; details replaces every key."
+
+
+def _event_unresolved_hints(details: Any) -> list[WriteLintHint]:
+    """``event_unresolved``: the next step for a phrase that did not resolve.
+
+    Fires when the stored details hold an ``event_phrase`` and no
+    ``event_start``, the case the reply marks with ``event_unresolved``
+    (``utils.event_dates.event_write_fields``): ``no_observed_at`` without an
+    ``observed_at`` to count from, else ``unknown_phrase``. The first sentence
+    of each hint names no tool, so the google view keeps it.
+    """
+    from utils.observed_at import observed_at_from_details
+
+    start, _end, phrase = event_dates_from_details(details)
+    if start is not None or phrase is None:
+        return []
+    if observed_at_from_details(details) is None:
+        hint = (
+            f"event_unresolved: no_observed_at. Send observed_at (the day '{phrase}' "
+            "was said, YYYY-MM-DD) to have it counted, or the days as event_start / "
+            f"event_end (YYYY-MM-DD) in details_patch; {_DETAILS_MERGE} "
+            "update_memory() takes either."
+        )
+    else:
+        hint = (
+            f"event_unresolved: unknown_phrase. '{phrase}' is not counted, so "
+            "event_after / event_before cannot find this memory: send its days as "
+            f"event_start / event_end (YYYY-MM-DD) in details_patch; {_DETAILS_MERGE} "
+            "update_memory() takes them."
+        )
+    return [WriteLintHint(code="event_unresolved", hint=hint, subject=phrase)]
+
+
 def _user_fact_type_hints(
     summary: str, memory_type: str | None, details: Any
 ) -> list[WriteLintHint]:
@@ -494,7 +529,8 @@ async def lint_write(
             ``no_tags``.
         content: The content as stored, for ``event_date_mismatch`` (#2752).
         details: The details as stored (``event_phrase``, ``observed_at``,
-            ``event_direction``), for ``event_date_mismatch``; and
+            ``event_direction``), for ``event_date_mismatch`` and
+            ``event_unresolved`` (#3229); and
             ``tool_trigger``, which silences ``user_fact_type``.
         memory_type: The type as written, for ``user_fact_type`` (#3068). Only
             a create passes it; ``update_memory`` lints the row's current state
@@ -517,6 +553,7 @@ async def lint_write(
         # Ahead of the tag hints, so MAX_HINTS cannot cut it.
         hints.extend(_user_fact_type_hints(summary, memory_type, details))
         hints.extend(_event_date_hints(summary, content, details))
+        hints.extend(_event_unresolved_hints(details))  # #3229
 
         tag_list = [t for t in (tags or []) if isinstance(t, str) and t]
         checked = (

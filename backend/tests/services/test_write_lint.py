@@ -1449,3 +1449,90 @@ class TestSupersedesShorter:
 
         for text in ("plain words", "日本語のサマリー", "mixed 日本"):
             assert _summary_length(text)[0] == text_weight(text)
+
+
+# ------------------------------------------------------------ #3229 event_unresolved
+
+SHEARING = "The sheep shearing at the farm is planned for a Saturday this month."
+
+
+async def _unresolved_lint(details, *, turn_kind="ordinary", tags=None):
+    hints = await lint_write(
+        _db_with_vocabulary({"auth": 12}),
+        workspace_id=WS,
+        context_id=CTX,
+        user_id=USER,
+        summary=SHEARING,
+        tags=tags if tags is not None else ["auth"],
+        details=details,
+        turn_kind=turn_kind,
+    )
+    return [h for h in hints if h.code == "event_unresolved"]
+
+
+class TestEventUnresolved:
+    """#3229: the next step next to ``event_unresolved``, as a lint entry."""
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_phrase_says_to_send_the_days_in_details_patch(self):
+        (hint,) = await _unresolved_lint(
+            {"observed_at": "2026-12-17", "event_phrase": "今度の土曜日"}
+        )
+        assert hint.subject == "今度の土曜日"
+        assert "event_unresolved: unknown_phrase" in hint.hint
+        assert "event_start / event_end (YYYY-MM-DD) in details_patch" in hint.hint
+        # How details must be sent so nothing else is lost.
+        assert "details_patch merges; details replaces every key" in hint.hint
+        assert "update_memory()" in hint.hint
+
+    @pytest.mark.asyncio
+    async def test_no_observed_at_says_to_send_observed_at(self):
+        (hint,) = await _unresolved_lint({"event_phrase": "yesterday"})
+        assert hint.subject == "yesterday"
+        assert "event_unresolved: no_observed_at" in hint.hint
+        assert "Send observed_at" in hint.hint
+        assert "details_patch merges; details replaces every key" in hint.hint
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "details",
+        [
+            None,
+            {},
+            {"observed_at": "2024-03-11"},
+            {
+                "observed_at": "2024-03-11",
+                "event_phrase": "last weekend",
+                "event_start": "2024-03-09",
+                "event_end": "2024-03-10",
+            },
+            # An explicit pair kept next to an unresolved phrase: dated, silent.
+            {
+                "observed_at": "2026-12-17",
+                "event_phrase": "今度の土曜日",
+                "event_start": "2026-12-19",
+                "event_end": "2026-12-19",
+            },
+            {"event_start": "2024-03-09"},
+        ],
+    )
+    async def test_silent_when_the_memory_has_its_days_or_no_phrase(self, details):
+        assert await _unresolved_lint(details) == []
+
+    @pytest.mark.asyncio
+    async def test_a_stored_turn_gets_none(self):
+        assert await _unresolved_lint({"event_phrase": "yesterday"}, turn_kind="turn") == []
+
+    @pytest.mark.asyncio
+    async def test_it_comes_before_the_tag_hints_so_the_cap_cannot_cut_it(self):
+        hints = await lint_write(
+            _db_with_vocabulary({f"tag{i}": 5 for i in range(10)}),
+            workspace_id=WS,
+            context_id=CTX,
+            user_id=USER,
+            summary="short",
+            tags=[f"Tag{i}" for i in range(10)],
+            details={"event_phrase": "yesterday"},
+        )
+        assert len(hints) == MAX_HINTS
+        assert "event_unresolved" in [h.code for h in hints]

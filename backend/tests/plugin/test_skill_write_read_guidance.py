@@ -484,7 +484,7 @@ RELATIVE_DATE_RULES = (
     "a pair is kept when the phrase does not resolve and replaced when it does, so when "
     "unsure send it",
     "A write answered `event_unresolved: unknown_phrase` without a pair stored no event "
-    "dates: re-send the details with them through `update_memory`.",
+    "dates: send them in `details_patch` through `update_memory` (`details` replaces every key; for `no_observed_at`, send `observed_at`).",
     "topic `remember.observed_at`",
     "In a `remember_batch` the summaries are written before any response exists: "
     "keep the phrase as stated and add no date; the row carries the resolved days.",
@@ -514,8 +514,10 @@ GUIDE_RELATIVE_DATE_RULES = (
     "resolves only these English and Japanese phrases:",
     "先週の土曜日 (that day in the previous Mon-Sun week; 'last Saturday' is the most recent one)",
     "With a relative phrase pass observed_at as a date alone",
-    "A write answered event_unresolved: unknown_phrase stored no event dates: re-send "
-    "its details with event_start / event_end through update_memory",
+    "A write answered event_unresolved: unknown_phrase stored no event dates: send "
+    "event_start / event_end in details_patch through update_memory",
+    # #3229: how details go back without losing the other keys.
+    "details_patch merges into the stored details; details replaces them whole",
     "tonight, this morning / afternoon / evening, last night, the day after tomorrow / "
     "before yesterday, N days / weeks / months / years ago",
     "this <weekday> (in observed_at's week), next <weekday> (in the week after)",
