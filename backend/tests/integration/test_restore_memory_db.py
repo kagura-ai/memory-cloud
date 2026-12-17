@@ -810,7 +810,14 @@ async def test_a_session_rollback_first_then_restore_is_a_no_op(world: World) ->
 # ------------------------------------------------- MCP: the context (#3216)
 
 
-async def _mcp(world: World, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+async def _mcp(
+    world: World,
+    tool: str,
+    args: dict[str, Any],
+    *,
+    user: str | None = None,
+    session_ws: UUID | None = None,
+) -> dict[str, Any]:
     import json
 
     from mcp_server.tools import execute_tool_call
@@ -823,7 +830,7 @@ async def _mcp(world: World, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         patch("db.base.get_db", new=_db),
         patch("mcp_server.tools._check_rate_limit", AsyncMock(return_value=(True, 0, 1000))),
     ):
-        result = await execute_tool_call(tool, args, world.member, world.ws)
+        result = await execute_tool_call(tool, args, user or world.member, session_ws or world.ws)
     return json.loads(result[0].text)
 
 
@@ -858,6 +865,108 @@ async def test_mcp_restore_finds_a_memory_forget_deleted_in_another_context(
     assert restored["context_name"] == name
     row = await _row(world, mid)
     assert row is not None and row.deleted_at is None and row.context_id == world.ctx_b
+
+
+# ------------------------- MCP: the session workspace is not the target (#3216)
+
+
+async def _second_context(w: World) -> UUID:
+    """A shared context of the owner's in W2."""
+    async with _session(w) as s:
+        ctx = Context(
+            id=uuid4(), workspace_id=w.ws2, name=f"w2-{uuid4().hex[:6]}", created_by=w.owner
+        )
+        s.add(ctx)
+        await s.commit()
+    return ctx.id
+
+
+async def _restore_without_a_context_from(w: World, session_ws: UUID, mid: UUID) -> dict:
+    return await _mcp(
+        w, "restore_memory", {"memory_id": str(mid)}, user=w.owner, session_ws=session_ws
+    )
+
+
+async def test_mcp_restore_from_a_capacity_locked_session_workspace(world: World) -> None:
+    """The dispatcher checks a call without a target on the session workspace;
+    restore_memory's memory id is its target, so a locked session workspace
+    does not refuse a memory of an active one. A memory of the locked
+    workspace is still refused, by the service, after authorization."""
+    from models.auth import ENTITLEMENT_SOURCE_EXTERNAL_BILLING
+    from services.capacity_lock import capacity_lock_state
+
+    c2 = await _second_context(world)
+    async with _session(world) as s:
+        await s.execute(
+            update(Workspace)
+            .where(Workspace.id == world.ws2)
+            .values(plan_name="free", entitlement_source=ENTITLEMENT_SOURCE_EXTERNAL_BILLING)
+        )
+        await s.commit()
+    await _memory(world, world.owner, c2, workspace_id=world.ws2)  # 1 live > limit 0
+    elsewhere = await _memory(world, world.owner, world.ctx_b)
+    in_locked = await _memory(world, world.owner, c2, workspace_id=world.ws2)
+    await _forget(world, world.owner, elsewhere)
+    await _forget(world, world.owner, in_locked)
+
+    real_limit = Workspace.effective_memory_limit
+    locked_ws = world.ws2
+    small = property(lambda ws: 0 if ws.id == locked_ws else real_limit.fget(ws))
+    invalidate_capacity_candidate_cache()
+    with patch.object(Workspace, "effective_memory_limit", small):
+        async with _session(world) as s:
+            row = await s.get(Workspace, world.ws2)
+            assert await capacity_lock_state(s, row) is not None
+        restored = await _restore_without_a_context_from(world, world.ws2, elsewhere)
+        refused = await _restore_without_a_context_from(world, world.ws2, in_locked)
+    assert restored["status"] == "success" and restored["restored"] is True, restored
+    assert restored["context_id"] == str(world.ctx_b)
+    assert (await _row(world, elsewhere)).deleted_at is None
+    assert refused["error"] == "capacity_locked", refused
+    assert (await _row(world, in_locked)).deleted_at is not None
+
+
+async def test_mcp_restore_from_a_slot_suspended_session_workspace(world: World) -> None:
+    """The same for a slot-suspended session workspace: a memory of an
+    active workspace comes back, one of the suspended workspace does not."""
+    from models.workspace_slots import WorkspaceSlotSuspension
+
+    c2 = await _second_context(world)
+    elsewhere = await _memory(world, world.owner, world.ctx_b)
+    in_suspended = await _memory(world, world.owner, c2, workspace_id=world.ws2)
+    await _forget(world, world.owner, elsewhere)
+    await _forget(world, world.owner, in_suspended)
+    async with _session(world) as s:
+        s.add(
+            WorkspaceSlotSuspension(
+                workspace_id=world.ws2,
+                owner_user_id=world.owner,
+                cause="billing_snapshot",
+                suspended_at=utcnow(),
+            )
+        )
+        await s.commit()
+    try:
+        with patch("services.workspace_slots.workspace_slot_mode", return_value="enforce"):
+            target_less = await _mcp(
+                world, "restore_memory", {}, user=world.owner, session_ws=world.ws2
+            )
+            restored = await _restore_without_a_context_from(world, world.ws2, elsewhere)
+            refused = await _restore_without_a_context_from(world, world.ws2, in_suspended)
+    finally:
+        async with _session(world) as s:
+            await s.execute(
+                delete(WorkspaceSlotSuspension).where(
+                    WorkspaceSlotSuspension.workspace_id == world.ws2
+                )
+            )
+            await s.commit()
+    assert target_less["error"] == "workspace_suspended", target_less
+    assert restored["status"] == "success" and restored["restored"] is True, restored
+    assert (await _row(world, elsewhere)).deleted_at is None
+    # The service's slot refusal: the uniform not-found, no hint of the row.
+    assert refused["error"] == "memory_not_found", refused
+    assert (await _row(world, in_suspended)).deleted_at is not None
 
 
 # ------------------------------------------------- the change log (#3216)

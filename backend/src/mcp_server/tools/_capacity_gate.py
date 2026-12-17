@@ -290,6 +290,12 @@ _WORKSPACE_ARGS = ("workspace_id",)
 _FILE_ARGS = ("file_id",)
 # A Sleep report: the handler resolves the report's context.
 _REPORT_ARGS = ("report_id",)
+# Tools whose memory id is their target (#3216): restore_memory without a
+# context_id restores the memory in its own context, and its service checks
+# that workspace's lock and slot after authorization. Other tools take a
+# memory id inside a context they resolve, so for them it names no target.
+_MEMORY_TARGET_TOOLS: frozenset[str] = frozenset({"restore_memory"})
+_MEMORY_ARGS = ("memory_id",)
 
 
 def _uuid(value: object) -> UUID | None:
@@ -317,11 +323,16 @@ def _argument_targets(args: dict[str, Any]) -> tuple[set[UUID], UUID | None, UUI
     return _target_context_ids(args), _uuid(args.get("workspace_id")), _uuid(args.get("file_id"))
 
 
-def names_a_target(args: dict[str, Any]) -> bool:
-    """Whether a tool call names its target (a context, a workspace, a file or
-    a report): the target's own resolver then gates it, not the dispatcher."""
+def names_a_target(tool_name: str, args: dict[str, Any]) -> bool:
+    """Whether a tool call names its target (a context, a workspace, a file,
+    a report, or restore_memory's memory): the target's own resolver or
+    service then gates it, not the dispatcher."""
     context_ids, workspace_arg, file_id = _argument_targets(args)
     if any(_uuid(args.get(key)) is not None for key in _REPORT_ARGS):
+        return True
+    if tool_name in _MEMORY_TARGET_TOOLS and any(
+        _uuid(args.get(key)) is not None for key in _MEMORY_ARGS
+    ):
         return True
     return bool(context_ids) or workspace_arg is not None or file_id is not None
 
@@ -356,7 +367,7 @@ async def capacity_lock_refusal(
     """
     if tool_name not in CAPACITY_LOCK_BLOCKED_TOOLS:
         return None
-    if tool_name not in CAPACITY_LOCK_DISPATCHER_ONLY_TOOLS and names_a_target(args):
+    if tool_name not in CAPACITY_LOCK_DISPATCHER_ONLY_TOOLS and names_a_target(tool_name, args):
         return None
     # #3000: an unbound create_context picks its workspace in the handler; the
     # service checks the lock there after authorization.

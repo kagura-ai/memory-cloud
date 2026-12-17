@@ -205,6 +205,42 @@ class TestTheDispatcher:
         assert opened == []
 
     @pytest.mark.asyncio
+    async def test_restore_memory_by_memory_id_is_left_to_the_service(self) -> None:
+        """#3216: restore_memory without context_id restores the memory where
+        it lives; its service checks that workspace after authorization, so a
+        locked session workspace must not refuse it here."""
+
+        opened = []
+
+        def _get_db():
+            # The gate fails open on an error, so record the call as well.
+            opened.append(True)
+            raise AssertionError("no session for a memory id restore_memory resolves")
+
+        with patch("db.base.get_db", _get_db):
+            args = {"memory_id": str(uuid4())}
+            assert await gate.capacity_lock_refusal("restore_memory", args, uuid4()) is None
+        assert opened == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("args", [{}, {"memory_id": "not-a-uuid"}])
+    async def test_restore_memory_without_a_memory_id_checks_the_session(self, args) -> None:
+        ws = uuid4()
+        with _patch_db(_fake_db([_ws(ws)])), _locked_state():
+            refusal = await gate.capacity_lock_refusal("restore_memory", args, ws)
+        assert refusal is not None and _payload(refusal)["error"] == "capacity_locked"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", ["update_memory", "reference", "feedback"])
+    async def test_a_memory_id_names_a_target_only_for_restore_memory(self, tool) -> None:
+        """Other tools take memory_id inside a context they resolve; a memory
+        id alone is no target for them."""
+        ws = uuid4()
+        with _patch_db(_fake_db([_ws(ws)])), _locked_state():
+            refusal = await gate.capacity_lock_refusal(tool, {"memory_id": str(uuid4())}, ws)
+        assert refusal is not None and _payload(refusal)["error"] == "capacity_locked"
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("locked_ws", [True, False])
     async def test_the_session_generator_is_closed_on_every_path(self, locked_ws) -> None:
         """Refusal (raise) and pass (return) both release the session at once."""
@@ -316,6 +352,18 @@ class TestArgumentNames:
             for prop in d["inputSchema"].get("properties", {}):
                 if prop.endswith(("context_id", "context_ids")):
                     assert prop in known, (d["name"], prop)
+
+    def test_a_memory_id_target_tool_is_service_gated_and_takes_the_argument(self) -> None:
+        """A memory id skips both dispatcher gates, so the service must check
+        the memory's own workspace (lock and slot) after authorization."""
+        from mcp_server.tools._definitions import get_tool_definitions
+
+        props = {
+            d["name"]: set(d["inputSchema"].get("properties", {})) for d in get_tool_definitions()
+        }
+        assert gate._MEMORY_TARGET_TOOLS <= gate.CAPACITY_LOCK_SERVICE_GATED_TOOLS
+        for tool in gate._MEMORY_TARGET_TOOLS:
+            assert set(gate._MEMORY_ARGS) <= props[tool], tool
 
     def test_edge_endpoints_are_memory_ids_not_contexts(self) -> None:
         ctx = uuid4()

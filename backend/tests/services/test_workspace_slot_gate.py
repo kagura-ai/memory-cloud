@@ -249,6 +249,45 @@ async def test_the_dispatcher_leaves_named_targets_and_the_manuals_alone() -> No
 
 
 @pytest.mark.asyncio
+async def test_restore_memory_by_memory_id_is_left_to_the_service() -> None:
+    """#3216: restore_memory without context_id restores where the memory
+    lives; the service checks that workspace's slot after authorization."""
+    from mcp_server.tools._slot_gate import slot_suspension_refusal
+
+    with _mode("enforce"), patch("db.base.get_db") as get_db:
+        args = {"memory_id": str(uuid4())}
+        assert await slot_suspension_refusal("restore_memory", args, OWNER, uuid4()) is None
+    get_db.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("restore_memory", {}),
+        ("restore_memory", {"memory_id": "not-a-uuid"}),
+        ("update_memory", {"memory_id": str(uuid4())}),
+    ],
+)
+async def test_a_memory_id_alone_is_no_target_for_other_calls(tool, args) -> None:
+    from mcp_server.tools._slot_gate import slot_suspension_refusal
+
+    suspended = WorkspaceSlotSuspendedError.for_outsider()
+    with (
+        _mode("enforce"),
+        patch("services.workspace_slot_gate.ensure_slot_active", AsyncMock(side_effect=suspended)),
+        patch("db.base.get_db", lambda: _one_db()),
+    ):
+        refusal = await slot_suspension_refusal(tool, args, OWNER, uuid4())
+    assert refusal is not None
+    assert json.loads(refusal[0].text)["error"] == "workspace_suspended"
+
+
+async def _one_db():
+    yield _db()
+
+
+@pytest.mark.asyncio
 async def test_the_dispatcher_fails_closed() -> None:
     from mcp_server.tools._slot_gate import slot_suspension_refusal
 
