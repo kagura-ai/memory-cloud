@@ -212,6 +212,8 @@ The **kagura-memory** Claude Code plugin adds session skills and tool-guardrail 
 
 Cursor reads the same `mcpServers` shape as Claude Code. Add the snippet above to your Cursor settings file (Settings → MCP), then restart Cursor.
 
+Cursor can sign in with OAuth instead of an API key: keep only `"url"` in the entry (no `headers`) and approve access in the browser on first connect. The callbacks KMC accepts for Cursor are listed in [MCP Client Setup](mcp-clients.md#cursor).
+
 ### ChatGPT (Custom Connectors)
 
 For hosted Kagura AI, install the [released Kagura Memory Cloud plugin](https://chatgpt.com/plugins/plugin_asdk_app_6adacc9eaf5481919a85fad2aaa7aade) and sign in to your Kagura account. The custom connection below is for your own Memory Cloud deployment.

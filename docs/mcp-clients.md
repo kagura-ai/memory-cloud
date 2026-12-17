@@ -244,6 +244,18 @@ ChatGPT web (and ChatGPT Work on the web) runs no client-side hooks, so [tool gu
 
 Who writes what you see: a context editor or above, with a user credential (an agent-bound key cannot author a guardrail). The digest reaches **every** conversation of the connector, and a connector configured with one shared API key serves that key's digest to every user of the connector. Use `?guardrails=<context_id>` only for a context whose editor list you control; for a shared workspace context prefer the per-session `get_context_info.guardrails` lane. Preview exactly what a credential receives with `GET /api/v1/memory/guardrails/digest?context_id=<uuid>&target=instructions` ([API Reference](api-reference.md#get-apiv1memoryguardrailsdigest)); the full rules are in [MCP Tools › Server instructions](mcp-tools.md#server-instructions).
 
+## Cursor
+
+Cursor signs in with OAuth on first connect: add the `/mcp` URL as an `mcpServers` entry with only `"url"` (no `headers`), and approve access in the browser when Cursor opens the Kagura sign-in. An API key works too ([Getting Started](getting-started.md#cursor)).
+
+Cursor registers itself (Dynamic Client Registration). Of the callbacks it sends, KMC keeps:
+
+- `https://www.cursor.com/agents/mcp/oauth/callback` and `https://www.cursor.com/bot/mcp/oauth/callback` (a host under `cursor.com` or `cursor.sh`);
+- `http://localhost:8787/callback` and `http://127.0.0.1:8787/callback`, accepted for the "Cursor" client name;
+- `cursor://anysphere.cursor-mcp/oauth/callback`, exactly as written. Cursor desktop uses this native callback on older installs and when its loopback listener cannot start. Any other `cursor://` URI (a trailing slash, another host or path, a query, fragment or case variant) and every other custom scheme is dropped.
+
+When the sign-in returns to the loopback or the `cursor://` callback, the consent page names the target (`localhost:8787`, `cursor://anysphere.cursor-mcp`) and warns that the app runs on your computer, so its name is not verified. For `cursor://` the browser asks before it opens Cursor.
+
 ## Gemini (custom MCP connector)
 
 Gemini's custom MCP connector needs the server URL only:
@@ -270,7 +282,7 @@ Gemini registers redirect URIs on Google's three OAuth redirector hosts (`oauth-
 2. Add that URL as a remote MCP server (connector) in Grok or Grok Bot.
 3. Sign in to Kagura and approve access when prompted.
 
-Grok and Grok Bot register themselves (Dynamic Client Registration) with the OAuth client metadata Cursor publishes (`client_name` "Cursor"), so the registered app is listed as Cursor. Of the callbacks they send, KMC keeps the two `https://www.cursor.com/…/mcp/oauth/callback` URIs, the two loopback `http://localhost:8787/callback` / `http://127.0.0.1:8787/callback` URIs (allowed for the "Cursor" client name), and `https://grok.com/connectors-oauth-exchange-code/` exactly as written, trailing slash included; any other grok.com URI (another path, no trailing slash, a query or fragment, `http`, another host or a case variant) is dropped. Like Claude Chat and ChatGPT, Grok needs a public URL: its servers exchange the code at the token endpoint.
+Grok and Grok Bot register themselves (Dynamic Client Registration) with the OAuth client metadata Cursor publishes (`client_name` "Cursor"), so the registered app is listed as Cursor. Of the callbacks they send, KMC keeps the Cursor ones ([Cursor](#cursor)) and `https://grok.com/connectors-oauth-exchange-code/` exactly as written, trailing slash included; any other grok.com URI (another path, no trailing slash, a query or fragment, `http`, another host or a case variant) is dropped. Like Claude Chat and ChatGPT, Grok needs a public URL: its servers exchange the code at the token endpoint.
 
 ## Google connected apps
 

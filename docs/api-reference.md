@@ -1792,7 +1792,11 @@ written as is or percent-encoded; no `..`, query, fragment or params), or (Muse)
 [#2487](https://github.com/kagura-ai/memory-cloud/issues/2487)), or (Grok)
 it is `https://grok.com/connectors-oauth-exchange-code/` exactly, as written,
 trailing slash included
-([#2779](https://github.com/kagura-ai/memory-cloud/issues/2779)), or (Google
+([#2779](https://github.com/kagura-ai/memory-cloud/issues/2779)), or (Cursor's
+native callback) it is `cursor://anysphere.cursor-mcp/oauth/callback` exactly,
+as written, never through `client_name` or loopback, the only non-http(s)
+redirect URI registration accepts
+([#3207](https://github.com/kagura-ai/memory-cloud/issues/3207)), or (Google
 connected apps) it is listed in `GOOGLE_CONNECTED_APPS_REDIRECT_URIS`, as
 written ([#2773](https://github.com/kagura-ai/memory-cloud/issues/2773)). A
 registration gets the provider `google_connected_apps` only when every entry
