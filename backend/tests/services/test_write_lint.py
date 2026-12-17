@@ -1284,3 +1284,118 @@ class TestConversationWrites:
         import services.write_lint as write_lint
 
         assert not hasattr(write_lint, "store_turns_off_hint")
+
+
+# ------------------------------------------------- #3218: observed_at offset
+
+
+class TestObservedAtOffset:
+    """``observed_at_no_offset``: a time without an offset is read as UTC."""
+
+    @pytest.mark.parametrize(
+        ("raw", "stored"),
+        [
+            ("2026-12-16T21:00:00", "2026-12-16T21:00:00Z"),
+            ("2026-12-16T21:00:00.250", "2026-12-16T21:00:00Z"),
+            (" 2026-12-16T08:30:00 ", "2026-12-16T08:30:00Z"),
+        ],
+    )
+    def test_a_time_without_an_offset_fires(self, raw, stored):
+        from services.write_lint import observed_at_offset_hints
+
+        hints = observed_at_offset_hints(raw)
+        assert [h.code for h in hints] == ["observed_at_no_offset"]
+        assert hints[0].subject == stored
+        assert f"stored as {stored}" in hints[0].hint
+        assert "+09:00" in hints[0].hint
+        assert "update_memory(observed_at=...)" in hints[0].hint
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "2026-12-16T21:00:00Z",
+            "2026-12-16T21:00:00+09:00",
+            "2026-12-16T21:00:00.5-05:00",
+            "2026-12-16",
+            "not a date",
+            "2026-13-40T25:00:00",
+            "",
+            None,
+            1234,
+            True,
+        ],
+    )
+    def test_anything_else_is_silent(self, raw):
+        from services.write_lint import observed_at_offset_hints
+
+        assert observed_at_offset_hints(raw) == []
+
+    def test_the_utils_predicate(self):
+        from utils.observed_at import lacks_offset
+
+        assert lacks_offset("2026-12-16T21:00:00") is True
+        assert lacks_offset("2026-12-16T21:00:00Z") is False
+        assert lacks_offset("2026-12-16T21:00:00+09:00") is False
+        assert lacks_offset("2026-12-16") is False
+        assert lacks_offset(None) is False
+
+
+# ---------------------------------------------- #3218: a shorter supersedes
+
+
+class TestSupersedesShorter:
+    """``supersedes_shorter``: the new text is under half the replaced one's."""
+
+    def test_the_constants(self):
+        from services.write_lint import SUPERSEDES_MIN_OLD_LENGTH, SUPERSEDES_SHORTER_RATIO
+
+        assert SUPERSEDES_SHORTER_RATIO == 0.5
+        assert SUPERSEDES_MIN_OLD_LENGTH == 400
+
+    def test_just_under_half_fires_with_numbers_only(self):
+        from services.write_lint import supersedes_shorter_hints
+
+        old_id = uuid4()
+        old = "secret-old-fact " * 75  # 1200 chars
+        hints = supersedes_shorter_hints(old_id, old, "n" * 599)
+        assert [h.code for h in hints] == ["supersedes_shorter"]
+        assert hints[0].subject == str(old_id)
+        assert "(599 against 1200, CJK characters counted as two)" in hints[0].hint
+        assert "update_memory()" in hints[0].hint
+        assert "secret-old-fact" not in hints[0].hint
+
+    def test_exactly_half_is_silent(self):
+        from services.write_lint import supersedes_shorter_hints
+
+        assert supersedes_shorter_hints(uuid4(), "o" * 1200, "n" * 600) == []
+
+    def test_an_old_text_under_the_minimum_is_silent(self):
+        from services.write_lint import supersedes_shorter_hints
+
+        assert supersedes_shorter_hints(uuid4(), "o" * 399, "n" * 10) == []
+        assert len(supersedes_shorter_hints(uuid4(), "o" * 400, "n" * 199)) == 1
+
+    def test_cjk_counts_as_two_on_both_sides(self):
+        from services.write_lint import supersedes_shorter_hints, text_weight
+
+        assert text_weight("abc") == 3
+        assert text_weight("日本語") == 6
+        assert text_weight("") == 0
+        # 250 kanji weigh 500: over the minimum, and 240 Latin letters are under half.
+        assert len(supersedes_shorter_hints(uuid4(), "語" * 250, "n" * 249)) == 1
+        assert supersedes_shorter_hints(uuid4(), "語" * 250, "n" * 250) == []
+        # A Japanese restatement of an English text is not "shorter" by count.
+        assert supersedes_shorter_hints(uuid4(), "o" * 1000, "語" * 250) == []
+
+    @pytest.mark.parametrize("bad", [None, 12, ["x"]])
+    def test_non_text_is_silent(self, bad):
+        from services.write_lint import supersedes_shorter_hints
+
+        assert supersedes_shorter_hints(uuid4(), bad, "n") == []
+        assert supersedes_shorter_hints(uuid4(), "o" * 1000, bad) == []
+
+    def test_the_summary_length_rule_uses_the_same_weight(self):
+        from services.write_lint import _summary_length, text_weight
+
+        for text in ("plain words", "日本語のサマリー", "mixed 日本"):
+            assert _summary_length(text)[0] == text_weight(text)

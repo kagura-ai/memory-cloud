@@ -847,3 +847,28 @@ async def test_core_recall_still_learns(monkeypatch, core_view):
         await handle_recall({"query": "q", "context_id": str(uuid4())}, "u", uuid4())
     assert seen["learning"] is True
     assert seen["list_hint"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["remember", "update_memory"])
+async def test_the_3218_hints_stay_readable(handlers, google_view, tool):
+    """#3218: both hints name a call; the filter leaves a sentence that still reads."""
+    from services.write_lint import observed_at_offset_hints, supersedes_shorter_hints
+
+    lint = [
+        h.model_dump(exclude_none=True)
+        for h in (
+            *observed_at_offset_hints("2026-12-16T21:00:00"),
+            *supersedes_shorter_hints("m0", "o" * 1200, "n" * 300),
+        )
+    ]
+    handlers[tool] = (False, {"status": "success", "memory_id": "m", "lint": copy.deepcopy(lint)})
+    payload = _payload(await execute_tool_call(tool, {"context_id": str(uuid4())}, "u", None))
+    assert _names_a_tool(payload, tool) == set()
+    offset, shorter = payload["lint"]
+    assert offset["code"] == "observed_at_no_offset"
+    assert offset["subject"] == "2026-12-16T21:00:00Z"
+    assert "read as UTC" in offset["hint"] and "+09:00" in offset["hint"]
+    assert shorter["code"] == "supersedes_shorter"
+    assert "(300 against 1200" in shorter["hint"]
+    assert "Was every part that still holds restated?" in shorter["hint"]

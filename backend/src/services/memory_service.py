@@ -126,6 +126,7 @@ from services.reranker_service import RERANK_UNSCORED_KEY
 from services.search_service import KEYWORD_FLOOR_KEY, SearchService, keyword_floor_order
 from services.supersede_dismissal import RESURFACE_SIMILARITY_DELTA, unconditional_tombstone
 from services.supersede_fold import fold_linked_versions, fold_links, fold_nodes
+from services.write_lint import log_hints, observed_at_offset_hints, supersedes_shorter_hints
 from services.write_provenance import current_provenance
 from utils.datetime import to_naive_utc, to_utc_iso, utcnow
 from utils.event_dates import (
@@ -630,7 +631,9 @@ class _PreparedRemember:
     user_id: str
     workspace_id_str: str
     context_id_str: str
-    tag_hints: list[WriteLintHint]
+    # Hints known before the commit: the tags_normalize mapping and #3218
+    # observed_at_no_offset; a bare batch response carries them too.
+    write_hints: list[WriteLintHint]
     embedding_scheduled: bool = False
     # #3091: services.turn_store.item_turn_kind of the write ("ordinary" or
     # "turn"; "off" and "paused" are refused in preparation, #3104).
@@ -1129,6 +1132,11 @@ class MemoryService:
                 else "event_phrase"
             )
             raise ValueError(f"invalid details.{key}: {exc}") from exc
+
+    @staticmethod
+    def _sent_observed_at(details: Any) -> Any:
+        """The ``observed_at`` a write's details carry before normalisation (#3218)."""
+        return details.get("observed_at") if isinstance(details, dict) else None
 
     @staticmethod
     def _fold_observed_at(
@@ -1795,7 +1803,8 @@ class MemoryService:
         # ride the Qdrant-replicated context JSONB.
         request.details = self._apply_location(request.details)
         # WHEN axis (#2330): validate/normalize details.observed_at (orthogonal
-        # gate, any type).
+        # gate, any type). #3218: the value as sent, for the offset lint.
+        sent_observed_at = self._sent_observed_at(request.details)
         request.details = self._apply_observed_at(request.details)
         # A relative event date stated in the material (details.event_phrase)
         # is resolved from that observed_at into event_start / event_end.
@@ -1821,6 +1830,14 @@ class MemoryService:
                 user_id=user_id,
                 canonical=tag_canonical,
             )
+        write_hints = tag_hints + (
+            [] if turn_kind == "turn" else observed_at_offset_hints(sent_observed_at)
+        )
+        log_hints(
+            [h for h in write_hints if h.code == "observed_at_no_offset"],
+            context_id=context_id_str,
+            memory_id=memory_id,
+        )
 
         # Create memory entity first with pending status
         memory = Memory(
@@ -1880,7 +1897,7 @@ class MemoryService:
             user_id=user_id,
             workspace_id_str=workspace_id_str,
             context_id_str=context_id_str,
-            tag_hints=tag_hints,
+            write_hints=write_hints,
             turn_kind=turn_kind,
         )
 
@@ -1945,7 +1962,7 @@ class MemoryService:
                 pinned=memory.is_pinned,
                 tool_triggered=self._carries_tool_trigger(memory.details),
             ),
-            lint=prepared.tag_hints
+            lint=prepared.write_hints
             + await self._lint_write(
                 workspace_id=UUID(workspace_id_str),
                 context_id=UUID(context_id_str),
@@ -1958,10 +1975,10 @@ class MemoryService:
                 memory_type=request.type,  # #3068: user_fact_type
                 turn_kind=prepared.turn_kind,  # #3091
             )
-            # #3210: what still reads as current for the fact just replaced.
+            # #3218 / #3210: about the fact just replaced.
             + (
-                await self._supersede_sibling_hints(
-                    memory_id=memory_id,
+                await self._supersede_hints(
+                    memory=memory,
                     superseded_id=superseded_id,
                     user_id=user_id,
                     workspace_id=UUID(workspace_id_str),
@@ -2225,8 +2242,8 @@ class MemoryService:
 
     @staticmethod
     def _bare_lint(prepared: _PreparedRemember) -> list[WriteLintHint]:
-        """The lint a bare response still carries: the tag mapping."""
-        return list(prepared.tag_hints)
+        """The lint a bare response still carries: what was known before the commit."""
+        return list(prepared.write_hints)
 
     async def _refuse_duplicate(
         self,
@@ -2538,6 +2555,14 @@ class MemoryService:
         request.details = self._fold_observed_at(
             request.details, memory.details, request.observed_at
         )
+        # #3218: judged on what this call sent (a stored value is a date or Z,
+        # so a details write that re-sends it stays silent).
+        offset_hints = (
+            []
+            if memory.source == TURN_SOURCE
+            else observed_at_offset_hints(self._sent_observed_at(request.details))
+        )
+        log_hints(offset_hints, context_id=memory.context_id, memory_id=memory.id)
 
         # Tool guardrails: any edit of a guardrail row, or a details write that
         # adds / changes / removes tool_trigger, needs context EDITOR or above
@@ -2655,6 +2680,7 @@ class MemoryService:
             re_embedded=needs_reembed,
             dismissed=dismissed_target,
             lint_checked_tags=added_tags,
+            extra_lint=offset_hints,
         )
 
     async def _in_place_updated(
@@ -2666,12 +2692,14 @@ class MemoryService:
         dismissed: UUID | None = None,
         superseded: UUID | None = None,
         lint_checked_tags: list[str] | None = None,
+        extra_lint: list[WriteLintHint] | None = None,
     ) -> UpdateMemoryResponse:
         """The committed in-place update's audit event and response.
 
         Shared by the edit path and the #2308 acceptance, so the two cannot
         drift in what they audit or return. ``lint_checked_tags`` narrows the
-        tag lint to the tags a call added (None: every tag).
+        tag lint to the tags a call added (None: every tag). ``extra_lint``
+        goes first: hints about what the call sent (#3218).
         """
         await self._audit_update(memory, user_id)
 
@@ -2693,7 +2721,8 @@ class MemoryService:
             # #1502: lint the memory's CURRENT state, not the patch — a partial
             # update leaves fields untouched, and what matters for recall is
             # what the memory now says.
-            lint=await self._lint_write(
+            lint=list(extra_lint or [])
+            + await self._lint_write(
                 workspace_id=memory.workspace_id,
                 context_id=memory.context_id,
                 user_id=user_id,
@@ -4780,11 +4809,62 @@ class MemoryService:
             # Best-effort: do not raise — memory creation already succeeded
             return None
 
+    async def _supersede_hints(
+        self,
+        *,
+        memory: Memory,
+        superseded_id: UUID,
+        user_id: str,
+        workspace_id: UUID,
+        context_id: UUID,
+    ) -> list[WriteLintHint]:
+        """The lint about the memory a ``supersedes`` write replaced.
+
+        Loads the replaced row once for both rules: ``supersedes_shorter``
+        (#3218, only when the agent binding lets the caller see the row) and
+        ``supersede_sibling`` (#3210). ``superseded_id`` passed the own-memory,
+        same-context, live check of ``_create_declared_links``, so the length
+        is never about a memory the caller may not read. Each rule fails open
+        on its own: a failed lookup drops its entries, never the write.
+        """
+        from services.agent_binding_service import filter_memory_rows_by_binding
+
+        replaced: Memory | None = None
+        hints: list[WriteLintHint] = []
+        try:
+            async with self.db.begin_nested():
+                replaced = (
+                    await self.db.execute(select(Memory).where(Memory.id == superseded_id))
+                ).scalar_one_or_none()
+                if replaced is not None:
+                    seen, _denied = await filter_memory_rows_by_binding(
+                        self.db, [replaced], operation=None, user_id=user_id
+                    )
+                    if seen:
+                        hints = supersedes_shorter_hints(
+                            superseded_id,
+                            f"{replaced.summary or ''}{replaced.content or ''}",
+                            f"{memory.summary or ''}{memory.content or ''}",
+                        )
+        except Exception as e:
+            logger.warning("supersede_hint_lookup_failed", memory_id=str(memory.id), error=str(e))
+            replaced, hints = None, []
+        log_hints(hints, context_id=context_id, memory_id=memory.id)
+        return hints + await self._supersede_sibling_hints(
+            memory_id=memory.id,
+            superseded_id=superseded_id,
+            replaced=replaced,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            context_id=context_id,
+        )
+
     async def _supersede_sibling_hints(
         self,
         *,
         memory_id: UUID,
         superseded_id: UUID,
+        replaced: Memory | None,
         user_id: str,
         workspace_id: UUID,
         context_id: UUID,
@@ -4820,6 +4900,9 @@ class MemoryService:
         filter holds them. A paraphrase still being embedded has no suggestion
         yet and is missed; the read side reports it later.
 
+        ``replaced`` is X as :meth:`_supersede_hints` loaded it (None when that
+        lookup failed: X's own suggestion is then not followed).
+
         Fail-open in a savepoint: the memory is stored either way, so a failed
         lookup returns no entries.
         """
@@ -4831,9 +4914,6 @@ class MemoryService:
 
         try:
             async with self.db.begin_nested():
-                replaced = (
-                    await self.db.execute(select(Memory).where(Memory.id == superseded_id))
-                ).scalar_one_or_none()
                 restated = (
                     await self._resolve_supersede_candidates(
                         {superseded_id: replaced}, user_id=user_id, operation="remember"
