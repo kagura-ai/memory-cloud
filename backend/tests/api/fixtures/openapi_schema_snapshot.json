@@ -12970,6 +12970,54 @@
         ],
         "type": "object"
       },
+      "RestoreMemoryResponse": {
+        "properties": {
+          "context_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "edges_restored": {
+            "default": false,
+            "type": "boolean"
+          },
+          "embedding_status": {
+            "type": "string"
+          },
+          "memory_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "restored": {
+            "type": "boolean"
+          },
+          "status": {
+            "default": "success",
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "context_id",
+          "embedding_status",
+          "memory_id",
+          "note",
+          "restored",
+          "version"
+        ],
+        "type": "object"
+      },
       "RevokeGrant": {
         "properties": {
           "name": {
@@ -33225,6 +33273,60 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReferenceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "memory"
+        ]
+      }
+    },
+    "/api/v1/memory/{memory_id}/restore": {
+      "post": {
+        "operationId": "restore_memory_api_v1_memory__memory_id__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "memory_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreMemoryResponse"
                 }
               }
             }

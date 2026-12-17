@@ -38,6 +38,7 @@ from models.schemas import (
     ReferenceResponse,
     RememberRequest,
     RememberResponse,
+    RestoreMemoryResponse,
     decode_forget_bulk_cursor,
     encode_forget_bulk_cursor,
 )
@@ -779,6 +780,9 @@ async def forget(
         422: ``query`` without ``memory_id``. Forgetting by query searches
              one context, and this endpoint takes no ``context_id``.
 
+    A forgotten memory comes back with ``POST /api/v1/memory/{memory_id}/restore``
+    until the cleanup purge (default 30 days), without its graph edges.
+
     Example:
         POST /api/v1/memory/forget
         Authorization: Bearer <session_token>
@@ -806,6 +810,66 @@ async def forget(
     )
 
     return result
+
+
+@router.post("/{memory_id}/restore", response_model=RestoreMemoryResponse)
+async def restore_memory(
+    memory_id: UUID,
+    user: APIKeyOrSessionUser,
+    memory_service: MemoryServiceDep,
+):
+    """Bring back one memory ``/forget`` deleted (#3216).
+
+    Until the cleanup purge removes the row (default 30 days). Only the
+    tombstone a caller's forget left comes back; a memory merged by Sleep,
+    removed by a rollback, a cleanup, an erasure or a connector is refused.
+    The memory counts against the plan again and is searchable once it is
+    re-embedded. The graph edges the delete removed do not come back (an
+    older memory it superseded is visible beside it again; ``note`` says so).
+
+    Response:
+        {
+            "status": "success",
+            "restored": true,
+            "memory_id": "uuid",
+            "context_id": "uuid",
+            "version": 2,
+            "embedding_status": "pending",
+            "edges_restored": false,
+            "note": "..."
+        }
+
+    Status codes:
+        200: Restored, or ``restored: false`` when the memory was not deleted.
+        403: A tool guardrail, and the caller is below context editor.
+        404: No such memory, or the caller may not change it.
+        409: The memory may not be restored; ``details.reason`` is one of
+             ``merged_by_sleep``, ``resource_row``, ``author_erased``,
+             ``rolled_back``, ``replaced``, ``turn_not_private``,
+             ``not_forgotten``.
+        429: The plan's memory limit (or stored-turn limit) is reached.
+
+    Permission: what ``/forget`` needs plus a write: write access to the
+    memory and its context (workspace member, agent binding, private
+    context rules); a guardrail needs context editor.
+    """
+    logger.info("restore_memory_request", user_id=user["user_id"], memory_id=str(memory_id))
+    try:
+        return await memory_service.restore_forgotten(
+            memory_id,
+            user["user_id"],
+            key_workspace_id=user.get("api_key_workspace_id"),  # #963
+        )
+    except QuotaExceededError as e:
+        if is_memory_cap(e):
+            # #3022: as remember's refusal, read after the rollback.
+            db = memory_service.db
+            await db.rollback()
+            fields = await memory_cap_fields(db, e, user_id=user["user_id"])
+            e.details.update(fields)
+            e.message = refusal_message(e.message, fields.get("never_delivered_count"))
+            e.args = (e.message,)
+        raise
 
 
 @router.post("/forget-bulk", response_model=ForgetBulkResponse)

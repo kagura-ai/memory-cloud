@@ -288,6 +288,7 @@ SLOT_SERVICE_GATED: dict[tuple[str, str], str | tuple[str, ...]] = {
     ("PATCH", "/api/v1/memory/{memory_id}"): f"{_MS}.patch_memory",
     ("GET", "/api/v1/memory/{memory_id}/revisions"): f"{_MS}.list_revisions",
     ("POST", "/api/v1/memory/forget"): f"{_MS}.forget",
+    ("POST", "/api/v1/memory/{memory_id}/restore"): f"{_MS}.restore_forgotten",
     ("POST", "/api/v1/memory/forget-bulk"): f"{_MS}.forget_bulk",
     ("GET", "/api/v1/memory/guardrails/digest"): "services.guardrail_digest:fetch_entries",
     ("GET", "/api/v1/contexts/{context_id}/stats"): f"{_CS}.get_context_stats",

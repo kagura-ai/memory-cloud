@@ -220,6 +220,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/memory/guardrails"): ALLOWED,  # a safety rail, like MCP load_guardrails
     ("GET", "/api/v1/memory/guardrails/digest"): ALLOWED,  # MCP load_guardrails
     ("POST", "/api/v1/memory/forget"): ALLOWED,
+    ("POST", "/api/v1/memory/{memory_id}/restore"): BLOCKED,  # #3216, a write
     ("POST", "/api/v1/memory/forget-bulk"): ALLOWED,
     ("GET", "/api/v1/memory/list"): ALLOWED,
     ("GET", "/api/v1/memory/stats"): ALLOWED,
@@ -478,6 +479,7 @@ SERVICE_GATED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/v1/memory/remember"),
         ("PATCH", "/api/v1/memory/{memory_id}"),
         ("GET", "/api/v1/memory/{memory_id}/revisions"),  # MemoryService.list_revisions
+        ("POST", "/api/v1/memory/{memory_id}/restore"),  # MemoryService.restore_forgotten
         ("POST", "/api/v1/contexts"),
         ("POST", "/api/v1/files/reserve"),
         ("POST", "/api/v1/files/{file_id}/confirm"),
@@ -595,6 +597,7 @@ def test_the_blocked_set_matches_the_mcp_decisions() -> None:
         ("GET", "/api/v1/memory/guardrails/digest"): "load_guardrails",
         ("POST", "/api/v1/memory/guardrails"): "load_guardrails",
         ("POST", "/api/v1/memory/forget"): "forget",
+        ("POST", "/api/v1/memory/{memory_id}/restore"): "restore_memory",
         ("GET", "/api/v1/memory/list"): "list",
         ("POST", "/api/v1/contexts"): "create_context",
         ("DELETE", "/api/v1/contexts/{context_id}"): "delete_context",
