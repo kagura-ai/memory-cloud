@@ -80,15 +80,15 @@ _RETURNS_CONTEXT = "context_{id, name, display_name, is_private, is_locked}"
 GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     "remember": {
         _D: (
-            "cce84e424811cd74",
+            "c779e1f98abac800",
             "Store a new memory; to replace an outdated fact, pass supersedes=<old_memory_id>.\n"
             "People: start summaries with the subject's name; attribute each fact to the person "
             "who stated it.\n"
             "Dates: observed_at is always the material's date (ISO YYYY-MM-DD, when the fact was "
             "stated), never the write time. A relative date ('last weekend') goes as stated in "
-            "details.event_phrase; the server resolves English/Japanese ones from observed_at "
-            "into event_start/event_end (else event_unresolved); in another language also pass "
-            "event_start/event_end.\n"
+            "details.event_phrase; the server resolves listed English/Japanese ones from "
+            "observed_at into event_start/event_end (else event_unresolved); for any other "
+            "phrase pass them too.\n"
             "SECURITY: never store secrets, credentials or PII: refuse and ask the user to "
             "redact; coordinates go only in details.location, never in context.\n"
             "Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?, "
@@ -131,14 +131,14 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "remember_batch": {
         _D: (
-            "d2c75cde15e5475b",
+            "e1088448b4f42dab",
             "Store up to 50 memories the user asks to keep in one call; dedupe, tags_normalize "
             "and verbose are batch-level, and an item that repeats one with the batch's value is "
             "accepted (one only items set, all alike, applies to the whole batch). Each item is "
             "one memory (fields under items); an unknown item key fails only that item "
             "(invalid_argument). atomic=true: all or nothing; default false: each item "
             "on its own. Relative dates: details.event_phrase as stated plus observed_at "
-            "(English/Japanese; else add event_start/event_end).\n"
+            "(listed English/Japanese; else add event_start/event_end).\n"
             "Returns: {status: success|partial|duplicate_candidate, results: [{index, status: "
             "success|error|skipped|duplicate_candidate, memory_id?, scope?, persistence?, lint?, "
             "error?, message?, candidate?}], count, succeeded, candidates, failed, skipped, "
@@ -167,11 +167,11 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "update_memory": {
         _D: (
-            "476665d90a917243",
+            "ba4ff6a641ab1d37",
             "Update a memory in place (memory_id) or upsert by external_id (new if not found, "
             "else replaced under a NEW memory_id; needs summary, content, type). Relative dates: "
-            "details.event_phrase as stated plus observed_at (English/Japanese; else add "
-            "event_start/event_end).\n"
+            "details.event_phrase as stated plus observed_at (listed English/Japanese; else "
+            "add event_start/event_end).\n"
             "SECURITY: never store secrets, credentials or PII: refuse and ask the user to "
             "redact; coordinates go only in details.location, never in context.\n"
             "Returns: {status, memory_id, operation, re_embedded, scope, version, persistence?, "

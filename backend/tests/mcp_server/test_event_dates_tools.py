@@ -64,6 +64,7 @@ class TestDefinitions:
         assert "do not compute dates" not in description
         assert "English/Japanese" in description
         assert "event_start/event_end" in description
+        assert "in another language also pass" not in description
 
     def test_remember_names_the_material_date_as_observed_at(self):
         description = _definition("remember")["description"]
@@ -86,10 +87,15 @@ class TestDefinitions:
 
         topic = GUIDE_TOPICS["remember.observed_at"]
         assert "details.event_phrase" in topic
-        assert "for an English or Japanese phrase do not compute dates yourself" in topic
-        assert "The server resolves English and Japanese phrases only" in topic
+        assert "for a phrase in the list below do not compute dates yourself" in topic
+        assert "The server resolves only these English and Japanese phrases" in topic
         assert "pass observed_at as a date alone" in topic
-        assert "pass it as stated together with event_start / event_end" in topic
+        # #3213 review: a Japanese phrase outside the list needs the pair as much
+        # as a French one does.
+        assert "For any other phrase, in any language (今度の土曜日" in topic
+        assert "also pass event_start / event_end you computed from observed_at" in topic
+        assert "re-send its details with event_start / event_end through update_memory" in topic
+        assert "for an English or Japanese phrase do not compute" not in topic
         assert "computed from observed_at" in topic
         assert "no_observed_at" in topic and "unknown_phrase" in topic
         for name in ("remember.returns", "update_memory.returns"):
@@ -124,6 +130,11 @@ class TestDefinitions:
         assert "event_date_mismatch" in GUIDE_TOPICS["remember.returns"]
         batch = GUIDE_TOPICS["remember_batch.usage"]
         assert "keep the phrase as stated and add no date; the row carries the resolved days" in (
+            batch
+        )
+        # #3213 review: no one reacts to a batch item's event_unresolved, so the
+        # pair goes with any phrase outside the list.
+        assert "for a phrase outside that list (or when unsure) send event_start / event_end" in (
             batch
         )
         resend = _definition("update_memory")["inputSchema"]["properties"]["details"]

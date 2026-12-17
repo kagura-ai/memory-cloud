@@ -631,6 +631,21 @@ class TestNormalize:
             "event_end": "2024-03-10",
         }
 
+    @pytest.mark.parametrize(
+        "phrase",
+        ["今度の土曜日", "週末", "先月の15日", "月末", "年末", "来週の頭", "半年前", "数日前"],
+    )
+    def test_an_unresolved_japanese_phrase_keeps_the_pair_computed_for_it(self, phrase):
+        """#3213 review: these stay unresolved on purpose, so the texts tell the
+        writer to send the pair for them; it must survive."""
+        sent = {
+            "observed_at": "2026-12-16",
+            "event_phrase": phrase,
+            "event_start": "2026-12-19",
+            "event_end": "2026-12-19",
+        }
+        assert normalize_event_dates(dict(sent)) == sent
+
     def test_a_resolved_japanese_phrase_replaces_the_pair(self):
         """#3213: as for English, the server owns the dates of a phrase it resolves."""
         details = normalize_event_dates(
