@@ -4165,6 +4165,8 @@
         "folded": "{count, plural, other {古いバージョン # 件を折りたたみ:}}",
         "superseded": "置き換え済み",
         "openNewer": "新しいバージョンを開く",
+        "alsoCurrent": "別の現行バージョンあり",
+        "openAlsoCurrent": "{count, plural, =1 {もう一方のバージョンを開く} other {別のバージョン {index} を開く}}",
         "view": "表示"
       }
     },
