@@ -790,6 +790,22 @@ _PROVIDER_EXACT_URIS: dict[str, tuple[str, ...]] = {
     "grok": ("https://grok.com/connectors-oauth-exchange-code/",),
 }
 
+# RFC 8252 §7.1 private-use URI scheme callbacks, compared whole and as written
+# (#3207). Matched in the DCR loop by dict membership on the raw string, before
+# ``is_valid_redirect_uri_pattern``, which keeps refusing every non-http(s)
+# scheme (and so every admin-managed client). Cursor desktop sends this one on
+# its older extension-host flow and when its loopback listener cannot start.
+# Kept apart from ``_PROVIDER_EXACT_URIS`` so "cursor", already a loopback
+# keyword, is not listed twice among the allowed providers.
+_NATIVE_SCHEME_EXACT_URIS: dict[str, str] = {
+    "cursor://anysphere.cursor-mcp/oauth/callback": "cursor",
+}
+
+# The Cursor native callback as the registration rejection message names it.
+_CURSOR_NATIVE_URI = next(
+    uri for uri, provider in _NATIVE_SCHEME_EXACT_URIS.items() if provider == "cursor"
+)
+
 # The Muse callbacks as the registration rejection message names them.
 _MUSE_CALLBACKS_TEXT = (
     f"{', '.join(_PROVIDER_EXACT_URIS['muse'][:-1])} or {_PROVIDER_EXACT_URIS['muse'][-1]}"
@@ -1040,7 +1056,10 @@ async def dynamic_client_registration(
       ``https://muse.ai/api/hatch/oauth/callback`` and
       ``https://platform.muse.ai/oauth/credential-test/callback``
       (issues #2410, #2487); grok by its exact callback URI
-      ``https://grok.com/connectors-oauth-exchange-code/`` (issue #2779).
+      ``https://grok.com/connectors-oauth-exchange-code/`` (issue #2779);
+      cursor also by its exact native callback
+      ``cursor://anysphere.cursor-mcp/oauth/callback``, compared as written,
+      the only non-http(s) URI DCR accepts (issue #3207).
       Every entry of ``redirect_uris`` is checked on its own (#1686); entries that fail are
       left out of the registration and only the rest are stored and echoed
       (RFC 7591 §3.2.1). Refused with ``invalid_client_metadata`` only when
@@ -1111,6 +1130,12 @@ async def dynamic_client_registration(
     accepted: list[tuple[str, str]] = []
     refused: list[str] = []
     for uri in data.redirect_uris:
+        # #3207: an exact native-scheme callback, the raw string as sent (no
+        # parsing, normalisation or case folding).
+        native_provider = _NATIVE_SCHEME_EXACT_URIS.get(uri)
+        if native_provider is not None:
+            accepted.append((uri, native_provider))
+            continue
         # DCR replaces refused metadata entries (#2238); manual management
         # keeps its strict Pydantic validator. A malformed URL can raise.
         try:
@@ -1164,6 +1189,7 @@ async def dynamic_client_registration(
                 "query or fragment. "
                 f"Muse must use exactly {_MUSE_CALLBACKS_TEXT}. "
                 f"Grok must use exactly {_PROVIDER_EXACT_URIS['grok'][0]}. "
+                f"Cursor's native callback must be exactly {_CURSOR_NATIVE_URI}. "
                 "Google connected apps must use only the redirect URIs this "
                 "server is configured with."
             ),
@@ -2268,6 +2294,10 @@ async def _save_consent_default_context(
 # #2199: the consent page carries the session's CSRF token, so it is neither
 # stored by a cache nor framed by another page (framing would let a page click
 # Approve with a valid token).
+# #3207: there is no ``form-action`` here on purpose. Browsers apply it to the
+# redirect after a form POST (see #2909), so adding one must allow every
+# registered callback, the ``cursor://`` native callback included, or the
+# approve 303 is blocked without an error the user can see.
 _CONSENT_PAGE_HEADERS = {
     "Cache-Control": "no-store",
     "Pragma": "no-cache",
@@ -2416,11 +2446,17 @@ async def oauth_authorize_get(
                 "messages": messages,
                 "permission_keys": _consent_permission_keys(granted_scope),
                 # #1741: name where the user is sent next, and warn when the
-                # client can only redirect to this computer (its name is then
-                # self-asserted and unverifiable).
+                # sign-in lands on this computer (the client's name is then
+                # self-asserted and unverifiable). #3207: decided by the
+                # requested redirect_uri (loopback or a native app scheme);
+                # a client whose every URI is loopback still warns.
                 "redirect_host": redirect_uri_display_host(redirect_uri),
-                "loopback_only": bool(client.redirect_uris)
-                and all(is_loopback_redirect_uri(uri) for uri in client.redirect_uris),
+                "local_app_warning": is_loopback_redirect_uri(redirect_uri)
+                or redirect_uri in _NATIVE_SCHEME_EXACT_URIS
+                or (
+                    bool(client.redirect_uris)
+                    and all(is_loopback_redirect_uri(uri) for uri in client.redirect_uris)
+                ),
             }
         finally:
             db_session.close()

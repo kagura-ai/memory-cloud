@@ -260,7 +260,7 @@ button:focus-visible {
 {% endfor %}
 <div class="redirect-info">{{ messages.redirect_notice }} <strong class="redirect-host">{{ redirect_host }}</strong></div>
 </div>
-{% if loopback_only %}
+{% if local_app_warning %}
 <div class="loopback-warning" role="alert">
 <div class="warning-title">{{ messages.loopback_warning_title }}</div>
 <div>{{ messages.loopback_warning_body }}</div>
