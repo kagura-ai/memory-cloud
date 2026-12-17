@@ -37,7 +37,9 @@ anyway).
 What one apply rewrites, in ONE Postgres transaction, by exact value: the
 pseudonyms of the requests to re-key (their ``user_id``) in every column an
 erasure writes one to (``SUB_COLUMNS``: ``erasure_requests.user_id`` /
-``initiated_by``, ``memories.user_id``, ``memory_revisions.actor_user_id``,
+``initiated_by`` — on every request row, so also on the requests an erased
+admin started for other subjects (#3214), whatever their status —,
+``memories.user_id``, ``memory_revisions.actor_user_id``,
 ``vector_erasure_jobs.subject_pseudonym``, ``secret_access_log``, the
 authorship columns of surviving rows, the actor / affected-member / context
 owner of ``workspace_operation_history`` and its member target ids, ...), on
@@ -76,7 +78,10 @@ Limits (counts only, never a value):
   failed after its Postgres step before v0.124.0, a note row from before
   v0.125.0, a row finalized before v0.58.1) cannot be re-keyed: their
   pseudonym cannot be derived without the old salt. Run ``reprocess_erasures
-  --all --apply`` under the salt the erasures used before the rotation.
+  --all --apply`` under the salt the erasures used before the rotation. The
+  same holds for an erased admin's raw account id in ``initiated_by`` of the
+  requests they started (an erasure before #3214 left it): the re-run
+  writes the pseudonym under the old salt, BEFORE the rotation.
 - An email pseudonym that only other actors' rows carry, or that the
   subject's own rows carry only inside a ``resource`` other than a whole
   ``user:`` value (no own row has it as ``user_email`` or ``user:<value>``,

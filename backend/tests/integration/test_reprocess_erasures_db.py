@@ -397,6 +397,8 @@ async def test_apply_restores_and_strips_only_the_erased_members_values(
             "audit_mentions_kept": 0,
             "audit_addresses_not_recovered": 0,
             "force_transfer_requests_pseudonymized": 0,
+            # #3214: no request names the subject as its initiator
+            "erasure_request_initiators_pseudonymized": 0,
             "tool": "cli.reprocess_erasures",
         }
     sync.assert_awaited_once()
@@ -2707,3 +2709,149 @@ async def test_revert_ambiguous_strips_the_key_from_the_later_priors(
             await session.execute(delete(ErasureRequest).where(ErasureRequest.id == request.id))
             await session.execute(delete(Memory).where(Memory.id == memory.id))
             await session.commit()
+
+
+# ---------------------------------------------------------------------------
+# #3214: erasure_requests.initiated_by of an admin erased before the fix
+# ---------------------------------------------------------------------------
+
+
+async def _started_by(engine: AsyncEngine, case: _AuditCase, initiator: str) -> ErasureRequest:
+    """Another subject's completed request, filed by ``initiator``."""
+    request = _request(_pseudonym())
+    request.initiated_by = initiator
+    async with _maker(engine)() as session:
+        session.add(request)
+        await session.commit()
+    case.requests.append(request.id)
+    return request
+
+
+async def _initiator(engine: AsyncEngine, request_id: uuid.UUID) -> str:
+    async with _maker(engine)() as session:
+        return (
+            await session.execute(
+                select(ErasureRequest.initiated_by).where(ErasureRequest.id == request_id)
+            )
+        ).scalar_one()
+
+
+async def test_an_admin_erased_earlier_loses_the_raw_id_on_the_requests_they_started(
+    async_engine: AsyncEngine, audit_case: _AuditCase, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The admin's erasure ran before the fix: another subject's request
+    still names them raw. The plan counts it on the admin's request, the
+    apply writes the pseudonym and counts the same, the id is never printed,
+    the audit row carries the count, and a second run finds nothing."""
+    case = audit_case
+    own = _request(case.p)
+    async with _maker(async_engine)() as session:
+        session.add(own)
+        await session.commit()
+    case.requests.append(own.id)
+    started = await _started_by(async_engine, case, case.sub)
+
+    code, _ = await _run(async_engine, ["--all"])
+    assert code == 0
+    plan = capsys.readouterr().out
+    assert f"would pseudonymize erasure request initiators  {own.id}  1 row(s)\n" in plan
+    assert await _initiator(async_engine, started.id) == case.sub
+
+    code, _ = await _run(async_engine, ["--all", "--apply", "--yes"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert f"pseudonymized erasure request initiators  {own.id}  1 row(s)\n" in out
+    assert ", 1 erasure request initiator(s) pseudonymized" in out
+    for text_ in (plan, out):
+        assert case.sub not in text_
+    assert await _initiator(async_engine, started.id) == case.p
+    async with _maker(async_engine)() as session:
+        (audit,) = await _reprocess_audit_rows(session, case.p)
+    assert audit.user_metadata["erasure_request_initiators_pseudonymized"] == 1
+
+    code, _ = await _run(async_engine, ["--all"])
+    assert code == 0
+    assert "erasure request initiators" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("when", ["before_the_run", "after_the_scan"])
+async def test_an_initiator_id_in_use_again_keeps_the_requests(
+    async_engine: AsyncEngine,
+    audit_case: _AuditCase,
+    capsys: pytest.CaptureFixture[str],
+    when: str,
+) -> None:
+    """An id that a user row has again is the new account's: left raw when
+    the run starts with it, and when it signs up after the apply's scan (the
+    write re-checks in the statement that locks the rows)."""
+    case = audit_case
+    own = _request(case.p)
+    async with _maker(async_engine)() as session:
+        session.add(own)
+        await session.commit()
+    case.requests.append(own.id)
+    started = await _started_by(async_engine, case, case.sub)
+
+    async def sign_up() -> None:
+        async with _maker(async_engine)() as session:
+            session.add(User(user_id=case.sub, email=f"again-{case.email}", role="user"))
+            await session.commit()
+        case.users.append(case.sub)
+
+    real = cli.orphaned_request_initiators
+    calls = 0
+
+    async def scan_then_sign_up(db: AsyncSession, pseudonyms: Any) -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        found = await real(db, pseudonyms)
+        if calls == 2:  # the apply's scan (the plan's is the first)
+            await sign_up()
+        return found
+
+    if when == "before_the_run":
+        await sign_up()
+    with patch.object(cli, "orphaned_request_initiators", scan_then_sign_up):
+        code, _ = await _run(async_engine, ["--all", "--apply", "--yes"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "pseudonymized erasure request initiators" not in out.replace("would ", "")
+    if when == "before_the_run":
+        assert "erasure request initiators" not in out
+    else:
+        assert f"would pseudonymize erasure request initiators  {own.id}  1 row(s)" in out
+    assert await _initiator(async_engine, started.id) == case.sub
+
+
+@pytest.mark.parametrize("kind", ["unrepaired", "note"])
+async def test_a_legacy_admin_row_and_the_requests_the_admin_started_are_both_written(
+    async_engine: AsyncEngine,
+    audit_case: _AuditCase,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    """The admin's own request still stores the raw id (failed after its
+    Postgres step before v0.124.0, or a note row from before v0.125.0): it is
+    repaired, and the requests the admin started get the same pseudonym, in
+    one transaction."""
+    case = audit_case
+    if kind == "unrepaired":
+        own = await _add_request(async_engine, case, legacy=True)
+        line = f"repaired  {own.id}"
+    else:
+        own = await _add_note_row(async_engine, case, pseudonymized=False)
+        line = f"pseudonymized note row  {own.id}"
+    started = await _started_by(async_engine, case, case.sub)
+
+    code, _ = await _run(async_engine, ["--request", str(own.id), "--apply", "--yes"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert line in out
+    assert f"pseudonymized erasure request initiators  {own.id}  1 row(s)\n" in out
+    assert case.sub not in out
+    async with _maker(async_engine)() as session:
+        stored = (
+            await session.execute(select(ErasureRequest.user_id).where(ErasureRequest.id == own.id))
+        ).scalar_one()
+    assert stored == case.p
+    assert await _initiator(async_engine, started.id) == case.p
