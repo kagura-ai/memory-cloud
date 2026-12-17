@@ -114,15 +114,19 @@ def _blocked_help(blocked: dict[str, Any], *, dry_run: bool, final: bool = True)
 
     n = blocked["count"]
     noun = "memory" if n == 1 else "memories"
+    pronoun = "it" if n == 1 else "them"
+    usage = f"{blocked['current']}/{blocked['limit']}"
     if dry_run:
-        verb = "would not be restored"
+        # the forecast's count is from before the rollback: the planned
+        # un-forgets may still fit, so the workspace need not be at its limit
+        cause = (
+            f"would not be restored: the memory limit leaves no room for {pronoun} "
+            f"({usage} in use now, before the rollback)"
+        )
     else:
         verb = "was not restored" if n == 1 else "were not restored"
-    head = (
-        f"{n} forgotten {noun} {verb}: the workspace is at its memory limit "
-        f"({blocked['current']}/{blocked['limit']}). {memory_cap_help(None, blocked['remedies'])}"
-    )
-    pronoun = "it" if n == 1 else "them"
+        cause = f"{verb}: the workspace is at its memory limit ({usage})"
+    head = f"{n} forgotten {noun} {cause}. {memory_cap_help(None, blocked['remedies'])}"
     if dry_run:
         return f"{head} Until then a rollback leaves {pronoun} deleted."
     if not final:

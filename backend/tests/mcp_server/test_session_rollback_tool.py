@@ -657,8 +657,11 @@ async def test_a_dry_run_shows_the_items_that_would_be_blocked():
     }
     assert payload["blocked"]["count"] == 1
     assert payload["help"].startswith(
-        "1 forgotten memory would not be restored: the workspace is at its memory limit (2/3)."
+        "1 forgotten memory would not be restored: the memory limit leaves no room for it "
+        "(2/3 in use now, before the rollback)."
     )
+    # a dry run's count is from before the rollback: never "at its limit"
+    assert "at its memory limit" not in payload["help"]
 
     window, _ = await _call({"since": HOUR_AGO}, result=result)
     assert window["help"].startswith("1 forgotten memory would not be restored")
