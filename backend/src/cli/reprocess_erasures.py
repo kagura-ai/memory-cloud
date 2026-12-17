@@ -176,8 +176,9 @@ the fix left the account id (and a self-service ``initiated_by``, the IP and
 the user agent) on the subject's requests that were cancelled or failed
 before their Postgres step. In the same statement and transaction they get
 what ``pseudonymized_request_values`` writes (an admin's id in
-``initiated_by`` stays) and the salt's fingerprint in their summary; status,
-times and reason stay. Counted on the request that runs the subject's sweep
+``initiated_by`` stays) and the salt's fingerprint in their summary; status
+and times stay, and a free-text ``failure_reason`` (an exception text) becomes
+a neutral marker (``_closed_failure_reason``). Counted on the request that runs the subject's sweep
 (``would pseudonymize earlier erasure requests  <request>  N row(s)``), once
 per pseudonym: ``--request <the completed request>`` or ``--all``, never the
 cancelled request's id (not in scope). A request of the subject that is still

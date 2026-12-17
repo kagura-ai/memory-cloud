@@ -153,6 +153,11 @@ from db.qdrant import update_memory_payload_in_qdrant
 from models.auth import APIKey, AuditLog, Context, User
 from models.erasure import (
     FAILURE_AFTER_POSTGRES_COMMIT,
+    FAILURE_PREFIX_BILLING_CONTRACT,
+    FAILURE_PREFIX_LOCK_CONFLICT,
+    FAILURE_PREFIX_VECTOR_STORE,
+    FAILURE_PREFIX_WORKSPACE_TRANSFER,
+    FAILURE_REASON_REMOVED,
     NOTE_PSEUDONYM_SALT_KEY,
     NOTE_PSEUDONYMIZED_KEY,
     STATUS_CANCELLED,
@@ -325,6 +330,44 @@ def _closed_without_erasure() -> ColumnElement[bool]:
     )
 
 
+# The ``failure_reason`` prefixes whose whole text the failure handler builds
+# from fixed words, workspace ids, a step name and an exception class.
+_STRUCTURED_FAILURE_PREFIXES = (
+    FAILURE_AFTER_POSTGRES_COMMIT,
+    FAILURE_PREFIX_BILLING_CONTRACT,
+    FAILURE_PREFIX_WORKSPACE_TRANSFER,
+    FAILURE_PREFIX_LOCK_CONFLICT,
+)
+
+
+def _closed_failure_reason() -> ColumnElement[Any]:
+    """``failure_reason`` of a closed request being pseudonymized (#3222
+    review): the generic failure handler stores the exception text, and that
+    can name the account (a database error before ``hide_parameters``, a
+    Redis key), as the handler after the commit and the re-run's ``_repair``
+    already note. A structured reason stays; a vector-store reason keeps its
+    prefix and attempt count (the exception text follows them); any other
+    text becomes ``FAILURE_REASON_REMOVED`` (``failure_kind`` stays
+    ``other``); NULL stays NULL."""
+    reason = ErasureRequest.failure_reason
+    vector_store = "^" + re.escape(FAILURE_PREFIX_VECTOR_STORE) + "[0-9]+ attempts"
+    return case(
+        (reason.is_(None), null()),
+        (
+            or_(*(reason.startswith(p, autoescape=True) for p in _STRUCTURED_FAILURE_PREFIXES)),
+            reason,
+        ),
+        (
+            reason.startswith(FAILURE_PREFIX_VECTOR_STORE, autoescape=True),
+            func.coalesce(
+                func.substring(reason, literal(vector_store)),
+                literal(FAILURE_PREFIX_VECTOR_STORE),
+            ),
+        ),
+        else_=literal(FAILURE_REASON_REMOVED),
+    )
+
+
 def _own_closed(sub: str, *, request_id: UUID | None, orphaned_only: bool) -> ColumnElement[bool]:
     """The subject's own earlier requests that ended without an erasure
     (#3222, ``_closed_without_erasure``) and still store ``sub``. Never the
@@ -365,8 +408,9 @@ async def pseudonymize_request_initiator(
     own earlier requests that ended without an erasure (#3222,
     ``_own_closed``) pseudonymized by ``pseudonymized_request_values``, with
     the salt's fingerprint merged into their summary (``pseudonym_salt``: on
-    such a row, the mark that it was pseudonymized; status, times and
-    ``failure_reason`` stay). The two sets are disjoint (``user_id`` is
+    such a row, the mark that it was pseudonymized; status and times stay,
+    ``failure_reason`` keeps only its structured part,
+    ``_closed_failure_reason``). The two sets are disjoint (``user_id`` is
     ``sub`` on one, not on the other).
 
     Lock order: the request rows come last, after ``audit_logs``. The rows
@@ -431,6 +475,7 @@ async def pseudonymize_request_initiator(
             .values(
                 # ``initiated_by`` decided in SQL: an admin's id stays
                 **pseudonymized_request_values(sub, None),
+                failure_reason=_closed_failure_reason(),
                 deleted_data_summary=merged_request_summary(pseudonym_salt_note()),
             )
             .execution_options(synchronize_session=False)

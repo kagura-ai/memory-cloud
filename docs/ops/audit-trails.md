@@ -201,8 +201,9 @@ completes. An `operator:` principal is not touched. The admin's own earlier
 requests that ended without an erasure (cancelled, or failed before the
 Postgres step) are pseudonymized in the same statement (#3222): `user_id`, a
 self-service `initiated_by`, the IP and the user agent go (another admin's
-id in `initiated_by` stays), status, times and reason stay, and the salt's
-fingerprint is stamped; counted as `earlier_erasure_requests_pseudonymized`.
+id in `initiated_by` stays), status and times stay, `failure_reason` keeps
+only its structured part (a free-text exception reason, which can name the
+account, becomes a neutral marker), and the salt's fingerprint is stamped; counted as `earlier_erasure_requests_pseudonymized`.
 The same holds for every erased account, admin or not. A request of the
 account still open is left to the sweep: a self-service filing that raced
 the erasure stays `pending` with the raw id until its token expires, and the

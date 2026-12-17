@@ -91,6 +91,12 @@ FAILURE_PREFIX_WORKSPACE_TRANSFER = "workspace_transfer_required: "
 FAILURE_PREFIX_VECTOR_STORE = "vector_store_unavailable after "
 FAILURE_PREFIX_LOCK_CONFLICT = "lock_conflict after "
 
+# #3222 review: what replaces a free-text ``failure_reason`` (an exception
+# text, which can name the account) when the subject's earlier request is
+# pseudonymized at its erasure. No known prefix: ``failure_kind`` stays
+# ``other``.
+FAILURE_REASON_REMOVED = "reason removed at the account's erasure"
+
 FailureKind = Literal[
     "after_postgres_commit",
     "billing_contract_active",

@@ -52,6 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from api.routes.admin_erasure_requests import list_erasure_requests
 from models.auth import AuditLog, User
 from models.erasure import (
+    FAILURE_REASON_REMOVED,
     NOTE_PSEUDONYM_SALT_KEY,
     REASON_SELF_SERVICE,
     REASON_USER_REQUEST_VIA_SUPPORT,
@@ -62,6 +63,7 @@ from models.erasure import (
     STATUS_IN_PROGRESS,
     STATUS_PENDING,
     ErasureRequest,
+    failure_kind_of,
 )
 from services.account_erasure_service import AccountErasureService, _StaleErasureRun
 from services.erasure_details import (
@@ -860,6 +862,53 @@ async def test_the_subjects_closed_requests_lose_its_ids(world: World) -> None:
     assert by_id[failed.id].retry is not None and by_id[failed.id].retry.attempts == 1
     assert by_id[cancelled.id].failure_kind is None
     assert world.u not in page.model_dump_json()
+
+
+async def test_a_closed_requests_free_text_reason_is_replaced(world: World) -> None:
+    """#3222 review: a reason with an exception text can name the account
+    (a database error before ``hide_parameters``), so a pseudonymized closed
+    row keeps a structured reason only: a free text becomes the neutral
+    marker (``other``), a vector-store reason keeps its prefix and attempt
+    count, the billing / transfer / lock reasons stay as written."""
+    u = world.u
+    billing = (
+        "billing_contract_active: workspace_ids=w1. Cancel the subscription and wait for "
+        "the contract period to end, then create a new erasure request."
+    )
+    transfer = "workspace_transfer_required: workspace_id=w2 member_count=3. Promote another."
+    lock = (
+        "lock_conflict after 4 attempts: postgres: LockNotAvailable "
+        "(another operation held the account's rows)"
+    )
+    reasons = {
+        "free": f"(sqlalchemy.exc.IntegrityError) boom [parameters: ('{u}', 1)]",
+        "vector": f"vector_store_unavailable after 4 attempts: QdrantError for {u}\nmore",
+        "billing": billing,
+        "transfer": transfer,
+        "lock": lock,
+    }
+    rows = {
+        key: _row(u, world.c, STATUS_FAILED, failure_reason=reason)
+        for key, reason in reasons.items()
+    }
+    async with world.maker() as s:
+        s.add_all(rows.values())
+        await s.commit()
+
+    await _force_erase(world, u, world.a)
+
+    stored = {key: (await _request(world, row.id)).failure_reason for key, row in rows.items()}
+    assert stored == {
+        "free": FAILURE_REASON_REMOVED,
+        "vector": "vector_store_unavailable after 4 attempts",
+        "billing": billing,
+        "transfer": transfer,
+        "lock": lock,
+    }
+    assert all(u not in reason for reason in stored.values())
+    assert failure_kind_of(STATUS_FAILED, stored["free"]) == "other"
+    assert failure_kind_of(STATUS_FAILED, stored["vector"]) == "vector_store_unavailable"
+    assert await _earlier_count(world, u) == len(rows)
 
 
 async def test_a_request_that_failed_after_its_postgres_step_is_left(world: World) -> None:

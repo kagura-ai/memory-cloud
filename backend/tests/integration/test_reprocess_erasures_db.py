@@ -39,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from cli import reprocess_erasures as cli
 from models.auth import AuditLog, Context, User, Workspace
-from models.erasure import ErasureRequest
+from models.erasure import FAILURE_REASON_REMOVED, ErasureRequest
 from models.memory import Memory, MemoryRevision
 from services.details_provenance import details_key_digest
 from services.erasure_details import HeldAddress, pseudonym_salt_note
@@ -2962,6 +2962,38 @@ async def test_a_subjects_closed_requests_lose_the_raw_id(
     code, _ = await _run(async_engine, ["--all"])
     assert code == 0
     assert "earlier erasure requests" not in capsys.readouterr().out
+
+
+async def test_the_rerun_replaces_a_closed_requests_free_text_reason(
+    async_engine: AsyncEngine, audit_case: _AuditCase, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#3222 review: a closed row whose reason is an exception text naming
+    the account (a database error before ``hide_parameters``) gets the
+    neutral marker; a vector-store reason keeps its prefix and attempt count
+    only. The raw id is left nowhere on either row."""
+    case = audit_case
+    await _completed(async_engine, case)
+    free = await _closed(async_engine, case, "failed", self_service=True)
+    vector = await _closed(async_engine, case, "failed", self_service=False)
+    async with _maker(async_engine)() as session:
+        for row, reason in (
+            (free, f"(sqlalchemy.exc.DBAPIError) boom [parameters: ('{case.sub}',)]"),
+            (vector, f"vector_store_unavailable after 4 attempts: down for {case.sub}"),
+        ):
+            await session.execute(
+                update(ErasureRequest)
+                .where(ErasureRequest.id == row.id)
+                .values(failure_reason=reason)
+            )
+        await session.commit()
+
+    code, _ = await _run(async_engine, ["--all", "--apply", "--yes"])
+    assert code == 0
+    assert case.sub not in capsys.readouterr().out
+    assert (await _row(async_engine, free.id)).failure_reason == FAILURE_REASON_REMOVED
+    assert (
+        await _row(async_engine, vector.id)
+    ).failure_reason == "vector_store_unavailable after 4 attempts"
 
 
 async def test_two_completed_requests_of_one_subject_count_its_closed_rows_once(

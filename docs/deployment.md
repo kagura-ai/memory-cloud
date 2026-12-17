@@ -4328,7 +4328,11 @@ the Postgres step are pseudonymized in the same transaction, under the same
 id-ordered lock as #3214: `user_id` becomes the pseudonym, a self-service
 `initiated_by` too (an admin's id stays), the IP and the user agent are
 cleared, and the salt's fingerprint is merged into the summary; status,
-times, the reason and the retry block stay (counted as
+times and the retry block stay, and `failure_reason` keeps only its
+structured part: a billing, workspace-transfer or lock-conflict reason stays,
+a vector-store reason keeps its prefix and attempt count, and any other text
+(an exception text, which can name the account) becomes `reason removed at
+the account's erasure` (`failure_kind` `other`) (counted as
 `postgres.earlier_erasure_requests_pseudonymized`). A request that failed
 after its Postgres step, and one still open, are left to their own writers
 (a self-service filing that raced the erasure stays `pending` until its token
