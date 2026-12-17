@@ -759,7 +759,8 @@ GUIDE_TOPICS: dict[str, str] = {
         "its external_id), turn_not_private, not_forgotten (a cleanup, context or account "
         "deletion or a connector removed it). To undo a whole session, or your own writes "
         "in a time window of up to 7 days, use rollback_session (outside the core profile, "
-        'describe_tools(["rollback_session"])); a rollback does not undo a restore. '
+        'describe_tools(["rollback_session"])); a rollback does not undo a restore, and '
+        "stops restoring at the memory limit until space is freed, then continues. "
         "Returns: {status, deleted_count, memory_ids, help?, session_id?, context_id, "
         "context_name}; help names restore_memory. A target "
         "you may not delete, or that is already gone, is silently skipped, so "

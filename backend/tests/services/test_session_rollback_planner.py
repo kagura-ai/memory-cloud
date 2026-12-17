@@ -273,8 +273,20 @@ def test_plan_counts():
         PlanItem(MID, "forgotten", ACTION_UNFORGET),
         PlanItem(MID, "created", ACTION_SKIP, cause="purged"),
         PlanItem(MID, "created", ACTION_SKIP, cause="purged"),
+        PlanItem(MID, "forgotten", sr.ACTION_BLOCKED, cause="memory_limit"),
     ]
-    assert plan_counts(items) == {"forget": 1, "restore": 1, "unforget": 1, "skip": 2}
+    assert plan_counts(items) == {
+        "forget": 1,
+        "restore": 1,
+        "unforget": 1,
+        "skip": 2,
+        "blocked": 1,
+    }
+
+
+def test_memory_limit_is_not_a_skip_cause():
+    assert sr.CAUSE_MEMORY_LIMIT == "memory_limit"
+    assert sr.CAUSE_MEMORY_LIMIT not in sr.SKIP_CAUSES
 
 
 # ---------------------------------------------------------------- executor
@@ -1178,3 +1190,142 @@ def test_plan_memory_turn_rows(events, st, action, cause):
 
 def test_turn_pool_full_is_a_skip_cause():
     assert "turn_pool_full" in sr.SKIP_CAUSES
+
+
+# ------------------------------------------------- the memory limit (#3223)
+
+
+def _cap_refusal() -> Any:
+    from config.plan_tiers import quota_gate_details
+    from utils.exceptions import QuotaExceededError
+
+    return QuotaExceededError(
+        "Memory quota exceeded.",
+        **quota_gate_details("free", "memories", current=3, limit=3),
+        remedies=["cleanup"],
+    )
+
+
+def _curated() -> MagicMock:
+    return MagicMock(source="manual")
+
+
+@pytest.mark.asyncio
+async def test_value_edits_run_before_unforgets():
+    db = _db()
+    unforget, edit = uuid.uuid4(), uuid.uuid4()
+    executor = _executor(db, {unforget: _curated(), edit: _curated()})
+    seen: list[uuid.UUID] = []
+
+    async def restore(items: list[PlanItem]) -> None:
+        seen.append(items[0].memory_id)
+
+    executor._restore = restore  # type: ignore[method-assign]
+    with (
+        patch.object(sr, "_mark_handled", AsyncMock()),
+        patch("db.point_writer_lock.hold_point_writer_lock", AsyncMock()),
+    ):
+        await executor.run(
+            [
+                PlanItem(unforget, "forgotten", ACTION_UNFORGET, unforget=True, event_ids=(1,)),
+                PlanItem(edit, "updated", ACTION_RESTORE, values={"summary": "x"}, event_ids=(2,)),
+            ]
+        )
+    assert seen == [edit, unforget]
+
+
+@pytest.mark.asyncio
+async def test_after_the_first_cap_refusal_later_unforgets_are_blocked_without_a_count():
+    db = _db()
+    first, second, turn = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    executor = _executor(
+        db, {first: _curated(), second: _curated(), turn: MagicMock(source=sr.TURN_SOURCE)}
+    )
+    seen: list[uuid.UUID] = []
+    refusal = _cap_refusal()
+
+    async def restore(items: list[PlanItem]) -> None:
+        seen.append(items[0].memory_id)
+        if items[0].memory_id == first:
+            raise refusal
+
+    executor._restore = restore  # type: ignore[method-assign]
+    marked: list[int] = []
+
+    async def mark(_db: Any, ids: list[int], rollback_id: int) -> None:
+        marked.extend(ids)
+
+    with (
+        patch.object(sr, "_mark_handled", mark),
+        patch("db.point_writer_lock.hold_point_writer_lock", AsyncMock()),
+    ):
+        await executor.run(
+            [
+                PlanItem(first, "forgotten", ACTION_UNFORGET, unforget=True, event_ids=(1,)),
+                PlanItem(second, "forgotten", ACTION_UNFORGET, unforget=True, event_ids=(2,)),
+                PlanItem(turn, "forgotten", ACTION_UNFORGET, unforget=True, event_ids=(3,)),
+            ]
+        )
+    # The stored turn is not on the memory count: it still runs.
+    assert seen == [first, turn]
+    assert [item.memory_id for item in executor.blocked] == [first, second]
+    assert executor.cap_refusal is refusal
+    assert executor.summary["failed"] == 0 and executor.failed_events == 0
+    assert executor.summary["errors"] == []
+    assert marked == [3]  # blocked events stay unhandled
+
+
+@pytest.mark.asyncio
+async def test_an_untyped_quota_error_is_a_failure_not_a_block():
+    from utils.exceptions import QuotaExceededError
+
+    db = _db()
+    mid = uuid.uuid4()
+    executor = _executor(db, {mid: _curated()})
+    executor._restore = AsyncMock(side_effect=QuotaExceededError("Workspace x not found"))  # type: ignore[method-assign]
+    with (
+        patch.object(sr, "_mark_handled", AsyncMock()),
+        patch("db.point_writer_lock.hold_point_writer_lock", AsyncMock()),
+    ):
+        await executor.run(
+            [PlanItem(mid, "forgotten", ACTION_UNFORGET, unforget=True, event_ids=(1,))]
+        )
+    assert executor.blocked == [] and executor.cap_refusal is None
+    assert executor.summary["failed"] == 1 and executor.failed_events == 1
+
+
+@pytest.mark.asyncio
+async def test_blocked_items_remain_and_never_complete_the_rollback():
+    record = MagicMock(id=3, status="in_progress", summary={"restored": 1, "calls": 1})
+    first, second = uuid.uuid4(), uuid.uuid4()
+    items = [
+        PlanItem(first, "forgotten", ACTION_UNFORGET, unforget=True, event_ids=(1,)),
+        PlanItem(second, "forgotten", ACTION_UNFORGET, unforget=True, event_ids=(2, 3)),
+    ]
+    batch = sr._Batch(items=items, memories={}, events=3, remaining=0)
+    executor = MagicMock(
+        run=AsyncMock(),
+        summary={**sr._empty_summary(), "restored": 1},
+        failed_events=0,
+        correlation_id=None,
+        reembed_ids=[first],
+        restored_ids=[first],
+        forgotten_ids=[],
+        forgotten_points=[],
+        collection=None,
+        deferred=[],
+        blocked=[items[1]],
+        cap_refusal=_cap_refusal(),
+    )
+    with patch.object(sr, "_Executor", MagicMock(return_value=executor)):
+        result = await _run(_db(), record, batch)
+    assert record.status == "in_progress"
+    assert (result.events, result.remaining) == (1, 2)
+    assert [item.memory_id for item in result.items] == [first]
+    assert result.blocked == 1
+    assert result.summary["blocked_items"] == [
+        {"memory_id": str(second), "kind": "forgotten", "cause": "memory_limit"}
+    ]
+    assert result.memory_cap == {"current": 3, "limit": 3, "remedies": ["cleanup"]}
+    # Retries do not inflate the record's totals.
+    assert "blocked" not in record.summary and record.summary["calls"] == 2

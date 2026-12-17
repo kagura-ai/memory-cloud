@@ -7,8 +7,9 @@ point first and commit the row that owns it afterwards:
 * ``merge_contexts`` copies the source's points before the copied rows commit;
 * Sleep's rollback and undo-merge re-embed a memory before the UPDATE that
   un-tombstones it commits;
-* ``rollback_session`` un-forgets a row the same way (re-embed before the
-  UPDATE commits);
+* ``rollback_session`` and ``restore_memory`` un-forget a row and leave it
+  ``pending`` (#3223): they write no point, but hold the lock to the commit
+  so a queued point delete of the forget sees the row live and keeps it;
 * the admin context restore recreates rows for points that already exist.
 
 For as long as such a transaction is open, its points look orphaned to every

@@ -4,7 +4,9 @@ The tool face of ``services.session_rollback``: authorization (context editor;
 a session is addressed only with its own principal, a context owner may name
 any), the dry-run plan, and the ``rollback_sleep_run``-shaped report —
 ``partial_rollback`` with per-item causes when an item failed, a refusal once
-the session's rollback is final.
+the session's rollback is final. Un-forgets the plan's memory limit has no
+room for answer ``status: "blocked"`` (#3223): nothing failed, the rollback is
+not finished, and a call after space was freed restores them.
 
 Exactly one mode per call: ``session_id``, or ``since`` (+ ``until``) for the
 caller's own writes in a time window — for clients that have no session id
@@ -79,6 +81,43 @@ _PARTIAL_HELP = (
     "from the memory as it is then; nothing already reversed is reversed again). "
     "Quote the correlation_id when reporting a failure."
 )
+
+
+def _blocked(result: Any) -> dict[str, Any]:
+    """The ``blocked`` block of a reply (#3223); empty when nothing was blocked."""
+    from services.session_rollback import CAUSE_MEMORY_LIMIT
+
+    cap = result.memory_cap
+    if not result.blocked or cap is None:
+        return {}
+    return {
+        "blocked": {
+            "cause": CAUSE_MEMORY_LIMIT,
+            "count": result.blocked,
+            "current": cap["current"],
+            "limit": cap["limit"],
+            "remedies": cap["remedies"],
+        }
+    }
+
+
+def _blocked_help(blocked: dict[str, Any], *, dry_run: bool) -> str:
+    from services.plan_headroom import memory_cap_help
+
+    n = blocked["count"]
+    noun = "memory" if n == 1 else "memories"
+    if dry_run:
+        verb = "would not be restored"
+    else:
+        verb = "was not restored" if n == 1 else "were not restored"
+    head = (
+        f"{n} forgotten {noun} {verb}: the workspace is at its memory limit "
+        f"({blocked['current']}/{blocked['limit']}). {memory_cap_help(None, blocked['remedies'])}"
+    )
+    if dry_run:
+        return f"{head} Until then a rollback leaves {'it' if n == 1 else 'them'} deleted."
+    tail = "does not restore it" if n == 1 else "restores none of them"
+    return f"{head} Then call rollback_session again; calling before that {tail}."
 
 
 @dataclass(frozen=True)
@@ -376,28 +415,50 @@ async def handle_rollback_session(
         listing: dict[str, Any] = {"items": items}
         if len(items) < len(result.items):
             listing["items_truncated"] = True
+        blocked = _blocked(result)
+        blocked_help = _blocked_help(blocked["blocked"], dry_run=dry_run) if blocked else None
         if dry_run:
+            dry_help = " ".join(
+                h for h in (blocked_help, _DRY_RUN_WINDOW_HELP if since is not None else None) if h
+            )
             return _success_response(
                 status="dry_run",
                 dry_run=True,
                 plan=plan_counts(result.items),
                 **listing,
+                **blocked,
                 **common,
-                **({"help": _DRY_RUN_WINDOW_HELP} if since is not None else {}),
+                **({"help": dry_help} if dry_help else {}),
             )
+        continue_help = f" {_CONTINUE_HELP}" if since is not None else ""
         if failed:
             return _error_response(
                 "partial_rollback",
                 f"Rollback finished this call with {len(result.errors)} failed item(s); "
                 "summary shows what was reversed.",
                 help=f"{_PARTIAL_HELP} {result.remaining} event(s) remain."
-                + (f" {_CONTINUE_HELP}" if since is not None else ""),
+                + (f" {blocked_help}" if blocked_help else "")
+                + continue_help,
                 retryable=True,
                 rollback_status=result.status,
                 summary=result.summary,
                 totals=result.totals,
+                **blocked,
                 **({"correlation_id": result.correlation_id} if result.correlation_id else {}),
                 **common,
+            )
+        if blocked_help:
+            # Not ``in_progress``: a client loops on that, and calling again
+            # before space is freed restores nothing.
+            return _success_response(
+                status="blocked",
+                dry_run=False,
+                rollback_status=result.status,
+                summary=result.summary,
+                totals=result.totals,
+                **blocked,
+                **common,
+                help=blocked_help + continue_help,
             )
         return _success_response(
             status="in_progress" if result.remaining else "rolled_back",

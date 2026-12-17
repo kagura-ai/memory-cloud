@@ -115,7 +115,8 @@ def restore_forget_tombstone_stmt(
     agent_id: UUID | None,
     session_id: str | None,
 ) -> Update:
-    """The UPDATE that un-forgets a row ``rollback_session`` restores (#2044).
+    """The UPDATE that un-forgets a row ``rollback_session`` (#2044) or
+    ``restore_memory`` (#3216) restores.
 
     The sibling of ``restore_sleep_tombstone_stmt`` for a ``forget()``
     tombstone: ``rowcount == 1`` means "the tombstone this session's forget
@@ -123,9 +124,11 @@ def restore_forget_tombstone_stmt(
     forget's actor (a later forget by someone else, or a Sleep tombstone, is
     refused), it is in the rollback's context and the context is live. Keyed
     on ``deleted_by`` rather than the creator: in a shared context a member
-    may forget another member's memory. Same embedding clock rule (#2063) and
-    the same ``updated_at`` rule — an un-forget changes no content. The
-    rollback caller becomes the row's last writer. A stored conversation
+    may forget another member's memory. The same ``updated_at`` rule — an
+    un-forget changes no content. Its callers do not re-embed before the
+    commit: ``unforget_row`` leaves the row ``pending`` and they embed it
+    after the commit (#3223), so the clock rule (#2063) has no effect on a
+    row they restore. The caller becomes the row's last writer. A stored conversation
     turn (#3091) comes back only into a context that still passes the
     stored-turn private-target rule with no live share key
     (``turn_store.turn_restore_allowed_clause``).
