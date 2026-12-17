@@ -75,7 +75,8 @@ has no ``details_payload_synced`` in its summary (the sweep's re-drive never
 recorded, or the run failed inside its payload step, #2302), the memories its
 restore put back (its ``erasure`` revision rows) have their vector payloads
 patched once and the counts are recorded. A request that failed
-before its Postgres step erased nothing and is not listed. On a skipped note
+before its Postgres step erased nothing and is not listed; its row is
+pseudonymized under the account's erasure (#3222, below). On a skipped note
 row the sweep pseudonymized (since v0.125.0) the subject's audit rows that
 still carry the account id are pseudonymized all the same (below): a run
 interrupted on v0.124.x after its Postgres commit, before its audit-log step,
@@ -168,8 +169,19 @@ id-ordered statement, as the live erasure does, and the repairs of the
 request row below (``repaired``, ``note row``) come after it: a re-run never
 holds a request row while it waits on an audit row a live erasure holds. An
 account id in use again is the new account's: the statement that locks the
-rows checks it again. The admin's own rows (self-service included) and an
-``operator:`` principal are never matched.
+rows checks it again. An ``operator:`` principal is never matched.
+
+The subject's own earlier requests (#3222, same function): an erasure before
+the fix left the account id (and a self-service ``initiated_by``, the IP and
+the user agent) on the subject's requests that were cancelled or failed
+before their Postgres step. In the same statement and transaction they get
+what ``pseudonymized_request_values`` writes (an admin's id in
+``initiated_by`` stays) and the salt's fingerprint in their summary; status,
+times and reason stay. Counted on the request that runs the subject's sweep
+(``would pseudonymize earlier erasure requests  <request>  N row(s)``), once
+per pseudonym: ``--request <the completed request>`` or ``--all``, never the
+cancelled request's id (not in scope). A request of the subject that is still
+open is left to the sweep; an account id in use again is left as above.
 
 Limits — fail closed, counts only (never an address, a hash or an id):
 
@@ -383,6 +395,9 @@ class RequestChange:
     # #3214: other subjects' requests that still named the subject (an
     # admin erased before the fix) as their initiator
     erasure_request_initiators_pseudonymized: int = 0
+    # #3222: the subject's own earlier requests that ended without an
+    # erasure (cancelled, failed before the Postgres step) and kept its id
+    earlier_erasure_requests_pseudonymized: int = 0
     # #2302: a note row from before v0.125.0 stored the account id and gets
     # the pseudonym
     note_repaired: bool = False
@@ -404,6 +419,7 @@ class RequestChange:
             + self.audit_metadata_cleared
             + self.force_transfer_requests_pseudonymized
             + self.erasure_request_initiators_pseudonymized
+            + self.earlier_erasure_requests_pseudonymized
             + int(self.note_repaired)
             + int(self.payload_resync is not None)
         )
@@ -732,11 +748,13 @@ async def _reprocess_one(
     ``revert_ambiguous`` (#2389, ``--revert-ambiguous``): the restore also
     removes the live keys its plan finds ambiguous.
     ``request_initiator`` (#3214, the raw account id found in
-    ``initiated_by`` of other subjects' requests, ``orphaned_request_initiators``;
-    None once this pseudonym's sweep ran this run): those requests get the
-    pseudonym, after the audit rows and before the repairs, locked with this
-    request's row in one id-ordered statement (the live erasure's order), and
-    only while no user row has the id (checked in that statement).
+    ``initiated_by`` of other subjects' requests or, #3222, in ``user_id`` of
+    the subject's own requests that ended without an erasure,
+    ``orphaned_request_initiators``; None once this pseudonym's sweep ran this
+    run): those requests get the pseudonym, after the audit rows and before
+    the repairs, locked with this request's row in one id-ordered statement
+    (the live erasure's order), and only while no user row has the id
+    (checked in that statement).
     """
     try:
         # #2302: a plain read of the log, before any memory lock
@@ -829,7 +847,8 @@ async def _reprocess_one(
         # erasure: a live erasure locks the requests its subject started after
         # its audit rows, so a re-run holding one of them while it waited on an
         # audit row would close a cycle. Nothing above reads this request row.
-        started = (
+        # #3222: and the subject's own closed requests, in the same statement
+        started, earlier = (
             await pseudonymize_request_initiator(
                 db,
                 request_initiator,
@@ -839,7 +858,7 @@ async def _reprocess_one(
                 dry_run=dry_run,
             )
             if request_initiator is not None
-            else 0
+            else (0, 0)
         )
         repaired = account_id is not None
         if repaired and not dry_run:
@@ -867,6 +886,7 @@ async def _reprocess_one(
             audit_metadata_cleared=metadata_cleared,
             force_transfer_requests_pseudonymized=forced,
             erasure_request_initiators_pseudonymized=started,
+            earlier_erasure_requests_pseudonymized=earlier,
             note_repaired=note_repaired,
             # a re-drive after the Postgres commit is a change even with
             # nothing to patch (its counts are recorded); a note row's only
@@ -908,6 +928,9 @@ async def _reprocess_one(
                     "erasure_request_initiators_pseudonymized": (
                         change.erasure_request_initiators_pseudonymized
                     ),
+                    "earlier_erasure_requests_pseudonymized": (
+                        change.earlier_erasure_requests_pseudonymized
+                    ),
                     "tool": TOOL,
                     # #2389: only when ``--revert-ambiguous`` removed some
                     **(
@@ -945,6 +968,7 @@ async def _reprocess_one(
         audit_metadata_cleared=change.audit_metadata_cleared,
         force_transfer_requests_pseudonymized=change.force_transfer_requests_pseudonymized,
         erasure_request_initiators_pseudonymized=change.erasure_request_initiators_pseudonymized,
+        earlier_erasure_requests_pseudonymized=change.earlier_erasure_requests_pseudonymized,
         request_note_pseudonymized=change.note_repaired,
         payloads_resynced=change.payload_resync,
     )
@@ -1056,7 +1080,8 @@ async def reprocess_erasures(
     # #3176: account ids an erasure before the fix left on force-transfer requests
     forced_subs = await orphaned_force_transfer_subs(db, erased)
     # #3214: account ids an erasure before the fix left in ``initiated_by`` of
-    # the requests the erased admin started for other subjects
+    # the requests the erased admin started for other subjects; #3222: and in
+    # ``user_id`` of the subject's own cancelled / failed-before-commit requests
     initiator_subs = await orphaned_request_initiators(db, erased)
     # #2359: the plaintext of every address the run may need, in one pass
     subject_ids = set(tenures) | {
@@ -1106,9 +1131,10 @@ async def reprocess_erasures(
 
     def request_initiator_of(pseudonym: str) -> str | None:
         """The raw account id other subjects' requests name as their
-        initiator, the first time the pseudonym is processed. Only for that
-        sweep: not passed to the audit or the holdings steps, which keep to
-        the ids found on the audit rows and the force-transfer requests."""
+        initiator, or the subject's own closed requests store (#3222), the
+        first time the pseudonym is processed. Only for that sweep: not
+        passed to the audit or the holdings steps, which keep to the ids
+        found on the audit rows and the force-transfer requests."""
         if pseudonym in initiators_swept:
             return None
         initiators_swept.add(pseudonym)
@@ -1315,6 +1341,12 @@ def _print_plan(result: ReprocessResult) -> None:
                 f"would pseudonymize erasure request initiators  {c.request_id}  "
                 f"{c.erasure_request_initiators_pseudonymized} row(s)"
             )
+    for c in result.changed:
+        if c.earlier_erasure_requests_pseudonymized:
+            print(
+                f"would pseudonymize earlier erasure requests  {c.request_id}  "
+                f"{c.earlier_erasure_requests_pseudonymized} row(s)"
+            )
     for request_id in result.audit_kept:
         print(f"audit  {request_id}  {AUDIT_KEPT}")
     _print_left_raw(result)
@@ -1370,6 +1402,12 @@ def _print_applied(result: ReprocessResult) -> None:
             print(
                 f"pseudonymized erasure request initiators  {c.request_id}  "
                 f"{c.erasure_request_initiators_pseudonymized} row(s)"
+            )
+    for c in result.changed:
+        if c.earlier_erasure_requests_pseudonymized:
+            print(
+                f"pseudonymized earlier erasure requests  {c.request_id}  "
+                f"{c.earlier_erasure_requests_pseudonymized} row(s)"
             )
     for c in result.changed:
         if c.details_restored or c.details_restored_unavailable or c.payload_resync is not None:
@@ -1435,6 +1473,7 @@ def _summary(result: ReprocessResult) -> str:
     cleared = sum(c.audit_metadata_cleared for c in result.changed)
     forced = sum(c.force_transfer_requests_pseudonymized for c in result.changed)
     started = sum(c.erasure_request_initiators_pseudonymized for c in result.changed)
+    earlier = sum(c.earlier_erasure_requests_pseudonymized for c in result.changed)
     notes = sum(c.note_repaired for c in result.changed)
     resynced = sum(c.payload_resync is not None for c in result.changed)
     keys = sum(c.details_keys_reverted for c in result.changed)
@@ -1455,6 +1494,7 @@ def _summary(result: ReprocessResult) -> str:
         + (f", {cleared} audit row(s) request metadata cleared" if cleared else "")
         + (f", {forced} force-transfer request(s) pseudonymized" if forced else "")
         + (f", {started} erasure request initiator(s) pseudonymized" if started else "")
+        + (f", {earlier} earlier erasure request(s) pseudonymized" if earlier else "")
         + (f", {notes} note row(s) pseudonymized" if notes else "")
         + (f", {resynced} request(s) payloads resynced" if resynced else "")
     )

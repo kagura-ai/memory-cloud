@@ -399,6 +399,8 @@ async def test_apply_restores_and_strips_only_the_erased_members_values(
             "force_transfer_requests_pseudonymized": 0,
             # #3214: no request names the subject as its initiator
             "erasure_request_initiators_pseudonymized": 0,
+            # #3222: the subject has no other request
+            "earlier_erasure_requests_pseudonymized": 0,
             "tool": "cli.reprocess_erasures",
         }
     sync.assert_awaited_once()
@@ -2855,3 +2857,204 @@ async def test_a_legacy_admin_row_and_the_requests_the_admin_started_are_both_wr
         ).scalar_one()
     assert stored == case.p
     assert await _initiator(async_engine, started.id) == case.p
+
+
+# ---------------------------------------------------------------------------
+# #3222: the subject's own earlier requests that ended without an erasure
+# ---------------------------------------------------------------------------
+
+
+async def _closed(
+    engine: AsyncEngine, case: _AuditCase, status: str, *, self_service: bool
+) -> ErasureRequest:
+    """A request of the subject that ended without an erasure (cancelled, or
+    failed before its Postgres step), still raw: what an erasure before the
+    fix left."""
+    request = _request(case.sub, status=status)
+    request.failure_reason = (
+        "vector_store_unavailable after 3 attempts" if status == "failed" else None
+    )
+    request.ip_address = "198.51.100.40"
+    request.user_agent = "closed-agent"
+    if self_service:
+        request.is_self_service = True
+        request.reason_code = "self_service"
+        request.initiated_by = case.sub
+    async with _maker(engine)() as session:
+        session.add(request)
+        await session.commit()
+    case.requests.append(request.id)
+    return request
+
+
+async def _row(engine: AsyncEngine, request_id: uuid.UUID) -> ErasureRequest:
+    async with _maker(engine)() as session:
+        return (
+            await session.execute(select(ErasureRequest).where(ErasureRequest.id == request_id))
+        ).scalar_one()
+
+
+async def _completed(engine: AsyncEngine, case: _AuditCase, *, minutes: int = 0) -> ErasureRequest:
+    own = _request(case.p, minutes=minutes)
+    async with _maker(engine)() as session:
+        session.add(own)
+        await session.commit()
+    case.requests.append(own.id)
+    return own
+
+
+async def test_a_subjects_closed_requests_lose_the_raw_id(
+    async_engine: AsyncEngine, audit_case: _AuditCase, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The subject was erased before the fix, after a cancelled request of
+    their own and an admin's that failed before its Postgres step. The plan
+    counts both on the completed request, the apply rewrites them (an admin's
+    initiator kept, status and reason kept, the salt stamped) and counts the
+    same, the id is never printed, the erased set does not change, the audit
+    row carries the count, and a second run finds nothing."""
+    from services.erasure_details import erased_pseudonyms, pseudonym_salt_fingerprint
+
+    case = audit_case
+    own = await _completed(async_engine, case)
+    cancelled = await _closed(async_engine, case, "cancelled", self_service=True)
+    failed = await _closed(async_engine, case, "failed", self_service=False)
+    async with _maker(async_engine)() as session:
+        erased = await erased_pseudonyms(session)
+
+    code, _ = await _run(async_engine, ["--all"])
+    assert code == 0
+    plan = capsys.readouterr().out
+    assert f"would pseudonymize earlier erasure requests  {own.id}  2 row(s)\n" in plan
+    assert (await _row(async_engine, cancelled.id)).user_id == case.sub
+
+    code, _ = await _run(async_engine, ["--all", "--apply", "--yes"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert f"pseudonymized earlier erasure requests  {own.id}  2 row(s)\n" in out
+    assert ", 2 earlier erasure request(s) pseudonymized" in out
+    for text_ in (plan, out):
+        assert case.sub not in text_
+    stamp = {"pseudonym_salt": pseudonym_salt_fingerprint()}
+    row = await _row(async_engine, cancelled.id)
+    assert (row.user_id, row.initiated_by, row.ip_address, row.user_agent, row.status) == (
+        case.p,
+        case.p,
+        None,
+        None,
+        "cancelled",
+    )
+    assert row.deleted_data_summary == stamp
+    row = await _row(async_engine, failed.id)
+    assert (row.user_id, row.initiated_by, row.ip_address, row.user_agent, row.status) == (
+        case.p,
+        "admin-x",
+        None,
+        None,
+        "failed",
+    )
+    assert row.failure_reason == "vector_store_unavailable after 3 attempts"
+    assert row.deleted_data_summary == stamp
+    async with _maker(async_engine)() as session:
+        assert await erased_pseudonyms(session) == erased
+        (audit,) = await _reprocess_audit_rows(session, case.p)
+    assert audit.user_metadata["earlier_erasure_requests_pseudonymized"] == 2
+
+    code, _ = await _run(async_engine, ["--all"])
+    assert code == 0
+    assert "earlier erasure requests" not in capsys.readouterr().out
+
+
+async def test_two_completed_requests_of_one_subject_count_its_closed_rows_once(
+    async_engine: AsyncEngine, audit_case: _AuditCase, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The account was erased twice (signed up again in between): its closed
+    row is counted on the older request only, once."""
+    case = audit_case
+    first = await _completed(async_engine, case)
+    second = await _completed(async_engine, case, minutes=30)
+    closed = await _closed(async_engine, case, "cancelled", self_service=True)
+
+    code, _ = await _run(async_engine, ["--all", "--apply", "--yes"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert f"pseudonymized earlier erasure requests  {first.id}  1 row(s)\n" in out
+    assert f"earlier erasure requests  {second.id}" not in out
+    assert ", 1 earlier erasure request(s) pseudonymized" in out
+    assert (await _row(async_engine, closed.id)).user_id == case.p
+
+
+async def test_a_note_rows_closed_siblings_are_pseudonymized(
+    async_engine: AsyncEngine, audit_case: _AuditCase, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A note row the sweep pseudonymized (skipped otherwise) still drives
+    the sweep of the subject's closed rows."""
+    case = audit_case
+    note = await _add_note_row(async_engine, case, pseudonymized=True)
+    closed = await _closed(async_engine, case, "failed", self_service=True)
+
+    code, _ = await _run(async_engine, ["--all", "--apply", "--yes"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert f"pseudonymized earlier erasure requests  {note.id}  1 row(s)\n" in out
+    row = await _row(async_engine, closed.id)
+    assert (row.user_id, row.initiated_by) == (case.p, case.p)
+
+
+@pytest.mark.parametrize("when", ["before_the_run", "after_the_scan"])
+async def test_a_closed_rows_id_in_use_again_is_left(
+    async_engine: AsyncEngine,
+    audit_case: _AuditCase,
+    capsys: pytest.CaptureFixture[str],
+    when: str,
+) -> None:
+    """An id a user row has again is the new account's: its closed rows are
+    left raw when the run starts with it, and when it signs up after the
+    apply's scan (the statement that locks the rows checks again)."""
+    case = audit_case
+    own = await _completed(async_engine, case)
+    closed = await _closed(async_engine, case, "cancelled", self_service=True)
+
+    async def sign_up() -> None:
+        async with _maker(async_engine)() as session:
+            session.add(User(user_id=case.sub, email=f"again-{case.email}", role="user"))
+            await session.commit()
+        case.users.append(case.sub)
+
+    real = cli.orphaned_request_initiators
+    calls = 0
+
+    async def scan_then_sign_up(db: AsyncSession, pseudonyms: Any) -> dict[str, str]:
+        nonlocal calls
+        calls += 1
+        found = await real(db, pseudonyms)
+        if calls == 2:  # the apply's scan (the plan's is the first)
+            await sign_up()
+        return found
+
+    if when == "before_the_run":
+        await sign_up()
+    with patch.object(cli, "orphaned_request_initiators", scan_then_sign_up):
+        code, _ = await _run(async_engine, ["--all", "--apply", "--yes"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "pseudonymized earlier erasure requests" not in out.replace("would ", "")
+    if when == "before_the_run":
+        assert "earlier erasure requests" not in out
+    else:
+        assert f"would pseudonymize earlier erasure requests  {own.id}  1 row(s)" in out
+    row = await _row(async_engine, closed.id)
+    assert (row.user_id, row.ip_address) == (case.sub, "198.51.100.40")
+
+
+async def test_a_closed_request_is_not_a_request_to_reprocess(
+    async_engine: AsyncEngine, audit_case: _AuditCase
+) -> None:
+    """``--request`` takes the completed request (or ``--all``): a cancelled
+    one is not in scope."""
+    case = audit_case
+    await _completed(async_engine, case)
+    closed = await _closed(async_engine, case, "cancelled", self_service=True)
+
+    async with _maker(async_engine)() as session:
+        with pytest.raises(LookupError):
+            await cli.reprocess_erasures(session, request_id=closed.id)
