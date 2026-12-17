@@ -62,7 +62,9 @@ from mcp_server.tools._profiles import (
 # per-request hybrid weights on MCP recall): 42,040.
 # #3155 (recall's verbosity='minimal': one enum value and one Returns clause; the
 # rest of recall's text is pinned): 42,133.
-CORE_CHAR_BUDGET = 42_150  # (#3155) was 42,100 (#3149), 42,000 (#3013, #3015); 21 core tools
+# #3216 (restore_memory joined core, so a client that just ran forget can call it;
+# raise flagged to the owner): 43,149.
+CORE_CHAR_BUDGET = 43_150  # (#3216) was 42,150 (#3155); 22 core tools
 # #3107: the ``write`` profile (remember, remember_batch, update_memory, forget)
 # measured 12,624 on the wire; the budget is that plus a little headroom.
 WRITE_CHAR_BUDGET = 13_000  # (#3107) 4 write tools
@@ -105,6 +107,7 @@ def test_core_tools_are_the_documented_set():
         "reference",
         "update_memory",
         "forget",
+        "restore_memory",
         "create_edge",
         "load_pinned",
         "recall_upcoming",

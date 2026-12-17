@@ -43,7 +43,7 @@ Google's console preselects "User confirmation required" for tools whose `destru
 
 Tick the flag by hand for the tools that only add data (`destructiveHint: false`, `readOnlyHint: false`):
 
-- `remember`, `remember_batch`, `feedback`, `create_context`
+- `remember`, `remember_batch`, `restore_memory`, `feedback`, `create_context`
 
 The rest are read-only on this profile and need no confirmation: `recall`, `reference`, `recall_upcoming`, `load_pinned`, `get_context_info`, `list_contexts`, `list_tags`, `list`, `changes_since`, `bootstrap`.
 

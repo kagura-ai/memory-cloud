@@ -1111,6 +1111,25 @@
         ],
         "type": "object"
       },
+      "AlsoCurrent": {
+        "properties": {
+          "hint": {
+            "default": "Also current for a fact this memory replaced. One is stale: create_edge(source_id=<right one>, target_id=<stale one>, edge_type='supersedes'). Both are right: create_edge(source_id=<this memory>, target_id=<the other>, edge_type='related_to'), which ends this mark.",
+            "type": "string"
+          },
+          "memory_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "memory_ids"
+        ],
+        "type": "object"
+      },
       "AnalysisCancelResponse": {
         "properties": {
           "cancellation_reason": {},
@@ -8341,6 +8360,7 @@
       },
       "MemoryResponse": {
         "properties": {
+          "also_current": {},
           "client": {},
           "content": {},
           "content_next_offset": {},
@@ -12967,6 +12987,54 @@
           "as_of",
           "deployment_id",
           "resources"
+        ],
+        "type": "object"
+      },
+      "RestoreMemoryResponse": {
+        "properties": {
+          "context_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "edges_restored": {
+            "default": false,
+            "type": "boolean"
+          },
+          "embedding_status": {
+            "type": "string"
+          },
+          "memory_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "restored": {
+            "type": "boolean"
+          },
+          "status": {
+            "default": "success",
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "context_id",
+          "embedding_status",
+          "memory_id",
+          "note",
+          "restored",
+          "version"
         ],
         "type": "object"
       },
@@ -33225,6 +33293,60 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReferenceResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "memory"
+        ]
+      }
+    },
+    "/api/v1/memory/{memory_id}/restore": {
+      "post": {
+        "operationId": "restore_memory_api_v1_memory__memory_id__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "memory_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreMemoryResponse"
                 }
               }
             }

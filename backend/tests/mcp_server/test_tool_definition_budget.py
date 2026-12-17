@@ -86,7 +86,9 @@ SKELETON_PATH = Path(__file__).parent / "fixtures" / "tool_schema_skeleton.json"
 # headroom under an unchanged ceiling.
 # #3095 added update_search_config's user_fact_mark (paid in part by its
 # content_chunks_enabled text): full list 110,321.
-FULL_LIST_BUDGET = 111_000  # (#2043, #2044) list_revisions + rollback_session joined
+# #3216 added restore_memory (one memory back after forget) and named it in forget's
+# text: full list 111,506.
+FULL_LIST_BUDGET = 112_000  # (#3216) was 111,000 (#2043, #2044)
 # #1973 added create_context / update_context / delete_context: core list 39,575.
 # #2353 added create_edge (1,398) and moved Returns detail of reference, remember
 # and bootstrap into the guide: core list 41,331 under an unchanged ceiling.
@@ -107,7 +109,9 @@ FULL_LIST_BUDGET = 111_000  # (#2043, #2044) list_revisions + rollback_session j
 # store_turns' text: the core list shrinks under an unchanged ceiling.
 # #3149 added recall's semantic_weight / bm25_weight (two parameters, 0-1 bounds,
 # one line of meaning; owner decision to take them on MCP recall): core list 40,407.
-CORE_LIST_BUDGET = 40_500  # (#3149) was 40,300 (#3013, #3015); 21 core tools
+# #3216 added restore_memory to core so a client that just ran forget can call it
+# (owner decision on the raise): core list 41,476.
+CORE_LIST_BUDGET = 41_500  # (#3216) was 40,500 (#3149); 22 core tools
 # #3107: the ``write`` profile (remember, remember_batch, update_memory, forget),
 # measured 12,199. Pinned so that the four tools a write-only agent pays for do
 # not grow unnoticed.

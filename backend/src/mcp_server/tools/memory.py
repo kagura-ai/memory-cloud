@@ -2060,6 +2060,7 @@ async def handle_forget(
                             "status": "success",
                             "deleted_count": result.deleted_count,
                             "memory_ids": [str(mid) for mid in result.memory_ids],
+                            **_restore_help_field(result.deleted_count),  # #3216
                             **_session_response_field(),  # #2044
                             "context_id": str(current_context.id) if current_context else None,
                             "context_name": current_context.name if current_context else None,
@@ -2397,6 +2398,7 @@ async def _handle_forget_many(
                 "succeeded": len(deleted),
                 "skipped": skipped,
                 "failed": failed,
+                **_restore_help_field(len(deleted)),  # #3216
                 **_session_response_field(),  # #2044
                 **context_fields,
             }
@@ -2417,6 +2419,199 @@ async def _handle_forget_many(
             await db.rollback()
             await _log_tool_usage(
                 db, user_id, "forget", start_time, 500, args.get("context_id"), workspace_id
+            )
+            raise
+
+    # Safety: should never reach here (get_db always yields)
+    return _error_response("internal_error", "Database session unavailable")
+
+
+# #3216: how a client that just deleted a memory gets it back.
+FORGET_RESTORE_HELP = (
+    "restore_memory(memory_id) brings a deleted memory back until the purge (default 30 days), "
+    "without its graph edges."
+)
+# A restore's next step where a supersedes link should hold again.
+RESTORE_RELINK_HELP = (
+    "Relink with create_edge(edge_type='supersedes', source_id=<the newer memory>, "
+    "target_id=<the older one>) where one memory should shadow the other again."
+)
+RESTORE_NOT_FOUND_HELP = (
+    "changes_since lists the ids of the memories forget deleted (kind forgotten)."
+)
+# A named context is a filter: forget deletes by id in any context.
+RESTORE_NOT_FOUND_IN_CONTEXT_HELP = (
+    "Call restore_memory without context_id to look in every context you can write. "
+    + RESTORE_NOT_FOUND_HELP
+)
+# Per refusal reason, the tool that can still bring the memory back.
+_NOT_RESTORABLE_HELP = {
+    "merged_by_sleep": (
+        "rollback_sleep_run(report_id) undoes the Sleep run that merged it; "
+        "get_sleep_history lists the runs."
+    ),
+}
+
+
+def _restore_help_field(deleted_count: int) -> dict[str, str]:
+    """forget's ``help`` when it deleted something: ``restore_memory``, and how
+    to enable it on a connection that does not list it (#3216)."""
+    if not deleted_count:
+        return {}
+    return {"help": _with_listing(FORGET_RESTORE_HELP, "restore_memory")}
+
+
+def _with_listing(text: str, tool: str) -> str:
+    """``text``, plus how to enable ``tool`` where this connection does not list it."""
+    reason = not_listed_reason(tool, get_mcp_tool_view_query())
+    return f"{text} {reason}" if reason else text
+
+
+async def handle_restore_memory(
+    args: dict[str, Any], user_id: str, workspace_id: UUID | None
+) -> list[TextContent]:
+    """Bring back one memory ``forget`` deleted (#3216).
+
+    ``MemoryService.restore_forgotten`` decides; this maps its refusals:
+    ``memory_not_found`` (also for a memory the caller may not see, or one
+    outside a named context), ``not_restorable`` with ``reason``,
+    ``quota_exceeded`` and ``permission_denied`` (a viewer, or a guardrail
+    below context editor). A memory that is not deleted answers
+    ``restored: false``.
+
+    ``context_id`` is optional and never filled from the connection default:
+    ``forget`` deletes by id in whichever context the memory is, so without
+    one the memory is restored where it lives and the reply names that context.
+    """
+    from db.base import get_db
+    from models.auth import Context
+    from services.memory_restore import RESTORE_REFUSAL_REASONS
+    from services.memory_service import MemoryService
+
+    memory_uuid, error = _validate_memory_id(args, "restore_memory")
+    if error:
+        return error
+    assert memory_uuid is not None
+    named_context_id: UUID | None = None
+    if args.get("context_id") is not None:
+        try:
+            named_context_id = _resolve_context_id(args["context_id"])
+        except ValueError as e:
+            return _error_response("invalid_context_id_format", str(e))
+
+    start_time = time.time()
+    async for db in get_db():
+        current_context_id = named_context_id
+        try:
+            current_context = None
+            if named_context_id is not None:
+                current_context = await _resolve_context(
+                    db,
+                    user_id,
+                    named_context_id,
+                    operation="update",
+                    write_role="restore memories",
+                )
+            result = await execute_with_timeout(
+                MemoryService(db).restore_forgotten(
+                    memory_uuid,
+                    user_id,
+                    context_id=named_context_id,
+                    key_workspace_id=get_mcp_key_workspace_scope(),
+                ),
+                operation_name="restore_memory",
+            )
+            if current_context is None:
+                # The service has checked write access to the memory's context.
+                current_context_id = result.context_id
+                current_context = await db.get(Context, result.context_id)
+            await _log_tool_usage(
+                db, user_id, "restore_memory", start_time, 200, current_context_id, workspace_id
+            )
+            await _touch_context_last_used(db, current_context)
+            await db.commit()
+            body: dict[str, Any] = {
+                "status": "success",
+                "restored": result.restored,
+                "memory_id": str(result.memory_id),
+                "version": result.version,
+                "embedding_status": result.embedding_status,
+                "edges_restored": result.edges_restored,
+                "note": result.note,
+            }
+            if result.restored:
+                body["help"] = RESTORE_RELINK_HELP
+            body.update(_session_response_field())  # #2044
+            body["context_id"] = str(current_context.id) if current_context else None
+            body["context_name"] = current_context.name if current_context else None
+            return [TextContent(type="text", text=_dumps(body))]
+        except _ContextNotFoundError as e:
+            await db.rollback()
+            return e.to_response()
+        except NotFoundException:
+            await db.rollback()
+            await _log_tool_usage(
+                db, user_id, "restore_memory", start_time, 404, current_context_id, workspace_id
+            )
+            return _error_response(
+                "memory_not_found",
+                f"Memory not found or you don't have access: {memory_uuid}",
+                help=(
+                    RESTORE_NOT_FOUND_IN_CONTEXT_HELP
+                    if named_context_id is not None
+                    else RESTORE_NOT_FOUND_HELP
+                ),
+            )
+        except ConflictError as e:
+            reason = e.details.get("reason")
+            await db.rollback()
+            await _log_tool_usage(
+                db, user_id, "restore_memory", start_time, 409, current_context_id, workspace_id
+            )
+            if reason not in RESTORE_REFUSAL_REASONS:
+                raise
+            extra = (
+                {"help": _with_listing(_NOT_RESTORABLE_HELP[reason], "rollback_sleep_run")}
+                if reason in _NOT_RESTORABLE_HELP
+                else {}
+            )
+            return _error_response("not_restorable", e.message, reason=reason, **extra)
+        except AuthorizationError as e:
+            await db.rollback()
+            await _log_tool_usage(
+                db, user_id, "restore_memory", start_time, 403, current_context_id, workspace_id
+            )
+            if e.reason == VIEWER_READ_ONLY_REASON:
+                return _viewer_read_only_response("restore memories")
+            return _guardrail_author_denied("restore a tool guardrail")
+        except ValueError as e:
+            # An agent credential restoring a guardrail.
+            await db.rollback()
+            caller = is_caller_value_error(e)
+            await _log_tool_usage(
+                db,
+                user_id,
+                "restore_memory",
+                start_time,
+                422 if caller else 500,
+                current_context_id,
+                workspace_id,
+            )
+            if not caller:
+                return _tool_exception_response("restore_memory", e)
+            return _error_response("validation_error", str(e))
+        except QuotaExceededError as e:
+            await db.rollback()
+            await _log_tool_usage(
+                db, user_id, "restore_memory", start_time, 429, current_context_id, workspace_id
+            )
+            if is_memory_cap(e):
+                return await memory_cap_response(db, e, user_id=user_id)
+            return _tool_exception_response("restore_memory", e)
+        except Exception:
+            await db.rollback()
+            await _log_tool_usage(
+                db, user_id, "restore_memory", start_time, 500, current_context_id, workspace_id
             )
             raise
 

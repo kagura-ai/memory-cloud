@@ -4,7 +4,8 @@
  * Covers a row without `folded` (no folded line), a row whose older versions
  * recall folded under it (count + one focusable button per folded id, each
  * opening that id), a row shadowed by a `supersedes` edge (badge + a button
- * opening the newer memory), the per-row View button and the empty state.
+ * opening the newer memory), a row with other current versions (#3217: badge
+ * + one button per id), the per-row View button and the empty state.
  */
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -190,6 +191,46 @@ describe("RecallResultsList", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "view" }));
     expect(onOpen).toHaveBeenCalledWith(NEWEST);
+  });
+
+  it("marks a row with other current versions and opens each one (#3217)", () => {
+    const onOpen = vi.fn();
+    render(
+      <RecallResultsList
+        results={[
+          row({
+            also_current: { memory_ids: [OLDER_1, OLDER_2], hint: "h" },
+          }),
+        ]}
+        loading={false}
+        query="deploy"
+        onOpen={onOpen}
+      />,
+    );
+    const item = screen.getByRole("listitem");
+    expect(within(item).getByText("alsoCurrent")).toBeInTheDocument();
+    fireEvent.click(
+      within(item).getByRole("button", { name: "openAlsoCurrent:2,1" }),
+    );
+    fireEvent.click(
+      within(item).getByRole("button", { name: "openAlsoCurrent:2,2" }),
+    );
+    expect(onOpen.mock.calls).toEqual([[OLDER_1], [OLDER_2]]);
+  });
+
+  it("shows no mark when also_current is absent or null", () => {
+    render(
+      <RecallResultsList
+        results={[row(), row({ memory_id: NEWER, also_current: null })]}
+        loading={false}
+        query="deploy"
+        onOpen={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("alsoCurrent")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /^openAlsoCurrent/ }),
+    ).toBeNull();
   });
 
   it("shows the empty state echoing the query when nothing matched", () => {

@@ -60,7 +60,7 @@ Returns: {status, binding: {key_id, name, context_id, context_name, created_at, 
             "description": """Store a new memory; edit a known id with update_memory, replace an outdated fact with supersedes=<old_memory_id>.
 Facts about the user: store each item as its own memory: a condition, constraint or circumstance as 'fact', a liking as 'preference', something that happened as 'event'.
 Named speakers: start summaries with the subject's name; record both people and direction; attribute facts to their speaker; check subjects against speaker labels.
-Dates: observed_at is always the material's date (ISO YYYY-MM-DD, when the fact was stated), never the write time. A relative date ('last weekend') goes as stated in details.event_phrase; the server resolves English ones from observed_at into event_start/event_end (else event_unresolved); in another language also pass event_start/event_end (from observed_at).
+Dates: observed_at is always the material's date (ISO YYYY-MM-DD, when the fact was stated), never the write time. A relative date ('last weekend') goes as stated in details.event_phrase; the server resolves listed English/Japanese ones from observed_at into event_start/event_end (else event_unresolved); for any other phrase pass them too.
 SECURITY: never store secrets, credentials or PII: refuse and ask the user to redact; coordinates go only in details.location, never in context.
 Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?, session_id?, context_{id, name, display_name, is_private, is_locked}}; dedupe='check': {status: 'duplicate_candidate', candidate}. Committed before return. Errors: quota_exceeded, payload_too_large (>1,000,000 chars: split), validation_error. Manual: guide(["remember"]).""",
             "inputSchema": {
@@ -156,7 +156,7 @@ Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?
         },
         {
             "name": "remember_batch",
-            "description": """Store up to 50 memories in one call (the end-of-session save); dedupe, tags_normalize and verbose are batch-level, and an item that repeats one with the batch's value is accepted (one only items set, all alike, applies to the whole batch). Items take remember's other arguments and limits; an unknown item key fails only that item (invalid_argument). atomic=true: all or nothing; default false: each item on its own. Relative dates as in remember: details.event_phrase as stated plus observed_at (English; else add event_start/event_end).
+            "description": """Store up to 50 memories in one call (the end-of-session save); dedupe, tags_normalize and verbose are batch-level, and an item that repeats one with the batch's value is accepted (one only items set, all alike, applies to the whole batch). Items take remember's other arguments and limits; an unknown item key fails only that item (invalid_argument). atomic=true: all or nothing; default false: each item on its own. Relative dates as in remember: details.event_phrase plus observed_at (listed English/Japanese; else add event_start/event_end).
 Returns: {status: success|partial|duplicate_candidate, results: [{index, status: success|error|skipped|duplicate_candidate, memory_id?, scope?, persistence?, lint?, error?, message?, candidate?}], count, succeeded, candidates, failed, skipped, lint?, plan_headroom?, session_id?, context_{id, name, display_name, is_private, is_locked}}.
 Manual: guide(["remember_batch"]).""",
             "inputSchema": {
@@ -197,7 +197,7 @@ Manual: guide(["remember_batch"]).""",
         },
         {
             "name": "update_memory",
-            "description": """Update a memory in place (memory_id) or upsert by external_id (new if not found, else replaced under a NEW memory_id; needs summary, content, type). Use it, not remember, for a memory whose id you have. Relative dates as in remember: details.event_phrase as stated plus observed_at (English; else add event_start/event_end).
+            "description": """Update a memory in place (memory_id) or upsert by external_id (new if not found, else replaced under a NEW memory_id; needs summary, content, type). Use it, not remember, for a memory whose id you have. Relative dates as in remember: details.event_phrase plus observed_at (listed English/Japanese; else add event_start/event_end).
 SECURITY: never store secrets, credentials or PII: refuse and ask the user to redact; coordinates go only in details.location, never in context.
 Returns: {status, memory_id, operation, re_embedded, scope, version, persistence?, supersede_candidate_dismissed?, superseded_memory_id?, lint?, plan_headroom?, session_id?, context_{id, name, display_name, is_private, is_locked}}. Errors: memory_not_found, validation_error, version_conflict, edge_exists.
 Manual: guide(["update_memory"]).""",
@@ -621,8 +621,8 @@ Returns: {status, format, version, pinned: [item], tool_triggered: [item], total
         {
             "name": "forget",
             "description": """Soft-delete memories. DESTRUCTIVE: recall() first, show the summary, get the user's explicit approval (warn if importance > 0.8). To replace a fact, use remember(supersedes=...).
-Exactly ONE of memory_id, memory_ids (up to 50, per-id results) or query (top-k matches; bulk cleanup only). No single-memory restore: only a rollback of the forgetting session (or your writes in a time window) brings one back, until the purge (default 30 days).
-Returns: {status, deleted_count, memory_ids, session_id?, context_id, context_name}; a target you may not delete, or already gone, is skipped (deleted_count can be 0). memory_ids adds results: [{memory_id, status: deleted|skipped|error, error?, message?}], count, succeeded, skipped, failed; status is partial if an id failed, error batch_failed if all did.
+Exactly ONE of memory_id, memory_ids (up to 50, per-id results) or query (top-k matches; bulk cleanup only). restore_memory(memory_id) brings one back until the purge (default 30 days), without its graph edges.
+Returns: {status, deleted_count, memory_ids, help?, session_id?, context_id, context_name}; a target you may not delete, or already gone, is skipped (deleted_count can be 0). memory_ids adds results: [{memory_id, status: deleted|skipped|error, error?, message?}], count, succeeded, skipped, failed; status is partial if an id failed, error batch_failed if all did.
 Manual: guide(["forget"]).""",
             "inputSchema": {
                 "type": "object",
@@ -652,6 +652,28 @@ Manual: guide(["forget"]).""",
                         "type": "string",
                         "format": "uuid",
                         "description": "Context UUID from list_contexts(). Do NOT guess or fabricate IDs.",
+                    },
+                },
+            },
+        },
+        {
+            "name": "restore_memory",
+            "description": """Bring back ONE memory forget deleted, until the purge (default 30 days). Counts against the plan. Graph edges do not come back: a memory it superseded shows again, as does this one if superseded; relink with create_edge.
+Returns: {status, restored, memory_id, version, embedding_status, edges_restored, note, session_id?, context_id, context_name}; restored=false: it was not deleted. Errors: memory_not_found, not_restorable (reason), quota_exceeded.
+Manual: guide(["forget"]).""",
+            "inputSchema": {
+                "type": "object",
+                "required": ["memory_id"],
+                "properties": {
+                    "memory_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "UUID of the deleted memory. Do NOT guess or fabricate IDs.",
+                    },
+                    "context_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Only if the memory is in this context. Omit: wherever it is.",
                     },
                 },
             },
@@ -2120,7 +2142,7 @@ Manual: guide(["list"]).""",
         {
             "name": "changes_since",
             "readOnly": True,
-            "description": """List what changed in a context since a time, oldest first: created, updated, superseded (superseded_by = the later memory that updates it), forgotten (a forgotten memory's events omit summary). A deterministic log, not a search — for session start. session_id: only that session's writes; by_me: only yours.
+            "description": """List what changed in a context since a time, oldest first: created, updated, superseded (superseded_by = the later memory that updates it), forgotten (a forgotten memory's events omit summary), restored. A deterministic log, not a search — for session start. session_id: only that session's writes; by_me: only yours.
 Returns: {status, changes: [{memory_id, kind, at, summary?, superseded_by?}], count, has_more, next_cursor, since, until, session_id?, by_me?, truncated?, context_{id, name, display_name, is_private, is_locked}}.
 Manual: guide(["changes_since"]).""",
             "inputSchema": {
@@ -2145,7 +2167,7 @@ Manual: guide(["changes_since"]).""",
                             "type": "string",
                             "enum": ["created", "updated", "superseded", "forgotten", "restored"],
                         },
-                        "description": "Kinds to include (default all). restored needs session_id or by_me; superseded excludes them.",
+                        "description": "Kinds to include (default all); superseded excludes session_id and by_me.",
                     },
                     "session_id": {
                         "type": "string",

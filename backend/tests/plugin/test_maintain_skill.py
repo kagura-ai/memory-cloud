@@ -340,6 +340,21 @@ def test_follow_up_outcome_is_saved_without_a_supersedes_edge() -> None:
     assert 'remember(context_id=..., type="note", summary=..., content=...)' in text
 
 
+def test_rollback_promise_after_forget_matches_the_server() -> None:
+    """A rollback restores the memory, never its edges (docs/mcp-tools.md, rollback_session).
+
+    The user approves a delete on this sentence, so it must not promise the
+    links back, nor a 30-day time window (the window is 7 days at most; 30 days
+    is the purge retention default).
+    """
+    step5 = _maintain().split("### 5. Apply", 1)[1].split("\n### ", 1)[0]
+    sentence = next(s for s in _flat(step5).split(". ") if "rollback" in s or "rolling back" in s)
+    assert "not its edges" in sentence or "never its edges" in sentence, sentence
+    assert "until the purge" in sentence, sentence
+    assert "30 days" not in sentence, sentence
+    assert "restores them" not in sentence, sentence
+
+
 def test_boundary_with_sleep_maintenance_is_stated() -> None:
     when = _maintain().split("## When to use", 1)[1].split("\n## ", 1)[0]
     assert "Sleep maintenance" in when
@@ -529,3 +544,15 @@ def test_never_delivered_read_uses_filters_the_list_accepts():
     filters = json.loads(match.group(1))
     assert filters == {"never_delivered": True, "trust_tier": "trusted"}
     assert compile_memory_filters(filters, viewer_user_id="u")
+
+
+def test_two_current_versions_are_listed_and_can_be_settled() -> None:
+    """#3217: a topic recall row marked ``also_current`` is a category of its
+    own (kept by default), and "both are right" is one declared link."""
+    flat = _flat(_maintain())
+    assert "**Two current versions**" in _maintain()
+    assert "`also_current` (not complete either). Proposed action: keep." in flat
+    assert ("create_edge", frozenset({"source_id", "target_id", "edge_type", "context_id"})) in (
+        _calls(_maintain())
+    )
+    assert 'edge_type="related_to"' in flat

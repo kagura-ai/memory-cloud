@@ -188,7 +188,9 @@ class ErasureRequest(Base):
     # SHA256 of the user's email at request time. Plaintext email never on disk.
     user_email_hash: Mapped[str] = mapped_column(String(64), nullable=False)
 
-    # Self user_id (self-service) or admin user_id (admin force-erase).
+    # Self user_id (self-service) or admin user_id (admin force-erase). The
+    # pseudonym once that account is erased (#3214: the admin's erasure
+    # rewrites the requests the admin started for other subjects too).
     initiated_by: Mapped[str] = mapped_column(String(255), nullable=False)
 
     is_self_service: Mapped[bool] = mapped_column(

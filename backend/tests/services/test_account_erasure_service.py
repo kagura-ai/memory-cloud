@@ -1736,11 +1736,15 @@ class TestErasureResiduals1365:
         # #2286: a completed run never keeps a marker the sweep may have set
         assert "failure_reason" in params and params["failure_reason"] is None
 
+    @pytest.mark.parametrize("initiator", ["admin-sub", "a" * 64])
     @pytest.mark.asyncio
-    async def test_finalize_keeps_admin_initiator_on_force_erase(self):
+    async def test_finalize_keeps_admin_initiator_on_force_erase(self, initiator):
         """F10: on an admin force-erase, initiated_by is the acting admin's sub
         (legitimate accountability evidence) and must be kept, while the erased
-        subject's own user_id is still pseudonymized."""
+        subject's own user_id is still pseudonymized. #3214: the key is absent
+        whatever the request object holds (the raw id read before the admin's
+        erasure rewrote the row, or the admin's pseudonym), so a stale object
+        never writes the raw id back."""
         svc = _service()
         captured: dict = {}
 
@@ -1750,7 +1754,7 @@ class TestErasureResiduals1365:
 
         svc.db.execute = AsyncMock(side_effect=_exec)
         svc.db.commit = AsyncMock()
-        request = SimpleNamespace(id=uuid4(), user_id="erased-sub", initiated_by="admin-sub")
+        request = SimpleNamespace(id=uuid4(), user_id="erased-sub", initiated_by=initiator)
 
         await svc._finalize(request, {"users": 1})
 
@@ -2562,9 +2566,12 @@ class TestAuditLogPseudonymizationInThePostgresStep:
         sign_in = order[audit[2]].compile().params
         assert "anonymous" in sign_in.values()
         assert "FOR UPDATE" in str(order[audit[2]].compile())
-        # the sign-in sweep is the last statement before the user delete, and
-        # everything is before the one commit
-        assert order[audit[2] + 1] == "delete"
+        # the sign-in sweep is the last audit statement; #3214: the request
+        # rows the subject started are locked after it (none named here, no
+        # UPDATE), then the user delete; everything is before the one commit
+        requests = order[audit[2] + 1]
+        assert isinstance(requests, Select) and "FROM erasure_requests" in str(requests)
+        assert order[audit[2] + 2] == "delete"
         assert order.index("commit") > audit[2] and order.count("commit") == 1
         params = order[audit[0]].compile().params
         # WHERE by the raw sub, never by the pseudonym (that would hash the hash)
@@ -3341,6 +3348,114 @@ class TestThePostgresStepRecordsItselfOnTheRequest:
             await svc._execute(request, _user())
 
         assert svc._delete_postgres.await_args.kwargs == {"request_id": request.id}
+
+
+class TestTheRequestsTheSubjectStarted:
+    """#3214: the erasure writes the subject's pseudonym in ``initiated_by``
+    of the requests the subject started for other subjects, after the audit
+    rows, locking them with its own request row in one id-ordered statement."""
+
+    @staticmethod
+    def _statement_sql(stmt: Any) -> str:
+        from sqlalchemy.dialects import postgresql
+
+        return " ".join(str(stmt.compile(dialect=postgresql.dialect())).split())
+
+    @pytest.mark.parametrize("with_request", [True, False])
+    @pytest.mark.asyncio
+    async def test_the_postgres_step_rewrites_them_after_the_audit_rows(self, with_request):
+        from sqlalchemy.sql.dml import Update
+
+        from services.erasure_details import erasure_pseudonym
+
+        svc, order = TestThePostgresStepRecordsItselfOnTheRequest._recording_service()
+        rewrite = AsyncMock(side_effect=lambda *a, **k: order.append("initiators") or 2)
+        request_id = uuid4() if with_request else None
+
+        with patch("services.account_erasure_service.pseudonymize_request_initiator", rewrite):
+            erased = await svc._delete_postgres(_user(), request_id=request_id)
+
+        rewrite.assert_awaited_once_with(
+            svc.db, "u-1", erasure_pseudonym("u-1"), request_id=request_id
+        )
+        assert erased.counts["erasure_request_initiators_pseudonymized"] == 2
+        at = order.index("initiators")
+        audit = max(
+            i
+            for i, stmt in enumerate(order)
+            if isinstance(stmt, Update) and str(stmt.table) == "audit_logs"
+        )
+        assert audit < at
+        summary = TestThePostgresStepRecordsItselfOnTheRequest._request_updates(order)
+        assert summary == ([at + 1] if with_request else [])
+
+    @pytest.mark.asyncio
+    async def test_no_update_when_no_row_is_named(self):
+        from services.erasure_details import pseudonymize_request_initiator
+
+        db = MagicMock()
+        result = MagicMock()
+        result.all.return_value = [SimpleNamespace(id=uuid4(), named=False)]
+        db.execute = AsyncMock(return_value=result)
+
+        assert await pseudonymize_request_initiator(db, "u-1", "p", request_id=uuid4()) == 0
+        db.execute.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_one_ordered_lock_then_one_update_of_the_named_rows(self):
+        from sqlalchemy.sql.dml import Update
+
+        from services.erasure_details import pseudonymize_request_initiator
+
+        own, started = uuid4(), uuid4()
+        db = MagicMock()
+        result = MagicMock()
+        result.all.return_value = [
+            SimpleNamespace(id=own, named=False),
+            SimpleNamespace(id=started, named=True),
+        ]
+        db.execute = AsyncMock(return_value=result)
+
+        count = await pseudonymize_request_initiator(db, "u-1", "p" * 64, request_id=own)
+
+        assert count == 1
+        lock, write = (c.args[0] for c in db.execute.await_args_list)
+        sql = self._statement_sql(lock)
+        assert "FROM erasure_requests WHERE erasure_requests.id = " in sql
+        assert "erasure_requests.initiated_by = " in sql
+        assert "erasure_requests.user_id != " in sql
+        assert sql.endswith("ORDER BY erasure_requests.id FOR UPDATE OF erasure_requests")
+        assert "users" not in sql
+        assert isinstance(write, Update) and str(write.table) == "erasure_requests"
+        params = write.compile().params
+        assert params["initiated_by"] == "p" * 64
+        assert [started] in params.values()
+
+    @pytest.mark.asyncio
+    async def test_the_rerun_checks_the_user_row_in_the_locking_statement(self):
+        from services.erasure_details import pseudonymize_request_initiator
+
+        db = MagicMock()
+        result = MagicMock()
+        result.all.return_value = []
+        db.execute = AsyncMock(return_value=result)
+
+        await pseudonymize_request_initiator(db, "u-1", "p", orphaned_only=True)
+
+        sql = self._statement_sql(db.execute.await_args.args[0])
+        assert "NOT (EXISTS (SELECT * FROM users WHERE users.user_id = " in sql
+
+    @pytest.mark.asyncio
+    async def test_the_dry_run_counts_and_locks_nothing(self):
+        from services.erasure_details import pseudonymize_request_initiator
+
+        db = MagicMock()
+        db.scalar = AsyncMock(return_value=3)
+        db.execute = AsyncMock()
+
+        assert await pseudonymize_request_initiator(db, "u-1", "p", dry_run=True) == 3
+        db.execute.assert_not_awaited()
+        assert "FOR UPDATE" not in self._statement_sql(db.scalar.await_args.args[0])
 
 
 @pytest.mark.parametrize("initiated_by", ["u-1", "admin-1"])

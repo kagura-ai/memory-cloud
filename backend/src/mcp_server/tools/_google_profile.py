@@ -80,15 +80,15 @@ _RETURNS_CONTEXT = "context_{id, name, display_name, is_private, is_locked}"
 GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     "remember": {
         _D: (
-            "7b031457bf9cccfc",
+            "c779e1f98abac800",
             "Store a new memory; to replace an outdated fact, pass supersedes=<old_memory_id>.\n"
             "People: start summaries with the subject's name; attribute each fact to the person "
             "who stated it.\n"
             "Dates: observed_at is always the material's date (ISO YYYY-MM-DD, when the fact was "
             "stated), never the write time. A relative date ('last weekend') goes as stated in "
-            "details.event_phrase; the server resolves English ones from observed_at into "
-            "event_start/event_end (else event_unresolved); in another language also pass "
-            "event_start/event_end (from observed_at).\n"
+            "details.event_phrase; the server resolves listed English/Japanese ones from "
+            "observed_at into event_start/event_end (else event_unresolved); for any other "
+            "phrase pass them too.\n"
             "SECURITY: never store secrets, credentials or PII: refuse and ask the user to "
             "redact; coordinates go only in details.location, never in context.\n"
             "Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?, "
@@ -131,14 +131,14 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "remember_batch": {
         _D: (
-            "8a35d55fed633720",
+            "e1088448b4f42dab",
             "Store up to 50 memories the user asks to keep in one call; dedupe, tags_normalize "
             "and verbose are batch-level, and an item that repeats one with the batch's value is "
             "accepted (one only items set, all alike, applies to the whole batch). Each item is "
             "one memory (fields under items); an unknown item key fails only that item "
             "(invalid_argument). atomic=true: all or nothing; default false: each item "
             "on its own. Relative dates: details.event_phrase as stated plus observed_at "
-            "(English; else add event_start/event_end).\n"
+            "(listed English/Japanese; else add event_start/event_end).\n"
             "Returns: {status: success|partial|duplicate_candidate, results: [{index, status: "
             "success|error|skipped|duplicate_candidate, memory_id?, scope?, persistence?, lint?, "
             "error?, message?, candidate?}], count, succeeded, candidates, failed, skipped, "
@@ -167,11 +167,11 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "update_memory": {
         _D: (
-            "6aebe9c27448d668",
+            "ba4ff6a641ab1d37",
             "Update a memory in place (memory_id) or upsert by external_id (new if not found, "
             "else replaced under a NEW memory_id; needs summary, content, type). Relative dates: "
-            "details.event_phrase as stated plus observed_at (English; else add "
-            "event_start/event_end).\n"
+            "details.event_phrase as stated plus observed_at (listed English/Japanese; else "
+            "add event_start/event_end).\n"
             "SECURITY: never store secrets, credentials or PII: refuse and ask the user to "
             "redact; coordinates go only in details.location, never in context.\n"
             "Returns: {status, memory_id, operation, re_embedded, scope, version, persistence?, "
@@ -284,14 +284,12 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "forget": {
         _D: (
-            "bf4b7dc114e7a00d",
+            "6c04cbfa93dfb23e",
             "Soft-delete memories. DESTRUCTIVE: show the user the summary of what will be "
             "deleted and get their explicit approval first (warn when importance > 0.8).\n"
             "Supply exactly ONE of memory_id (deletes that memory), memory_ids (up to 50, per-id "
-            "results) or query (deletes its top-k matches; bulk cleanup only). No single-"
-            "memory restore: only a rollback of the forgetting session (or of your own writes "
-            "in a time window), from a client with every tool, brings one back, until the "
-            "purge (default 30 days).\n"
+            "results) or query (deletes its top-k matches; bulk cleanup only). A deleted memory "
+            "can be restored until the purge (default 30 days), without its links.\n"
             "Returns: {status, deleted_count, memory_ids, session_id?, context_id, "
             "context_name}; a target you may not delete, or already gone, is skipped, so "
             "deleted_count can be 0. memory_ids adds results: [{memory_id, status: "
@@ -303,6 +301,25 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "UUID of the memory to delete. Do NOT guess or fabricate IDs.",
         ),
         _p("context_id"): ("a28d808187709c36", _CONTEXT_ID),
+    },
+    "restore_memory": {
+        _D: (
+            "31d53a7b20e5b39c",
+            "Bring back ONE deleted memory, until the purge (default 30 days). Counts against "
+            "the plan. Its links do not come back: an older memory it superseded is visible "
+            "again, and so is this one if a newer memory superseded it.\n"
+            "Returns: {status, restored, memory_id, version, embedding_status, edges_restored, "
+            "note, session_id?, context_id, context_name}; restored=false: it was not deleted. "
+            "Errors: memory_not_found, not_restorable (reason), quota_exceeded.",
+        ),
+        _p("memory_id"): (
+            "d8e6bad573148275",
+            "UUID of the memory to bring back. Do NOT guess or fabricate IDs.",
+        ),
+        _p("context_id"): (
+            "e3f176fec3c7bdd9",
+            "Context UUID: only a memory of this context. Omit to find it in any.",
+        ),
     },
     "create_edge": {
         _D: (
@@ -415,11 +432,11 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "changes_since": {
         _D: (
-            "919e257ca620b55a",
+            "f610b29822b743cc",
             "List what changed in a context since a time, oldest first: created, updated, "
             "superseded (superseded_by = the later memory that updates it), forgotten (a "
             "forgotten memory's "
-            "events omit summary). A deterministic log, not a search. session_id: only that "
+            "events omit summary), restored. A deterministic log, not a search. session_id: only that "
             "session's writes; by_me: only yours.\n"
             "Returns: {status, changes: [{memory_id, kind, at, summary?, superseded_by?}], "
             "count, has_more, next_cursor, since, until, session_id?, by_me?, truncated?, "
@@ -619,6 +636,19 @@ def _scrub_write_blocks(node: Any, pattern: re.Pattern[str]) -> bool:
     return _scrub_key(node.get("persistence"), "detail", pattern) or changed
 
 
+def _scrub_also_current(payload: dict[str, Any], pattern: re.Pattern[str]) -> bool:
+    """#3217: a recall row's ``also_current.hint`` without its tool steps (ids stay)."""
+    changed = False
+    for key in ("results", "user_facts"):
+        rows = payload.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if isinstance(row, dict):
+                changed = _scrub_key(row.get("also_current"), "hint", pattern) or changed
+    return changed
+
+
 def _neutral_headroom(payload: dict[str, Any]) -> bool:
     """``plan_headroom[].help`` in its tool-free wording (dropped when it cannot be built)."""
     from services.plan_headroom import tool_neutral_help
@@ -681,8 +711,8 @@ def scrub_google_reply(tool_name: str, result: list[TextContent]) -> list[TextCo
     Only the reply's own top-level ``help`` / ``hint`` / ``message`` /
     ``example`` fields, the server text of write replies (``lint``,
     ``persistence``, ``plan_headroom``, a memory cap refusal's ``help``; a
-    ``remember_batch`` item's ``lint`` and ``persistence``) and the static
-    quick reference are touched; other
+    ``remember_batch`` item's ``lint`` and ``persistence``), a recall row's
+    ``also_current.hint`` and the static quick reference are touched; other
     nested values (memories, context notes, guardrail memories) pass through
     as they are. The reply keeps its class (``ToolErrorContent`` stays an
     error); a success reply never gets the failure fallback message.
@@ -711,6 +741,8 @@ def scrub_google_reply(tool_name: str, result: list[TextContent]) -> list[TextCo
     if tool_name == "remember_batch" and isinstance(payload.get("results"), list):
         for item in payload["results"]:
             changed = _scrub_write_blocks(item, pattern) or changed
+    if tool_name == "recall":
+        changed = _scrub_also_current(payload, pattern) or changed
     if payload.get("instructions") == KAGURA_MEMORY_INSTRUCTIONS:
         del payload["instructions"]
         changed = True

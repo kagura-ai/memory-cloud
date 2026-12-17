@@ -1,7 +1,8 @@
 """The workspace slot gate for MCP tool calls that name no target (#2918).
 
 A call that names its target (``context_id`` / ``context_ids``, a
-``workspace_id``, a ``file_id`` or a Sleep ``report_id``) is checked after
+``workspace_id``, a ``file_id``, a Sleep ``report_id`` or restore_memory's
+``memory_id``) is checked after
 authorization by the resolver that reaches that target (``_resolve_context``,
 ``_resolve_context_for_read``, ``_get_workspace_member_role``, the permission
 primitives), so a context in an active workspace keeps working while the
@@ -69,7 +70,7 @@ async def slot_suspension_refusal(
     # workspace themselves and gate it (``tools._workspace_binding``).
     if handler_picks_workspace(tool_name):
         return None
-    if not workspace_slots_enforced() or names_a_target(args):
+    if not workspace_slots_enforced() or names_a_target(tool_name, args):
         return None
 
     from db.base import get_db

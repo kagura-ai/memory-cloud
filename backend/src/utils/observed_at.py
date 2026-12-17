@@ -110,6 +110,24 @@ def canonical_observed_at(value: Any) -> str:
     )
 
 
+def lacks_offset(value: Any) -> bool:
+    """Whether ``value`` is a datetime written without an offset (read as UTC, #3218).
+
+    False for a date, a ``Z`` or ``±HH:MM`` datetime, and anything invalid.
+    Never raises.
+    """
+    if not isinstance(value, str):
+        return False
+    found = _INPUT_DATETIME.fullmatch(value.strip())
+    if found is None or found.group(2) is not None:
+        return False
+    try:
+        canonical_observed_at(value)
+    except ObservedAtValidationError:
+        return False
+    return True
+
+
 def normalize_observed_at(details: dict[str, Any] | None) -> dict[str, Any] | None:
     """Validate ``details.observed_at`` and write the stored form back.
 

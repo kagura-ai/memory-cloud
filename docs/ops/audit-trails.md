@@ -189,7 +189,20 @@ initiator's pseudonym (`initiated_by`); otherwise the raw id, and an erasure
 of the initiator that starts meanwhile waits for the row's commit and then
 rewrites it. An `operator:` principal, and an id that never had an account,
 stay as they are. The request row (`erasure_requests.initiated_by`) keeps the
-raw id. An admin's erasure from this release on rewrites every
+raw id until the admin's own erasure (#3214): that erasure writes the admin's
+pseudonym on every request the admin started for another subject, whatever
+its status, after the audit rows. It locks those rows together with its own
+request row in one statement, in id order, as the last rows of its
+transaction, and counts them as `erasure_request_initiators_pseudonymized`.
+A filing by the admin that commits first is rewritten; one that waits for
+the erasure is refused (`401 SYSADMIN-005`). A run of another subject's
+request still in progress keeps working and keeps the pseudonym when it
+completes. The admin's own requests (self-service included) and an
+`operator:` principal are not touched. The hourly sweep claims due requests
+with `SKIP LOCKED`, so a due request being rewritten at that moment is run
+by the next sweep. Admins erased before #3214 are still named raw there
+until the re-run (`--all`, then `--all --apply --yes`), which prints
+`erasure request initiators <admin's request> N row(s)`. An admin's erasure from this release on rewrites every
 `account_erasure` row that names them there, older rows included. An admin
 erased before it may still be named raw on such a row until the re-run
 (`python -m src.cli.reprocess_erasures --all`, then `--all --apply --yes`) is

@@ -212,6 +212,10 @@ Store a new memory with 3-layer architecture (summary, context_summary, details)
 | `importance` | float | No | Importance score 0.0-1.0 (default: 0.5) |
 | `observed_at` | string | No | When the fact held or the event happened ([#2330](https://github.com/kagura-ai/memory-cloud/issues/2330)): an ISO 8601 date (`2024-03-07`) or datetime, stored in UTC as `details.observed_at`. If `details.observed_at` is also given, the two must agree. An invalid value is `422` |
 
+A relative date in `details.event_phrase` ("last weekend", 先週の土曜日) is resolved from the `observed_at` day into `details.event_start` / `details.event_end` for English and Japanese phrases ([#3213](https://github.com/kagura-ai/memory-cloud/issues/3213); rules in [MCP tools](mcp-tools.md)); for any other phrase (another language, or a Japanese one the rules leave open such as 今度の土曜日) send `event_start` / `event_end` yourself: the pair is kept when the phrase does not resolve and replaced when it does. This response does not echo the resolved days (the MCP `remember` reply does, with `event_weekday`); they are stored in `details`, where reads return them.
+
+The response's `lint` holds advisory hints about the write (see [Write lint](mcp-tools.md)); among them `observed_at_no_offset` when `observed_at` has a time without an offset (it was read as UTC; send the offset, for example `+09:00`, or the date alone — only the date alone when the memory has a `details.event_phrase`) and `supersedes_shorter` when a `supersedes` write is under half as long as the memory it replaces ([#3218](https://github.com/kagura-ai/memory-cloud/issues/3218)). `PATCH /api/v1/memory/{memory_id}` returns the memory and carries no `lint`.
+
 **Response:**
 
 ```json
@@ -468,6 +472,8 @@ When the context's search config has `user_facts_lane: true` (`PUT /api/v1/conte
 
 With a reranker, `score` is the reranker's relevance; a candidate it could not score is placed after the scored ones and reported at or below the lowest scored one ([#2084](https://github.com/kagura-ai/memory-cloud/issues/2084)).
 
+A result that is one of two or more current versions of a fact carries `also_current: {memory_ids, hint}` ([#3217](https://github.com/kagura-ai/memory-cloud/issues/3217)): no live memory supersedes it, and a memory it replaces (directly or through a chain of `supersedes` edges) also leads up to another such memory. `memory_ids` names at most 5 of those others, newest first, only ones you may see, and none the row already names (`supersede_candidate`, its `target_superseded_by`, `contradicts`, `folded`). The key is absent on every other result, and on the share-key `/recall`. Retire the stale one with `POST /api/v1/graph/edges` and `{"source_id": <current>, "target_id": <stale>, "edge_type": "supersedes"}`; when both are right (one fact split in two), `{"source_id": <one>, "target_id": <the other>, "edge_type": "related_to"}`, either way round, ends the mark for both rows, also after either is updated. Nothing is written by the recall and the order is not changed. [MCP Tools › Also current](mcp-tools.md#recall) has the details.
+
 **Example (curl):**
 
 ```bash
@@ -591,15 +597,15 @@ Read the memory again (`POST /reference`) and decide. Two patches racing with th
 
 `accept_supersede_candidate` and `dismiss_supersede_candidate` ([#2600](https://github.com/kagura-ai/memory-cloud/issues/2600), JSON booleans, default `false`) accept or reject the memory's current `supersede_candidate` with the rules of [`update_memory`](mcp-tools.md#update_memory): `{"accept_supersede_candidate": true}` writes the declared `supersedes` edge from this memory to the candidate and clears the suggestion — the web app's accept. The edge is kept under the author of the memory carrying the suggestion (in a private context an account linked to yours may be that author), the account supersede detection looks the pair's edge up under, unlike `POST /api/v1/graph/edges`, which keeps an edge under the caller. Either flag set to `true` is a patch on its own; both together, or an accept with any field edit (`"details": null` included), is `422`. A dismissal may share the patch with edits, and `expected_version` applies to both. An accept with no live suggestion, with a memory that is not your own at either end, or with a candidate written after this memory is `422` and writes nothing; a different declared edge already linking the pair is `409` with `details.reason` = `edge_exists` and `details.existing_edge`; a candidate another live memory already supersedes is `409` with `details.reason` = `target_superseded` and, when you may see it, `details.target_superseded_by` ([#3210](https://github.com/kagura-ai/memory-cloud/issues/3210)), or `details.already_current` = `true` (no `target_superseded_by`) when this memory itself heads that chain: it already replaces the candidate, so dismiss the suggestion; while another request holds the candidate it is `409` with `details.reason` = `supersede_target_busy` and `Retry-After` (send it again); an endpoint that stops being yours between resolving the suggestion and writing the edge is `403`. An accept or dismissal-only patch leaves `version` and `updated_at` alone; the reply shows the memory without the suggestion (and, after an accept, the new edge in `outgoing_links`).
 
-Every write records its session ([#2044](https://github.com/kagura-ai/memory-cloud/issues/2044)): a REST `PATCH` (and the other memory writes) takes it from the `gen_ai.conversation.id` / `session.id` baggage key of the request, the agent from the API key's agent binding only — a `gen_ai.agent.id` baggage value never becomes the writer's agent. MCP `changes_since(session_id=...)` lists one session's writes and `rollback_session` undoes them ([MCP Tools](mcp-tools.md#rollback_session)); there is no REST route for either.
+Every write records its session ([#2044](https://github.com/kagura-ai/memory-cloud/issues/2044)): a REST `PATCH` (and the other memory writes) takes it from the `gen_ai.conversation.id` / `session.id` baggage key of the request, the agent from the API key's agent binding only — a `gen_ai.agent.id` baggage value never becomes the writer's agent. MCP `changes_since(session_id=...)` lists one session's writes and `rollback_session` undoes them, a session or a time window ([MCP Tools](mcp-tools.md#rollback_session)); there is no REST route for either. One deleted memory comes back with [`POST /api/v1/memory/{memory_id}/restore`](#post-apiv1memorymemory_idrestore).
 
 ---
 
-### DELETE /api/v1/memory/forget
+### POST /api/v1/memory/forget
 
-Permanently delete a memory by ID or search query.
+Soft-delete one memory by ID. The row is kept until the cleanup purge (`CLEANUP_DELETED_MEMORIES_RETENTION_DAYS`, default 30 days) and can be brought back with [`POST /api/v1/memory/{memory_id}/restore`](#post-apiv1memorymemory_idrestore) until then; its graph edges are removed at once.
 
-**Request Body (by ID):**
+**Request Body:**
 
 ```json
 {
@@ -607,33 +613,54 @@ Permanently delete a memory by ID or search query.
 }
 ```
 
-**Request Body (by query):**
-
-```json
-{
-  "query": "outdated test data",
-  "k": 10
-}
-```
-
-**Parameters:**
-
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `memory_id` | string (UUID) | No* | Specific memory to delete |
-| `query` | string | No* | Search query to find memories to delete |
-| `k` | integer | No | Max number to delete (default: 10, safety limit) |
-
-*One of `memory_id` or `query` is required.
+| `memory_id` | string (UUID) | Yes* | The memory to delete |
+| `query` | string | No | Ignored next to `memory_id`; alone it is `422`, since deleting by query searches one context and this route takes no `context_id` (use `POST /api/v1/memory/forget-bulk`) |
 
 **Response:**
 
 ```json
 {
-  "deleted_count": 3,
-  "message": "Successfully deleted 3 memories"
+  "status": "success",
+  "deleted_count": 1,
+  "memory_ids": ["550e8400-e29b-41d4-a716-446655440000"]
 }
 ```
+
+A memory you may not delete, or one already gone, is skipped: `deleted_count: 0`.
+
+---
+
+### POST /api/v1/memory/{memory_id}/restore
+
+Bring back one memory `/forget` deleted ([#3216](https://github.com/kagura-ai/memory-cloud/issues/3216)), until the cleanup purge removes the row. No request body. The memory counts against the plan's memory limit again and is searchable once it is re-embedded (`embedding_status: "pending"`). The graph edges the delete removed do not come back: an older memory this one superseded is visible beside it again, and if a newer memory superseded this one, both are visible (`note` says so).
+
+**Response:**
+
+```json
+{
+  "status": "success",
+  "restored": true,
+  "memory_id": "550e8400-e29b-41d4-a716-446655440000",
+  "context_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "version": 3,
+  "embedding_status": "pending",
+  "edges_restored": false,
+  "note": "Searchable once re-embedded. The graph edges the delete removed are not restored. ..."
+}
+```
+
+| Status | When |
+|--------|------|
+| `200` | Restored, or `restored: false` when the memory was not deleted (nothing changed; repeating the call is safe) |
+| `403` | The memory is a tool guardrail and you are below context editor |
+| `404` | No such memory, or you may not change it (the same answer) |
+| `409` | It may not be restored; `details.reason` is `merged_by_sleep` (undo the Sleep run instead), `resource_row`, `author_erased`, `rolled_back`, `replaced` (a newer memory has its `external_id`), `turn_not_private` or `not_forgotten` (removed by a cleanup, a context or account deletion, or a connector) |
+| `422` | The memory is a tool guardrail and the call used an agent credential |
+| `429` | The plan's memory limit (or the stored-turn limit) is reached |
+
+Permission: what `/forget` needs plus a write (workspace member, the agent binding, private-context rules; a workspace-scoped key reaches its own workspace only). The MCP tool is [`restore_memory`](mcp-tools.md#restore_memory).
 
 ---
 
@@ -2786,7 +2813,7 @@ A request:
 | `user_id` | As stored: the subject's id until the erasure completes, the subject's pseudonym afterwards (also on a request that failed after its Postgres step). The `user_id` filter therefore finds a completed request by its pseudonym, not by the id the account had. |
 | `status` | One of the six statuses above. |
 | `is_self_service`, `reason_code` | Who asked (the member, or an admin on the member's behalf) and the reason code given. |
-| `initiated_by` | As stored: the admin's user id, `operator:<address>` for a request made in `service` mode, or the subject for a self-service request (pseudonymized with it). |
+| `initiated_by` | As stored: the admin's user id (its pseudonym once that admin's account is erased, #3214), `operator:<address>` for a request made in `service` mode, or the subject for a self-service request (pseudonymized with it). |
 | `requested_at`, `confirmed_at`, `scheduled_for`, `started_at`, `completed_at`, `cancelled_at` | Times with their zone; null when the step did not happen. `scheduled_for` is when the sweep runs a `cooling_off` request next. |
 | `retry` | `{"attempts", "step", "error_class", "last_attempt_at", "embeddings_requeued"}` for a request that was rescheduled (`503 ERASURE-007`, a lock conflict) or whose embeddings were re-queued; null otherwise. A key the request does not have is null. |
 | `failure_kind` | For a `failed` request, one of `after_postgres_commit` (the account is erased in Postgres; a later step failed or was interrupted), `billing_contract_active`, `workspace_transfer_required`, `vector_store_unavailable`, `lock_conflict` or `other`. Null for every other status. |

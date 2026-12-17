@@ -22,6 +22,7 @@ TOOL_TIMEOUTS: dict[str, float] = {
     "update_memory": _get_timeout("update_memory", 30.0),
     "recall": _get_timeout("recall", 60.0),
     "forget": _get_timeout("forget", 15.0),
+    "restore_memory": _get_timeout("restore_memory", 15.0),  # #3216
     "reference": _get_timeout("reference", 10.0),
     "list_revisions": _get_timeout("list_revisions", 10.0),  # #2043
     "explore": _get_timeout("explore", 45.0),

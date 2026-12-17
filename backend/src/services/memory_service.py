@@ -60,6 +60,7 @@ from models.schemas import (
     MEMORY_TAGS_MAX_COUNT,
     PATCH_TAGS_MAX_COUNT,
     UPDATE_MEMORY_EDIT_FIELDS,
+    AlsoCurrent,
     ExploreHint,
     ExploreRequest,
     ExploreResponse,
@@ -86,6 +87,7 @@ from models.schemas import (
     RelatedTagItem,
     RememberRequest,
     RememberResponse,
+    RestoreMemoryResponse,
     SupersedeCandidate,
     UpdateMemoryRequest,
     UpdateMemoryResponse,
@@ -126,6 +128,7 @@ from services.reranker_service import RERANK_UNSCORED_KEY
 from services.search_service import KEYWORD_FLOOR_KEY, SearchService, keyword_floor_order
 from services.supersede_dismissal import RESURFACE_SIMILARITY_DELTA, unconditional_tombstone
 from services.supersede_fold import fold_linked_versions, fold_links, fold_nodes
+from services.write_lint import log_hints, observed_at_offset_hints, supersedes_shorter_hints
 from services.write_provenance import current_provenance
 from utils.datetime import to_naive_utc, to_utc_iso, utcnow
 from utils.event_dates import (
@@ -140,6 +143,7 @@ from utils.event_dates import (
 from utils.exceptions import (
     AuthorizationError,
     ConfigurationError,
+    ConflictError,
     EmbeddingSpendCapExceeded,
     ExternalServiceError,
     FeatureNotAvailableError,
@@ -630,7 +634,9 @@ class _PreparedRemember:
     user_id: str
     workspace_id_str: str
     context_id_str: str
-    tag_hints: list[WriteLintHint]
+    # Hints known before the commit: the tags_normalize mapping and #3218
+    # observed_at_no_offset; a bare batch response carries them too.
+    write_hints: list[WriteLintHint]
     embedding_scheduled: bool = False
     # #3091: services.turn_store.item_turn_kind of the write ("ordinary" or
     # "turn"; "off" and "paused" are refused in preparation, #3104).
@@ -1129,6 +1135,11 @@ class MemoryService:
                 else "event_phrase"
             )
             raise ValueError(f"invalid details.{key}: {exc}") from exc
+
+    @staticmethod
+    def _sent_observed_at(details: Any) -> Any:
+        """The ``observed_at`` a write's details carry before normalisation (#3218)."""
+        return details.get("observed_at") if isinstance(details, dict) else None
 
     @staticmethod
     def _fold_observed_at(
@@ -1704,26 +1715,11 @@ class MemoryService:
                 )
         # Check memory quota (count-based only) — against the workspace the row
         # lands in; the resolution above is shared with the daily gate.
-        try:
-            if turn_kind != "turn":
+        if turn_kind != "turn":
+            async with self._memory_cap_target(context):
                 can_create, error = await quota_service.check_memory_quota(
                     target_workspace_id, raise_on_exceeded=True, replacing=replacing
                 )
-        except QuotaExceededError as e:
-            # #3022: the surface that answers the refusal counts the caller's
-            # never-delivered memories in this context; read the context now,
-            # while the row is loaded (a rollback expires it).
-            from services.memory_cap_refusal import (
-                MemoryCapTarget,
-                is_memory_cap,
-                set_memory_cap_target,
-            )
-
-            if is_memory_cap(e) and context is not None:
-                set_memory_cap_target(
-                    e, MemoryCapTarget(context_id=context.id, is_private=bool(context.is_private))
-                )
-            raise
 
         # Issue #1549: reserve one creation against today's daily quota.
         # This is THE charge point for user-visible memory creation — MCP
@@ -1795,7 +1791,8 @@ class MemoryService:
         # ride the Qdrant-replicated context JSONB.
         request.details = self._apply_location(request.details)
         # WHEN axis (#2330): validate/normalize details.observed_at (orthogonal
-        # gate, any type).
+        # gate, any type). #3218: the value as sent, for the offset lint.
+        sent_observed_at = self._sent_observed_at(request.details)
         request.details = self._apply_observed_at(request.details)
         # A relative event date stated in the material (details.event_phrase)
         # is resolved from that observed_at into event_start / event_end.
@@ -1821,6 +1818,16 @@ class MemoryService:
                 user_id=user_id,
                 canonical=tag_canonical,
             )
+        write_hints = tag_hints + (
+            []
+            if turn_kind == "turn"
+            else observed_at_offset_hints(sent_observed_at, request.details)
+        )
+        log_hints(
+            [h for h in write_hints if h.code == "observed_at_no_offset"],
+            context_id=context_id_str,
+            memory_id=memory_id,
+        )
 
         # Create memory entity first with pending status
         memory = Memory(
@@ -1880,7 +1887,7 @@ class MemoryService:
             user_id=user_id,
             workspace_id_str=workspace_id_str,
             context_id_str=context_id_str,
-            tag_hints=tag_hints,
+            write_hints=write_hints,
             turn_kind=turn_kind,
         )
 
@@ -1945,7 +1952,7 @@ class MemoryService:
                 pinned=memory.is_pinned,
                 tool_triggered=self._carries_tool_trigger(memory.details),
             ),
-            lint=prepared.tag_hints
+            lint=prepared.write_hints
             + await self._lint_write(
                 workspace_id=UUID(workspace_id_str),
                 context_id=UUID(context_id_str),
@@ -1958,10 +1965,10 @@ class MemoryService:
                 memory_type=request.type,  # #3068: user_fact_type
                 turn_kind=prepared.turn_kind,  # #3091
             )
-            # #3210: what still reads as current for the fact just replaced.
+            # #3218 / #3210: about the fact just replaced.
             + (
-                await self._supersede_sibling_hints(
-                    memory_id=memory_id,
+                await self._supersede_hints(
+                    memory=memory,
                     superseded_id=superseded_id,
                     user_id=user_id,
                     workspace_id=UUID(workspace_id_str),
@@ -2225,8 +2232,8 @@ class MemoryService:
 
     @staticmethod
     def _bare_lint(prepared: _PreparedRemember) -> list[WriteLintHint]:
-        """The lint a bare response still carries: the tag mapping."""
-        return list(prepared.tag_hints)
+        """The lint a bare response still carries: what was known before the commit."""
+        return list(prepared.write_hints)
 
     async def _refuse_duplicate(
         self,
@@ -2538,6 +2545,14 @@ class MemoryService:
         request.details = self._fold_observed_at(
             request.details, memory.details, request.observed_at
         )
+        # #3218: judged on what this call sent (a stored value is a date or Z,
+        # so a details write that re-sends it stays silent).
+        offset_hints = (
+            []
+            if memory.source == TURN_SOURCE
+            else observed_at_offset_hints(self._sent_observed_at(request.details), request.details)
+        )
+        log_hints(offset_hints, context_id=memory.context_id, memory_id=memory.id)
 
         # Tool guardrails: any edit of a guardrail row, or a details write that
         # adds / changes / removes tool_trigger, needs context EDITOR or above
@@ -2655,6 +2670,7 @@ class MemoryService:
             re_embedded=needs_reembed,
             dismissed=dismissed_target,
             lint_checked_tags=added_tags,
+            extra_lint=offset_hints,
         )
 
     async def _in_place_updated(
@@ -2666,12 +2682,14 @@ class MemoryService:
         dismissed: UUID | None = None,
         superseded: UUID | None = None,
         lint_checked_tags: list[str] | None = None,
+        extra_lint: list[WriteLintHint] | None = None,
     ) -> UpdateMemoryResponse:
         """The committed in-place update's audit event and response.
 
         Shared by the edit path and the #2308 acceptance, so the two cannot
         drift in what they audit or return. ``lint_checked_tags`` narrows the
-        tag lint to the tags a call added (None: every tag).
+        tag lint to the tags a call added (None: every tag). ``extra_lint``
+        goes first: hints about what the call sent (#3218).
         """
         await self._audit_update(memory, user_id)
 
@@ -2693,7 +2711,8 @@ class MemoryService:
             # #1502: lint the memory's CURRENT state, not the patch — a partial
             # update leaves fields untouched, and what matters for recall is
             # what the memory now says.
-            lint=await self._lint_write(
+            lint=list(extra_lint or [])
+            + await self._lint_write(
                 workspace_id=memory.workspace_id,
                 context_id=memory.context_id,
                 user_id=user_id,
@@ -4780,11 +4799,62 @@ class MemoryService:
             # Best-effort: do not raise — memory creation already succeeded
             return None
 
+    async def _supersede_hints(
+        self,
+        *,
+        memory: Memory,
+        superseded_id: UUID,
+        user_id: str,
+        workspace_id: UUID,
+        context_id: UUID,
+    ) -> list[WriteLintHint]:
+        """The lint about the memory a ``supersedes`` write replaced.
+
+        Loads the replaced row once for both rules: ``supersedes_shorter``
+        (#3218, only when the agent binding lets the caller see the row) and
+        ``supersede_sibling`` (#3210). ``superseded_id`` passed the own-memory,
+        same-context, live check of ``_create_declared_links``, so the length
+        is never about a memory the caller may not read. Each rule fails open
+        on its own: a failed lookup drops its entries, never the write.
+        """
+        from services.agent_binding_service import filter_memory_rows_by_binding
+
+        replaced: Memory | None = None
+        hints: list[WriteLintHint] = []
+        try:
+            async with self.db.begin_nested():
+                replaced = (
+                    await self.db.execute(select(Memory).where(Memory.id == superseded_id))
+                ).scalar_one_or_none()
+                if replaced is not None:
+                    seen, _denied = await filter_memory_rows_by_binding(
+                        self.db, [replaced], operation=None, user_id=user_id
+                    )
+                    if seen:
+                        hints = supersedes_shorter_hints(
+                            superseded_id,
+                            f"{replaced.summary or ''}{replaced.content or ''}",
+                            f"{memory.summary or ''}{memory.content or ''}",
+                        )
+        except Exception as e:
+            logger.warning("supersede_hint_lookup_failed", memory_id=str(memory.id), error=str(e))
+            replaced, hints = None, []
+        log_hints(hints, context_id=context_id, memory_id=memory.id)
+        return hints + await self._supersede_sibling_hints(
+            memory_id=memory.id,
+            superseded_id=superseded_id,
+            replaced=replaced,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            context_id=context_id,
+        )
+
     async def _supersede_sibling_hints(
         self,
         *,
         memory_id: UUID,
         superseded_id: UUID,
+        replaced: Memory | None,
         user_id: str,
         workspace_id: UUID,
         context_id: UUID,
@@ -4820,6 +4890,9 @@ class MemoryService:
         filter holds them. A paraphrase still being embedded has no suggestion
         yet and is missed; the read side reports it later.
 
+        ``replaced`` is X as :meth:`_supersede_hints` loaded it (None when that
+        lookup failed: X's own suggestion is then not followed).
+
         Fail-open in a savepoint: the memory is stored either way, so a failed
         lookup returns no entries.
         """
@@ -4831,9 +4904,6 @@ class MemoryService:
 
         try:
             async with self.db.begin_nested():
-                replaced = (
-                    await self.db.execute(select(Memory).where(Memory.id == superseded_id))
-                ).scalar_one_or_none()
                 restated = (
                     await self._resolve_supersede_candidates(
                         {superseded_id: replaced}, user_id=user_id, operation="remember"
@@ -5276,6 +5346,7 @@ class MemoryService:
         memories: dict,
         *,
         include_superseded: bool,
+        superseding: set[UUID] | None = None,
     ) -> tuple[dict[UUID, UUID], dict[UUID, list[UUID]]]:
         """#1208: demote superseded memories out of the candidate pool.
 
@@ -5303,6 +5374,11 @@ class MemoryService:
         touching a candidate are collected into the returned contradiction
         map for annotation (resolution is an arbitration problem).
 
+        #3217: the same read returns the ``supersedes`` edges a candidate is
+        the src of; those candidates are added to ``superseding`` (an
+        out-parameter, like the fold's ``resolved``), so the page builder
+        knows for free which rows may head a second chain.
+
         Fail-open: shadowing is an enhancement on the read path — any error
         preserves the original results (a query bug must not blank recall).
 
@@ -5310,7 +5386,7 @@ class MemoryService:
             (shadow_map dst→src, contradiction_map memory→[opponents]).
         """
         try:
-            from sqlalchemy import or_
+            from sqlalchemy import and_, or_
             from sqlalchemy.orm import aliased
 
             from models.memory import (
@@ -5361,17 +5437,33 @@ class MemoryService:
                 if hides:
                     hidden[dst] = src
 
+            # #3217: one read for both: contradicts edges touching a candidate
+            # and the supersedes edges a candidate is the src of.
             c_rows = await self.db.execute(
-                select(NeuralMemoryEdge.src_id, NeuralMemoryEdge.dst_id).where(
-                    NeuralMemoryEdge.edge_type == EDGE_TYPE_CONTRADICTS,
+                select(
+                    NeuralMemoryEdge.src_id, NeuralMemoryEdge.dst_id, NeuralMemoryEdge.edge_type
+                ).where(
                     or_(
-                        NeuralMemoryEdge.src_id.in_(candidate_ids),
-                        NeuralMemoryEdge.dst_id.in_(candidate_ids),
-                    ),
+                        and_(
+                            NeuralMemoryEdge.edge_type == EDGE_TYPE_CONTRADICTS,
+                            or_(
+                                NeuralMemoryEdge.src_id.in_(candidate_ids),
+                                NeuralMemoryEdge.dst_id.in_(candidate_ids),
+                            ),
+                        ),
+                        and_(
+                            NeuralMemoryEdge.edge_type == EDGE_TYPE_SUPERSEDES,
+                            NeuralMemoryEdge.src_id.in_(candidate_ids),
+                        ),
+                    )
                 )
             )
             contradiction_map: dict[UUID, list[UUID]] = {}
-            for src, dst in c_rows.all():
+            for src, dst, edge_type in c_rows.all():
+                if edge_type == EDGE_TYPE_SUPERSEDES:
+                    if superseding is not None:
+                        superseding.add(src)
+                    continue
                 contradiction_map.setdefault(src, []).append(dst)
                 contradiction_map.setdefault(dst, []).append(src)
 
@@ -6811,6 +6903,7 @@ class MemoryService:
         resolved_candidates: Mapping[UUID, SupersedeCandidate | None] | None = None,
         filters: Mapping[str, Any] | None = None,
         supersede_acceptance: bool = True,
+        superseding: Collection[UUID] | None = None,
     ) -> list[MemoryResponse]:
         """Build the page that ships: supersede hints and response rows.
 
@@ -6836,7 +6929,12 @@ class MemoryService:
                 the trusted filter, liveness, binding and the context match
                 hold. ``None`` applies no row filter, as in the fold.
             supersede_acceptance: #2508 set each shipped suggestion's
-                ``acceptance`` (:meth:`_attach_supersede_acceptance`).
+                ``acceptance`` (:meth:`_attach_supersede_acceptance`); #3217
+                also gates ``also_current`` (off for bootstrap and share-key
+                reads, as acceptance is).
+            superseding: #3217 the candidates that supersede something
+                (:meth:`_apply_supersede_shadowing`); only those may carry
+                ``also_current``. ``None`` or empty: no query.
 
         Returns:
             Up to ``request.k`` MemoryResponse rows, skipping hits with no
@@ -6877,6 +6975,16 @@ class MemoryService:
                 page_memories.values(), supersede_candidates, user_id, filters=filters
             )
         fold_map = fold_map or {}
+        also_current = await self._recall_also_current(
+            page_memories.values(),
+            superseding=superseding if supersede_acceptance else None,
+            shadow_map=shadow_map,
+            contradiction_map=contradiction_map,
+            fold_map=fold_map,
+            supersede_candidates=supersede_candidates,
+            filters=filters,
+            user_id=user_id,
+        )
         # #2124: the first ``full`` eligible shipped rows carry their content (a
         # folded group's content is its head's — the head is the row that
         # ships). With ``content_trusted_only`` (the MCP tool's defaulted full)
@@ -6948,6 +7056,12 @@ class MemoryService:
                         if (folded_ids := fold_map.get(memory.id))
                         else None
                     ),
+                    # #3217: other heads of a fact this memory replaced.
+                    also_current=(
+                        AlsoCurrent(memory_ids=heads)
+                        if (heads := also_current.get(memory.id))
+                        else None
+                    ),
                     version=memory.version,  # #2043
                     content=content,
                     content_truncated=True if content_next_offset is not None else None,
@@ -6955,6 +7069,58 @@ class MemoryService:
                 )
             )
         return responses
+
+    async def _recall_also_current(
+        self,
+        page: Iterable[Memory],
+        *,
+        superseding: Collection[UUID] | None,
+        shadow_map: Mapping[UUID, UUID],
+        contradiction_map: Mapping[UUID, list[UUID]],
+        fold_map: Mapping[UUID, list[UUID]],
+        supersede_candidates: Mapping[UUID, SupersedeCandidate],
+        filters: Mapping[str, Any] | None,
+        user_id: str,
+    ) -> dict[UUID, list[UUID]]:
+        """#3217: per shipped row, the other current versions of a fact it replaced.
+
+        Only rows that supersede something and are not superseded themselves
+        are asked, in one statement for the page
+        (:func:`services.supersede_successor.current_siblings`); none when no
+        shipped row supersedes anything. Ids the row already names (its
+        suggestion and the head that replaced its target, ``contradicts``,
+        ``folded``) are not repeated. Fail-open in a savepoint, like
+        :meth:`_attach_supersede_acceptance`: an error leaves the page as it
+        would have been. Ranking is untouched.
+        """
+        if not superseding:
+            return {}
+        rows = {m.id: m for m in page if m.id in superseding and m.id not in shadow_map}
+        if not rows:
+            return {}
+        known: dict[UUID, set[UUID]] = {}
+        for memory_id in rows:
+            named = {*contradiction_map.get(memory_id, ()), *fold_map.get(memory_id, ())}
+            candidate = supersede_candidates.get(memory_id)
+            if candidate is not None:
+                named.add(candidate.memory_id)
+                if candidate.target_superseded_by is not None:
+                    named.add(candidate.target_superseded_by)
+            known[memory_id] = named
+        from services import supersede_successor
+
+        try:
+            async with self.db.begin_nested():
+                return await supersede_successor.current_siblings(
+                    self.db, rows, filters=filters, user_id=user_id, known=known
+                )
+        except Exception as exc:
+            logger.warning(
+                "also_current_failed",
+                memory_ids=[str(memory_id) for memory_id in rows],
+                error=str(exc),
+            )
+            return {}
 
     async def _recall_trusted_context_ids(self, context_ids: set[UUID]) -> set[UUID]:
         """The ids among ``context_ids`` whose context is trusted (#2124).
@@ -8163,10 +8329,13 @@ class MemoryService:
         # short). include_superseded=true keeps them, annotated. This is the
         # non-destructive counterpart of dedup's update-by-removal: the truth
         # is shadowed, not gone.
+        # #3217: the rows that supersede something, from the same read.
+        superseding: set[UUID] = set()
         shadow_map, contradiction_map = await self._apply_supersede_shadowing(
             search_results,
             memories,
             include_superseded=request.include_superseded,
+            superseding=superseding,
         )
         # #2123: judge-verified older versions of a fact without an edge fold
         # under the newer one — same altitude as shadowing, so the re-rank,
@@ -8219,7 +8388,10 @@ class MemoryService:
             # Preserve the ordinary pool for confidence and learning. Folding
             # can move a derived score onto a different head in either direction.
             combined_shadow, combined_contradictions = await self._apply_supersede_shadowing(
-                search_results, memories, include_superseded=request.include_superseded
+                search_results,
+                memories,
+                include_superseded=request.include_superseded,
+                superseding=superseding,
             )
             shadow_map.update(combined_shadow)
             contradiction_map.update(combined_contradictions)
@@ -8298,6 +8470,7 @@ class MemoryService:
                 resolved_candidates=resolved_candidates,
                 filters=effective_filters,
                 supersede_acceptance=supersede_acceptance,
+                superseding=superseding,
             )
 
         hebbian_pool = search_results
@@ -9561,6 +9734,198 @@ class MemoryService:
             await self.delete_forgotten_points(forgotten)
 
         return ForgetResponse(deleted_count=len(deleted_ids), memory_ids=deleted_ids)
+
+    async def restore_forgotten(
+        self,
+        memory_id: UUID,
+        user_id: str,
+        *,
+        context_id: UUID | None = None,
+        key_workspace_id: UUID | None = None,
+    ) -> RestoreMemoryResponse:
+        """Bring back one memory a caller's ``forget`` deleted (#3216).
+
+        The caller needs what ``forget`` plus a write need: write access to
+        the memory (agent binding, its type and source, the private-context
+        and key-workspace rules), a writable context, a guardrail author for
+        a guardrail row, and room on the plan. A memory the caller may not
+        see, or one of another context than ``context_id``, is not found,
+        the same answer as a missing id. Only the tombstone a caller's
+        forget left comes back (``services.memory_restore``); any other is
+        refused with a reason. A live memory answers ``restored=False``.
+
+        Order: workspace row lock, then the memory row (rollback's order),
+        so the plan count, the turn pool and the stored-turn rule stay true
+        to the commit, and a concurrent forget, purge or rollback of the row
+        waits. The point-writer lock is held to the commit: a queued point
+        delete of the forget drains only once this row is live again, and
+        then keeps the point. The row is committed ``pending`` and embedded
+        after the commit like any other write, so an embedding failure is
+        left to the sweep. Graph edges the forget removed do not come back.
+
+        Raises:
+            NotFoundException: no such memory, the caller may not write it,
+                or it is in another context than ``context_id``.
+            ConflictError: ``reason`` says why the tombstone may not come back.
+            AuthorizationError: a guardrail row and the caller is below
+                context editor.
+            QuotaExceededError: the plan's memory cap (or the turn pool) is full.
+        """
+        from db.point_writer_lock import hold_point_writer_lock
+        from services import memory_restore, turn_store
+        from services.permission_service import CallerId, MemoryAuthorId, PermissionService
+        from services.quota_service import QuotaService
+        from services.session_rollback import unforget_row
+        from services.workspace_locks import lock_workspace_for_update
+
+        # Not a nested def: the quota call-site pin reads the enclosing def.
+        not_found = functools.partial(NotFoundException, "Memory", str(memory_id))
+
+        memory = await self.memory_repo.get(memory_id, include_deleted=True)
+        if not memory:
+            await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
+            raise not_found()
+        perm_service = PermissionService(self.db)
+        allowed = await perm_service.can_access_memory(
+            user_id=CallerId(user_id),
+            memory_user_id=MemoryAuthorId(memory.user_id),
+            workspace_id=memory.workspace_id,
+            context_id=memory.context_id,
+            access="write",
+            operation="update",
+            memory_id=memory_id,
+            memory_type=memory.type,
+            memory_source_type=memory.source_type,
+            key_workspace_id=key_workspace_id,
+        )
+        # Unlike forget, an id of another context than the one named is not
+        # found: the reply names the context it restored into.
+        if (
+            not allowed
+            or memory.context_id is None
+            or (context_id is not None and memory.context_id != context_id)
+        ):
+            if allowed or not slot_refusal(perm_service):
+                await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
+            raise not_found()
+        try:
+            # A deleted context, the binding and the write role; its deny row
+            # would name the context the caller did not name, so none here.
+            context, _ws, _ctx = await self._get_context_isolation_params(
+                user_id, memory.context_id, access="write", key_workspace_id=key_workspace_id
+            )
+        except NotFoundException:
+            await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
+            raise not_found() from None
+        assert context is not None
+        await self._ensure_capacity(
+            user_id, workspace_id=memory.workspace_id, write_context_id=memory.context_id
+        )
+        if memory.is_tool_triggered:
+            await self._require_guardrail_author(user_id, memory.context_id)
+
+        await lock_workspace_for_update(self.db, memory.workspace_id)
+        memory = await self._lock_for_edit(memory_id, include_deleted=True)
+        if memory.deleted_at is None:
+            await self.db.commit()
+            await self._audit_restore(memory, user_id, restored=False)
+            return self._restore_response(memory, restored=False)
+
+        reason = await memory_restore.refusal_reason(
+            self.db, memory, private_context=bool(context.is_private)
+        )
+        is_turn = memory_restore.is_turn_row(memory)
+        if (
+            reason is None
+            and is_turn
+            and not await turn_store.turn_restore_allowed(self.db, memory.context_id)
+        ):
+            reason = memory_restore.REASON_TURN_NOT_PRIVATE
+        if reason is not None:
+            raise ConflictError(memory_restore.refusal_message(reason), reason=reason)
+
+        # Under the workspace lock taken above (the quota reads take it again).
+        quota_service = QuotaService(self.db)
+        if is_turn:
+            await quota_service.check_turn_quota(memory.workspace_id, raise_on_exceeded=True)
+        else:
+            async with self._memory_cap_target(context):
+                await quota_service.check_memory_quota(memory.workspace_id, raise_on_exceeded=True)
+
+        await hold_point_writer_lock(self.db)
+        await unforget_row(
+            self.db,
+            memory,
+            context_id=memory.context_id,
+            deleted_by=memory.deleted_by,
+            actor_user_id=user_id,
+            writer=REVISION_WRITER_API,
+            provenance=current_provenance(),
+            at=utcnow(),
+        )
+        memory.embedding_status = "pending"
+        memory.embedding_retry_count = 0
+        memory.embedding_error = None
+        await self.db.flush()
+        response = self._restore_response(memory, restored=True)
+        await self.db.commit()
+        logger.info("memory_restored", memory_id=str(memory_id), user_id=user_id)
+
+        spawn_embedding_task(memory.id)
+        await self._audit_restore(memory, user_id, restored=True)
+        return response
+
+    @staticmethod
+    def _restore_response(memory: Any, *, restored: bool) -> RestoreMemoryResponse:
+        from services.memory_restore import LIVE_NOTE, RESTORED_NOTE
+
+        return RestoreMemoryResponse(
+            restored=restored,
+            memory_id=memory.id,
+            context_id=memory.context_id,
+            version=memory.version,
+            embedding_status=memory.embedding_status,
+            note=RESTORED_NOTE if restored else LIVE_NOTE,
+        )
+
+    @staticmethod
+    async def _audit_restore(memory: Any, user_id: str, *, restored: bool) -> None:
+        """The success row of a restore: ``update``, the vocabulary of every edit."""
+        from services.memory_access_event_writer import emit_memory_access_event
+
+        await emit_memory_access_event(
+            operation="update",
+            outcome="success",
+            workspace_id=memory.workspace_id,
+            user_id=user_id,
+            context_id=memory.context_id,
+            memory_id=memory.id,
+            extra_metadata={"restored": restored},
+        )
+
+    @staticmethod
+    @contextlib.asynccontextmanager
+    async def _memory_cap_target(context: Any) -> AsyncIterator[None]:
+        """Name the target context on a total memory cap refusal (#3022).
+
+        The surface that answers the refusal counts the caller's
+        never-delivered memories in that context. The context is read here,
+        while the row is loaded (a rollback expires it).
+        """
+        try:
+            yield
+        except QuotaExceededError as e:
+            from services.memory_cap_refusal import (
+                MemoryCapTarget,
+                is_memory_cap,
+                set_memory_cap_target,
+            )
+
+            if is_memory_cap(e) and context is not None:
+                set_memory_cap_target(
+                    e, MemoryCapTarget(context_id=context.id, is_private=bool(context.is_private))
+                )
+            raise
 
     @staticmethod
     async def _emit_explore_row(

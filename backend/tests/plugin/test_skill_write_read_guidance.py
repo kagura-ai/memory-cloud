@@ -476,9 +476,15 @@ RELATIVE_DATE_RULES = (
     "Relative dates.",
     "Pass the phrase as stated in `details.event_phrase`",
     "the material's date in `observed_at`",
-    "for an English phrase do not compute the dates yourself",
-    "For a phrase in another language also pass `event_start` / `event_end`, computed "
-    "from `observed_at`",
+    "for a phrase the server resolves do not compute the dates yourself",
+    # #3213 review: 今度の土曜日 and the like stay unresolved on purpose, so the
+    # rule names the other phrases, not another language.
+    "For any other phrase, in any language (今度の土曜日, 週末, 先月の15日",
+    "also pass `event_start` / `event_end`, computed from `observed_at`",
+    "a pair is kept when the phrase does not resolve and replaced when it does, so when "
+    "unsure send it",
+    "A write answered `event_unresolved: unknown_phrase` without a pair stored no event "
+    "dates: re-send the details with them through `update_memory`.",
     "topic `remember.observed_at`",
     "In a `remember_batch` the summaries are written before any response exists: "
     "keep the phrase as stated and add no date; the row carries the resolved days.",
@@ -500,9 +506,16 @@ def test_remember_passes_relative_dates_as_event_phrase(relative, rule):
 # guide(["remember"]) returns (#2751 / #2752 rules included).
 GUIDE_RELATIVE_DATE_RULES = (
     "put the phrase as stated ('last weekend', 'the last week of August', 'two weeks ago') "
-    "in details.event_phrase with observed_at the material's date; for an English "
-    "phrase do not compute dates yourself. The server resolves English phrases only",
-    "pass it as stated together with event_start / event_end you computed from observed_at",
+    "in details.event_phrase with observed_at the material's date; for a phrase in the "
+    "list below do not compute dates yourself. For any other phrase, in any language "
+    "(今度の土曜日, 週末, 先月の15日, 'la semaine dernière'), also pass event_start / "
+    "event_end you computed from observed_at: a pair is kept when the phrase does not "
+    "resolve and replaced when it does, so sending one is always safe. The server "
+    "resolves only these English and Japanese phrases:",
+    "先週の土曜日 (that day in the previous Mon-Sun week; 'last Saturday' is the most recent one)",
+    "With a relative phrase pass observed_at as a date alone",
+    "A write answered event_unresolved: unknown_phrase stored no event dates: re-send "
+    "its details with event_start / event_end through update_memory",
     "tonight, this morning / afternoon / evening, last night, the day after tomorrow / "
     "before yesterday, N days / weeks / months / years ago",
     "this <weekday> (in observed_at's week), next <weekday> (in the week after)",
@@ -562,8 +575,12 @@ def test_session_summary_passes_relative_dates_as_event_phrase(relative):
     """session-summary writes dated memories too: the same rule, one line."""
     text = _codex("Session Summary") if relative == CODEX else _write_rules(relative)
     assert "`details.event_phrase` as stated" in text
-    assert "an English phrase is not computed" in text
-    assert "another language also gets `event_start` / `event_end`" in text
+    assert "a phrase the server resolves is not computed" in text
+    assert "any other phrase, in any language (今度の土曜日, 週末), also gets" in text
+    assert "kept when it does not resolve, replaced when it does, so send them when unsure" in (
+        text
+    )
+    assert "English or Japanese phrase is not computed" not in text
     assert "returns `event_start` / `event_end`" in text
     assert "resolve relative dates" not in text
     # #2752: a batch writer cannot copy dates from a response that does not exist yet.
@@ -578,9 +595,12 @@ def test_write_tool_descriptions_carry_the_relative_date_rule(name):
     tools = {tool["name"]: tool for tool in get_tool_definitions()}
     description = tools[name]["description"]
     assert "details.event_phrase" in description
-    assert "English; else add event_start/event_end" in description or (
-        "in another language also pass event_start/event_end" in description
+    # #3213 review: the pair is for any phrase outside the rule set, not another language.
+    assert (
+        "(listed English/Japanese; else add event_start/event_end)" in description
+        or "(else event_unresolved); for any other phrase pass them too." in description
     )
+    assert "in another language also pass" not in description
 
 
 @pytest.mark.parametrize("relative", [REMEMBER, CODEX])

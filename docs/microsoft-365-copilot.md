@@ -99,7 +99,7 @@ If the token exchange or a refresh fails with `invalid_client` although the clie
 
 Copilot asks before every tool whose `readOnlyHint` is `false`. On this view those are the tools that write:
 
-- `remember`, `remember_batch`, `update_memory`, `forget`, `create_edge`, `create_context`, `update_context`, `delete_context`, `feedback`
+- `remember`, `remember_batch`, `update_memory`, `forget`, `restore_memory`, `create_edge`, `create_context`, `update_context`, `delete_context`, `feedback`
 
 On this view `update_context` cannot change a context's `store_turns` setting ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091); `validation_error`), and `get_context_info` / `bootstrap` do not serve its `store_turns` block, as on the [Google view](google-connected-apps.md).
 

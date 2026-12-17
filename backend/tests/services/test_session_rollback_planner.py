@@ -189,6 +189,18 @@ def test_restore_after_forget_also_unforgets_the_sessions_tombstone():
     }
 
 
+@pytest.mark.parametrize(
+    "middle", [[], [ev(2, "updated", 3, {"summary": "orig"})]], ids=["plain", "edited"]
+)
+def test_restored_then_forgotten_by_the_session_stays_deleted(middle):
+    """The memory was deleted when the session began (#3216)."""
+    version = 3 if middle else 2
+    events = [ev(1, "restored", 2), *middle, ev(3, "forgotten", version)]
+    item = plan_memory(events, state(version=version, deleted=True, deleted_by=ME))
+    assert (item.action, item.cause) == (ACTION_SKIP, "already_forgotten")
+    assert not item.unforget and item.event_ids == tuple(e.id for e in events)
+
+
 def test_only_a_restore_of_values_carries_a_from_version():
     forget = plan_memory(
         [ev(1, "created", 1), ev(2, "updated", 2, {"summary": "a"})], state(version=2)

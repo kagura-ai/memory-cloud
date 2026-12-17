@@ -614,13 +614,46 @@ class TestNormalize:
         assert details == {"observed_at": "2024-03-11", "event_phrase": "a few days ago"}
 
     def test_a_phrase_in_another_language_keeps_the_pair_computed_for_it(self):
-        """#3211: the resolver knows English only; the writer passes the pair."""
+        """#3211: the resolver knows English and Japanese only; another language
+        passes the pair."""
+        details = normalize_event_dates(
+            {
+                "observed_at": "2024-03-11",
+                "event_phrase": "le week-end dernier",
+                "event_start": "2024-03-09",
+                "event_end": "2024-03-10",
+            }
+        )
+        assert details == {
+            "observed_at": "2024-03-11",
+            "event_phrase": "le week-end dernier",
+            "event_start": "2024-03-09",
+            "event_end": "2024-03-10",
+        }
+
+    @pytest.mark.parametrize(
+        "phrase",
+        ["今度の土曜日", "週末", "先月の15日", "月末", "年末", "来週の頭", "半年前", "数日前"],
+    )
+    def test_an_unresolved_japanese_phrase_keeps_the_pair_computed_for_it(self, phrase):
+        """#3213 review: these stay unresolved on purpose, so the texts tell the
+        writer to send the pair for them; it must survive."""
+        sent = {
+            "observed_at": "2026-12-16",
+            "event_phrase": phrase,
+            "event_start": "2026-12-19",
+            "event_end": "2026-12-19",
+        }
+        assert normalize_event_dates(dict(sent)) == sent
+
+    def test_a_resolved_japanese_phrase_replaces_the_pair(self):
+        """#3213: as for English, the server owns the dates of a phrase it resolves."""
         details = normalize_event_dates(
             {
                 "observed_at": "2024-03-11",
                 "event_phrase": "先週末",
-                "event_start": "2024-03-09",
-                "event_end": "2024-03-10",
+                "event_start": "2024-03-02",
+                "event_end": "2024-03-03",
             }
         )
         assert details == {
@@ -851,3 +884,257 @@ class TestSqlParity:
             str(index.dialect_options["postgresql"]["where"])
             == "event_start IS NOT NULL AND deleted_at IS NULL"
         )
+
+
+# ------------------------------------------------------------------ Japanese
+
+# #3213: a Wednesday; its Mon–Sun week is 2026-12-14 .. 2026-12-20.
+WED = date(2026, 12, 16)
+
+
+class TestJapanese:
+    """#3213: Japanese relative phrases, counted from the anchor like English ones.
+
+    The week runs Monday to Sunday. "先週の<weekday>" is that weekday in the
+    previous Mon–Sun week, so from a Wednesday 先週の月曜日 is nine days back
+    while English "last Monday" (the most recent Monday) is two days back.
+    """
+
+    def test_the_anchor_is_a_wednesday(self):
+        assert WED.weekday() == 2
+
+    @pytest.mark.parametrize(
+        ("phrase", "start", "end"),
+        [
+            ("今日", "2026-12-16", None),
+            ("本日", "2026-12-16", None),
+            ("きょう", "2026-12-16", None),
+            ("今朝", "2026-12-16", None),
+            ("今晩", "2026-12-16", None),
+            ("今夜", "2026-12-16", None),
+            ("昨日", "2026-12-15", None),
+            ("きのう", "2026-12-15", None),
+            ("昨夜", "2026-12-15", None),
+            ("昨晩", "2026-12-15", None),
+            ("ゆうべ", "2026-12-15", None),
+            ("明日", "2026-12-17", None),
+            ("あした", "2026-12-17", None),
+            ("あす", "2026-12-17", None),
+            ("一昨日", "2026-12-14", None),
+            ("おととい", "2026-12-14", None),
+            ("明後日", "2026-12-18", None),
+            ("あさって", "2026-12-18", None),
+            ("先々週", "2026-11-30", "2026-12-06"),
+            ("先週", "2026-12-07", "2026-12-13"),
+            ("今週", "2026-12-14", "2026-12-20"),
+            ("来週", "2026-12-21", "2026-12-27"),
+            ("再来週", "2026-12-28", "2027-01-03"),
+            ("先週末", "2026-12-12", "2026-12-13"),
+            ("今週末", "2026-12-19", "2026-12-20"),
+            ("来週末", "2026-12-26", "2026-12-27"),
+            ("先々月", "2026-10-01", "2026-10-31"),
+            ("先月", "2026-11-01", "2026-11-30"),
+            ("今月", "2026-12-01", "2026-12-31"),
+            ("来月", "2027-01-01", "2027-01-31"),
+            ("再来月", "2027-02-01", "2027-02-28"),
+            ("一昨年", "2024-01-01", "2024-12-31"),
+            ("おととし", "2024-01-01", "2024-12-31"),
+            ("去年", "2025-01-01", "2025-12-31"),
+            ("昨年", "2025-01-01", "2025-12-31"),
+            ("今年", "2026-01-01", "2026-12-31"),
+            ("来年", "2027-01-01", "2027-12-31"),
+            ("再来年", "2028-01-01", "2028-12-31"),
+        ],
+    )
+    def test_fixed_phrases(self, phrase, start, end):
+        assert resolve_event_phrase(phrase, WED) == _span(start, end)
+
+    @pytest.mark.parametrize(
+        ("phrase", "expected"),
+        [
+            ("先週の日曜日", "2026-12-13"),
+            ("先週の月曜日", "2026-12-07"),
+            ("先週の土曜日", "2026-12-12"),
+            ("先週の土曜", "2026-12-12"),
+            ("先週土曜日", "2026-12-12"),
+            ("先週土曜", "2026-12-12"),
+            ("先週の土", "2026-12-12"),
+            ("先々週の金曜日", "2026-12-04"),
+            ("今週の月曜日", "2026-12-14"),
+            ("今週の水曜日", "2026-12-16"),
+            ("今週の金曜日", "2026-12-18"),
+            ("今週の日曜", "2026-12-20"),
+            ("来週の月曜日", "2026-12-21"),
+            ("来週の火", "2026-12-22"),
+            ("再来週の水曜日", "2026-12-30"),
+        ],
+    )
+    def test_a_weekday_of_a_named_week(self, phrase, expected):
+        assert resolve_event_phrase(phrase, WED) == _span(expected)
+
+    @pytest.mark.parametrize(
+        ("anchor", "monday", "sunday"),
+        [
+            (date(2026, 12, 14), "2026-12-07", "2026-12-13"),  # Monday
+            (WED, "2026-12-07", "2026-12-13"),
+            (date(2026, 12, 20), "2026-12-07", "2026-12-13"),  # Sunday
+        ],
+    )
+    def test_last_week_runs_monday_to_sunday_from_any_day(self, anchor, monday, sunday):
+        assert resolve_event_phrase("先週の月曜日", anchor) == _span(monday)
+        assert resolve_event_phrase("先週の日曜日", anchor) == _span(sunday)
+        assert resolve_event_phrase("先週", anchor) == _span(monday, sunday)
+
+    def test_english_last_monday_differs_from_the_japanese_one(self):
+        """English "last <weekday>" is the most recent one; 先週の is the previous week's."""
+        assert resolve_event_phrase("last Monday", WED) == _span("2026-12-14")
+        assert resolve_event_phrase("先週の月曜日", WED) == _span("2026-12-07")
+        # On Sunday they agree; so do the weeks and the weekend.
+        assert resolve_event_phrase("last Sunday", WED) == resolve_event_phrase("先週の日曜日", WED)
+        assert resolve_event_phrase("last week", WED) == resolve_event_phrase("先週", WED)
+        assert resolve_event_phrase("last weekend", WED) == resolve_event_phrase("先週末", WED)
+        assert resolve_event_phrase("this Friday", WED) == resolve_event_phrase("今週の金曜日", WED)
+        assert resolve_event_phrase("next Monday", WED) == resolve_event_phrase("来週の月曜日", WED)
+
+    @pytest.mark.parametrize(
+        ("phrase", "anchor", "past", "future"),
+        [
+            ("日曜日", WED, "2026-12-13", "2026-12-20"),
+            ("日曜", WED, "2026-12-13", "2026-12-20"),
+            ("水曜日", WED, "2026-12-09", "2026-12-16"),  # the anchor's own weekday
+            ("月曜日に", WED, "2026-12-14", "2026-12-21"),
+            ("土曜日", date(2026, 12, 20), "2026-12-19", "2026-12-26"),
+        ],
+    )
+    def test_a_bare_weekday_follows_the_direction_as_in_english(self, phrase, anchor, past, future):
+        assert resolve_event_phrase(phrase, anchor) == _span(past)
+        assert resolve_event_phrase(phrase, anchor, "past") == _span(past)
+        assert resolve_event_phrase(phrase, anchor, "future") == _span(future)
+        english = {"日": "Sunday", "水": "Wednesday", "月": "Monday", "土": "Saturday"}[phrase[0]]
+        assert resolve_event_phrase(english, anchor, "future") == _span(future)
+        assert resolve_event_phrase(english, anchor) == _span(past)
+
+    @pytest.mark.parametrize("direction", ["past", "future", None])
+    def test_a_named_week_ignores_the_direction(self, direction):
+        assert resolve_event_phrase("先週の日曜日", WED, direction) == _span("2026-12-13")
+        assert resolve_event_phrase("来週の月曜日", WED, direction) == _span("2026-12-21")
+        assert resolve_event_phrase("3日前", WED, direction) == _span("2026-12-13")
+
+    @pytest.mark.parametrize(
+        ("phrase", "expected"),
+        [
+            ("3日前", "2026-12-13"),
+            ("３日前", "2026-12-13"),
+            ("三日前", "2026-12-13"),
+            ("十日前", "2026-12-06"),
+            ("二十一日前", "2026-11-25"),
+            ("百日前", "2026-09-07"),
+            ("1000日前", "2024-03-21"),
+            ("2週間前", "2026-12-02"),
+            ("二週間前", "2026-12-02"),
+            ("1か月前", "2026-11-16"),
+            ("1ヶ月前", "2026-11-16"),
+            ("1ヵ月前", "2026-11-16"),
+            ("1カ月前", "2026-11-16"),
+            ("1ケ月前", "2026-11-16"),
+            ("一箇月前", "2026-11-16"),
+            ("３ヶ月前", "2026-09-16"),
+            ("1年前", "2025-12-16"),
+            ("二年前", "2024-12-16"),
+            ("3日後", "2026-12-19"),
+            ("2週間後", "2026-12-30"),
+            ("1か月後", "2027-01-16"),
+            ("1年後", "2027-12-16"),
+        ],
+    )
+    def test_counts(self, phrase, expected):
+        assert resolve_event_phrase(phrase, WED) == _span(expected)
+
+    @pytest.mark.parametrize(
+        ("phrase", "anchor", "expected"),
+        [
+            ("1か月前", date(2026, 3, 31), "2026-02-28"),
+            ("1か月後", date(2026, 1, 31), "2026-02-28"),
+            ("1年前", date(2024, 2, 29), "2023-02-28"),
+            ("1年後", date(2024, 2, 29), "2025-02-28"),
+        ],
+    )
+    def test_months_and_years_clamp_to_the_month_end(self, phrase, anchor, expected):
+        assert resolve_event_phrase(phrase, anchor) == _span(expected)
+
+    @pytest.mark.parametrize(
+        ("phrase", "anchor"),
+        [
+            ("去年", date(1, 6, 1)),
+            ("先月", date(1, 1, 5)),
+            ("1年前", date(1, 6, 1)),
+            ("来年", date(9999, 6, 1)),
+            ("来月", date(9999, 12, 5)),
+            ("1年後", date(9999, 6, 1)),
+        ],
+    )
+    def test_a_year_outside_the_calendar_is_unresolved(self, phrase, anchor):
+        assert resolve_event_phrase(phrase, anchor) is None
+
+    @pytest.mark.parametrize(("anchor", "phrase"), [("0001-01-01", "昨日"), ("9999-12-31", "明日")])
+    def test_day_arithmetic_off_the_calendar_leaves_the_write_unresolved(self, anchor, phrase):
+        details = normalize_event_dates({"observed_at": anchor, "event_phrase": phrase})
+        assert details == {"observed_at": anchor, "event_phrase": phrase}
+
+    @pytest.mark.parametrize(
+        "phrase",
+        [
+            "先週の 土曜日",
+            " 先週の土曜日に。",
+            "先週の土曜日、",
+            "先週の土曜日！",
+            "先週の\u3000土曜日",
+        ],
+    )
+    def test_spaces_punctuation_and_a_trailing_ni(self, phrase):
+        assert resolve_event_phrase(phrase, WED) == _span("2026-12-12")
+
+    @pytest.mark.parametrize(
+        "phrase",
+        [
+            "先週の日",  # also reads "the day of last week"
+            "土",
+            "今度の土曜日",
+            "次の土曜日",
+            "この前の土曜日",
+            "週末",
+            "数日前",
+            "二三日前",
+            "2、3日前",
+            "1月前",  # January, or one month
+            "半年前",
+            "約3日前",
+            "3日ほど前",
+            "3日くらい前",
+            "しあさって",
+            "先月の15日",
+            "0日前",
+            "1001日前",
+            "千日前",
+            "一十日前",
+            "十十日前",
+            "先週の土曜日にに",
+        ],
+    )
+    def test_ambiguous_or_unknown_phrases_stay_unresolved(self, phrase):
+        assert resolve_event_phrase(phrase, WED) is None
+        result = SimpleNamespace(
+            event_start=None, event_end=None, event_phrase=phrase, observed_at="2026-12-16"
+        )
+        assert event_write_fields(result) == {"event_unresolved": "unknown_phrase"}
+
+    def test_the_write_stores_the_phrase_verbatim_with_the_dates(self):
+        details = normalize_event_dates(
+            {"observed_at": "2026-12-16", "event_phrase": "先週の日曜日に"}
+        )
+        assert details == {
+            "observed_at": "2026-12-16",
+            "event_phrase": "先週の日曜日に",
+            "event_start": "2026-12-13",
+            "event_end": "2026-12-13",
+        }

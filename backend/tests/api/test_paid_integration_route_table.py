@@ -232,6 +232,7 @@ PAID_INTEGRATION_MCP_TOOLS: dict[str, str] = {
     "register_agent": NONE,
     "remember": NONE,
     "remember_batch": NONE,
+    "restore_memory": NONE,
     "rollback_session": NONE,
     "rollback_sleep_run": NONE,
     "secret_get": NONE,

@@ -211,8 +211,8 @@ def _parse_kinds(kinds_arg: Any, *, session: bool) -> tuple[str, ...] | list[Tex
 
     The revision lane (``session_id`` or ``by_me``) lists recorded write
     events, so ``superseded`` (an edge, not a recorded write) is dropped from
-    it and ``restored`` (a rollback_session un-forget) is added; asking for
-    ``superseded`` alone there, or for ``restored`` outside it, is refused.
+    it; asking for ``superseded`` alone there is refused. Both list
+    ``restored`` (an un-forget by rollback_session or restore_memory, #3216).
     """
     allowed = SESSION_KINDS if session else KINDS
     if kinds_arg is None:
@@ -232,12 +232,6 @@ def _parse_kinds(kinds_arg: Any, *, session: bool) -> tuple[str, ...] | list[Tex
         return _error_response(
             "validation_error",
             f"kinds must be a non-empty subset of {', '.join(allowed)}{hint}.",
-        )
-    if not session and len(picked) != len(dict.fromkeys(kinds_arg)):
-        return _error_response(
-            "validation_error",
-            f"kinds must be a non-empty subset of {', '.join(KINDS)} "
-            "(restored is listed only with session_id or by_me).",
         )
     return picked
 

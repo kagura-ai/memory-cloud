@@ -105,6 +105,8 @@ TOOL_ANNOTATIONS: dict[str, dict[str, Any]] = {
     "load_guardrails": _read("Load Guardrails"),
     # query mode deletes the current top-k, so a repeat deletes the next ones.
     "forget": _destructive("Forget Memories", idempotent=False),
+    # #3216: brings a deleted memory back; a repeat finds it live and changes nothing.
+    "restore_memory": _additive("Restore Memory", idempotent=True),
     "explore": _read("Explore Memory Graph"),  # bumps access_count: bookkeeping
     "list_edges": _read("List Memory Edges"),
     # Overwrites an automatic edge's type and weight, or a declared one with overwrite=true.

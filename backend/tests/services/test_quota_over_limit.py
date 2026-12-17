@@ -265,7 +265,8 @@ CREATE_PATH_GATES = {
     "services/sync_provisioning.py": {"create_sync_target"},
     # MemoryService.remember — the single memory-write gate; recall / update /
     # forget in the same file never call it.
-    "services/memory_service.py": {"_prepare_remember"},  # remember prepares its row here (#1853)
+    # restore_memory (#3216) puts a forgotten row back on the plan's count.
+    "services/memory_service.py": {"_prepare_remember", "restore_forgotten"},
     # POST /contexts
     "api/routes/contexts.py": {"create_context"},
     # MCP create_context tool

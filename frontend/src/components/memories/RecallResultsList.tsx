@@ -7,6 +7,8 @@
  * `superseded_by` (#1208). Each row shows both, so an older version never
  * disappears without a trace: the folded count plus one button per folded
  * memory id, and a "superseded" badge with a button to the newer memory.
+ * A row that is one of two current versions of a fact (#3217, `also_current`)
+ * gets a badge and one button per other version.
  * Every button opens a memory through `onOpen(id)` — the caller routes that to
  * the memory detail dialog.
  */
@@ -69,6 +71,8 @@ export function RecallResultsList({
         // later, and the count alone still leaves a trace.
         const folded = r.folded && r.folded.count > 0 ? r.folded : null;
         const newer = r.superseded_by;
+        // #3217: other heads of a fact this row replaced, newest first.
+        const alsoCurrent = r.also_current?.memory_ids ?? [];
         return (
           <li
             key={r.memory_id}
@@ -98,6 +102,25 @@ export function RecallResultsList({
                       >
                         {t("openNewer")}
                       </button>
+                    </>
+                  )}
+                  {alsoCurrent.length > 0 && (
+                    <>
+                      <Badge variant="outline">{t("alsoCurrent")}</Badge>
+                      {alsoCurrent.map((id, index) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className={LINK_CLASS}
+                          title={id}
+                          onClick={() => onOpen(id)}
+                        >
+                          {t("openAlsoCurrent", {
+                            count: alsoCurrent.length,
+                            index: index + 1,
+                          })}
+                        </button>
+                      ))}
                     </>
                   )}
                 </div>

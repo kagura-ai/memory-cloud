@@ -13,7 +13,7 @@ When the caller is a workspace owner/admin, it also exercises the v0.49 Agent Co
 (registry, context bindings, and bootstrap composition).
 Optionally exercises the XL-only resource rows (setup_resource, ingest_events, get_resource_impact, get_resource_schema, list_resource_tokens, plus delete_context cleanup) if the workspace plan has the `resources` feature (XL / `promax`; since #1551 lower tiers may only keep serving resources that already exist).
 
-The canonical definitions are `backend/src/mcp_server/tools/_definitions.py` (**73 tools**). The
+The canonical definitions are `backend/src/mcp_server/tools/_definitions.py` (**74 tools**). The
 **Coverage cross-check** section near the end mirrors that registry so the "all MCP tools" claim
 stays honest — every registered tool is either exercised here or listed there with a reason. This
 is a live runbook, not a pytest suite, so the run itself checks the count through `describe_tools`
@@ -32,7 +32,7 @@ Use this after deployments, tool description changes, or MCP server updates.
 **Prerequisites:**
 
 - The MCP server is running and connected.
-- **The connection lists every tool.** `tools/list` defaults to the 21-tool core profile, and most
+- **The connection lists every tool.** `tools/list` defaults to the 22-tool core profile, and most
   clients let the model call listed tools only — `explore`, `merge_contexts` and the Sleep, file,
   resource and edge rows (all but `create_edge`) are outside it.
   Connect with the full list: put `?profile=full` on the endpoint URL
@@ -54,12 +54,12 @@ Use this after deployments, tool description changes, or MCP server updates.
 
 ```
 describe_tools()
--> Verify: status=success; `listed` (the names this URL's tools/list returns, sorted) has 73
+-> Verify: status=success; `listed` (the names this URL's tools/list returns, sorted) has 74
    entries and `count` (the tools the URL leaves out, itemised in `tools`) is 0
--> Verify: len(listed) + count == 73 on any connection — the registry total this runbook is built
+-> Verify: len(listed) + count == 74 on any connection — the registry total this runbook is built
    for. A different sum means a tool was added or removed: reconcile the Coverage cross-check
    (section 8) before trusting the run
--> ABORT when count > 0 (a default connection answers count=52 with the 21 core tools in
+-> ABORT when count > 0 (a default connection answers count=52 with the 22 core tools in
    `listed`): create nothing, report step 0 as FAIL and tell the user to reconnect with the full
    tool list — `?profile=full` on the MCP endpoint URL, or `--tool-profile full` for the
    `kagura-mcp` stdio bridge — then run the smoke test again. The reply's `url` block says the same
@@ -824,7 +824,18 @@ delete_context(context_id=<merge_target_id>)
 -> Verify: success response (merge target soft-deleted, along with its memories)
 
 forget(memory_id=<memory_id_2>, context_id=...)
--> Verify: success response (memory 2 deleted from source)
+-> Verify: success response (memory 2 deleted from source); `help` names restore_memory
+
+restore_memory(memory_id=<memory_id_2>, context_id=...)
+-> Verify: status=success, restored=true, edges_restored=false, embedding_status="pending";
+   `note` says the graph edges the delete removed are not restored (#3216)
+
+restore_memory(memory_id=<memory_id_2>)
+-> Verify: restored=false (the memory is live; nothing changed); without context_id the
+   reply's context_id names the memory's own context
+
+forget(memory_id=<memory_id_2>, context_id=...)
+-> Verify: success response, deleted_count=1 (deleted again before the context goes)
 
 delete_context(context_id=...)
 -> Verify: success response (source context soft-deleted, along with its memories — the agent-state
@@ -835,14 +846,14 @@ delete_context(context_id=...)
 ### 8. Coverage cross-check (anti-drift)
 
 Reconcile this skill against the canonical registry so the "all MCP tools" claim cannot silently
-rot. The source of truth is `backend/src/mcp_server/tools/_definitions.py` (**73 tools**). Every
+rot. The source of truth is `backend/src/mcp_server/tools/_definitions.py` (**74 tools**). Every
 registered tool must be in exactly one group below. **If the registry and these groups disagree,
 the skill is out of date — add a row (or a documented exclusion) before merging.**
 
 Two checks keep this honest:
 
 - **In the run:** step 0's `describe_tools()` — `len(listed) + count` is the live server's registry
-  size and must equal 73, the number these groups are built for. It replaces the old `grep -c` on
+  size and must equal 74, the number these groups are built for. It replaces the old `grep -c` on
   `_definitions.py`, which needed a repository checkout and said nothing about the server under test.
 - **In CI:** `backend/tests/mcp_server/test_smoke_test_runbook.py` parses the groups below and fails
   when a registered tool is in none of them, when a group's stated size or the total differs from
@@ -851,10 +862,10 @@ Two checks keep this honest:
 "Inline" below means "called by every run"; it has nothing to do with the server's `core` tool
 profile (the default `tools/list` view), which is why the run needs `?profile=full`.
 
-**Exercised inline (44 tools):** `describe_tools`, `guide`, `list_contexts`, `list_workspaces`, `create_context`,
+**Exercised inline (45 tools):** `describe_tools`, `guide`, `list_contexts`, `list_workspaces`, `create_context`,
 `get_context_info`, `update_context`, `update_search_config`, `remember`, `remember_batch`,
 `recall`, `recall_upcoming`, `recall_nearby`, `load_pinned`, `load_guardrails`, `feedback`,
-`set_state`, `get_state`, `reference`, `list_revisions`, `explore`, `update_memory`, `forget`, `list`,
+`set_state`, `get_state`, `reference`, `list_revisions`, `explore`, `update_memory`, `forget`, `restore_memory`, `list`,
 `changes_since`, `bootstrap`, `list_edges`, `create_edge`, `update_edge`, `delete_edge`,
 `list_tags`, `list_my_bindings`, `describe_binding`, `merge_contexts`, `get_usage`,
 `list_analyses`, `get_active_analysis`, `get_analysis`, `get_cluster`, `get_sleep_history`,
@@ -887,7 +898,7 @@ profile (the default `tools/list` view), which is why the run needs `?profile=fu
 | `secret_list` | Owner/admin metadata listing; grouped with the secret-store flow. |
 | `secret_revoke_grant` | Operates on an existing grant produced by `secret_put`. |
 
-44 + 2 + 10 + 5 + 12 = **73** — the full registry. The conditional rows are the 10 owner/admin Agent
+45 + 2 + 10 + 5 + 12 = **74** — the full registry. The conditional rows are the 10 owner/admin Agent
 Control Plane tools and 5 `resources`-gated (XL) tools; the remaining 12 are documented exclusions.
 
 ### 9. Report
@@ -899,7 +910,7 @@ Print a summary table (numbers are illustrative; the executed order follows the 
 
 | # | Tool | Action | Result |
 |---|------|--------|--------|
-| 1 | describe_tools | Registry count 73, nothing hidden (else abort: reconnect with ?profile=full) | PASS/FAIL |
+| 1 | describe_tools | Registry count 74, nothing hidden (else abort: reconnect with ?profile=full) | PASS/FAIL |
 | 2 | describe_tools | Full definition by name + unknown name | PASS/FAIL |
 | 3 | guide | Index topic | PASS/FAIL |
 | 4 | guide | Tool name expands to sections + unknown topic | PASS/FAIL |
@@ -977,8 +988,11 @@ Print a summary table (numbers are illustrative; the executed order follows the 
 | 76 | forget | Delete guardrail memory | PASS/FAIL |
 | 77 | forget | Delete pinned memory | PASS/FAIL |
 | 78 | delete_context | Soft-delete merge target and its memories | PASS/FAIL |
-| 79 | forget | Delete memory 2 | PASS/FAIL |
-| 80 | delete_context | Soft-delete source context (agent-state + measurement series go unreachable) | PASS/FAIL |
+| 79 | forget | Delete memory 2 (help names restore_memory) | PASS/FAIL |
+| 80 | restore_memory | Bring memory 2 back (restored=true, edges_restored=false) | PASS/FAIL |
+| 81 | restore_memory | Again on the live memory (restored=false) | PASS/FAIL |
+| 82 | forget | Delete memory 2 again | PASS/FAIL |
+| 83 | delete_context | Soft-delete source context (agent-state + measurement series go unreachable) | PASS/FAIL |
 | A1 | register_agent | Register temporary agent (owner/admin only) | PASS/FAIL/SKIP |
 | A2 | list_agents | List registry and find temporary agent (owner/admin only) | PASS/FAIL/SKIP |
 | A3 | get_agent | Get temporary agent (owner/admin only) | PASS/FAIL/SKIP |
@@ -997,18 +1011,18 @@ Print a summary table (numbers are illustrative; the executed order follows the 
 | P6 | (REST / Web UI) | Revoke the resource token, then list again → no active token (XL only) | PASS/FAIL/MANUAL/SKIP |
 | P7 | delete_context | Delete resource context (XL only) | PASS/FAIL/SKIP |
 
-**Result: N/80 main rows passed** (+ N/10 Agent Control Plane rows and N/7 XL resource rows
+**Result: N/83 main rows passed** (+ N/10 Agent Control Plane rows and N/7 XL resource rows
 passed, or SKIP when the corresponding gate is unavailable)
 
-Note: the 80 numbered rows are test *steps*, not distinct tools — several tools (describe_tools,
+Note: the 83 numbered rows are test *steps*, not distinct tools — several tools (describe_tools,
 guide, remember, remember_batch, recall, list, changes_since, bootstrap, update_memory, forget,
-delete_context, list_contexts, create_context, list_edges, list_tags, record_measurement,
+restore_memory, delete_context, list_contexts, create_context, list_edges, list_tags, record_measurement,
 recall_series) are exercised in multiple rows. Distinct-tool coverage is reconciled in the
-Coverage cross-check (44 inline + 2 measurement + 10 owner/admin + 5 XL + 12 documented-skip = 73).
+Coverage cross-check (45 inline + 2 measurement + 10 owner/admin + 5 XL + 12 documented-skip = 74).
 "Main rows" are the rows every run executes; the name is unrelated to the server's `core` profile.
 
 Test context: smoke-test-{timestamp} (cleaned up)
-Tool list: full (describe_tools: 73 listed, 0 hidden)
+Tool list: full (describe_tools: 74 listed, 0 hidden)
 Resource token: revoked | MANUAL — token_id rtok_..., resource_id smoke_test_{timestamp} still active | not created (resource rows skipped)
 
 Documented exclusions / gated-skip (see Coverage cross-check) — not counted as FAIL:
@@ -1019,7 +1033,7 @@ Documented exclusions / gated-skip (see Coverage cross-check) — not counted as
 - File tools: init_file_upload, complete_file_upload, get_file_download_url, delete_file, list_files (multipart S3/R2)
 - Secret tools: secret_register_pubkey, secret_put, secret_get, secret_list, secret_revoke_grant (zero-knowledge: age keypairs + owner approval + ciphertext)
 
-Registry reconciliation: 44 inline + 2 measurement + 10 owner/admin + 5 XL + 12 documented-skip = 73 tools in _definitions.py.
+Registry reconciliation: 45 inline + 2 measurement + 10 owner/admin + 5 XL + 12 documented-skip = 74 tools in _definitions.py.
 ```
 
 If any step fails:

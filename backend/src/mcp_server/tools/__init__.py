@@ -97,6 +97,10 @@ _TOOLS_WITHOUT_CONTEXT_ID = frozenset(
         # Issue #1276: bootstrap — context_id is OPTIONAL (defaults to the
         # agent's default binding); resolution happens in the handler.
         "get_agent_bootstrap",
+        # #3216: forget deletes by id in whichever context the memory is, so
+        # the restore finds it there; a context_id the caller names is a
+        # filter, the connection default never is.
+        "restore_memory",
     }
 )
 
@@ -489,6 +493,7 @@ def _build_registry() -> dict[str, Any]:
         "load_pinned": handle_load_pinned,
         "load_guardrails": handle_load_guardrails,
         "forget": handle_forget,
+        "restore_memory": handle_restore_memory,  # #3216
         "reference": handle_reference,
         "list_revisions": handle_list_revisions,  # #2043
         "explore": handle_explore,
@@ -895,5 +900,6 @@ from mcp_server.tools.memory import (  # noqa: E402, F401
     handle_recall_upcoming,
     handle_reference,
     handle_remember,
+    handle_restore_memory,
     handle_update_memory,
 )

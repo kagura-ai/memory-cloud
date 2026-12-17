@@ -72,6 +72,7 @@ its display name and `readOnlyHint`. Every tool also carries explicit
 | `recall_upcoming` | List Upcoming Memories | `true` | No |
 | `load_pinned` | Load Pinned Memories | `true` | No |
 | `forget` | Forget Memories | `false` | Yes |
+| `restore_memory` | Restore Memory | `false` | Yes |
 | `create_edge` | Create Memory Edge | `false` | Yes |
 | `get_context_info` | Get Context Info | `true` | No |
 | `list_contexts` | List Contexts | `true` | No |

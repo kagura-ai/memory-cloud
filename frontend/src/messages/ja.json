@@ -4165,6 +4165,8 @@
         "folded": "{count, plural, other {古いバージョン # 件を折りたたみ:}}",
         "superseded": "置き換え済み",
         "openNewer": "新しいバージョンを開く",
+        "alsoCurrent": "別の現行バージョンあり",
+        "openAlsoCurrent": "{count, plural, =1 {もう一方のバージョンを開く} other {別のバージョン {index} を開く}}",
         "view": "表示"
       }
     },
@@ -5625,6 +5627,10 @@
     "forget": {
       "title": "記憶を削除",
       "description": "不要になった記憶を削除状態にします。"
+    },
+    "restore_memory": {
+      "title": "記憶を復元",
+      "description": "削除した記憶を一件、完全に消えるまでの間に元に戻します。"
     },
     "explore": {
       "title": "関連する記憶",

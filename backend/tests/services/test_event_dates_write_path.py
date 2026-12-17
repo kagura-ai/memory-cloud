@@ -80,6 +80,36 @@ class TestRemember:
         assert (result.event_start, result.event_end) == ("2024-03-10", "2024-03-10")
 
     @pytest.mark.asyncio
+    async def test_a_japanese_phrase_is_resolved(self, service):
+        """#3213: Japanese is resolved like English; a client pair is replaced."""
+        result = await _remember(
+            service,
+            details={
+                "observed_at": "2026-12-16",
+                "event_phrase": "先週の日曜日",
+                "event_start": "2026-12-06",
+            },
+        )
+        assert (result.event_start, result.event_end) == ("2026-12-13", "2026-12-13")
+        assert result.event_phrase == "先週の日曜日"
+        assert _written(service).details["event_start"] == "2026-12-13"
+
+    @pytest.mark.asyncio
+    async def test_a_morning_time_in_japan_counts_from_the_utc_day(self, service):
+        """#3213: the anchor is the stored UTC day. 08:00 at +09:00 is 23:00 UTC the
+        day before, so 昨日 lands two calendar days before the written date; the
+        guide says to pass the date alone with a relative phrase."""
+        result = await _remember(
+            service, details={"observed_at": "2026-12-16T08:00:00+09:00", "event_phrase": "昨日"}
+        )
+        assert result.observed_at == "2026-12-15T23:00:00Z"
+        assert (result.event_start, result.event_end) == ("2026-12-14", "2026-12-14")
+        dated = await _remember(
+            service, details={"observed_at": "2026-12-16", "event_phrase": "昨日"}
+        )
+        assert (dated.event_start, dated.event_end) == ("2026-12-15", "2026-12-15")
+
+    @pytest.mark.asyncio
     async def test_an_unknown_phrase_leaves_the_dates_absent(self, service):
         result = await _remember(
             service, details={"observed_at": "2024-03-11", "event_phrase": "a few days ago"}
@@ -157,6 +187,15 @@ class TestUpdateInPlace:
         )
         assert (result.event_start, result.event_end) == ("2024-03-16", "2024-03-17")
         assert memory.details["event_start"] == "2024-03-16"
+
+    @pytest.mark.asyncio
+    async def test_a_japanese_phrase_resolves_on_update(self, service):
+        memory = _stored_memory(dict(_STORED))
+        result = await _update_in_place(
+            service, memory, details={"observed_at": "2026-12-16", "event_phrase": "先週末"}
+        )
+        assert (result.event_start, result.event_end) == ("2026-12-12", "2026-12-13")
+        assert memory.details["event_phrase"] == "先週末"
 
     @pytest.mark.asyncio
     async def test_observed_at_alone_moves_the_event(self, service):

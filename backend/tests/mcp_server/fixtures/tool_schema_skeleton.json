@@ -569,6 +569,26 @@
     }
   },
   {
+    "name": "restore_memory",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "memory_id"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "context_id": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "explore",
     "readOnly": true,
     "inputSchema": {

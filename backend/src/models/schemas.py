@@ -317,7 +317,8 @@ class WriteLintHint(BaseModel):
         description=(
             "Stable machine-readable hint id: summary_short, summary_long, "
             "summary_narrative, no_tags, tag_near_duplicate, tag_normalized, "
-            "event_date_mismatch, user_fact_type, supersede_sibling."
+            "event_date_mismatch, user_fact_type, supersede_sibling, "
+            "observed_at_no_offset, supersedes_shorter."
         )
     )
     hint: str = Field(description="What to do differently, in a few sentences at most.")
@@ -589,6 +590,28 @@ class FoldedVersions(TZAwareBaseModel):
     memory_ids: list[UUID]
 
 
+# #3217: the next step a marked row carries (absent on every other row).
+ALSO_CURRENT_HINT = (
+    "Also current for a fact this memory replaced. One is stale: "
+    "create_edge(source_id=<right one>, target_id=<stale one>, edge_type='supersedes'). "
+    "Both are right: create_edge(source_id=<this memory>, target_id=<the other>, "
+    "edge_type='related_to'), which ends this mark."
+)
+
+
+class AlsoCurrent(BaseModel):
+    """#3217: other memories that also read as current for a fact this one replaced.
+
+    Each named memory heads its own chain of superseders, as this row does,
+    from a memory both replace. Only memories the caller may see are named, at
+    most five, newest first. A declared ``related_to`` edge between the two
+    (or a dismissal naming the other) says both are right and ends the mark.
+    """
+
+    memory_ids: list[UUID]
+    hint: str = ALSO_CURRENT_HINT
+
+
 class MemoryResponse(TZAwareBaseModel):
     """Response schema for single memory."""
 
@@ -641,6 +664,9 @@ class MemoryResponse(TZAwareBaseModel):
     # #2123: judge-verified older versions of this fact that recall folded
     # under this (newest) row. None unless something was folded.
     folded: FoldedVersions | None = None
+    # #3217: recall only — the other heads of a fact this memory replaced.
+    # Absent from the body when unset (``_omit_unset_date`` below).
+    also_current: AlsoCurrent | None = None
     # #2043: the memory's version (update_memory's expected_version).
     version: int | None = None
     # #2124: recall only, on the top ``full`` results — the memory's content,
@@ -670,13 +696,16 @@ class MemoryResponse(TZAwareBaseModel):
     # the model's JSON schema with that annotation in the OpenAPI document.
     @model_serializer(mode="wrap")
     def _omit_unset_date(self, handler: SerializerFunctionWrapHandler):
-        """#3004: leave ``date`` / ``date_source`` out of the body when unset."""
+        """#3004: leave ``date`` / ``date_source`` (#3217: and ``also_current``)
+        out of the body when unset."""
         payload = handler(self)
         if isinstance(payload, dict):
             if self.date is None:
                 payload.pop("date", None)
             if self.date_source is None:
                 payload.pop("date_source", None)
+            if self.also_current is None:
+                payload.pop("also_current", None)
         return payload
 
     class Config:
@@ -1302,6 +1331,24 @@ class ForgetResponse(BaseModel):
     status: str = "success"
     deleted_count: int
     memory_ids: list[UUID]
+
+
+class RestoreMemoryResponse(BaseModel):
+    """Response of ``restore_memory`` / ``POST /memory/{id}/restore`` (#3216).
+
+    ``restored`` is false when the memory was not deleted (nothing changed).
+    ``edges_restored`` is always false: the graph edges the delete removed
+    stay removed, ``note`` says what that means for supersedes links.
+    """
+
+    status: str = "success"
+    restored: bool
+    memory_id: UUID
+    context_id: UUID | None
+    version: int
+    embedding_status: str
+    edges_restored: bool = False
+    note: str
 
 
 def encode_forget_bulk_cursor(created_at: datetime, memory_id: UUID) -> str:

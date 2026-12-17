@@ -2653,6 +2653,7 @@ longer scores as near-duplicates; it never re-judges or stores a pair.
 | `supersede_acceptance_failed` | WARNING | `reference`, a `PATCH` reply or a `recall` page (#2508; `memory_ids` lists the page's memories with a suggestion) could not work out whether the caller may accept the suggestion (#2427), so the candidates were returned without `acceptance`. The read still succeeds; the client keeps the accept action enabled and the write path still checks on click |
 | `supersede_shadowing_applied` | INFO | recall-side: a recall applied the shadowing of memories superseded by an accepted `supersedes` edge (`shadowed` of `candidates` results were hidden) |
 | `supersede_shadowing_failed` | WARNING | recall-side: the shadowing lookup failed, so the recall returned without hiding superseded memories |
+| `also_current_failed` | WARNING | recall-side (#3217): the lookup of other current versions failed (`memory_ids` lists the page's rows that supersede something), so the page was returned without `also_current`. The recall still succeeds, with the same rows in the same order |
 | `supersede_fold_applied` | INFO | recall-side (#2123): judge-verified older versions were folded under the newest one (`folded` rows removed, in `groups` groups) |
 | `supersede_fold_failed` | WARNING | recall-side: the fold could not be computed, so the recall returned without folding |
 | `supersede_candidate_skipped_unjudged_low_similarity` | INFO | with the judge on, a neighbour between `SUPERSEDE_SUGGEST_THRESHOLD_LLM` and 0.85 got no `supersedes` / `parallel` verdict (no provider, the daily cap, a failure, or `unclear`), so nothing was stored (#2123). Many of these during an ingest usually mean the daily cap |
@@ -4232,7 +4233,8 @@ stores the account id; from v0.128.0 (#2302) the command repairs it by default
 under `--apply`: the plan lists `would pseudonymize note row <request id>`, and
 the row gets the pseudonym derived from the account id (the value the
 erased-members set already used), its request IP and user agent cleared,
-`initiated_by` replaced when it was the member's own id (an admin's id stays)
+`initiated_by` replaced when it was the member's own id (an admin's id stays
+until that admin is erased, Issue #3214 below)
 and `"pseudonymized": true` in its summary; its audit residue is handled by
 that pseudonym in the same transaction (with the #2298 / #2345 sweeps of
 other members' rows naming the member and of request metadata), and the vector payloads of memories an
@@ -4304,6 +4306,20 @@ row (it may not have been the member's yet). Rows an
 erasure or a re-run before v0.134.0 rewrote by address without a time bound
 cannot be told apart any more and stay as they are. After upgrading, run
 `reprocess_erasures --all` (plan) and then `--all --apply --yes` once.
+
+**The initiator of another member's erasure request — Issue #3214.** An
+admin's erasure also writes the admin's pseudonym in
+`erasure_requests.initiated_by` of every request the admin filed for another
+member, in any status (counted as
+`postgres.erasure_request_initiators_pseudonymized`), so
+`GET /api/v1/admin/erasure-requests` no longer shows an erased admin's raw
+id there. No migration. Admins erased before the upgrade are still named raw:
+run `reprocess_erasures --all` (plan: `would pseudonymize erasure request
+initiators <admin's request id> <n> row(s)`, counted on the admin's request)
+and then `--all --apply --yes` once; an id that belongs to an account again
+is left. Do it before rotating `AUDIT_PSEUDO_SALT`: the re-key cannot derive
+the pseudonym of a raw id. Rolling back is safe; the previous release just
+does not rewrite the column in new erasures.
 
 **A vector-store outage at the first step — Issue #2282.** The erasure's
 first step deletes the member's vectors (Qdrant, or LanceDB on Kagura Lite).
