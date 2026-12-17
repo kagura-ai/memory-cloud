@@ -314,7 +314,7 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
         ),
         _p("memory_id"): (
             "d8e6bad573148275",
-            "UUID of the deleted memory. Do NOT guess or fabricate IDs.",
+            "UUID of the memory to bring back. Do NOT guess or fabricate IDs.",
         ),
         _p("context_id"): ("a28d808187709c36", _CONTEXT_ID),
     },

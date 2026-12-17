@@ -73,7 +73,7 @@ DEFAULT_LIMIT = 50
 KINDS = ("created", "updated", "superseded", "forgotten")
 # #2044: the kinds of a session's own write events (``memory_revisions``).
 # ``superseded`` is an edge, not a write a session is recorded for;
-# ``restored`` is a rollback_session un-forget.
+# ``restored`` is an un-forget (rollback_session, or restore_memory, #3216).
 SESSION_KINDS = ("created", "updated", "forgotten", "restored")
 _CURSOR_KINDS = frozenset(KINDS) | frozenset(SESSION_KINDS)
 # Widest continuation token the change log emits: base64 of "<iso>|<kind>|<uuid>"

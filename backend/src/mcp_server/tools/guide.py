@@ -1122,6 +1122,7 @@ GUIDE_INDEX: dict[str, tuple[str, ...]] = {
     ),
     "reference": ("reference.returns", "reference.paging", "reference.versions", "ids"),
     "forget": ("forget.modes", "ids"),
+    "restore_memory": ("forget.modes", "ids"),  # #3216
     "explore": ("explore.usage", "ids"),
     "create_edge": ("create_edge.types", "create_edge.existing", "ids"),
     "load_pinned": ("load_pinned.usage", "remember.delivery"),

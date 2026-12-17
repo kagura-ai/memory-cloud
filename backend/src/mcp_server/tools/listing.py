@@ -211,7 +211,7 @@ def _parse_kinds(kinds_arg: Any, *, session: bool) -> tuple[str, ...] | list[Tex
 
     The revision lane (``session_id`` or ``by_me``) lists recorded write
     events, so ``superseded`` (an edge, not a recorded write) is dropped from
-    it and ``restored`` (a rollback_session un-forget) is added; asking for
+    it and ``restored`` (an un-forget by rollback_session or restore_memory) is added; asking for
     ``superseded`` alone there, or for ``restored`` outside it, is refused.
     """
     allowed = SESSION_KINDS if session else KINDS
