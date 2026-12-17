@@ -4,6 +4,30 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.209.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.209.0) — 2026-12-17
+
+Clearer next steps in replies, and three fixes around undo, delete and account erasure.
+
+### Added
+- **`also_current` says which version to keep** ([#3228](https://github.com/kagura-ai/memory-cloud/issues/3228)). It carries the date of each version, the hint names which one goes in `source_id`, and how to undo a wrong choice.
+- **The next step for an unresolved `event_phrase`** ([#3229](https://github.com/kagura-ai/memory-cloud/issues/3229)). The write reply has an `event_unresolved` lint entry that says what to send.
+
+### Fixed
+- **`forget` named the wrong context** ([#3224](https://github.com/kagura-ai/memory-cloud/issues/3224)). The reply names the context the deleted memory lived in, and each deleted row of a `memory_ids` call carries its own. Thanks to @KimGLee for the fix ([#3226](https://github.com/kagura-ai/memory-cloud/pull/3226)).
+- **`rollback_session` could exceed the plan's memory limit** ([#3223](https://github.com/kagura-ai/memory-cloud/issues/3223)). Memories that do not fit stay deleted and are reported as `blocked`; the same call brings them back once there is room.
+- **Earlier erasure requests kept an erased account's raw id** ([#3222](https://github.com/kagura-ai/memory-cloud/issues/3222)). Cancelled and failed requests of the account are pseudonymized with the erasure, and a free-text failure reason is removed.
+- **The short-summary hint fired on complete Japanese sentences** ([#3227](https://github.com/kagura-ai/memory-cloud/issues/3227)). A mostly Japanese or Chinese summary draws it only under about 20 characters. English is unchanged.
+
+### Changed
+- `forget(memory_ids=...)` answers `context_id: null` and `context_name: null` at the top level when the deleted memories lived in several contexts; read them from the rows ([#3224](https://github.com/kagura-ai/memory-cloud/issues/3224)).
+- `rollback_session` has a new status `blocked` ([#3223](https://github.com/kagura-ai/memory-cloud/issues/3223)).
+- The development-only `vite` dependency is 7.3.8. Production images do not contain it.
+
+### Notes
+- No migration, no new environment variables.
+- Optional, once after the deploy: `python -m src.cli.reprocess_erasures --all` (dry run), then `--all --apply --yes` if it reports rows. It covers earlier cancelled and failed requests of accounts erased before this release. Run it before any rotation of the erasure salt.
+- A rollback to v0.208.0 is safe: no schema change.
+
 ## [v0.208.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.208.0) — 2026-12-17
 
 A memory deleted by mistake can be brought back on its own, and relative dates work in Japanese.
