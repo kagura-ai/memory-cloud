@@ -12,6 +12,10 @@ The edges are read as recall's shadowing reads them (``supersedes`` rows of
 any author and any scope, held to a live superseder), Sleep's non-hiding
 links (#3020) included: they already mean "replaced" (``superseded_by``).
 A deleted superseder breaks the chain there, as it stops shadowing.
+
+#3217 asks the read path the converse question for pairs written before
+#3210: which recall rows are one of two or more current heads of chains from
+one fact (:func:`current_siblings`).
 """
 
 from __future__ import annotations
@@ -20,24 +24,34 @@ from collections.abc import Collection, Mapping
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Integer, and_, literal, select
+from sqlalchemy import CTE, Integer, Select, and_, func, literal, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.memory import EDGE_TYPE_SUPERSEDES, Memory, NeuralMemoryEdge
+from models.memory import (
+    EDGE_ORIGIN_DECLARED,
+    EDGE_TYPE_RELATED_TO,
+    EDGE_TYPE_SUPERSEDES,
+    Memory,
+    NeuralMemoryEdge,
+)
+from services.supersede_dismissal import WILDCARD_TARGET, dismissed_entry
 
 # Hops walked from a target before the head is reported unknown. A chain of
 # real updates is a handful long; the bound only stops a pathological graph.
 MAX_CHAIN_DEPTH = 100
 
+# #3217: the most other current versions one recall row names.
+ALSO_CURRENT_LIMIT = 5
 
-async def _superseders(db: AsyncSession, targets: set[UUID]) -> dict[UUID, list[tuple[Any, UUID]]]:
-    """Live superseders reachable from ``targets``, keyed by the memory they replace.
 
-    One recursive query walking ``dst → src`` over ``supersedes`` edges up to
-    one hop past :data:`MAX_CHAIN_DEPTH` (so the walk can tell a chain that
-    ends there from one that goes on). Each list is sorted oldest first by
-    ``(created_at, id)``, so its last entry is the newest superseder, the one
-    ``superseded_by`` names.
+def _chain_select(targets: Collection[UUID] | Select[Any]) -> CTE:
+    """The recursive CTE of live superseders reachable from ``targets``.
+
+    Walks ``dst → src`` over ``supersedes`` edges up to one hop past
+    :data:`MAX_CHAIN_DEPTH` (so the walk can tell a chain that ends there from
+    one that goes on). Columns: ``dst_id``, ``src_id``, the superseder's
+    ``created_at`` and ``depth``. ``targets`` is a set of ids or a selectable of
+    one id column (#3217 seeds it from another CTE in the same statement).
     """
     superseder = Memory.__table__.alias("superseder")
     edge = NeuralMemoryEdge.__table__.alias("edge")
@@ -57,7 +71,7 @@ async def _superseders(db: AsyncSession, targets: set[UUID]) -> dict[UUID, list[
     )
     step_edge = NeuralMemoryEdge.__table__.alias("step_edge")
     step_superseder = Memory.__table__.alias("step_superseder")
-    chain = seed.union(
+    return seed.union(
         select(
             step_edge.c.dst_id,
             step_edge.c.src_id,
@@ -81,6 +95,16 @@ async def _superseders(db: AsyncSession, targets: set[UUID]) -> dict[UUID, list[
         )
         .where(seed.c.depth <= MAX_CHAIN_DEPTH)
     )
+
+
+async def _superseders(db: AsyncSession, targets: set[UUID]) -> dict[UUID, list[tuple[Any, UUID]]]:
+    """Live superseders reachable from ``targets``, keyed by the memory they replace.
+
+    One recursive query (:func:`_chain_select`). Each list is sorted oldest
+    first by ``(created_at, id)``, so its last entry is the newest superseder,
+    the one ``superseded_by`` names.
+    """
+    chain = _chain_select(targets)
     rows = await db.execute(select(chain.c.dst_id, chain.c.src_id, chain.c.created_at).distinct())
     by_dst: dict[UUID, list[tuple[Any, UUID]]] = {}
     for dst_id, src_id, created_at in rows.all():
@@ -238,3 +262,214 @@ async def visible_heads(
         if scope_of.get(head) == (carrier.workspace_id, carrier.context_id):
             visible[carrier_id] = head
     return visible
+
+
+def _replaced_by(down: Mapping[UUID, set[UUID]], start: UUID) -> set[UUID]:
+    """The memories ``start`` replaces, directly or through its chain, within
+    :data:`MAX_CHAIN_DEPTH` hops (``start`` itself not included)."""
+    seen: set[UUID] = set()
+    frontier = {start}
+    for _ in range(MAX_CHAIN_DEPTH):
+        frontier = {older for node in frontier for older in down.get(node, ())} - seen - {start}
+        if not frontier:
+            break
+        seen |= frontier
+    return seen
+
+
+def _links(row: Any) -> set[UUID]:
+    """What a memory says it stands next to: its declared ``related_to``
+    edges (either direction) and the memory its dismissal names."""
+    linked = {*(row.related_out or ()), *(row.related_in or ())}
+    entry = dismissed_entry(row.supersede_candidate)
+    if entry is not None and entry.get("memory_id") != WILDCARD_TARGET:
+        try:
+            linked.add(UUID(str(entry.get("memory_id"))))
+        except ValueError:
+            pass
+    return linked
+
+
+async def current_siblings(
+    db: AsyncSession,
+    rows: Mapping[UUID, Any],
+    *,
+    filters: Mapping[str, Any] | None,
+    user_id: str,
+    known: Mapping[UUID, Collection[UUID]] | None = None,
+) -> dict[UUID, list[UUID]]:
+    """Per recall row, the other memories that also read as current (#3217).
+
+    A row is marked when it heads its chain (no live superseder) and a live
+    memory it replaces, directly or through its chain, also leads up to
+    another head. Every head counts, not only the newest superseder's, so the
+    two rows always name each other; a memory in a cycle is superseded and so
+    never a head, and a memory past :data:`MAX_CHAIN_DEPTH` has superseders
+    not read, so it is never named. Sleep's non-hiding links (#3020) count.
+
+    A pair is settled, and not marked, when a memory left on one side (the
+    head and what only it replaces) is joined to one on the other by a
+    declared ``related_to`` edge of any author, either way, or names it in its
+    dismissal (not the ``"*"`` one): "both are right". Only memories that
+    supersede something carry their links in the read, which covers both
+    heads and every chain between them.
+
+    A head is named only when the caller may see it, as in
+    :func:`visible_heads` (live, the row's workspace and context, the
+    recall's trusted filter, the binding without an operation); an invisible
+    one is dropped with no substitute. ``known`` holds, per row, ids the row
+    names already (its suggestion, ``contradicts``, ``folded``); they are
+    dropped before the cap of :data:`ALSO_CURRENT_LIMIT`, newest first.
+
+    One statement for the page, plus the binding's own read for an
+    agent-bound key when there is a head to name. Nothing is written.
+    """
+    from services.agent_binding_service import filter_memory_rows_by_binding
+    from services.memory_listing import recall_trust_predicates
+
+    if not rows:
+        return {}
+    roots = set(rows)
+
+    older_edge = NeuralMemoryEdge.__table__.alias("older_edge")
+    older_memory = Memory.__table__.alias("older_memory")
+    older = (
+        select(older_edge.c.dst_id.label("id"), literal(1, Integer).label("depth"))
+        .join(
+            older_memory,
+            and_(older_memory.c.id == older_edge.c.dst_id, older_memory.c.deleted_at.is_(None)),
+        )
+        .where(older_edge.c.edge_type == EDGE_TYPE_SUPERSEDES, older_edge.c.src_id.in_(roots))
+        .cte("replaced", recursive=True)
+    )
+    step_edge = NeuralMemoryEdge.__table__.alias("replaced_edge")
+    step_memory = Memory.__table__.alias("replaced_memory")
+    older = older.union(
+        select(step_edge.c.dst_id, (older.c.depth + 1).label("depth"))
+        .select_from(older)
+        .join(
+            step_edge,
+            and_(
+                step_edge.c.src_id == older.c.id,
+                step_edge.c.edge_type == EDGE_TYPE_SUPERSEDES,
+            ),
+        )
+        .join(
+            step_memory,
+            and_(step_memory.c.id == step_edge.c.dst_id, step_memory.c.deleted_at.is_(None)),
+        )
+        .where(older.c.depth < MAX_CHAIN_DEPTH)
+    )
+    chain = _chain_select(select(older.c.id))
+    edges = (
+        select(chain.c.dst_id, chain.c.src_id, func.min(chain.c.depth).label("depth"))
+        .group_by(chain.c.dst_id, chain.c.src_id)
+        .subquery("chain_edges")
+    )
+    related = NeuralMemoryEdge.__table__.alias("related")
+    declared = and_(
+        related.c.edge_type == EDGE_TYPE_RELATED_TO, related.c.origin == EDGE_ORIGIN_DECLARED
+    )
+    statement = (
+        select(
+            edges.c.dst_id,
+            edges.c.src_id,
+            edges.c.depth,
+            Memory.id,
+            Memory.created_at,
+            Memory.workspace_id,
+            Memory.context_id,
+            Memory.type,
+            Memory.source_type,
+            Memory.supersede_candidate,
+            # Written on ``Memory`` itself, so this join is not aliased.
+            and_(true(), *recall_trust_predicates(filters)).label("trusted"),
+            select(func.array_agg(related.c.dst_id))
+            .where(related.c.src_id == Memory.id, declared)
+            .scalar_subquery()
+            .label("related_out"),
+            select(func.array_agg(related.c.src_id))
+            .where(related.c.dst_id == Memory.id, declared)
+            .scalar_subquery()
+            .label("related_in"),
+        )
+        .select_from(edges)
+        .join(Memory, Memory.id == edges.c.src_id)
+    )
+    result = (await db.execute(statement)).all()
+
+    up: dict[UUID, set[UUID]] = {}
+    down: dict[UUID, set[UUID]] = {}
+    node: dict[UUID, Any] = {}
+    depth: dict[UUID, int] = {}
+    for row in result:
+        up.setdefault(row.dst_id, set()).add(row.src_id)
+        down.setdefault(row.src_id, set()).add(row.dst_id)
+        node[row.src_id] = row
+        depth[row.src_id] = min(depth.get(row.src_id, row.depth), row.depth)
+
+    def is_head(memory_id: UUID) -> bool:
+        # Superseded (a cycle's members too), or past the bound: not a head.
+        return memory_id in node and memory_id not in up and depth[memory_id] <= MAX_CHAIN_DEPTH
+
+    replaced: dict[UUID, set[UUID]] = {}
+
+    def replaced_by(memory_id: UUID) -> set[UUID]:
+        if memory_id not in replaced:
+            replaced[memory_id] = _replaced_by(down, memory_id)
+        return replaced[memory_id]
+
+    links = {memory_id: _links(row) for memory_id, row in node.items()}
+
+    def settled(root: UUID, head: UUID) -> bool:
+        root_older, head_older = replaced_by(root), replaced_by(head)
+        root_side = ({root} | root_older) - head_older
+        head_side = ({head} | head_older) - root_older
+        return any(
+            links[member] & other
+            for side, other in ((root_side, head_side), (head_side, root_side))
+            for member in side
+            if member in links
+        )
+
+    candidates: dict[UUID, list[UUID]] = {}
+    for root in roots:
+        if not is_head(root):
+            continue
+        scope = (rows[root].workspace_id, rows[root].context_id)
+        skip = set(known.get(root, ())) if known else set()
+        seen: set[UUID] = set()
+        frontier = set(replaced_by(root))
+        while frontier:
+            seen |= frontier
+            frontier = {s for m in frontier for s in up.get(m, ())} - seen
+        heads = [
+            m
+            for m in seen
+            if m != root
+            and m not in skip
+            and is_head(m)
+            and node[m].trusted
+            and (node[m].workspace_id, node[m].context_id) == scope
+            and not settled(root, m)
+        ]
+        if heads:
+            candidates[root] = heads
+    if not candidates:
+        return {}
+
+    wanted = {m for heads in candidates.values() for m in heads}
+    kept, _denied = await filter_memory_rows_by_binding(
+        db, [node[m] for m in wanted], operation=None, user_id=user_id
+    )
+    allowed = {row.id for row in kept}
+    siblings: dict[UUID, list[UUID]] = {}
+    for root, heads in candidates.items():
+        visible = sorted(
+            (m for m in heads if m in allowed),
+            key=lambda m: (node[m].created_at, m),
+            reverse=True,
+        )[:ALSO_CURRENT_LIMIT]
+        if visible:
+            siblings[root] = visible
+    return siblings

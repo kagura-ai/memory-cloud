@@ -27,7 +27,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from mcp_server.tools import memory as mcp_memory
-from models.schemas import FoldedVersions, MemoryResponse, RecallResponse, SupersedeCandidate
+from models.schemas import (
+    AlsoCurrent,
+    FoldedVersions,
+    MemoryResponse,
+    RecallResponse,
+    SupersedeCandidate,
+)
 from services.agent_bootstrap_service import (
     AgentBootstrapService,
     BootstrapParams,
@@ -255,3 +261,17 @@ async def test_recall_content_never_enters_a_bootstrap_row():
     assert "content" in _recall_tool_row(memory, "full")
     assert set(row) <= BOOTSTRAP_RECALL_ROW_ALLOWED_KEYS
     assert not {"content", "content_truncated", "content_next_offset"} & set(row)
+
+
+@pytest.mark.asyncio
+async def test_the_also_current_mark_never_enters_a_bootstrap_row():
+    """#3217: bootstrap reads without acceptance, so its rows are not marked;
+    a result that arrives marked anyway is left unmarked, and the allowed key
+    set above does not grow."""
+    memory = _memory(also_current=AlsoCurrent(memory_ids=[uuid.uuid4()]))
+
+    row = await _bootstrap_row(memory)
+
+    assert "also_current" in _recall_tool_row(memory, "full")
+    assert "also_current" not in row
+    assert set(row) <= BOOTSTRAP_RECALL_ROW_ALLOWED_KEYS

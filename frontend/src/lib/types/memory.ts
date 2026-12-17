@@ -209,6 +209,11 @@ export interface RecallResultItem {
   superseded_by?: string | null;
   /** #2123: older versions folded under this row; absent when none. */
   folded?: FoldedVersions | null;
+  /**
+   * #3217: other memories that also read as current for a fact this one
+   * replaced (each heads its own chain); absent on every other row.
+   */
+  also_current?: { memory_ids: string[]; hint: string } | null;
 }
 
 // Mirror of backend `RecallResponse` (schemas.py:288).

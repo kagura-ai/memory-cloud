@@ -107,6 +107,20 @@ def _add_content(item: dict[str, Any], r: Any) -> None:
         item["content_next_offset"] = r.content_next_offset
 
 
+def _add_also_current(item: dict[str, Any], r: Any) -> None:
+    """#3217: the other current versions, next to the summary they compete with.
+
+    Placed before content so a reader of a cut reply still sees it; absent
+    on every row that is not marked.
+    """
+    also = getattr(r, "also_current", None)
+    if also:
+        item["also_current"] = {
+            "memory_ids": [str(memory_id) for memory_id in also.memory_ids],
+            "hint": also.hint,
+        }
+
+
 def _compact_recall_item(r: Any) -> dict[str, Any]:
     """The ``verbosity="compact"`` projection of one recall result (#2002).
 
@@ -121,6 +135,7 @@ def _compact_recall_item(r: Any) -> dict[str, Any]:
     item: dict[str, Any] = {"memory_id": str(r.memory_id), "summary": summary}
     if cut:
         item["summary_cut"] = True
+    _add_also_current(item, r)
     _add_content(item, r)
     item.update(
         {
@@ -147,6 +162,7 @@ def _minimal_recall_item(r: Any) -> dict[str, Any]:
     item: dict[str, Any] = {"memory_id": str(r.memory_id), "summary": summary}
     if cut:
         item["summary_cut"] = True
+    _add_also_current(item, r)
     _add_content(item, r)
     item["type"] = r.type
     _add_observed_at(item, r)
@@ -216,6 +232,7 @@ def recall_result_item(r: Any, verbosity: str = "full") -> dict[str, Any]:
     if verbosity == "minimal":
         return _minimal_recall_item(r)
     item: dict[str, Any] = {"memory_id": str(r.memory_id), "summary": r.summary}
+    _add_also_current(item, r)
     _add_content(item, r)
     # Truthiness, like the annotations below: a stored "" (remember() has no
     # min_length) says as little as None, so it is absent too.

@@ -4165,6 +4165,8 @@
         "folded": "{count, plural, one {# older version folded:} other {# older versions folded:}}",
         "superseded": "Superseded",
         "openNewer": "Open newer version",
+        "alsoCurrent": "Another current version",
+        "openAlsoCurrent": "{count, plural, =1 {Open the other version} other {Open other version {index}}}",
         "view": "View"
       }
     },

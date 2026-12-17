@@ -771,6 +771,9 @@ def _bootstrap_recall_row(r: Any) -> dict[str, Any]:
     """
     item = recall_result_item(r, BOOTSTRAP_RECALL_VERBOSITY)
     item.pop("supersede_candidate", None)
+    # #3217: the rows are read without acceptance, so never marked; dropped
+    # here too, like the suggestion it would go with.
+    item.pop("also_current", None)
     item.pop("observed_weekday", None)
     item.pop("event_weekday", None)
     # #2124: the request asks for no content (full=0); dropping the keys here

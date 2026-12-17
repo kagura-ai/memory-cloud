@@ -636,6 +636,19 @@ def _scrub_write_blocks(node: Any, pattern: re.Pattern[str]) -> bool:
     return _scrub_key(node.get("persistence"), "detail", pattern) or changed
 
 
+def _scrub_also_current(payload: dict[str, Any], pattern: re.Pattern[str]) -> bool:
+    """#3217: a recall row's ``also_current.hint`` without its tool steps (ids stay)."""
+    changed = False
+    for key in ("results", "user_facts"):
+        rows = payload.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if isinstance(row, dict):
+                changed = _scrub_key(row.get("also_current"), "hint", pattern) or changed
+    return changed
+
+
 def _neutral_headroom(payload: dict[str, Any]) -> bool:
     """``plan_headroom[].help`` in its tool-free wording (dropped when it cannot be built)."""
     from services.plan_headroom import tool_neutral_help
@@ -698,8 +711,8 @@ def scrub_google_reply(tool_name: str, result: list[TextContent]) -> list[TextCo
     Only the reply's own top-level ``help`` / ``hint`` / ``message`` /
     ``example`` fields, the server text of write replies (``lint``,
     ``persistence``, ``plan_headroom``, a memory cap refusal's ``help``; a
-    ``remember_batch`` item's ``lint`` and ``persistence``) and the static
-    quick reference are touched; other
+    ``remember_batch`` item's ``lint`` and ``persistence``), a recall row's
+    ``also_current.hint`` and the static quick reference are touched; other
     nested values (memories, context notes, guardrail memories) pass through
     as they are. The reply keeps its class (``ToolErrorContent`` stays an
     error); a success reply never gets the failure fallback message.
@@ -728,6 +741,8 @@ def scrub_google_reply(tool_name: str, result: list[TextContent]) -> list[TextCo
     if tool_name == "remember_batch" and isinstance(payload.get("results"), list):
         for item in payload["results"]:
             changed = _scrub_write_blocks(item, pattern) or changed
+    if tool_name == "recall":
+        changed = _scrub_also_current(payload, pattern) or changed
     if payload.get("instructions") == KAGURA_MEMORY_INSTRUCTIONS:
         del payload["instructions"]
         changed = True
