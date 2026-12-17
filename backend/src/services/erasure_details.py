@@ -88,9 +88,13 @@ past erasures by pseudonym (#2243) share one definition:
   initiated_by)`` (#2288) — the one salted pseudonym, and the values every
   writer of an erasure request row sets once its subject is erased (the
   live erasure's handler, sweep and finalize, and the re-run's repair).
-  ``pseudonym_salt_note()`` (#2598) — the salt's fingerprint each of those
-  writers stamps on the row, which ``cli.rekey_erasure_pseudonyms`` reads
-  after a salt rotation.
+  An admin's id in ``initiated_by`` stays until that admin's own erasure:
+  ``pseudonymize_request_initiator`` (#3214) then writes the admin's
+  pseudonym on the requests they started for other subjects, and
+  ``orphaned_request_initiators`` finds the ids an erasure before the fix
+  left there. ``pseudonym_salt_note()`` (#2598) — the salt's fingerprint
+  each of those writers stamps on the row, which
+  ``cli.rekey_erasure_pseudonyms`` reads after a salt rotation.
 
 Scope and locks (#2242): every statement reaches the log only through the
 subject's own rows (``subject_memory_ids``), never by scanning every
@@ -265,7 +269,10 @@ def pseudonymized_request_values(account_id: str, initiated_by: str | None) -> d
     ``erasure_pseudonym(account_id)`` and the request metadata
     (``ip_address``/``user_agent``) is cleared. ``initiated_by`` becomes the
     pseudonym only when the subject started the request (self-service); an
-    admin's id is accountability evidence and stays.
+    admin's id is accountability evidence and stays until that admin's own
+    erasure (``pseudonymize_request_initiator``, #3214), so a writer that
+    read the row before that erasure never puts the raw id back: the key is
+    left out of the values.
 
     Args:
         account_id: The subject's raw sub, as the row stores it.
@@ -288,6 +295,110 @@ def pseudonymized_request_values(account_id: str, initiated_by: str | None) -> d
     elif initiated_by == account_id:
         values["initiated_by"] = pseudonym
     return values
+
+
+def _initiated_for_others(sub: str, *, orphaned_only: bool) -> ColumnElement[bool]:
+    """The request rows ``sub`` started for another subject (#3214): an exact
+    match, so an ``operator:<address>`` principal never matches, and the
+    subject's own rows (self-service included) are left out. ``orphaned_only``
+    (the re-run): only while no user row has ``sub``, checked in the
+    statement that reads the rows."""
+    predicate = (ErasureRequest.initiated_by == sub) & (ErasureRequest.user_id != sub)
+    if orphaned_only:
+        predicate = predicate & ~exists().where(User.user_id == sub)
+    return predicate
+
+
+async def pseudonymize_request_initiator(
+    db: AsyncSession,
+    sub: str,
+    pseudonym: str,
+    *,
+    request_id: UUID | None = None,
+    orphaned_only: bool = False,
+    dry_run: bool = False,
+) -> int:
+    """Write ``pseudonym`` into ``initiated_by`` of every request row ``sub``
+    started for another subject, in any status (#3214), in the caller's
+    transaction.
+
+    Lock order: the request rows come last, after ``audit_logs``. The rows
+    are locked in ONE statement in id order, ``request_id`` (the caller's own
+    request row) among them: a run that took its own row first and the
+    others after could deadlock with a second admin's erasure of this one
+    (each holding its own row, waiting on the other's) — today the identity
+    link lock serializes the Postgres steps of two erasures anyway — and the
+    re-run (``cli.reprocess_erasures``) takes them in the same place. A row
+    being rewritten by another transaction is waited on; Postgres re-checks
+    the predicate on the row version that transaction committed.
+
+    Args:
+        db: The session.
+        sub: The erased account's raw id.
+        pseudonym: Its erasure pseudonym.
+        request_id: The caller's own request row, locked in the same
+            statement (never rewritten here unless it matches).
+        orphaned_only: The re-run (``cli.reprocess_erasures``): only while no
+            user row has ``sub`` (an account signed up again is the new
+            account's; ``_initiated_for_others``).
+        dry_run: Count only; lock and write nothing.
+
+    Returns:
+        The rows rewritten (would be rewritten).
+    """
+    predicate = _initiated_for_others(sub, orphaned_only=orphaned_only)
+    if dry_run:
+        return (
+            await db.scalar(select(func.count()).select_from(ErasureRequest).where(predicate))
+        ) or 0
+    scope = predicate if request_id is None else (ErasureRequest.id == request_id) | predicate
+    rows = (
+        await db.execute(
+            select(ErasureRequest.id, predicate.label("named"))
+            .where(scope)
+            .order_by(ErasureRequest.id)
+            .with_for_update(of=ErasureRequest)
+        )
+    ).all()
+    named = [row.id for row in rows if row.named]
+    if named:
+        # no UPDATE when none is named: the run's request writes are counted
+        await db.execute(
+            update(ErasureRequest)
+            .where(ErasureRequest.id.in_(named))
+            .values(initiated_by=pseudonym)
+            .execution_options(synchronize_session=False)
+        )
+    return len(named)
+
+
+async def orphaned_request_initiators(
+    db: AsyncSession, pseudonyms: Collection[str]
+) -> dict[str, str]:
+    """The raw account ids in ``erasure_requests.initiated_by`` of other
+    subjects' requests whose pseudonym is one of ``pseudonyms`` and that no
+    user row has, by pseudonym (#3214: the re-run's lookup, like
+    ``force_transfer_erasure.orphaned_force_transfer_subs``). A value that is
+    itself one of ``pseudonyms`` is not hashed again, and an id in use again
+    is the new account's and never returned."""
+    if not pseudonyms:
+        return {}
+    rows = await db.execute(
+        select(ErasureRequest.initiated_by)
+        .where(
+            ErasureRequest.initiated_by != ErasureRequest.user_id,
+            ~exists().where(User.user_id == ErasureRequest.initiated_by),
+        )
+        .distinct()
+    )
+    found: dict[str, str] = {}
+    for (sub,) in rows:
+        if not sub or sub in pseudonyms:
+            continue
+        candidate = erasure_pseudonym(sub)
+        if candidate in pseudonyms:
+            found[candidate] = sub
+    return found
 
 
 # ---------------------------------------------------------------------------
