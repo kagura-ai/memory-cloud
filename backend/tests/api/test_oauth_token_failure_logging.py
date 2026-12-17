@@ -3,7 +3,8 @@
 A failed token request logs the server's own OAuth error code and the grant
 type on ``token_response_obj``, and a refused refresh token says which
 client sent it and whether it was rotated or revoked. No token value,
-digest, verifier or client-supplied free text reaches the log.
+digest, verifier or client-supplied free text reaches the log: the request
+line names only the form fields the endpoint knows and counts the others.
 
 Drives ``POST /token`` through the real Authlib server against an in-memory
 SQLite database (the pattern of ``test_oauth_google_connected_apps_refresh.py``).
@@ -272,3 +273,44 @@ class TestRefreshFailure:
         [line] = _events(logs, "token_response_obj")
         assert line["grant_type"] == "other"
         assert line["error"] == response.json()["error"]
+
+
+class TestRequestLine:
+    def test_known_parameter_names_are_logged(self, api: TestClient) -> None:
+        with capture_logs() as logs:
+            _refresh(api, secrets.token_urlsafe(32))
+
+        [line] = _events(logs, "token_request")
+        assert line["params"] == ["client_id", "grant_type", "refresh_token"]
+        assert line["unknown_params"] == 0
+
+    def test_a_token_sent_as_a_bare_body_is_not_logged(self, api: TestClient) -> None:
+        # A misconfigured client posting the token itself as the body: the
+        # form parser reads it as a field name with an empty value.
+        token = secrets.token_urlsafe(32)
+
+        with capture_logs() as logs:
+            response = api.post(
+                "/api/v1/oauth/token",
+                content=token,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+
+        assert response.status_code >= 400
+        assert token not in repr(logs)
+        [line] = _events(logs, "token_request")
+        assert line["params"] == []
+        assert line["unknown_params"] == 1
+
+    def test_an_unknown_client_id_is_not_logged(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        # ``client_id`` is client input until a client row matches it.
+        tokens = _issue(db_factory)
+        marker = "free-text-" + secrets.token_hex(8)
+
+        with capture_logs() as logs:
+            response = _refresh(api, tokens["refresh_token"], client_id=marker)
+
+        assert response.json()["error"] == "invalid_client"
+        assert marker not in repr(logs)
