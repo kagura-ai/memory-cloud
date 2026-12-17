@@ -621,8 +621,8 @@ Returns: {status, format, version, pinned: [item], tool_triggered: [item], total
         {
             "name": "forget",
             "description": """Soft-delete memories. DESTRUCTIVE: recall() first, show the summary, get the user's explicit approval (warn if importance > 0.8). To replace a fact, use remember(supersedes=...).
-Exactly ONE of memory_id, memory_ids (up to 50, per-id results) or query (top-k matches; bulk cleanup only). No single-memory restore: only a rollback of the forgetting session (or your writes in a time window) brings one back, until the purge (default 30 days).
-Returns: {status, deleted_count, memory_ids, session_id?, context_id, context_name}; a target you may not delete, or already gone, is skipped (deleted_count can be 0). memory_ids adds results: [{memory_id, status: deleted|skipped|error, error?, message?}], count, succeeded, skipped, failed; status is partial if an id failed, error batch_failed if all did.
+Exactly ONE of memory_id, memory_ids (up to 50, per-id results) or query (top-k matches; bulk cleanup only). restore_memory(memory_id) brings one back until the purge (default 30 days), without its graph edges.
+Returns: {status, deleted_count, memory_ids, help?, session_id?, context_id, context_name}; a target you may not delete, or already gone, is skipped (deleted_count can be 0). memory_ids adds results: [{memory_id, status: deleted|skipped|error, error?, message?}], count, succeeded, skipped, failed; status is partial if an id failed, error batch_failed if all did.
 Manual: guide(["forget"]).""",
             "inputSchema": {
                 "type": "object",
@@ -647,6 +647,28 @@ Manual: guide(["forget"]).""",
                     "k": {
                         "type": "integer",
                         "description": "Max memories deleted in query mode (default 10).",
+                    },
+                    "context_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Context UUID from list_contexts(). Do NOT guess or fabricate IDs.",
+                    },
+                },
+            },
+        },
+        {
+            "name": "restore_memory",
+            "description": """Bring back ONE memory forget deleted, until the purge (default 30 days). Counts against the plan. Graph edges do not come back: a memory it superseded shows again, as does this one if superseded; relink with create_edge.
+Returns: {status, restored, memory_id, version, embedding_status, edges_restored, note, session_id?, context_id, context_name}; restored=false: it was not deleted. Errors: memory_not_found, not_restorable (reason), quota_exceeded.
+Manual: guide(["forget"]).""",
+            "inputSchema": {
+                "type": "object",
+                "required": ["memory_id"],
+                "properties": {
+                    "memory_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "UUID of the deleted memory. Do NOT guess or fabricate IDs.",
                     },
                     "context_id": {
                         "type": "string",

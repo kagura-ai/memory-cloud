@@ -118,6 +118,7 @@ _VERIFY_WITH: dict[str, str] = {
     "remember_batch": "recall",  # #1853: the items are remembers
     "update_memory": "reference",
     "forget": "reference",
+    "restore_memory": "reference",  # #3216
     "create_edge": "reference",  # #2353: core lists reference, not list_edges
     "update_edge": "list_edges",
     "delete_edge": "list_edges",

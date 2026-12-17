@@ -97,6 +97,7 @@ class TestThePartition:
             "reference",
             "remember",
             "remember_batch",
+            "restore_memory",
             "update_memory",
         }
 

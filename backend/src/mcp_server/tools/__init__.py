@@ -489,6 +489,7 @@ def _build_registry() -> dict[str, Any]:
         "load_pinned": handle_load_pinned,
         "load_guardrails": handle_load_guardrails,
         "forget": handle_forget,
+        "restore_memory": handle_restore_memory,  # #3216
         "reference": handle_reference,
         "list_revisions": handle_list_revisions,  # #2043
         "explore": handle_explore,
@@ -895,5 +896,6 @@ from mcp_server.tools.memory import (  # noqa: E402, F401
     handle_recall_upcoming,
     handle_reference,
     handle_remember,
+    handle_restore_memory,
     handle_update_memory,
 )

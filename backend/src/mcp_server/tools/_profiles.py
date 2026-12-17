@@ -64,6 +64,7 @@ CORE_TOOLS: tuple[str, ...] = (
     "recall_upcoming",
     "load_pinned",
     "forget",
+    "restore_memory",
     "create_edge",
     "get_context_info",
     "list_contexts",

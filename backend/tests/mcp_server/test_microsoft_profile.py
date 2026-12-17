@@ -55,6 +55,7 @@ CONFIRMED = {
     "remember_batch",
     "update_memory",
     "forget",
+    "restore_memory",
     "create_edge",
     "create_context",
     "update_context",

@@ -76,6 +76,8 @@ CAPACITY_LOCK_BLOCKED_TOOLS: frozenset[str] = frozenset(
         "remember",
         "remember_batch",
         "update_memory",
+        # #3216: a memory counts against the plan again.
+        "restore_memory",
         "set_state",
         "record_measurement",
         "feedback",
@@ -168,6 +170,7 @@ CAPACITY_LOCK_SERVICE_GATED_TOOLS: frozenset[str] = frozenset(
         "remember",
         "remember_batch",
         "update_memory",
+        "restore_memory",  # MemoryService.restore_forgotten checks after access
         "create_context",
         "init_file_upload",
         "complete_file_upload",

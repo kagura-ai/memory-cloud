@@ -56,6 +56,7 @@ DEFAULTED = {
     "load_pinned",
     "load_guardrails",
     "forget",
+    "restore_memory",
     "explore",
     "list_edges",
     "create_edge",

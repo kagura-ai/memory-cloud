@@ -284,14 +284,12 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "forget": {
         _D: (
-            "bf4b7dc114e7a00d",
+            "6c04cbfa93dfb23e",
             "Soft-delete memories. DESTRUCTIVE: show the user the summary of what will be "
             "deleted and get their explicit approval first (warn when importance > 0.8).\n"
             "Supply exactly ONE of memory_id (deletes that memory), memory_ids (up to 50, per-id "
-            "results) or query (deletes its top-k matches; bulk cleanup only). No single-"
-            "memory restore: only a rollback of the forgetting session (or of your own writes "
-            "in a time window), from a client with every tool, brings one back, until the "
-            "purge (default 30 days).\n"
+            "results) or query (deletes its top-k matches; bulk cleanup only). A deleted memory "
+            "can be restored until the purge (default 30 days), without its links.\n"
             "Returns: {status, deleted_count, memory_ids, session_id?, context_id, "
             "context_name}; a target you may not delete, or already gone, is skipped, so "
             "deleted_count can be 0. memory_ids adds results: [{memory_id, status: "
@@ -301,6 +299,22 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
         _p("memory_id"): (
             "d374c5b055bb2f31",
             "UUID of the memory to delete. Do NOT guess or fabricate IDs.",
+        ),
+        _p("context_id"): ("a28d808187709c36", _CONTEXT_ID),
+    },
+    "restore_memory": {
+        _D: (
+            "31d53a7b20e5b39c",
+            "Bring back ONE deleted memory, until the purge (default 30 days). Counts against "
+            "the plan. Its links do not come back: an older memory it superseded is visible "
+            "again, and so is this one if a newer memory superseded it.\n"
+            "Returns: {status, restored, memory_id, version, embedding_status, edges_restored, "
+            "note, session_id?, context_id, context_name}; restored=false: it was not deleted. "
+            "Errors: memory_not_found, not_restorable (reason), quota_exceeded.",
+        ),
+        _p("memory_id"): (
+            "d8e6bad573148275",
+            "UUID of the deleted memory. Do NOT guess or fabricate IDs.",
         ),
         _p("context_id"): ("a28d808187709c36", _CONTEXT_ID),
     },
