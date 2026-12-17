@@ -4,6 +4,23 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.210.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.210.0) — 2026-12-17
+
+Cursor can sign in with its native callback, and the log says why a token request failed.
+
+### Added
+- **Cursor's native OAuth callback** ([#3207](https://github.com/kagura-ai/memory-cloud/issues/3207)). Dynamic client registration accepts `cursor://anysphere.cursor-mcp/oauth/callback`, exactly as written. Older Cursor installs use it, and newer ones fall back to it. No other custom scheme is accepted, and clients managed by an administrator keep http and https only. The docs have a Cursor section.
+- The internal billing read returns `eligible_on_grant`, the stored value, read only.
+
+### Changed
+- The consent page shows the scheme of a native callback, and its warning about an app on this computer follows the redirect address of the request ([#3207](https://github.com/kagura-ai/memory-cloud/issues/3207)).
+- **Token endpoint logs** ([#3208](https://github.com/kagura-ai/memory-cloud/issues/3208)). A refused token request logs its OAuth error code and grant type. `oauth_refresh_token_invalid` names the client and has `rotated` and `revoked` apart; `revoked` no longer covers a rotated token. Unknown field names, unmatched client ids and the first characters of authorization and device codes are no longer logged.
+
+### Notes
+- No migration, no new environment variables.
+- Log searches that use `revoked=True` on `oauth_refresh_token_invalid` to find rotated tokens need `rotated=True` now.
+- A rollback to v0.209.0 is safe: no schema change. v0.209.0 refuses a new registration that has only the native callback.
+
 ## [v0.209.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.209.0) — 2026-12-17
 
 Clearer next steps in replies, and three fixes around undo, delete and account erasure.
