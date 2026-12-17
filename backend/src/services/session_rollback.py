@@ -16,8 +16,9 @@ created it         forget it (``_soft_delete_chunk``, chunks of
                    ``FORGET_CHUNK``)
 updated it         put back the values from before the session's first edit
                    (an edit of its own: version + 1, ``writer='rollback'``)
-forgot it          un-forget the tombstone the session's forget left, rebuild
-                   its point (``restored``); edits made before the forget are
+forgot it          un-forget the tombstone the session's forget left
+                   (``restored``, embedded after the commit) when the plan's
+                   memory limit has room; edits made before the forget are
                    put back too
 =================  ===========================================================
 
@@ -33,16 +34,23 @@ is full (``turn_pool_full``, #3091), an earlier value was erased
 (``prior_erased``), or there
 is nothing left to undo (``already_forgotten`` / ``already_restored``).
 
+An un-forget of a curated memory asks ``restore_memory``'s gate
+(``QuotaService.check_memory_quota``, #3223) after the batch's forgets ran,
+so the room they freed counts. One the limit refuses is ``blocked``: neither
+a skip nor a failure — its events stay unhandled and the rollback is not
+completed until a call after space was freed restores it. Stored turns are
+judged against their own pool (``turn_pool_full``, a skip).
+
 Execution holds a per-(context, session id) advisory lock — per (context,
-principal) in the window mode — locks the batch's memory rows in id order,
-takes the point-writer lock shared when an item un-forgets (held until the
-commit, outside the item SAVEPOINTs, so the routes resolved once per call
-stay the served ones, #2157), and runs each item (each forget chunk) in a
-SAVEPOINT of its own: a failed item leaves nothing behind and the rest still
-runs. Every event a call handles — reversed or skipped — gets the rollback
-row's id in ``undone_by``, so a call that stops at
-``MAX_ROLLBACK_EVENTS_PER_CALL`` (or at ``MAX_UNFORGETS_PER_CALL`` un-forgets,
-each of which re-embeds inside the call) is continued by the next call, and
+principal) in the window mode — and the workspace row lock, locks the
+batch's memory rows in id order, takes the point-writer lock shared when an
+item un-forgets (held until the commit, outside the item SAVEPOINTs, so the
+route resolved once per call stays the served one, #2157), and runs each
+item (each forget chunk) in a SAVEPOINT of its own: a failed item leaves
+nothing behind and the rest still runs. Every event a call handles —
+reversed or skipped — gets the rollback row's id in ``undone_by``, so a call
+that stops at ``MAX_ROLLBACK_EVENTS_PER_CALL`` (or at
+``MAX_UNFORGETS_PER_CALL`` un-forgets) is continued by the next call, and
 nothing is ever reversed twice. A failed item's events stay unhandled: the
 next call retries it (``partial``).
 A rollback whose events are all handled is ``completed``; the next call is
@@ -52,8 +60,8 @@ continues one record, a different window is a record of its own that only
 handles events no rollback has handled yet — overlapping windows, or a
 session and a window of the same principal, never reverse an event twice
 (the batch's rows are locked and ``undone_by`` is re-read under the lock).
-Vector deletes, re-embeds of restored text and the access audit run after
-the commit (``finish``).
+Vector deletes, the embedding of restored rows and texts and the access
+audit run after the commit (``finish``).
 
 No MCP types here; ``mcp_server/tools/session_rollback.py`` is the tool.
 """
@@ -75,6 +83,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import ColumnElement
 
 from auth.workspace_roles import ContextRole
+from config.constants import ERASED_AUTHOR_EMBEDDING_ERROR
 from models.memory import (
     REVISION_KIND_CREATED,
     REVISION_KIND_FORGOTTEN,
@@ -91,7 +100,6 @@ from models.memory import (
     Memory,
     MemoryRevision,
     MemorySessionRollback,
-    turn_row_predicate,
 )
 from services.deferred_point_deletes import PointDelete
 from services.memory_versions import (
@@ -117,6 +125,7 @@ from services.write_provenance import (
     principal_predicate,
 )
 from utils.datetime import to_utc_iso, utcnow
+from utils.exceptions import QuotaExceededError
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -125,11 +134,10 @@ logger = get_logger(__name__)
 #: next call. A memory's events are never split across calls (its earliest
 #: edit decides what is put back), so one large memory may exceed it alone.
 MAX_ROLLBACK_EVENTS_PER_CALL = 500
-#: Un-forgets one call performs at most: each rebuilds a vector (an embedding
-#: call and its chunk points) inside the call, so a session that forgot many
-#: memories is spread over several calls instead of running into the tool
-#: timeout and repeating the same batch forever. The rest wait for the next
-#: call.
+#: Un-forgets one call performs at most; the rest wait for the next call.
+#: Each is embedded after the commit (#3223), one after another in one task
+#: (``finish``), and each asks the memory limit's count: the cap keeps both
+#: bounded per call.
 MAX_UNFORGETS_PER_CALL = 100
 #: Memories one forget statement (and one SAVEPOINT) covers.
 FORGET_CHUNK = 100
@@ -143,6 +151,9 @@ ACTION_FORGET = "forget"
 ACTION_RESTORE = "restore"
 ACTION_UNFORGET = "unforget"
 ACTION_SKIP = "skip"
+# #3223: an un-forget the plan's memory limit has no room for. Not a skip:
+# its events stay unhandled, so the call after space was freed restores it.
+ACTION_BLOCKED = "blocked"
 
 CAUSE_MODIFIED_SINCE = "modified_since"
 CAUSE_MERGED_BY_SLEEP = "merged_by_sleep"
@@ -159,6 +170,8 @@ CAUSE_NOT_PERMITTED = "not_permitted"
 # workspace's turn pool has no room for it.
 CAUSE_TURN_NOT_PRIVATE = "turn_not_private"
 CAUSE_TURN_POOL_FULL = "turn_pool_full"
+#: The cause of every ``blocked`` item (not a ``SKIP_CAUSES`` member).
+CAUSE_MEMORY_LIMIT = "memory_limit"
 SKIP_CAUSES: tuple[str, ...] = (
     CAUSE_MODIFIED_SINCE,
     CAUSE_MERGED_BY_SLEEP,
@@ -501,8 +514,9 @@ async def unforget_row(
     lock and has judged the tombstone; ``deleted_by`` is the forgetting actor
     it judged, so a tombstone that changed since is refused by the UPDATE
     (``restore_forget_tombstone_stmt``) and raises here. The caller owns the
-    point: it rebuilds it under the point-writer lock or leaves the row
-    ``pending`` for the embedding pipeline, and commits.
+    point: it holds the point-writer lock to its commit and embeds the row,
+    left ``pending`` here, after it (#3223). An erased author's row keeps its
+    terminal embedding state: its points are gone by design (#2363).
 
     Raises:
         RuntimeError: the UPDATE matched no row.
@@ -522,6 +536,13 @@ async def unforget_row(
         # The row was read under its lock, so this is not expected.
         raise RuntimeError("tombstone changed under the row lock")
     await db.refresh(memory)
+    if (
+        memory.embedding_suppressed_at is None
+        and memory.embedding_error != ERASED_AUTHOR_EMBEDDING_ERROR
+    ):
+        memory.embedding_status = "pending"
+        memory.embedding_retry_count = 0
+        memory.embedding_error = None
     record_revision(
         db,
         memory,
@@ -646,7 +667,13 @@ def plan_memory(events: list[SessionEvent], state: MemoryState) -> PlanItem:
 
 
 def plan_counts(items: list[PlanItem]) -> dict[str, int]:
-    counts = {ACTION_FORGET: 0, ACTION_RESTORE: 0, ACTION_UNFORGET: 0, ACTION_SKIP: 0}
+    counts = {
+        ACTION_FORGET: 0,
+        ACTION_RESTORE: 0,
+        ACTION_UNFORGET: 0,
+        ACTION_SKIP: 0,
+        ACTION_BLOCKED: 0,
+    }
     for item in items:
         counts[item.action] += 1
     return counts
@@ -663,6 +690,8 @@ class _Batch:
     memories: dict[UUID, Any]
     events: int
     remaining: int
+    # A dry run's forecast of the memory limit (``_forecast_memory_room``).
+    memory_cap: dict[str, Any] | None = None
 
 
 async def _scope_exists(db: AsyncSession, scope: SessionScope) -> bool:
@@ -699,7 +728,15 @@ async def _handled_exists(db: AsyncSession, scope: SessionScope) -> bool:
 async def _read_batch(
     db: AsyncSession, scope: SessionScope, user_id: str, workspace_id: UUID, *, lock: bool
 ) -> _Batch:
-    """The next batch's plan: the newest memories first, ≤ the event cap.
+    """The next batch's plan: live memories, then tombstones (stored turns
+    before curated ones), each newest first, ≤ the event cap.
+
+    Live rows first (#3223): their forgets free room on the plan's memory
+    limit, so the tombstones a full batch would block cannot keep the
+    forgets that make room for them out of every call. Stored turns before
+    curated tombstones for the same reason: the memory limit never blocks a
+    turn (its own pool does), so a full batch of blocked curated un-forgets
+    cannot hide one behind the cap.
 
     Executing (``lock``), the batch's memory rows are locked before their
     events are read: a write that held a row lock when the groups were read
@@ -716,9 +753,17 @@ async def _read_batch(
                 func.max(MemoryRevision.id).label("last_id"),
                 func.count().label("n"),
             )
+            .select_from(MemoryRevision)
+            .outerjoin(Memory, Memory.id == MemoryRevision.memory_id)
             .where(*unhandled)
             .group_by(MemoryRevision.memory_id)
-            .order_by(func.max(MemoryRevision.id).desc())
+            .order_by(
+                func.bool_or(Memory.deleted_at.is_not(None)),
+                # among tombstones, stored turns first: their own pool has
+                # room when the memory limit blocks every curated one
+                func.bool_or(Memory.source.is_distinct_from(TURN_SOURCE)),
+                func.max(MemoryRevision.id).desc(),
+            )
             .limit(MAX_ROLLBACK_EVENTS_PER_CALL)
         )
     ).all()
@@ -732,18 +777,6 @@ async def _read_batch(
     if not chosen:
         return _Batch(items=[], memories={}, events=0, remaining=await _unhandled_count(db, scope))
 
-    # #3091: an un-forget of a stored turn holds the workspace row lock, the
-    # one the sharing guards and the turn pool gate take, from before the
-    # memory rows (that order is the turn write's) to the commit: a guard
-    # then counts the turn this call makes live, and the private-target and
-    # pool reads below stay true until the commit. A turn row forgotten
-    # between this read and the row lock is left for the next call.
-    turn_locked = False
-    if lock and await _has_forgotten_turn(db, chosen):
-        from services.workspace_locks import lock_workspace_for_update
-
-        await lock_workspace_for_update(db, workspace_id)
-        turn_locked = True
     stmt = select(Memory).where(Memory.id.in_(chosen)).order_by(Memory.id)
     if lock:
         # Id order, like every multi-row lock here (backend rules, #1985).
@@ -819,21 +852,24 @@ async def _read_batch(
             )
         item = await _judge_restored_type(plan_memory(session_events, state), memory, check)
         if item.unforget and memory is not None and memory.source == TURN_SOURCE:
-            if lock and not turn_locked:
-                continue  # its events stay unhandled: the next call locks first
             if turn_room is not None:
                 if turn_room <= 0:
                     item = _skipped(item, CAUSE_TURN_POOL_FULL)
                 else:
                     turn_room -= 1
         items.append(item)
-    items = _defer_extra_unforgets(items)
-    events_taken = sum(len(item.event_ids) for item in items)
+    items = _defer_extra_unforgets(items, memories)
+    memory_cap: dict[str, Any] | None = None
+    if not lock:
+        items, memory_cap = await _forecast_memory_room(db, workspace_id, items, memories)
+    # A blocked item's events stay unhandled: part of what remains.
+    events_taken = sum(len(item.event_ids) for item in items if item.action != ACTION_BLOCKED)
     return _Batch(
         items=items,
         memories=memories,
         events=events_taken,
         remaining=max(total - events_taken, 0),
+        memory_cap=memory_cap,
     )
 
 
@@ -841,18 +877,70 @@ def _is_forgotten_turn(memory: Any) -> bool:
     return memory.source == TURN_SOURCE and memory.deleted_at is not None
 
 
-async def _has_forgotten_turn(db: AsyncSession, memory_ids: list[UUID]) -> bool:
-    """Whether any of ``memory_ids`` is a forgotten stored turn (no lock)."""
-    return bool(
-        await db.scalar(
-            select(
-                exists().where(
-                    Memory.id.in_(memory_ids),
-                    turn_row_predicate(),
-                    Memory.deleted_at.is_not(None),
-                )
-            )
+def _counts_on_memory_limit(memory: Any) -> bool:
+    """Whether ``memory`` is on the plan's memory count (a stored turn is not)."""
+    return memory is not None and memory.source != TURN_SOURCE
+
+
+async def _forecast_memory_room(
+    db: AsyncSession, workspace_id: UUID, items: list[PlanItem], memories: Mapping[UUID, Any]
+) -> tuple[list[PlanItem], dict[str, Any] | None]:
+    """A dry run's ``items`` with the un-forgets the memory limit has no room for
+    ``blocked`` (#3223), and the forecast's numbers when any is.
+
+    Unlocked, from the two numbers ``check_memory_quota`` compares (like
+    ``_turn_room``): the room left plus the session's own creations this
+    batch forgets. The un-forgets take it in execution order (``run``: after
+    the forgets, value edits first, then un-forgets in plan order; stored
+    turns run before them but take none of it). An execution decides with
+    the gate itself, never with this.
+    """
+    if not any(
+        item.unforget and _counts_on_memory_limit(memories.get(item.memory_id)) for item in items
+    ):
+        return items, None
+    from models.auth import Workspace
+    from services.effective_quota_service import EffectiveQuotaService
+    from services.memory_counts import count_live_memories
+    from services.plan_headroom import memory_cap_remedies
+
+    limit = int(
+        (await EffectiveQuotaService(db).get_effective_quotas(workspace_id))["memory_limit"]
+    )
+    current = await count_live_memories(db, workspace_id)
+    room = (
+        limit
+        - current
+        + sum(
+            1
+            for item in items
+            if item.action == ACTION_FORGET
+            and _counts_on_memory_limit(memories.get(item.memory_id))
         )
+    )
+    planned: list[PlanItem] = []
+    blocked = 0
+    for item in items:
+        if item.unforget and _counts_on_memory_limit(memories.get(item.memory_id)):
+            if room <= 0:
+                item = _blocked(item)
+                blocked += 1
+            else:
+                room -= 1
+        planned.append(item)
+    if not blocked:
+        return planned, None
+    plan = await db.scalar(select(Workspace.plan_name).where(Workspace.id == workspace_id))
+    return planned, {"current": current, "limit": limit, "remedies": memory_cap_remedies(plan)}
+
+
+def _blocked(item: PlanItem) -> PlanItem:
+    return PlanItem(
+        item.memory_id,
+        item.kind,
+        ACTION_BLOCKED,
+        cause=CAUSE_MEMORY_LIMIT,
+        event_ids=item.event_ids,
     )
 
 
@@ -870,20 +958,22 @@ def _skipped(item: PlanItem, cause: str) -> PlanItem:
     return PlanItem(item.memory_id, item.kind, ACTION_SKIP, cause=cause, event_ids=item.event_ids)
 
 
-def _defer_extra_unforgets(items: list[PlanItem]) -> list[PlanItem]:
-    """Keep the first ``MAX_UNFORGETS_PER_CALL`` un-forgets; later ones wait.
+def _defer_extra_unforgets(items: list[PlanItem], memories: Mapping[UUID, Any]) -> list[PlanItem]:
+    """Keep ``MAX_UNFORGETS_PER_CALL`` un-forgets, stored turns first; the rest wait.
 
-    A deferred item's events stay unhandled, so the next call plans it again.
+    Stored turns are chosen before curated memories (#3223): the memory
+    limit may refuse a curated un-forget, and a full cap of refused ones
+    would otherwise hold an older turn back on every call although its own
+    pool has room. A deferred item's events stay unhandled, so the next call
+    plans it again.
     """
-    kept: list[PlanItem] = []
-    unforgets = 0
-    for item in items:
-        if item.unforget:
-            unforgets += 1
-            if unforgets > MAX_UNFORGETS_PER_CALL:
-                continue
-        kept.append(item)
-    return kept
+    unforgets = [i for i, item in enumerate(items) if item.unforget]
+    if len(unforgets) <= MAX_UNFORGETS_PER_CALL:
+        return items
+    # Stable sort: turns first, plan order within each group.
+    unforgets.sort(key=lambda i: _counts_on_memory_limit(memories.get(items[i].memory_id)))
+    deferred = set(unforgets[MAX_UNFORGETS_PER_CALL:])
+    return [item for i, item in enumerate(items) if i not in deferred]
 
 
 class _WriteCheck:
@@ -1022,13 +1112,51 @@ class RollbackResult:
     payload_syncs: list[PayloadSync] = field(default_factory=list)
     # (workspace_id, requested_by, context_id) for the access-event audit.
     audit: tuple[UUID, str, UUID] | None = None
+    # #3223: un-forgets the plan's memory limit kept back (``blocked``), and
+    # ``{current, limit, remedies}``: the gate's refusal, or a dry run's
+    # forecast. None when nothing was blocked.
+    blocked: int = 0
+    blocked_events: int = 0
+    memory_cap: dict[str, Any] | None = None
+
+    @property
+    def waits_for_room(self) -> bool:
+        """Whether only freeing space lets a further call progress (#3223).
+
+        True when something was blocked and either nothing else remains, or
+        this call handled no event: its next call reads the same batch and
+        handles nothing either. While other events remain (skips or a stored
+        turn behind the event cap) a call still progresses, so repeated calls
+        reach this state instead of stopping early or looping.
+        """
+        return bool(self.blocked) and (self.events == 0 or self.remaining == self.blocked_events)
 
     def listed_items(self) -> list[dict[str, Any]]:
         return [item.as_dict() for item in self.items[:MAX_LISTED_ITEMS]]
 
 
 def _empty_summary() -> dict[str, Any]:
-    return {**dict.fromkeys(_COUNT_KEYS, 0), "skipped_items": [], "errors": []}
+    # ``blocked`` is not a ``_COUNT_KEYS`` member: a blocked item is counted
+    # again by every call until it fits, so it would inflate ``totals``.
+    return {
+        **dict.fromkeys(_COUNT_KEYS, 0),
+        "skipped_items": [],
+        "blocked": 0,
+        "blocked_items": [],
+        "errors": [],
+    }
+
+
+def _refusal_numbers(exc: QuotaExceededError | None) -> dict[str, Any] | None:
+    """``{current, limit, remedies}`` of a memory-cap refusal."""
+    if not isinstance(exc, QuotaExceededError):
+        return None
+    details = exc.details
+    return {
+        "current": details.get("current"),
+        "limit": details.get("limit"),
+        "remedies": list(details.get("remedies") or []),
+    }
 
 
 def _window_lock_key(context_id: UUID, principal: SessionPrincipal) -> str:
@@ -1065,8 +1193,8 @@ async def lock_window_principal(
     )
 
 
-async def _lock_scope(db: AsyncSession, scope: SessionScope) -> None:
-    """Serialize the rollbacks of one scope in one context.
+async def _lock_scope(db: AsyncSession, scope: SessionScope, workspace_id: UUID) -> None:
+    """Serialize the rollbacks of one scope in one context, then lock the workspace row.
 
     Session mode: every rollback of one session id (whatever principal).
     Window mode: every window of one principal, so overlapping windows run
@@ -1074,11 +1202,23 @@ async def _lock_scope(db: AsyncSession, scope: SessionScope) -> None:
     same principal take different locks; they meet on the memory row locks
     and the ``undone_by IS NULL`` re-read, which keeps an event from being
     reversed twice.
+
+    The workspace row lock (``lock_workspace_for_update``) is held to the
+    commit. It is the one ``check_memory_quota`` (``remember``,
+    ``restore_memory``, #3223), the turn pool gate and the sharing guards
+    take (#3091), so the plan count an un-forget is judged by, the turn pool
+    and the private-target reads stay true until the commit, and a guard
+    counts what this call makes live. The order is every such writer's:
+    scope lock, workspace row, rollback record, memory rows (id order),
+    point-writer lock (shared).
     """
+    from services.workspace_locks import lock_workspace_for_update
+
     await db.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
         {"key": _lock_key(scope)},
     )
+    await lock_workspace_for_update(db, workspace_id)
 
 
 async def _mark_handled(db: AsyncSession, event_ids: list[int], rollback_id: int) -> None:
@@ -1112,6 +1252,7 @@ class _Executor:
 
         self.db = db
         self.scope = scope
+        self.workspace_id = workspace_id
         self.ws = str(workspace_id)
         self.ctx = str(scope.context_id)
         self.requested_by = requested_by
@@ -1132,10 +1273,13 @@ class _Executor:
         self._item_forgotten: tuple[list[UUID], list[PointDelete]] = ([], [])
         self.failed_events = 0
         self.collection: str | None = None
-        self._embedding: tuple[Any, str] | None = None
         # time.monotonic() after which no further item is started.
         self.deadline = deadline
         self.deferred: list[PlanItem] = []
+        # #3223: un-forgets the plan's memory limit refused, and the first
+        # refusal (its details are the reply's numbers).
+        self.blocked: list[PlanItem] = []
+        self.cap_refusal: QuotaExceededError | None = None
         self.payload_syncs: list[PayloadSync] = []
         self._item_syncs: list[PayloadSync] = []
         self._payload_target: tuple[str, bool] | None = None
@@ -1143,7 +1287,14 @@ class _Executor:
     async def run(self, items: list[PlanItem]) -> None:
         skipped = [item for item in items if item.action == ACTION_SKIP]
         forgets = [item for item in items if item.action == ACTION_FORGET]
-        restores = [item for item in items if item.action in (ACTION_RESTORE, ACTION_UNFORGET)]
+        # Value edits, then stored-turn un-forgets, then curated un-forgets
+        # (a stable sort): nothing that does not need room on the memory
+        # limit waits behind its refusal, nor is time-boxed after it, so a
+        # call that handled nothing really is blocked (#3223).
+        restores = sorted(
+            (item for item in items if item.action in (ACTION_RESTORE, ACTION_UNFORGET)),
+            key=lambda item: (item.unforget, self._needs_memory_room([item])),
+        )
         for item in skipped:
             self.summary["skipped"] += 1
             self.summary["skipped_items"].append(
@@ -1153,14 +1304,14 @@ class _Executor:
             self.db, [i for item in skipped for i in item.event_ids], self.rollback_id
         )
         if any(item.unforget for item in restores):
-            # #1798: an un-forget rebuilds the point before the UPDATE that
-            # un-tombstones the row commits, so the orphan sweep must stay
-            # out. #2157: taken here, in the outer transaction, not inside an
-            # item's SAVEPOINT — a failed item's ROLLBACK TO SAVEPOINT releases
-            # the locks taken inside it, and the routes this run resolves once
-            # (the forget collection below, _embedding_target) are only valid
-            # while the lock keeps a concurrent embedding-model switch from
-            # committing a new route. Held until the caller commits.
+            # Held to the commit, as restore_memory holds it: a queued point
+            # delete of the session's forget drains only once the row is live
+            # again, and then keeps the point (#1798). #2157: taken here, in
+            # the outer transaction, not inside an item's SAVEPOINT — a failed
+            # item's ROLLBACK TO SAVEPOINT releases the locks taken inside it,
+            # and the forget collection below is resolved once, valid while
+            # the lock keeps a concurrent embedding-model switch from
+            # committing a new route.
             from db.point_writer_lock import hold_point_writer_lock
 
             await hold_point_writer_lock(self.db)
@@ -1172,6 +1323,10 @@ class _Executor:
         ]
         units += [([item], self._restore) for item in restores]
         for index, (unit, work) in enumerate(units):
+            if self.cap_refusal is not None and self._needs_memory_room(unit):
+                # Nothing after the forgets frees room: no second count.
+                self.blocked.extend(unit)
+                continue
             if index and self._out_of_time():
                 # Time-boxed (v0.113.0 review F2): the rest waits for the next
                 # call, its events unhandled, so a slow embedding provider
@@ -1185,6 +1340,14 @@ class _Executor:
 
     def _out_of_time(self) -> bool:
         return self.deadline is not None and time.monotonic() >= self.deadline
+
+    def _needs_memory_room(self, items: list[PlanItem]) -> bool:
+        """Whether ``items`` is an un-forget the plan's memory limit counts."""
+        return (
+            len(items) == 1
+            and items[0].unforget
+            and _counts_on_memory_limit(self.memories.get(items[0].memory_id))
+        )
 
     async def _guarded(self, items: list[PlanItem], work: Callable[[list[PlanItem]], Any]) -> None:
         event_ids = [i for item in items for i in item.event_ids]
@@ -1206,50 +1369,48 @@ class _Executor:
             self.forgotten_ids.extend(forgotten_ids)
             self.forgotten_points.extend(forgotten_points)
             self.summary["forgotten"] += len(forgotten_ids)
+        except QuotaExceededError as exc:
+            from services.memory_cap_refusal import is_memory_cap
+
+            if not is_memory_cap(exc):
+                self._failed(items, event_ids, exc)
+                return
+            # #3223: neither a skip nor a failure. Its events stay unhandled,
+            # so the call after space was freed restores it.
+            self.cap_refusal = self.cap_refusal or exc
+            self.blocked.extend(items)
         except Exception as exc:
-            # The SAVEPOINT rolled the item back whole, and its events stay
-            # unhandled: the next call plans the item again from the row as it
-            # is then (a transient vector-store or provider failure is retried,
-            # never half-applied). The summary names it.
-            self.failed_events += len(event_ids)
-            self.correlation_id = self.correlation_id or self.new_correlation_id()
-            cause = self.classify(exc)
-            for item in items:
-                logger.warning(
-                    "session_rollback_item_failed",
-                    memory_id=str(item.memory_id),
-                    action=item.action,
-                    cause=cause,
-                    correlation_id=self.correlation_id,
-                    exc_type=type(exc).__name__,
-                    exc=str(exc),
-                    exc_info=exc,
-                )
-                self.summary["failed"] += 1
-                self.summary["errors"].append(
-                    f"Memory {item.memory_id} ({item.action}) failed: {cause} "
-                    f"(correlation_id {self.correlation_id})"
-                )
+            self._failed(items, event_ids, exc)
+
+    def _failed(self, items: list[PlanItem], event_ids: list[int], exc: BaseException) -> None:
+        # The SAVEPOINT rolled the item back whole, and its events stay
+        # unhandled: the next call plans the item again from the row as it
+        # is then (a transient vector-store or provider failure is retried,
+        # never half-applied). The summary names it.
+        self.failed_events += len(event_ids)
+        self.correlation_id = self.correlation_id or self.new_correlation_id()
+        cause = self.classify(exc)
+        for item in items:
+            logger.warning(
+                "session_rollback_item_failed",
+                memory_id=str(item.memory_id),
+                action=item.action,
+                cause=cause,
+                correlation_id=self.correlation_id,
+                exc_type=type(exc).__name__,
+                exc=str(exc),
+                exc_info=exc,
+            )
+            self.summary["failed"] += 1
+            self.summary["errors"].append(
+                f"Memory {item.memory_id} ({item.action}) failed: {cause} "
+                f"(correlation_id {self.correlation_id})"
+            )
 
     async def _collection(self) -> str:
         from services.context_routing import resolve_collection_name
 
         return await resolve_collection_name(self.db, self.scope.context_id)
-
-    async def _embedding_target(self) -> tuple[Any, str]:
-        """The un-forgets' embedding service and collection, resolved once per call.
-
-        Resolved after ``run()`` took the point-writer lock and valid until the
-        commit — never call it before the lock (#2157): without it a switch
-        could commit a new route while this run keeps writing to the old one.
-        """
-        if self._embedding is None:
-            from services.embedding_service import EmbeddingService
-            from services.sleep.undo import _resolve_embedding_info
-
-            model, collection = await _resolve_embedding_info(self.db, self.scope.context_id)
-            self._embedding = (EmbeddingService(self.db, model=model), collection)
-        return self._embedding
 
     async def _forget_chunk(self, items: list[PlanItem]) -> None:
         """Forget what the session created: forget's own chunk statement.
@@ -1286,9 +1447,16 @@ class _Executor:
         # carries two events with one ``at`` (ascending ids) and the row's
         # ``updated_at`` equals the edit's ``at``.
         now = utcnow()
+        if item.unforget and _counts_on_memory_limit(memory):
+            # #3223: restore_memory's gate, under the workspace row lock
+            # _lock_scope holds to the commit; the forgets ran before, so the
+            # room they freed counts. A refusal blocks the item (_guarded).
+            from services.quota_service import QuotaService
+
+            await QuotaService(self.db).check_memory_quota(
+                self.workspace_id, raise_on_exceeded=True
+            )
         if item.unforget:
-            # The point is rebuilt before this UPDATE commits: run() holds the
-            # point-writer lock for the whole call (#1798, #2157).
             await unforget_row(
                 self.db,
                 memory,
@@ -1319,23 +1487,11 @@ class _Executor:
                 extra={PRIOR_RESTORED_FROM_KEY: item.from_version},
             )
         if item.unforget:
-            from services.sleep.undo import re_embed_memory_to_qdrant
-
-            await self.db.flush()  # the point is built from the restored row
-            embedding_svc, collection = await self._embedding_target()
-            requeued = await re_embed_memory_to_qdrant(
-                memory,
-                memory.user_id,
-                embedding_svc,
-                self.ws,
-                self.ctx,
-                collection,
-                db=self.db,
-            )
-            if requeued == "chunks":
-                self.summary["chunks_requeued"] += 1
-            elif requeued == "point":
-                self.summary["points_requeued"] += 1
+            # Embedded after the commit (finish), as restore_memory's row is:
+            # an embedding call here would hold the workspace row lock, and
+            # with it every remember of the workspace, for its duration.
+            if memory.embedding_status == "pending":
+                self.reembed_ids.append(memory.id)
             self.summary["restored"] += 1
             if item.values:
                 self.summary["updated_restored"] += 1
@@ -1483,7 +1639,7 @@ async def rollback_session(
     """
     deadline = time.monotonic() + time_budget if time_budget is not None else None
     if not dry_run:
-        await _lock_scope(db, scope)
+        await _lock_scope(db, scope, workspace_id)
     exists = await _scope_exists(db, scope)
     record = await _target_record(db, scope, lock=not dry_run)
     if not exists and not (scope.window and record is not None):
@@ -1521,6 +1677,8 @@ async def rollback_session(
             remaining=batch.remaining,
             rollback_id=record.id if record is not None else None,
             status=record.status if record is not None else None,
+            blocked=sum(1 for item in batch.items if item.action == ACTION_BLOCKED),
+            memory_cap=batch.memory_cap,
         )
 
     if record is None:
@@ -1560,13 +1718,21 @@ async def rollback_session(
         deadline=deadline,
     )
     await executor.run(batch.items)
+    blocked = list(executor.blocked)
+    executor.summary["blocked"] = len(blocked)
+    executor.summary["blocked_items"] = [
+        {"memory_id": str(item.memory_id), "kind": item.kind, "cause": CAUSE_MEMORY_LIMIT}
+        for item in blocked
+    ]
 
     totals = _add_totals(record.summary or {}, executor.summary)
     record.summary = totals
-    # A failed item's events stay unhandled, and so do a deferred item's:
-    # both are part of what remains.
+    # A failed item's events stay unhandled, and so do a deferred and a
+    # blocked item's: all are part of what remains, so a call that blocked
+    # anything never completes the rollback.
     deferred_events = sum(len(item.event_ids) for item in executor.deferred)
-    remaining = batch.remaining + executor.failed_events + deferred_events
+    blocked_events = sum(len(item.event_ids) for item in blocked)
+    remaining = batch.remaining + executor.failed_events + deferred_events + blocked_events
     if remaining == 0:
         record.status = SESSION_ROLLBACK_COMPLETED
         record.completed_at = utcnow()
@@ -1585,13 +1751,14 @@ async def rollback_session(
         events=batch.events,
         remaining=remaining,
         deferred=len(executor.deferred),
+        blocked=len(blocked),
         **{key: executor.summary[key] for key in _COUNT_KEYS},
     )
-    deferred_ids = {item.memory_id for item in executor.deferred}
+    left_ids = {item.memory_id for item in (*executor.deferred, *blocked)}
     return RollbackResult(
         dry_run=False,
-        items=[item for item in batch.items if item.memory_id not in deferred_ids],
-        events=batch.events - executor.failed_events - deferred_events,
+        items=[item for item in batch.items if item.memory_id not in left_ids],
+        events=batch.events - executor.failed_events - deferred_events - blocked_events,
         remaining=remaining,
         rollback_id=record.id,
         status=record.status,
@@ -1606,6 +1773,9 @@ async def rollback_session(
         collection=executor.collection,
         payload_syncs=executor.payload_syncs,
         audit=(workspace_id, requested_by, scope.context_id),
+        blocked=len(blocked),
+        blocked_events=blocked_events,
+        memory_cap=_refusal_numbers(executor.cap_refusal) if blocked else None,
     )
 
 
@@ -1615,10 +1785,10 @@ async def finish(result: RollbackResult, db: AsyncSession | None = None) -> None
     The vector store follows Postgres, never the other way round: the
     forgotten rows' points and content chunks are deleted only now that the
     tombstones are committed, restored tags / importance / type reach the
-    payload now that they are, and restored texts are re-embedded now that
-    the restore is. Every step fails soft, as on the write paths it mirrors —
-    a tombstone's leftover point is no hit and its queue row gets it deleted
-    by the drain (#2476); a re-embed that fails leaves the row ``pending`` for
+    payload now that they are, and restored texts and un-forgotten rows
+    (#3223) are embedded now that the restore is. Every step fails soft, as
+    on the write paths it mirrors — a tombstone's leftover point is no hit and
+    its queue row gets it deleted by the drain (#2476); a re-embed that fails leaves the row ``pending`` for
     the embedding sweep; a payload patch that fails is logged (the payload
     keeps the session's values until the memory's next edit or re-embed).
 

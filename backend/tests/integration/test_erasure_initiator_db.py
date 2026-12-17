@@ -23,7 +23,13 @@ order. Against Postgres: a completed request, a run still before its audit
 row (``_finalize`` keeps the pseudonym), a due request run by the same sweep
 batch, a filing that commits first (rewritten) or second (refused), two
 admins erasing each other, the rows that stay (an ``operator:`` principal,
-another admin, the admin's own earlier request) and a stale run's rollback.
+another admin) and a stale run's rollback.
+
+#3222: the same statement pseudonymizes the subject's own earlier requests
+that ended without an erasure (cancelled, or failed before the Postgres
+step): ids, IP and user agent gone, an admin initiator kept, status, times
+and the retry block kept, the salt stamped. A request that failed after its
+Postgres step, and an open one, are left to their own writers.
 
 Run on a private database only (``REQUIRE_TEST_DATABASE=1 TEST_DATABASE_URL=...``).
 """
@@ -46,16 +52,25 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from api.routes.admin_erasure_requests import list_erasure_requests
 from models.auth import AuditLog, User
 from models.erasure import (
+    FAILURE_REASON_REMOVED,
+    NOTE_PSEUDONYM_SALT_KEY,
     REASON_SELF_SERVICE,
     REASON_USER_REQUEST_VIA_SUPPORT,
     STATUS_CANCELLED,
     STATUS_COMPLETE,
     STATUS_COOLING_OFF,
+    STATUS_FAILED,
     STATUS_IN_PROGRESS,
+    STATUS_PENDING,
     ErasureRequest,
+    failure_kind_of,
 )
 from services.account_erasure_service import AccountErasureService, _StaleErasureRun
-from services.erasure_details import ERASURE_AUDIT_ACTION, erasure_pseudonym
+from services.erasure_details import (
+    ERASURE_AUDIT_ACTION,
+    erasure_pseudonym,
+    pseudonym_salt_fingerprint,
+)
 from utils.datetime import utcnow
 from utils.exceptions import ActingAdminGoneError
 
@@ -196,6 +211,25 @@ async def _initiators_count(w: World, subject: str) -> Any:
             )
         )
     return summary["postgres"].get("erasure_request_initiators_pseudonymized")
+
+
+async def _earlier_count(w: World, subject: str) -> Any:
+    """#3222: the subject's own closed requests its erasure pseudonymized."""
+    async with w.maker() as s:
+        summary = await s.scalar(
+            select(ErasureRequest.deleted_data_summary).where(
+                ErasureRequest.user_id == erasure_pseudonym(subject),
+                ErasureRequest.status == STATUS_COMPLETE,
+            )
+        )
+    return summary["postgres"].get("earlier_erasure_requests_pseudonymized")
+
+
+async def _request(w: World, request_id: Any) -> ErasureRequest:
+    async with w.maker() as s:
+        return (
+            await s.execute(select(ErasureRequest).where(ErasureRequest.id == request_id))
+        ).scalar_one()
 
 
 def _row(user_id: str, initiated_by: str, status: str, **values: Any) -> ErasureRequest:
@@ -653,9 +687,9 @@ async def test_two_admins_erasing_each_other_never_hold_the_request_rows_at_once
 async def test_the_rewrite_leaves_other_principals_and_the_admins_own_rows(
     world: World,
 ) -> None:
-    """Only rows A started for another subject change, in any status: an
-    ``operator:`` principal, another admin, and A's own earlier
-    self-service request keep their values."""
+    """Rows A started for another subject change, in any status: an
+    ``operator:`` principal and another admin keep their values. #3222: A's
+    own earlier self-service request is pseudonymized too, counted apart."""
     rows = {
         "started": _row(world.u, world.a, STATUS_CANCELLED),
         "operator": _row(world.u, "operator:ops@example.com", STATUS_CANCELLED),
@@ -677,8 +711,12 @@ async def test_the_rewrite_leaves_other_principals_and_the_admins_own_rows(
         "operator:ops@example.com",
     )
     assert await _initiated_by_of(world, rows["other_admin"].id) == (world.u, world.c)
-    assert await _initiated_by_of(world, rows["own"].id) == (world.a, world.a)
+    assert await _initiated_by_of(world, rows["own"].id) == (
+        erasure_pseudonym(world.a),
+        erasure_pseudonym(world.a),
+    )
     assert await _initiators_count(world, world.a) == 1
+    assert await _earlier_count(world, world.a) == 1
 
 
 async def test_a_stale_run_rolls_the_rewrite_back(
@@ -687,9 +725,13 @@ async def test_a_stale_run_rolls_the_rewrite_back(
     """The final guard finds the run stale after the rewrite: the whole
     transaction rolls back, U's row keeps A's id and A's account stays."""
     started = _row(world.u, world.a, STATUS_CANCELLED)
+    # #3222: A's own cancelled request, rolled back with the rest
+    earlier = _row(
+        world.a, world.a, STATUS_CANCELLED, is_self_service=True, ip_address="203.0.113.9"
+    )
     own = _row(world.a, world.b, STATUS_IN_PROGRESS, started_at=utcnow())
     async with world.maker() as s:
-        s.add_all([started, own])
+        s.add_all([started, earlier, own])
         await s.commit()
     real = AccountErasureService._guard_erasure_run
 
@@ -708,5 +750,362 @@ async def test_a_stale_run_rolls_the_rewrite_back(
         await db.rollback()
 
     assert await _initiated_by_of(world, started.id) == (world.u, world.a)
+    kept = await _request(world, earlier.id)
+    assert (kept.user_id, kept.initiated_by, kept.ip_address) == (
+        world.a,
+        world.a,
+        "203.0.113.9",
+    )
+    assert kept.deleted_data_summary is None
     async with world.maker() as s:
         assert await s.scalar(select(User.id).where(User.user_id == world.a)) is not None
+
+
+# ---------------------------------------------------------------------------
+# #3222: the subject's own earlier requests
+# ---------------------------------------------------------------------------
+
+
+async def test_the_subjects_closed_requests_lose_its_ids(world: World) -> None:
+    """U cancelled a request of their own, and an admin's request for U
+    failed before its Postgres step; U's erasure then completes. Both rows
+    lose U's id, IP and user agent (the admin's id stays); status, times,
+    reason and the retry block are kept; the salt is stamped; the admin
+    list finds them by the pseudonym only."""
+    now = utcnow()
+    retry = {"attempts": 1, "step": "vector_store", "error_class": "QdrantError"}
+    cancelled = _row(
+        world.u,
+        world.u,
+        STATUS_CANCELLED,
+        is_self_service=True,
+        requested_at=now - timedelta(days=9),
+        cancelled_at=now - timedelta(days=8),
+        ip_address="203.0.113.7",
+        user_agent="agent/1",
+    )
+    failed = _row(
+        world.u,
+        world.c,
+        STATUS_FAILED,
+        requested_at=now - timedelta(days=7),
+        started_at=now - timedelta(days=6),
+        failure_reason="vector_store_unavailable after 3 attempts",
+        deleted_data_summary={"retry": retry},
+        ip_address="203.0.113.8",
+        user_agent="agent/2",
+    )
+    async with world.maker() as s:
+        s.add_all([cancelled, failed])
+        await s.commit()
+    pseudonym = erasure_pseudonym(world.u)
+    # the times as stored, to compare with after the erasure
+    cancelled, failed = [await _request(world, r.id) for r in (cancelled, failed)]
+
+    await _force_erase(world, world.u, world.a)
+
+    row = await _request(world, cancelled.id)
+    assert (row.user_id, row.initiated_by, row.ip_address, row.user_agent) == (
+        pseudonym,
+        pseudonym,
+        None,
+        None,
+    )
+    assert (row.status, row.requested_at, row.cancelled_at) == (
+        STATUS_CANCELLED,
+        cancelled.requested_at,
+        cancelled.cancelled_at,
+    )
+    assert row.deleted_data_summary == {NOTE_PSEUDONYM_SALT_KEY: pseudonym_salt_fingerprint()}
+    row = await _request(world, failed.id)
+    assert (row.user_id, row.initiated_by, row.ip_address, row.user_agent) == (
+        pseudonym,
+        world.c,
+        None,
+        None,
+    )
+    assert (row.status, row.started_at, row.failure_reason) == (
+        STATUS_FAILED,
+        failed.started_at,
+        "vector_store_unavailable after 3 attempts",
+    )
+    assert row.deleted_data_summary == {
+        "retry": retry,
+        NOTE_PSEUDONYM_SALT_KEY: pseudonym_salt_fingerprint(),
+    }
+    assert await _earlier_count(world, world.u) == 2
+    assert await _initiators_count(world, world.u) == 0
+
+    async with world.maker() as s:
+        raw = await list_erasure_requests(
+            admin={"user_id": world.c},
+            status=None,
+            user_id=world.u,
+            is_self_service=None,
+            limit=50,
+            offset=0,
+            db=s,
+        )
+        page = await list_erasure_requests(
+            admin={"user_id": world.c},
+            status=None,
+            user_id=pseudonym,
+            is_self_service=None,
+            limit=50,
+            offset=0,
+            db=s,
+        )
+    assert raw.total == 0
+    assert {item.request_id for item in page.items} >= {cancelled.id, failed.id}
+    by_id = {item.request_id: item for item in page.items}
+    assert by_id[failed.id].failure_kind == "vector_store_unavailable"
+    assert by_id[failed.id].retry is not None and by_id[failed.id].retry.attempts == 1
+    assert by_id[cancelled.id].failure_kind is None
+    assert world.u not in page.model_dump_json()
+
+
+async def test_a_closed_requests_free_text_reason_is_replaced(world: World) -> None:
+    """#3222 review: a reason with an exception text can name the account
+    (a database error before ``hide_parameters``), so a pseudonymized closed
+    row keeps a structured reason only: a free text becomes the neutral
+    marker (``other``), a vector-store reason keeps its prefix and attempt
+    count, the billing / transfer / lock reasons stay as written."""
+    u = world.u
+    billing = (
+        "billing_contract_active: workspace_ids=w1. Cancel the subscription and wait for "
+        "the contract period to end, then create a new erasure request."
+    )
+    transfer = "workspace_transfer_required: workspace_id=w2 member_count=3. Promote another."
+    lock = (
+        "lock_conflict after 4 attempts: postgres: LockNotAvailable "
+        "(another operation held the account's rows)"
+    )
+    reasons = {
+        "free": f"(sqlalchemy.exc.IntegrityError) boom [parameters: ('{u}', 1)]",
+        "vector": f"vector_store_unavailable after 4 attempts: QdrantError for {u}\nmore",
+        "billing": billing,
+        "transfer": transfer,
+        "lock": lock,
+    }
+    rows = {
+        key: _row(u, world.c, STATUS_FAILED, failure_reason=reason)
+        for key, reason in reasons.items()
+    }
+    async with world.maker() as s:
+        s.add_all(rows.values())
+        await s.commit()
+
+    await _force_erase(world, u, world.a)
+
+    stored = {key: (await _request(world, row.id)).failure_reason for key, row in rows.items()}
+    assert stored == {
+        "free": FAILURE_REASON_REMOVED,
+        "vector": "vector_store_unavailable after 4 attempts",
+        "billing": billing,
+        "transfer": transfer,
+        "lock": lock,
+    }
+    assert all(u not in reason for reason in stored.values())
+    assert failure_kind_of(STATUS_FAILED, stored["free"]) == "other"
+    assert failure_kind_of(STATUS_FAILED, stored["vector"]) == "vector_store_unavailable"
+    assert await _earlier_count(world, u) == len(rows)
+
+
+async def test_a_request_that_failed_after_its_postgres_step_is_left(world: World) -> None:
+    """A raw ``failed`` row with ``postgres`` in its summary (a failure
+    before v0.124.0, ``unrepaired_erasure``) belongs to the re-run's
+    ``_repair``: pseudonymizing it here would make ``erased_pseudonyms``
+    hash a hash."""
+    unrepaired = _row(
+        world.u,
+        world.a,
+        STATUS_FAILED,
+        requested_at=utcnow() - timedelta(days=9),
+        failure_reason="boom",
+        deleted_data_summary={"postgres": {"memories": 0}},
+        ip_address="203.0.113.7",
+    )
+    async with world.maker() as s:
+        s.add(unrepaired)
+        await s.commit()
+
+    await _force_erase(world, world.u, world.b)
+
+    row = await _request(world, unrepaired.id)
+    assert (row.user_id, row.initiated_by, row.ip_address, row.failure_reason) == (
+        world.u,
+        world.a,
+        "203.0.113.7",
+        "boom",
+    )
+    assert row.deleted_data_summary == {"postgres": {"memories": 0}}
+    assert await _earlier_count(world, world.u) == 0
+
+
+async def test_an_open_request_of_the_subject_is_left_to_the_sweep(world: World) -> None:
+    """The run's own row was failed by a newer claim before its Postgres
+    step, and U filed again (``cooling_off``): the run leaves both rows to
+    their own writers (its own row is never a closed row), and the sweep
+    closes the open one once U's row is gone, hashing the raw id once."""
+    now = utcnow()
+    own = _row(
+        world.u,
+        world.a,
+        STATUS_FAILED,
+        requested_at=now - timedelta(days=9),
+        started_at=now - timedelta(hours=2),
+        failure_reason="stale",
+    )
+    again = _row(
+        world.u,
+        world.u,
+        STATUS_COOLING_OFF,
+        is_self_service=True,
+        requested_at=now - timedelta(days=8),
+        scheduled_for=now - timedelta(minutes=1),
+        ip_address="203.0.113.7",
+    )
+    async with world.maker() as s:
+        s.add_all([own, again])
+        await s.commit()
+
+    async with world.maker() as db:
+        target = await db.scalar(select(User).where(User.user_id == world.u))
+        erased = await AccountErasureService(db)._delete_postgres(target, request_id=own.id)
+    assert erased.counts["earlier_erasure_requests_pseudonymized"] == 0
+
+    row = await _request(world, own.id)
+    assert (row.user_id, row.status) == (world.u, STATUS_FAILED)
+    row = await _request(world, again.id)
+    assert (row.user_id, row.status, row.ip_address) == (
+        world.u,
+        STATUS_COOLING_OFF,
+        "203.0.113.7",
+    )
+
+    async with world.maker() as db:
+        await AccountErasureService(db).sweep_pending_erasures()
+
+    row = await _request(world, again.id)
+    assert row.status == STATUS_COMPLETE
+    assert (row.user_id, row.initiated_by, row.ip_address) == (
+        erasure_pseudonym(world.u),
+        erasure_pseudonym(world.u),
+        None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# #3222 review: a filing that raced the erasure, reclaimed by the sweep
+# ---------------------------------------------------------------------------
+
+
+def _stale_pending(user_id: str, **values: Any) -> ErasureRequest:
+    """A self-service filing whose confirm token has expired (the sweep
+    cancels it)."""
+    return _row(
+        user_id,
+        user_id,
+        STATUS_PENDING,
+        is_self_service=True,
+        requested_at=utcnow() - timedelta(hours=2),
+        confirm_token_hash="3" * 64,
+        ip_address="203.0.113.7",
+        user_agent="agent/1",
+        **values,
+    )
+
+
+async def test_a_filing_that_raced_the_erasure_is_pseudonymized_when_reclaimed(
+    world: World,
+) -> None:
+    """U filed a self-service request while their erasure ran (the INSERT
+    landed after ``_finalize``): the row is ``pending``, so the erasure left
+    it. The sweep that cancels it once its token expires also pseudonymizes
+    it; a live member's stale filing is cancelled as before, raw."""
+    await _force_erase(world, world.u, world.a)
+    raced = _stale_pending(world.u)
+    live = _stale_pending(world.b)
+    async with world.maker() as s:
+        s.add_all([raced, live])
+        await s.commit()
+
+    async with world.maker() as db:
+        await AccountErasureService(db).sweep_pending_erasures()
+
+    pseudonym = erasure_pseudonym(world.u)
+    row = await _request(world, raced.id)
+    assert row.status == STATUS_CANCELLED and row.cancelled_at is not None
+    assert (row.user_id, row.initiated_by, row.ip_address, row.user_agent) == (
+        pseudonym,
+        pseudonym,
+        None,
+        None,
+    )
+    assert row.deleted_data_summary == {NOTE_PSEUDONYM_SALT_KEY: pseudonym_salt_fingerprint()}
+    row = await _request(world, live.id)
+    assert row.status == STATUS_CANCELLED
+    assert (row.user_id, row.initiated_by, row.ip_address, row.user_agent) == (
+        world.b,
+        world.b,
+        "203.0.113.7",
+        "agent/1",
+    )
+    assert row.deleted_data_summary is None
+
+
+async def test_a_reclaimed_filing_of_a_reregistered_account_stays_raw(world: World) -> None:
+    """U was erased and signed up again with the same id: the new account's
+    stale filing is the new account's and is cancelled raw."""
+    await _force_erase(world, world.u, world.a)
+    async with world.maker() as s:
+        s.add(User(user_id=world.u, email="again@example.com", role="user"))
+        await s.commit()
+    filing = _stale_pending(world.u)
+    async with world.maker() as s:
+        s.add(filing)
+        await s.commit()
+
+    async with world.maker() as db:
+        await AccountErasureService(db).sweep_pending_erasures()
+
+    row = await _request(world, filing.id)
+    assert row.status == STATUS_CANCELLED
+    assert (row.user_id, row.ip_address) == (world.u, "203.0.113.7")
+    assert row.deleted_data_summary is None
+
+
+async def test_a_filing_next_to_an_unrepaired_erasure_is_pseudonymized_when_reclaimed(
+    world: World,
+) -> None:
+    """U's erasure failed after its Postgres step on a version before
+    v0.124.0 (``unrepaired_erasure``: raw id, ``postgres``, no marker) and
+    a filing of U's was left behind: the raw row is enough to know U was
+    erased, before the re-run repairs it."""
+    unrepaired = _row(
+        world.u,
+        world.a,
+        STATUS_FAILED,
+        requested_at=utcnow() - timedelta(hours=3),
+        started_at=utcnow() - timedelta(hours=2),
+        failure_reason="boom",
+        deleted_data_summary={"postgres": {"memories": 0}},
+    )
+    raced = _stale_pending(world.u)
+    async with world.maker() as s:
+        await s.execute(delete(User).where(User.user_id == world.u))
+        s.add_all([unrepaired, raced])
+        await s.commit()
+
+    async with world.maker() as db:
+        await AccountErasureService(db).sweep_pending_erasures()
+
+    row = await _request(world, raced.id)
+    assert row.status == STATUS_CANCELLED
+    assert (row.user_id, row.initiated_by, row.ip_address) == (
+        erasure_pseudonym(world.u),
+        erasure_pseudonym(world.u),
+        None,
+    )
+    row = await _request(world, unrepaired.id)
+    assert (row.user_id, row.status) == (world.u, STATUS_FAILED)

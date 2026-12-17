@@ -30,10 +30,12 @@ from models.memory import (
     EDGE_SOURCE_SLEEP_SUPERSEDE_APPLY,
     EDGE_TYPE_CONTRADICTS,
     EDGE_TYPE_RELATED_TO,
+    EDGE_TYPE_SUPERSEDES,
     Memory,
     NeuralMemoryEdge,
 )
 from models.schemas import ALSO_CURRENT_HINT, RecallRequest
+from repositories.neural_edge import NeuralEdgeRepository
 from services.memory_service import MemoryService
 from services.supersede_successor import ALSO_CURRENT_LIMIT, MAX_CHAIN_DEPTH, current_siblings
 from tests.integration.test_2427_supersede_acceptance_db import _declare as _declare_edge
@@ -44,6 +46,7 @@ from tests.integration.test_3210_supersede_siblings_db import (
     _supersede,
 )
 from tests.integration.test_identity_link_writes_db import _seed
+from utils.datetime import to_utc_iso
 
 
 async def _declare(db, owner, ws, ctx, src: UUID, dst: UUID, *, edge_type: str) -> None:
@@ -109,7 +112,8 @@ async def test_both_heads_name_each_other_and_nothing_changes(db_session):
     assert await _counts(db_session) == before
     # The serialized row carries the key; an unmarked row does not.
     dumped = rows[b].model_dump(mode="json")
-    assert dumped["also_current"] == {"memory_ids": [str(a2)], "hint": ALSO_CURRENT_HINT}
+    assert dumped["also_current"]["memory_ids"] == [str(a2)]
+    assert dumped["also_current"]["hint"] == ALSO_CURRENT_HINT
 
 
 @pytest.mark.asyncio
@@ -634,6 +638,64 @@ async def test_current_siblings_drops_known_ids_before_the_cap(db_session):
         == {}
     )
     assert await current_siblings(db_session, {}, filters=None, user_id=a.user_id) == {}
+
+
+# --------------------------------------------------------------------------
+# Which version to keep (#3228)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_each_named_version_carries_its_date(db_session):
+    # observed_at as stored when the memory has one, else created_at (UTC, Z).
+    a, _, ws, ctx, _x, a2, b = await _double_heads(db_session)
+    await db_session.execute(
+        update(Memory).where(Memory.id == b).values(details={"observed_at": "2026-12-16"})
+    )
+    await db_session.commit()
+    created_a2 = (
+        await db_session.execute(select(Memory.created_at).where(Memory.id == a2))
+    ).scalar_one()
+
+    rows = await _recall_rows(db_session, a.user_id, ws, ctx, [a2, b])
+
+    assert rows[a2].also_current.dates == ["2026-12-16"]
+    assert rows[b].also_current.dates == [to_utc_iso(created_a2)]
+    # The row's own date, read the same way, so a minimal row (no created_at)
+    # can still be compared with the others.
+    assert rows[a2].also_current.own_date == to_utc_iso(created_a2)
+    assert rows[b].also_current.own_date == "2026-12-16"
+    assert rows[b].model_dump(mode="json")["also_current"] == {
+        "memory_ids": [str(a2)],
+        "dates": [to_utc_iso(created_a2)],
+        "own_date": "2026-12-16",
+        "hint": ALSO_CURRENT_HINT,
+    }
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_wrong_edge_brings_both_versions_and_the_mark_back(db_session):
+    # The issue's failure: the edge points from the stale version to the one
+    # that holds now, so recall shows only the stale one, unmarked.
+    a, _, ws, ctx, x, a2, b = await _double_heads(db_session)
+    await _declare(db_session, a, ws, ctx, a2, b, edge_type=EDGE_TYPE_SUPERSEDES)
+    await db_session.commit()
+
+    rows = await _recall_rows(db_session, a.user_id, ws, ctx, [a2, b, x])
+    assert list(rows) == [a2]
+    assert _marks(rows) == {}
+
+    # delete_edge's repository call: both are current and marked again, so the
+    # client can link them the right way round.
+    deleted = await NeuralEdgeRepository(db_session).delete_edge(
+        user_id=a.user_id, src_id=a2, dst_id=b, workspace_id=str(ws.id), context_id=str(ctx.id)
+    )
+    await db_session.commit()
+    assert deleted
+
+    rows = await _recall_rows(db_session, a.user_id, ws, ctx, [a2, b, x])
+    assert list(rows) == [a2, b]
+    assert _marks(rows) == {a2: [b], b: [a2]}
 
 
 # --------------------------------------------------------------------------

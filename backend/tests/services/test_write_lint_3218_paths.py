@@ -156,3 +156,35 @@ class TestUpsert:
             user_id="test_user",
         )
         assert _codes(result) == [CODE]
+
+
+class TestStoredTurnUpdate:
+    """``update_memory`` on a stored turn gives no write lint (#3229, #3091).
+
+    A turn is not written for recall, so neither ``event_unresolved`` nor the
+    summary and tag hints apply, as the docs say; an ordinary memory with the
+    same fields gets them.
+    """
+
+    @staticmethod
+    def _unresolved(source: str | None) -> object:
+        memory = _stored_memory({"event_phrase": "yesterday"})
+        memory.summary = "hi"
+        memory.tags = []
+        if source is not None:
+            memory.source = source
+        return memory
+
+    @pytest.mark.asyncio
+    async def test_an_ordinary_memory_gets_the_hints(self, service):  # noqa: F811
+        result = await _update_in_place(service, self._unresolved(None), importance=0.9)
+        assert "event_unresolved" in _codes(result)
+        assert "no_tags" in _codes(result)
+
+    @pytest.mark.asyncio
+    async def test_a_stored_turn_gets_none(self, service):  # noqa: F811
+        from models.memory import TURN_SOURCE
+
+        result = await _update_in_place(service, self._unresolved(TURN_SOURCE), importance=0.9)
+        assert _codes(result) == []
+        assert result.event_phrase == "yesterday" and result.event_start is None

@@ -94,7 +94,8 @@ class TestDefinitions:
         # as a French one does.
         assert "For any other phrase, in any language (今度の土曜日" in topic
         assert "also pass event_start / event_end you computed from observed_at" in topic
-        assert "re-send its details with event_start / event_end through update_memory" in topic
+        assert "send event_start / event_end in details_patch through update_memory" in topic
+        assert "for no_observed_at send observed_at" in topic  # #3229
         assert "for an English or Japanese phrase do not compute" not in topic
         assert "computed from observed_at" in topic
         assert "no_observed_at" in topic and "unknown_phrase" in topic
@@ -137,6 +138,10 @@ class TestDefinitions:
         assert "for a phrase outside that list (or when unsure) send event_start / event_end" in (
             batch
         )
+        # "add no date" is about the summary; the pair goes in details. Saying
+        # which is which keeps the two sentences from contradicting each other.
+        assert "in the summary keep the phrase as stated and add no date" in batch
+        assert "send event_start / event_end in details" in batch
         resend = _definition("update_memory")["inputSchema"]["properties"]["details"]
         assert "event_direction" in resend["description"]
 

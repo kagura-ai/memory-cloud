@@ -115,10 +115,13 @@ def _add_also_current(item: dict[str, Any], r: Any) -> None:
     """
     also = getattr(r, "also_current", None)
     if also:
-        item["also_current"] = {
-            "memory_ids": [str(memory_id) for memory_id in also.memory_ids],
-            "hint": also.hint,
-        }
+        mark: dict[str, Any] = {"memory_ids": [str(m) for m in also.memory_ids]}
+        if also.dates is not None:
+            mark["dates"] = list(also.dates)  # #3228
+        if getattr(also, "own_date", None):
+            mark["own_date"] = also.own_date
+        mark["hint"] = also.hint
+        item["also_current"] = mark
 
 
 def _compact_recall_item(r: Any) -> dict[str, Any]:

@@ -4,7 +4,12 @@ The tool face of ``services.session_rollback``: authorization (context editor;
 a session is addressed only with its own principal, a context owner may name
 any), the dry-run plan, and the ``rollback_sleep_run``-shaped report —
 ``partial_rollback`` with per-item causes when an item failed, a refusal once
-the session's rollback is final.
+the session's rollback is final. Un-forgets the plan's memory limit has no
+room for are listed under ``blocked`` (#3223): nothing failed, the rollback is
+not finished, and a call after space was freed restores them. The reply is
+``status: "blocked"`` only once a further call cannot progress before that
+(``RollbackResult.waits_for_room``); while other work remains it is
+``in_progress``.
 
 Exactly one mode per call: ``session_id``, or ``since`` (+ ``until``) for the
 caller's own writes in a time window — for clients that have no session id
@@ -79,6 +84,63 @@ _PARTIAL_HELP = (
     "from the memory as it is then; nothing already reversed is reversed again). "
     "Quote the correlation_id when reporting a failure."
 )
+
+
+def _blocked(result: Any) -> dict[str, Any]:
+    """The ``blocked`` block of a reply (#3223); empty when nothing was blocked."""
+    from services.session_rollback import CAUSE_MEMORY_LIMIT
+
+    cap = result.memory_cap
+    if not result.blocked or cap is None:
+        return {}
+    return {
+        "blocked": {
+            "cause": CAUSE_MEMORY_LIMIT,
+            "count": result.blocked,
+            "current": cap["current"],
+            "limit": cap["limit"],
+            "remedies": cap["remedies"],
+        }
+    }
+
+
+def _blocked_help(
+    blocked: dict[str, Any], *, dry_run: bool, final: bool = True, window: bool = False
+) -> str:
+    """Why ``blocked`` items stay deleted and what to do.
+
+    ``final``: only freeing space lets a further call progress; otherwise the
+    next call still rolls back the rest and the help says so. ``window``: the
+    retry step names the same since and until, so the reply has one retry
+    step and never a "call again now" after "free space first".
+    """
+    from services.plan_headroom import memory_cap_help
+
+    n = blocked["count"]
+    noun = "memory" if n == 1 else "memories"
+    pronoun = "it" if n == 1 else "them"
+    usage = f"{blocked['current']}/{blocked['limit']}"
+    if dry_run:
+        # the forecast's count is from before the rollback: the planned
+        # un-forgets may still fit, so the workspace need not be at its limit
+        cause = (
+            f"would not be restored: the memory limit leaves no room for {pronoun} "
+            f"({usage} in use now, before the rollback)"
+        )
+    else:
+        verb = "was not restored" if n == 1 else "were not restored"
+        cause = f"{verb}: the workspace is at its memory limit ({usage})"
+    head = f"{n} forgotten {noun} {cause}. {memory_cap_help(None, blocked['remedies'])}"
+    if dry_run:
+        return f"{head} Until then a rollback leaves {pronoun} deleted."
+    again = "call rollback_session again" + (" with the same since and until" if window else "")
+    if not final:
+        return (
+            f"{head} {again[0].upper()}{again[1:]} to roll back the rest; a call after "
+            f"space was freed restores {pronoun}."
+        )
+    tail = "does not restore it" if n == 1 else "restores none of them"
+    return f"{head} Then {again}; calling before that {tail}."
 
 
 @dataclass(frozen=True)
@@ -376,37 +438,68 @@ async def handle_rollback_session(
         listing: dict[str, Any] = {"items": items}
         if len(items) < len(result.items):
             listing["items_truncated"] = True
+        blocked = _blocked(result)
+        # A failed item is retried by the next call, so a partial reply is
+        # never final.
+        final = result.waits_for_room and not failed
+        blocked_help = (
+            _blocked_help(
+                blocked["blocked"], dry_run=dry_run, final=final, window=since is not None
+            )
+            if blocked
+            else None
+        )
         if dry_run:
+            dry_help = " ".join(
+                h for h in (blocked_help, _DRY_RUN_WINDOW_HELP if since is not None else None) if h
+            )
             return _success_response(
                 status="dry_run",
                 dry_run=True,
                 plan=plan_counts(result.items),
                 **listing,
+                **blocked,
                 **common,
-                **({"help": _DRY_RUN_WINDOW_HELP} if since is not None else {}),
+                **({"help": dry_help} if dry_help else {}),
             )
+        # The blocked help carries the retry step itself (with the window).
+        continue_help = f" {_CONTINUE_HELP}" if since is not None and not blocked_help else ""
         if failed:
             return _error_response(
                 "partial_rollback",
                 f"Rollback finished this call with {len(result.errors)} failed item(s); "
                 "summary shows what was reversed.",
                 help=f"{_PARTIAL_HELP} {result.remaining} event(s) remain."
-                + (f" {_CONTINUE_HELP}" if since is not None else ""),
+                + (f" {blocked_help}" if blocked_help else "")
+                + continue_help,
                 retryable=True,
                 rollback_status=result.status,
                 summary=result.summary,
                 totals=result.totals,
+                **blocked,
                 **({"correlation_id": result.correlation_id} if result.correlation_id else {}),
                 **common,
             )
+        if blocked_help:
+            help_text: str | None = blocked_help
+        else:
+            help_text = _CONTINUE_HELP if since is not None and result.remaining else None
+        if blocked_help and final:
+            # Not ``in_progress``: a client loops on that, and calling again
+            # before space is freed handles nothing. While other work remains
+            # the reply is ``in_progress`` with the ``blocked`` block.
+            status = "blocked"
+        else:
+            status = "in_progress" if result.remaining else "rolled_back"
         return _success_response(
-            status="in_progress" if result.remaining else "rolled_back",
+            status=status,
             dry_run=False,
             rollback_status=result.status,
             summary=result.summary,
             totals=result.totals,
+            **blocked,
             **common,
-            **({"help": _CONTINUE_HELP} if since is not None and result.remaining else {}),
+            **({"help": help_text} if help_text else {}),
         )
 
     return _error_response("db_error", "Database unavailable.")

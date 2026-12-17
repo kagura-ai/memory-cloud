@@ -17,7 +17,11 @@ from uuid import uuid4
 
 import pytest
 
-from models.schemas import SUMMARY_LONG_THRESHOLD, SUMMARY_SHORT_THRESHOLD
+from models.schemas import (
+    SUMMARY_LONG_THRESHOLD,
+    SUMMARY_SHORT_THRESHOLD,
+    SUMMARY_SHORT_THRESHOLD_CJK,
+)
 from services.tag_resolution import clear_vocabulary_cache
 from services.write_lint import MAX_HINTS, lint_write
 
@@ -153,30 +157,54 @@ class TestCjkSummaryLength:
 
     @pytest.mark.asyncio
     async def test_japanese_at_the_threshold_is_not_short(self):
-        assert "summary_short" not in _codes(await _lint(summary="あ" * 25))
+        # #3227: a mostly-CJK summary has its own, lower floor (20 characters).
+        assert SUMMARY_SHORT_THRESHOLD_CJK == 40
+        assert "summary_short" not in _codes(await _lint(summary="あ" * 20))
+
+    @pytest.mark.asyncio
+    async def test_a_complete_24_character_japanese_sentence_is_not_short(self):
+        # The #3227 report: place, day and what was done, weighted 44.
+        summary = "牧場の柵を、おととい直した（試し：日本語の日付）"
+        assert len(summary) == 24
+        assert "summary_short" not in _codes(await _lint(summary=summary))
 
     @pytest.mark.asyncio
     async def test_japanese_just_below_the_threshold_is_short_and_says_how_it_counted(self):
-        hints = await _lint(summary="あ" * 24)
+        hints = await _lint(summary="あ" * 19)
         hint = next(h.hint for h in hints if h.code == "summary_short")
-        assert "24 chars" in hint
-        assert "48" in hint
+        assert "19 chars" in hint
+        assert "38" in hint
         assert "each CJK character counted as two" in hint
-        assert str(SUMMARY_SHORT_THRESHOLD) in hint
+        assert f"under {SUMMARY_SHORT_THRESHOLD_CJK} " in hint
 
     @pytest.mark.asyncio
-    async def test_mixed_text_counts_each_character_by_its_own_weight(self):
-        # 20 kanji (40) + 10 ASCII letters (10) = 50: at the threshold.
-        assert "summary_short" not in _codes(await _lint(summary="漢" * 20 + "a" * 10))
-        # 20 kanji (40) + 9 ASCII letters (9) = 49: one under.
-        assert "summary_short" in _codes(await _lint(summary="漢" * 20 + "a" * 9))
+    async def test_mostly_cjk_text_counts_each_character_by_its_own_weight(self):
+        # 15 kanji (30) + 10 ASCII letters (10) = 40, CJK 15 of 25: at the CJK floor.
+        assert "summary_short" not in _codes(await _lint(summary="漢" * 15 + "a" * 10))
+        # 15 kanji (30) + 9 ASCII letters (9) = 39: one under.
+        assert "summary_short" in _codes(await _lint(summary="漢" * 15 + "a" * 9))
+
+    @pytest.mark.asyncio
+    async def test_a_summary_under_half_cjk_keeps_the_latin_floor(self):
+        # 10 kanji (20) + 25 ASCII letters (25) = 45, CJK 10 of 35: the 50 floor applies.
+        hints = await _lint(summary="漢" * 10 + "a" * 25)
+        hint = next(h.hint for h in hints if h.code == "summary_short")
+        assert f"under {SUMMARY_SHORT_THRESHOLD} " in hint
+        assert "summary_short" not in _codes(await _lint(summary="漢" * 10 + "a" * 30))
+
+    @pytest.mark.asyncio
+    async def test_spaces_do_not_decide_whether_a_summary_is_mostly_cjk(self):
+        # 12 kanji, 12 ASCII letters and 7 spaces weigh 43: half the non-space
+        # characters are CJK, so the CJK floor (40) applies, not 50.
+        summary = " ".join(["漢漢漢", "abc"] * 4)
+        assert "summary_short" not in _codes(await _lint(summary=summary))
 
     @pytest.mark.asyncio
     async def test_full_width_digits_and_punctuation_count_once(self):
-        # 20 kana (40) + 9 full-width digits / punctuation (9) = 49: short.
-        summary = "あ" * 20 + "１２３４５、。！？"
+        # 15 kana (30) + 9 full-width digits / punctuation (9) = 39: short.
+        summary = "あ" * 15 + "１２３４５、。！？"
         assert "summary_short" in _codes(await _lint(summary=summary))
-        # One more full-width digit reaches 50.
+        # One more full-width digit reaches 40.
         assert "summary_short" not in _codes(await _lint(summary=summary + "６"))
 
     @pytest.mark.asyncio
@@ -1421,3 +1449,90 @@ class TestSupersedesShorter:
 
         for text in ("plain words", "日本語のサマリー", "mixed 日本"):
             assert _summary_length(text)[0] == text_weight(text)
+
+
+# ------------------------------------------------------------ #3229 event_unresolved
+
+SHEARING = "The sheep shearing at the farm is planned for a Saturday this month."
+
+
+async def _unresolved_lint(details, *, turn_kind="ordinary", tags=None):
+    hints = await lint_write(
+        _db_with_vocabulary({"auth": 12}),
+        workspace_id=WS,
+        context_id=CTX,
+        user_id=USER,
+        summary=SHEARING,
+        tags=tags if tags is not None else ["auth"],
+        details=details,
+        turn_kind=turn_kind,
+    )
+    return [h for h in hints if h.code == "event_unresolved"]
+
+
+class TestEventUnresolved:
+    """#3229: the next step next to ``event_unresolved``, as a lint entry."""
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_phrase_says_to_send_the_days_in_details_patch(self):
+        (hint,) = await _unresolved_lint(
+            {"observed_at": "2026-12-17", "event_phrase": "今度の土曜日"}
+        )
+        assert hint.subject == "今度の土曜日"
+        assert "event_unresolved: unknown_phrase" in hint.hint
+        assert "event_start / event_end (YYYY-MM-DD) in details_patch" in hint.hint
+        # How details must be sent so nothing else is lost.
+        assert "details_patch merges; details replaces every key" in hint.hint
+        assert "update_memory()" in hint.hint
+
+    @pytest.mark.asyncio
+    async def test_no_observed_at_says_to_send_observed_at(self):
+        (hint,) = await _unresolved_lint({"event_phrase": "yesterday"})
+        assert hint.subject == "yesterday"
+        assert "event_unresolved: no_observed_at" in hint.hint
+        assert "Send observed_at" in hint.hint
+        assert "details_patch merges; details replaces every key" in hint.hint
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "details",
+        [
+            None,
+            {},
+            {"observed_at": "2024-03-11"},
+            {
+                "observed_at": "2024-03-11",
+                "event_phrase": "last weekend",
+                "event_start": "2024-03-09",
+                "event_end": "2024-03-10",
+            },
+            # An explicit pair kept next to an unresolved phrase: dated, silent.
+            {
+                "observed_at": "2026-12-17",
+                "event_phrase": "今度の土曜日",
+                "event_start": "2026-12-19",
+                "event_end": "2026-12-19",
+            },
+            {"event_start": "2024-03-09"},
+        ],
+    )
+    async def test_silent_when_the_memory_has_its_days_or_no_phrase(self, details):
+        assert await _unresolved_lint(details) == []
+
+    @pytest.mark.asyncio
+    async def test_a_stored_turn_gets_none(self):
+        assert await _unresolved_lint({"event_phrase": "yesterday"}, turn_kind="turn") == []
+
+    @pytest.mark.asyncio
+    async def test_it_comes_before_the_tag_hints_so_the_cap_cannot_cut_it(self):
+        hints = await lint_write(
+            _db_with_vocabulary({f"tag{i}": 5 for i in range(10)}),
+            workspace_id=WS,
+            context_id=CTX,
+            user_id=USER,
+            summary="short",
+            tags=[f"Tag{i}" for i in range(10)],
+            details={"event_phrase": "yesterday"},
+        )
+        assert len(hints) == MAX_HINTS
+        assert "event_unresolved" in [h.code for h in hints]

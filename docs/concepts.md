@@ -197,8 +197,9 @@ version (the truth is gone) or keep returning it (the truth is buried). Since
   an edge, so it is marked, never folded. When two memories both supersede
   one fact and neither is superseded (the fact was replaced twice), recall
   marks each with `also_current`, naming the other; a `supersedes` edge
-  between them retires the stale one, and a declared `related_to` says both
-  are right and ends the mark (#3217).
+  between them retires the stale one (its source is the version that holds
+  now, usually the later `observed_at`; deleting the edge undoes it), and a
+  declared `related_to` says both are right and ends the mark (#3217, #3228).
 - **`contradicts`** — two memories disagree and neither is known to be
   current. Contradiction **never hides** either side: both surface in recall
   annotated with the opposing memory ids. Resolving a contradiction is an

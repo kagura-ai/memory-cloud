@@ -2722,6 +2722,8 @@ class MemoryService:
                 checked_tags=lint_checked_tags,
                 content=memory.content,
                 details=memory.details,  # #2752: event_date_mismatch
+                # A stored turn is not written for recall: no hints (#3091, #3229).
+                turn_kind="turn" if memory.source == TURN_SOURCE else "ordinary",
             ),
         )
 
@@ -6975,8 +6977,10 @@ class MemoryService:
                 page_memories.values(), supersede_candidates, user_id, filters=filters
             )
         fold_map = fold_map or {}
+        also_current_dates: dict[UUID, str] = {}
         also_current = await self._recall_also_current(
             page_memories.values(),
+            dates=also_current_dates,
             superseding=superseding if supersede_acceptance else None,
             shadow_map=shadow_map,
             contradiction_map=contradiction_map,
@@ -7058,7 +7062,15 @@ class MemoryService:
                     ),
                     # #3217: other heads of a fact this memory replaced.
                     also_current=(
-                        AlsoCurrent(memory_ids=heads)
+                        AlsoCurrent(
+                            memory_ids=heads,
+                            # #3228: each one's date, in the same order.
+                            dates=[also_current_dates.get(h, "") for h in heads],
+                            own_date=(
+                                observed_at_from_details(memory.details)
+                                or to_utc_iso(memory.created_at)
+                            ),
+                        )
                         if (heads := also_current.get(memory.id))
                         else None
                     ),
@@ -7081,6 +7093,7 @@ class MemoryService:
         supersede_candidates: Mapping[UUID, SupersedeCandidate],
         filters: Mapping[str, Any] | None,
         user_id: str,
+        dates: dict[UUID, str] | None = None,
     ) -> dict[UUID, list[UUID]]:
         """#3217: per shipped row, the other current versions of a fact it replaced.
 
@@ -7112,7 +7125,7 @@ class MemoryService:
         try:
             async with self.db.begin_nested():
                 return await supersede_successor.current_siblings(
-                    self.db, rows, filters=filters, user_id=user_id, known=known
+                    self.db, rows, filters=filters, user_id=user_id, known=known, dates=dates
                 )
         except Exception as exc:
             logger.warning(
@@ -9869,10 +9882,7 @@ class MemoryService:
             provenance=current_provenance(),
             at=utcnow(),
         )
-        memory.embedding_status = "pending"
-        memory.embedding_retry_count = 0
-        memory.embedding_error = None
-        await self.db.flush()
+        await self.db.flush()  # unforget_row left the row ``pending``
         response = self._restore_response(memory, restored=True)
         await self.db.commit()
         logger.info("memory_restored", memory_id=str(memory_id), user_id=user_id)

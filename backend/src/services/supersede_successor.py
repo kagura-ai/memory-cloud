@@ -24,7 +24,7 @@ from collections.abc import Collection, Mapping
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import CTE, Integer, Select, and_, func, literal, select, true
+from sqlalchemy import CTE, Integer, Select, String, and_, func, literal, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.memory import (
@@ -35,6 +35,8 @@ from models.memory import (
     NeuralMemoryEdge,
 )
 from services.supersede_dismissal import WILDCARD_TARGET, dismissed_entry
+from utils.datetime import to_utc_iso
+from utils.observed_at import observed_at_from_details
 
 # Hops walked from a target before the head is reported unknown. A chain of
 # real updates is a handful long; the bound only stops a pathological graph.
@@ -297,6 +299,7 @@ async def current_siblings(
     filters: Mapping[str, Any] | None,
     user_id: str,
     known: Mapping[UUID, Collection[UUID]] | None = None,
+    dates: dict[UUID, str] | None = None,
 ) -> dict[UUID, list[UUID]]:
     """Per recall row, the other memories that also read as current (#3217).
 
@@ -320,6 +323,10 @@ async def current_siblings(
     one is dropped with no substitute. ``known`` holds, per row, ids the row
     names already (its suggestion, ``contradicts``, ``folded``); they are
     dropped before the cap of :data:`ALSO_CURRENT_LIMIT`, newest first.
+
+    ``dates``, when given, receives each named memory's date (#3228): its
+    ``observed_at`` as stored, else its ``created_at`` (UTC, ``Z``), read in
+    the same statement, so the client can tell which version holds now.
 
     One statement for the page, plus the binding's own read for an
     agent-bound key when there is a head to name. Nothing is written.
@@ -377,6 +384,7 @@ async def current_siblings(
             edges.c.depth,
             Memory.id,
             Memory.created_at,
+            Memory.details.op("->>", return_type=String)("observed_at").label("observed_at"),
             Memory.workspace_id,
             Memory.context_id,
             Memory.type,
@@ -472,4 +480,11 @@ async def current_siblings(
         )[:ALSO_CURRENT_LIMIT]
         if visible:
             siblings[root] = visible
+            if dates is not None:
+                for m in visible:
+                    dates[m] = (
+                        observed_at_from_details({"observed_at": node[m].observed_at})
+                        or to_utc_iso(node[m].created_at)
+                        or ""
+                    )
     return siblings

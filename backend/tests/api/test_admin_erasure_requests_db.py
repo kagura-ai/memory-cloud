@@ -307,6 +307,59 @@ async def test_a_complete_request_is_found_by_its_pseudonym_only(world: World) -
     world.assert_no_token(by_pseudonym)
 
 
+async def test_earlier_requests_of_an_erased_subject_are_found_by_its_pseudonym_only(
+    world: World,
+) -> None:
+    """#3222: once the subject is erased, its cancelled request and one that
+    failed before its Postgres step store the pseudonym too (with the salt
+    stamp): the filter finds them by it only, and ``failure_kind`` and
+    ``retry`` read as before."""
+    raw = "local:" + _token()
+    pseudonym = erasure_pseudonym(raw)
+    admin_id = "admin-" + _token()
+    stamp = {"pseudonym_salt": world.token()}
+    cancelled = await world.seed(
+        "cancelled",
+        minutes=1,
+        user_id=pseudonym,
+        initiated_by=pseudonym,
+        is_self_service=True,
+        reason_code="self_service",
+        cancelled_at=FAR + timedelta(minutes=30),
+        failure_reason=None,
+        deleted_data_summary=stamp,
+        ip_address=None,
+        user_agent=None,
+    )
+    failed = await world.seed(
+        "failed",
+        user_id=pseudonym,
+        initiated_by=admin_id,
+        failure_reason="vector_store_unavailable after 4 attempts: " + world.token(),
+        deleted_data_summary={"retry": {"attempts": 4, "step": "vector_store"}, **stamp},
+        ip_address=None,
+        user_agent=None,
+    )
+    by_raw = await world.get(f"?user_id={raw}")
+    assert by_raw.status_code == 200, by_raw.text
+    assert by_raw.json()["total"] == 0
+    by_pseudonym = await world.get(f"?user_id={pseudonym}")
+    assert by_pseudonym.status_code == 200, by_pseudonym.text
+    items = by_pseudonym.json()["items"]
+    assert [
+        (i["request_id"], i["user_id"], i["initiated_by"], i["status"], i["failure_kind"])
+        for i in items
+    ] == [
+        (str(cancelled["id"]), pseudonym, pseudonym, "cancelled", None),
+        (str(failed["id"]), pseudonym, admin_id, "failed", "vector_store_unavailable"),
+    ]
+    assert items[0]["retry"] is None
+    assert (items[1]["retry"]["attempts"], items[1]["retry"]["step"]) == (4, "vector_store")
+    assert items[0]["cancelled_at"] == "2096-01-01T00:30:00Z"
+    assert raw not in by_pseudonym.text
+    world.assert_no_token(by_pseudonym)
+
+
 async def test_a_rescheduled_request_shows_its_schedule_and_retry_block(world: World) -> None:
     # What ERASURE-007 leaves: cooling_off, the next run, the service's retry block
     block = account_erasure_service._retry_block(1, "ResponseHandlingException")

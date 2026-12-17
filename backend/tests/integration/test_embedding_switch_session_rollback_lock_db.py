@@ -1,12 +1,12 @@
 """A session rollback and the embedding switch share the point-writer lock (#2157).
 
-1. ``rollback_session`` un-forgets two memories; the first item's re-embed
-   fails and its SAVEPOINT is rolled back. The switch, started in the gap
+1. ``rollback_session`` un-forgets two memories; the first item fails after
+   its UPDATE and its SAVEPOINT is rolled back. The switch, started in the gap
    before the second item writes, must wait: the rollback took the lock in the
    outer transaction, so the failed item's ``ROLLBACK TO SAVEPOINT`` did not
-   release it, and the second item restores under the route it resolved once.
-   After the rollback commits, the switch flips the route and re-queues the
-   restored row.
+   release it. After the rollback commits, the switch flips the route; the
+   restored row is ``pending`` and embeds after the commit (#3223), under the
+   route then served.
 2. A shared holder keeps the switch out: with a short wait the switch is
    refused through ``wait_for_point_writers``'s ``lock_timeout`` path, the
    route is unchanged, and the same session can run the switch afterwards.
@@ -24,11 +24,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from db.point_writer_lock import hold_point_writer_lock
-from db.qdrant import get_collection_name
 from models.auth import Context, User, Workspace, WorkspaceMember, WorkspaceRole
 from models.config import ContextSearchConfig
 from models.memory import Memory, MemoryRevision, MemorySessionRollback
@@ -223,7 +222,6 @@ async def test_switch_waits_for_a_session_rollback_whose_first_item_failed(
     first_id = uuid4()
     second_id = uuid4()
     requeue_since = utcnow() - timedelta(seconds=1)
-    restored_collection: list[str] = []
     gap_reached = asyncio.Event()
     release_gap = asyncio.Event()
     rollback_task: asyncio.Task[sr.RollbackResult] | None = None
@@ -231,22 +229,13 @@ async def test_switch_waits_for_a_session_rollback_whose_first_item_failed(
 
     rollback_db = maker()
 
-    async def fake_reembed(
-        memory: Memory,
-        user_id: str,
-        embedding_svc: object,
-        workspace_id: str,
-        context_id: str,
-        collection_name: str,
-        *,
-        db: AsyncSession,
-    ) -> None:
+    real_record = sr.record_revision
+
+    def failing_record(db: AsyncSession, memory: Memory, **kwargs: Any) -> None:
+        # After the un-forget UPDATE, inside the item's SAVEPOINT.
         if memory.id == second_id:
-            raise ConnectionError("vector store down")
-        restored_collection.append(collection_name)
-        await db.execute(
-            update(Memory).where(Memory.id == memory.id).values(embedding_status="success")
-        )
+            raise ConnectionError("database hiccup")
+        real_record(db, memory, **kwargs)
 
     original_restore = sr._Executor._restore
 
@@ -273,7 +262,7 @@ async def test_switch_waits_for_a_session_rollback_whose_first_item_failed(
                 AsyncMock(return_value=True),
             ),
             patch("services.embedding_service.EmbeddingService", MagicMock()),
-            patch("services.sleep.undo.re_embed_memory_to_qdrant", new=fake_reembed),
+            patch.object(sr, "record_revision", failing_record),
             patch.object(sr._Executor, "_restore", paused_restore),
             patch.object(migration, "POINT_WRITER_WAIT_SECONDS", 6.0),
             patch.object(migration, "delete_points_from_qdrant", new=AsyncMock()),
@@ -313,13 +302,13 @@ async def test_switch_waits_for_a_session_rollback_whose_first_item_failed(
         assert result.summary["failed"] == 1
         assert result.summary["restored"] == 1
         assert len(result.errors) == 1 and str(second_id) in result.errors[0]
-        assert restored_collection == [get_collection_name(OLD_MODEL, OLD_DIMENSIONS)]
-        assert switch_result.requeued == 1
+        assert switch_result is not None
         assert await _config_model(maker, context_id) == NEW_MODEL
         first = await _memory(maker, first_id)
         assert first.deleted_at is None
-        # The switch re-queued the row restored under the old route.
+        # Embedded after the commit, under the route served then.
         assert first.embedding_status == "pending"
+        assert result.reembed_ids == [first_id]
         second = await _memory(maker, second_id)
         assert second.deleted_at is not None
         assert second.deleted_by == owner

@@ -553,6 +553,36 @@ def test_pseudonymized_request_initiators_are_reported_and_counted(capsys):
     assert cli._summary(plan).endswith(", 2 erasure request initiator(s) pseudonymized")
 
 
+def test_pseudonymized_earlier_erasure_requests_are_reported_and_counted(capsys):
+    """#3222: the subject's own cancelled / failed-before-commit requests
+    get its pseudonym; counted on the request that drives the subject's
+    sweep, never an id."""
+
+    def result(dry_run: bool) -> cli.ReprocessResult:
+        r = cli.ReprocessResult(dry_run=dry_run, scanned=1)
+        r.changed.append(
+            cli.RequestChange(
+                request_id=REQUEST_ID,
+                completed_at=None,
+                details_restored=0,
+                details_restored_unavailable=0,
+                details_stripped=0,
+                scrub_marked=0,
+                earlier_erasure_requests_pseudonymized=3,
+            )
+        )
+        return r
+
+    plan = result(True)
+    assert plan.changes == 3
+    cli._print_plan(plan)
+    cli._print_applied(result(False))
+    out = capsys.readouterr().out
+    assert f"would pseudonymize earlier erasure requests  {REQUEST_ID}  3 row(s)\n" in out
+    assert f"pseudonymized earlier erasure requests  {REQUEST_ID}  3 row(s)\n" in out
+    assert cli._summary(plan).endswith(", 3 earlier erasure request(s) pseudonymized")
+
+
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_the_request_rows_come_after_the_audit_rows(dry_run):
     """#3214: the live erasure locks its request rows after the audit rows;
@@ -562,6 +592,7 @@ def test_the_request_rows_come_after_the_audit_rows(dry_run):
     audit row a live erasure holds."""
     from services.erasure_details import (
         EmailHoldings,
+        RequestRowCounts,
         RestoreReport,
         StripCounts,
         SubjectDetailsErasure,
@@ -589,7 +620,11 @@ def test_the_request_rows_come_after_the_audit_rows(dry_run):
         patch.object(
             cli, "pseudonymize_erasure_audit_initiator", lambda *a, **k: step("audit", set())
         ),
-        patch.object(cli, "pseudonymize_request_initiator", lambda *a, **k: step("requests", 1)),
+        patch.object(
+            cli,
+            "pseudonymize_request_initiator",
+            lambda *a, **k: step("requests", RequestRowCounts(1, 2)),
+        ),
         patch.object(cli, "_repair", lambda *a, **k: step("repair", True)),
         patch.object(cli, "_email_pseudonym", AsyncMock(return_value="e" * 64)),
         patch.object(cli, "sync_restored_payloads", AsyncMock()),
@@ -614,6 +649,7 @@ def test_the_request_rows_come_after_the_audit_rows(dry_run):
     assert order[0] == "details"
     assert order[last_audit + 1 :] == (["requests"] if dry_run else ["requests", "repair"])
     assert change.erasure_request_initiators_pseudonymized == 1
+    assert change.earlier_erasure_requests_pseudonymized == 2
 
 
 def test_reverted_and_ambiguous_details_keys_are_counted_never_named(capsys):

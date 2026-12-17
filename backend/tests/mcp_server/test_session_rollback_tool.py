@@ -158,7 +158,14 @@ async def test_dry_run_lists_the_plan_and_commits_nothing():
     )
     payload, db = await _call({"session_id": "s"}, result=result)
     assert payload["status"] == "dry_run" and payload["dry_run"] is True
-    assert payload["plan"] == {"forget": 1, "restore": 0, "unforget": 0, "skip": 1}
+    assert payload["plan"] == {
+        "forget": 1,
+        "restore": 0,
+        "unforget": 0,
+        "skip": 1,
+        "blocked": 0,
+    }
+    assert "blocked" not in payload and "help" not in payload
     assert payload["items"][0] == {"memory_id": str(mid), "kind": "created", "action": "forget"}
     assert payload["items"][1]["cause"] == "modified_since"
     db.commit.assert_not_awaited()
@@ -531,3 +538,156 @@ async def test_a_window_covers_the_link_set_under_one_lock():
     assert db.window_lock.await_args.args[2] == principal
     assert db.unfinished.await_args.args[2] == principal
     db.linked.assert_awaited_once()
+
+
+# ------------------------------------------------- the memory limit (#3223)
+
+_CAP = {"current": 3, "limit": 3, "remedies": ["cleanup", "upgrade"]}
+
+
+def _blocked_result(
+    *, errors: list[str] | None = None, events: int = 0, remaining: int = 2
+) -> sr.RollbackResult:
+    errors = errors or []
+    return sr.RollbackResult(
+        dry_run=False,
+        items=[],
+        events=events,
+        remaining=remaining,
+        rollback_id=9,
+        status="partial" if errors else "in_progress",
+        summary={"restored": 0, "blocked": 2, "blocked_items": [], "errors": errors},
+        totals={"restored": 0, "calls": 1},
+        errors=errors,
+        correlation_id="cid" if errors else None,
+        blocked=2,
+        blocked_events=2,
+        memory_cap=_CAP,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_rollback_says_why_and_is_not_in_progress():
+    payload, db = await _call({"session_id": "s", "dry_run": False}, result=_blocked_result())
+    # Not in_progress: a client loops on that, and a call before space is
+    # freed restores nothing.
+    assert payload["status"] == "blocked"
+    assert payload["rollback_status"] == "in_progress"
+    assert payload["blocked"] == {
+        "cause": "memory_limit",
+        "count": 2,
+        "current": 3,
+        "limit": 3,
+        "remedies": ["cleanup", "upgrade"],
+    }
+    assert payload["help"].startswith(
+        "2 forgotten memories were not restored: the workspace is at its memory limit (3/3)."
+    )
+    assert "upgrade the plan" in payload["help"]
+    assert payload["help"].endswith(
+        "Then call rollback_session again; calling before that restores none of them."
+    )
+    db.commit.assert_awaited_once()
+    db.finish.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_blocked_window_rollback_names_the_window_in_its_one_retry_step():
+    """A final blocked reply in window mode does not end with "call again now"
+    (#3223): the same since and until belong to the retry after freeing space."""
+    payload, _ = await _call({"since": HOUR_AGO, "dry_run": False}, result=_blocked_result())
+    assert payload["status"] == "blocked"
+    assert payload["help"].endswith(
+        "Then call rollback_session again with the same since and until; calling "
+        "before that restores none of them."
+    )
+    assert tool._CONTINUE_HELP not in payload["help"]
+    assert payload["help"].count("call rollback_session again") == 1
+
+
+@pytest.mark.asyncio
+async def test_blocked_when_only_the_blocked_items_remain_after_progress():
+    payload, _ = await _call(
+        {"session_id": "s", "dry_run": False}, result=_blocked_result(events=5, remaining=2)
+    )
+    assert payload["status"] == "blocked"
+    assert payload["help"].endswith("restores none of them.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [{"session_id": "s"}, {"since": HOUR_AGO}])
+async def test_blocked_items_with_other_work_left_answer_in_progress(args):
+    """Events beyond the blocked ones remain (a stored turn or skips behind the
+    event cap): the next call still makes progress, so a client must not stop."""
+    payload, _ = await _call(
+        {**args, "dry_run": False}, result=_blocked_result(events=5, remaining=7)
+    )
+    assert payload["status"] == "in_progress"
+    assert payload["remaining"] == 7
+    assert payload["blocked"]["count"] == 2
+    assert payload["help"].startswith(
+        "2 forgotten memories were not restored: the workspace is at its memory limit (3/3)."
+    )
+    assert "restores none" not in payload["help"]
+    window = " with the same since and until" if "since" in args else ""
+    assert f"Call rollback_session again{window} to roll back the rest" in payload["help"]
+    assert tool._CONTINUE_HELP not in payload["help"]  # one retry step, not two
+
+
+@pytest.mark.asyncio
+async def test_blocked_and_failed_items_answer_partial_rollback_with_the_block():
+    payload, _ = await _call(
+        {"session_id": "s", "dry_run": False},
+        result=_blocked_result(errors=["Memory x (restore) failed: internal_error"]),
+    )
+    assert payload["error"] == "partial_rollback"
+    assert payload["blocked"]["count"] == 2
+    assert "were not restored" in payload["help"] and "retry the failed items" in payload["help"]
+    # The failed items are retried by the next call: it is not a dead end.
+    assert "restores none" not in payload["help"]
+
+
+@pytest.mark.asyncio
+async def test_a_partial_window_rollback_with_blocked_items_gives_the_window_once():
+    payload, _ = await _call(
+        {"since": HOUR_AGO, "dry_run": False},
+        result=_blocked_result(errors=["Memory x (restore) failed: internal_error"]),
+    )
+    assert payload["error"] == "partial_rollback"
+    assert "again with the same since and until to roll back the rest" in payload["help"]
+    assert tool._CONTINUE_HELP not in payload["help"]
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_shows_the_items_that_would_be_blocked():
+    blocked = sr.PlanItem(
+        uuid.uuid4(), "forgotten", sr.ACTION_BLOCKED, cause="memory_limit", event_ids=(2,)
+    )
+    result = sr.RollbackResult(
+        dry_run=True,
+        items=[sr.PlanItem(uuid.uuid4(), "forgotten", sr.ACTION_UNFORGET, event_ids=(1,)), blocked],
+        events=1,
+        remaining=1,
+        blocked=1,
+        memory_cap={"current": 2, "limit": 3, "remedies": ["cleanup"]},
+    )
+    payload, _ = await _call({"session_id": "s"}, result=result)
+    assert payload["status"] == "dry_run"
+    assert payload["plan"]["blocked"] == 1 and payload["plan"]["unforget"] == 1
+    assert payload["items"][1] == {
+        "memory_id": str(blocked.memory_id),
+        "kind": "forgotten",
+        "action": "blocked",
+        "cause": "memory_limit",
+    }
+    assert payload["blocked"]["count"] == 1
+    assert payload["help"].startswith(
+        "1 forgotten memory would not be restored: the memory limit leaves no room for it "
+        "(2/3 in use now, before the rollback)."
+    )
+    # a dry run's count is from before the rollback: never "at its limit"
+    assert "at its memory limit" not in payload["help"]
+
+    window, _ = await _call({"since": HOUR_AGO}, result=result)
+    assert window["help"].startswith("1 forgotten memory would not be restored")
+    assert window["help"].endswith(tool._DRY_RUN_WINDOW_HELP)

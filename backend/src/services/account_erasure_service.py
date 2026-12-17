@@ -200,6 +200,7 @@ from services.erasure_details import (
     payload_counts,
     pseudonym_salt_note,
     pseudonymize_audit_trail,
+    pseudonymize_reclaimed_requests,
     pseudonymize_request_initiator,
     pseudonymize_revision_actor,
     pseudonymized_request_values,
@@ -1300,7 +1301,12 @@ class AccountErasureService:
           future erasure requests via the partial unique index. Marked
           ``cancelled`` in a single UPDATE before the main sweep — no
           per-row execution needed since these rows have nothing to
-          delete (they never reached cooling_off).
+          delete (they never reached cooling_off). A row whose subject is
+          erased (a self-service filing that raced the erasure: it loaded the
+          user before the Postgres commit and inserted after ``_finalize``)
+          is pseudonymized in the same transaction (#3222 review,
+          ``pseudonymize_reclaimed_requests``); the erasure itself left it,
+          being open then.
 
         Uses ``FOR UPDATE SKIP LOCKED`` so multiple scheduler workers (if
         we ever scale horizontally) won't double-execute the same row.
@@ -1321,21 +1327,27 @@ class AccountErasureService:
         # grace so we don't race a user who just clicked confirm but
         # whose Redis SETEX is in flight.
         pending_token_expired_cutoff = now - timedelta(hours=1, minutes=5)
-        stale_pending_result = cast(
-            CursorResult[Any],
-            await self.db.execute(
+        reclaimed = [
+            (row.id, row.user_id)
+            for row in await self.db.execute(
                 update(ErasureRequest)
                 .where(
                     (ErasureRequest.status == STATUS_PENDING)
                     & (ErasureRequest.requested_at <= pending_token_expired_cutoff)
                 )
                 .values(status=STATUS_CANCELLED, cancelled_at=now)
-            ),
-        )
-        if (stale_pending_result.rowcount or 0) > 0:
+                .returning(ErasureRequest.id, ErasureRequest.user_id)
+            )
+        ]
+        if reclaimed:
+            # #3222 review: a filing that raced its subject's erasure was
+            # open when the erasure rewrote the closed rows; nothing else
+            # pseudonymizes it, so it is done here, in the same transaction
+            pseudonymized = await pseudonymize_reclaimed_requests(self.db, reclaimed)
             logger.info(
                 "erasure_sweep_pending_reclaimed",
-                count=stale_pending_result.rowcount,
+                count=len(reclaimed),
+                pseudonymized=pseudonymized,
                 reason="token_expired_no_confirm",
             )
             await self.db.commit()
@@ -3014,8 +3026,14 @@ class AccountErasureService:
         # id-ordered statement (two admins erasing each other never hold one
         # row each; their Postgres steps are serialized by the identity-link
         # lock as well), and the re-run takes them after its audit rows too.
-        # Also without a request.
-        counts["erasure_request_initiators_pseudonymized"] = await pseudonymize_request_initiator(
+        # #3222: the subject's own earlier requests that ended without an
+        # erasure (cancelled, failed before this step) lose its ids under the
+        # same lock; an open one is left to its own writers. Also without a
+        # request.
+        (
+            counts["erasure_request_initiators_pseudonymized"],
+            counts["earlier_erasure_requests_pseudonymized"],
+        ) = await pseudonymize_request_initiator(
             self.db, user_id, self._pseudonym(user_id), request_id=request_id
         )
         counts["users"] = 1  # deleted below, in this transaction
@@ -3731,9 +3749,11 @@ class AccountErasureService:
         evidence, kept until that admin's own erasure, which writes their
         pseudonym (#3214, ``pseudonymize_request_initiator``). The key is then
         absent from these values, so a ``request`` read before that erasure
-        cannot put the raw id back. Only the success path pseudonymizes: a
-        failed/cancelled request means the user was NOT erased, so that row
-        legitimately keeps identifying info.
+        cannot put the raw id back. A request that failed before the
+        Postgres step or was cancelled means the user was NOT erased, so that
+        row keeps identifying info — until a later erasure of the account
+        completes: its Postgres step pseudonymizes those rows too (#3222,
+        ``pseudonymize_request_initiator``).
 
         Not guarded by this run's claim (``started_at``), unlike the failure
         handlers before the Postgres commit (#2302, deciding the #2306

@@ -360,7 +360,10 @@ async def test_interleaved_sessions_roll_back_only_the_named_one(
     assert p2["deleted_at"] is None and p2["deleted_by"] is None
     # An un-forget changes no content: updated_at stays (#1852/#2063).
     assert p2["updated_at"] == p2_before["updated_at"]
-    assert _stubs["reembed"].await_count == 1
+    # #3223: embedded after the commit (finish), like restore_memory's row.
+    assert p2["embedding_status"] == "pending"
+    assert set(result.reembed_ids) == {ids["p1"], ids["p2"]}  # p1: its text came back
+    _stubs["reembed"].assert_not_awaited()
     for key, before in untouched.items():
         assert await world.row(ids[key]) == before, key
 
@@ -534,13 +537,17 @@ async def test_a_failed_item_is_isolated_and_retried_by_the_next_call(
     fresh = await w.create(w.owner, "S9")
     await w.session.commit()
 
-    async def reembed(memory: Any, *_a: Any, **_k: Any) -> None:
-        if memory.id == broken:
-            raise ConnectionError("vector store down")
+    real_record = sr.record_revision
 
-    _stubs["reembed"].side_effect = reembed
+    def record(db: Any, memory: Any, **kwargs: Any) -> None:
+        # After the un-forget UPDATE, inside the item's SAVEPOINT.
+        if memory.id == broken:
+            raise ConnectionError("database hiccup")
+        real_record(db, memory, **kwargs)
+
     s = SessionPrincipal(w.owner, None)
-    result = await _rollback(w, "S9", s, dry_run=False)
+    with patch.object(sr, "record_revision", record):
+        result = await _rollback(w, "S9", s, dry_run=False)
     await w.session.commit()
     assert result.status == "partial" and result.remaining == 1
     assert result.summary["failed"] == 1 and result.summary["restored"] == 1
@@ -561,8 +568,7 @@ async def test_a_failed_item_is_isolated_and_retried_by_the_next_call(
     )
     assert restored_for_broken == 0
 
-    # The vector store is back: the next call retries the failed item only.
-    _stubs["reembed"].side_effect = None
+    # The next call retries the failed item only.
     retry = await _rollback(w, "S9", s, dry_run=False)
     await w.session.commit()
     assert (retry.status, retry.remaining, retry.events) == ("completed", 0, 1)

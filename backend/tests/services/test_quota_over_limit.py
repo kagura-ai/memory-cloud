@@ -267,6 +267,8 @@ CREATE_PATH_GATES = {
     # forget in the same file never call it.
     # restore_memory (#3216) puts a forgotten row back on the plan's count.
     "services/memory_service.py": {"_prepare_remember", "restore_forgotten"},
+    # rollback_session's un-forget does the same (#3223).
+    "services/session_rollback.py": {"_restore"},
     # POST /contexts
     "api/routes/contexts.py": {"create_context"},
     # MCP create_context tool

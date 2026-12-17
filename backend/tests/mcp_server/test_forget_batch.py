@@ -66,14 +66,31 @@ def _new_service():
     return service
 
 
+class _Prepared:
+    """An outcome that raises after the delete was prepared (the audit after the commit)."""
+
+    def __init__(self, exc: BaseException) -> None:
+        self.exc = exc
+
+
+def _prepare(request: Any, kwargs: dict[str, Any]) -> None:
+    """What the real by-id forget records: the row's own context and its deleted_at."""
+    kwargs["prepared_deletions"][request.memory_id] = (kwargs["current_context_id"], utcnow())
+
+
 def _forgetter(outcomes: dict[UUID, object]):
     """A service whose forget answers per id: 1 / 0 deleted, or raises."""
 
     async def forget(request, **kwargs):
         outcome = outcomes[request.memory_id]
+        if isinstance(outcome, _Prepared):
+            _prepare(request, kwargs)
+            raise outcome.exc
         if isinstance(outcome, BaseException):
             raise outcome
         ids = [request.memory_id] if outcome else []
+        if ids:
+            _prepare(request, kwargs)
         return SimpleNamespace(deleted_count=len(ids), memory_ids=ids)
 
     service = _new_service()
@@ -83,11 +100,12 @@ def _forgetter(outcomes: dict[UUID, object]):
 
 async def _call(args, service=None, context=None, forgotten=False, db_setup=None):
     service = service or _forgetter({})
+    context = context or _context()
     with _patched(service, context, forgotten) as mocks:
         if db_setup:
             db_setup(mocks.db)
         result = await handle_forget(
-            {"context_id": str(uuid4()), **args}, user_id="u1", workspace_id=None
+            {"context_id": str(context.id), **args}, user_id="u1", workspace_id=None
         )
     return json.loads(result[0].text), service, mocks
 
@@ -201,6 +219,76 @@ async def test_a_failed_name_lookup_keeps_the_deleted_context_id() -> None:
     ]
 
 
+def _deleted_without_prepare(service: MagicMock) -> None:
+    """A deletion the service reports without the row's own context."""
+
+    async def forget(request: Any, **kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(deleted_count=1, memory_ids=[request.memory_id])
+
+    service.forget = AsyncMock(side_effect=forget)
+
+
+@pytest.mark.asyncio
+async def test_a_deletion_without_its_own_context_is_not_given_the_call_context(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Unknown is null, never the context the call named (#3224)."""
+    a, b = uuid4(), uuid4()
+    service = _new_service()
+    _deleted_without_prepare(service)
+    ctx = _context()
+    with caplog.at_level("WARNING", logger="mcp_server.tools.memory"):
+        body, _, mocks = await _call({"memory_ids": [str(a), str(b)]}, service, context=ctx)
+    assert body["status"] == "success"
+    assert body["memory_ids"] == [str(a), str(b)]
+    for row in body["results"]:
+        assert row["context_id"] is None and row["context_name"] is None
+    assert body["context_id"] is None and body["context_name"] is None
+    mocks.db.execute.assert_not_awaited()
+    assert "forget_deleted_context_unknown" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_single_form_does_not_name_the_call_context_for_an_unknown_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mid = uuid4()
+    service = _new_service()
+    _deleted_without_prepare(service)
+    with caplog.at_level("WARNING", logger="mcp_server.tools.memory"):
+        body, _, _ = await _call({"memory_id": str(mid)}, service)
+    assert body["status"] == "success" and body["deleted_count"] == 1
+    assert body["context_id"] is None and body["context_name"] is None
+    assert "forget_deleted_context_unknown" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_the_single_form_names_the_memory_own_context() -> None:
+    mid, target = uuid4(), uuid4()
+    service = _new_service()
+
+    async def forget(request: Any, **kwargs: Any) -> SimpleNamespace:
+        kwargs["prepared_deletions"][request.memory_id] = (target, utcnow())
+        return SimpleNamespace(deleted_count=1, memory_ids=[mid])
+
+    service.forget = AsyncMock(side_effect=forget)
+
+    def names(db: AsyncMock) -> None:
+        db.execute.return_value = MagicMock(all=MagicMock(return_value=[(target, "other")]))
+
+    body, _, _ = await _call({"memory_id": str(mid)}, service, db_setup=names)
+    assert (body["context_id"], body["context_name"]) == (str(target), "other")
+
+
+@pytest.mark.asyncio
+async def test_nothing_deleted_answers_the_call_context() -> None:
+    mid = uuid4()
+    ctx = _context()
+    body, _, _ = await _call({"memory_id": str(mid)}, _forgetter({mid: 0}), context=ctx)
+    assert body["deleted_count"] == 0
+    assert (body["context_id"], body["context_name"]) == (str(ctx.id), "ctx")
+
+
 @pytest.mark.asyncio
 async def test_each_id_goes_through_the_single_forget_call():
     a, b = uuid4(), uuid4()
@@ -278,15 +366,17 @@ async def test_every_id_refused_logs_the_refusal_class():
 async def test_a_failure_after_the_commit_reports_the_id_deleted():
     """The service commits before its audit write; a timeout there left the row deleted."""
     a, b = uuid4(), uuid4()
-    body, _, mocks = await _call(
+    body, service, mocks = await _call(
         {"memory_ids": [str(a), str(b)]},
-        _forgetter({a: TimeoutError(), b: 1}),
+        _forgetter({a: _Prepared(TimeoutError()), b: 1}),
         forgotten=True,
     )
     assert body["status"] == "success"
     assert [r["status"] for r in body["results"]] == ["deleted", "deleted"]
     assert body["memory_ids"] == [str(a), str(b)]
-    assert mocks.forgotten_by.await_args.args[1:3] == (a, "u1")
+    prepared = service.forget.await_args_list[0].kwargs["prepared_deletions"][a]
+    # This attempt's own context and deleted_at, nothing broader (#3224).
+    assert mocks.forgotten_by.await_args.args[1:] == (a, "u1", prepared)
 
 
 @pytest.mark.asyncio
@@ -399,14 +489,15 @@ async def test_a_stalled_id_at_the_deadline_is_a_timeout_row_then_not_attempted(
     with _budget(15), _clock(0, 0, 16):
         body, service, mocks = await _call(
             {"memory_ids": [str(a), str(b), str(c)]},
-            _forgetter({a: TimeoutError(), b: 1, c: 1}),
+            _forgetter({a: _Prepared(TimeoutError()), b: 1, c: 1}),
             forgotten=forgotten,
         )
     rows = body["results"]
     assert [r["error"] for r in rows[1:]] == ["not_attempted", "not_attempted"]
     assert service.forget.await_count == 1
     mocks.db.rollback.assert_awaited_once()
-    assert mocks.forgotten_by.await_args.args[1:3] == (a, "u1")
+    prepared = service.forget.await_args.kwargs["prepared_deletions"][a]
+    assert mocks.forgotten_by.await_args.args[1:] == (a, "u1", prepared)
     if forgotten:
         assert rows[0] == {
             "memory_id": str(a),
@@ -478,6 +569,7 @@ async def test_the_batch_deletes_its_points_once_after_the_loop():
         if request.memory_id == b:
             raise RuntimeError("boom")
         kwargs["point_queue"].append((request.memory_id, request.memory_id, "c"))
+        _prepare(request, kwargs)
         return SimpleNamespace(deleted_count=1, memory_ids=[request.memory_id])
 
     async def drain(queued):

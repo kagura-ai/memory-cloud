@@ -92,9 +92,12 @@ past erasures by pseudonym (#2243) share one definition:
   ``pseudonymize_request_initiator`` (#3214) then writes the admin's
   pseudonym on the requests they started for other subjects, and
   ``orphaned_request_initiators`` finds the ids an erasure before the fix
-  left there. ``pseudonym_salt_note()`` (#2598) — the salt's fingerprint
-  each of those writers stamps on the row, which
-  ``cli.rekey_erasure_pseudonyms`` reads after a salt rotation.
+  left there. #3222: the same statement pseudonymizes the subject's own
+  earlier requests that ended without an erasure (cancelled, or failed
+  before the Postgres step), and the re-run's lookup finds their raw ids
+  too. ``pseudonym_salt_note()`` (#2598) — the salt's fingerprint each of
+  those writers stamps on the row, which ``cli.rekey_erasure_pseudonyms``
+  reads after a salt rotation.
 
 Scope and locks (#2242): every statement reaches the log only through the
 subject's own rows (``subject_memory_ids``), never by scanning every
@@ -113,7 +116,7 @@ from collections import defaultdict
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 from uuid import UUID
 
 from sqlalchemy import (
@@ -150,8 +153,14 @@ from db.qdrant import update_memory_payload_in_qdrant
 from models.auth import APIKey, AuditLog, Context, User
 from models.erasure import (
     FAILURE_AFTER_POSTGRES_COMMIT,
+    FAILURE_PREFIX_BILLING_CONTRACT,
+    FAILURE_PREFIX_LOCK_CONFLICT,
+    FAILURE_PREFIX_VECTOR_STORE,
+    FAILURE_PREFIX_WORKSPACE_TRANSFER,
+    FAILURE_REASON_REMOVED,
     NOTE_PSEUDONYM_SALT_KEY,
     NOTE_PSEUDONYMIZED_KEY,
+    STATUS_CANCELLED,
     STATUS_COMPLETE,
     STATUS_FAILED,
     STATUS_IN_PROGRESS,
@@ -261,9 +270,11 @@ def pseudonymized_request_values(account_id: str, initiated_by: str | None) -> d
     One definition for every writer that pseudonymizes a request row once
     its subject is erased: ``_finalize``, ``_execute``'s failure handler
     after the Postgres commit (#2268), the sweep's interrupted / user-row-gone
-    branch (#2286) and ``reprocess_erasures``'s ``_repair`` /
-    ``_repair_note_row``. Each of them also merges ``pseudonym_salt_note()``
-    into the row's ``deleted_data_summary`` (#2598).
+    branch (#2286), ``reprocess_erasures``'s ``_repair`` /
+    ``_repair_note_row``, and (#3222) ``pseudonymize_request_initiator`` on
+    the subject's earlier requests that ended without an erasure. Each of
+    them also merges ``pseudonym_salt_note()`` into the row's
+    ``deleted_data_summary`` (#2598).
 
     ``user_id`` (always the subject, ``account_id``) becomes
     ``erasure_pseudonym(account_id)`` and the request metadata
@@ -309,6 +320,79 @@ def _initiated_for_others(sub: str, *, orphaned_only: bool) -> ColumnElement[boo
     return predicate
 
 
+def _closed_without_erasure() -> ColumnElement[bool]:
+    """A request that ended without erasing anything (#3222): ``cancelled``,
+    or ``failed`` before its Postgres step committed (no ``postgres`` in its
+    summary). A ``failed`` row with ``postgres`` ran: its own writers (the
+    failure handler, the sweep, the re-run's ``_repair``) pseudonymize it."""
+    return (ErasureRequest.status == STATUS_CANCELLED) | (
+        (ErasureRequest.status == STATUS_FAILED) & ~ran_in_postgres()
+    )
+
+
+# The ``failure_reason`` prefixes whose whole text the failure handler builds
+# from fixed words, workspace ids, a step name and an exception class.
+_STRUCTURED_FAILURE_PREFIXES = (
+    FAILURE_AFTER_POSTGRES_COMMIT,
+    FAILURE_PREFIX_BILLING_CONTRACT,
+    FAILURE_PREFIX_WORKSPACE_TRANSFER,
+    FAILURE_PREFIX_LOCK_CONFLICT,
+)
+
+
+def _closed_failure_reason() -> ColumnElement[Any]:
+    """``failure_reason`` of a closed request being pseudonymized (#3222
+    review): the generic failure handler stores the exception text, and that
+    can name the account (a database error before ``hide_parameters``, a
+    Redis key), as the handler after the commit and the re-run's ``_repair``
+    already note. A structured reason stays; a vector-store reason keeps its
+    prefix and attempt count (the exception text follows them); any other
+    text becomes ``FAILURE_REASON_REMOVED`` (``failure_kind`` stays
+    ``other``); NULL stays NULL."""
+    reason = ErasureRequest.failure_reason
+    vector_store = "^" + re.escape(FAILURE_PREFIX_VECTOR_STORE) + "[0-9]+ attempts"
+    return case(
+        (reason.is_(None), null()),
+        (
+            or_(*(reason.startswith(p, autoescape=True) for p in _STRUCTURED_FAILURE_PREFIXES)),
+            reason,
+        ),
+        (
+            reason.startswith(FAILURE_PREFIX_VECTOR_STORE, autoescape=True),
+            func.coalesce(
+                func.substring(reason, literal(vector_store)),
+                literal(FAILURE_PREFIX_VECTOR_STORE),
+            ),
+        ),
+        else_=literal(FAILURE_REASON_REMOVED),
+    )
+
+
+def _own_closed(sub: str, *, request_id: UUID | None, orphaned_only: bool) -> ColumnElement[bool]:
+    """The subject's own earlier requests that ended without an erasure
+    (#3222, ``_closed_without_erasure``) and still store ``sub``. Never the
+    caller's own request row (``request_id``: ``_finalize``, the failure
+    handler or the sweep writes it), never an open request (cancel, confirm
+    and the sweep look it up by the raw id). ``orphaned_only`` as in
+    ``_initiated_for_others``."""
+    predicate = (ErasureRequest.user_id == sub) & _closed_without_erasure()
+    if request_id is not None:
+        predicate = predicate & (ErasureRequest.id != request_id)
+    if orphaned_only:
+        predicate = predicate & ~exists().where(User.user_id == sub)
+    return predicate
+
+
+class RequestRowCounts(NamedTuple):
+    """``pseudonymize_request_initiator``'s result: the rows rewritten (or
+    that would be)."""
+
+    # other subjects' requests the subject started (#3214)
+    initiators: int
+    # the subject's own cancelled / failed-before-commit requests (#3222)
+    closed: int
+
+
 async def pseudonymize_request_initiator(
     db: AsyncSession,
     sub: str,
@@ -317,10 +401,17 @@ async def pseudonymize_request_initiator(
     request_id: UUID | None = None,
     orphaned_only: bool = False,
     dry_run: bool = False,
-) -> int:
-    """Write ``pseudonym`` into ``initiated_by`` of every request row ``sub``
-    started for another subject, in any status (#3214), in the caller's
-    transaction.
+) -> RequestRowCounts:
+    """The request rows that still name an erased subject, in the caller's
+    transaction: ``pseudonym`` in ``initiated_by`` of every request row ``sub``
+    started for another subject, in any status (#3214), and the subject's
+    own earlier requests that ended without an erasure (#3222,
+    ``_own_closed``) pseudonymized by ``pseudonymized_request_values``, with
+    the salt's fingerprint merged into their summary (``pseudonym_salt``: on
+    such a row, the mark that it was pseudonymized; status and times stay,
+    ``failure_reason`` keeps only its structured part,
+    ``_closed_failure_reason``). The two sets are disjoint (``user_id`` is
+    ``sub`` on one, not on the other).
 
     Lock order: the request rows come last, after ``audit_logs``. The rows
     are locked in ONE statement in id order, ``request_id`` (the caller's own
@@ -335,61 +426,154 @@ async def pseudonymize_request_initiator(
     Args:
         db: The session.
         sub: The erased account's raw id.
-        pseudonym: Its erasure pseudonym.
+        pseudonym: Its erasure pseudonym (``erasure_pseudonym(sub)``, also
+            what ``pseudonymized_request_values`` writes on the closed rows).
         request_id: The caller's own request row, locked in the same
-            statement (never rewritten here unless it matches).
+            statement (never rewritten here unless it matches; never one of
+            the closed rows).
         orphaned_only: The re-run (``cli.reprocess_erasures``): only while no
             user row has ``sub`` (an account signed up again is the new
-            account's; ``_initiated_for_others``).
+            account's; ``_initiated_for_others``, ``_own_closed``).
         dry_run: Count only; lock and write nothing.
 
     Returns:
-        The rows rewritten (would be rewritten).
+        The rows rewritten (would be rewritten), per set.
     """
-    predicate = _initiated_for_others(sub, orphaned_only=orphaned_only)
+    started = _initiated_for_others(sub, orphaned_only=orphaned_only)
+    closed = _own_closed(sub, request_id=request_id, orphaned_only=orphaned_only)
     if dry_run:
-        return (
-            await db.scalar(select(func.count()).select_from(ErasureRequest).where(predicate))
-        ) or 0
-    scope = predicate if request_id is None else (ErasureRequest.id == request_id) | predicate
+        counts = [
+            (await db.scalar(select(func.count()).select_from(ErasureRequest).where(arm))) or 0
+            for arm in (started, closed)
+        ]
+        return RequestRowCounts(*counts)
+    scope = started | closed
+    if request_id is not None:
+        scope = (ErasureRequest.id == request_id) | scope
     rows = (
         await db.execute(
-            select(ErasureRequest.id, predicate.label("named"))
+            select(ErasureRequest.id, started.label("started"), closed.label("closed"))
             .where(scope)
             .order_by(ErasureRequest.id)
             .with_for_update(of=ErasureRequest)
         )
     ).all()
-    named = [row.id for row in rows if row.named]
+    named = [row.id for row in rows if row.started]
+    ended = [row.id for row in rows if row.closed]
+    # no UPDATE when none matches: the run's request writes are counted
     if named:
-        # no UPDATE when none is named: the run's request writes are counted
         await db.execute(
             update(ErasureRequest)
             .where(ErasureRequest.id.in_(named))
             .values(initiated_by=pseudonym)
             .execution_options(synchronize_session=False)
         )
-    return len(named)
+    if ended:
+        await db.execute(
+            update(ErasureRequest)
+            .where(ErasureRequest.id.in_(ended))
+            .values(
+                # ``initiated_by`` decided in SQL: an admin's id stays
+                **pseudonymized_request_values(sub, None),
+                failure_reason=_closed_failure_reason(),
+                deleted_data_summary=merged_request_summary(pseudonym_salt_note()),
+            )
+            .execution_options(synchronize_session=False)
+        )
+    return RequestRowCounts(len(named), len(ended))
+
+
+async def pseudonymize_reclaimed_requests(
+    db: AsyncSession, reclaimed: Sequence[tuple[UUID, str]]
+) -> int:
+    """Pseudonymize the stale ``pending`` rows the sweep just cancelled
+    (``reclaimed``: id and stored ``user_id``) whose subject is erased
+    (#3222 review), in the caller's transaction, by
+    ``pseudonymized_request_values`` with the salt's fingerprint merged in.
+
+    Such a row is a self-service filing that raced the subject's erasure: it
+    loaded the user before the Postgres commit and inserted after the run
+    finalized, so it was open when the erasure rewrote the subject's closed
+    requests (``pseudonymize_request_initiator``), and no later step of that
+    erasure sees it. Erased: no user row has the id, and a request of it ran
+    in Postgres — a finalized one storing the pseudonym, or one that failed
+    after its commit before v0.124.0 and still stores the raw id
+    (``unrepaired_erasure``; an interrupted ``in_progress`` row never sits
+    next to a ``pending`` one, the one-active-request index forbids it). An
+    id in use again is the new account's and stays.
+
+    The rows were locked by the caller's UPDATE: no new request row is
+    locked here.
+
+    Returns:
+        The rows rewritten.
+    """
+    by_sub: dict[str, list[UUID]] = defaultdict(list)
+    for request_id, sub in reclaimed:
+        by_sub[sub].append(request_id)
+    if not by_sub:
+        return 0
+    pseudonyms = {erasure_pseudonym(sub): sub for sub in by_sub}
+    ran = set(
+        (
+            await db.scalars(
+                select(ErasureRequest.user_id)
+                .where(
+                    (ErasureRequest.user_id.in_(list(pseudonyms)) & finalized_erasure())
+                    | (ErasureRequest.user_id.in_(list(by_sub)) & ran_in_postgres())
+                )
+                .distinct()
+            )
+        ).all()
+    )
+    erased = {pseudonyms.get(value, value) for value in ran}
+    if erased:
+        erased -= set(
+            (await db.scalars(select(User.user_id).where(User.user_id.in_(list(erased))))).all()
+        )
+    rewritten = 0
+    for sub in sorted(erased):
+        result = await db.execute(
+            update(ErasureRequest)
+            .where(
+                ErasureRequest.id.in_(by_sub[sub]),
+                ErasureRequest.user_id == sub,
+                ErasureRequest.status == STATUS_CANCELLED,
+            )
+            .values(
+                **pseudonymized_request_values(sub, None),
+                deleted_data_summary=merged_request_summary(pseudonym_salt_note()),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        rewritten += cast(CursorResult[Any], result).rowcount or 0
+    return rewritten
 
 
 async def orphaned_request_initiators(
     db: AsyncSession, pseudonyms: Collection[str]
 ) -> dict[str, str]:
     """The raw account ids in ``erasure_requests.initiated_by`` of other
-    subjects' requests whose pseudonym is one of ``pseudonyms`` and that no
-    user row has, by pseudonym (#3214: the re-run's lookup, like
+    subjects' requests (#3214) or in ``user_id`` of a subject's own request
+    that ended without an erasure (#3222, ``_closed_without_erasure``), whose
+    pseudonym is one of ``pseudonyms`` and that no user row has, by pseudonym
+    (the re-run's lookup, like
     ``force_transfer_erasure.orphaned_force_transfer_subs``). A value that is
     itself one of ``pseudonyms`` is not hashed again, and an id in use again
     is the new account's and never returned."""
     if not pseudonyms:
         return {}
     rows = await db.execute(
-        select(ErasureRequest.initiated_by)
-        .where(
-            ErasureRequest.initiated_by != ErasureRequest.user_id,
-            ~exists().where(User.user_id == ErasureRequest.initiated_by),
+        union(
+            select(ErasureRequest.initiated_by.label("sub")).where(
+                ErasureRequest.initiated_by != ErasureRequest.user_id,
+                ~exists().where(User.user_id == ErasureRequest.initiated_by),
+            ),
+            select(ErasureRequest.user_id.label("sub")).where(
+                _closed_without_erasure(),
+                ~exists().where(User.user_id == ErasureRequest.user_id),
+            ),
         )
-        .distinct()
     )
     found: dict[str, str] = {}
     for (sub,) in rows:
@@ -2290,11 +2474,24 @@ def _failed_after_commit_marked() -> ColumnElement[bool]:
 
 def stores_pseudonym() -> ColumnElement[bool]:
     """A request row whose ``user_id`` is its subject's pseudonym (#2598): a
-    finalized erasure (``finalized_erasure``) or a note row the sweep
-    pseudonymized (``note_row_pseudonymized``, since v0.125.0). A row
+    finalized erasure (``finalized_erasure``), a note row the sweep
+    pseudonymized (``note_row_pseudonymized``, since v0.125.0), or (#3222) a
+    request that ended without an erasure (``_closed_without_erasure``) and
+    carries the salt's fingerprint — only ``pseudonymize_request_initiator``
+    stamps one there, when the subject's erasure rewrites it. A row
     finalized before v0.58.1 matches too and stores the raw sub: the caller
-    tests the shape (``is_pseudonym``), as ``erased_pseudonyms`` does."""
-    return finalized_erasure() | (_never_ran() & note_row_pseudonymized())
+    tests the shape (``is_pseudonym``), as ``erased_pseudonyms`` does. Only
+    the re-key reads it (``cli.rekey_erasure_pseudonyms``)."""
+    return (
+        finalized_erasure()
+        | (_never_ran() & note_row_pseudonymized())
+        | (
+            _closed_without_erasure()
+            & func.coalesce(
+                ErasureRequest.deleted_data_summary.has_key(NOTE_PSEUDONYM_SALT_KEY), False
+            )
+        )
+    )
 
 
 def finalized_erasure() -> ColumnElement[bool]:
