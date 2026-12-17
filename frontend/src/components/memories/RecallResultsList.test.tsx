@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RecallResultsList } from "./RecallResultsList";
 import type { RecallResultItem } from "@/lib/types/memory";
 import { referenceMemory } from "@/lib/api/memory";
+import { formatDateTime } from "@/lib/utils/datetime";
 vi.mock("@/lib/api/memory", () => ({ referenceMemory: vi.fn() }));
 beforeEach(() => { vi.mocked(referenceMemory).mockReset(); });
 
@@ -28,6 +29,15 @@ vi.mock("next-intl", () => ({
   useTranslations: () => stableT,
   useLocale: () => "en",
 }));
+const mockUseAuth = vi.fn();
+vi.mock("@/contexts/AuthContext", () => ({
+  useAuth: () => mockUseAuth(),
+}));
+beforeEach(() => {
+  mockUseAuth.mockReset().mockReturnValue({
+    user: { id: "user-a", timezone: "UTC" },
+  });
+});
 
 const NEWEST = "aaaaaaaa-0000-0000-0000-000000000001";
 const OLDER_1 = "bbbbbbbb-0000-0000-0000-000000000002";
@@ -218,14 +228,21 @@ describe("RecallResultsList", () => {
     expect(onOpen.mock.calls).toEqual([[OLDER_1], [OLDER_2]]);
   });
 
-  it("shows the day of each other version next to its button (#3228)", () => {
+  it("shows the date of each other version next to its button (#3228)", () => {
+    // A date-only observed_at is a calendar day, shown as stored; a datetime
+    // (observed_at or created_at, UTC) is shown in the user's timezone, where
+    // 20:30 UTC on 1 August is already 2 August.
+    mockUseAuth.mockReturnValue({
+      user: { id: "user-a", timezone: "Asia/Tokyo" },
+    });
+    const instant = "2026-08-01T20:30:00Z";
     render(
       <RecallResultsList
         results={[
           row({
             also_current: {
               memory_ids: [OLDER_1, OLDER_2],
-              dates: ["2026-12-16", "2026-08-01T09:30:00Z"],
+              dates: ["2026-12-16", instant],
               hint: "h",
             },
           }),
@@ -239,9 +256,14 @@ describe("RecallResultsList", () => {
     expect(
       within(item).getByText("alsoCurrentDate:2026-12-16"),
     ).toBeInTheDocument();
+    const local = formatDateTime(instant, "Asia/Tokyo", "en");
+    expect(local).toContain("08/02/2026");
     expect(
-      within(item).getByText("alsoCurrentDate:2026-08-01"),
+      within(item).getByText(`alsoCurrentDate:${local}`),
     ).toBeInTheDocument();
+    expect(
+      within(item).queryByText("alsoCurrentDate:2026-08-01"),
+    ).not.toBeInTheDocument();
   });
 
   it("shows no mark when also_current is absent or null", () => {
