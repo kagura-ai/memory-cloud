@@ -805,3 +805,56 @@ async def test_a_session_rollback_first_then_restore_is_a_no_op(world: World) ->
     result = await _rollback(world, session_id)
     assert result.summary["restored"] == 1
     assert (await _restore(world, world.owner, mid)).restored is False
+
+
+# ------------------------------------------------- MCP: the context (#3216)
+
+
+async def _mcp(world: World, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    import json
+
+    from mcp_server.tools import execute_tool_call
+
+    async def _db() -> AsyncIterator[AsyncSession]:
+        async with world.factory() as s:
+            yield s
+
+    with (
+        patch("db.base.get_db", new=_db),
+        patch("mcp_server.tools._check_rate_limit", AsyncMock(return_value=(True, 0, 1000))),
+    ):
+        result = await execute_tool_call(tool, args, world.member, world.ws)
+    return json.loads(result[0].text)
+
+
+async def test_mcp_restore_finds_a_memory_forget_deleted_in_another_context(
+    world: World,
+) -> None:
+    """forget deletes by id wherever the memory is, under a ``?context=``
+    default of another context; the restore forget's help names brings it
+    back and names the memory's own context. A named context stays a filter."""
+    from mcp_server.tools._default_context import DefaultContextSelection
+    from mcp_server.tools._helpers import set_mcp_default_context_selection
+
+    mid = await _memory(world, world.owner, world.ctx_b)
+    set_mcp_default_context_selection(DefaultContextSelection("url", world.ctx_a))
+    try:
+        forgot = await _mcp(world, "forget", {"memory_id": str(mid)})
+        assert forgot["status"] == "success" and forgot["deleted_count"] == 1, forgot
+        assert "restore_memory(memory_id)" in forgot["help"]
+
+        named = await _mcp(
+            world, "restore_memory", {"memory_id": str(mid), "context_id": str(world.ctx_a)}
+        )
+        assert named["error"] == "memory_not_found" and "without context_id" in named["help"]
+
+        restored = await _mcp(world, "restore_memory", {"memory_id": str(mid)})
+    finally:
+        set_mcp_default_context_selection(None)
+    assert restored["status"] == "success" and restored["restored"] is True, restored
+    assert restored["context_id"] == str(world.ctx_b)
+    async with _session(world) as s:
+        name = await s.scalar(select(Context.name).where(Context.id == world.ctx_b))
+    assert restored["context_name"] == name
+    row = await _row(world, mid)
+    assert row is not None and row.deleted_at is None and row.context_id == world.ctx_b

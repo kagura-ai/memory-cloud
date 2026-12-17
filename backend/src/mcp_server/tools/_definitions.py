@@ -673,7 +673,7 @@ Manual: guide(["forget"]).""",
                     "context_id": {
                         "type": "string",
                         "format": "uuid",
-                        "description": "Context UUID from list_contexts(). Do NOT guess or fabricate IDs.",
+                        "description": "Only if the memory is in this context. Omit: wherever it is.",
                     },
                 },
             },

@@ -52,22 +52,30 @@ def _no_view() -> Iterator[None]:
     set_mcp_tool_view_query(None)
 
 
+# The context a memory lives in when the call names none (forget deletes by
+# id wherever the memory is, #3216).
+OTHER = SimpleNamespace(id=uuid4(), name="other", last_used_at=None, workspace_id=uuid4())
+
+
 @contextlib.contextmanager
-def _patched(service: Any) -> Iterator[SimpleNamespace]:
+def _patched(service: Any, *, row_context: Any = CONTEXT) -> Iterator[SimpleNamespace]:
     db = AsyncMock()
+    db.get = AsyncMock(return_value=row_context)
 
     async def mock_get_db():
         yield db
 
     log = AsyncMock()
+    resolve = AsyncMock(return_value=CONTEXT)
+    touch = AsyncMock()
     with (
         patch("db.base.get_db", new=mock_get_db),
-        patch("mcp_server.tools.memory._resolve_context", new=AsyncMock(return_value=CONTEXT)),
+        patch("mcp_server.tools.memory._resolve_context", new=resolve),
         patch("mcp_server.tools.memory._log_tool_usage", new=log),
-        patch("mcp_server.tools.memory._touch_context_last_used", new=AsyncMock()),
+        patch("mcp_server.tools.memory._touch_context_last_used", new=touch),
         patch("services.memory_service.MemoryService", new=MagicMock(return_value=service)),
     ):
-        yield SimpleNamespace(db=db, log=log)
+        yield SimpleNamespace(db=db, log=log, resolve=resolve, touch=touch)
 
 
 def _reply(memory_id: Any, *, restored: bool) -> RestoreMemoryResponse:
@@ -131,6 +139,60 @@ async def test_a_malformed_id_is_refused_before_the_service() -> None:
             {"memory_id": "nope", "context_id": str(CONTEXT.id)}, user_id="u1", workspace_id=None
         )
     assert json.loads(result[0].text)["error"] == "invalid_memory_id_format"
+    service.restore_forgotten.assert_not_awaited()
+
+
+# ------------------------------------------------- the context (#3216)
+
+
+@pytest.mark.asyncio
+async def test_without_context_id_the_memory_answers_from_its_own_context() -> None:
+    """forget deletes by id in whichever context the memory is: a restore that
+    names no context looks there, and the reply names that context."""
+    memory_id = uuid4()
+    reply = _reply(memory_id, restored=True).model_copy(update={"context_id": OTHER.id})
+    service = MagicMock(restore_forgotten=AsyncMock(return_value=reply))
+    with _patched(service, row_context=OTHER) as mocks:
+        result = await handle_restore_memory(
+            {"memory_id": str(memory_id)}, user_id="u1", workspace_id=None
+        )
+    body = json.loads(result[0].text)
+    assert body["restored"] is True
+    assert body["context_id"] == str(OTHER.id) and body["context_name"] == "other"
+    assert service.restore_forgotten.await_args.kwargs["context_id"] is None
+    mocks.resolve.assert_not_awaited()
+    assert mocks.touch.await_args.args[1] is OTHER
+    assert mocks.log.await_args.args[4] == 200 and mocks.log.await_args.args[5] == OTHER.id
+
+
+@pytest.mark.asyncio
+async def test_a_named_context_filters_and_not_found_says_to_omit_it() -> None:
+    result, body, mocks = await _restore(NotFoundException("Memory", "x"))
+    assert mocks.service.restore_forgotten.await_args.kwargs["context_id"] == CONTEXT.id
+    assert body["error"] == "memory_not_found"
+    assert "without context_id" in body["help"]
+
+
+@pytest.mark.asyncio
+async def test_not_found_without_a_context_does_not_mention_it() -> None:
+    service = MagicMock(restore_forgotten=AsyncMock(side_effect=NotFoundException("Memory", "x")))
+    with _patched(service):
+        result = await handle_restore_memory(
+            {"memory_id": str(uuid4())}, user_id="u1", workspace_id=None
+        )
+    body = json.loads(result[0].text)
+    assert body["error"] == "memory_not_found"
+    assert "context_id" not in body["help"]
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_context_id_is_refused_before_the_service() -> None:
+    service = MagicMock(restore_forgotten=AsyncMock())
+    with _patched(service):
+        result = await handle_restore_memory(
+            {"memory_id": str(uuid4()), "context_id": "nope"}, user_id="u1", workspace_id=None
+        )
+    assert json.loads(result[0].text)["error"] == "invalid_context_id_format"
     service.restore_forgotten.assert_not_awaited()
 
 

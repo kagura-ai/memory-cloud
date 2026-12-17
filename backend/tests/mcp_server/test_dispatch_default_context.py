@@ -56,7 +56,6 @@ DEFAULTED = {
     "load_pinned",
     "load_guardrails",
     "forget",
-    "restore_memory",
     "explore",
     "list_edges",
     "create_edge",
@@ -245,6 +244,17 @@ async def test_no_exempt_tool_ever_receives_the_default(handlers, tool):
         assert payload["error"] == "context_id_required"
         assert "?context=" not in payload["help"]
         assert tool not in handlers
+
+
+@pytest.mark.asyncio
+async def test_restore_memory_never_receives_the_default(handlers):
+    """#3216: forget deletes by id in whichever context the memory is, so a
+    filled-in default would hide the memory from the restore forget names."""
+    set_mcp_default_context_selection(URL)
+
+    await execute_tool_call("restore_memory", {"memory_id": str(uuid4())}, "user-1", None)
+
+    assert "context_id" not in handlers["restore_memory"]
 
 
 @pytest.mark.asyncio

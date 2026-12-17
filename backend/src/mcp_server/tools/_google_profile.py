@@ -316,7 +316,10 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "d8e6bad573148275",
             "UUID of the memory to bring back. Do NOT guess or fabricate IDs.",
         ),
-        _p("context_id"): ("a28d808187709c36", _CONTEXT_ID),
+        _p("context_id"): (
+            "e3f176fec3c7bdd9",
+            "Context UUID: only a memory of this context. Omit to find it in any.",
+        ),
     },
     "create_edge": {
         _D: (

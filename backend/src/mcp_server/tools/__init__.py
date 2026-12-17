@@ -97,6 +97,10 @@ _TOOLS_WITHOUT_CONTEXT_ID = frozenset(
         # Issue #1276: bootstrap — context_id is OPTIONAL (defaults to the
         # agent's default binding); resolution happens in the handler.
         "get_agent_bootstrap",
+        # #3216: forget deletes by id in whichever context the memory is, so
+        # the restore finds it there; a context_id the caller names is a
+        # filter, the connection default never is.
+        "restore_memory",
     }
 )
 

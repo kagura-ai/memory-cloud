@@ -2436,6 +2436,14 @@ RESTORE_RELINK_HELP = (
     "Relink with create_edge(edge_type='supersedes', source_id=<the newer memory>, "
     "target_id=<the older one>) where one memory should shadow the other again."
 )
+RESTORE_NOT_FOUND_HELP = (
+    "changes_since lists the ids of the memories forget deleted (kind forgotten)."
+)
+# A named context is a filter: forget deletes by id in any context.
+RESTORE_NOT_FOUND_IN_CONTEXT_HELP = (
+    "Call restore_memory without context_id to look in every context you can write. "
+    + RESTORE_NOT_FOUND_HELP
+)
 # Per refusal reason, the tool that can still bring the memory back.
 _NOT_RESTORABLE_HELP = {
     "merged_by_sleep": (
@@ -2465,12 +2473,18 @@ async def handle_restore_memory(
     """Bring back one memory ``forget`` deleted (#3216).
 
     ``MemoryService.restore_forgotten`` decides; this maps its refusals:
-    ``memory_not_found`` (also for a memory the caller may not see or one of
-    another context), ``not_restorable`` with ``reason``, ``quota_exceeded``
-    and ``permission_denied`` (a viewer, or a guardrail below context
-    editor). A memory that is not deleted answers ``restored: false``.
+    ``memory_not_found`` (also for a memory the caller may not see, or one
+    outside a named context), ``not_restorable`` with ``reason``,
+    ``quota_exceeded`` and ``permission_denied`` (a viewer, or a guardrail
+    below context editor). A memory that is not deleted answers
+    ``restored: false``.
+
+    ``context_id`` is optional and never filled from the connection default:
+    ``forget`` deletes by id in whichever context the memory is, so without
+    one the memory is restored where it lives and the reply names that context.
     """
     from db.base import get_db
+    from models.auth import Context
     from services.memory_restore import RESTORE_REFUSAL_REASONS
     from services.memory_service import MemoryService
 
@@ -2478,28 +2492,39 @@ async def handle_restore_memory(
     if error:
         return error
     assert memory_uuid is not None
+    named_context_id: UUID | None = None
+    if args.get("context_id") is not None:
+        try:
+            named_context_id = _resolve_context_id(args["context_id"])
+        except ValueError as e:
+            return _error_response("invalid_context_id_format", str(e))
 
     start_time = time.time()
     async for db in get_db():
-        current_context_id = None
+        current_context_id = named_context_id
         try:
-            current_context_id = _resolve_context_id(args["context_id"])
-            current_context = await _resolve_context(
-                db,
-                user_id,
-                current_context_id,
-                operation="update",
-                write_role="restore memories",
-            )
+            current_context = None
+            if named_context_id is not None:
+                current_context = await _resolve_context(
+                    db,
+                    user_id,
+                    named_context_id,
+                    operation="update",
+                    write_role="restore memories",
+                )
             result = await execute_with_timeout(
                 MemoryService(db).restore_forgotten(
                     memory_uuid,
                     user_id,
-                    context_id=current_context_id,
+                    context_id=named_context_id,
                     key_workspace_id=get_mcp_key_workspace_scope(),
                 ),
                 operation_name="restore_memory",
             )
+            if current_context is None:
+                # The service has checked write access to the memory's context.
+                current_context_id = result.context_id
+                current_context = await db.get(Context, result.context_id)
             await _log_tool_usage(
                 db, user_id, "restore_memory", start_time, 200, current_context_id, workspace_id
             )
@@ -2531,7 +2556,11 @@ async def handle_restore_memory(
             return _error_response(
                 "memory_not_found",
                 f"Memory not found or you don't have access: {memory_uuid}",
-                help="changes_since lists the ids of the memories forget deleted (kind forgotten).",
+                help=(
+                    RESTORE_NOT_FOUND_IN_CONTEXT_HELP
+                    if named_context_id is not None
+                    else RESTORE_NOT_FOUND_HELP
+                ),
             )
         except ConflictError as e:
             reason = e.details.get("reason")
@@ -2582,7 +2611,7 @@ async def handle_restore_memory(
         except Exception:
             await db.rollback()
             await _log_tool_usage(
-                db, user_id, "restore_memory", start_time, 500, args.get("context_id"), workspace_id
+                db, user_id, "restore_memory", start_time, 500, current_context_id, workspace_id
             )
             raise
 

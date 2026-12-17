@@ -830,8 +830,9 @@ restore_memory(memory_id=<memory_id_2>, context_id=...)
 -> Verify: status=success, restored=true, edges_restored=false, embedding_status="pending";
    `note` says the graph edges the delete removed are not restored (#3216)
 
-restore_memory(memory_id=<memory_id_2>, context_id=...)
--> Verify: restored=false (the memory is live; nothing changed)
+restore_memory(memory_id=<memory_id_2>)
+-> Verify: restored=false (the memory is live; nothing changed); without context_id the
+   reply's context_id names the memory's own context
 
 forget(memory_id=<memory_id_2>, context_id=...)
 -> Verify: success response, deleted_count=1 (deleted again before the context goes)
