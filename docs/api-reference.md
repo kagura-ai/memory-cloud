@@ -212,6 +212,10 @@ Store a new memory with 3-layer architecture (summary, context_summary, details)
 | `importance` | float | No | Importance score 0.0-1.0 (default: 0.5) |
 | `observed_at` | string | No | When the fact held or the event happened ([#2330](https://github.com/kagura-ai/memory-cloud/issues/2330)): an ISO 8601 date (`2024-03-07`) or datetime, stored in UTC as `details.observed_at`. If `details.observed_at` is also given, the two must agree. An invalid value is `422` |
 
+A relative date in `details.event_phrase` ("last weekend", 先週の土曜日) is resolved from the `observed_at` day into `details.event_start` / `details.event_end` for English and Japanese phrases ([#3213](https://github.com/kagura-ai/memory-cloud/issues/3213); rules in [MCP tools](mcp-tools.md)); for any other phrase (another language, or a Japanese one the rules leave open such as 今度の土曜日) send `event_start` / `event_end` yourself: the pair is kept when the phrase does not resolve and replaced when it does. This response does not echo the resolved days (the MCP `remember` reply does, with `event_weekday`); they are stored in `details`, where reads return them.
+
+The response's `lint` holds advisory hints about the write (see [Write lint](mcp-tools.md)); among them `observed_at_no_offset` when `observed_at` has a time without an offset (it was read as UTC; send the offset, for example `+09:00`, or the date alone) and `supersedes_shorter` when a `supersedes` write is under half as long as the memory it replaces ([#3218](https://github.com/kagura-ai/memory-cloud/issues/3218)). `PATCH /api/v1/memory/{memory_id}` returns the memory and carries no `lint`.
+
 **Response:**
 
 ```json

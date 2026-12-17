@@ -239,19 +239,97 @@ def _user_fact_type_hints(
     ]
 
 
-def _summary_length(summary: str) -> tuple[int, str]:
-    """The summary's length as the thresholds compare it, and how it was counted.
+def text_weight(text: str) -> int:
+    """The length a lint compares (#3215): each kana or CJK ideograph counts as
+    two, since one carries about as much as two Latin letters."""
+    return len(text) + cjk_char_count(text)
 
-    #3215: a kana or CJK ideograph counts as two, since one carries about as
-    much as two Latin letters; a summary without one keeps its plain length.
-    """
-    cjk = cjk_char_count(summary)
-    if not cjk:
+
+def _summary_length(summary: str) -> tuple[int, str]:
+    """The summary's length as the thresholds compare it, and how it was counted."""
+    weight = text_weight(summary)
+    if weight == len(summary):
         return len(summary), f"summary is {len(summary)} chars"
-    weight = len(summary) + cjk
     return weight, (
         f"summary is {len(summary)} chars, {weight} with each CJK character counted as two"
     )
+
+
+def observed_at_offset_hints(raw: Any) -> list[WriteLintHint]:
+    """``observed_at_no_offset`` (#3218): a time sent without an offset.
+
+    It is read as UTC, so a local time lands hours off and, before the
+    offset's hours, on the day before. Silent for a date, ``Z``, an explicit
+    offset, a non-string and an invalid value (that one is refused anyway).
+    Never raises.
+    """
+    from utils.observed_at import canonical_observed_at, lacks_offset
+
+    try:
+        if not lacks_offset(raw):
+            return []
+        stored = canonical_observed_at(raw)
+    except Exception:  # noqa: BLE001 — advisory only
+        return []
+    return [
+        WriteLintHint(
+            code="observed_at_no_offset",
+            hint=(
+                f"observed_at '{raw.strip()}' has no offset and was read as UTC; stored as "
+                f"{stored}. If it was local time, send it again with its offset (for example "
+                "+09:00), or the date alone. update_memory(observed_at=...) changes it."
+            ),
+            subject=stored,
+        )
+    ]
+
+
+# #3218: measured on 41 replacement pairs of a development context (median
+# new/old 0.95); under 0.5 fired on about one pair in ten and most dropped
+# facts had a longer text, so this asks a question rather than claiming one.
+SUPERSEDES_SHORTER_RATIO = 0.5
+SUPERSEDES_MIN_OLD_LENGTH = 400
+
+
+def supersedes_shorter_hints(old_id: Any, old_text: Any, new_text: Any) -> list[WriteLintHint]:
+    """``supersedes_shorter`` (#3218): the new memory is under half the replaced one.
+
+    Lengths are :func:`text_weight`. Silent when the old text weighs under
+    ``SUPERSEDES_MIN_OLD_LENGTH``. The hint carries the two numbers and the
+    old id only, never the old text.
+    """
+    if not isinstance(old_text, str) or not isinstance(new_text, str):
+        return []
+    old_length, new_length = text_weight(old_text), text_weight(new_text)
+    if (
+        old_length < SUPERSEDES_MIN_OLD_LENGTH
+        or new_length >= old_length * SUPERSEDES_SHORTER_RATIO
+    ):
+        return []
+    return [
+        WriteLintHint(
+            code="supersedes_shorter",
+            hint=(
+                "This memory is less than half as long as the one it replaces "
+                f"({new_length} against {old_length}, CJK characters counted as two). What "
+                "only the old one says drops out of default search results. Was every part that "
+                "still holds restated? If not, add it with update_memory()."
+            ),
+            subject=str(old_id),
+        )
+    ]
+
+
+def log_hints(hints: list[WriteLintHint], *, context_id: Any, memory_id: Any) -> None:
+    """The ``write_lint_hints`` log line for hints built outside :func:`lint_write`,
+    so every rule's fire rate reads off the same event."""
+    if hints:
+        logger.info(
+            "write_lint_hints",
+            context_id=str(context_id) if context_id else None,
+            memory_id=str(memory_id) if memory_id else None,
+            codes=[h.code for h in hints],
+        )
 
 
 def _summary_hints(summary: str) -> list[WriteLintHint]:

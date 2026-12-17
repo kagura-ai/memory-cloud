@@ -317,7 +317,8 @@ class WriteLintHint(BaseModel):
         description=(
             "Stable machine-readable hint id: summary_short, summary_long, "
             "summary_narrative, no_tags, tag_near_duplicate, tag_normalized, "
-            "event_date_mismatch, user_fact_type, supersede_sibling."
+            "event_date_mismatch, user_fact_type, supersede_sibling, "
+            "observed_at_no_offset, supersedes_shorter."
         )
     )
     hint: str = Field(description="What to do differently, in a few sentences at most.")
