@@ -208,7 +208,7 @@ async def list_erasure_requests(
             "Exact match on the stored `user_id`: the subject's id until the account "
             "is erased, its pseudonym afterwards, on every request of the account "
             "(cancelled and failed ones included; a filing that raced the erasure once "
-            "the sweep has cancelled it). An account erased before this release keeps "
+            "the sweep has cancelled it). An account erased before v0.209.0 keeps "
             "its raw id on its cancelled and failed requests until reprocess_erasures "
             "--all --apply has run."
         ),
@@ -228,7 +228,7 @@ async def list_erasure_requests(
       its pseudonym afterwards, on every request of the account (cancelled and
       failed ones included; a filing that raced the erasure stays `pending`
       with the id until the sweep cancels it, about an hour later). An account
-      erased before this release keeps its raw id on its cancelled and failed
+      erased before v0.209.0 keeps its raw id on its cancelled and failed
       requests until `reprocess_erasures --all --apply` has run.
     - `initiated_by`: as stored. The admin's id (its pseudonym once that
       admin's account is erased) or `operator:<address>` for an admin request;
