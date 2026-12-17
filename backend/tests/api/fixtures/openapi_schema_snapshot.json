@@ -1113,8 +1113,21 @@
       },
       "AlsoCurrent": {
         "properties": {
+          "dates": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "hint": {
-            "default": "Also current for a fact this memory replaced. One is stale: create_edge(source_id=<right one>, target_id=<stale one>, edge_type='supersedes'). Both are right: create_edge(source_id=<this memory>, target_id=<the other>, edge_type='related_to'), which ends this mark.",
+            "default": "Also current for a fact this memory replaced. Keep what holds now: later observed_at, else created_at (see dates); equal dates: the text decides. Stale: create_edge(source_id=<kept>, target_id=<stale>, edge_type='supersedes'); delete_edge undoes it. Both right: a 'related_to' edge ends this mark.",
             "type": "string"
           },
           "memory_ids": {

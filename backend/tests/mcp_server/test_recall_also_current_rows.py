@@ -44,10 +44,10 @@ def _memory(n: int = 1, **overrides: Any) -> MemoryResponse:
 
 
 def _marked(**overrides: Any) -> MemoryResponse:
-    return _memory(also_current=AlsoCurrent(memory_ids=[OTHER]), **overrides)
+    return _memory(also_current=AlsoCurrent(memory_ids=[OTHER], dates=["2026-12-16"]), **overrides)
 
 
-EXPECTED = {"memory_ids": [str(OTHER)], "hint": ALSO_CURRENT_HINT}
+EXPECTED = {"memory_ids": [str(OTHER)], "dates": ["2026-12-16"], "hint": ALSO_CURRENT_HINT}
 
 
 @pytest.mark.parametrize("verbosity", ["full", "compact", "minimal"])
@@ -74,8 +74,34 @@ def test_an_unmarked_row_has_no_key(verbosity):
 
 def test_the_hint_names_both_next_steps_within_its_budget():
     assert "edge_type='supersedes'" in ALSO_CURRENT_HINT
-    assert "edge_type='related_to'" in ALSO_CURRENT_HINT
+    assert "'related_to'" in ALSO_CURRENT_HINT
     assert len(ALSO_CURRENT_HINT) <= 300
+
+
+def test_the_hint_says_which_version_to_keep_and_how_to_undo():
+    # #3228: the source is the version that holds now; the dates decide, the
+    # text when they are equal; deleting the edge brings the other one back.
+    assert "source_id=<kept>" in ALSO_CURRENT_HINT
+    assert "later observed_at, else created_at" in ALSO_CURRENT_HINT
+    assert "equal dates: the text decides" in ALSO_CURRENT_HINT
+    assert "delete_edge undoes it" in ALSO_CURRENT_HINT
+
+
+@pytest.mark.parametrize("verbosity", ["full", "compact", "minimal"])
+def test_the_dates_follow_the_ids_in_their_order(verbosity):
+    # #3228: each other version's observed_at (else created_at), so the
+    # client compares without another read; memory_ids is unchanged.
+    also = AlsoCurrent(
+        memory_ids=[OTHER, UUID(int=98)], dates=["2026-12-16", "2026-08-01T09:30:00Z"]
+    )
+    item = recall_result_item(_memory(also_current=also), verbosity)
+
+    assert item["also_current"] == {
+        "memory_ids": [str(OTHER), str(UUID(int=98))],
+        "dates": ["2026-12-16", "2026-08-01T09:30:00Z"],
+        "hint": ALSO_CURRENT_HINT,
+    }
+    assert list(item["also_current"]) == ["memory_ids", "dates", "hint"]
 
 
 def test_rest_and_explore_bodies_leave_the_key_out_when_unset():
@@ -126,7 +152,12 @@ def test_the_guide_explains_the_mark_and_its_next_steps():
     from mcp_server.tools.guide import GUIDE_TOPICS
 
     reading = _flat(GUIDE_TOPICS["recall.reading-results"])
-    assert "also_current {memory_ids, hint}" in reading
+    assert "also_current {memory_ids, dates, hint}" in reading
+    # #3228: which one to keep, and the undo that was checked on Postgres
+    # (test_deleting_a_wrong_edge_brings_both_versions_and_the_mark_back).
+    assert "The right one holds now: usually the later observed_at (else created_at)" in reading
+    assert "on equal dates the text decides" in reading
+    assert 'describe_tools(["delete_edge"]) has its schema) brings both back, marked' in reading
     assert "edge_type='supersedes'" in reading
     assert "create_edge(edge_type='related_to') between them" in reading
     assert "the order is not affected" in reading

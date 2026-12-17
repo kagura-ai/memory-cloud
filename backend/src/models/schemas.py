@@ -596,11 +596,13 @@ class FoldedVersions(TZAwareBaseModel):
 
 
 # #3217: the next step a marked row carries (absent on every other row).
+# #3228: which one to keep and how to undo it; the sentence on which to keep
+# names no tool, so the google view keeps it.
 ALSO_CURRENT_HINT = (
-    "Also current for a fact this memory replaced. One is stale: "
-    "create_edge(source_id=<right one>, target_id=<stale one>, edge_type='supersedes'). "
-    "Both are right: create_edge(source_id=<this memory>, target_id=<the other>, "
-    "edge_type='related_to'), which ends this mark."
+    "Also current for a fact this memory replaced. Keep what holds now: "
+    "later observed_at, else created_at (see dates); equal dates: the text decides. "
+    "Stale: create_edge(source_id=<kept>, target_id=<stale>, edge_type='supersedes'); "
+    "delete_edge undoes it. Both right: a 'related_to' edge ends this mark."
 )
 
 
@@ -614,6 +616,9 @@ class AlsoCurrent(BaseModel):
     """
 
     memory_ids: list[UUID]
+    # #3228: per id, in the same order, its observed_at as stored, else its
+    # created_at (UTC); compared with this row's to tell which one holds now.
+    dates: list[str] | None = None
     hint: str = ALSO_CURRENT_HINT
 
 

@@ -643,7 +643,12 @@ async def test_google_recall_rows_keep_also_current_without_the_tool_steps(handl
         row, before = payload[key][0], reply[key][0]
         assert row["also_current"] == {
             "memory_ids": before["also_current"]["memory_ids"],
-            "hint": "Also current for a fact this memory replaced.",
+            # #3228: which version to keep names no tool, so it stays.
+            "hint": (
+                "Also current for a fact this memory replaced. Keep what holds now: "
+                "later observed_at, else created_at (see dates); equal dates: the text "
+                "decides. Both right: a 'related_to' edge ends this mark."
+            ),
         }
         assert row["summary"] == before["summary"]  # data, unchanged
 

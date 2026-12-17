@@ -212,8 +212,13 @@ export interface RecallResultItem {
   /**
    * #3217: other memories that also read as current for a fact this one
    * replaced (each heads its own chain); absent on every other row.
+   * #3228: `dates` gives each one's observed_at, else created_at, in order.
    */
-  also_current?: { memory_ids: string[]; hint: string } | null;
+  also_current?: {
+    memory_ids: string[];
+    dates?: string[] | null;
+    hint: string;
+  } | null;
 }
 
 // Mirror of backend `RecallResponse` (schemas.py:288).

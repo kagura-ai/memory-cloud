@@ -218,6 +218,32 @@ describe("RecallResultsList", () => {
     expect(onOpen.mock.calls).toEqual([[OLDER_1], [OLDER_2]]);
   });
 
+  it("shows the day of each other version next to its button (#3228)", () => {
+    render(
+      <RecallResultsList
+        results={[
+          row({
+            also_current: {
+              memory_ids: [OLDER_1, OLDER_2],
+              dates: ["2026-12-16", "2026-08-01T09:30:00Z"],
+              hint: "h",
+            },
+          }),
+        ]}
+        loading={false}
+        query="deploy"
+        onOpen={vi.fn()}
+      />,
+    );
+    const item = screen.getByRole("listitem");
+    expect(
+      within(item).getByText("alsoCurrentDate:2026-12-16"),
+    ).toBeInTheDocument();
+    expect(
+      within(item).getByText("alsoCurrentDate:2026-08-01"),
+    ).toBeInTheDocument();
+  });
+
   it("shows no mark when also_current is absent or null", () => {
     render(
       <RecallResultsList
