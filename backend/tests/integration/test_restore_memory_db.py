@@ -968,6 +968,49 @@ async def test_mcp_forget_ignores_a_concurrent_deletion_by_the_same_user(world: 
     assert "context_id" not in result["results"][0]
 
 
+async def test_mcp_forget_ignores_a_same_user_deletion_after_its_own_failed_commit(
+    world: World,
+) -> None:
+    """This call's real forget prepares its delete and its commit fails; another
+    session of the same user then deletes the memory. That deletion is not this
+    call's: the row is an error, with no context fields (#3224)."""
+    mid = await _memory(world, world.owner, world.ctx_b)
+    forget = MemoryService.forget
+    prepared: dict[UUID, Any] = {}
+
+    async def commit_fails_then_another_session_deletes(
+        self: MemoryService, *args: Any, **kwargs: Any
+    ) -> Any:
+        session = self.db
+
+        async def failing_commit() -> None:
+            prepared.update(kwargs["prepared_deletions"])
+            # Roll back first: the flushed tombstone holds the row lock.
+            await session.rollback()
+            async with _session(world) as s:
+                other = await forget(MemoryService(s), ForgetRequest(memory_id=mid), world.member)
+                assert other.deleted_count == 1
+            raise ConnectionError("commit failed")
+
+        with patch.object(session, "commit", new=failing_commit):
+            return await forget(self, *args, **kwargs)
+
+    with patch.object(MemoryService, "forget", new=commit_fails_then_another_session_deletes):
+        result = await _mcp(
+            world, "forget", {"context_id": str(world.ctx_a), "memory_ids": [str(mid)]}
+        )
+    assert prepared[mid][0] == world.ctx_b  # this call's forget did prepare it
+    row = await _row(world, mid)
+    assert row is not None and row.deleted_by == world.member
+    assert row.deleted_at is not None and row.deleted_at != prepared[mid][1]
+    assert result["memory_ids"] == []
+    (only,) = result["results"]
+    assert only["status"] == "error"
+    assert "context_id" not in only and "context_name" not in only
+    # Nothing was deleted by this call: the top level is the call's context.
+    assert result["context_id"] == str(world.ctx_a)
+
+
 # ------------------------- MCP: the session workspace is not the target (#3216)
 
 
