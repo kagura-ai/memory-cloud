@@ -1330,6 +1330,28 @@ class TestObservedAtOffset:
 
         assert observed_at_offset_hints(raw) == []
 
+    @pytest.mark.parametrize("phrase", ["昨日", "yesterday"])
+    def test_with_an_event_phrase_only_the_date_alone_is_advised(self, phrase):
+        # The phrase is counted from the stored UTC day: resending a morning
+        # JST time with +09:00 would move that day (and event_start) back one.
+        from services.write_lint import observed_at_offset_hints
+
+        hints = observed_at_offset_hints("2026-12-16T08:00:00", details={"event_phrase": phrase})
+        assert [h.code for h in hints] == ["observed_at_no_offset"]
+        hint = hints[0].hint
+        assert hints[0].subject == "2026-12-16T08:00:00Z"
+        assert "observed_at: 2026-12-16" in hint
+        assert "event_phrase" in hint
+        assert "+09:00" not in hint
+        assert "update_memory(observed_at=...)" in hint
+
+    @pytest.mark.parametrize("details", [None, {}, {"event_phrase": ""}, {"k": 1}, "x"])
+    def test_without_an_event_phrase_the_offset_is_still_advised(self, details):
+        from services.write_lint import observed_at_offset_hints
+
+        hints = observed_at_offset_hints("2026-12-16T08:00:00", details=details)
+        assert "+09:00" in hints[0].hint
+
     def test_the_utils_predicate(self):
         from utils.observed_at import lacks_offset
 

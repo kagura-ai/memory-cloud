@@ -1819,7 +1819,9 @@ class MemoryService:
                 canonical=tag_canonical,
             )
         write_hints = tag_hints + (
-            [] if turn_kind == "turn" else observed_at_offset_hints(sent_observed_at)
+            []
+            if turn_kind == "turn"
+            else observed_at_offset_hints(sent_observed_at, request.details)
         )
         log_hints(
             [h for h in write_hints if h.code == "observed_at_no_offset"],
@@ -2548,7 +2550,7 @@ class MemoryService:
         offset_hints = (
             []
             if memory.source == TURN_SOURCE
-            else observed_at_offset_hints(self._sent_observed_at(request.details))
+            else observed_at_offset_hints(self._sent_observed_at(request.details), request.details)
         )
         log_hints(offset_hints, context_id=memory.context_id, memory_id=memory.id)
 

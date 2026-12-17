@@ -51,6 +51,16 @@ class TestRemember:
         assert CODE not in _codes(result)
 
     @pytest.mark.asyncio
+    async def test_with_an_event_phrase_the_hint_advises_the_date_alone(self, service):  # noqa: F811
+        result = await _remember(
+            service,
+            details={"observed_at": "2026-12-16T08:00:00", "event_phrase": "昨日"},
+        )
+        hint = next(h for h in result.lint if h.code == CODE)
+        assert "observed_at: 2026-12-16" in hint.hint
+        assert "+09:00" not in hint.hint
+
+    @pytest.mark.asyncio
     async def test_silent_without_one(self, service):  # noqa: F811
         assert CODE not in _codes(await _remember(service))
 
@@ -77,6 +87,26 @@ class TestUpdate:
             service, memory, details_patch={"observed_at": "2026-12-16T21:00:00"}
         )
         assert CODE in _codes(result)
+
+    @pytest.mark.asyncio
+    async def test_a_stored_event_phrase_steers_the_hint_to_the_date_alone(self, service):  # noqa: F811
+        # The update resolves the stored phrase again from the new observed_at.
+        memory = _stored_memory({"observed_at": "2026-12-16", "event_phrase": "yesterday"})
+        result = await _update_in_place(service, memory, observed_at="2026-12-16T08:00:00")
+        hint = next(h for h in result.lint if h.code == CODE)
+        assert "observed_at: 2026-12-16" in hint.hint
+        assert "+09:00" not in hint.hint
+
+    @pytest.mark.asyncio
+    async def test_a_details_patch_event_phrase_steers_the_hint(self, service):  # noqa: F811
+        memory = _stored_memory({"k": 1})
+        result = await _update_in_place(
+            service,
+            memory,
+            details_patch={"observed_at": "2026-12-16T08:00:00", "event_phrase": "昨日"},
+        )
+        hint = next(h for h in result.lint if h.code == CODE)
+        assert "+09:00" not in hint.hint
 
     @pytest.mark.asyncio
     async def test_a_tag_edit_on_a_stored_time_is_silent(self, service):  # noqa: F811

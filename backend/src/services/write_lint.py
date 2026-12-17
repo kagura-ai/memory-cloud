@@ -255,12 +255,15 @@ def _summary_length(summary: str) -> tuple[int, str]:
     )
 
 
-def observed_at_offset_hints(raw: Any) -> list[WriteLintHint]:
+def observed_at_offset_hints(raw: Any, details: Any = None) -> list[WriteLintHint]:
     """``observed_at_no_offset`` (#3218): a time sent without an offset.
 
     It is read as UTC, so a local time lands hours off and, before the
     offset's hours, on the day before. Silent for a date, ``Z``, an explicit
     offset, a non-string and an invalid value (that one is refused anyway).
+    ``details`` are the memory's details after the write: with an
+    ``event_phrase`` only the date alone is advised, because the phrase is
+    counted from the stored UTC day and an offset can move that day.
     Never raises.
     """
     from utils.observed_at import canonical_observed_at, lacks_offset
@@ -269,16 +272,25 @@ def observed_at_offset_hints(raw: Any) -> list[WriteLintHint]:
         if not lacks_offset(raw):
             return []
         stored = canonical_observed_at(raw)
+        written = raw.strip()
     except Exception:  # noqa: BLE001 — advisory only
         return []
+    head = f"observed_at '{written}' has no offset and was read as UTC; stored as {stored}. "
+    if isinstance(details, dict) and details.get("event_phrase"):
+        advice = (
+            "details.event_phrase is counted from the stored UTC day, so if it was local "
+            f"time send the date alone (for example 'observed_at: {written[:10]}'); an "
+            "offset can move the day the phrase is counted from. "
+        )
+    else:
+        advice = (
+            "If it was local time, send it again with its offset (for example "
+            "+09:00), or the date alone. "
+        )
     return [
         WriteLintHint(
             code="observed_at_no_offset",
-            hint=(
-                f"observed_at '{raw.strip()}' has no offset and was read as UTC; stored as "
-                f"{stored}. If it was local time, send it again with its offset (for example "
-                "+09:00), or the date alone. update_memory(observed_at=...) changes it."
-            ),
+            hint=head + advice + "update_memory(observed_at=...) changes it.",
             subject=stored,
         )
     ]
