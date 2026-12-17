@@ -1304,6 +1304,24 @@ class ForgetResponse(BaseModel):
     memory_ids: list[UUID]
 
 
+class RestoreMemoryResponse(BaseModel):
+    """Response of ``restore_memory`` / ``POST /memory/{id}/restore`` (#3216).
+
+    ``restored`` is false when the memory was not deleted (nothing changed).
+    ``edges_restored`` is always false: the graph edges the delete removed
+    stay removed, ``note`` says what that means for supersedes links.
+    """
+
+    status: str = "success"
+    restored: bool
+    memory_id: UUID
+    context_id: UUID | None
+    version: int
+    embedding_status: str
+    edges_restored: bool = False
+    note: str
+
+
 def encode_forget_bulk_cursor(created_at: datetime, memory_id: UUID) -> str:
     """Opaque resume point for ``forget-bulk`` (#1941): the last deleted row."""
     import base64

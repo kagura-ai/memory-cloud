@@ -86,6 +86,7 @@ from models.schemas import (
     RelatedTagItem,
     RememberRequest,
     RememberResponse,
+    RestoreMemoryResponse,
     SupersedeCandidate,
     UpdateMemoryRequest,
     UpdateMemoryResponse,
@@ -140,6 +141,7 @@ from utils.event_dates import (
 from utils.exceptions import (
     AuthorizationError,
     ConfigurationError,
+    ConflictError,
     EmbeddingSpendCapExceeded,
     ExternalServiceError,
     FeatureNotAvailableError,
@@ -1704,26 +1706,11 @@ class MemoryService:
                 )
         # Check memory quota (count-based only) — against the workspace the row
         # lands in; the resolution above is shared with the daily gate.
-        try:
-            if turn_kind != "turn":
+        if turn_kind != "turn":
+            async with self._memory_cap_target(context):
                 can_create, error = await quota_service.check_memory_quota(
                     target_workspace_id, raise_on_exceeded=True, replacing=replacing
                 )
-        except QuotaExceededError as e:
-            # #3022: the surface that answers the refusal counts the caller's
-            # never-delivered memories in this context; read the context now,
-            # while the row is loaded (a rollback expires it).
-            from services.memory_cap_refusal import (
-                MemoryCapTarget,
-                is_memory_cap,
-                set_memory_cap_target,
-            )
-
-            if is_memory_cap(e) and context is not None:
-                set_memory_cap_target(
-                    e, MemoryCapTarget(context_id=context.id, is_private=bool(context.is_private))
-                )
-            raise
 
         # Issue #1549: reserve one creation against today's daily quota.
         # This is THE charge point for user-visible memory creation — MCP
@@ -9561,6 +9548,198 @@ class MemoryService:
             await self.delete_forgotten_points(forgotten)
 
         return ForgetResponse(deleted_count=len(deleted_ids), memory_ids=deleted_ids)
+
+    async def restore_forgotten(
+        self,
+        memory_id: UUID,
+        user_id: str,
+        *,
+        context_id: UUID | None = None,
+        key_workspace_id: UUID | None = None,
+    ) -> RestoreMemoryResponse:
+        """Bring back one memory a caller's ``forget`` deleted (#3216).
+
+        The caller needs what ``forget`` plus a write need: write access to
+        the memory (agent binding, its type and source, the private-context
+        and key-workspace rules), a writable context, a guardrail author for
+        a guardrail row, and room on the plan. A memory the caller may not
+        see, or one of another context than ``context_id``, is not found,
+        the same answer as a missing id. Only the tombstone a caller's
+        forget left comes back (``services.memory_restore``); any other is
+        refused with a reason. A live memory answers ``restored=False``.
+
+        Order: workspace row lock, then the memory row (rollback's order),
+        so the plan count, the turn pool and the stored-turn rule stay true
+        to the commit, and a concurrent forget, purge or rollback of the row
+        waits. The point-writer lock is held to the commit: a queued point
+        delete of the forget drains only once this row is live again, and
+        then keeps the point. The row is committed ``pending`` and embedded
+        after the commit like any other write, so an embedding failure is
+        left to the sweep. Graph edges the forget removed do not come back.
+
+        Raises:
+            NotFoundException: no such memory, the caller may not write it,
+                or it is in another context than ``context_id``.
+            ConflictError: ``reason`` says why the tombstone may not come back.
+            AuthorizationError: a guardrail row and the caller is below
+                context editor.
+            QuotaExceededError: the plan's memory cap (or the turn pool) is full.
+        """
+        from db.point_writer_lock import hold_point_writer_lock
+        from services import memory_restore, turn_store
+        from services.permission_service import CallerId, MemoryAuthorId, PermissionService
+        from services.quota_service import QuotaService
+        from services.session_rollback import unforget_row
+        from services.workspace_locks import lock_workspace_for_update
+
+        def not_found() -> NotFoundException:
+            return NotFoundException("Memory", str(memory_id))
+
+        memory = await self.memory_repo.get(memory_id, include_deleted=True)
+        if not memory:
+            await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
+            raise not_found()
+        perm_service = PermissionService(self.db)
+        allowed = await perm_service.can_access_memory(
+            user_id=CallerId(user_id),
+            memory_user_id=MemoryAuthorId(memory.user_id),
+            workspace_id=memory.workspace_id,
+            context_id=memory.context_id,
+            access="write",
+            operation="update",
+            memory_id=memory_id,
+            memory_type=memory.type,
+            memory_source_type=memory.source_type,
+            key_workspace_id=key_workspace_id,
+        )
+        # Unlike forget, an id of another context than the one named is not
+        # found: the reply names the context it restored into.
+        if (
+            not allowed
+            or memory.context_id is None
+            or (context_id is not None and memory.context_id != context_id)
+        ):
+            if allowed or not slot_refusal(perm_service):
+                await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
+            raise not_found()
+        try:
+            # A deleted context, the binding and the write role; its deny row
+            # would name the context the caller did not name, so none here.
+            context, _ws, _ctx = await self._get_context_isolation_params(
+                user_id, memory.context_id, access="write", key_workspace_id=key_workspace_id
+            )
+        except NotFoundException:
+            await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
+            raise not_found() from None
+        assert context is not None
+        await self._ensure_capacity(
+            user_id, workspace_id=memory.workspace_id, write_context_id=memory.context_id
+        )
+        if memory.is_tool_triggered:
+            await self._require_guardrail_author(user_id, memory.context_id)
+
+        await lock_workspace_for_update(self.db, memory.workspace_id)
+        memory = await self._lock_for_edit(memory_id, include_deleted=True)
+        if memory.deleted_at is None:
+            await self.db.commit()
+            await self._audit_restore(memory, user_id, restored=False)
+            return self._restore_response(memory, restored=False)
+
+        reason = await memory_restore.refusal_reason(
+            self.db, memory, private_context=bool(context.is_private)
+        )
+        is_turn = memory_restore.is_turn_row(memory)
+        if (
+            reason is None
+            and is_turn
+            and not await turn_store.turn_restore_allowed(self.db, memory.context_id)
+        ):
+            reason = memory_restore.REASON_TURN_NOT_PRIVATE
+        if reason is not None:
+            raise ConflictError(memory_restore.refusal_message(reason), reason=reason)
+
+        # Under the workspace lock taken above (the quota reads take it again).
+        quota_service = QuotaService(self.db)
+        if is_turn:
+            await quota_service.check_turn_quota(memory.workspace_id, raise_on_exceeded=True)
+        else:
+            async with self._memory_cap_target(context):
+                await quota_service.check_memory_quota(memory.workspace_id, raise_on_exceeded=True)
+
+        await hold_point_writer_lock(self.db)
+        await unforget_row(
+            self.db,
+            memory,
+            context_id=memory.context_id,
+            deleted_by=memory.deleted_by,
+            actor_user_id=user_id,
+            writer=REVISION_WRITER_API,
+            provenance=current_provenance(),
+            at=utcnow(),
+        )
+        memory.embedding_status = "pending"
+        memory.embedding_retry_count = 0
+        memory.embedding_error = None
+        await self.db.flush()
+        response = self._restore_response(memory, restored=True)
+        await self.db.commit()
+        logger.info("memory_restored", memory_id=str(memory_id), user_id=user_id)
+
+        spawn_embedding_task(memory.id)
+        await self._audit_restore(memory, user_id, restored=True)
+        return response
+
+    @staticmethod
+    def _restore_response(memory: Any, *, restored: bool) -> RestoreMemoryResponse:
+        from services.memory_restore import LIVE_NOTE, RESTORED_NOTE
+
+        return RestoreMemoryResponse(
+            restored=restored,
+            memory_id=memory.id,
+            context_id=memory.context_id,
+            version=memory.version,
+            embedding_status=memory.embedding_status,
+            note=RESTORED_NOTE if restored else LIVE_NOTE,
+        )
+
+    @staticmethod
+    async def _audit_restore(memory: Any, user_id: str, *, restored: bool) -> None:
+        """The success row of a restore: ``update``, the vocabulary of every edit."""
+        from services.memory_access_event_writer import emit_memory_access_event
+
+        await emit_memory_access_event(
+            operation="update",
+            outcome="success",
+            workspace_id=memory.workspace_id,
+            user_id=user_id,
+            context_id=memory.context_id,
+            memory_id=memory.id,
+            extra_metadata={"restored": restored},
+        )
+
+    @staticmethod
+    @contextlib.asynccontextmanager
+    async def _memory_cap_target(context: Any) -> AsyncIterator[None]:
+        """Name the target context on a total memory cap refusal (#3022).
+
+        The surface that answers the refusal counts the caller's
+        never-delivered memories in that context. The context is read here,
+        while the row is loaded (a rollback expires it).
+        """
+        try:
+            yield
+        except QuotaExceededError as e:
+            from services.memory_cap_refusal import (
+                MemoryCapTarget,
+                is_memory_cap,
+                set_memory_cap_target,
+            )
+
+            if is_memory_cap(e) and context is not None:
+                set_memory_cap_target(
+                    e, MemoryCapTarget(context_id=context.id, is_private=bool(context.is_private))
+                )
+            raise
 
     @staticmethod
     async def _emit_explore_row(

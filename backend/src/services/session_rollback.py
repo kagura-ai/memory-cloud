@@ -483,6 +483,56 @@ class PlanItem:
         return item
 
 
+async def unforget_row(
+    db: AsyncSession,
+    memory: Any,
+    *,
+    context_id: UUID,
+    deleted_by: str,
+    actor_user_id: str,
+    writer: str,
+    provenance: WriteProvenance,
+    at: datetime,
+) -> None:
+    """Make the forget tombstone ``memory`` is live again and log its ``restored`` event.
+
+    The one un-forget step of ``rollback_session`` (``writer='rollback'``) and
+    of ``restore_memory`` (#3216, ``writer='api'``). The caller holds the row
+    lock and has judged the tombstone; ``deleted_by`` is the forgetting actor
+    it judged, so a tombstone that changed since is refused by the UPDATE
+    (``restore_forget_tombstone_stmt``) and raises here. The caller owns the
+    point: it rebuilds it under the point-writer lock or leaves the row
+    ``pending`` for the embedding pipeline, and commits.
+
+    Raises:
+        RuntimeError: the UPDATE matched no row.
+    """
+    from services.sleep.merge_retention import restore_forget_tombstone_stmt
+
+    result = await db.execute(
+        restore_forget_tombstone_stmt(
+            memory.id,
+            context_id=context_id,
+            deleted_by=deleted_by,
+            agent_id=provenance.agent_id,
+            session_id=provenance.session_id,
+        )
+    )
+    if cast(CursorResult[Any], result).rowcount != 1:
+        # The row was read under its lock, so this is not expected.
+        raise RuntimeError("tombstone changed under the row lock")
+    await db.refresh(memory)
+    record_revision(
+        db,
+        memory,
+        kind=REVISION_KIND_RESTORED,
+        actor_user_id=actor_user_id,
+        at=at,
+        writer=writer,
+        provenance=provenance,
+    )
+
+
 def combined_prior(updates: list[SessionEvent]) -> tuple[dict[str, Any], bool]:
     """The values from before the earliest of ``updates`` changed each field.
 
@@ -1226,8 +1276,6 @@ class _Executor:
 
     async def _restore(self, items: list[PlanItem]) -> None:
         """Un-forget and/or put back the pre-session values of one memory."""
-        from services.sleep.merge_retention import restore_forget_tombstone_stmt
-
         (item,) = items
         memory = self.memories[item.memory_id]
         # #2135: one server-clock stamp per item, so a restored+edited memory
@@ -1237,27 +1285,15 @@ class _Executor:
         if item.unforget:
             # The point is rebuilt before this UPDATE commits: run() holds the
             # point-writer lock for the whole call (#1798, #2157).
-            result = await self.db.execute(
-                restore_forget_tombstone_stmt(
-                    memory.id,
-                    context_id=self.scope.context_id,
-                    deleted_by=cast(str, item.unforget_deleted_by),
-                    agent_id=self.provenance.agent_id,
-                    session_id=self.provenance.session_id,
-                )
-            )
-            if cast(CursorResult[Any], result).rowcount != 1:
-                # The row was read under its lock, so this is not expected.
-                raise RuntimeError("tombstone changed under the row lock")
-            await self.db.refresh(memory)
-            record_revision(
+            await unforget_row(
                 self.db,
                 memory,
-                kind=REVISION_KIND_RESTORED,
+                context_id=self.scope.context_id,
+                deleted_by=cast(str, item.unforget_deleted_by),
                 actor_user_id=self.requested_by,
-                at=now,
                 writer=REVISION_WRITER_ROLLBACK,
                 provenance=self.provenance,
+                at=now,
             )
         text_changed = False
         changed: set[str] = set()
