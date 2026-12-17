@@ -15,6 +15,7 @@ from __future__ import annotations
 import secrets
 import sys
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -44,6 +45,7 @@ from models.auth import (  # noqa: E402
 )
 from models.oidc import OIDCGrant  # noqa: E402
 from services.oauth_grant_revocation import revoke_oauth_grants_sync  # noqa: E402
+from utils.datetime import utcnow  # noqa: E402
 
 FRONTEND = "https://memory.example.test"
 MCP_RESOURCE = f"{FRONTEND}/mcp"
@@ -273,6 +275,43 @@ class TestRefreshFailure:
         [line] = _events(logs, "token_response_obj")
         assert line["grant_type"] == "other"
         assert line["error"] == response.json()["error"]
+
+
+class TestExpiredCode:
+    def test_an_expired_code_is_logged_without_any_part_of_it(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        code = secrets.token_urlsafe(32)
+        with db_factory() as db:
+            db.add(
+                OAuth2AuthorizationCode(
+                    code=code,
+                    client_id=CLIENT,
+                    user_id=USER_ID,
+                    redirect_uri="http://127.0.0.1:1455/auth/callback",
+                    scope="memory:read",
+                    code_challenge="c" * 43,
+                    code_challenge_method="S256",
+                    expires_at=utcnow() - timedelta(minutes=1),
+                )
+            )
+            db.commit()
+        with capture_logs() as logs:
+            response = api.post(
+                "/api/v1/oauth/token",
+                data={
+                    "grant_type": "authorization_code",
+                    "code": code,
+                    "client_id": CLIENT,
+                    "redirect_uri": "http://127.0.0.1:1455/auth/callback",
+                    "code_verifier": "v" * 43,
+                },
+            )
+        assert response.status_code == 400
+        assert response.json()["error"] == "invalid_grant"
+        (line,) = _events(logs, "oauth_authorization_code_expired")
+        assert line["client_id"] == CLIENT
+        assert code[:8] not in repr(logs)
 
 
 class TestRequestLine:

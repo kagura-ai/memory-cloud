@@ -911,9 +911,7 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
 
         # Check expiration
         if auth_code and auth_code.is_expired():
-            logger.warning(
-                f"Authorization code expired: code={code[:8]}..., client={client.client_id}"
-            )
+            logger.warning("oauth_authorization_code_expired", client_id=client.client_id)
             return None
 
         return auth_code

@@ -3422,11 +3422,7 @@ async def device_authorize(request: Request) -> DeviceAuthorizationResponse | JS
             verification_uri = f"{settings.frontend_url}/device"
             verification_uri_complete = f"{verification_uri}?user_code={user_code}"
 
-            logger.info(
-                "device_authorization_created",
-                client_id=body.client_id,
-                device_code_prefix=device_code[:8],
-            )
+            logger.info("device_authorization_created", client_id=body.client_id)
 
             return DeviceAuthorizationResponse(
                 device_code=device_code,
