@@ -13,12 +13,14 @@ import contextlib
 import json
 import time
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
 
 from mcp_server.tools.memory import FORGET_MAX_IDS, handle_forget
+from utils.datetime import utcnow
 from utils.exceptions import AuthorizationError
 
 
@@ -29,6 +31,7 @@ def _context():
 @contextlib.contextmanager
 def _patched(service, context=None, forgotten=False):
     db = AsyncMock()
+    ctx = context or _context()
 
     async def mock_get_db():
         yield db
@@ -39,14 +42,14 @@ def _patched(service, context=None, forgotten=False):
         patch("db.base.get_db", new=mock_get_db),
         patch(
             "mcp_server.tools.memory._resolve_context",
-            new=AsyncMock(return_value=context or _context()),
+            new=AsyncMock(return_value=ctx),
         ),
         patch("mcp_server.tools.memory._log_tool_usage", new=log),
         patch("mcp_server.tools.memory._touch_context_last_used", new=touch),
         patch("services.memory_service.MemoryService", new=MagicMock(return_value=service)),
         patch(
             "mcp_server.tools.memory._forgotten_by",
-            new=AsyncMock(return_value=forgotten),
+            new=AsyncMock(return_value=ctx.id if forgotten else None),
         ) as forgotten_by,
     ):
         yield SimpleNamespace(db=db, log=log, touch=touch, forgotten_by=forgotten_by)
@@ -162,10 +165,40 @@ async def test_mixed_outcomes_report_one_row_per_id_in_order():
     assert (body["count"], body["succeeded"], body["skipped"], body["failed"]) == (3, 1, 1, 1)
     assert body["context_id"] == str(ctx.id)
     assert body["context_name"] == "ctx"
+    mocks.db.execute.assert_not_awaited()  # already have the name
+    assert all("context_id" not in row and "context_name" not in row for row in body["results"][1:])
 
     # The failed id's uncommitted work is rolled back; the call still commits once.
     mocks.db.rollback.assert_awaited_once()
     mocks.db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_name_lookup_keeps_the_deleted_context_id() -> None:
+    mid, target = uuid4(), uuid4()
+    service = _new_service()
+
+    async def forget(request: Any, **kwargs: Any) -> SimpleNamespace:
+        kwargs["prepared_deletions"][request.memory_id] = (target, utcnow())
+        return SimpleNamespace(deleted_count=1, memory_ids=[mid])
+
+    service.forget = AsyncMock(side_effect=forget)
+
+    def break_lookup(db: AsyncMock) -> None:
+        db.execute.side_effect = TimeoutError()
+
+    body, _, _ = await _call({"memory_ids": [str(mid)]}, service, db_setup=break_lookup)
+    assert body["status"] == "success"
+    assert body["context_id"] == str(target)
+    assert body["context_name"] is None
+    assert body["results"] == [
+        {
+            "memory_id": str(mid),
+            "status": "deleted",
+            "context_id": str(target),
+            "context_name": None,
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -375,7 +408,12 @@ async def test_a_stalled_id_at_the_deadline_is_a_timeout_row_then_not_attempted(
     mocks.db.rollback.assert_awaited_once()
     assert mocks.forgotten_by.await_args.args[1:3] == (a, "u1")
     if forgotten:
-        assert rows[0] == {"memory_id": str(a), "status": "deleted"}
+        assert rows[0] == {
+            "memory_id": str(a),
+            "status": "deleted",
+            "context_id": body["context_id"],
+            "context_name": "ctx",
+        }
         assert body["status"] == "partial"
     else:
         assert rows[0]["status"] == "error"

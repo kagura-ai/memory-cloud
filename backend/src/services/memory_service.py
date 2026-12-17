@@ -9439,6 +9439,7 @@ class MemoryService:
         _skip_binding_row_filter: bool = False,
         point_queue: list[tuple[UUID, UUID, str]] | None = None,
         context_gate: ForgetContextGate | None = None,
+        prepared_deletions: dict[UUID, tuple[UUID, datetime]] | None = None,
     ) -> ForgetResponse:
         """Delete memory (single or multiple via query).
 
@@ -9466,6 +9467,9 @@ class MemoryService:
                 this caller, context and key scope, so the context checks run
                 once per batch rather than once per id (#2480). The per-memory
                 checks still run here.
+            prepared_deletions: For a by-id caller, the row's own context
+                and deletion timestamp. Use only after success or a matching
+                committed tombstone if the call timed out (#3224).
 
         Returns:
             ForgetResponse with deleted count and IDs
@@ -9582,6 +9586,8 @@ class MemoryService:
                 if point_id is not None:
                     point_deletes.append((memory.id, point_id, memory.context_id))
 
+                if prepared_deletions is not None and memory.deleted_at is not None:
+                    prepared_deletions[memory.id] = (memory.context_id, memory.deleted_at)
                 deleted_ids.append(request.memory_id)
 
                 logger.info(

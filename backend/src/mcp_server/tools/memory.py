@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import logging
 import time
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -56,7 +57,7 @@ from services.memory_service import (
 )
 from services.permission_service import VIEWER_READ_ONLY_REASON
 from services.plan_headroom import MEMORIES, drop_quota_reading, memory_cap_help
-from utils.datetime import to_utc_iso, utcnow
+from utils.datetime import to_utc_iso
 from utils.event_dates import event_fields, event_write_fields
 from utils.exceptions import (
     AuthorizationError,
@@ -1988,6 +1989,31 @@ async def handle_recall(
     return _error_response("internal_error", "Database session unavailable")
 
 
+FORGET_CONTEXT_NAMES_TIMEOUT_SECONDS = 2.0
+
+
+async def _forget_context_names(
+    db: Any, current_id: UUID, current_name: str, deleted_context_ids: set[UUID]
+) -> dict[UUID, str]:
+    """Name only the contexts of successful deletions, in at most one lookup (#3224)."""
+    from sqlalchemy import select
+
+    from models.auth import Context
+
+    names = {current_id: current_name}
+    other = deleted_context_ids - {current_id}
+    if other and db is not None:
+        # The deletes have committed. A failed lookup can cost us the name,
+        # never the context id or the result of the write.
+        try:
+            async with asyncio.timeout(FORGET_CONTEXT_NAMES_TIMEOUT_SECONDS):
+                stmt = select(Context.id, Context.name).where(Context.id.in_(other))
+                names.update((await db.execute(stmt)).all())
+        except Exception:
+            logger.warning("forget_context_names_unavailable", exc_info=True)
+    return names
+
+
 async def handle_forget(
     args: dict[str, Any], user_id: str, workspace_id: UUID | None
 ) -> list[TextContent]:
@@ -2028,6 +2054,7 @@ async def handle_forget(
 
             service = MemoryService(db)
             forgotten_points: list[tuple[UUID, UUID, str]] = []
+            prepared: dict[UUID, tuple[UUID, datetime]] = {}
             result = await execute_with_timeout(
                 service.forget(
                     request,
@@ -2037,6 +2064,7 @@ async def handle_forget(
                     # forget(query=...) recalls from the session workspace.
                     current_workspace_id=workspace_id,
                     point_queue=forgotten_points,
+                    prepared_deletions=prepared,
                 ),
                 operation_name="forget",
             )
@@ -2052,6 +2080,12 @@ async def handle_forget(
             await _touch_context_last_used(db, current_context)
             await db.commit()
 
+            target_id = current_context.id
+            if result.deleted_count and request.memory_id in prepared:
+                target_id = prepared[request.memory_id][0]
+            names = await _forget_context_names(
+                db, current_context.id, current_context.name, {target_id}
+            )
             return [
                 TextContent(
                     type="text",
@@ -2062,8 +2096,8 @@ async def handle_forget(
                             "memory_ids": [str(mid) for mid in result.memory_ids],
                             **_restore_help_field(result.deleted_count),  # #3216
                             **_session_response_field(),  # #2044
-                            "context_id": str(current_context.id) if current_context else None,
-                            "context_name": current_context.name if current_context else None,
+                            "context_id": str(target_id),
+                            "context_name": names.get(target_id),
                         }
                     ),
                 )
@@ -2172,22 +2206,24 @@ def _forget_not_attempted(memory_uuid: UUID, message: str) -> dict[str, Any]:
     }
 
 
-async def _forgotten_by(db: Any, memory_uuid: UUID, user_id: str, since: Any) -> bool:
-    """Whether ``user_id`` soft-deleted the memory at or after ``since``."""
+async def _forgotten_by(
+    db: Any, memory_uuid: UUID, user_id: str, prepared: tuple[UUID, datetime] | None
+) -> UUID | None:
+    """Recover only this attempt's deletion, never a concurrent call by the same user."""
     from sqlalchemy import select
 
     from models.memory import Memory
 
-    row = (
-        await db.execute(
-            select(Memory.deleted_at, Memory.deleted_by).where(Memory.id == memory_uuid)
+    if prepared is None:
+        return None
+    context_id, deleted_at = prepared
+    return await db.scalar(
+        select(Memory.context_id).where(
+            Memory.id == memory_uuid,
+            Memory.context_id == context_id,
+            Memory.deleted_by == user_id,
+            Memory.deleted_at == deleted_at,
         )
-    ).one_or_none()
-    return bool(
-        row is not None
-        and row.deleted_at is not None
-        and row.deleted_by == user_id
-        and row.deleted_at >= since
     )
 
 
@@ -2269,19 +2305,14 @@ async def _handle_forget_many(
             )
             # A rollback below expires the ORM row; keep what the reply and
             # the touch read from it.
-            context_fields = {
-                "context_id": str(current_context.id) if current_context else None,
-                "context_name": current_context.name if current_context else None,
-            }
-            touch_target = (
-                SimpleNamespace(id=current_context.id, last_used_at=current_context.last_used_at)
-                if current_context
-                else None
-            )
+            current_id, current_name = current_context.id, current_context.name
+            deleted_contexts: dict[str, UUID] = {}
+            touch_target = SimpleNamespace(id=current_id, last_used_at=current_context.last_used_at)
 
             service = MemoryService(db)
             results: list[dict[str, Any]] = []
             forgotten_points: list[tuple[UUID, UUID, str]] = []
+            prepared: dict[UUID, tuple[UUID, datetime]] = {}
             session_ok = True
             budget_left = True
             budget = get_tool_timeout("forget")
@@ -2330,7 +2361,6 @@ async def _handle_forget_many(
                     budget_left = False
                     results.append(_forget_not_attempted(memory_uuid, _FORGET_NOT_ATTEMPTED_BUDGET))
                     continue
-                attempt_start = utcnow()
                 try:
                     result = await execute_with_timeout(
                         service.forget(
@@ -2341,6 +2371,7 @@ async def _handle_forget_many(
                             current_workspace_id=workspace_id,
                             point_queue=forgotten_points,
                             context_gate=gate,
+                            prepared_deletions=prepared,
                         ),
                         timeout=remaining,
                         operation_name="forget",
@@ -2351,17 +2382,23 @@ async def _handle_forget_many(
                         await db.rollback()
                         # The service commits before its audit write, so a
                         # failure after that commit left the memory deleted.
-                        committed = await _forgotten_by(db, memory_uuid, user_id, attempt_start)
+                        committed = await _forgotten_by(
+                            db, memory_uuid, user_id, prepared.get(memory_uuid)
+                        )
                     except Exception:
                         logger.warning("forget_batch_session_failed", exc_info=True)
                         session_ok = False
-                        committed = False
-                    results.append(
-                        {"memory_id": str(memory_uuid), "status": "deleted"}
-                        if committed
-                        else _forget_error_row(memory_uuid, failure)
-                    )
+                        committed = None
+                    if committed is not None:
+                        deleted_contexts[str(memory_uuid)] = committed
+                        results.append({"memory_id": str(memory_uuid), "status": "deleted"})
+                    else:
+                        results.append(_forget_error_row(memory_uuid, failure))
                     continue
+                if result.deleted_count:
+                    deleted_contexts[str(memory_uuid)] = (
+                        prepared[memory_uuid][0] if memory_uuid in prepared else current_id
+                    )
                 results.append(
                     {
                         "memory_id": str(memory_uuid),
@@ -2386,10 +2423,19 @@ async def _handle_forget_many(
                     current_context_id,
                     workspace_id,
                 )
-                if touch_target is not None:
-                    await _touch_context_last_used(db, touch_target)
+                await _touch_context_last_used(db, touch_target)
                 await db.commit()
 
+            context_ids = set(deleted_contexts.values())
+            names = await _forget_context_names(
+                db if session_ok else None, current_id, current_name, context_ids
+            )
+            for row in results:
+                if row["status"] == "deleted":
+                    cid = deleted_contexts[row["memory_id"]]
+                    row.update(context_id=str(cid), context_name=names.get(cid))
+            # Keep the call context for no deletions. A mixed batch has no single context.
+            shared = next(iter(context_ids), current_id) if len(context_ids) <= 1 else None
             body = {
                 "deleted_count": len(deleted),
                 "memory_ids": deleted,
@@ -2400,7 +2446,8 @@ async def _handle_forget_many(
                 "failed": failed,
                 **_restore_help_field(len(deleted)),  # #3216
                 **_session_response_field(),  # #2044
-                **context_fields,
+                "context_id": str(shared) if shared else None,
+                "context_name": names.get(shared) if shared else None,
             }
             if failed == len(results):
                 # As remember_batch: nothing done and every id failed is an
