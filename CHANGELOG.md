@@ -4,6 +4,28 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.208.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.208.0) — 2026-12-17
+
+A memory deleted by mistake can be brought back on its own, and relative dates work in Japanese.
+
+### Added
+- **Bring back one forgotten memory** ([#3216](https://github.com/kagura-ai/memory-cloud/issues/3216)). The core MCP tool `restore_memory(memory_id)` and `POST /api/v1/memory/{memory_id}/restore` restore a memory that `forget` deleted, until the cleanup purge removes it (30 days by default). The plan's memory limit applies, and graph edges do not come back. A memory removed another way (Sleep, a cleanup, a context or account deletion, a connector) is refused with the reason. `changes_since` lists restores.
+- **Recall shows when one fact has two current versions** ([#3217](https://github.com/kagura-ai/memory-cloud/issues/3217)). Such a row carries `also_current` with the other versions and the next step: supersede the stale one, or link the two as `related_to` when both are right, which ends the mark. The web recall list shows it too. Nothing is changed automatically.
+- **Japanese relative dates** ([#3213](https://github.com/kagura-ai/memory-cloud/issues/3213)). `details.event_phrase` resolves phrases such as きのう, 先週の土曜日, 来週末, 三日前 and 2か月後 into `event_start` / `event_end`. Weeks start on Monday, and ambiguous phrases stay unresolved.
+- **Two write hints** ([#3218](https://github.com/kagura-ai/memory-cloud/issues/3218)). `observed_at_no_offset` says that a time without an offset was read as UTC. `supersedes_shorter` asks whether everything that still holds was restated when a replacement is under half the length of a long memory.
+
+### Fixed
+- **An erased admin's id stayed on the erasure requests they had started for others** ([#3214](https://github.com/kagura-ai/memory-cloud/issues/3214)). It becomes that admin's erasure pseudonym, whichever erasure finishes first.
+
+### Changed
+- The default MCP tool list has 22 tools instead of 21 (about 1,000 characters more). The published Google and Microsoft 365 tool lists gain `restore_memory` as well ([#3216](https://github.com/kagura-ai/memory-cloud/issues/3216)).
+- A Japanese `event_phrase` that resolves now replaces `event_start` / `event_end` sent with it, as an English one does. With a relative phrase, pass `observed_at` as a date alone: the phrase is counted from its UTC day ([#3213](https://github.com/kagura-ai/memory-cloud/issues/3213)).
+
+### Notes
+- No migration, no new environment variables.
+- Optional, once after the deploy: `python -m src.cli.reprocess_erasures --all` (dry run), then `--all --apply --yes` if it reports rows. It rewrites the id of an admin erased earlier on the erasure requests they started. Run it before any rotation of the erasure salt.
+- A rollback to v0.207.0 is safe: no schema change. v0.207.0 does not rewrite the initiator id in new erasures.
+
 ## [v0.207.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.207.0) — 2026-12-16
 
 Replacing one of two duplicate memories no longer leaves the old fact looking current, and the guide says what clients had to guess.
