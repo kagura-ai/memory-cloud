@@ -858,3 +858,55 @@ async def test_mcp_restore_finds_a_memory_forget_deleted_in_another_context(
     assert restored["context_name"] == name
     row = await _row(world, mid)
     assert row is not None and row.deleted_at is None and row.context_id == world.ctx_b
+
+
+# ------------------------------------------------- the change log (#3216)
+
+
+async def _changes(w: World, since: Any, **kwargs: Any) -> list[tuple[str, UUID, str | None]]:
+    from services.memory_listing import changes_since
+
+    kwargs.setdefault("context_id", w.ctx_a)
+    kwargs.setdefault("owner_user_id", None)
+    async with _session(w) as s:
+        page = await changes_since(s, since=since, until=None, **kwargs)
+    return [(c.kind, c.memory_id, c.summary) for c in page.changes]
+
+
+async def test_the_change_log_lists_a_restore(world: World) -> None:
+    """A mirror that read ``forgotten`` and polls again reads ``restored``:
+    the tombstone's own event is gone with the tombstone, and a restore
+    stamps neither created_at nor updated_at."""
+    mid = await _memory(world, world.owner)
+    await _forget(world, world.owner, mid)
+    after_forget = utcnow()
+    assert await _changes(world, after_forget) == []
+
+    await _restore(world, world.owner, mid)
+
+    assert await _changes(world, after_forget) == [("restored", mid, "a restorable note")]
+    assert await _changes(world, after_forget, kinds=("restored",)) == [
+        ("restored", mid, "a restorable note")
+    ]
+    assert await _changes(world, after_forget, kinds=("created", "forgotten")) == []
+    # The private-context owner filter and the context apply as to every kind.
+    assert await _changes(world, after_forget, owner_user_id=world.member) == []
+    assert await _changes(world, after_forget, context_id=world.ctx_b) == []
+
+    # Forgotten again: the restore stays in the log without its summary.
+    await _forget(world, world.owner, mid)
+    events = await _changes(world, after_forget)
+    assert [(k, s) for k, m, s in events if m == mid] == [("restored", None), ("forgotten", None)]
+
+
+async def test_the_change_log_lists_a_session_rollback_restore(world: World) -> None:
+    session_id = f"S-{uuid4().hex[:8]}"
+    mid = await _memory(world, world.owner)
+    _in_session(session_id)
+    await _forget(world, world.owner, mid)
+    set_correlation(None)
+    after_forget = utcnow()
+
+    assert (await _rollback(world, session_id)).summary["restored"] == 1
+
+    assert await _changes(world, after_forget) == [("restored", mid, "a restorable note")]

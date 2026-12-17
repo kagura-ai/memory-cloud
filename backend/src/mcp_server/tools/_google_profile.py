@@ -432,11 +432,11 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "changes_since": {
         _D: (
-            "919e257ca620b55a",
+            "f610b29822b743cc",
             "List what changed in a context since a time, oldest first: created, updated, "
             "superseded (superseded_by = the later memory that updates it), forgotten (a "
             "forgotten memory's "
-            "events omit summary). A deterministic log, not a search. session_id: only that "
+            "events omit summary), restored. A deterministic log, not a search. session_id: only that "
             "session's writes; by_me: only yours.\n"
             "Returns: {status, changes: [{memory_id, kind, at, summary?, superseded_by?}], "
             "count, has_more, next_cursor, since, until, session_id?, by_me?, truncated?, "

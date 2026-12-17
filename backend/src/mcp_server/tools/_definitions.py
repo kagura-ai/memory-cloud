@@ -2142,7 +2142,7 @@ Manual: guide(["list"]).""",
         {
             "name": "changes_since",
             "readOnly": True,
-            "description": """List what changed in a context since a time, oldest first: created, updated, superseded (superseded_by = the later memory that updates it), forgotten (a forgotten memory's events omit summary). A deterministic log, not a search — for session start. session_id: only that session's writes; by_me: only yours.
+            "description": """List what changed in a context since a time, oldest first: created, updated, superseded (superseded_by = the later memory that updates it), forgotten (a forgotten memory's events omit summary), restored. A deterministic log, not a search — for session start. session_id: only that session's writes; by_me: only yours.
 Returns: {status, changes: [{memory_id, kind, at, summary?, superseded_by?}], count, has_more, next_cursor, since, until, session_id?, by_me?, truncated?, context_{id, name, display_name, is_private, is_locked}}.
 Manual: guide(["changes_since"]).""",
             "inputSchema": {
@@ -2167,7 +2167,7 @@ Manual: guide(["changes_since"]).""",
                             "type": "string",
                             "enum": ["created", "updated", "superseded", "forgotten", "restored"],
                         },
-                        "description": "Kinds to include (default all). restored needs session_id or by_me; superseded excludes them.",
+                        "description": "Kinds to include (default all); superseded excludes session_id and by_me.",
                     },
                     "session_id": {
                         "type": "string",

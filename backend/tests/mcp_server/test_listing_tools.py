@@ -118,8 +118,6 @@ _SINCE = "2026-10-01T00:00:00Z"
         ({"session_id": 7}, "session_id"),
         # superseded is an edge, not a session's write.
         ({"session_id": "s1", "kinds": ["superseded"]}, "superseded"),
-        # restored is a rollback event, listed only with a session.
-        ({"kinds": ["created", "restored"]}, "restored"),
         ({"session_id": "s1", "kinds": ["made"]}, "kinds"),
         ({"session_id": "s1", "kinds": [{"k": 1}]}, "kinds"),
     ],
@@ -133,7 +131,9 @@ async def test_changes_since_session_arguments_are_checked_first(args, needle):
 @pytest.mark.parametrize(
     ("kinds", "session", "expected"),
     [
-        (None, False, ("created", "updated", "superseded", "forgotten")),
+        (None, False, ("created", "updated", "superseded", "forgotten", "restored")),
+        # #3216: an un-forget is in the change log too.
+        (["created", "restored"], False, ("created", "restored")),
         (None, True, ("created", "updated", "forgotten", "restored")),
         (["created", "superseded"], True, ("created",)),  # superseded dropped
         (["restored", "restored"], True, ("restored",)),

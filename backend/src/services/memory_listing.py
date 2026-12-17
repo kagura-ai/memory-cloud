@@ -3,7 +3,7 @@
 ``recall`` ranks and caps; these two lanes do neither. ``list`` returns every
 live memory of one context that matches exact filters, ordered and paged;
 ``changes_since`` returns the context's memory-level change log — created,
-updated, superseded, forgotten — in time order with a keyset cursor; every
+updated, superseded, forgotten, restored — in time order with a keyset cursor; every
 event of a forgotten memory is listed without its summary (#1876). With a
 session (#2044), or for the caller's own writes (``by_me``, #2121), it reads
 those write events from ``memory_revisions`` instead (``changes_in_session``). Plain SQL: no
@@ -40,6 +40,7 @@ from models.auth import CONTEXT_TRUST_TIER_TRUSTED, Context
 from models.memory import (
     EDGE_TYPE_SUPERSEDES,
     MEMORY_TYPE_CONVERSATION,
+    REVISION_KIND_RESTORED,
     SOURCE_TYPE_CONNECTOR,
     Memory,
     MemoryRevision,
@@ -70,7 +71,9 @@ _NULLABLE_ORDER = frozenset({"observed_at", "event_start"})
 DIRECTIONS = ("asc", "desc")
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 50
-KINDS = ("created", "updated", "superseded", "forgotten")
+# ``restored`` (#3216): an un-forget, read from ``memory_revisions``; the row
+# columns keep no trace of it.
+KINDS = ("created", "updated", "superseded", "forgotten", "restored")
 # #2044: the kinds of a session's own write events (``memory_revisions``).
 # ``superseded`` is an edge, not a write a session is recorded for;
 # ``restored`` is an un-forget (rollback_session, or restore_memory, #3216).
@@ -720,6 +723,11 @@ async def changes_since(
     newer memory's id) on a superseded event: ``summary`` is ``None`` (#1876),
     so ``forget`` retracts the text from this lane as it does from the others
     while the log keeps its shape.
+    restored (#3216): a ``restored`` revision in the window — ``restore_memory``
+    or a ``rollback_session`` un-forget. A restore clears ``deleted_at`` and
+    stamps neither ``created_at`` nor ``updated_at``, so without it a reader
+    that saw ``forgotten`` would never learn the memory came back; the
+    ``forgotten`` event it reversed leaves the log with the tombstone.
     Keyset cursor over ``(at, kind, id)``, so a page is never shifted by rows
     written after it was read.
     """
@@ -803,6 +811,19 @@ async def changes_since(
         parts.append(
             event("forgotten", Memory.deleted_at, none_uuid).where(
                 *common, Memory.deleted_at.is_not(None), *window(Memory.deleted_at)
+            )
+        )
+    if "restored" in kinds:
+        parts.append(
+            event("restored", MemoryRevision.at, none_uuid)
+            .select_from(MemoryRevision)
+            .join(Memory, Memory.id == MemoryRevision.memory_id)
+            .where(
+                *common,
+                # The revision's own context leads idx_memory_revisions_actor_at.
+                MemoryRevision.context_id == context_id,
+                MemoryRevision.kind == REVISION_KIND_RESTORED,
+                *window(MemoryRevision.at),
             )
         )
     if not parts:
