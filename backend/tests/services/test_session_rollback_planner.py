@@ -808,8 +808,31 @@ def test_unforgets_beyond_the_per_call_cap_wait_for_the_next_call():
         for i in range(3)
     ] + [PlanItem(uuid.uuid4(), "created", ACTION_FORGET, event_ids=(9,))]
     with patch.object(sr, "MAX_UNFORGETS_PER_CALL", 2):
-        kept = sr._defer_extra_unforgets(items)
+        kept = sr._defer_extra_unforgets(items, {})
     assert kept == [items[0], items[1], items[3]]
+
+
+def test_stored_turn_unforgets_are_kept_ahead_of_curated_ones_under_the_cap():
+    """A curated un-forget may be refused by the memory limit; a stored turn
+    cannot, so it never waits behind one in plan order (#3223)."""
+    from types import SimpleNamespace
+
+    from models.memory import TURN_SOURCE
+
+    curated = [
+        PlanItem(uuid.uuid4(), "forgotten", ACTION_UNFORGET, unforget=True, event_ids=(i,))
+        for i in range(2)
+    ]
+    turn = PlanItem(uuid.uuid4(), "forgotten", ACTION_UNFORGET, unforget=True, event_ids=(5,))
+    items = [*curated, turn]
+    memories = {
+        curated[0].memory_id: SimpleNamespace(source=None),
+        curated[1].memory_id: SimpleNamespace(source=None),
+        turn.memory_id: SimpleNamespace(source=TURN_SOURCE),
+    }
+    with patch.object(sr, "MAX_UNFORGETS_PER_CALL", 2):
+        kept = sr._defer_extra_unforgets(items, memories)
+    assert kept == [curated[0], turn]  # plan order kept among the chosen
 
 
 @pytest.mark.asyncio

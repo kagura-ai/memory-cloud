@@ -25,6 +25,8 @@ the space they free counts in the same call; a failed forget earns nothing.
     blocked items remain.
 15. A stored turn runs before a curated un-forget, so the time box never
     defers it behind a refusal.
+16. A stored turn is kept ahead of curated un-forgets under the per-call
+    un-forget cap, so refused ones never hold it back.
 
 The vector store and the permission check are stubbed. Every seeded row goes
 with its workspace. Needs the DB container.
@@ -613,3 +615,31 @@ async def test_a_stored_turn_runs_before_a_refused_unforget_under_the_time_box(
     assert (await world.row(turn))["deleted_at"] is None
     assert first.summary["restored"] == 1 and first.events == 1
     assert not first.waits_for_room  # b was deferred by the time box, not refused
+
+
+async def test_a_stored_turn_is_not_held_back_by_blocked_unforgets_under_the_cap(
+    world: World,
+) -> None:
+    """At the limit, S1 forgot a stored turn, then b. b is newer, so it comes
+    first in plan order; with one un-forget per call the turn must still be
+    the one kept, since b can only be refused."""
+    turn = await world.create(world.owner, None, type="conversation", source=TURN_SOURCE)
+    (b,) = await _fill(world, 1)
+    await world.forget(turn, world.owner, "S1")
+    await world.forget(b, world.owner, "S1")
+    await world.session.commit()
+    await _fill(world, 1)
+
+    with _limit(await _live(world)), patch.object(sr, "MAX_UNFORGETS_PER_CALL", 1):
+        first = await _rollback(world)
+        await world.session.commit()
+        assert (await world.row(turn))["deleted_at"] is None
+        assert first.summary["restored"] == 1 and (first.events, first.remaining) == (1, 1)
+        assert not first.waits_for_room  # b is deferred by the cap, not yet refused
+
+        second = await _rollback(world)
+        await world.session.commit()
+
+    assert _blocked_ids(second) == {str(b)}
+    assert (second.events, second.remaining) == (0, 1) and second.waits_for_room
+    assert (await world.row(b))["deleted_at"] is not None

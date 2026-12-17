@@ -852,7 +852,7 @@ async def _read_batch(
                 else:
                     turn_room -= 1
         items.append(item)
-    items = _defer_extra_unforgets(items)
+    items = _defer_extra_unforgets(items, memories)
     memory_cap: dict[str, Any] | None = None
     if not lock:
         items, memory_cap = await _forecast_memory_room(db, workspace_id, items, memories)
@@ -952,20 +952,22 @@ def _skipped(item: PlanItem, cause: str) -> PlanItem:
     return PlanItem(item.memory_id, item.kind, ACTION_SKIP, cause=cause, event_ids=item.event_ids)
 
 
-def _defer_extra_unforgets(items: list[PlanItem]) -> list[PlanItem]:
-    """Keep the first ``MAX_UNFORGETS_PER_CALL`` un-forgets; later ones wait.
+def _defer_extra_unforgets(items: list[PlanItem], memories: Mapping[UUID, Any]) -> list[PlanItem]:
+    """Keep ``MAX_UNFORGETS_PER_CALL`` un-forgets, stored turns first; the rest wait.
 
-    A deferred item's events stay unhandled, so the next call plans it again.
+    Stored turns are chosen before curated memories (#3223): the memory
+    limit may refuse a curated un-forget, and a full cap of refused ones
+    would otherwise hold an older turn back on every call although its own
+    pool has room. A deferred item's events stay unhandled, so the next call
+    plans it again.
     """
-    kept: list[PlanItem] = []
-    unforgets = 0
-    for item in items:
-        if item.unforget:
-            unforgets += 1
-            if unforgets > MAX_UNFORGETS_PER_CALL:
-                continue
-        kept.append(item)
-    return kept
+    unforgets = [i for i, item in enumerate(items) if item.unforget]
+    if len(unforgets) <= MAX_UNFORGETS_PER_CALL:
+        return items
+    # Stable sort: turns first, plan order within each group.
+    unforgets.sort(key=lambda i: _counts_on_memory_limit(memories.get(items[i].memory_id)))
+    deferred = set(unforgets[MAX_UNFORGETS_PER_CALL:])
+    return [item for i, item in enumerate(items) if i not in deferred]
 
 
 class _WriteCheck:
