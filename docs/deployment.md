@@ -4330,7 +4330,9 @@ id-ordered lock as #3214: `user_id` becomes the pseudonym, a self-service
 cleared, and the salt's fingerprint is merged into the summary; status,
 times, the reason and the retry block stay (counted as
 `postgres.earlier_erasure_requests_pseudonymized`). A request that failed
-after its Postgres step, and one still open, are left to their own writers.
+after its Postgres step, and one still open, are left to their own writers
+(a self-service filing that raced the erasure stays `pending` until its token
+expires; the sweep that cancels it pseudonymizes it).
 No migration, no new setting. Accounts erased before the upgrade keep the raw
 id on those rows: run `reprocess_erasures --all` (plan: `would pseudonymize
 earlier erasure requests <completed request id> <n> row(s)`) and then

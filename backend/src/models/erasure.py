@@ -14,7 +14,10 @@ service deletes the user row itself; readers must therefore not assume
 Once an account is erased, every request row of it stores the pseudonym:
 the one that ran, and (#3222) the account's earlier requests that were
 cancelled or failed before their Postgres step. Until then a ``cancelled`` or
-``failed`` row keeps the raw ids (the account still exists).
+``failed`` row keeps the raw ids (the account still exists). A self-service
+filing that raced the erasure (inserted after it finalized) stays ``pending``
+with the raw ids until the sweep cancels it once its token expires, and the
+sweep pseudonymizes it then (``pseudonymize_reclaimed_requests``).
 """
 
 import uuid
