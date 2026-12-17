@@ -525,7 +525,9 @@ def query_client(session: Session, client_id: str) -> OAuth2Client | None:
     if "\x00" in client_id:
         return None
     client = session.query(OAuth2Client).filter_by(client_id=client_id).first()
-    logger.info(f"query_client: client_id={client_id}, found={client is not None}")
+    # An unmatched ``client_id`` is client free text, so it is not logged (#3208).
+    known_id = client.client_id if client is not None else "<unknown>"
+    logger.info(f"query_client: client_id={known_id}, found={client is not None}")
 
     return client
 
@@ -1099,7 +1101,8 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
 
         if token:
             # ``revoked`` is set only by a grant revocation (password reset,
-            # erasure, client deletion); rotation stamps the timestamp alone
+            # client deletion, removal of a member's credentials; erasure
+            # deletes the rows); rotation stamps the timestamp alone
             # (save_token). A client's own RFC 7009 /revoke of the refresh
             # token stamps the timestamp alone too, so it also reads as
             # rotated: no column tells the two apart (#3208).

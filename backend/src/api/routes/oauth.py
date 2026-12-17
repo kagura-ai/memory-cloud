@@ -2920,6 +2920,12 @@ _LOGGED_GRANT_TYPES = frozenset(
 )
 
 
+# Form fields the token endpoint reads. Other field names are client free text
+# (a token posted as a bare body parses as a field name), so they are only
+# counted (#3208).
+_LOGGED_TOKEN_PARAMS = frozenset(TOKEN_REQUEST_SINGLE_VALUED) | {"resource"}
+
+
 def _loggable_grant_type(value: Any) -> str | None:
     """The request's ``grant_type`` as a log field: known values only.
 
@@ -2983,15 +2989,17 @@ async def oauth_token(request: Request):
         return form_error
 
     # The form carries credentials (code, code_verifier, refresh_token,
-    # client_secret), so only the grant type and the parameter names are
-    # logged (#1686).
+    # client_secret), so only the grant type and the known parameter names
+    # are logged (#1686, #3208).
     form_data = request.state.form_data
+    sent = set(form_data)
     logger.info(
         "token_request",
         path=request.url.path,
         client_ip=request.client.host if request.client else "unknown",
         grant_type=_loggable_grant_type(form_data.get("grant_type")),
-        params=sorted(form_data),
+        params=sorted(sent & _LOGGED_TOKEN_PARAMS),
+        unknown_params=len(sent - _LOGGED_TOKEN_PARAMS),
     )
 
     # Every value of a repeated parameter is kept (``form_items``). A parameter
