@@ -87,6 +87,11 @@ def check_tag_count(tags: list[str], max_count: int) -> list[str]:
 
 
 SUMMARY_SHORT_THRESHOLD = 50
+# #3227: the floor for a summary that is mostly kana / CJK ideographs, in the
+# write lint's weighted count (each such character counts as two): about 20
+# characters, the length at which a Japanese sentence already names its subject
+# and outcome ("牧場の柵を、おととい直した" plus a qualifier).
+SUMMARY_SHORT_THRESHOLD_CJK = 40
 SUMMARY_LONG_THRESHOLD = 400
 # The hard cap on ``summary``. MCP ``remember`` / ``remember_batch`` cut a longer
 # summary to it at a sentence boundary (``summary_truncated``) instead of refusing.

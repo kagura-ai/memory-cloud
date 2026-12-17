@@ -245,6 +245,21 @@ def text_weight(text: str) -> int:
     return len(text) + cjk_char_count(text)
 
 
+def is_mostly_cjk(text: str) -> bool:
+    """Whether at least half of ``text``'s non-space characters are kana or CJK
+    ideographs (#3227): such a summary is held to ``SUMMARY_SHORT_THRESHOLD_CJK``.
+    Spaces are left out, since Japanese text has none to count."""
+    counted = sum(1 for ch in text if not ch.isspace())
+    return counted > 0 and 2 * cjk_char_count(text) >= counted
+
+
+def summary_short_threshold(summary: str) -> int:
+    """The ``summary_short`` floor for ``summary``, compared with :func:`text_weight`."""
+    from models.schemas import SUMMARY_SHORT_THRESHOLD, SUMMARY_SHORT_THRESHOLD_CJK
+
+    return SUMMARY_SHORT_THRESHOLD_CJK if is_mostly_cjk(summary) else SUMMARY_SHORT_THRESHOLD
+
+
 def _summary_length(summary: str) -> tuple[int, str]:
     """The summary's length as the thresholds compare it, and how it was counted."""
     weight = text_weight(summary)
@@ -346,17 +361,18 @@ def log_hints(hints: list[WriteLintHint], *, context_id: Any, memory_id: Any) ->
 
 def _summary_hints(summary: str) -> list[WriteLintHint]:
     """Style checks on the searchable layer."""
-    from models.schemas import SUMMARY_LONG_THRESHOLD, SUMMARY_SHORT_THRESHOLD
+    from models.schemas import SUMMARY_LONG_THRESHOLD
 
     hints: list[WriteLintHint] = []
     length, measured = _summary_length(summary)
+    short_threshold = summary_short_threshold(summary)
 
-    if length < SUMMARY_SHORT_THRESHOLD:
+    if length < short_threshold:
         hints.append(
             WriteLintHint(
                 code="summary_short",
                 hint=(
-                    f"{measured}; under {SUMMARY_SHORT_THRESHOLD} rarely "
+                    f"{measured}; under {short_threshold} rarely "
                     "carries enough terms to match a future query. Add the domain "
                     "and the outcome."
                 ),

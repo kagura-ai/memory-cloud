@@ -17,7 +17,11 @@ from uuid import uuid4
 
 import pytest
 
-from models.schemas import SUMMARY_LONG_THRESHOLD, SUMMARY_SHORT_THRESHOLD
+from models.schemas import (
+    SUMMARY_LONG_THRESHOLD,
+    SUMMARY_SHORT_THRESHOLD,
+    SUMMARY_SHORT_THRESHOLD_CJK,
+)
 from services.tag_resolution import clear_vocabulary_cache
 from services.write_lint import MAX_HINTS, lint_write
 
@@ -153,30 +157,54 @@ class TestCjkSummaryLength:
 
     @pytest.mark.asyncio
     async def test_japanese_at_the_threshold_is_not_short(self):
-        assert "summary_short" not in _codes(await _lint(summary="あ" * 25))
+        # #3227: a mostly-CJK summary has its own, lower floor (20 characters).
+        assert SUMMARY_SHORT_THRESHOLD_CJK == 40
+        assert "summary_short" not in _codes(await _lint(summary="あ" * 20))
+
+    @pytest.mark.asyncio
+    async def test_a_complete_24_character_japanese_sentence_is_not_short(self):
+        # The #3227 report: place, day and what was done, weighted 44.
+        summary = "牧場の柵を、おととい直した（試し：日本語の日付）"
+        assert len(summary) == 24
+        assert "summary_short" not in _codes(await _lint(summary=summary))
 
     @pytest.mark.asyncio
     async def test_japanese_just_below_the_threshold_is_short_and_says_how_it_counted(self):
-        hints = await _lint(summary="あ" * 24)
+        hints = await _lint(summary="あ" * 19)
         hint = next(h.hint for h in hints if h.code == "summary_short")
-        assert "24 chars" in hint
-        assert "48" in hint
+        assert "19 chars" in hint
+        assert "38" in hint
         assert "each CJK character counted as two" in hint
-        assert str(SUMMARY_SHORT_THRESHOLD) in hint
+        assert f"under {SUMMARY_SHORT_THRESHOLD_CJK} " in hint
 
     @pytest.mark.asyncio
-    async def test_mixed_text_counts_each_character_by_its_own_weight(self):
-        # 20 kanji (40) + 10 ASCII letters (10) = 50: at the threshold.
-        assert "summary_short" not in _codes(await _lint(summary="漢" * 20 + "a" * 10))
-        # 20 kanji (40) + 9 ASCII letters (9) = 49: one under.
-        assert "summary_short" in _codes(await _lint(summary="漢" * 20 + "a" * 9))
+    async def test_mostly_cjk_text_counts_each_character_by_its_own_weight(self):
+        # 15 kanji (30) + 10 ASCII letters (10) = 40, CJK 15 of 25: at the CJK floor.
+        assert "summary_short" not in _codes(await _lint(summary="漢" * 15 + "a" * 10))
+        # 15 kanji (30) + 9 ASCII letters (9) = 39: one under.
+        assert "summary_short" in _codes(await _lint(summary="漢" * 15 + "a" * 9))
+
+    @pytest.mark.asyncio
+    async def test_a_summary_under_half_cjk_keeps_the_latin_floor(self):
+        # 10 kanji (20) + 25 ASCII letters (25) = 45, CJK 10 of 35: the 50 floor applies.
+        hints = await _lint(summary="漢" * 10 + "a" * 25)
+        hint = next(h.hint for h in hints if h.code == "summary_short")
+        assert f"under {SUMMARY_SHORT_THRESHOLD} " in hint
+        assert "summary_short" not in _codes(await _lint(summary="漢" * 10 + "a" * 30))
+
+    @pytest.mark.asyncio
+    async def test_spaces_do_not_decide_whether_a_summary_is_mostly_cjk(self):
+        # 12 kanji, 12 ASCII letters and 7 spaces weigh 43: half the non-space
+        # characters are CJK, so the CJK floor (40) applies, not 50.
+        summary = " ".join(["漢漢漢", "abc"] * 4)
+        assert "summary_short" not in _codes(await _lint(summary=summary))
 
     @pytest.mark.asyncio
     async def test_full_width_digits_and_punctuation_count_once(self):
-        # 20 kana (40) + 9 full-width digits / punctuation (9) = 49: short.
-        summary = "あ" * 20 + "１２３４５、。！？"
+        # 15 kana (30) + 9 full-width digits / punctuation (9) = 39: short.
+        summary = "あ" * 15 + "１２３４５、。！？"
         assert "summary_short" in _codes(await _lint(summary=summary))
-        # One more full-width digit reaches 50.
+        # One more full-width digit reaches 40.
         assert "summary_short" not in _codes(await _lint(summary=summary + "６"))
 
     @pytest.mark.asyncio
