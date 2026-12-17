@@ -728,12 +728,15 @@ async def _handled_exists(db: AsyncSession, scope: SessionScope) -> bool:
 async def _read_batch(
     db: AsyncSession, scope: SessionScope, user_id: str, workspace_id: UUID, *, lock: bool
 ) -> _Batch:
-    """The next batch's plan: live memories, then tombstones, each newest first,
-    ≤ the event cap.
+    """The next batch's plan: live memories, then tombstones (stored turns
+    before curated ones), each newest first, ≤ the event cap.
 
     Live rows first (#3223): their forgets free room on the plan's memory
     limit, so the tombstones a full batch would block cannot keep the
-    forgets that make room for them out of every call.
+    forgets that make room for them out of every call. Stored turns before
+    curated tombstones for the same reason: the memory limit never blocks a
+    turn (its own pool does), so a full batch of blocked curated un-forgets
+    cannot hide one behind the cap.
 
     Executing (``lock``), the batch's memory rows are locked before their
     events are read: a write that held a row lock when the groups were read
@@ -756,6 +759,9 @@ async def _read_batch(
             .group_by(MemoryRevision.memory_id)
             .order_by(
                 func.bool_or(Memory.deleted_at.is_not(None)),
+                # among tombstones, stored turns first: their own pool has
+                # room when the memory limit blocks every curated one
+                func.bool_or(Memory.source.is_distinct_from(TURN_SOURCE)),
                 func.max(MemoryRevision.id).desc(),
             )
             .limit(MAX_ROLLBACK_EVENTS_PER_CALL)

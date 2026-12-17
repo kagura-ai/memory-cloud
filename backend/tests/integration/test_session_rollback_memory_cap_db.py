@@ -27,6 +27,8 @@ the space they free counts in the same call; a failed forget earns nothing.
     defers it behind a refusal.
 16. A stored turn is kept ahead of curated un-forgets under the per-call
     un-forget cap, so refused ones never hold it back.
+17. A stored turn's tombstone is read before curated ones under the event
+    cap, so a full batch of blocked curated un-forgets never hides it.
 
 The vector store and the permission check are stubbed. Every seeded row goes
 with its workspace. Needs the DB container.
@@ -560,8 +562,9 @@ async def test_an_erased_authors_row_keeps_its_embedding_sentinel(world: World) 
 
 async def test_work_behind_the_event_cap_is_not_reported_as_blocked(world: World) -> None:
     """At the limit, S1 forgot a stored turn, then created and forgot x (a
-    skip), then forgot b, its newest event. A two-event batch takes b and x;
-    the turn lies behind the cap and still fits its own pool."""
+    skip), then forgot b, its newest event. A three-event batch takes the
+    turn (stored turns first) and b; x lies behind the cap and still makes
+    progress on the next call."""
     turn = await world.create(world.owner, None, type="conversation", source=TURN_SOURCE)
     (b,) = await _fill(world, 1)
     await world.forget(turn, world.owner, "S1")
@@ -574,14 +577,14 @@ async def test_work_behind_the_event_cap_is_not_reported_as_blocked(world: World
     with _limit(await _live(world)), patch.object(sr, "MAX_ROLLBACK_EVENTS_PER_CALL", 3):
         first = await _rollback(world)
         await world.session.commit()
-        assert _blocked_ids(first) == {str(b)} and first.summary["skipped"] == 1
-        assert (first.events, first.remaining, first.blocked_events) == (2, 2, 1)
-        assert not first.waits_for_room  # the turn is still ahead
+        assert first.summary["restored"] == 1 and _blocked_ids(first) == {str(b)}
+        assert (first.events, first.remaining, first.blocked_events) == (1, 3, 1)
+        assert not first.waits_for_room  # x is still ahead
 
         second = await _rollback(world)
         await world.session.commit()
-        assert second.summary["restored"] == 1 and _blocked_ids(second) == {str(b)}
-        assert (second.events, second.remaining) == (1, 1)
+        assert _blocked_ids(second) == {str(b)} and second.summary["skipped"] == 1
+        assert (second.events, second.remaining) == (2, 1)
         assert second.waits_for_room  # only b is left
 
         third = await _rollback(world)
@@ -643,3 +646,24 @@ async def test_a_stored_turn_is_not_held_back_by_blocked_unforgets_under_the_cap
     assert _blocked_ids(second) == {str(b)}
     assert (second.events, second.remaining) == (0, 1) and second.waits_for_room
     assert (await world.row(b))["deleted_at"] is not None
+
+
+async def test_a_stored_turn_is_read_before_blocked_curated_tombstones(world: World) -> None:
+    """At the limit, S1 forgot a stored turn, then b1 and b2 (newer). With a
+    two-event batch, newest first would read only b1 and b2, both blocked,
+    on every call; the turn's tombstone is read first, so it comes back."""
+    turn = await world.create(world.owner, None, type="conversation", source=TURN_SOURCE)
+    b1, b2 = await _fill(world, 2)
+    await world.forget(turn, world.owner, "S1")
+    await world.forget(b1, world.owner, "S1")
+    await world.forget(b2, world.owner, "S1")
+    await world.session.commit()
+    await _fill(world, 2)
+
+    with _limit(await _live(world)), patch.object(sr, "MAX_ROLLBACK_EVENTS_PER_CALL", 2):
+        first = await _rollback(world)
+        await world.session.commit()
+
+    assert (await world.row(turn))["deleted_at"] is None
+    assert first.summary["restored"] == 1 and _blocked_ids(first) == {str(b2)}
+    assert not first.waits_for_room  # b1 is still behind the cap
