@@ -201,6 +201,7 @@ def _stubs() -> Iterator[dict[str, Any]]:
     with (
         patch("services.memory_service.spawn_embedding_task", MagicMock()) as spawn,
         patch("db.qdrant.delete_points_from_qdrant", AsyncMock()),
+        patch("db.qdrant.delete_chunk_points", AsyncMock()),
         patch("services.sleep.undo.re_embed_memory_to_qdrant", AsyncMock(return_value=None)),
         patch("services.embedding_service.EmbeddingService", MagicMock()),
         patch("db.qdrant.update_memory_payload_in_qdrant", AsyncMock()),
@@ -863,8 +864,77 @@ async def test_mcp_restore_finds_a_memory_forget_deleted_in_another_context(
     async with _session(world) as s:
         name = await s.scalar(select(Context.name).where(Context.id == world.ctx_b))
     assert restored["context_name"] == name
+    assert forgot["context_id"] == str(world.ctx_b)
+    assert forgot["context_name"] == name
     row = await _row(world, mid)
     assert row is not None and row.deleted_at is None and row.context_id == world.ctx_b
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+async def test_mcp_forget_names_only_the_contexts_of_deleted_ids(world: World, mixed: bool) -> None:
+    """A named context isn't a filter on forget. Only a shared answer fits the top level."""
+    first = world.ctx_a if mixed else world.ctx_b
+    a = await _memory(world, world.owner, first)
+    b = await _memory(world, world.owner, world.ctx_b)
+    private = await _memory(world, world.owner, world.ctx_p)
+    ids = [a, private, b, uuid4()]
+    result = await _mcp(
+        world, "forget", {"context_id": str(world.ctx_a), "memory_ids": list(map(str, ids))}
+    )
+
+    assert result["memory_ids"] == [str(a), str(b)]
+    async with _session(world) as s:
+        stmt = select(Context.id, Context.name).where(Context.workspace_id == world.ws)
+        names = dict((await s.execute(stmt)).all())
+    assert result["context_id"] == (None if mixed else str(world.ctx_b))
+    assert result["context_name"] == (None if mixed else names[world.ctx_b])
+    for row, mid, ctx in zip(result["results"], ids, [first, None, world.ctx_b, None], strict=True):
+        assert row["memory_id"] == str(mid)
+        if ctx is None:
+            assert row == {"memory_id": str(mid), "status": "skipped"}
+        else:
+            assert row["status"] == "deleted"
+            assert row["context_id"] == str(ctx)
+            assert row["context_name"] == names[ctx]
+
+
+async def test_mcp_forget_names_the_context_of_a_recovered_commit(world: World) -> None:
+    """The audit timed out after commit. The batch recovers the deletion from its tombstone."""
+    mid = await _memory(world, world.owner, world.ctx_b)
+    with patch(
+        "services.memory_access_event_writer.emit_memory_access_event", side_effect=TimeoutError
+    ):
+        result = await _mcp(
+            world, "forget", {"context_id": str(world.ctx_a), "memory_ids": [str(mid)]}
+        )
+    assert result["memory_ids"] == [str(mid)]
+    assert result["context_id"] == str(world.ctx_b)
+    assert result["results"][0]["context_id"] == str(world.ctx_b)
+    async with _session(world) as s:
+        name = await s.scalar(select(Context.name).where(Context.id == world.ctx_b))
+    assert result["context_name"] == result["results"][0]["context_name"] == name
+
+
+async def test_mcp_forget_ignores_a_concurrent_deletion_by_the_same_user(world: World) -> None:
+    """A timeout before the write must not report another call's commit for the same user."""
+    mid = await _memory(world, world.owner, world.ctx_b)
+    forget = MemoryService.forget
+
+    async def concurrent_delete(*args: Any, **kwargs: Any) -> None:
+        async with _session(world) as s:
+            other = await forget(MemoryService(s), ForgetRequest(memory_id=mid), world.member)
+            assert other.deleted_count == 1
+        raise TimeoutError
+
+    with patch.object(MemoryService, "forget", side_effect=concurrent_delete):
+        result = await _mcp(
+            world, "forget", {"context_id": str(world.ctx_a), "memory_ids": [str(mid)]}
+        )
+    row = await _row(world, mid)
+    assert row and row.deleted_by == world.member
+    assert result["memory_ids"] == []
+    assert result["results"][0]["status"] == "error"
+    assert "context_id" not in result["results"][0]
 
 
 # ------------------------- MCP: the session workspace is not the target (#3216)
