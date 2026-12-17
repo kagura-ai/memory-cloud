@@ -104,11 +104,15 @@ def _blocked(result: Any) -> dict[str, Any]:
     }
 
 
-def _blocked_help(blocked: dict[str, Any], *, dry_run: bool, final: bool = True) -> str:
+def _blocked_help(
+    blocked: dict[str, Any], *, dry_run: bool, final: bool = True, window: bool = False
+) -> str:
     """Why ``blocked`` items stay deleted and what to do.
 
     ``final``: only freeing space lets a further call progress; otherwise the
-    next call still rolls back the rest and the help says so.
+    next call still rolls back the rest and the help says so. ``window``: the
+    retry step names the same since and until, so the reply has one retry
+    step and never a "call again now" after "free space first".
     """
     from services.plan_headroom import memory_cap_help
 
@@ -129,13 +133,14 @@ def _blocked_help(blocked: dict[str, Any], *, dry_run: bool, final: bool = True)
     head = f"{n} forgotten {noun} {cause}. {memory_cap_help(None, blocked['remedies'])}"
     if dry_run:
         return f"{head} Until then a rollback leaves {pronoun} deleted."
+    again = "call rollback_session again" + (" with the same since and until" if window else "")
     if not final:
         return (
-            f"{head} Call rollback_session again to roll back the rest; a call after "
+            f"{head} {again[0].upper()}{again[1:]} to roll back the rest; a call after "
             f"space was freed restores {pronoun}."
         )
     tail = "does not restore it" if n == 1 else "restores none of them"
-    return f"{head} Then call rollback_session again; calling before that {tail}."
+    return f"{head} Then {again}; calling before that {tail}."
 
 
 @dataclass(frozen=True)
@@ -438,7 +443,11 @@ async def handle_rollback_session(
         # never final.
         final = result.waits_for_room and not failed
         blocked_help = (
-            _blocked_help(blocked["blocked"], dry_run=dry_run, final=final) if blocked else None
+            _blocked_help(
+                blocked["blocked"], dry_run=dry_run, final=final, window=since is not None
+            )
+            if blocked
+            else None
         )
         if dry_run:
             dry_help = " ".join(
@@ -453,7 +462,8 @@ async def handle_rollback_session(
                 **common,
                 **({"help": dry_help} if dry_help else {}),
             )
-        continue_help = f" {_CONTINUE_HELP}" if since is not None else ""
+        # The blocked help carries the retry step itself (with the window).
+        continue_help = f" {_CONTINUE_HELP}" if since is not None and not blocked_help else ""
         if failed:
             return _error_response(
                 "partial_rollback",
@@ -471,7 +481,7 @@ async def handle_rollback_session(
                 **common,
             )
         if blocked_help:
-            help_text: str | None = blocked_help + continue_help
+            help_text: str | None = blocked_help
         else:
             help_text = _CONTINUE_HELP if since is not None and result.remaining else None
         if blocked_help and final:
