@@ -9776,8 +9776,8 @@ class MemoryService:
         from services.session_rollback import unforget_row
         from services.workspace_locks import lock_workspace_for_update
 
-        def not_found() -> NotFoundException:
-            return NotFoundException("Memory", str(memory_id))
+        # Not a nested def: the quota call-site pin reads the enclosing def.
+        not_found = functools.partial(NotFoundException, "Memory", str(memory_id))
 
         memory = await self.memory_repo.get(memory_id, include_deleted=True)
         if not memory:
