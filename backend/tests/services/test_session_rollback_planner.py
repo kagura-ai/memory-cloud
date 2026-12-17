@@ -1266,8 +1266,9 @@ async def test_after_the_first_cap_refusal_later_unforgets_are_blocked_without_a
                 PlanItem(turn, "forgotten", ACTION_UNFORGET, unforget=True, event_ids=(3,)),
             ]
         )
-    # The stored turn is not on the memory count: it still runs.
-    assert seen == [first, turn]
+    # The stored turn is not on the memory count: it runs first, ahead of
+    # every curated un-forget, so no refusal or time box holds it back.
+    assert seen == [turn, first]
     assert [item.memory_id for item in executor.blocked] == [first, second]
     assert executor.cap_refusal is refusal
     assert executor.summary["failed"] == 0 and executor.failed_events == 0

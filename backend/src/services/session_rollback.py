@@ -885,8 +885,9 @@ async def _forecast_memory_room(
     Unlocked, from the two numbers ``check_memory_quota`` compares (like
     ``_turn_room``): the room left plus the session's own creations this
     batch forgets. The un-forgets take it in execution order (``run``: after
-    the forgets, value edits first, then un-forgets in plan order). An
-    execution decides with the gate itself, never with this.
+    the forgets, value edits first, then un-forgets in plan order; stored
+    turns run before them but take none of it). An execution decides with
+    the gate itself, never with this.
     """
     if not any(
         item.unforget and _counts_on_memory_limit(memories.get(item.memory_id)) for item in items
@@ -1107,7 +1108,20 @@ class RollbackResult:
     # ``{current, limit, remedies}``: the gate's refusal, or a dry run's
     # forecast. None when nothing was blocked.
     blocked: int = 0
+    blocked_events: int = 0
     memory_cap: dict[str, Any] | None = None
+
+    @property
+    def waits_for_room(self) -> bool:
+        """Whether only freeing space lets a further call progress (#3223).
+
+        True when something was blocked and either nothing else remains, or
+        this call handled no event: its next call reads the same batch and
+        handles nothing either. While other events remain (skips or a stored
+        turn behind the event cap) a call still progresses, so repeated calls
+        reach this state instead of stopping early or looping.
+        """
+        return bool(self.blocked) and (self.events == 0 or self.remaining == self.blocked_events)
 
     def listed_items(self) -> list[dict[str, Any]]:
         return [item.as_dict() for item in self.items[:MAX_LISTED_ITEMS]]
@@ -1265,11 +1279,13 @@ class _Executor:
     async def run(self, items: list[PlanItem]) -> None:
         skipped = [item for item in items if item.action == ACTION_SKIP]
         forgets = [item for item in items if item.action == ACTION_FORGET]
-        # Value edits before un-forgets (a stable sort), so an edit never
-        # waits behind the memory limit.
+        # Value edits, then stored-turn un-forgets, then curated un-forgets
+        # (a stable sort): nothing that does not need room on the memory
+        # limit waits behind its refusal, nor is time-boxed after it, so a
+        # call that handled nothing really is blocked (#3223).
         restores = sorted(
             (item for item in items if item.action in (ACTION_RESTORE, ACTION_UNFORGET)),
-            key=lambda item: item.unforget,
+            key=lambda item: (item.unforget, self._needs_memory_room([item])),
         )
         for item in skipped:
             self.summary["skipped"] += 1
@@ -1750,6 +1766,7 @@ async def rollback_session(
         payload_syncs=executor.payload_syncs,
         audit=(workspace_id, requested_by, scope.context_id),
         blocked=len(blocked),
+        blocked_events=blocked_events,
         memory_cap=_refusal_numbers(executor.cap_refusal) if blocked else None,
     )
 

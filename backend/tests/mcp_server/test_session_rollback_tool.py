@@ -545,13 +545,15 @@ async def test_a_window_covers_the_link_set_under_one_lock():
 _CAP = {"current": 3, "limit": 3, "remedies": ["cleanup", "upgrade"]}
 
 
-def _blocked_result(*, errors: list[str] | None = None) -> sr.RollbackResult:
+def _blocked_result(
+    *, errors: list[str] | None = None, events: int = 0, remaining: int = 2
+) -> sr.RollbackResult:
     errors = errors or []
     return sr.RollbackResult(
         dry_run=False,
         items=[],
-        events=0,
-        remaining=2,
+        events=events,
+        remaining=remaining,
         rollback_id=9,
         status="partial" if errors else "in_progress",
         summary={"restored": 0, "blocked": 2, "blocked_items": [], "errors": errors},
@@ -559,6 +561,7 @@ def _blocked_result(*, errors: list[str] | None = None) -> sr.RollbackResult:
         errors=errors,
         correlation_id="cid" if errors else None,
         blocked=2,
+        blocked_events=2,
         memory_cap=_CAP,
     )
 
@@ -589,6 +592,35 @@ async def test_a_blocked_rollback_says_why_and_is_not_in_progress():
 
 
 @pytest.mark.asyncio
+async def test_blocked_when_only_the_blocked_items_remain_after_progress():
+    payload, _ = await _call(
+        {"session_id": "s", "dry_run": False}, result=_blocked_result(events=5, remaining=2)
+    )
+    assert payload["status"] == "blocked"
+    assert payload["help"].endswith("restores none of them.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [{"session_id": "s"}, {"since": HOUR_AGO}])
+async def test_blocked_items_with_other_work_left_answer_in_progress(args):
+    """Events beyond the blocked ones remain (a stored turn or skips behind the
+    event cap): the next call still makes progress, so a client must not stop."""
+    payload, _ = await _call(
+        {**args, "dry_run": False}, result=_blocked_result(events=5, remaining=7)
+    )
+    assert payload["status"] == "in_progress"
+    assert payload["remaining"] == 7
+    assert payload["blocked"]["count"] == 2
+    assert payload["help"].startswith(
+        "2 forgotten memories were not restored: the workspace is at its memory limit (3/3)."
+    )
+    assert "restores none" not in payload["help"]
+    assert "Call rollback_session again to roll back the rest" in payload["help"]
+    if "since" in args:
+        assert payload["help"].endswith(tool._CONTINUE_HELP)
+
+
+@pytest.mark.asyncio
 async def test_blocked_and_failed_items_answer_partial_rollback_with_the_block():
     payload, _ = await _call(
         {"session_id": "s", "dry_run": False},
@@ -597,6 +629,8 @@ async def test_blocked_and_failed_items_answer_partial_rollback_with_the_block()
     assert payload["error"] == "partial_rollback"
     assert payload["blocked"]["count"] == 2
     assert "were not restored" in payload["help"] and "retry the failed items" in payload["help"]
+    # The failed items are retried by the next call: it is not a dead end.
+    assert "restores none" not in payload["help"]
 
 
 @pytest.mark.asyncio

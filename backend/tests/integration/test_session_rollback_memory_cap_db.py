@@ -21,6 +21,10 @@ the space they free counts in the same call; a failed forget earns nothing.
 11. A repeated blocked call changes no memory.
 12. A workspace already over its limit.
 13. An erased author's row keeps its embedding sentinel; others are ``pending``.
+14. Work behind the event cap keeps the reply out of ``blocked`` until only
+    blocked items remain.
+15. A stored turn runs before a curated un-forget, so the time box never
+    defers it behind a refusal.
 
 The vector store and the permission check are stubbed. Every seeded row goes
 with its workspace. Needs the DB container.
@@ -550,3 +554,62 @@ async def test_an_erased_authors_row_keeps_its_embedding_sentinel(world: World) 
     )
     assert (await world.row(plain))["embedding_status"] == "pending"
     assert result.reembed_ids == [plain]
+
+
+async def test_work_behind_the_event_cap_is_not_reported_as_blocked(world: World) -> None:
+    """At the limit, S1 forgot a stored turn, then created and forgot x (a
+    skip), then forgot b, its newest event. A two-event batch takes b and x;
+    the turn lies behind the cap and still fits its own pool."""
+    turn = await world.create(world.owner, None, type="conversation", source=TURN_SOURCE)
+    (b,) = await _fill(world, 1)
+    await world.forget(turn, world.owner, "S1")
+    x = await world.create(world.owner, "S1")
+    await world.forget(x, world.owner, "S1")
+    await world.forget(b, world.owner, "S1")
+    await world.session.commit()
+    await _fill(world, 1)
+
+    with _limit(await _live(world)), patch.object(sr, "MAX_ROLLBACK_EVENTS_PER_CALL", 3):
+        first = await _rollback(world)
+        await world.session.commit()
+        assert _blocked_ids(first) == {str(b)} and first.summary["skipped"] == 1
+        assert (first.events, first.remaining, first.blocked_events) == (2, 2, 1)
+        assert not first.waits_for_room  # the turn is still ahead
+
+        second = await _rollback(world)
+        await world.session.commit()
+        assert second.summary["restored"] == 1 and _blocked_ids(second) == {str(b)}
+        assert (second.events, second.remaining) == (1, 1)
+        assert second.waits_for_room  # only b is left
+
+        third = await _rollback(world)
+        await world.session.commit()
+
+    assert (await world.row(turn))["deleted_at"] is None
+    assert (await world.row(b))["deleted_at"] is not None
+    assert (third.events, third.remaining) == (0, 1) and third.waits_for_room
+    assert third.status == "in_progress"
+
+
+async def test_a_stored_turn_runs_before_a_refused_unforget_under_the_time_box(
+    world: World,
+) -> None:
+    """b was forgotten after the turn, so it comes first in plan order; the
+    turn must not wait behind b's refusal and then run out of time."""
+    turn = await world.create(world.owner, None, type="conversation", source=TURN_SOURCE)
+    (b,) = await _fill(world, 1)
+    await world.forget(turn, world.owner, "S1")
+    await world.forget(b, world.owner, "S1")
+    await world.session.commit()
+    await _fill(world, 1)
+
+    with (
+        _limit(await _live(world)),
+        patch.object(sr._Executor, "_out_of_time", lambda self: True),
+    ):
+        first = await _rollback(world)
+        await world.session.commit()
+
+    assert (await world.row(turn))["deleted_at"] is None
+    assert first.summary["restored"] == 1 and first.events == 1
+    assert not first.waits_for_room  # b was deferred by the time box, not refused
