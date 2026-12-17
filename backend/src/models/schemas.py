@@ -87,6 +87,11 @@ def check_tag_count(tags: list[str], max_count: int) -> list[str]:
 
 
 SUMMARY_SHORT_THRESHOLD = 50
+# #3227: the floor for a summary that is mostly kana / CJK ideographs, in the
+# write lint's weighted count (each such character counts as two): about 20
+# characters, the length at which a Japanese sentence already names its subject
+# and outcome ("牧場の柵を、おととい直した" plus a qualifier).
+SUMMARY_SHORT_THRESHOLD_CJK = 40
 SUMMARY_LONG_THRESHOLD = 400
 # The hard cap on ``summary``. MCP ``remember`` / ``remember_batch`` cut a longer
 # summary to it at a sentence boundary (``summary_truncated``) instead of refusing.
@@ -591,11 +596,13 @@ class FoldedVersions(TZAwareBaseModel):
 
 
 # #3217: the next step a marked row carries (absent on every other row).
+# #3228: which one to keep and how to undo it; the sentence on which to keep
+# names no tool, so the google view keeps it.
 ALSO_CURRENT_HINT = (
-    "Also current for a fact this memory replaced. One is stale: "
-    "create_edge(source_id=<right one>, target_id=<stale one>, edge_type='supersedes'). "
-    "Both are right: create_edge(source_id=<this memory>, target_id=<the other>, "
-    "edge_type='related_to'), which ends this mark."
+    "Also current for a fact this memory replaced. Keep what holds now: "
+    "later observed_at, else created_at (own_date vs dates); equal: the text decides. "
+    "Stale: create_edge(source_id=<kept>, target_id=<stale>, edge_type='supersedes'); "
+    "delete_edge undoes it. Both right: a 'related_to' edge ends this mark."
 )
 
 
@@ -609,6 +616,12 @@ class AlsoCurrent(BaseModel):
     """
 
     memory_ids: list[UUID]
+    # #3228: per id, in the same order, its observed_at as stored, else its
+    # created_at (UTC); compared with this row's to tell which one holds now.
+    dates: list[str] | None = None
+    # This row's date, read the same way: a minimal row has no created_at, so
+    # without it a row lacking observed_at has nothing to compare.
+    own_date: str | None = None
     hint: str = ALSO_CURRENT_HINT
 
 
