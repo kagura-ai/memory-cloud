@@ -16870,6 +16870,7 @@
       "WorkspaceBillingView": {
         "properties": {
           "contract_version": {},
+          "eligible_on_grant": {},
           "entitlement_source": {},
           "event_id": {},
           "max_access": {},
@@ -16884,6 +16885,7 @@
           "workspace_id": {}
         },
         "required": [
+          "eligible_on_grant",
           "entitlement_source",
           "event_id",
           "max_access",

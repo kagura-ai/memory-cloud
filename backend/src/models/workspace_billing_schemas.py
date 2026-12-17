@@ -65,6 +65,9 @@ class WorkspaceBillingView(IntegrationEntitlementView):
     plan: BillingSnapshotPlanView
     ordered_billing: bool
     entitlement_source: str
+    # Read only: the stored ``workspaces.eligible_on_grant``. Not part of the
+    # PUT result, so it stays out of WorkspaceBillingResult.
+    eligible_on_grant: bool
 
 
 class WorkspaceBillingResult(IntegrationEntitlementResult):

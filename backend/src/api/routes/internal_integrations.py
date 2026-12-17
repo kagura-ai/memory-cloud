@@ -109,7 +109,9 @@ async def put_workspace_billing_snapshot(
     result = await apply_integration_entitlements(db, workspace_id, body)
     view = await read_workspace_billing(db, workspace_id)
     answer = WorkspaceBillingResult(
-        **view.model_dump(), applied=result.applied, outcome=result.outcome
+        **view.model_dump(exclude={"eligible_on_grant"}),
+        applied=result.applied,
+        outcome=result.outcome,
     )
     await db.commit()
     return answer
