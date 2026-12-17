@@ -807,6 +807,37 @@ async def test_a_session_rollback_first_then_restore_is_a_no_op(world: World) ->
     assert (await _restore(world, world.owner, mid)).restored is False
 
 
+async def test_a_session_rollback_and_a_restore_share_the_last_slot(world: World) -> None:
+    """#3223: both take the workspace row lock before the memory rows and ask
+    the same gate, so exactly one of them gets the last slot, without a deadlock."""
+    session_id = f"S-{uuid4().hex[:8]}"
+    by_session = await _memory(world, world.owner)
+    alone = await _memory(world, world.owner)
+    _in_session(session_id)
+    await _forget(world, world.owner, by_session)
+    set_correlation(None)
+    await _forget(world, world.owner, alone)
+
+    with _limit(memory_limit=await _live(world) + 1):
+        rolled, restored = await asyncio.wait_for(
+            asyncio.gather(
+                _rollback(world, session_id),
+                _restore(world, world.owner, alone),
+                return_exceptions=True,
+            ),
+            timeout=20,
+        )
+
+    assert not isinstance(rolled, BaseException), rolled
+    if isinstance(restored, QuotaExceededError):
+        assert rolled.summary["restored"] == 1 and rolled.summary["blocked"] == 0
+    else:
+        assert not isinstance(restored, BaseException), restored
+        assert restored.restored and rolled.summary["blocked"] == 1
+    live = [await _row(world, mid) for mid in (by_session, alone)]
+    assert sum(1 for row in live if row is not None and row.deleted_at is None) == 1
+
+
 # ------------------------------------------------- MCP: the context (#3216)
 
 

@@ -9863,10 +9863,7 @@ class MemoryService:
             provenance=current_provenance(),
             at=utcnow(),
         )
-        memory.embedding_status = "pending"
-        memory.embedding_retry_count = 0
-        memory.embedding_error = None
-        await self.db.flush()
+        await self.db.flush()  # unforget_row left the row ``pending``
         response = self._restore_response(memory, restored=True)
         await self.db.commit()
         logger.info("memory_restored", memory_id=str(memory_id), user_id=user_id)
