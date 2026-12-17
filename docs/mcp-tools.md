@@ -992,12 +992,14 @@ Always verify before deleting: show the memory's summary, warn when `importance 
 
 ```json
 {"status": "partial", "deleted_count": 1, "memory_ids": ["<a>"],
- "results": [{"memory_id": "<a>", "status": "deleted"},
+ "results": [{"memory_id": "<a>", "status": "deleted", "context_id": "...", "context_name": "..."},
              {"memory_id": "<b>", "status": "skipped"},
              {"memory_id": "<c>", "status": "error", "error": "internal_error", "message": "...", "correlation_id": "..."}],
  "count": 3, "succeeded": 1, "skipped": 1, "failed": 1,
  "session_id": "...", "context_id": "...", "context_name": "..."}
 ```
+
+`context_id` / `context_name` name the context the deleted memory was in ([#3224](https://github.com/kagura-ai/memory-cloud/issues/3224)), which can differ from the `context_id` you passed: a by-id forget deletes the memory in whichever context it is, as `restore_memory` brings it back there. In the single form they name that memory's context (`forget(query=…)` deletes matches of the context you passed and names it). In a `memory_ids` call each `deleted` row carries its own `context_id` / `context_name`, and the top level is the context the deleted ids share, the context of the call when nothing was deleted, and `null` when the deletions are in several contexts. `context_name` is `null` when the name lookup after the commit fails; the deletion and its `context_id` still stand. Both are `null` in the rare case the server could not tell which context a deleted memory was in.
 
 `skipped` is the single form's `deleted_count: 0` — not found, not yours or already gone, one word for all three. A memory you may not delete is `skipped`, as in the single form; `error` is a failure of the call for that id (a server failure carries a `correlation_id`). `status` is `partial` when any id is `error`, else `success`; when every id is `error` the reply is the error envelope `batch_failed` with the same fields. The ids of one call share one time budget, the `forget` timeout (`MCP_TIMEOUT_FORGET`, default 15 s), so they never take longer than one forget timeout however many of them stall. If the database session fails, or the budget is spent or too short to finish another id, the remaining ids are `error` / `not_attempted` and are not tried; resend them. There is no batch form of `reference`.
 
