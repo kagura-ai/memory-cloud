@@ -2810,10 +2810,10 @@ A request:
 | Field | Meaning |
 |-------|---------|
 | `request_id` | The request's id, as `POST /api/v1/admin/users/{user_id}/erase` answered it. |
-| `user_id` | As stored: the subject's id until the erasure completes, the subject's pseudonym afterwards (also on a request that failed after its Postgres step). The `user_id` filter therefore finds a completed request by its pseudonym, not by the id the account had. |
+| `user_id` | As stored: the subject's id until the account is erased, its pseudonym afterwards, on every request of the account (cancelled and failed ones included, #3222). The `user_id` filter therefore finds an erased account's requests by its pseudonym, not by the id the account had. |
 | `status` | One of the six statuses above. |
 | `is_self_service`, `reason_code` | Who asked (the member, or an admin on the member's behalf) and the reason code given. |
-| `initiated_by` | As stored: the admin's user id (its pseudonym once that admin's account is erased, #3214), `operator:<address>` for a request made in `service` mode, or the subject for a self-service request (pseudonymized with it). |
+| `initiated_by` | As stored: the admin's user id (its pseudonym once that admin's account is erased, #3214), `operator:<address>` for a request made in `service` mode, or the subject for a self-service request (pseudonymized with it, also on its cancelled and failed requests, #3222). |
 | `requested_at`, `confirmed_at`, `scheduled_for`, `started_at`, `completed_at`, `cancelled_at` | Times with their zone; null when the step did not happen. `scheduled_for` is when the sweep runs a `cooling_off` request next. |
 | `retry` | `{"attempts", "step", "error_class", "last_attempt_at", "embeddings_requeued"}` for a request that was rescheduled (`503 ERASURE-007`, a lock conflict) or whose embeddings were re-queued; null otherwise. A key the request does not have is null. |
 | `failure_kind` | For a `failed` request, one of `after_postgres_commit` (the account is erased in Postgres; a later step failed or was interrupted), `billing_contract_active`, `workspace_transfer_required`, `vector_store_unavailable`, `lock_conflict` or `other`. Null for every other status. |

@@ -197,12 +197,21 @@ transaction, and counts them as `erasure_request_initiators_pseudonymized`.
 A filing by the admin that commits first is rewritten; one that waits for
 the erasure is refused (`401 SYSADMIN-005`). A run of another subject's
 request still in progress keeps working and keeps the pseudonym when it
-completes. The admin's own requests (self-service included) and an
-`operator:` principal are not touched. The hourly sweep claims due requests
+completes. An `operator:` principal is not touched. The admin's own earlier
+requests that ended without an erasure (cancelled, or failed before the
+Postgres step) are pseudonymized in the same statement (#3222): `user_id`, a
+self-service `initiated_by`, the IP and the user agent go (another admin's
+id in `initiated_by` stays), status, times and reason stay, and the salt's
+fingerprint is stamped; counted as `earlier_erasure_requests_pseudonymized`.
+The same holds for every erased account, admin or not. A request of the
+account still open is left to the sweep. The hourly sweep claims due requests
 with `SKIP LOCKED`, so a due request being rewritten at that moment is run
 by the next sweep. Admins erased before #3214 are still named raw there
 until the re-run (`--all`, then `--all --apply --yes`), which prints
-`erasure request initiators <admin's request> N row(s)`. An admin's erasure from this release on rewrites every
+`erasure request initiators <admin's request> N row(s)`; an account erased
+before #3222 keeps the raw id on its cancelled and failed-before-commit
+requests until the same re-run, which prints
+`earlier erasure requests <completed request> N row(s)`. An admin's erasure from this release on rewrites every
 `account_erasure` row that names them there, older rows included. An admin
 erased before it may still be named raw on such a row until the re-run
 (`python -m src.cli.reprocess_erasures --all`, then `--all --apply --yes`) is

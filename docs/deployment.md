@@ -4114,7 +4114,8 @@ marked complete without running it because the user row was already gone
 (`never ran`; it stores the raw account id, or from v0.125.0 its pseudonym),
 and one finalized before v0.58.1 that stores the raw account id (`stores the
 account id`, which predates the revision log anyway). A request that failed
-before its Postgres step erased nothing and is not listed. A value another erased member wrote is never put back: the walk goes
+before its Postgres step erased nothing and is not listed (from #3222 its row
+is pseudonymized with the account's own erasure, below). A value another erased member wrote is never put back: the walk goes
 back past every erased member's edits to the last value a surviving member
 wrote, so the result is the same whichever of two such erasures is processed
 first. For each request, in one transaction:
@@ -4320,6 +4321,24 @@ and then `--all --apply --yes` once; an id that belongs to an account again
 is left. Do it before rotating `AUDIT_PSEUDO_SALT`: the re-key cannot derive
 the pseudonym of a raw id. Rolling back is safe; the previous release just
 does not rewrite the column in new erasures.
+
+**A member's earlier erasure requests — Issue #3222.** When an account's
+erasure completes, its earlier requests that were cancelled or failed before
+the Postgres step are pseudonymized in the same transaction, under the same
+id-ordered lock as #3214: `user_id` becomes the pseudonym, a self-service
+`initiated_by` too (an admin's id stays), the IP and the user agent are
+cleared, and the salt's fingerprint is merged into the summary; status,
+times, the reason and the retry block stay (counted as
+`postgres.earlier_erasure_requests_pseudonymized`). A request that failed
+after its Postgres step, and one still open, are left to their own writers.
+No migration, no new setting. Accounts erased before the upgrade keep the raw
+id on those rows: run `reprocess_erasures --all` (plan: `would pseudonymize
+earlier erasure requests <completed request id> <n> row(s)`) and then
+`--all --apply --yes` once; an id that belongs to an account again is left.
+Do it before rotating `AUDIT_PSEUDO_SALT` (the re-key moves the rewritten
+rows with the account's other values, but cannot derive the pseudonym of a
+raw id). Rolling back is safe; the previous release just does not rewrite
+those rows in new erasures.
 
 **A vector-store outage at the first step — Issue #2282.** The erasure's
 first step deletes the member's vectors (Qdrant, or LanceDB on Kagura Lite).
