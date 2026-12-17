@@ -44,10 +44,20 @@ def _memory(n: int = 1, **overrides: Any) -> MemoryResponse:
 
 
 def _marked(**overrides: Any) -> MemoryResponse:
-    return _memory(also_current=AlsoCurrent(memory_ids=[OTHER], dates=["2026-12-16"]), **overrides)
+    return _memory(
+        also_current=AlsoCurrent(
+            memory_ids=[OTHER], dates=["2026-12-16"], own_date="2026-08-01T09:30:00Z"
+        ),
+        **overrides,
+    )
 
 
-EXPECTED = {"memory_ids": [str(OTHER)], "dates": ["2026-12-16"], "hint": ALSO_CURRENT_HINT}
+EXPECTED = {
+    "memory_ids": [str(OTHER)],
+    "dates": ["2026-12-16"],
+    "own_date": "2026-08-01T09:30:00Z",
+    "hint": ALSO_CURRENT_HINT,
+}
 
 
 @pytest.mark.parametrize("verbosity", ["full", "compact", "minimal"])
@@ -83,8 +93,25 @@ def test_the_hint_says_which_version_to_keep_and_how_to_undo():
     # text when they are equal; deleting the edge brings the other one back.
     assert "source_id=<kept>" in ALSO_CURRENT_HINT
     assert "later observed_at, else created_at" in ALSO_CURRENT_HINT
-    assert "equal dates: the text decides" in ALSO_CURRENT_HINT
+    assert "equal: the text decides" in ALSO_CURRENT_HINT
     assert "delete_edge undoes it" in ALSO_CURRENT_HINT
+    assert "own_date" in ALSO_CURRENT_HINT
+
+
+def test_a_minimal_row_carries_its_own_date_to_compare():
+    # A minimal row drops created_at; without observed_at it would have no
+    # date of its own to hold against also_current.dates.
+    item = recall_result_item(_marked(), "minimal")
+
+    assert "created_at" not in item
+    assert "observed_at" not in item
+    assert item["also_current"]["own_date"] == "2026-08-01T09:30:00Z"
+
+
+def test_own_date_is_left_out_when_unset():
+    item = recall_result_item(_memory(also_current=AlsoCurrent(memory_ids=[OTHER])), "minimal")
+
+    assert list(item["also_current"]) == ["memory_ids", "hint"]
 
 
 @pytest.mark.parametrize("verbosity", ["full", "compact", "minimal"])
@@ -152,10 +179,14 @@ def test_the_guide_explains_the_mark_and_its_next_steps():
     from mcp_server.tools.guide import GUIDE_TOPICS
 
     reading = _flat(GUIDE_TOPICS["recall.reading-results"])
-    assert "also_current {memory_ids, dates, hint}" in reading
+    assert "also_current {memory_ids, dates, own_date, hint}" in reading
+    assert "own_date: this row's, read the same way" in reading
     # #3228: which one to keep, and the undo that was checked on Postgres
     # (test_deleting_a_wrong_edge_brings_both_versions_and_the_mark_back).
-    assert "The right one holds now: usually the later observed_at (else created_at)" in reading
+    assert (
+        "The right one holds now: usually the later observed_at (else created_at), own_date against dates"
+        in reading
+    )
     assert "on equal dates the text decides" in reading
     assert 'describe_tools(["delete_edge"]) has its schema) brings both back, marked' in reading
     assert "edge_type='supersedes'" in reading

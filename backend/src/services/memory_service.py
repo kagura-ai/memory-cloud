@@ -7064,6 +7064,10 @@ class MemoryService:
                             memory_ids=heads,
                             # #3228: each one's date, in the same order.
                             dates=[also_current_dates.get(h, "") for h in heads],
+                            own_date=(
+                                observed_at_from_details(memory.details)
+                                or to_utc_iso(memory.created_at)
+                            ),
                         )
                         if (heads := also_current.get(memory.id))
                         else None

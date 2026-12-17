@@ -661,9 +661,14 @@ async def test_each_named_version_carries_its_date(db_session):
 
     assert rows[a2].also_current.dates == ["2026-12-16"]
     assert rows[b].also_current.dates == [to_utc_iso(created_a2)]
+    # The row's own date, read the same way, so a minimal row (no created_at)
+    # can still be compared with the others.
+    assert rows[a2].also_current.own_date == to_utc_iso(created_a2)
+    assert rows[b].also_current.own_date == "2026-12-16"
     assert rows[b].model_dump(mode="json")["also_current"] == {
         "memory_ids": [str(a2)],
         "dates": [to_utc_iso(created_a2)],
+        "own_date": "2026-12-16",
         "hint": ALSO_CURRENT_HINT,
     }
 

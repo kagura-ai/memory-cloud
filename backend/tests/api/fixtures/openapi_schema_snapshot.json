@@ -1127,7 +1127,7 @@
             ]
           },
           "hint": {
-            "default": "Also current for a fact this memory replaced. Keep what holds now: later observed_at, else created_at (see dates); equal dates: the text decides. Stale: create_edge(source_id=<kept>, target_id=<stale>, edge_type='supersedes'); delete_edge undoes it. Both right: a 'related_to' edge ends this mark.",
+            "default": "Also current for a fact this memory replaced. Keep what holds now: later observed_at, else created_at (own_date vs dates); equal: the text decides. Stale: create_edge(source_id=<kept>, target_id=<stale>, edge_type='supersedes'); delete_edge undoes it. Both right: a 'related_to' edge ends this mark.",
             "type": "string"
           },
           "memory_ids": {
@@ -1136,6 +1136,16 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "own_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

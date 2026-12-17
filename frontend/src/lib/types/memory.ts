@@ -217,6 +217,8 @@ export interface RecallResultItem {
   also_current?: {
     memory_ids: string[];
     dates?: string[] | null;
+    // The row's own date, read the same way (absent when unset).
+    own_date?: string | null;
     hint: string;
   } | null;
 }

@@ -646,7 +646,7 @@ async def test_google_recall_rows_keep_also_current_without_the_tool_steps(handl
             # #3228: which version to keep names no tool, so it stays.
             "hint": (
                 "Also current for a fact this memory replaced. Keep what holds now: "
-                "later observed_at, else created_at (see dates); equal dates: the text "
+                "later observed_at, else created_at (own_date vs dates); equal: the text "
                 "decides. Both right: a 'related_to' edge ends this mark."
             ),
         }

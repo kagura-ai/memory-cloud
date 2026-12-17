@@ -600,7 +600,7 @@ class FoldedVersions(TZAwareBaseModel):
 # names no tool, so the google view keeps it.
 ALSO_CURRENT_HINT = (
     "Also current for a fact this memory replaced. Keep what holds now: "
-    "later observed_at, else created_at (see dates); equal dates: the text decides. "
+    "later observed_at, else created_at (own_date vs dates); equal: the text decides. "
     "Stale: create_edge(source_id=<kept>, target_id=<stale>, edge_type='supersedes'); "
     "delete_edge undoes it. Both right: a 'related_to' edge ends this mark."
 )
@@ -619,6 +619,9 @@ class AlsoCurrent(BaseModel):
     # #3228: per id, in the same order, its observed_at as stored, else its
     # created_at (UTC); compared with this row's to tell which one holds now.
     dates: list[str] | None = None
+    # This row's date, read the same way: a minimal row has no created_at, so
+    # without it a row lacking observed_at has nothing to compare.
+    own_date: str | None = None
     hint: str = ALSO_CURRENT_HINT
 
 
