@@ -994,3 +994,85 @@ async def test_the_requests_an_erased_admin_started_are_re_keyed(
     assert await initiators() == dict.fromkeys(others, own.user_id)
     again = await _rekey(db_session, vectors, dry_run=False)
     assert "erasure_requests.initiated_by" not in again.columns
+
+
+def _cancelled(user_id: str, tag: str) -> ErasureRequest:
+    """A self-service request its subject cancelled (#3222)."""
+    return ErasureRequest(
+        user_id=user_id,
+        user_email_hash=sha256_hex(f"cancelled-{tag}@example.com"),
+        initiated_by=user_id,
+        is_self_service=True,
+        reason_code="self_service",
+        status="cancelled",
+        cancelled_at=utcnow(),
+        ip_address="198.51.100.50",
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_erased_subjects_cancelled_request_is_re_keyed_and_stamped(
+    db_session: AsyncSession, subject: dict[str, Any], stores: None
+) -> None:
+    """#3222: the erasure pseudonymizes the subject's cancelled request and
+    stamps it with salt A. ``--stamp-current`` has nothing to do for it; the
+    re-key moves it to salt B with the subject's own request and stamps it
+    (never mistaken for a completed erasure or an unmarked row); a second
+    apply changes nothing."""
+    sub = subject["sub"]
+    cancelled = _cancelled(sub, uuid4().hex[:8])
+    db_session.add(cancelled)
+    await db_session.commit()
+    cancelled_id = cancelled.id
+    subject["requests"].append(cancelled_id)
+    salt_a = _audit_salt()
+    p_a = sha256_hex(sub, salt=salt_a)
+
+    own_id = await _erase(db_session, subject, sub)
+    row = await _request(db_session, cancelled_id)
+    assert (row.user_id, row.initiated_by, row.status) == (p_a, p_a, "cancelled")
+    assert row.deleted_data_summary == {NOTE_PSEUDONYM_SALT_KEY: pseudonym_salt_fingerprint(salt_a)}
+
+    vectors = _Vectors({subject["authored"]: p_a})
+    with _salt(salt_a):
+        stamp = await cli.rekey_erasure_pseudonyms(db_session, dry_run=True, stamp_current=True)
+    assert (stamp.current, stamp.unmarked, stamp.stamped, stamp.account_id_rows) == (2, 0, 0, 0)
+
+    plan = await _rekey(db_session, vectors, dry_run=True)
+    assert (plan.other_salt, plan.unmarked, plan.account_id_rows) == (2, 0, 0)
+    assert plan.columns["erasure_requests.user_id"] == 2
+    applied = await _rekey(db_session, vectors, dry_run=False)
+    assert applied.columns["erasure_requests.user_id"] == 2
+    assert applied.stamped == 2
+
+    p_b = sha256_hex(p_a, salt=SALT_B)
+    row = await _request(db_session, cancelled_id)
+    assert (row.user_id, row.initiated_by, row.status) == (p_b, p_b, "cancelled")
+    assert row.deleted_data_summary[NOTE_PSEUDONYM_SALT_KEY] == pseudonym_salt_fingerprint(SALT_B)
+    assert (await _request(db_session, own_id)).user_id == p_b
+    again = await _rekey(db_session, vectors, dry_run=False)
+    assert (again.current, again.to_rekey, again.changes) == (2, 0, 0)
+    assert (await _request(db_session, cancelled_id)).user_id == p_b
+
+
+@pytest.mark.asyncio
+async def test_a_raw_cancelled_request_is_neither_re_keyed_nor_counted(
+    db_session: AsyncSession, subject: dict[str, Any], stores: None
+) -> None:
+    """#3222: a cancelled request that still stores an account id (its
+    subject was never erased, or was before the fix and not re-run) is out of
+    the re-key's scope and not counted among the rows that store an account
+    id: an account removed by a plain admin deletion looks the same."""
+    tag = uuid4().hex[:8]
+    raw = _cancelled(f"plain-{tag}", tag)
+    db_session.add(raw)
+    await db_session.commit()
+    raw_id = raw.id
+    subject["requests"].append(raw_id)
+
+    plan = await _rekey(db_session, _Vectors({}), dry_run=True)
+    assert (plan.current, plan.to_rekey, plan.account_id_rows, plan.changes) == (0, 0, 0, 0)
+    applied = await _rekey(db_session, _Vectors({}), dry_run=False)
+    assert applied.changes == 0
+    row = await _request(db_session, raw_id)
+    assert (row.user_id, row.deleted_data_summary) == (f"plain-{tag}", None)

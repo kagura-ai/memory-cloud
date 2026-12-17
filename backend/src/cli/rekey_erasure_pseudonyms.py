@@ -17,11 +17,14 @@ container::
 
 Which requests: every ``erasure_requests`` row that stores its subject's
 pseudonym (a finalized erasure, one that failed after its Postgres step, a
-note row the sweep pseudonymized). Since v0.141.0 every writer of such a row
-stamps the fingerprint of the salt it used (``pseudonym_salt`` in
-``deleted_data_summary``, ``erasure_details.pseudonym_salt_fingerprint``). A
-row under the current salt is skipped; a row under another salt, or with no
-fingerprint (written before v0.141.0), is re-keyed and stamped — a second
+note row the sweep pseudonymized, and — #3222 — a request of an erased
+subject that was cancelled or failed before its Postgres step, which the
+subject's erasure or ``reprocess_erasures`` pseudonymized and stamped; the
+stamp is what tells such a row from a raw one). Since v0.141.0 every writer
+of such a row stamps the fingerprint of the salt it used (``pseudonym_salt``
+in ``deleted_data_summary``, ``erasure_details.pseudonym_salt_fingerprint``).
+A row under the current salt is skipped; a row under another salt, or with
+no fingerprint (written before v0.141.0), is re-keyed and stamped — a second
 apply changes nothing and never hashes a hash.
 
 ``--stamp-current`` is for a deployment that has NOT rotated the salt since
@@ -81,7 +84,11 @@ Limits (counts only, never a value):
   --all --apply`` under the salt the erasures used before the rotation. The
   same holds for an erased admin's raw account id in ``initiated_by`` of the
   requests they started (an erasure before #3214 left it): the re-run
-  writes the pseudonym under the old salt, BEFORE the rotation.
+  writes the pseudonym under the old salt, BEFORE the rotation. Likewise
+  the account id an erasure before #3222 left on the subject's own cancelled
+  or failed-before-commit requests: run the re-run BEFORE the rotation. Those
+  rows are not counted here: a request of an account removed without an
+  erasure looks the same, and is no erasure's to fix.
 - An email pseudonym that only other actors' rows carry, or that the
   subject's own rows carry only inside a ``resource`` other than a whole
   ``user:`` value (no own row has it as ``user_email`` or ``user:<value>``,
