@@ -60,6 +60,14 @@ rights-only update. Reporting a value does not authorize paid use of that value.
 `PUT` also returns `applied` and `outcome`. A duplicate/stale delivery reports the
 current whole state, which can be newer than the submitted delivery.
 
+`GET` alone also returns `eligible_on_grant`: the current value of the
+workspace's `eligible_on_grant` permission, which a system administrator sets
+and clears. It is reported for every plan and provenance. It is read only: the
+`PUT` request has no such field, the `PUT` response does not include it, and no
+snapshot (applied, duplicate or stale) changes it. The digest and the shared
+fixture are unchanged, and `contract_version` stays
+`workspace-billing-snapshot-v1`.
+
 ## Ordering and opt-in
 
 Both forms share the existing workspace row lock and transaction. The digest
