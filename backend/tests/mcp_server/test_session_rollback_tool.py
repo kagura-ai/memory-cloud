@@ -592,6 +592,20 @@ async def test_a_blocked_rollback_says_why_and_is_not_in_progress():
 
 
 @pytest.mark.asyncio
+async def test_a_blocked_window_rollback_names_the_window_in_its_one_retry_step():
+    """A final blocked reply in window mode does not end with "call again now"
+    (#3223): the same since and until belong to the retry after freeing space."""
+    payload, _ = await _call({"since": HOUR_AGO, "dry_run": False}, result=_blocked_result())
+    assert payload["status"] == "blocked"
+    assert payload["help"].endswith(
+        "Then call rollback_session again with the same since and until; calling "
+        "before that restores none of them."
+    )
+    assert tool._CONTINUE_HELP not in payload["help"]
+    assert payload["help"].count("call rollback_session again") == 1
+
+
+@pytest.mark.asyncio
 async def test_blocked_when_only_the_blocked_items_remain_after_progress():
     payload, _ = await _call(
         {"session_id": "s", "dry_run": False}, result=_blocked_result(events=5, remaining=2)
@@ -615,9 +629,9 @@ async def test_blocked_items_with_other_work_left_answer_in_progress(args):
         "2 forgotten memories were not restored: the workspace is at its memory limit (3/3)."
     )
     assert "restores none" not in payload["help"]
-    assert "Call rollback_session again to roll back the rest" in payload["help"]
-    if "since" in args:
-        assert payload["help"].endswith(tool._CONTINUE_HELP)
+    window = " with the same since and until" if "since" in args else ""
+    assert f"Call rollback_session again{window} to roll back the rest" in payload["help"]
+    assert tool._CONTINUE_HELP not in payload["help"]  # one retry step, not two
 
 
 @pytest.mark.asyncio
@@ -631,6 +645,17 @@ async def test_blocked_and_failed_items_answer_partial_rollback_with_the_block()
     assert "were not restored" in payload["help"] and "retry the failed items" in payload["help"]
     # The failed items are retried by the next call: it is not a dead end.
     assert "restores none" not in payload["help"]
+
+
+@pytest.mark.asyncio
+async def test_a_partial_window_rollback_with_blocked_items_gives_the_window_once():
+    payload, _ = await _call(
+        {"since": HOUR_AGO, "dry_run": False},
+        result=_blocked_result(errors=["Memory x (restore) failed: internal_error"]),
+    )
+    assert payload["error"] == "partial_rollback"
+    assert "again with the same since and until to roll back the rest" in payload["help"]
+    assert tool._CONTINUE_HELP not in payload["help"]
 
 
 @pytest.mark.asyncio
@@ -666,10 +691,3 @@ async def test_a_dry_run_shows_the_items_that_would_be_blocked():
     window, _ = await _call({"since": HOUR_AGO}, result=result)
     assert window["help"].startswith("1 forgotten memory would not be restored")
     assert window["help"].endswith(tool._DRY_RUN_WINDOW_HELP)
-
-
-@pytest.mark.asyncio
-async def test_a_blocked_window_says_continue_with_the_same_window():
-    payload, _ = await _call({"since": HOUR_AGO, "dry_run": False}, result=_blocked_result())
-    assert payload["status"] == "blocked"
-    assert payload["help"].endswith(tool._CONTINUE_HELP)
