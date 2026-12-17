@@ -138,6 +138,10 @@ class TestDefinitions:
         assert "for a phrase outside that list (or when unsure) send event_start / event_end" in (
             batch
         )
+        # "add no date" is about the summary; the pair goes in details. Saying
+        # which is which keeps the two sentences from contradicting each other.
+        assert "in the summary keep the phrase as stated and add no date" in batch
+        assert "send event_start / event_end in details" in batch
         resend = _definition("update_memory")["inputSchema"]["properties"]["details"]
         assert "event_direction" in resend["description"]
 
