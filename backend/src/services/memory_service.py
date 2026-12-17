@@ -2722,6 +2722,8 @@ class MemoryService:
                 checked_tags=lint_checked_tags,
                 content=memory.content,
                 details=memory.details,  # #2752: event_date_mismatch
+                # A stored turn is not written for recall: no hints (#3091, #3229).
+                turn_kind="turn" if memory.source == TURN_SOURCE else "ordinary",
             ),
         )
 
