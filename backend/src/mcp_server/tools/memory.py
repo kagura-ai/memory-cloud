@@ -2014,6 +2014,17 @@ async def _forget_context_names(
     return names
 
 
+def _deleted_context(prepared: dict[UUID, tuple[UUID, datetime]], memory_uuid: UUID) -> UUID | None:
+    """The context a successful by-id deletion was in, or None when the
+    service did not record it: never the call's context, which a by-id forget
+    does not filter on (#3224)."""
+    entry = prepared.get(memory_uuid)
+    if entry is None:
+        logger.warning("forget_deleted_context_unknown memory_id=%s", memory_uuid)
+        return None
+    return entry[0]
+
+
 async def handle_forget(
     args: dict[str, Any], user_id: str, workspace_id: UUID | None
 ) -> list[TextContent]:
@@ -2026,6 +2037,12 @@ async def handle_forget(
     rows it had deleted. The step never raises and what it leaves stays
     queued for the deferred point delete drain (#2476), so the reply is the
     committed rows either way, as when ``forget`` defers the delete itself.
+
+    #3224: the reply names the context the memory was in, which a by-id
+    forget does not filter on. When that is not the call's context, its name
+    is read after the commit, also outside the budget, in one lookup bounded
+    by ``FORGET_CONTEXT_NAMES_TIMEOUT_SECONDS``; a failed lookup leaves
+    ``context_name`` null and never the result of the write.
     """
     from db.base import get_db
     from models.schemas import ForgetRequest
@@ -2080,11 +2097,16 @@ async def handle_forget(
             await _touch_context_last_used(db, current_context)
             await db.commit()
 
-            target_id = current_context.id
-            if result.deleted_count and request.memory_id in prepared:
-                target_id = prepared[request.memory_id][0]
+            # By query, the matches come from the call's context. Nothing
+            # deleted answers the call's context too.
+            target_id: UUID | None = current_context.id
+            if result.deleted_count and request.memory_id is not None:
+                target_id = _deleted_context(prepared, request.memory_id)
             names = await _forget_context_names(
-                db, current_context.id, current_context.name, {target_id}
+                db,
+                current_context.id,
+                current_context.name,
+                {target_id} if target_id is not None else set(),
             )
             return [
                 TextContent(
@@ -2096,8 +2118,8 @@ async def handle_forget(
                             "memory_ids": [str(mid) for mid in result.memory_ids],
                             **_restore_help_field(result.deleted_count),  # #3216
                             **_session_response_field(),  # #2044
-                            "context_id": str(target_id),
-                            "context_name": names.get(target_id),
+                            "context_id": str(target_id) if target_id else None,
+                            "context_name": names.get(target_id) if target_id else None,
                         }
                     ),
                 )
@@ -2259,7 +2281,9 @@ async def _handle_forget_many(
     spent — or too little is left for an id to finish (``min_slice``) — every
     remaining id is ``not_attempted`` without being tried, so the
     loop never outlasts one ``forget`` timeout however many ids stall (the
-    usage row, touch and commit after it are the single form's own tail).
+    usage row, touch and commit after it are the single form's own tail, as
+    is the one bounded lookup of the deleted rows' context names,
+    ``FORGET_CONTEXT_NAMES_TIMEOUT_SECONDS``, #3224).
     An id cancelled at the deadline takes the ordinary exception path: rolled
     back, then ``deleted`` if its commit had landed, else ``error`` /
     ``timeout`` with a correlation id — exactly what the single form reports
@@ -2306,7 +2330,8 @@ async def _handle_forget_many(
             # A rollback below expires the ORM row; keep what the reply and
             # the touch read from it.
             current_id, current_name = current_context.id, current_context.name
-            deleted_contexts: dict[str, UUID] = {}
+            # The context each deleted id was in; None when it is unknown (#3224).
+            deleted_contexts: dict[str, UUID | None] = {}
             touch_target = SimpleNamespace(id=current_id, last_used_at=current_context.last_used_at)
 
             service = MemoryService(db)
@@ -2396,9 +2421,7 @@ async def _handle_forget_many(
                         results.append(_forget_error_row(memory_uuid, failure))
                     continue
                 if result.deleted_count:
-                    deleted_contexts[str(memory_uuid)] = (
-                        prepared[memory_uuid][0] if memory_uuid in prepared else current_id
-                    )
+                    deleted_contexts[str(memory_uuid)] = _deleted_context(prepared, memory_uuid)
                 results.append(
                     {
                         "memory_id": str(memory_uuid),
@@ -2428,13 +2451,20 @@ async def _handle_forget_many(
 
             context_ids = set(deleted_contexts.values())
             names = await _forget_context_names(
-                db if session_ok else None, current_id, current_name, context_ids
+                db if session_ok else None,
+                current_id,
+                current_name,
+                {cid for cid in context_ids if cid is not None},
             )
             for row in results:
                 if row["status"] == "deleted":
                     cid = deleted_contexts[row["memory_id"]]
-                    row.update(context_id=str(cid), context_name=names.get(cid))
-            # Keep the call context for no deletions. A mixed batch has no single context.
+                    row.update(
+                        context_id=str(cid) if cid else None,
+                        context_name=names.get(cid) if cid else None,
+                    )
+            # Keep the call context for no deletions. A mixed batch, or one with
+            # an unknown context, has no single context.
             shared = next(iter(context_ids), current_id) if len(context_ids) <= 1 else None
             body = {
                 "deleted_count": len(deleted),
