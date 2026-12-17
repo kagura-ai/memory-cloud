@@ -3014,8 +3014,14 @@ class AccountErasureService:
         # id-ordered statement (two admins erasing each other never hold one
         # row each; their Postgres steps are serialized by the identity-link
         # lock as well), and the re-run takes them after its audit rows too.
-        # Also without a request.
-        counts["erasure_request_initiators_pseudonymized"] = await pseudonymize_request_initiator(
+        # #3222: the subject's own earlier requests that ended without an
+        # erasure (cancelled, failed before this step) lose its ids under the
+        # same lock; an open one is left to its own writers. Also without a
+        # request.
+        (
+            counts["erasure_request_initiators_pseudonymized"],
+            counts["earlier_erasure_requests_pseudonymized"],
+        ) = await pseudonymize_request_initiator(
             self.db, user_id, self._pseudonym(user_id), request_id=request_id
         )
         counts["users"] = 1  # deleted below, in this transaction
@@ -3731,9 +3737,11 @@ class AccountErasureService:
         evidence, kept until that admin's own erasure, which writes their
         pseudonym (#3214, ``pseudonymize_request_initiator``). The key is then
         absent from these values, so a ``request`` read before that erasure
-        cannot put the raw id back. Only the success path pseudonymizes: a
-        failed/cancelled request means the user was NOT erased, so that row
-        legitimately keeps identifying info.
+        cannot put the raw id back. A request that failed before the
+        Postgres step or was cancelled means the user was NOT erased, so that
+        row keeps identifying info — until a later erasure of the account
+        completes: its Postgres step pseudonymizes those rows too (#3222,
+        ``pseudonymize_request_initiator``).
 
         Not guarded by this run's claim (``started_at``), unlike the failure
         handlers before the Postgres commit (#2302, deciding the #2306

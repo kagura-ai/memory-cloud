@@ -3353,7 +3353,9 @@ class TestThePostgresStepRecordsItselfOnTheRequest:
 class TestTheRequestsTheSubjectStarted:
     """#3214: the erasure writes the subject's pseudonym in ``initiated_by``
     of the requests the subject started for other subjects, after the audit
-    rows, locking them with its own request row in one id-ordered statement."""
+    rows, locking them with its own request row in one id-ordered statement.
+    #3222: the subject's own cancelled requests, and those that failed before
+    their Postgres step, are pseudonymized under the same lock."""
 
     @staticmethod
     def _statement_sql(stmt: Any) -> str:
@@ -3366,10 +3368,12 @@ class TestTheRequestsTheSubjectStarted:
     async def test_the_postgres_step_rewrites_them_after_the_audit_rows(self, with_request):
         from sqlalchemy.sql.dml import Update
 
-        from services.erasure_details import erasure_pseudonym
+        from services.erasure_details import RequestRowCounts, erasure_pseudonym
 
         svc, order = TestThePostgresStepRecordsItselfOnTheRequest._recording_service()
-        rewrite = AsyncMock(side_effect=lambda *a, **k: order.append("initiators") or 2)
+        rewrite = AsyncMock(
+            side_effect=lambda *a, **k: order.append("initiators") or RequestRowCounts(2, 3)
+        )
         request_id = uuid4() if with_request else None
 
         with patch("services.account_erasure_service.pseudonymize_request_initiator", rewrite):
@@ -3379,6 +3383,8 @@ class TestTheRequestsTheSubjectStarted:
             svc.db, "u-1", erasure_pseudonym("u-1"), request_id=request_id
         )
         assert erased.counts["erasure_request_initiators_pseudonymized"] == 2
+        # #3222: the subject's own cancelled / failed-before-commit requests
+        assert erased.counts["earlier_erasure_requests_pseudonymized"] == 3
         at = order.index("initiators")
         audit = max(
             i
@@ -3389,41 +3395,48 @@ class TestTheRequestsTheSubjectStarted:
         summary = TestThePostgresStepRecordsItselfOnTheRequest._request_updates(order)
         assert summary == ([at + 1] if with_request else [])
 
-    @pytest.mark.asyncio
-    async def test_no_update_when_no_row_is_named(self):
-        from services.erasure_details import pseudonymize_request_initiator
-
+    @staticmethod
+    def _locked(*rows: tuple[Any, bool, bool]) -> MagicMock:
+        """A session whose locking statement returns ``(id, started, closed)`` rows."""
         db = MagicMock()
         result = MagicMock()
-        result.all.return_value = [SimpleNamespace(id=uuid4(), named=False)]
+        result.all.return_value = [
+            SimpleNamespace(id=row_id, started=started, closed=closed)
+            for row_id, started, closed in rows
+        ]
         db.execute = AsyncMock(return_value=result)
+        return db
 
-        assert await pseudonymize_request_initiator(db, "u-1", "p", request_id=uuid4()) == 0
+    @pytest.mark.asyncio
+    async def test_no_update_when_no_row_matches(self):
+        from services.erasure_details import RequestRowCounts, pseudonymize_request_initiator
+
+        db = self._locked((uuid4(), False, False))
+
+        counts = await pseudonymize_request_initiator(db, "u-1", "p", request_id=uuid4())
+
+        assert counts == RequestRowCounts(initiators=0, closed=0)
         db.execute.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_one_ordered_lock_then_one_update_of_the_named_rows(self):
         from sqlalchemy.sql.dml import Update
 
-        from services.erasure_details import pseudonymize_request_initiator
+        from services.erasure_details import RequestRowCounts, pseudonymize_request_initiator
 
         own, started = uuid4(), uuid4()
-        db = MagicMock()
-        result = MagicMock()
-        result.all.return_value = [
-            SimpleNamespace(id=own, named=False),
-            SimpleNamespace(id=started, named=True),
-        ]
-        db.execute = AsyncMock(return_value=result)
+        db = self._locked((own, False, False), (started, True, False))
 
         count = await pseudonymize_request_initiator(db, "u-1", "p" * 64, request_id=own)
 
-        assert count == 1
+        assert count == RequestRowCounts(initiators=1, closed=0)
         lock, write = (c.args[0] for c in db.execute.await_args_list)
         sql = self._statement_sql(lock)
         assert "FROM erasure_requests WHERE erasure_requests.id = " in sql
         assert "erasure_requests.initiated_by = " in sql
         assert "erasure_requests.user_id != " in sql
+        # #3222: the subject's own closed rows, in the same statement
+        assert "erasure_requests.user_id = " in sql
         assert sql.endswith("ORDER BY erasure_requests.id FOR UPDATE OF erasure_requests")
         assert "users" not in sql
         assert isinstance(write, Update) and str(write.table) == "erasure_requests"
@@ -3432,30 +3445,89 @@ class TestTheRequestsTheSubjectStarted:
         assert [started] in params.values()
 
     @pytest.mark.asyncio
-    async def test_the_rerun_checks_the_user_row_in_the_locking_statement(self):
-        from services.erasure_details import pseudonymize_request_initiator
+    async def test_the_closed_rows_get_the_request_values_and_the_salt_note(self):
+        """#3222: a cancelled request, or one that failed before its Postgres
+        step, loses the subject's ids and the request metadata by the rule of
+        ``pseudonymized_request_values`` (an admin's ``initiated_by`` stays,
+        decided in SQL), and is stamped with the salt's fingerprint."""
+        from sqlalchemy.sql.dml import Update
 
-        db = MagicMock()
-        result = MagicMock()
-        result.all.return_value = []
-        db.execute = AsyncMock(return_value=result)
+        from services.erasure_details import (
+            RequestRowCounts,
+            erasure_pseudonym,
+            pseudonymize_request_initiator,
+        )
+
+        own, started, closed = uuid4(), uuid4(), uuid4()
+        db = self._locked((own, False, False), (started, True, False), (closed, False, True))
+
+        counts = await pseudonymize_request_initiator(
+            db, "u-1", erasure_pseudonym("u-1"), request_id=own
+        )
+
+        assert counts == RequestRowCounts(initiators=1, closed=1)
+        lock, initiators, write = (c.args[0] for c in db.execute.await_args_list)
+        assert [started] in initiators.compile().params.values()
+        assert isinstance(write, Update) and str(write.table) == "erasure_requests"
+        sql = self._statement_sql(write)
+        assert "initiated_by=coalesce(nullif(erasure_requests.initiated_by, " in sql
+        assert "status" not in sql.split(" WHERE ")[0]
+        assert "failure_reason" not in sql and "completed_at" not in sql
+        params = write.compile().params
+        assert params["user_id"] == erasure_pseudonym("u-1")
+        assert params["ip_address"] is None and params["user_agent"] is None
+        assert [closed] in params.values()
+        assert {"pseudonym_salt": pseudonym_salt_fingerprint()} in params.values()
+        assert "status" not in params
+
+    @pytest.mark.parametrize("request_id", [uuid4(), None])
+    def test_the_own_row_is_never_a_closed_row(self, request_id):
+        from services.erasure_details import _own_closed
+
+        sql = self._statement_sql(_own_closed("u-1", request_id=request_id, orphaned_only=False))
+
+        assert "erasure_requests.user_id = " in sql
+        assert "erasure_requests.status = " in sql
+        assert "deleted_data_summary ? " in sql  # failed: only before the Postgres step
+        assert ("erasure_requests.id != " in sql) is (request_id is not None)
+        assert "users" not in sql
+
+    @pytest.mark.asyncio
+    async def test_the_rerun_checks_the_user_row_in_the_locking_statement(self):
+        from services.erasure_details import (
+            _initiated_for_others,
+            _own_closed,
+            pseudonymize_request_initiator,
+        )
+
+        db = self._locked()
 
         await pseudonymize_request_initiator(db, "u-1", "p", orphaned_only=True)
 
         sql = self._statement_sql(db.execute.await_args.args[0])
-        assert "NOT (EXISTS (SELECT * FROM users WHERE users.user_id = " in sql
+        guard = "NOT (EXISTS (SELECT * FROM users WHERE users.user_id = "
+        assert guard in sql
+        # both arms: the requests the subject started and its own closed ones
+        for arm in (
+            _initiated_for_others("u-1", orphaned_only=True),
+            _own_closed("u-1", request_id=None, orphaned_only=True),
+        ):
+            assert guard in self._statement_sql(arm)
 
     @pytest.mark.asyncio
     async def test_the_dry_run_counts_and_locks_nothing(self):
-        from services.erasure_details import pseudonymize_request_initiator
+        from services.erasure_details import RequestRowCounts, pseudonymize_request_initiator
 
         db = MagicMock()
-        db.scalar = AsyncMock(return_value=3)
+        db.scalar = AsyncMock(side_effect=[3, 2])
         db.execute = AsyncMock()
 
-        assert await pseudonymize_request_initiator(db, "u-1", "p", dry_run=True) == 3
+        counts = await pseudonymize_request_initiator(db, "u-1", "p", dry_run=True)
+
+        assert counts == RequestRowCounts(initiators=3, closed=2)
         db.execute.assert_not_awaited()
-        assert "FOR UPDATE" not in self._statement_sql(db.scalar.await_args.args[0])
+        for call in db.scalar.await_args_list:
+            assert "FOR UPDATE" not in self._statement_sql(call.args[0])
 
 
 @pytest.mark.parametrize("initiated_by", ["u-1", "admin-1"])
