@@ -614,6 +614,50 @@ async def test_core_replies_are_unchanged(handlers, core_view):
     assert _payload(result) == payload
 
 
+def _recall_reply_with_also_current() -> dict:
+    """A recall reply whose hit and user fact are each one of two current versions."""
+    from models.schemas import ALSO_CURRENT_HINT
+
+    def row() -> dict:
+        return {
+            "memory_id": str(uuid4()),
+            "summary": "call create_edge() weekly",  # the memory's own text: data
+            "also_current": {"memory_ids": [str(uuid4())], "hint": ALSO_CURRENT_HINT},
+        }
+
+    return {"status": "success", "results": [row()], "count": 1, "user_facts": [row()]}
+
+
+@pytest.mark.asyncio
+async def test_google_recall_rows_keep_also_current_without_the_tool_steps(handlers, google_view):
+    # #3217: the mark stays (ids and what they are); the next steps name
+    # another tool, which no reply on this view does.
+    reply = _recall_reply_with_also_current()
+    handlers["recall"] = (False, copy.deepcopy(reply))
+    payload = _payload(
+        await execute_tool_call("recall", {"query": "q", "context_id": str(uuid4())}, "u", None)
+    )
+    assert _names_a_tool(payload["results"][0]["also_current"], "recall") == set()
+    assert _names_a_tool(payload["user_facts"][0]["also_current"], "recall") == set()
+    for key in ("results", "user_facts"):
+        row, before = payload[key][0], reply[key][0]
+        assert row["also_current"] == {
+            "memory_ids": before["also_current"]["memory_ids"],
+            "hint": "Also current for a fact this memory replaced.",
+        }
+        assert row["summary"] == before["summary"]  # data, unchanged
+
+
+@pytest.mark.asyncio
+async def test_core_recall_rows_keep_the_also_current_steps(handlers, core_view):
+    reply = _recall_reply_with_also_current()
+    handlers["recall"] = (False, copy.deepcopy(reply))
+    payload = _payload(
+        await execute_tool_call("recall", {"query": "q", "context_id": str(uuid4())}, "u", None)
+    )
+    assert payload == reply
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("tool", "message"),
