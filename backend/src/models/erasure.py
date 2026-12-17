@@ -10,6 +10,11 @@ pseudonymized accountability evidence (GDPR Art.5(1)(b) / Art.30). After
 ``complete``, the foreign user_id no longer exists in ``users`` because the
 service deletes the user row itself; readers must therefore not assume
 ``erasure_requests.user_id`` joins to a live ``users.user_id``.
+
+Once an account is erased, every request row of it stores the pseudonym:
+the one that ran, and (#3222) the account's earlier requests that were
+cancelled or failed before their Postgres step. Until then a ``cancelled`` or
+``failed`` row keeps the raw ids (the account still exists).
 """
 
 import uuid
@@ -134,7 +139,9 @@ NOTE_PSEUDONYMIZED_KEY = "pseudonymized"
 # #2598: in ``deleted_data_summary`` of a pseudonymized request row, the
 # fingerprint of the ``AUDIT_PSEUDO_SALT`` its pseudonyms were derived with
 # (``erasure_details.pseudonym_salt_fingerprint``). Every writer that
-# pseudonymizes a request row stamps it (``pseudonym_salt_note``);
+# pseudonymizes a request row stamps it (``pseudonym_salt_note``); on a
+# cancelled or failed-before-commit row it is also the mark that the
+# subject's erasure pseudonymized it (#3222, ``stores_pseudonym``);
 # ``cli.rekey_erasure_pseudonyms`` re-keys the rows whose fingerprint is not
 # the current salt's, or that have none (written before v0.141.0), and stamps
 # them, so a second run re-keys nothing.
@@ -180,7 +187,9 @@ class ErasureRequest(Base):
         UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
     )
 
-    # Subject of the erasure (OAuth2 sub). Not a FK — repo convention.
+    # Subject of the erasure (OAuth2 sub), its pseudonym once the account is
+    # erased — on every request of the account (#3222). Not a FK — repo
+    # convention.
     # Indexed via the explicit Index() entry in __table_args__ below so the
     # index has a deterministic name and matches the migration shape.
     user_id: Mapped[str] = mapped_column(String(255), nullable=False)

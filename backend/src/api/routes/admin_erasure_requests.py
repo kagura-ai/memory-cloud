@@ -8,9 +8,10 @@ is 404).
 
 Each answer is built field by field from named columns:
 
-- ``user_id`` and ``initiated_by`` are the stored values. A request that
-  completed (or failed after its Postgres step) stores the subject's
-  pseudonym, so the ``user_id`` filter finds such a request by its pseudonym.
+- ``user_id`` and ``initiated_by`` are the stored values. Once the subject
+  is erased, every request of the account stores its pseudonym (the one that
+  ran, and, #3222, the cancelled ones and those that failed before their
+  Postgres step), so the ``user_id`` filter finds them by the pseudonym.
   The admin's id in ``initiated_by`` becomes that admin's pseudonym once
   the admin's own account is erased (#3214).
 - ``failure_kind`` is one token of a closed set (``models.erasure.FailureKind``).
@@ -200,8 +201,9 @@ async def list_erasure_requests(
         max_length=255,
         pattern=NO_NUL_PATTERN,
         description=(
-            "Exact match on the stored `user_id`: the subject's id, or its pseudonym "
-            "once the request completed."
+            "Exact match on the stored `user_id`: the subject's id until the account "
+            "is erased, its pseudonym afterwards, on every request of the account "
+            "(cancelled and failed ones included)."
         ),
     ),
     is_self_service: bool | None = Query(default=None),
@@ -215,9 +217,9 @@ async def list_erasure_requests(
 
     Each item:
 
-    - `user_id`: as stored. The subject's id until the erasure completes, its
-      pseudonym afterwards (also on a request that failed after its Postgres
-      step).
+    - `user_id`: as stored. The subject's id until the account is erased,
+      its pseudonym afterwards, on every request of the account (cancelled and
+      failed ones included).
     - `initiated_by`: as stored. The admin's id (its pseudonym once that
       admin's account is erased) or `operator:<address>` for an admin request;
       the subject (pseudonymized with it) for a self-service one.
