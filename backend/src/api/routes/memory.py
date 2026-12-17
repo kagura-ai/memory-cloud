@@ -847,6 +847,7 @@ async def restore_memory(
              ``merged_by_sleep``, ``resource_row``, ``author_erased``,
              ``rolled_back``, ``replaced``, ``turn_not_private``,
              ``not_forgotten``.
+        422: A tool guardrail restored with an agent credential.
         429: The plan's memory limit (or stored-turn limit) is reached.
 
     Permission: what ``/forget`` needs plus a write: write access to the
@@ -870,6 +871,10 @@ async def restore_memory(
             e.message = refusal_message(e.message, fields.get("never_delivered_count"))
             e.args = (e.message,)
         raise
+    except ValueError as e:
+        # An agent credential restoring a tool guardrail (guardrails are
+        # authored with a user credential): the service's bad-request signal.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e)) from e
 
 
 @router.post("/forget-bulk", response_model=ForgetBulkResponse)

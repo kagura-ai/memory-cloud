@@ -37,10 +37,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from api.correlation import CorrelationContext, set_correlation
 from auth.agent_scope import AgentScope, set_agent_scope
-from auth.workspace_roles import ContextRole, WorkspaceRole
+from auth.workspace_roles import WorkspaceRole
 from mcp_server.tools._capacity_gate import invalidate_capacity_candidate_cache
 from models.agent import Agent
-from models.auth import AuditLog, Context, ContextMember, User, Workspace, WorkspaceMember
+from models.auth import AuditLog, Context, User, Workspace, WorkspaceMember
 from models.memory import Memory, MemoryRevision, NeuralMemoryEdge
 from models.schemas import ForgetRequest
 from services import memory_restore
@@ -74,8 +74,8 @@ class World:
 
 @pytest_asyncio.fixture(loop_scope="session")
 async def world(async_engine) -> AsyncIterator[World]:
-    """W: owner O, member M (context viewer on A: plain rows yes, guardrails
-    no), workspace viewer V. Shared contexts A and B, O's private P. W2: a
+    """W: owner O, member M (reaches A and B, no context role: plain rows
+    yes, guardrails no), workspace viewer V. Shared contexts A and B, O's private P. W2: a
     second workspace of O. An agent of O's bound to A for type 'fact' only."""
     from services.agent_binding_service import AgentBindingService
 

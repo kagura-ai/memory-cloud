@@ -81,6 +81,11 @@ def test_restore_answers_200_and_passes_the_key_scope(restored: bool) -> None:
         ),
         (AuthorizationError("context editor needed"), 403, {}),
         (QuotaExceededError("full"), 429, None),
+        (
+            ValueError("invalid details.tool_trigger: tool_trigger_requires_user_credential"),
+            422,
+            None,
+        ),
     ],
 )
 def test_refusals_keep_their_status(error: Exception, status: int, details: Any) -> None:
