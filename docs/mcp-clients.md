@@ -402,7 +402,7 @@ By default `tools/list` returns the 22 core tools (≈ 43k characters of JSON); 
 
 | URL suffix | `tools/list` returns |
 |---|---|
-| *(none)* or `?profile=core` | The 22 core memory and context tools (incl. `restore_memory`, `create_edge`, `create_context`, `update_context`, `delete_context`, `guide`, `describe_tools`, `list`, `changes_since`, `bootstrap`; `explore` is opt-in) — the default, ≈ 40k characters |
+| *(none)* or `?profile=core` | The 22 core memory and context tools (incl. `restore_memory`, `create_edge`, `create_context`, `update_context`, `delete_context`, `guide`, `describe_tools`, `list`, `changes_since`, `bootstrap`; `explore` is opt-in) — the default, ≈ 43k characters |
 | `?profile=full` | Everything — 74 tools, ≈ 111k characters |
 | `?profile=google` | For Google's connected apps: the core tools without `describe_tools` and `guide`, descriptions that name no other tool, a read-only `recall` (no learning writes) and server instructions without a guardrail digest — see [Google Connected Apps](google-connected-apps.md) |
 | `?profile=microsoft` | For Microsoft 365 Copilot: an alias of `?profile=google` (the same list, text and read-only `recall`) — see [Microsoft 365 Copilot](microsoft-365-copilot.md) |
@@ -442,7 +442,7 @@ An agent whose only job is to save memories (an end-of-session writer, a capture
 …/mcp?profile=write&context=<context_id>
 ```
 
-- `?profile=write` lists `remember`, `remember_batch`, `update_memory` and `forget`: about 12k characters of JSON, against about 40k for the default list. `?tools=remember,remember_batch,update_memory,forget` lists the same four, but `add_tools` is ignored next to `tools=`; on the profile it works, e.g. `&add_tools=guide` (about 13k) so the agent can open the manual its tool descriptions point at.
+- `?profile=write` lists `remember`, `remember_batch`, `update_memory` and `forget`: about 12k characters of JSON, against about 43k for the default list. `?tools=remember,remember_batch,update_memory,forget` lists the same four, but `add_tools` is ignored next to `tools=`; on the profile it works, e.g. `&add_tools=guide` (about 13k) so the agent can open the manual its tool descriptions point at.
 - `list_contexts` and `bootstrap` are not listed, so give the agent its context: a context id in its prompt, which it passes as `context_id`, or a default context, either `&context=<context_id>` on the URL or a default on the API key or the app's OAuth grant ([Which URL?](#which-url)). With a default, calls without `context_id` run in it.
 - The how-to in the server instructions on `?profile=write` names only these four tools and keeps the sentences on typing what the user says about themself. The `?tools=` form gets the default text, which also names `list_contexts`, `bootstrap`, `recall` and `changes_since`.
 - `forget` asks for a `recall` before deleting; an agent that deletes adds `&add_tools=recall`.

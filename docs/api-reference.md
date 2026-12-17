@@ -657,6 +657,7 @@ Bring back one memory `/forget` deleted ([#3216](https://github.com/kagura-ai/me
 | `403` | The memory is a tool guardrail and you are below context editor |
 | `404` | No such memory, or you may not change it (the same answer) |
 | `409` | It may not be restored; `details.reason` is `merged_by_sleep` (undo the Sleep run instead), `resource_row`, `author_erased`, `rolled_back`, `replaced` (a newer memory has its `external_id`), `turn_not_private` or `not_forgotten` (removed by a cleanup, a context or account deletion, or a connector) |
+| `422` | The memory is a tool guardrail and the call used an agent credential |
 | `429` | The plan's memory limit (or the stored-turn limit) is reached |
 
 Permission: what `/forget` needs plus a write (workspace member, the agent binding, private-context rules; a workspace-scoped key reaches its own workspace only). The MCP tool is [`restore_memory`](mcp-tools.md#restore_memory).

@@ -606,6 +606,10 @@ def plan_memory(events: list[SessionEvent], state: MemoryState) -> PlanItem:
         if state.deleted:
             return skip(CAUSE_ALREADY_FORGOTTEN)
         return PlanItem(first.memory_id, kind, ACTION_FORGET, event_ids=ids)
+    if state.deleted and first.kind == REVISION_KIND_RESTORED:
+        # Deleted before the session restored it, and deleted again now:
+        # un-forgetting would leave a live memory the session did not start with.
+        return skip(CAUSE_ALREADY_FORGOTTEN)
     if state.deleted and state.turn_row and not state.turn_private:
         return skip(CAUSE_TURN_NOT_PRIVATE)
     updates = [e for e in events if e.kind == REVISION_KIND_UPDATED]
