@@ -468,6 +468,8 @@ When the context's search config has `user_facts_lane: true` (`PUT /api/v1/conte
 
 With a reranker, `score` is the reranker's relevance; a candidate it could not score is placed after the scored ones and reported at or below the lowest scored one ([#2084](https://github.com/kagura-ai/memory-cloud/issues/2084)).
 
+A result that is one of two or more current versions of a fact carries `also_current: {memory_ids, hint}` ([#3217](https://github.com/kagura-ai/memory-cloud/issues/3217)): no live memory supersedes it, and a memory it replaces (directly or through a chain of `supersedes` edges) also leads up to another such memory. `memory_ids` names at most 5 of those others, newest first, only ones you may see, and none the row already names (`supersede_candidate`, its `target_superseded_by`, `contradicts`, `folded`). The key is absent on every other result, and on the share-key `/recall`. Retire the stale one with `POST /api/v1/graph/edges` and `{"source_id": <current>, "target_id": <stale>, "edge_type": "supersedes"}`; when both are right (one fact split in two), `{"source_id": <one>, "target_id": <the other>, "edge_type": "related_to"}`, either way round, ends the mark for both rows, also after either is updated. Nothing is written by the recall and the order is not changed. [MCP Tools › Also current](mcp-tools.md#recall) has the details.
+
 **Example (curl):**
 
 ```bash

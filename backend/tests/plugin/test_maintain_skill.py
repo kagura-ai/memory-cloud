@@ -529,3 +529,15 @@ def test_never_delivered_read_uses_filters_the_list_accepts():
     filters = json.loads(match.group(1))
     assert filters == {"never_delivered": True, "trust_tier": "trusted"}
     assert compile_memory_filters(filters, viewer_user_id="u")
+
+
+def test_two_current_versions_are_listed_and_can_be_settled() -> None:
+    """#3217: a topic recall row marked ``also_current`` is a category of its
+    own (kept by default), and "both are right" is one declared link."""
+    flat = _flat(_maintain())
+    assert "**Two current versions**" in _maintain()
+    assert "`also_current` (not complete either). Proposed action: keep." in flat
+    assert ("create_edge", frozenset({"source_id", "target_id", "edge_type", "context_id"})) in (
+        _calls(_maintain())
+    )
+    assert 'edge_type="related_to"' in flat

@@ -194,7 +194,11 @@ version (the truth is gone) or keep returning it (the truth is buried). Since
   edge, a judge-verified `supersede_candidate` folds the older version under
   the newer one in recall (`folded`, #2123) — the same effect as a hiding link,
   reversible, and off under `include_superseded=true`; a pair Sleep linked has
-  an edge, so it is marked, never folded.
+  an edge, so it is marked, never folded. When two memories both supersede
+  one fact and neither is superseded (the fact was replaced twice), recall
+  marks each with `also_current`, naming the other; a `supersedes` edge
+  between them retires the stale one, and a declared `related_to` says both
+  are right and ends the mark (#3217).
 - **`contradicts`** — two memories disagree and neither is known to be
   current. Contradiction **never hides** either side: both surface in recall
   annotated with the opposing memory ids. Resolving a contradiction is an
