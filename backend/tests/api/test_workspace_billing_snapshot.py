@@ -193,3 +193,14 @@ async def test_new_billing_route_missing_config_and_duplicate_credentials_fail_c
             headers={"Authorization": "Bearer synthetic-billing"},
         )
     assert response.status_code == 503 and not api[1]
+
+
+def test_eligible_on_grant_is_in_the_read_only():
+    from models.workspace_billing_schemas import WorkspaceBillingResult, WorkspaceBillingView
+
+    assert WorkspaceBillingView.model_fields["eligible_on_grant"].is_required()
+    assert "eligible_on_grant" not in WorkspaceBillingResult.model_fields
+    assert (
+        WorkspaceBillingView.model_fields["contract_version"].default
+        == "workspace-billing-snapshot-v1"
+    )

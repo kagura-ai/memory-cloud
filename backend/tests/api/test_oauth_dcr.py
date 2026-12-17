@@ -1965,3 +1965,140 @@ class TestDcrEndpointGoogleConnectedApps:
 
         assert response.status_code == 422, response.text
         get_session.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# #3207: Cursor's native callback, one exact string
+# ---------------------------------------------------------------------------
+
+_CURSOR_NATIVE_URI = "cursor://anysphere.cursor-mcp/oauth/callback"
+# Cursor's web callbacks, its loopback listener and the native callback.
+_CURSOR_FULL_SET = [
+    "https://www.cursor.com/agents/mcp/oauth/callback",
+    "https://www.cursor.com/bot/mcp/oauth/callback",
+    "http://localhost:8787/callback",
+    "http://127.0.0.1:8787/callback",
+    _CURSOR_NATIVE_URI,
+]
+# Near misses of the native callback and other custom schemes: none is the
+# exact string, so none may register.
+_CURSOR_NATIVE_VARIANTS = [
+    "cursor://anysphere.cursor-mcp/oauth/callback/",
+    "CURSOR://anysphere.cursor-mcp/oauth/callback",
+    "cursor://Anysphere.cursor-mcp/oauth/callback",
+    "cursor://anysphere.cursor-mcp/oauth/callback?x=1",
+    "cursor://anysphere.cursor-mcp/oauth/callback#f",
+    "cursor://anysphere.cursor-mcp/oauth/other",
+    "cursor://evil.example/oauth/callback",
+    "cursor://user@anysphere.cursor-mcp/oauth/callback",
+    "cursor://anysphere.cursor-mcp/oauth%2Fcallback",
+    "cursor://anysphere.cursor-mcp:443/oauth/callback",
+    " cursor://anysphere.cursor-mcp/oauth/callback",
+    "cursor://anysphere.cursor-mcp/oauth/callback ",
+    "cursor:anysphere.cursor-mcp/oauth/callback",
+    "vscode://anysphere.cursor-mcp/oauth/callback",
+    "claude://x/cb",
+    "javascript:alert(1)",
+    "data:text/html,x",
+    "file:///tmp/cb",
+]
+
+
+class TestDcrEndpointCursorNative:
+    """``POST /api/v1/oauth/register`` with ``cursor://`` callbacks (#3207)."""
+
+    @pytest.fixture
+    def client(self):
+        with TestClient(app) as c:
+            yield c
+
+    def _register(self, client, body: dict):
+        rate_limit, fake_session, fake_encryptor = _patch_dcr_dependencies()
+        with (
+            patch("api.routes.oauth.increment_counter", rate_limit),
+            patch("api.routes.oauth.get_sync_session", return_value=fake_session),
+            patch("utils.encryption.get_encryptor", return_value=fake_encryptor),
+            patch("api.routes.oauth.logger") as fake_logger,
+        ):
+            response = client.post("/api/v1/oauth/register", json=body)
+        return response, fake_session, fake_logger
+
+    @pytest.mark.parametrize("client_name", ["Cursor", "MCP Client", "Something Else", None])
+    def test_native_callback_alone_registers_as_cursor(self, client, client_name):
+        body: dict = {"redirect_uris": [_CURSOR_NATIVE_URI]}
+        if client_name is not None:
+            body["client_name"] = client_name
+
+        response, fake_session, fake_logger = self._register(client, body)
+
+        assert response.status_code == 201, response.text
+        assert response.json()["provider"] == "cursor"
+        assert response.json()["redirect_uris"] == [_CURSOR_NATIVE_URI]
+        stored = fake_session.add.call_args.args[0]
+        assert stored.provider == "cursor"
+        assert stored.redirect_uris == [_CURSOR_NATIVE_URI]
+        # A public PKCE client like every DCR registration.
+        assert stored.token_endpoint_auth_method == "none"
+        assert stored.check_redirect_uri(_CURSOR_NATIVE_URI)
+        assert _warnings(fake_logger, "dcr_provider_rejected") == []
+
+    def test_the_full_cursor_set_is_stored_in_request_order(self, client):
+        response, fake_session, fake_logger = self._register(
+            client, {"client_name": "Cursor", "redirect_uris": _CURSOR_FULL_SET}
+        )
+
+        assert response.status_code == 201, response.text
+        assert response.json()["redirect_uris"] == _CURSOR_FULL_SET
+        stored = fake_session.add.call_args.args[0]
+        assert stored.provider == "cursor"
+        assert stored.redirect_uris == _CURSOR_FULL_SET
+        assert _warnings(fake_logger, "dcr_redirect_uris_dropped") == []
+
+    @pytest.mark.parametrize("variant", _CURSOR_NATIVE_VARIANTS)
+    def test_a_variant_alone_is_refused(self, client, variant):
+        response, fake_session, fake_logger = self._register(
+            client, {"client_name": "Cursor", "redirect_uris": [variant]}
+        )
+
+        assert response.status_code == 400, response.text
+        assert response.json()["error"] == "invalid_client_metadata"
+        fake_session.add.assert_not_called()
+        assert len(_warnings(fake_logger, "dcr_provider_rejected")) == 1
+
+    @pytest.mark.parametrize("variant", _CURSOR_NATIVE_VARIANTS)
+    def test_a_variant_next_to_an_accepted_uri_is_dropped(self, client, variant):
+        response, fake_session, fake_logger = self._register(
+            client, {"client_name": "Cursor", "redirect_uris": [_CURSOR_NATIVE_URI, variant]}
+        )
+
+        assert response.status_code == 201, response.text
+        stored = fake_session.add.call_args.args[0]
+        assert stored.redirect_uris == [_CURSOR_NATIVE_URI]
+        assert not stored.check_redirect_uri(variant)
+        assert len(_warnings(fake_logger, "dcr_redirect_uris_dropped")) == 1
+
+    def test_rejection_description_names_the_native_callback(self, client):
+        response, _, _ = self._register(
+            client, {"client_name": "Cursor", "redirect_uris": ["vscode://x/cb"]}
+        )
+
+        assert response.status_code == 400, response.text
+        description = response.json()["error_description"]
+        assert f"Cursor's native callback must be exactly {_CURSOR_NATIVE_URI}." in description
+        # "cursor" is listed once among the allowed providers.
+        allowed = description.split("Dynamic client registration is only allowed for: ")[1]
+        assert allowed.split(". ")[0].split(", ").count("cursor") == 1
+
+    def test_detect_dcr_provider_is_unchanged(self):
+        # The native callback is matched by the DCR loop alone; the shared
+        # detector still answers "custom" for every custom scheme.
+        assert detect_dcr_provider(_CURSOR_NATIVE_URI, "Cursor") == "custom"
+
+    @pytest.mark.parametrize("schema", ["OAuth2ClientCreateRequest", "OAuth2ClientUpdateRequest"])
+    def test_admin_managed_clients_still_refuse_it(self, schema):
+        from pydantic import ValidationError
+
+        from api.routes import oauth
+
+        with pytest.raises(ValidationError):
+            getattr(oauth, schema)(client_name="manual", redirect_uris=[_CURSOR_NATIVE_URI])

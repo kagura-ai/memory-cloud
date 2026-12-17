@@ -512,3 +512,53 @@ async def test_deleted_ordered_workspace_has_terminal_snapshot_notfound_and_lega
         response = await call(s, body)
         assert response.status_code == 404 and response.json()["error"] == "RES-001"
     assert (await call(s, {"plan_name": "free"}, suffix="plan")).status_code == 409
+
+
+async def _set_workspace(store, **values):
+    async with store.factory() as db:
+        await db.execute(update(Workspace).where(Workspace.id == store.wid).values(**values))
+        await db.commit()
+
+
+async def _stored_permission(store):
+    async with store.factory() as db:
+        return (await db.get(Workspace, store.wid, populate_existing=True)).eligible_on_grant
+
+
+@pytest.mark.parametrize("permission", [True, False])
+@pytest.mark.parametrize(
+    "plan_name,source",
+    [("promax", "admin_grant"), ("promax", "external_billing"), ("pro", "admin_grant")],
+    ids=["granted-max", "paid-max", "non-max"],
+)
+async def test_read_returns_the_stored_eligible_on_grant(ordered, plan_name, source, permission):
+    s = ordered
+    await _set_workspace(
+        s, plan_name=plan_name, entitlement_source=source, eligible_on_grant=permission
+    )
+    response = await call(s)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["eligible_on_grant"] is permission
+    assert result["plan"]["plan_name"] == plan_name
+    assert result["entitlement_source"] == source
+    # The other workspace keeps its own (default) value.
+    assert (await call(s, workspace=s.other)).json()["eligible_on_grant"] is False
+
+
+@pytest.mark.parametrize("permission", [True, False])
+@pytest.mark.parametrize("plan", ["promax", "pro", None])
+async def test_setting_a_snapshot_never_changes_eligible_on_grant(ordered, plan, permission):
+    s = ordered
+    await _set_workspace(s, eligible_on_grant=permission)
+    response = await call(s, complete(2, plan=plan))
+    assert response.status_code == 200, response.text
+    # The PUT result is unchanged: the field is part of the read only.
+    assert "eligible_on_grant" not in response.json()
+    assert await _stored_permission(s) is permission
+    assert (await call(s)).json()["eligible_on_grant"] is permission
+    # A duplicate and a stale delivery leave it alone as well.
+    for body, outcome in ((complete(2, plan=plan), "duplicate"), (complete(1), "stale")):
+        response = await call(s, body)
+        assert response.status_code == 200 and response.json()["outcome"] == outcome
+    assert await _stored_permission(s) is permission

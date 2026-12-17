@@ -53,6 +53,13 @@ class TestIsValidPattern:
             "https://example.com/*",  # host-root wildcard (no pinned path)
             "https://example.com/*/",  # variant of host-root wildcard
             "http://localhost/*",  # host-root wildcard, localhost
+            # #3207: Cursor's native callback is accepted by DCR alone, by an
+            # exact match before this check; the pattern check (and so every
+            # admin-managed client) keeps refusing every non-http(s) scheme.
+            "cursor://anysphere.cursor-mcp/oauth/callback",
+            "vscode://anysphere.cursor-mcp/oauth/callback",
+            "file:///tmp/cb",
+            "data:text/html,x",
         ],
     )
     def test_invalid(self, pattern):
@@ -299,6 +306,7 @@ class TestIsLoopbackRedirectUri:
             "https://claude.ai/api/mcp/auth_callback",
             "http://localhost.evil.com/cb",
             "http://127.0.0.2/cb",
+            "cursor://anysphere.cursor-mcp/oauth/callback",
             "not a url",
             "",
         ],
@@ -322,6 +330,8 @@ class TestRedirectUriDisplayHost:
             ("https://Example.com:abc/cb", "example.com:abc"),
             ("https://user@example.com:99999/cb", "example.com:99999"),
             ("https:///cb", "https:///cb"),
+            # #3207: a private-use scheme names the local app, not a website.
+            ("cursor://anysphere.cursor-mcp/oauth/callback", "cursor://anysphere.cursor-mcp"),
         ],
     )
     def test_host(self, uri, expected):

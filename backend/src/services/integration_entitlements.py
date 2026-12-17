@@ -307,6 +307,7 @@ async def read_workspace_billing(db: AsyncSession, workspace_id: UUID) -> Worksp
             },
             "ordered_billing": bool(state and state.ordered_billing),
             "entitlement_source": workspace.entitlement_source,
+            "eligible_on_grant": workspace.eligible_on_grant,
         }
     )
 

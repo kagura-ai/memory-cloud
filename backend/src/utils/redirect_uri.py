@@ -72,7 +72,8 @@ def redirect_uri_display_host(uri: str) -> str:
 
     The host is lowercased and keeps an explicit port (always present on a
     loopback redirect, which is what tells two local apps apart). IPv6
-    addresses keep their brackets.
+    addresses keep their brackets. A scheme other than http/https is shown
+    in front of the host (``cursor://anysphere.cursor-mcp``).
 
     Args:
         uri: A redirect URI that already matched a registered pattern.
@@ -97,7 +98,12 @@ def redirect_uri_display_host(uri: str) -> str:
         return uri
     if ":" in host:
         host = f"[{host}]"
-    return f"{host}:{port}" if port is not None else host
+    shown = f"{host}:{port}" if port is not None else host
+    # A private-use scheme (``cursor://``, #3207) sends the code to an app on
+    # this computer, not to a website: show the scheme with the host.
+    if parsed.scheme not in ("http", "https"):
+        return f"{parsed.scheme}://{shown}"
+    return shown
 
 
 def _loopback_authority_matches(stored: ParseResult, incoming: ParseResult) -> bool:

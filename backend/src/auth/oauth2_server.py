@@ -525,7 +525,9 @@ def query_client(session: Session, client_id: str) -> OAuth2Client | None:
     if "\x00" in client_id:
         return None
     client = session.query(OAuth2Client).filter_by(client_id=client_id).first()
-    logger.info(f"query_client: client_id={client_id}, found={client is not None}")
+    # An unmatched ``client_id`` is client free text, so it is not logged (#3208).
+    known_id = client.client_id if client is not None else "<unknown>"
+    logger.info(f"query_client: client_id={known_id}, found={client is not None}")
 
     return client
 
@@ -909,9 +911,7 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
 
         # Check expiration
         if auth_code and auth_code.is_expired():
-            logger.warning(
-                f"Authorization code expired: code={code[:8]}..., client={client.client_id}"
-            )
+            logger.warning("oauth_authorization_code_expired", client_id=client.client_id)
             return None
 
         return auth_code
@@ -1098,10 +1098,26 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
             return token
 
         if token:
+            # ``revoked`` is set only by a grant revocation (password reset,
+            # client deletion, removal of a member's credentials; erasure
+            # deletes the rows); rotation stamps the timestamp alone
+            # (save_token). A client's own RFC 7009 /revoke of the refresh
+            # token stamps the timestamp alone too, so it also reads as
+            # rotated: no column tells the two apart (#3208).
+            rotated_at = token.refresh_token_revoked_at
+            rotated = rotated_at is not None and not token.revoked
+            fields: dict[str, Any] = {}
+            if rotated and rotated_at is not None:
+                fields["seconds_since_rotation"] = max(
+                    0, int((utcnow() - rotated_at).total_seconds())
+                )
             logger.warning(
                 "oauth_refresh_token_invalid",
                 token_id=token.id,
-                revoked=bool(token.revoked) or token.refresh_token_revoked_at is not None,
+                client_id=token.client_id,
+                revoked=bool(token.revoked),
+                rotated=rotated,
+                **fields,
             )
 
         return None

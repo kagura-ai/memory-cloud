@@ -18,12 +18,12 @@ OAUTH_MESSAGES: dict[str, dict[str, str | dict[str, str]]] = {
         "signing_in_as": "Signing in as",
         "badge_text": "Secure Authorization",
         "redirect_notice": "After you approve, you will be sent to",
-        "loopback_warning_title": "This app runs on your own computer",
+        "loopback_warning_title": "This sign-in goes to an app on your own computer",
         "loopback_warning_body": (
-            "It can only receive the sign-in on this computer (a localhost "
-            "address), so its name has not been verified. Approve only if you "
-            "just started this sign-in from an app on this computer, such as "
-            "a command-line tool. Otherwise, cancel."
+            "This sign-in is sent to an app on this computer (a localhost "
+            "address or an app link), so the name of the app has not been verified. "
+            "Approve only if you just started this sign-in from an app on "
+            "this computer, such as a command-line tool. Otherwise, cancel."
         ),
         "default_context_label": "Default context for this app",
         "default_context_none": "No default",
@@ -91,10 +91,10 @@ OAUTH_MESSAGES: dict[str, dict[str, str | dict[str, str]]] = {
         "signing_in_as": "ログイン中",
         "badge_text": "セキュア認可",
         "redirect_notice": "許可すると、次の宛先に移動します:",
-        "loopback_warning_title": "このアプリはお使いのコンピューター上で動作しています",
+        "loopback_warning_title": "このサインインはお使いのコンピューター上のアプリに送られます",
         "loopback_warning_body": (
-            "このアプリはこのコンピューター上 (localhost のアドレス) でしか"
-            "サインインを受け取れないため、名前は確認されていません。"
+            "このサインインはこのコンピューター上のアプリ (localhost のアドレスまたはアプリのリンク) に"
+            "送られるため、アプリの名前は確認されていません。"
             "このコンピューター上のアプリ (コマンドラインツールなど) から"
             "今サインインを始めた場合にのみ許可してください。そうでなければ"
             "キャンセルしてください。"
