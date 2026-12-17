@@ -35,13 +35,18 @@ def _mem(mid) -> MagicMock:
 
 def _service_with_edges(supersede_rows, contradict_rows) -> MemoryService:
     """Supersedes rows are ``(dst, src)`` or, #3020, ``(dst, src, hides)``; a
-    2-tuple is a hiding link (accepted, declared or a dedup shadow edge)."""
+    2-tuple is a hiding link (accepted, declared or a dedup shadow edge).
+
+    #3217: the second read returns ``(src, dst, edge_type)``; a 2-tuple there
+    is a ``contradicts`` edge."""
     svc = MemoryService(MagicMock())
     db = AsyncMock()
     s_result = MagicMock()
     s_result.all.return_value = [row if len(row) == 3 else (*row, True) for row in supersede_rows]
     c_result = MagicMock()
-    c_result.all.return_value = contradict_rows
+    c_result.all.return_value = [
+        row if len(row) == 3 else (*row, "contradicts") for row in contradict_rows
+    ]
     db.execute.side_effect = [s_result, c_result]
     svc.db = db
     return svc
@@ -117,6 +122,40 @@ async def test_contradicts_never_hides_annotates_both_sides() -> None:
     assert len(search_results) == 2  # nothing hidden
     assert contradiction_map[a_id] == [b_id]
     assert contradiction_map[b_id] == [a_id]
+
+
+@pytest.mark.asyncio
+async def test_a_candidates_own_supersedes_edge_fills_superseding_only() -> None:
+    """#3217: the contradicts read also returns the supersedes edges a
+    candidate is the src of; they mark the candidate as superseding and are
+    never read as a contradiction."""
+    newer, older, plain = uuid4(), uuid4(), uuid4()
+    memories = {str(newer): _mem(newer), str(plain): _mem(plain)}
+    search_results = [{"id": str(newer), "score": 0.9}, {"id": str(plain), "score": 0.8}]
+    svc = _service_with_edges([], [(newer, older, "supersedes")])
+    superseding: set = set()
+
+    shadow_map, contradiction_map = await svc._apply_supersede_shadowing(
+        search_results, memories, include_superseded=False, superseding=superseding
+    )
+
+    assert superseding == {newer}
+    assert contradiction_map == {}
+    assert shadow_map == {}
+    assert len(search_results) == 2
+
+
+@pytest.mark.asyncio
+async def test_superseding_is_optional() -> None:
+    newer, older = uuid4(), uuid4()
+    memories = {str(newer): _mem(newer)}
+    svc = _service_with_edges([], [(newer, older, "supersedes")])
+
+    _, contradiction_map = await svc._apply_supersede_shadowing(
+        [{"id": str(newer), "score": 0.9}], memories, include_superseded=False
+    )
+
+    assert contradiction_map == {}
 
 
 @pytest.mark.asyncio

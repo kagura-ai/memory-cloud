@@ -60,6 +60,7 @@ from models.schemas import (
     MEMORY_TAGS_MAX_COUNT,
     PATCH_TAGS_MAX_COUNT,
     UPDATE_MEMORY_EDIT_FIELDS,
+    AlsoCurrent,
     ExploreHint,
     ExploreRequest,
     ExploreResponse,
@@ -5276,6 +5277,7 @@ class MemoryService:
         memories: dict,
         *,
         include_superseded: bool,
+        superseding: set[UUID] | None = None,
     ) -> tuple[dict[UUID, UUID], dict[UUID, list[UUID]]]:
         """#1208: demote superseded memories out of the candidate pool.
 
@@ -5303,6 +5305,11 @@ class MemoryService:
         touching a candidate are collected into the returned contradiction
         map for annotation (resolution is an arbitration problem).
 
+        #3217: the same read returns the ``supersedes`` edges a candidate is
+        the src of; those candidates are added to ``superseding`` (an
+        out-parameter, like the fold's ``resolved``), so the page builder
+        knows for free which rows may head a second chain.
+
         Fail-open: shadowing is an enhancement on the read path — any error
         preserves the original results (a query bug must not blank recall).
 
@@ -5310,7 +5317,7 @@ class MemoryService:
             (shadow_map dst→src, contradiction_map memory→[opponents]).
         """
         try:
-            from sqlalchemy import or_
+            from sqlalchemy import and_, or_
             from sqlalchemy.orm import aliased
 
             from models.memory import (
@@ -5361,17 +5368,33 @@ class MemoryService:
                 if hides:
                     hidden[dst] = src
 
+            # #3217: one read for both: contradicts edges touching a candidate
+            # and the supersedes edges a candidate is the src of.
             c_rows = await self.db.execute(
-                select(NeuralMemoryEdge.src_id, NeuralMemoryEdge.dst_id).where(
-                    NeuralMemoryEdge.edge_type == EDGE_TYPE_CONTRADICTS,
+                select(
+                    NeuralMemoryEdge.src_id, NeuralMemoryEdge.dst_id, NeuralMemoryEdge.edge_type
+                ).where(
                     or_(
-                        NeuralMemoryEdge.src_id.in_(candidate_ids),
-                        NeuralMemoryEdge.dst_id.in_(candidate_ids),
-                    ),
+                        and_(
+                            NeuralMemoryEdge.edge_type == EDGE_TYPE_CONTRADICTS,
+                            or_(
+                                NeuralMemoryEdge.src_id.in_(candidate_ids),
+                                NeuralMemoryEdge.dst_id.in_(candidate_ids),
+                            ),
+                        ),
+                        and_(
+                            NeuralMemoryEdge.edge_type == EDGE_TYPE_SUPERSEDES,
+                            NeuralMemoryEdge.src_id.in_(candidate_ids),
+                        ),
+                    )
                 )
             )
             contradiction_map: dict[UUID, list[UUID]] = {}
-            for src, dst in c_rows.all():
+            for src, dst, edge_type in c_rows.all():
+                if edge_type == EDGE_TYPE_SUPERSEDES:
+                    if superseding is not None:
+                        superseding.add(src)
+                    continue
                 contradiction_map.setdefault(src, []).append(dst)
                 contradiction_map.setdefault(dst, []).append(src)
 
@@ -6811,6 +6834,7 @@ class MemoryService:
         resolved_candidates: Mapping[UUID, SupersedeCandidate | None] | None = None,
         filters: Mapping[str, Any] | None = None,
         supersede_acceptance: bool = True,
+        superseding: Collection[UUID] | None = None,
     ) -> list[MemoryResponse]:
         """Build the page that ships: supersede hints and response rows.
 
@@ -6836,7 +6860,12 @@ class MemoryService:
                 the trusted filter, liveness, binding and the context match
                 hold. ``None`` applies no row filter, as in the fold.
             supersede_acceptance: #2508 set each shipped suggestion's
-                ``acceptance`` (:meth:`_attach_supersede_acceptance`).
+                ``acceptance`` (:meth:`_attach_supersede_acceptance`); #3217
+                also gates ``also_current`` (off for bootstrap and share-key
+                reads, as acceptance is).
+            superseding: #3217 the candidates that supersede something
+                (:meth:`_apply_supersede_shadowing`); only those may carry
+                ``also_current``. ``None`` or empty: no query.
 
         Returns:
             Up to ``request.k`` MemoryResponse rows, skipping hits with no
@@ -6877,6 +6906,16 @@ class MemoryService:
                 page_memories.values(), supersede_candidates, user_id, filters=filters
             )
         fold_map = fold_map or {}
+        also_current = await self._recall_also_current(
+            page_memories.values(),
+            superseding=superseding if supersede_acceptance else None,
+            shadow_map=shadow_map,
+            contradiction_map=contradiction_map,
+            fold_map=fold_map,
+            supersede_candidates=supersede_candidates,
+            filters=filters,
+            user_id=user_id,
+        )
         # #2124: the first ``full`` eligible shipped rows carry their content (a
         # folded group's content is its head's — the head is the row that
         # ships). With ``content_trusted_only`` (the MCP tool's defaulted full)
@@ -6948,6 +6987,12 @@ class MemoryService:
                         if (folded_ids := fold_map.get(memory.id))
                         else None
                     ),
+                    # #3217: other heads of a fact this memory replaced.
+                    also_current=(
+                        AlsoCurrent(memory_ids=heads)
+                        if (heads := also_current.get(memory.id))
+                        else None
+                    ),
                     version=memory.version,  # #2043
                     content=content,
                     content_truncated=True if content_next_offset is not None else None,
@@ -6955,6 +7000,58 @@ class MemoryService:
                 )
             )
         return responses
+
+    async def _recall_also_current(
+        self,
+        page: Iterable[Memory],
+        *,
+        superseding: Collection[UUID] | None,
+        shadow_map: Mapping[UUID, UUID],
+        contradiction_map: Mapping[UUID, list[UUID]],
+        fold_map: Mapping[UUID, list[UUID]],
+        supersede_candidates: Mapping[UUID, SupersedeCandidate],
+        filters: Mapping[str, Any] | None,
+        user_id: str,
+    ) -> dict[UUID, list[UUID]]:
+        """#3217: per shipped row, the other current versions of a fact it replaced.
+
+        Only rows that supersede something and are not superseded themselves
+        are asked, in one statement for the page
+        (:func:`services.supersede_successor.current_siblings`); none when no
+        shipped row supersedes anything. Ids the row already names (its
+        suggestion and the head that replaced its target, ``contradicts``,
+        ``folded``) are not repeated. Fail-open in a savepoint, like
+        :meth:`_attach_supersede_acceptance`: an error leaves the page as it
+        would have been. Ranking is untouched.
+        """
+        if not superseding:
+            return {}
+        rows = {m.id: m for m in page if m.id in superseding and m.id not in shadow_map}
+        if not rows:
+            return {}
+        known: dict[UUID, set[UUID]] = {}
+        for memory_id in rows:
+            named = {*contradiction_map.get(memory_id, ()), *fold_map.get(memory_id, ())}
+            candidate = supersede_candidates.get(memory_id)
+            if candidate is not None:
+                named.add(candidate.memory_id)
+                if candidate.target_superseded_by is not None:
+                    named.add(candidate.target_superseded_by)
+            known[memory_id] = named
+        from services import supersede_successor
+
+        try:
+            async with self.db.begin_nested():
+                return await supersede_successor.current_siblings(
+                    self.db, rows, filters=filters, user_id=user_id, known=known
+                )
+        except Exception as exc:
+            logger.warning(
+                "also_current_failed",
+                memory_ids=[str(memory_id) for memory_id in rows],
+                error=str(exc),
+            )
+            return {}
 
     async def _recall_trusted_context_ids(self, context_ids: set[UUID]) -> set[UUID]:
         """The ids among ``context_ids`` whose context is trusted (#2124).
@@ -8163,10 +8260,13 @@ class MemoryService:
         # short). include_superseded=true keeps them, annotated. This is the
         # non-destructive counterpart of dedup's update-by-removal: the truth
         # is shadowed, not gone.
+        # #3217: the rows that supersede something, from the same read.
+        superseding: set[UUID] = set()
         shadow_map, contradiction_map = await self._apply_supersede_shadowing(
             search_results,
             memories,
             include_superseded=request.include_superseded,
+            superseding=superseding,
         )
         # #2123: judge-verified older versions of a fact without an edge fold
         # under the newer one — same altitude as shadowing, so the re-rank,
@@ -8219,7 +8319,10 @@ class MemoryService:
             # Preserve the ordinary pool for confidence and learning. Folding
             # can move a derived score onto a different head in either direction.
             combined_shadow, combined_contradictions = await self._apply_supersede_shadowing(
-                search_results, memories, include_superseded=request.include_superseded
+                search_results,
+                memories,
+                include_superseded=request.include_superseded,
+                superseding=superseding,
             )
             shadow_map.update(combined_shadow)
             contradiction_map.update(combined_contradictions)
@@ -8298,6 +8401,7 @@ class MemoryService:
                 resolved_candidates=resolved_candidates,
                 filters=effective_filters,
                 supersede_acceptance=supersede_acceptance,
+                superseding=superseding,
             )
 
         hebbian_pool = search_results

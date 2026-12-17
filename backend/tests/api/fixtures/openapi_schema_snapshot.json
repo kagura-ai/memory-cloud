@@ -1111,6 +1111,25 @@
         ],
         "type": "object"
       },
+      "AlsoCurrent": {
+        "properties": {
+          "hint": {
+            "default": "Also current for a fact this memory replaced. One is stale: create_edge(source_id=<right one>, target_id=<stale one>, edge_type='supersedes'). Both are right: create_edge(source_id=<this memory>, target_id=<the other>, edge_type='related_to'), which ends this mark.",
+            "type": "string"
+          },
+          "memory_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "memory_ids"
+        ],
+        "type": "object"
+      },
       "AnalysisCancelResponse": {
         "properties": {
           "cancellation_reason": {},
@@ -8341,6 +8360,7 @@
       },
       "MemoryResponse": {
         "properties": {
+          "also_current": {},
           "client": {},
           "content": {},
           "content_next_offset": {},
