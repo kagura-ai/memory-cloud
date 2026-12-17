@@ -200,6 +200,7 @@ from services.erasure_details import (
     payload_counts,
     pseudonym_salt_note,
     pseudonymize_audit_trail,
+    pseudonymize_reclaimed_requests,
     pseudonymize_request_initiator,
     pseudonymize_revision_actor,
     pseudonymized_request_values,
@@ -1300,7 +1301,12 @@ class AccountErasureService:
           future erasure requests via the partial unique index. Marked
           ``cancelled`` in a single UPDATE before the main sweep — no
           per-row execution needed since these rows have nothing to
-          delete (they never reached cooling_off).
+          delete (they never reached cooling_off). A row whose subject is
+          erased (a self-service filing that raced the erasure: it loaded the
+          user before the Postgres commit and inserted after ``_finalize``)
+          is pseudonymized in the same transaction (#3222 review,
+          ``pseudonymize_reclaimed_requests``); the erasure itself left it,
+          being open then.
 
         Uses ``FOR UPDATE SKIP LOCKED`` so multiple scheduler workers (if
         we ever scale horizontally) won't double-execute the same row.
@@ -1321,21 +1327,27 @@ class AccountErasureService:
         # grace so we don't race a user who just clicked confirm but
         # whose Redis SETEX is in flight.
         pending_token_expired_cutoff = now - timedelta(hours=1, minutes=5)
-        stale_pending_result = cast(
-            CursorResult[Any],
-            await self.db.execute(
+        reclaimed = [
+            (row.id, row.user_id)
+            for row in await self.db.execute(
                 update(ErasureRequest)
                 .where(
                     (ErasureRequest.status == STATUS_PENDING)
                     & (ErasureRequest.requested_at <= pending_token_expired_cutoff)
                 )
                 .values(status=STATUS_CANCELLED, cancelled_at=now)
-            ),
-        )
-        if (stale_pending_result.rowcount or 0) > 0:
+                .returning(ErasureRequest.id, ErasureRequest.user_id)
+            )
+        ]
+        if reclaimed:
+            # #3222 review: a filing that raced its subject's erasure was
+            # open when the erasure rewrote the closed rows; nothing else
+            # pseudonymizes it, so it is done here, in the same transaction
+            pseudonymized = await pseudonymize_reclaimed_requests(self.db, reclaimed)
             logger.info(
                 "erasure_sweep_pending_reclaimed",
-                count=stale_pending_result.rowcount,
+                count=len(reclaimed),
+                pseudonymized=pseudonymized,
                 reason="token_expired_no_confirm",
             )
             await self.db.commit()

@@ -438,6 +438,73 @@ async def pseudonymize_request_initiator(
     return RequestRowCounts(len(named), len(ended))
 
 
+async def pseudonymize_reclaimed_requests(
+    db: AsyncSession, reclaimed: Sequence[tuple[UUID, str]]
+) -> int:
+    """Pseudonymize the stale ``pending`` rows the sweep just cancelled
+    (``reclaimed``: id and stored ``user_id``) whose subject is erased
+    (#3222 review), in the caller's transaction, by
+    ``pseudonymized_request_values`` with the salt's fingerprint merged in.
+
+    Such a row is a self-service filing that raced the subject's erasure: it
+    loaded the user before the Postgres commit and inserted after the run
+    finalized, so it was open when the erasure rewrote the subject's closed
+    requests (``pseudonymize_request_initiator``), and no later step of that
+    erasure sees it. Erased: no user row has the id, and a request of it ran
+    in Postgres — a finalized one storing the pseudonym, or one that failed
+    after its commit before v0.124.0 and still stores the raw id
+    (``unrepaired_erasure``; an interrupted ``in_progress`` row never sits
+    next to a ``pending`` one, the one-active-request index forbids it). An
+    id in use again is the new account's and stays.
+
+    The rows were locked by the caller's UPDATE: no new request row is
+    locked here.
+
+    Returns:
+        The rows rewritten.
+    """
+    by_sub: dict[str, list[UUID]] = defaultdict(list)
+    for request_id, sub in reclaimed:
+        by_sub[sub].append(request_id)
+    if not by_sub:
+        return 0
+    pseudonyms = {erasure_pseudonym(sub): sub for sub in by_sub}
+    ran = set(
+        (
+            await db.scalars(
+                select(ErasureRequest.user_id)
+                .where(
+                    (ErasureRequest.user_id.in_(list(pseudonyms)) & finalized_erasure())
+                    | (ErasureRequest.user_id.in_(list(by_sub)) & ran_in_postgres())
+                )
+                .distinct()
+            )
+        ).all()
+    )
+    erased = {pseudonyms.get(value, value) for value in ran}
+    if erased:
+        erased -= set(
+            (await db.scalars(select(User.user_id).where(User.user_id.in_(list(erased))))).all()
+        )
+    rewritten = 0
+    for sub in sorted(erased):
+        result = await db.execute(
+            update(ErasureRequest)
+            .where(
+                ErasureRequest.id.in_(by_sub[sub]),
+                ErasureRequest.user_id == sub,
+                ErasureRequest.status == STATUS_CANCELLED,
+            )
+            .values(
+                **pseudonymized_request_values(sub, None),
+                deleted_data_summary=merged_request_summary(pseudonym_salt_note()),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        rewritten += cast(CursorResult[Any], result).rowcount or 0
+    return rewritten
+
+
 async def orphaned_request_initiators(
     db: AsyncSession, pseudonyms: Collection[str]
 ) -> dict[str, str]:

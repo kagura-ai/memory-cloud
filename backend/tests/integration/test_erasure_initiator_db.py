@@ -60,6 +60,7 @@ from models.erasure import (
     STATUS_COOLING_OFF,
     STATUS_FAILED,
     STATUS_IN_PROGRESS,
+    STATUS_PENDING,
     ErasureRequest,
 )
 from services.account_erasure_service import AccountErasureService, _StaleErasureRun
@@ -943,3 +944,119 @@ async def test_an_open_request_of_the_subject_is_left_to_the_sweep(world: World)
         erasure_pseudonym(world.u),
         None,
     )
+
+
+# ---------------------------------------------------------------------------
+# #3222 review: a filing that raced the erasure, reclaimed by the sweep
+# ---------------------------------------------------------------------------
+
+
+def _stale_pending(user_id: str, **values: Any) -> ErasureRequest:
+    """A self-service filing whose confirm token has expired (the sweep
+    cancels it)."""
+    return _row(
+        user_id,
+        user_id,
+        STATUS_PENDING,
+        is_self_service=True,
+        requested_at=utcnow() - timedelta(hours=2),
+        confirm_token_hash="3" * 64,
+        ip_address="203.0.113.7",
+        user_agent="agent/1",
+        **values,
+    )
+
+
+async def test_a_filing_that_raced_the_erasure_is_pseudonymized_when_reclaimed(
+    world: World,
+) -> None:
+    """U filed a self-service request while their erasure ran (the INSERT
+    landed after ``_finalize``): the row is ``pending``, so the erasure left
+    it. The sweep that cancels it once its token expires also pseudonymizes
+    it; a live member's stale filing is cancelled as before, raw."""
+    await _force_erase(world, world.u, world.a)
+    raced = _stale_pending(world.u)
+    live = _stale_pending(world.b)
+    async with world.maker() as s:
+        s.add_all([raced, live])
+        await s.commit()
+
+    async with world.maker() as db:
+        await AccountErasureService(db).sweep_pending_erasures()
+
+    pseudonym = erasure_pseudonym(world.u)
+    row = await _request(world, raced.id)
+    assert row.status == STATUS_CANCELLED and row.cancelled_at is not None
+    assert (row.user_id, row.initiated_by, row.ip_address, row.user_agent) == (
+        pseudonym,
+        pseudonym,
+        None,
+        None,
+    )
+    assert row.deleted_data_summary == {NOTE_PSEUDONYM_SALT_KEY: pseudonym_salt_fingerprint()}
+    row = await _request(world, live.id)
+    assert row.status == STATUS_CANCELLED
+    assert (row.user_id, row.initiated_by, row.ip_address, row.user_agent) == (
+        world.b,
+        world.b,
+        "203.0.113.7",
+        "agent/1",
+    )
+    assert row.deleted_data_summary is None
+
+
+async def test_a_reclaimed_filing_of_a_reregistered_account_stays_raw(world: World) -> None:
+    """U was erased and signed up again with the same id: the new account's
+    stale filing is the new account's and is cancelled raw."""
+    await _force_erase(world, world.u, world.a)
+    async with world.maker() as s:
+        s.add(User(user_id=world.u, email="again@example.com", role="user"))
+        await s.commit()
+    filing = _stale_pending(world.u)
+    async with world.maker() as s:
+        s.add(filing)
+        await s.commit()
+
+    async with world.maker() as db:
+        await AccountErasureService(db).sweep_pending_erasures()
+
+    row = await _request(world, filing.id)
+    assert row.status == STATUS_CANCELLED
+    assert (row.user_id, row.ip_address) == (world.u, "203.0.113.7")
+    assert row.deleted_data_summary is None
+
+
+async def test_a_filing_next_to_an_unrepaired_erasure_is_pseudonymized_when_reclaimed(
+    world: World,
+) -> None:
+    """U's erasure failed after its Postgres step on a version before
+    v0.124.0 (``unrepaired_erasure``: raw id, ``postgres``, no marker) and
+    a filing of U's was left behind: the raw row is enough to know U was
+    erased, before the re-run repairs it."""
+    unrepaired = _row(
+        world.u,
+        world.a,
+        STATUS_FAILED,
+        requested_at=utcnow() - timedelta(hours=3),
+        started_at=utcnow() - timedelta(hours=2),
+        failure_reason="boom",
+        deleted_data_summary={"postgres": {"memories": 0}},
+    )
+    raced = _stale_pending(world.u)
+    async with world.maker() as s:
+        await s.execute(delete(User).where(User.user_id == world.u))
+        s.add_all([unrepaired, raced])
+        await s.commit()
+
+    async with world.maker() as db:
+        await AccountErasureService(db).sweep_pending_erasures()
+
+    row = await _request(world, raced.id)
+    assert row.status == STATUS_CANCELLED
+    assert (row.user_id, row.initiated_by, row.ip_address) == (
+        erasure_pseudonym(world.u),
+        erasure_pseudonym(world.u),
+        None,
+    )
+    row = await _request(world, unrepaired.id)
+    assert (row.user_id, row.status) == (world.u, STATUS_FAILED)
