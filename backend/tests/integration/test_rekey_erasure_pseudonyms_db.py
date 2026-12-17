@@ -927,3 +927,70 @@ async def test_force_transfer_requests_are_re_keyed(
         initiated: (p_b, sha256_hex(e_a, salt=SALT_B), None, None),
         decided: (other, other_email, p_b, sha256_hex(o_a, salt=SALT_B)),
     }
+
+
+@pytest.mark.asyncio
+async def test_the_requests_an_erased_admin_started_are_re_keyed(
+    db_session: AsyncSession, subject: dict[str, Any], stores: None
+) -> None:
+    """#3214: the erasure writes the subject's pseudonym in ``initiated_by``
+    of the requests they started for other subjects (a finished one and one
+    still running); the re-key moves it to the new salt with the subject's
+    own request row, plan and apply count the same, and a second apply
+    changes nothing."""
+    sub = subject["sub"]
+    tag = uuid4().hex[:8]
+    finished = ErasureRequest(
+        user_id=sha256_hex(f"finished-{tag}", salt=SALT_B),
+        user_email_hash=sha256_hex(f"finished-{tag}@example.com"),
+        initiated_by=sub,
+        is_self_service=False,
+        reason_code=REASON_USER_REQUEST_VIA_SUPPORT,
+        status=STATUS_COMPLETE,
+        completed_at=utcnow(),
+        # under the current salt already: only its initiator is re-keyed
+        deleted_data_summary={
+            "postgres": {},
+            NOTE_PSEUDONYM_SALT_KEY: pseudonym_salt_fingerprint(SALT_B),
+        },
+    )
+    running = ErasureRequest(
+        user_id=f"running-{tag}",
+        user_email_hash=sha256_hex(f"running-{tag}@example.com"),
+        initiated_by=sub,
+        is_self_service=False,
+        reason_code=REASON_USER_REQUEST_VIA_SUPPORT,
+        status="in_progress",
+        started_at=utcnow(),
+    )
+    db_session.add_all([finished, running])
+    await db_session.commit()
+    others = [finished.id, running.id]
+    subject["requests"] += others
+
+    async def initiators() -> dict[UUID, str]:
+        rows = (
+            await db_session.execute(
+                select(ErasureRequest.id, ErasureRequest.initiated_by)
+                .where(ErasureRequest.id.in_(others))
+                .execution_options(populate_existing=True)
+            )
+        ).all()
+        return dict(rows)
+
+    own_id = await _erase(db_session, subject, sub)
+    p_a = sha256_hex(sub, salt=_audit_salt())
+    assert await initiators() == dict.fromkeys(others, p_a)
+
+    vectors = _Vectors({subject["authored"]: p_a})
+    plan = await _rekey(db_session, vectors, dry_run=True)
+    # the subject's own (self-initiated) row and the two it started
+    assert plan.columns["erasure_requests.initiated_by"] == 3
+    applied = await _rekey(db_session, vectors, dry_run=False)
+    assert applied.columns["erasure_requests.initiated_by"] == 3
+
+    own = await _request(db_session, own_id)
+    assert own.user_id == sha256_hex(p_a, salt=SALT_B)
+    assert await initiators() == dict.fromkeys(others, own.user_id)
+    again = await _rekey(db_session, vectors, dry_run=False)
+    assert "erasure_requests.initiated_by" not in again.columns

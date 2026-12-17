@@ -11,6 +11,8 @@ Each answer is built field by field from named columns:
 - ``user_id`` and ``initiated_by`` are the stored values. A request that
   completed (or failed after its Postgres step) stores the subject's
   pseudonym, so the ``user_id`` filter finds such a request by its pseudonym.
+  The admin's id in ``initiated_by`` becomes that admin's pseudonym once
+  the admin's own account is erased (#3214).
 - ``failure_kind`` is one token of a closed set (``models.erasure.FailureKind``).
 - ``retry`` holds the five named keys of the summary's retry block, each
   checked for its shape.
@@ -216,8 +218,9 @@ async def list_erasure_requests(
     - `user_id`: as stored. The subject's id until the erasure completes, its
       pseudonym afterwards (also on a request that failed after its Postgres
       step).
-    - `initiated_by`: as stored. The admin's id or `operator:<address>` for an
-      admin request; the subject (pseudonymized with it) for a self-service one.
+    - `initiated_by`: as stored. The admin's id (its pseudonym once that
+      admin's account is erased) or `operator:<address>` for an admin request;
+      the subject (pseudonymized with it) for a self-service one.
     - `retry`: `attempts`, `step`, `error_class`, `last_attempt_at` and
       `embeddings_requeued` of a request that was rescheduled or re-queued,
       else null.

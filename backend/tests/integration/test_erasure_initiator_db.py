@@ -16,6 +16,15 @@ Postgres:
 - an id that never had a ``users`` row, and an ``operator:`` principal, are
   written as they are.
 
+#3214: the admin's erasure also rewrites ``erasure_requests.initiated_by`` on
+the requests they started for other subjects, in any status, after the
+audit rows: one statement locks its own request row and those rows in id
+order. Against Postgres: a completed request, a run still before its audit
+row (``_finalize`` keeps the pseudonym), a due request run by the same sweep
+batch, a filing that commits first (rewritten) or second (refused), two
+admins erasing each other, the rows that stay (an ``operator:`` principal,
+another admin, the admin's own earlier request) and a stale run's rollback.
+
 Run on a private database only (``REQUIRE_TEST_DATABASE=1 TEST_DATABASE_URL=...``).
 """
 
@@ -24,6 +33,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -33,16 +43,21 @@ import pytest_asyncio
 from sqlalchemy import Text, cast, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from api.routes.admin_erasure_requests import list_erasure_requests
 from models.auth import AuditLog, User
 from models.erasure import (
+    REASON_SELF_SERVICE,
     REASON_USER_REQUEST_VIA_SUPPORT,
+    STATUS_CANCELLED,
     STATUS_COMPLETE,
+    STATUS_COOLING_OFF,
     STATUS_IN_PROGRESS,
     ErasureRequest,
 )
-from services.account_erasure_service import AccountErasureService
+from services.account_erasure_service import AccountErasureService, _StaleErasureRun
 from services.erasure_details import ERASURE_AUDIT_ACTION, erasure_pseudonym
 from utils.datetime import utcnow
+from utils.exceptions import ActingAdminGoneError
 
 pytestmark = [pytest.mark.asyncio(loop_scope="session"), pytest.mark.timeout(120)]
 
@@ -157,6 +172,58 @@ async def _status(w: World, subject: str) -> str | None:
         )
 
 
+async def _request_initiators(w: World, subject: str) -> list[str]:
+    """``initiated_by`` of the subject's request rows, oldest first."""
+    async with w.maker() as s:
+        return list(
+            (
+                await s.execute(
+                    select(ErasureRequest.initiated_by)
+                    .where(ErasureRequest.user_id.in_([subject, erasure_pseudonym(subject)]))
+                    .order_by(ErasureRequest.requested_at, ErasureRequest.id)
+                )
+            ).scalars()
+        )
+
+
+async def _initiators_count(w: World, subject: str) -> Any:
+    """The count the subject's erasure recorded in its ``postgres`` summary."""
+    async with w.maker() as s:
+        summary = await s.scalar(
+            select(ErasureRequest.deleted_data_summary).where(
+                ErasureRequest.user_id == erasure_pseudonym(subject),
+                ErasureRequest.status == STATUS_COMPLETE,
+            )
+        )
+    return summary["postgres"].get("erasure_request_initiators_pseudonymized")
+
+
+def _row(user_id: str, initiated_by: str, status: str, **values: Any) -> ErasureRequest:
+    self_service = values.pop("is_self_service", False)
+    return ErasureRequest(
+        user_id=user_id,
+        user_email_hash="2" * 64,
+        initiated_by=initiated_by,
+        is_self_service=self_service,
+        reason_code=REASON_SELF_SERVICE if self_service else REASON_USER_REQUEST_VIA_SUPPORT,
+        status=status,
+        requested_at=values.pop("requested_at", utcnow()),
+        **values,
+    )
+
+
+async def _initiated_by_of(w: World, request_id: Any) -> tuple[str, str]:
+    async with w.maker() as s:
+        row = (
+            await s.execute(
+                select(ErasureRequest.user_id, ErasureRequest.initiated_by).where(
+                    ErasureRequest.id == request_id
+                )
+            )
+        ).one()
+    return row.user_id, row.initiated_by
+
+
 async def _pid(db: AsyncSession) -> int:
     return await db.scalar(text("SELECT pg_backend_pid()"))
 
@@ -214,12 +281,17 @@ async def test_an_initiator_erased_before_the_audit_row_is_written_as_its_pseudo
     assert await _status(world, world.u) == STATUS_COMPLETE
     assert await _initiated_by(world, world.u) == [erasure_pseudonym(world.a)]
     assert await _audit_rows_naming(world, world.a) == 0
+    # #3214: A's erasure rewrote the request row of U's run in progress, and
+    # U's ``_finalize`` (its request object still holds A's id) kept it
+    assert await _request_initiators(world, world.u) == [erasure_pseudonym(world.a)]
+    assert await _initiators_count(world, world.a) == 1
 
 
 async def test_a_live_initiator_keeps_the_raw_id(world: World) -> None:
     await _force_erase(world, world.u, world.a)
 
     assert await _initiated_by(world, world.u) == [world.a]
+    assert await _request_initiators(world, world.u) == [world.a]
 
 
 async def test_an_initiators_erasure_waits_for_the_audit_row_and_rewrites_it(
@@ -267,6 +339,7 @@ async def test_an_initiators_erasure_waits_for_the_audit_row_and_rewrites_it(
     assert await _status(world, world.a) == STATUS_COMPLETE
     assert await _initiated_by(world, world.u) == [erasure_pseudonym(world.a)]
     assert await _audit_rows_naming(world, world.a) == 0
+    assert await _request_initiators(world, world.u) == [erasure_pseudonym(world.a)]
 
 
 async def test_two_admins_erasing_each_other_both_complete(
@@ -301,6 +374,23 @@ async def test_two_admins_erasing_each_other_both_complete(
     assert await _initiated_by(world, world.a) == [erasure_pseudonym(world.b)]
     assert await _audit_rows_naming(world, world.a) == 0
     assert await _audit_rows_naming(world, world.b) == 0
+    await _assert_mutual_requests(world)
+
+
+async def _assert_mutual_requests(w: World) -> None:
+    """#3214: each request row names the other admin by pseudonym, and
+    neither run was a deadlock victim rescheduled on the way."""
+    assert await _request_initiators(w, w.b) == [erasure_pseudonym(w.a)]
+    assert await _request_initiators(w, w.a) == [erasure_pseudonym(w.b)]
+    async with w.maker() as s:
+        summaries = (
+            await s.execute(
+                select(ErasureRequest.deleted_data_summary).where(
+                    ErasureRequest.user_id.in_([erasure_pseudonym(w.a), erasure_pseudonym(w.b)])
+                )
+            )
+        ).scalars()
+        assert [summary.get("retry") for summary in summaries] == [None, None]
 
 
 @pytest.mark.parametrize(
@@ -354,3 +444,269 @@ async def test_an_initiator_with_no_user_row(world: World, initiator: str, erase
                 )
             )
             await s.commit()
+
+
+# ---------------------------------------------------------------------------
+# #3214: erasure_requests.initiated_by after the initiator's erasure
+# ---------------------------------------------------------------------------
+
+
+async def test_an_initiators_erasure_pseudonymizes_the_requests_they_started(
+    world: World,
+) -> None:
+    """U's erasure completes, then A's: U's request row names A by
+    pseudonym, A's summary counts it, and the admin list shows no raw id."""
+    await _force_erase(world, world.u, world.a)
+    await _force_erase(world, world.a, world.b)
+
+    assert await _request_initiators(world, world.u) == [erasure_pseudonym(world.a)]
+    assert await _initiators_count(world, world.a) == 1
+    async with world.maker() as s:
+        page = await list_erasure_requests(
+            admin={"user_id": world.c},
+            status=None,
+            user_id=erasure_pseudonym(world.u),
+            is_self_service=None,
+            limit=50,
+            offset=0,
+            db=s,
+        )
+    assert [item.initiated_by for item in page.items] == [erasure_pseudonym(world.a)]
+    assert world.a not in page.model_dump_json()
+
+
+async def test_a_due_request_whose_initiator_the_same_sweep_erases_completes_with_the_pseudonym(
+    world: World,
+) -> None:
+    """A's and U's requests are due in one sweep batch, A's first. A's run
+    rewrites U's row; U's run reads its request from the batch's identity
+    map (still A's id) and completes with the pseudonym everywhere."""
+    now = utcnow()
+    async with world.maker() as s:
+        s.add_all(
+            [
+                _row(
+                    world.a,
+                    world.b,
+                    STATUS_COOLING_OFF,
+                    requested_at=now - timedelta(days=8),
+                    scheduled_for=now - timedelta(minutes=2),
+                ),
+                _row(
+                    world.u,
+                    world.a,
+                    STATUS_COOLING_OFF,
+                    requested_at=now - timedelta(days=8),
+                    scheduled_for=now - timedelta(minutes=1),
+                ),
+            ]
+        )
+        await s.commit()
+
+    async with world.maker() as db:
+        assert await AccountErasureService(db).sweep_pending_erasures() >= 2
+
+    assert await _status(world, world.a) == STATUS_COMPLETE
+    assert await _status(world, world.u) == STATUS_COMPLETE
+    assert await _request_initiators(world, world.u) == [erasure_pseudonym(world.a)]
+    assert await _initiated_by(world, world.u) == [erasure_pseudonym(world.a)]
+    assert await _audit_rows_naming(world, world.a) == 0
+
+
+async def test_a_filing_that_commits_first_is_rewritten_by_the_initiators_erasure(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A files U's erasure and holds A's ``users`` row until the commit;
+    A's erasure waits for it, then rewrites the filed row (its run is
+    stubbed out: the row stays ``in_progress``)."""
+    real_find = AccountErasureService._find_active_request
+    real_execute = AccountErasureService._execute
+    holder: dict[str, int] = {}
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def paused_find(self: AccountErasureService, user_id: str) -> Any:
+        if user_id == world.u:
+            holder["pid"] = await _pid(self.db)
+            reached.set()
+            await release.wait()
+        return await real_find(self, user_id)
+
+    async def no_run_for_u(self: AccountErasureService, request: Any, target: Any) -> Any:
+        if target.user_id == world.u:
+            return None
+        return await real_execute(self, request, target)
+
+    monkeypatch.setattr(AccountErasureService, "_find_active_request", paused_find)
+    monkeypatch.setattr(AccountErasureService, "_execute", no_run_for_u)
+    filing = asyncio.create_task(_force_erase(world, world.u, world.a))
+    erasing: asyncio.Task[Any] | None = None
+    try:
+        await asyncio.wait_for(reached.wait(), 30)
+        erasing = asyncio.create_task(_force_erase(world, world.a, world.b))
+        await _blocked_by(world, holder["pid"])
+        assert not erasing.done()
+    finally:
+        release.set()
+    await filing
+    assert erasing is not None
+    await erasing
+
+    assert await _status(world, world.a) == STATUS_COMPLETE
+    assert await _status(world, world.u) == STATUS_IN_PROGRESS
+    assert await _request_initiators(world, world.u) == [erasure_pseudonym(world.a)]
+
+
+async def test_a_filing_that_waits_for_the_initiators_erasure_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A's erasure holds A's ``users`` row in its Postgres step; A's filing
+    of U's erasure waits for that commit and is refused: no row is filed."""
+    real = AccountErasureService._pseudonymize_audit_logs
+    holder: dict[str, int] = {}
+    reached, release = asyncio.Event(), asyncio.Event()
+
+    async def paused(self: AccountErasureService, target: Any) -> Any:
+        if target.user_id == world.a:
+            holder["pid"] = await _pid(self.db)
+            reached.set()
+            await release.wait()
+        return await real(self, target)
+
+    monkeypatch.setattr(AccountErasureService, "_pseudonymize_audit_logs", paused)
+    erasing = asyncio.create_task(_force_erase(world, world.a, world.b))
+    filing: asyncio.Task[Any] | None = None
+    try:
+        await asyncio.wait_for(reached.wait(), 30)
+        filing = asyncio.create_task(_force_erase(world, world.u, world.a))
+        await _blocked_by(world, holder["pid"])
+    finally:
+        release.set()
+    await erasing
+    assert filing is not None
+    with pytest.raises(ActingAdminGoneError) as refused:
+        await filing
+
+    assert refused.value.error_code == "SYSADMIN-005"
+    assert await _request_initiators(world, world.u) == []
+    assert await _initiators_count(world, world.a) == 0
+
+
+async def test_two_admins_erasing_each_other_never_hold_the_request_rows_at_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B's run holds {R_A, R_B} (one id-ordered statement) and stops there;
+    A's run waits on B's run, not the other way round, and both end with the
+    other's pseudonym. A's run waits before its own request rows: the
+    Postgres steps of two erasures are serialized by the identity-link lock
+    (``lock_identity_links``), so the request rows are never the cycle."""
+    import services.account_erasure_service as erasure
+
+    real_execute = AccountErasureService._execute
+    real_rewrite = erasure.pseudonymize_request_initiator
+    filed = 0
+    both_filed, reached, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    holder: dict[str, int] = {}
+
+    async def b_first(self: AccountErasureService, request: Any, target: Any) -> None:
+        nonlocal filed
+        filed += 1
+        if filed == 2:
+            both_filed.set()
+        await asyncio.wait_for(both_filed.wait(), 30)
+        if target.user_id == world.a:
+            await asyncio.wait_for(reached.wait(), 30)
+        return await real_execute(self, request, target)
+
+    async def held(db: AsyncSession, sub: str, *args: Any, **kwargs: Any) -> int:
+        count = await real_rewrite(db, sub, *args, **kwargs)
+        if sub == world.b:
+            holder["pid"] = await _pid(db)
+            reached.set()
+            await release.wait()
+        return count
+
+    monkeypatch.setattr(AccountErasureService, "_execute", b_first)
+    monkeypatch.setattr(erasure, "pseudonymize_request_initiator", held)
+    runs = asyncio.gather(
+        _force_erase(world, world.b, world.a),
+        _force_erase(world, world.a, world.b),
+        return_exceptions=True,
+    )
+    try:
+        await asyncio.wait_for(reached.wait(), 30)
+        waiter = await _blocked_by(world, holder["pid"])
+        async with world.maker() as observer:
+            query = await observer.scalar(
+                text("SELECT query FROM pg_stat_activity WHERE pid = :pid"), {"pid": waiter}
+            )
+        assert "pg_advisory_xact_lock" in query, query
+    finally:
+        release.set()
+    results = await runs
+
+    assert [r for r in results if isinstance(r, BaseException)] == []
+    assert await _status(world, world.a) == STATUS_COMPLETE
+    assert await _status(world, world.b) == STATUS_COMPLETE
+    await _assert_mutual_requests(world)
+
+
+async def test_the_rewrite_leaves_other_principals_and_the_admins_own_rows(
+    world: World,
+) -> None:
+    """Only rows A started for another subject change, in any status: an
+    ``operator:`` principal, another admin, and A's own earlier
+    self-service request keep their values."""
+    rows = {
+        "started": _row(world.u, world.a, STATUS_CANCELLED),
+        "operator": _row(world.u, "operator:ops@example.com", STATUS_CANCELLED),
+        "other_admin": _row(world.u, world.c, STATUS_CANCELLED),
+        "own": _row(world.a, world.a, STATUS_CANCELLED, is_self_service=True),
+    }
+    async with world.maker() as s:
+        s.add_all(rows.values())
+        await s.commit()
+
+    await _force_erase(world, world.a, world.b)
+
+    assert await _initiated_by_of(world, rows["started"].id) == (
+        world.u,
+        erasure_pseudonym(world.a),
+    )
+    assert await _initiated_by_of(world, rows["operator"].id) == (
+        world.u,
+        "operator:ops@example.com",
+    )
+    assert await _initiated_by_of(world, rows["other_admin"].id) == (world.u, world.c)
+    assert await _initiated_by_of(world, rows["own"].id) == (world.a, world.a)
+    assert await _initiators_count(world, world.a) == 1
+
+
+async def test_a_stale_run_rolls_the_rewrite_back(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The final guard finds the run stale after the rewrite: the whole
+    transaction rolls back, U's row keeps A's id and A's account stays."""
+    started = _row(world.u, world.a, STATUS_CANCELLED)
+    own = _row(world.a, world.b, STATUS_IN_PROGRESS, started_at=utcnow())
+    async with world.maker() as s:
+        s.add_all([started, own])
+        await s.commit()
+    real = AccountErasureService._guard_erasure_run
+
+    async def stale(
+        self: AccountErasureService, target: Any, *, request_id: Any, lock_request: bool = False
+    ) -> None:
+        await real(self, target, request_id=request_id, lock_request=lock_request)
+        if lock_request:
+            raise _StaleErasureRun()
+
+    monkeypatch.setattr(AccountErasureService, "_guard_erasure_run", stale)
+    async with world.maker() as db:
+        target = await db.scalar(select(User).where(User.user_id == world.a))
+        with pytest.raises(_StaleErasureRun):
+            await AccountErasureService(db)._delete_postgres(target, request_id=own.id)
+        await db.rollback()
+
+    assert await _initiated_by_of(world, started.id) == (world.u, world.a)
+    async with world.maker() as s:
+        assert await s.scalar(select(User.id).where(User.user_id == world.a)) is not None

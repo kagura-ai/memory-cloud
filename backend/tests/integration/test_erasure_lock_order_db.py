@@ -28,6 +28,11 @@ A deletion of a ``users`` row clears the rows of the accounts it invited
 the foreign key's ``ON DELETE SET NULL`` at the final ``DELETE`` would wait on
 an invitee's row a redeem or a workspace delete holds while it waits on the
 subject's.
+The erasure's last rows (#3214): ... → child rows → audit rows → request
+rows, in id order, in one statement (its own request row and the requests
+its subject started for other subjects). ``cli.reprocess_erasures`` takes
+the same order: its request rows (the rows the subject started, then the
+repair of its own row) after its audit rows.
 Each test drives two real Postgres sessions and waits on
 ``pg_blocking_pids`` before releasing the paused one.
 """
@@ -3282,3 +3287,123 @@ async def test_an_erasure_clears_its_invitees_right_after_the_subjects_row(
     assert step_two[:3] == [("users", False), ("users", True), ("users_dml", False)], step_two
     assert step_two.index(("users", True)) < step_two.index(("link", False))
     assert await _admitted_by(db_session, invitee) is None
+
+
+# ---------------------------------------------------------------------------
+# #3214: request rows after the audit rows, in the live erasure and the re-run
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_repair_and_the_initiators_erasure_sharing_an_audit_row_never_deadlock(
+    db_session,
+):
+    """U's legacy request (failed after its Postgres step before v0.124.0, the
+    raw id stored) was started by A. A's erasure holds an audit row the
+    re-run of U's request also rewrites, and then locks U's request row (the
+    rows A started). The re-run takes the audit rows before it repairs the
+    request row, so it waits for A's commit holding no request row; with the
+    repair first it would hold U's row and wait on the audit row: a cycle."""
+    from cli import reprocess_erasures as rerun
+    from models.auth import AuditLog
+    from models.erasure import STATUS_FAILED
+    from services.erasure_details import erasure_pseudonym
+    from utils.hashing import sha256_hex
+
+    tag = uuid4().hex[:8]
+    a, a_email = f"google-oauth2|lock-a-{tag}", f"lock-a-{tag}@example.com"
+    u, u_email = f"google-oauth2|lock-u-{tag}", f"lock-u-{tag}@example.com"
+    maker = async_sessionmaker(db_session.bind, expire_on_commit=False)
+    legacy = ErasureRequest(
+        user_id=u,
+        user_email_hash=sha256_hex(u_email),
+        initiated_by=a,
+        is_self_service=False,
+        reason_code=REASON_USER_REQUEST_VIA_SUPPORT,
+        status=STATUS_FAILED,
+        started_at=func.now(),
+        failure_reason="redis down",
+        deleted_data_summary={"postgres": {"users": 1}},
+    )
+    # U's own row (the re-run's, by the raw id) naming A's address (A's)
+    shared = AuditLog(
+        user_id=u, user_email=u_email, action="role_assign", resource=f"user:{a_email}"
+    )
+    async with maker() as s:
+        s.add(User(user_id=a, email=a_email, role="user"))
+        s.add_all([legacy, shared])
+        await s.commit()
+
+    original = AccountErasureService._pseudonymize_audit_logs
+    holder: dict[str, int] = {}
+    holding, release = asyncio.Event(), asyncio.Event()
+
+    async def paused(self, target):
+        counts = await original(self, target)
+        if target.user_id == a:
+            holder["pid"] = await _pid(self.db)
+            holding.set()
+            await asyncio.wait_for(release.wait(), 30)
+        return counts
+
+    async def reprocess():
+        async with maker() as db:
+            return await rerun.reprocess_erasures(db, request_id=legacy.id, dry_run=False)
+
+    tasks: list[asyncio.Task] = []
+    try:
+        with (
+            _external_stores_stubbed(),
+            patch.object(AccountErasureService, "_pseudonymize_audit_logs", paused),
+        ):
+            try:
+                erasing = asyncio.create_task(_force_erase(maker, a))
+                tasks.append(erasing)
+                await asyncio.wait_for(holding.wait(), 15)
+                rerunning = asyncio.create_task(reprocess())
+                tasks.append(rerunning)
+                await _done_or_waiting_on(maker, rerunning, holder)
+                release.set()
+                erased, reprocessed = await asyncio.wait_for(
+                    asyncio.gather(erasing, rerunning, return_exceptions=True), 30
+                )
+            finally:
+                release.set()
+                await _cancel_all(tasks)
+
+        assert not isinstance(erased, BaseException), erased
+        assert erased.status == "complete"
+        assert not isinstance(reprocessed, BaseException), reprocessed
+        (change,) = reprocessed.changed
+        assert change.repaired and change.audit_logs_pseudonymized == 1
+        async with maker() as s:
+            row = (
+                await s.execute(
+                    select(ErasureRequest.user_id, ErasureRequest.initiated_by).where(
+                        ErasureRequest.id == legacy.id
+                    )
+                )
+            ).one()
+            assert tuple(row) == (erasure_pseudonym(u), erasure_pseudonym(a))
+            summary = await s.scalar(
+                select(ErasureRequest.deleted_data_summary).where(
+                    ErasureRequest.user_id == erasure_pseudonym(a)
+                )
+            )
+            assert "retry" not in summary
+            assert summary["postgres"]["erasure_request_initiators_pseudonymized"] == 1
+    finally:
+        pseudonyms = [erasure_pseudonym(a), erasure_pseudonym(u)]
+        async with maker() as s:
+            await s.execute(
+                AuditLog.__table__.delete().where(
+                    (AuditLog.id == shared.id) | AuditLog.user_id.in_([a, u, *pseudonyms])
+                )
+            )
+            await s.execute(
+                ErasureRequest.__table__.delete().where(
+                    ErasureRequest.user_id.in_([a, u, *pseudonyms])
+                )
+            )
+            await s.execute(User.__table__.delete().where(User.user_id == a))
+            await s.commit()

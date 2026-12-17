@@ -200,6 +200,7 @@ from services.erasure_details import (
     payload_counts,
     pseudonym_salt_note,
     pseudonymize_audit_trail,
+    pseudonymize_request_initiator,
     pseudonymize_revision_actor,
     pseudonymized_request_values,
     ran_in_postgres,
@@ -3006,16 +3007,30 @@ class AccountErasureService:
         # id-ordered lock over both sets; every other writer only inserts.
         # #2359: each address the subject held, only while they held it.
         counts.update(await self._pseudonymize_audit_logs(target))
+        # #3214: the requests the subject started for other subjects (as an
+        # admin) get the subject's pseudonym in ``initiated_by``, whatever
+        # their status. After the audit rows: the request rows are the last
+        # rows this transaction locks, its own row and those in ONE
+        # id-ordered statement (two admins erasing each other never hold one
+        # row each; their Postgres steps are serialized by the identity-link
+        # lock as well), and the re-run takes them after its audit rows too.
+        # Also without a request.
+        counts["erasure_request_initiators_pseudonymized"] = await pseudonymize_request_initiator(
+            self.db, user_id, self._pseudonym(user_id), request_id=request_id
+        )
         counts["users"] = 1  # deleted below, in this transaction
 
         # #2286: "this step committed", on the request row and in the same
         # commit: a crash after it (no handler runs) is then told apart from
-        # a run that never reached it. The request row is the last row this
-        # transaction locks: the user row is locked since the first guard, and
-        # the other users rows the final DELETE's foreign key would update
-        # (the accounts the subject invited, #2803) are cleared and held since
-        # just after it (``_clear_invitees``), so that DELETE waits on none.
-        # No other writer holds a request row while waiting on these rows.
+        # a run that never reached it. The request rows are the last rows
+        # this transaction locks (taken just above, the guard re-takes its
+        # own): the user row is locked since the first guard, and the other
+        # users rows the final DELETE's foreign key would update (the accounts
+        # the subject invited, #2803) are cleared and held since just after it
+        # (``_clear_invitees``), so that DELETE waits on none. A writer of one
+        # request row (the handlers, cancel, the close) takes no other lock
+        # while it holds it; the sweep claims with SKIP LOCKED, so a due row
+        # being rewritten here waits for the next sweep.
         # ``_execute`` overwrites the summary later with the fuller one.
         # Merged into what the row holds (``||``), not replacing it: a key
         # written before this step (#2282's ``retry``) survives a crash too.
@@ -3673,7 +3688,10 @@ class AccountErasureService:
         # holds their user row to the commit (every step before committed,
         # so it holds nothing else), or gives their erasure pseudonym when
         # that erasure committed since. An erasure that comes later waits
-        # for this commit and rewrites the key.
+        # for this commit and rewrites the key. #3214: ``request`` may hold
+        # the raw id after that erasure rewrote the row (read before it);
+        # the lock gives the pseudonym then, and a pseudonym already read
+        # from the row is returned unchanged (no account has it as its id).
         if request.initiated_by == request.user_id:
             initiated_by_value = user_pseudonym
         else:
@@ -3707,11 +3725,15 @@ class AccountErasureService:
         pseudonymizing it. Now that the subject is actually erased, break the
         links: overwrite ``user_id`` (always the erased subject) with the
         deterministic pseudonym, and NULL the request metadata (``ip_address`` /
-        ``user_agent``). ``initiated_by`` is pseudonymized ONLY on self-service
-        (where it equals the erased subject); on an admin force-erase it is the
-        acting admin's sub — legitimate accountability evidence, kept. Only the
-        success path pseudonymizes: a failed/cancelled request means the user was
-        NOT erased, so that row legitimately keeps identifying info.
+        ``user_agent``). ``initiated_by`` is pseudonymized here ONLY on
+        self-service (where it equals the erased subject); on an admin
+        force-erase it is the acting admin's sub — legitimate accountability
+        evidence, kept until that admin's own erasure, which writes their
+        pseudonym (#3214, ``pseudonymize_request_initiator``). The key is then
+        absent from these values, so a ``request`` read before that erasure
+        cannot put the raw id back. Only the success path pseudonymizes: a
+        failed/cancelled request means the user was NOT erased, so that row
+        legitimately keeps identifying info.
 
         Not guarded by this run's claim (``started_at``), unlike the failure
         handlers before the Postgres commit (#2302, deciding the #2306

@@ -437,6 +437,25 @@ class TestTheColumnList:
             erasure_source.index("counts.update(await self._pseudonymize_audit_logs(target))")
         )
 
+    def test_it_covers_the_requests_an_erased_admin_started(self):
+        """#3214: the erasure writes the admin's pseudonym in ``initiated_by``
+        of other subjects' requests after the audit rows; the re-key rewrites
+        that column by value on every request row, after the audit rows too."""
+        from models.erasure import ErasureRequest
+
+        assert ErasureRequest.initiated_by in cli.REQUEST_COLUMNS
+        source = (_BACKEND_SRC / "cli" / "rekey_erasure_pseudonyms.py").read_text()
+        assert source.index("audit = await _rewrite_audit_logs(") < source.index(
+            "for column in REQUEST_COLUMNS:"
+        )
+        erasure_source = (_BACKEND_SRC / "services" / "account_erasure_service.py").read_text()
+        assert erasure_source.index(
+            "counts.update(await self._pseudonymize_audit_logs(target))"
+        ) < erasure_source.index("await pseudonymize_request_initiator(")
+        assert erasure_source.index("await pseudonymize_request_initiator(") < (
+            erasure_source.index("lock_request=True")
+        )
+
     def test_contexts_come_before_memories_and_memories_before_revisions(self):
         order = [cli._label(c) for c in cli.SUB_COLUMNS]
         assert order.index("contexts.created_by") < order.index("memories.user_id")

@@ -524,6 +524,98 @@ def test_the_memories_are_locked_before_the_audit_rows(dry_run):
     assert "audit" in order and "details" not in order[1:]
 
 
+def test_pseudonymized_request_initiators_are_reported_and_counted(capsys):
+    """#3214: the requests an erased admin started get the admin's
+    pseudonym; counted on the admin's request, never an id."""
+
+    def result(dry_run: bool) -> cli.ReprocessResult:
+        r = cli.ReprocessResult(dry_run=dry_run, scanned=1)
+        r.changed.append(
+            cli.RequestChange(
+                request_id=REQUEST_ID,
+                completed_at=None,
+                details_restored=0,
+                details_restored_unavailable=0,
+                details_stripped=0,
+                scrub_marked=0,
+                erasure_request_initiators_pseudonymized=2,
+            )
+        )
+        return r
+
+    plan = result(True)
+    assert plan.changes == 2
+    cli._print_plan(plan)
+    cli._print_applied(result(False))
+    out = capsys.readouterr().out
+    assert f"would pseudonymize erasure request initiators  {REQUEST_ID}  2 row(s)\n" in out
+    assert f"pseudonymized erasure request initiators  {REQUEST_ID}  2 row(s)\n" in out
+    assert cli._summary(plan).endswith(", 2 erasure request initiator(s) pseudonymized")
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_the_request_rows_come_after_the_audit_rows(dry_run):
+    """#3214: the live erasure locks its request rows after the audit rows;
+    the re-run takes the same order — the details, the audit rows, then the
+    rows the admin started (one statement with the own row), then the repair
+    of the own row — so it never holds a request row while it waits on an
+    audit row a live erasure holds."""
+    from services.erasure_details import (
+        EmailHoldings,
+        RestoreReport,
+        StripCounts,
+        SubjectDetailsErasure,
+    )
+
+    order: list[str] = []
+
+    async def step(name, result):
+        order.append(name)
+        return result
+
+    db = MagicMock()
+    db.execute = AsyncMock()
+    db.commit = AsyncMock()
+    db.rollback = AsyncMock()
+    db.add = MagicMock()
+    details = SubjectDetailsErasure(RestoreReport(), StripCounts(0, 0))
+    with (
+        patch.object(cli, "erase_subject_details", lambda *a, **k: step("details", details)),
+        patch.object(cli, "count_audit_mentions_kept", lambda *a, **k: step("audit", 0)),
+        patch.object(cli, "_count_audit_rows", lambda *a, **k: step("audit", 0)),
+        patch.object(cli, "count_audit_mentions", lambda *a, **k: step("audit", 0)),
+        patch.object(cli, "pseudonymize_audit_trail", lambda *a, **k: step("audit", (0, 0))),
+        patch.object(cli, "clear_audit_request_metadata", lambda *a, **k: step("audit", set())),
+        patch.object(
+            cli, "pseudonymize_erasure_audit_initiator", lambda *a, **k: step("audit", set())
+        ),
+        patch.object(cli, "pseudonymize_request_initiator", lambda *a, **k: step("requests", 1)),
+        patch.object(cli, "_repair", lambda *a, **k: step("repair", True)),
+        patch.object(cli, "_email_pseudonym", AsyncMock(return_value="e" * 64)),
+        patch.object(cli, "sync_restored_payloads", AsyncMock()),
+    ):
+        change = asyncio.run(
+            cli._reprocess_one(
+                db,
+                REQUEST_ID,
+                "p" * 64,
+                None,
+                None,
+                dry_run,
+                frozenset(),
+                account_id="raw-sub",
+                audit_account_id="raw-sub",
+                holdings=EmailHoldings(),
+                request_initiator="raw-sub",
+            )
+        )
+
+    last_audit = max(i for i, name in enumerate(order) if name == "audit")
+    assert order[0] == "details"
+    assert order[last_audit + 1 :] == (["requests"] if dry_run else ["requests", "repair"])
+    assert change.erasure_request_initiators_pseudonymized == 1
+
+
 def test_reverted_and_ambiguous_details_keys_are_counted_never_named(capsys):
     """#2275: the plan and the apply name the reverted keys' count and the
     ambiguous keys kept; the ambiguous line is printed only when there are
