@@ -3449,9 +3449,11 @@ class TestTheRequestsTheSubjectStarted:
         """#3222: a cancelled request, or one that failed before its Postgres
         step, loses the subject's ids and the request metadata by the rule of
         ``pseudonymized_request_values`` (an admin's ``initiated_by`` stays,
-        decided in SQL), and is stamped with the salt's fingerprint."""
+        decided in SQL), keeps only a structured ``failure_reason``, and is
+        stamped with the salt's fingerprint."""
         from sqlalchemy.sql.dml import Update
 
+        from models.erasure import FAILURE_REASON_REMOVED
         from services.erasure_details import (
             RequestRowCounts,
             erasure_pseudonym,
@@ -3472,8 +3474,12 @@ class TestTheRequestsTheSubjectStarted:
         sql = self._statement_sql(write)
         assert "initiated_by=coalesce(nullif(erasure_requests.initiated_by, " in sql
         assert "status" not in sql.split(" WHERE ")[0]
-        assert "failure_reason" not in sql and "completed_at" not in sql
+        assert "completed_at" not in sql
+        # #3222 review: a free-text reason is replaced in SQL, the structured
+        # ones kept (``_closed_failure_reason``)
+        assert "failure_reason=CASE WHEN (erasure_requests.failure_reason IS NULL)" in sql
         params = write.compile().params
+        assert FAILURE_REASON_REMOVED in params.values()
         assert params["user_id"] == erasure_pseudonym("u-1")
         assert params["ip_address"] is None and params["user_agent"] is None
         assert [closed] in params.values()
