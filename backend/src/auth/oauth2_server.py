@@ -1098,10 +1098,25 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
             return token
 
         if token:
+            # ``revoked`` is set only by a grant revocation (password reset,
+            # erasure, client deletion); rotation stamps the timestamp alone
+            # (save_token). A client's own RFC 7009 /revoke of the refresh
+            # token stamps the timestamp alone too, so it also reads as
+            # rotated: no column tells the two apart (#3208).
+            rotated_at = token.refresh_token_revoked_at
+            rotated = rotated_at is not None and not token.revoked
+            fields: dict[str, Any] = {}
+            if rotated and rotated_at is not None:
+                fields["seconds_since_rotation"] = max(
+                    0, int((utcnow() - rotated_at).total_seconds())
+                )
             logger.warning(
                 "oauth_refresh_token_invalid",
                 token_id=token.id,
-                revoked=bool(token.revoked) or token.refresh_token_revoked_at is not None,
+                client_id=token.client_id,
+                revoked=bool(token.revoked),
+                rotated=rotated,
+                **fields,
             )
 
         return None

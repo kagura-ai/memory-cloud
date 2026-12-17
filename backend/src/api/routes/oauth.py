@@ -2872,6 +2872,58 @@ async def oauth_authorize_post(
     return redirect
 
 
+# Grant types the token endpoint knows. Anything else is client-supplied free
+# text and is logged as "other" (#3208).
+_LOGGED_GRANT_TYPES = frozenset(
+    {
+        "authorization_code",
+        "refresh_token",
+        "client_credentials",
+        "urn:ietf:params:oauth:grant-type:device_code",
+    }
+)
+
+
+def _loggable_grant_type(value: Any) -> str | None:
+    """The request's ``grant_type`` as a log field: known values only.
+
+    Args:
+        value: The form's ``grant_type`` (client input).
+
+    Returns:
+        The grant type when the server knows it, ``"other"`` for any other
+        value, ``None`` when it is missing.
+    """
+    if value is None:
+        return None
+    return value if value in _LOGGED_GRANT_TYPES else "other"
+
+
+def _token_failure_fields(status_code: Any, body: Any, form_data: Any) -> dict[str, Any]:
+    """Log fields that say why ``/token`` refused a request (#3208).
+
+    Only the ``error`` code of the server's own response is taken: the
+    ``error_description`` can echo client input, and the body of a success
+    holds the tokens.
+
+    Args:
+        status_code: The response status.
+        body: The response body built by Authlib.
+        form_data: The request form (only ``grant_type`` is read).
+
+    Returns:
+        ``error`` and ``grant_type`` for a 4xx/5xx with a dict body, else
+        nothing.
+    """
+    if not isinstance(status_code, int) or status_code < 400 or not isinstance(body, dict):
+        return {}
+    error = body.get("error")
+    return {
+        "error": error if isinstance(error, str) else None,
+        "grant_type": _loggable_grant_type(form_data.get("grant_type")),
+    }
+
+
 # Canonical token endpoint is the no-trailing-slash form — it is what the
 # well-known metadata advertises (token_endpoint=.../oauth/token). Expose THAT
 # one in OpenAPI and keep the trailing-slash alias as a hidden compatibility
@@ -2902,7 +2954,7 @@ async def oauth_token(request: Request):
         "token_request",
         path=request.url.path,
         client_ip=request.client.host if request.client else "unknown",
-        grant_type=form_data.get("grant_type"),
+        grant_type=_loggable_grant_type(form_data.get("grant_type")),
         params=sorted(form_data),
     )
 
@@ -2935,7 +2987,12 @@ async def oauth_token(request: Request):
         status_code, body, headers = authlib_resp
         headers_dict = dict(headers) if headers else {}
 
-        logger.info("token_response", status=status_code, body_type=type(body).__name__)
+        logger.info(
+            "token_response",
+            status=status_code,
+            body_type=type(body).__name__,
+            **_token_failure_fields(status_code, body, form_data),
+        )
 
         if isinstance(body, dict):
             return JSONResponse(content=body, status_code=status_code, headers=headers_dict)
@@ -2954,7 +3011,12 @@ async def oauth_token(request: Request):
     headers_dict = dict(getattr(authlib_resp, "headers", []))
     body = getattr(authlib_resp, "body", {})
 
-    logger.info("token_response_obj", status=status_code, has_body=bool(body))
+    logger.info(
+        "token_response_obj",
+        status=status_code,
+        has_body=bool(body),
+        **_token_failure_fields(status_code, body, form_data),
+    )
 
     if isinstance(body, dict):
         return JSONResponse(content=body, status_code=status_code, headers=headers_dict)
