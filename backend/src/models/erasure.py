@@ -14,7 +14,9 @@ service deletes the user row itself; readers must therefore not assume
 Once an account is erased, every request row of it stores the pseudonym:
 the one that ran, and (#3222) the account's earlier requests that were
 cancelled or failed before their Postgres step. Until then a ``cancelled`` or
-``failed`` row keeps the raw ids (the account still exists). A self-service
+``failed`` row keeps the raw ids (the account still exists). An account
+erased before #3222 keeps the raw ids on those earlier rows until
+``reprocess_erasures --all --apply`` rewrites them. A self-service
 filing that raced the erasure (inserted after it finalized) stays ``pending``
 with the raw ids until the sweep cancels it once its token expires, and the
 sweep pseudonymizes it then (``pseudonymize_reclaimed_requests``).
@@ -197,8 +199,9 @@ class ErasureRequest(Base):
     )
 
     # Subject of the erasure (OAuth2 sub), its pseudonym once the account is
-    # erased — on every request of the account (#3222). Not a FK — repo
-    # convention.
+    # erased — on every request of the account (#3222; for an account erased
+    # before that, once ``reprocess_erasures --all --apply`` has run). Not a
+    # FK — repo convention.
     # Indexed via the explicit Index() entry in __table_args__ below so the
     # index has a deterministic name and matches the migration shape.
     user_id: Mapped[str] = mapped_column(String(255), nullable=False)

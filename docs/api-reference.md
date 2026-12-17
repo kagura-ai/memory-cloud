@@ -2802,7 +2802,7 @@ Issue #2834. Read-only: where an account erasure stands after it was requested. 
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET /api/v1/admin/erasure-requests` | A page of requests, newest `requested_at` first, then by `request_id`: `{"items", "total", "limit", "offset"}`. Filters, combined with AND: `status` (`pending`, `cooling_off`, `in_progress`, `complete`, `failed` or `cancelled`), `user_id` (1-255 characters without a NUL, compared exactly with the stored value) and `is_self_service` (`true` / `false`). `limit` 1-200 (default 50), `offset` from 0 (at most 2^63 - 1). A value outside these is a `422`. `total` counts the requests that match the filters. |
+| `GET /api/v1/admin/erasure-requests` | A page of requests, newest `requested_at` first, then by `request_id`: `{"items", "total", "limit", "offset"}`. Filters, combined with AND: `status` (`pending`, `cooling_off`, `in_progress`, `complete`, `failed` or `cancelled`), `user_id` (1-255 characters without a NUL, compared exactly with the stored value: an erased account's pseudonym, or for the cancelled and failed requests of an account erased before this release, its raw id until `reprocess_erasures --all --apply` has run) and `is_self_service` (`true` / `false`). `limit` 1-200 (default 50), `offset` from 0 (at most 2^63 - 1). A value outside these is a `422`. `total` counts the requests that match the filters. |
 | `GET /api/v1/admin/erasure-requests/{request_id}` | One request, with the same fields. `404 RES-001` for an unknown id, `422` for an id that is not a UUID. |
 
 A request:
@@ -2810,7 +2810,7 @@ A request:
 | Field | Meaning |
 |-------|---------|
 | `request_id` | The request's id, as `POST /api/v1/admin/users/{user_id}/erase` answered it. |
-| `user_id` | As stored: the subject's id until the account is erased, its pseudonym afterwards, on every request of the account (cancelled and failed ones included, #3222; a self-service filing that raced the erasure stays `pending` with the id until the hourly sweep cancels it after its token expired, and is pseudonymized then). The `user_id` filter therefore finds an erased account's requests by its pseudonym, not by the id the account had. |
+| `user_id` | As stored: the subject's id until the account is erased, its pseudonym afterwards, on every request of the account (cancelled and failed ones included, #3222; a self-service filing that raced the erasure stays `pending` with the id until the hourly sweep cancels it after its token expired, and is pseudonymized then). The `user_id` filter therefore finds an erased account's requests by its pseudonym, not by the id the account had. An account erased before this release keeps its raw id on its cancelled and failed requests until the operator runs `reprocess_erasures --all --apply` ([deployment](deployment.md)); until then the filter finds those rows by the raw id and the completed request by the pseudonym. |
 | `status` | One of the six statuses above. |
 | `is_self_service`, `reason_code` | Who asked (the member, or an admin on the member's behalf) and the reason code given. |
 | `initiated_by` | As stored: the admin's user id (its pseudonym once that admin's account is erased, #3214), `operator:<address>` for a request made in `service` mode, or the subject for a self-service request (pseudonymized with it, also on its cancelled and failed requests, #3222). |
