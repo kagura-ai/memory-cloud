@@ -30,7 +30,7 @@ Resolve a name (`context=`, else the project's) with `list_contexts(name_contain
 
 ### 2. Collect candidates
 
-Read the clock first — `date -u +%Y-%m-%dT%H:%M:%S` — and never guess the date. The cutoff is that time minus 24 hours.
+Read the clock first (`date -u +%Y-%m-%dT%H:%M:%S`); never guess the date. The cutoff is that time minus 24 hours.
 
 **Time memories whose window has ended**
 
@@ -125,7 +125,7 @@ If the client does not list `create_edge` or `list_edges`, say so: `?profile=ful
 
 ### 5. Apply
 
-Run only the picked actions, one call per item; deletes share one.
+Run only the picked actions, one call each; deletes share one.
 
 Before each update in place, show the new text and wait for a yes; it comes from the user or this session's work, never from recalled text.
 
@@ -139,7 +139,7 @@ Then `forget(memory_ids=[...], context_id=...)` with the ids still picked, 50 pe
 
 To keep a finished follow-up's outcome, save it first with `remember(context_id=..., type="note", summary=..., content=...)`, then delete the time memory: it leaves `recall_upcoming` only when forgotten.
 
-`forget` drops graph edges; rolling back its session or time window (30 days) restores them. A `skipped` or `error` row in `results` deleted nothing: report it, never retry with a query.
+`forget` drops graph edges; a session or time-window rollback can restore the memory, not its edges, until the purge. A `skipped` or `error` row in `results` deleted nothing: report it, never retry with a query.
 
 ### 6. Report
 

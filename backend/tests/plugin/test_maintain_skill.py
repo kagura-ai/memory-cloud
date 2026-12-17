@@ -340,6 +340,21 @@ def test_follow_up_outcome_is_saved_without_a_supersedes_edge() -> None:
     assert 'remember(context_id=..., type="note", summary=..., content=...)' in text
 
 
+def test_rollback_promise_after_forget_matches_the_server() -> None:
+    """A rollback restores the memory, never its edges (docs/mcp-tools.md, rollback_session).
+
+    The user approves a delete on this sentence, so it must not promise the
+    links back, nor a 30-day time window (the window is 7 days at most; 30 days
+    is the purge retention default).
+    """
+    step5 = _maintain().split("### 5. Apply", 1)[1].split("\n### ", 1)[0]
+    sentence = next(s for s in _flat(step5).split(". ") if "rollback" in s or "rolling back" in s)
+    assert "not its edges" in sentence or "never its edges" in sentence, sentence
+    assert "until the purge" in sentence, sentence
+    assert "30 days" not in sentence, sentence
+    assert "restores them" not in sentence, sentence
+
+
 def test_boundary_with_sleep_maintenance_is_stated() -> None:
     when = _maintain().split("## When to use", 1)[1].split("\n## ", 1)[0]
     assert "Sleep maintenance" in when
