@@ -61,6 +61,27 @@ Rule set (:func:`resolve_event_phrase`; ``anchor`` is the ``observed_at`` day):
 Matching is case-insensitive, tolerant of surrounding whitespace, a trailing
 period and a leading ``on`` / ``in`` / ``the``. Anything else is unresolved.
 
+Japanese (#3213, tried first; NFKC, all whitespace, trailing punctuation and
+one trailing に removed):
+
+- 今日 本日 きょう 今朝 今晩 今夜 (the anchor); 昨日 きのう 昨夜 昨晩 ゆうべ
+  (the day before); 明日 あした あす; 一昨日 おととい / 明後日 あさって (two
+  days before / after).
+- 先々週 先週 今週 来週 再来週 (Mon–Sun weeks, -2 … +2); 先週末 今週末 来週末
+  (the Sat–Sun of the previous / current / next week); 先々月 … 再来月;
+  一昨年 / おととし, 去年 / 昨年, 今年, 来年, 再来年.
+- ``<week>の<weekday>曜日`` (の, 日 optional; 先週の土 without 曜, never for
+  日, which also reads "day"): that weekday in the named Mon–Sun week. So
+  from Wednesday 2026-12-16 先週の月曜日 is 2026-12-07 while English "last
+  Monday" (the most recent one) is 2026-12-14; both "last Sunday" and
+  先週の日曜日 are 2026-12-13. A weekday without a week (土曜日) is the bare
+  weekday above, ``event_direction`` included.
+- ``N日 / N週間 / Nか月 (ヶヵカケ箇) / N年`` + 前 or 後: one day, months and
+  years clamped as above; N is 1–1000 in digits or kanji up to 九百九十九.
+
+Phrases that leave a choice stay unresolved (今度の土曜日, 週末, 数日前,
+1月前, 半年前, 約3日前, しあさって, 先月の15日).
+
 Responses: :func:`event_fields` puts ``event_start``, ``event_end`` and
 ``event_weekday`` (the weekday of ``event_start``) on a row or a write
 response when the memory has them; :func:`event_write_fields` adds
@@ -72,6 +93,7 @@ from __future__ import annotations
 
 import calendar
 import re
+import unicodedata
 from datetime import date, timedelta
 from typing import Any
 
@@ -166,10 +188,39 @@ def _shift_months(day: date, months: int) -> date:
     return date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
 
 
+def _period(anchor: date, unit: str, offset: int) -> tuple[date, date] | None:
+    """The ``week`` (Mon–Sun), ``weekend`` (Sat–Sun of that week), ``month`` or
+    ``year`` ``offset`` units from the one holding ``anchor``; None off the calendar."""
+    if unit == "week":
+        monday = _monday(anchor) + timedelta(days=7 * offset)
+        return monday, monday + timedelta(days=6)
+    if unit == "weekend":
+        saturday = _monday(anchor) + timedelta(days=5 + 7 * offset)
+        return saturday, saturday + timedelta(days=1)
+    try:
+        if unit == "month":
+            first = _shift_months(_month_start(anchor.year, anchor.month), -offset)
+            return first, _month_end(first.year, first.month)
+        year = anchor.year + offset
+        return date(year, 1, 1), date(year, 12, 31)
+    except ValueError:  # before year 1 or after 9999
+        return None
+
+
 def _last_weekend(anchor: date) -> tuple[date, date]:
     """The Sat–Sun just before the anchor's week (on Sat / Sun: the one before)."""
     saturday = _monday(anchor) - timedelta(days=2)
     return saturday, saturday + timedelta(days=1)
+
+
+def _bare_weekday(anchor: date, weekday: int, direction: str | None) -> tuple[date, date]:
+    """A weekday named without a week: the most recent one strictly before the
+    anchor, or with ``direction="future"`` the first one on or after it."""
+    if direction == "future":
+        day = anchor + timedelta(days=(weekday - anchor.weekday()) % 7)
+    else:
+        day = anchor - timedelta(days=(anchor.weekday() - weekday) % 7 or 7)
+    return day, day
 
 
 def _week_of_month(year: int, month: int, which: str) -> tuple[date, date]:
@@ -208,6 +259,109 @@ def _normalize(phrase: str) -> str:
     return text.rstrip(".,!").strip()
 
 
+# ------------------------------------------------------------------ Japanese
+
+_JA_DAYS = {
+    **dict.fromkeys(("今日", "本日", "きょう", "今朝", "今晩", "今夜"), 0),
+    **dict.fromkeys(("昨日", "きのう", "昨夜", "昨晩", "ゆうべ"), -1),
+    **dict.fromkeys(("明日", "あした", "あす"), 1),
+    **dict.fromkeys(("一昨日", "おととい"), -2),
+    **dict.fromkeys(("明後日", "あさって"), 2),
+}
+_JA_WEEKS = {"先々週": -2, "先週": -1, "今週": 0, "来週": 1, "再来週": 2}
+_JA_PERIODS: dict[str, tuple[str, int]] = {
+    **{word: ("week", offset) for word, offset in _JA_WEEKS.items()},
+    "先週末": ("weekend", -1),
+    "今週末": ("weekend", 0),
+    "来週末": ("weekend", 1),
+    "先々月": ("month", -2),
+    "先月": ("month", -1),
+    "今月": ("month", 0),
+    "来月": ("month", 1),
+    "再来月": ("month", 2),
+    "一昨年": ("year", -2),
+    "おととし": ("year", -2),
+    "去年": ("year", -1),
+    "昨年": ("year", -1),
+    "今年": ("year", 0),
+    "来年": ("year", 1),
+    "再来年": ("year", 2),
+}
+_JA_WEEKDAYS = {day: number for number, day in enumerate("月火水木金土日")}
+_JA_WEEK_WORD = "|".join(sorted(_JA_WEEKS, key=len, reverse=True))
+# 土曜 / 土曜日 with an optional week; the one-character form (先週の土) only after
+# a week and の, and never for 日, which also reads "day".
+_JA_WEEKDAY = re.compile(
+    rf"(?:(?:(?P<week>{_JA_WEEK_WORD})の?)?(?P<day>[月火水木金土日])曜日?"
+    rf"|(?P<week2>{_JA_WEEK_WORD})の(?P<day2>[月火水木金土]))"
+)
+_JA_COUNT = re.compile(
+    r"(?P<n>[0-9]{1,4}|[一二三四五六七八九十百]+)(?P<unit>日|週間|[かヶヵカケ箇]月|年)(?P<dir>前|後)"
+)
+_KANJI_DIGITS = {digit: value for value, digit in enumerate("一二三四五六七八九", start=1)}
+# Well-formed kanji numerals up to 九百九十九: 十 / 百 without a leading 一.
+_KANJI_NUMBER = re.compile(
+    r"(?:(?P<h>[二三四五六七八九])?(?P<H>百))?(?:(?P<t>[二三四五六七八九])?(?P<T>十))?(?P<o>[一二三四五六七八九])?"
+)
+_JA_TRAILING = "。、.,!"
+
+
+def _ja_count(token: str) -> int | None:
+    if token.isascii():
+        n = int(token)
+    else:
+        m = _KANJI_NUMBER.fullmatch(token)
+        if m is None or not token:
+            return None
+        n = 0
+        if m.group("H"):
+            n += 100 * (_KANJI_DIGITS[m.group("h")] if m.group("h") else 1)
+        if m.group("T"):
+            n += 10 * (_KANJI_DIGITS[m.group("t")] if m.group("t") else 1)
+        if m.group("o"):
+            n += _KANJI_DIGITS[m.group("o")]
+    return n if 0 < n <= _MAX_UNITS else None
+
+
+def _resolve_japanese(phrase: str, anchor: date, direction: str | None) -> tuple[date, date] | None:
+    """The Japanese rules of :func:`resolve_event_phrase`; None when none applies.
+
+    NFKC folds full-width digits and punctuation; all whitespace goes (Japanese
+    is written without it), then trailing punctuation and one trailing に.
+    """
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", phrase)).rstrip(_JA_TRAILING)
+    text = text.removesuffix("に")
+    if not text or text.isascii():
+        return None
+    try:
+        if (offset := _JA_DAYS.get(text)) is not None:
+            day = anchor + timedelta(days=offset)
+            return day, day
+        if (period := _JA_PERIODS.get(text)) is not None:
+            return _period(anchor, *period)
+        if (m := _JA_WEEKDAY.fullmatch(text)) is not None:
+            week = m.group("week") or m.group("week2")
+            weekday = _JA_WEEKDAYS[m.group("day") or m.group("day2")]
+            if week is None:
+                return _bare_weekday(anchor, weekday, direction)
+            day = _monday(anchor) + timedelta(days=7 * _JA_WEEKS[week] + weekday)
+            return day, day
+        if (m := _JA_COUNT.fullmatch(text)) is not None:
+            n = _ja_count(m.group("n"))
+            if n is None:
+                return None
+            sign = -1 if m.group("dir") == "前" else 1
+            unit = m.group("unit")
+            if unit in ("日", "週間"):
+                day = anchor + timedelta(days=sign * n * (1 if unit == "日" else 7))
+            else:
+                day = _shift_months(anchor, -sign * n * (12 if unit == "年" else 1))
+            return day, day
+    except ValueError:  # a year before 1 or after 9999
+        return None
+    return None
+
+
 def resolve_event_phrase(
     phrase: str, anchor: date, direction: str | None = None
 ) -> tuple[date, date] | None:
@@ -226,6 +380,8 @@ def resolve_event_phrase(
     """
     if not isinstance(phrase, str) or not isinstance(anchor, date):
         return None
+    if (japanese := _resolve_japanese(phrase, anchor, direction)) is not None:
+        return japanese
     text = _normalize(phrase)
     if not text:
         return None
@@ -255,27 +411,8 @@ def resolve_event_phrase(
         return saturday - back, sunday - back
 
     if (m := _RELATIVE_PERIOD.fullmatch(text)) is not None:
-        which, unit = m.group("which"), m.group("unit")
-        offset = {"last": -1, "this": 0, "next": 1}[which]
-        if unit == "week":
-            monday = _monday(anchor) + timedelta(days=7 * offset)
-            return monday, monday + timedelta(days=6)
-        if unit == "weekend":
-            if which == "last":
-                return _last_weekend(anchor)
-            saturday = _monday(anchor) + timedelta(days=5 + 7 * offset)
-            return saturday, saturday + timedelta(days=1)
-        if unit == "month":
-            try:
-                first = _shift_months(_month_start(anchor.year, anchor.month), -offset)
-            except ValueError:
-                return None
-            return first, _month_end(first.year, first.month)
-        year = anchor.year + offset
-        try:
-            return date(year, 1, 1), date(year, 12, 31)
-        except ValueError:
-            return None
+        offset = {"last": -1, "this": 0, "next": 1}[m.group("which")]
+        return _period(anchor, m.group("unit"), offset)
 
     if (m := _WEEK_OF_MONTH.fullmatch(text)) is not None:
         month = _MONTHS.get(m.group("month"))
@@ -299,12 +436,9 @@ def resolve_event_phrase(
         weekday = _WEEKDAYS.get(m.group("day"))
         if weekday is None:
             return None
-        if direction == "future" and not text.startswith("last "):
-            day = anchor + timedelta(days=(weekday - anchor.weekday()) % 7)
-            return day, day
-        back = (anchor.weekday() - weekday) % 7 or 7
-        day = anchor - timedelta(days=back)
-        return day, day
+        if text.startswith("last "):
+            direction = None
+        return _bare_weekday(anchor, weekday, direction)
     return None
 
 

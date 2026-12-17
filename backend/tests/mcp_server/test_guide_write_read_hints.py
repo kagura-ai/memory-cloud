@@ -30,10 +30,10 @@ def test_supersedes_guide_asks_for_the_whole_new_statement():
     assert "remember.supersedes" in GUIDE_INDEX["remember"]
 
 
-def test_remember_description_says_english_and_the_pair_for_another_language():
+def test_remember_description_says_english_japanese_and_the_pair_for_another_language():
     description = _tool("remember")["description"]
-    assert "the server resolves English ones from observed_at" in description
-    assert "in another language also pass event_start/event_end (from observed_at)" in (description)
+    assert "the server resolves English/Japanese ones from observed_at" in description
+    assert "in another language also pass event_start/event_end." in description
 
 
 def test_recall_guide_says_score_is_before_the_rerank_and_the_order_is_the_answer():

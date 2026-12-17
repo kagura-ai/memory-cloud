@@ -5,8 +5,8 @@
 when the stored memory has them, ``event_unresolved`` (``unknown_phrase`` or
 ``no_observed_at``) when it carries a phrase without dates, and nothing
 otherwise. The write-tool descriptions carry the rule itself: pass the phrase;
-the server resolves English ones, another language also gets event_start /
-event_end (#3211).
+the server resolves English and Japanese ones (#3213), another language also
+gets event_start / event_end (#3211).
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ class TestDefinitions:
         assert "details.event_phrase" in description
         # #3211: English is resolved; another language passes the pair too.
         assert "do not compute dates" not in description
-        assert "English" in description
+        assert "English/Japanese" in description
         assert "event_start/event_end" in description
 
     def test_remember_names_the_material_date_as_observed_at(self):
@@ -86,8 +86,9 @@ class TestDefinitions:
 
         topic = GUIDE_TOPICS["remember.observed_at"]
         assert "details.event_phrase" in topic
-        assert "for an English phrase do not compute dates yourself" in topic
-        assert "The server resolves English phrases only" in topic
+        assert "for an English or Japanese phrase do not compute dates yourself" in topic
+        assert "The server resolves English and Japanese phrases only" in topic
+        assert "pass observed_at as a date alone" in topic
         assert "pass it as stated together with event_start / event_end" in topic
         assert "computed from observed_at" in topic
         assert "no_observed_at" in topic and "unknown_phrase" in topic
