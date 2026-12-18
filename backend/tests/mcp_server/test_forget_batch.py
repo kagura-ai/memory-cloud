@@ -205,7 +205,10 @@ async def test_a_failed_name_lookup_keeps_the_deleted_context_id() -> None:
     def break_lookup(db: AsyncMock) -> None:
         db.execute.side_effect = TimeoutError()
 
-    body, _, _ = await _call({"memory_ids": [str(mid)]}, service, db_setup=break_lookup)
+    call = _context()
+    body, _, _ = await _call(
+        {"memory_ids": [str(mid)]}, service, context=call, db_setup=break_lookup
+    )
     assert body["status"] == "success"
     assert body["context_id"] == str(target)
     assert body["context_name"] is None
@@ -215,6 +218,8 @@ async def test_a_failed_name_lookup_keeps_the_deleted_context_id() -> None:
             "status": "deleted",
             "context_id": str(target),
             "context_name": None,
+            # #3235: the call's own name needs no lookup.
+            "context_mismatch": {"call_context_id": str(call.id), "call_context_name": "ctx"},
         }
     ]
 

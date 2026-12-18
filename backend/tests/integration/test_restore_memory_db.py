@@ -897,6 +897,13 @@ async def test_mcp_restore_finds_a_memory_forget_deleted_in_another_context(
     assert restored["context_name"] == name
     assert forgot["context_id"] == str(world.ctx_b)
     assert forgot["context_name"] == name
+    # #3235: the defaulted context is the call's context too.
+    async with _session(world) as s:
+        name_a = await s.scalar(select(Context.name).where(Context.id == world.ctx_a))
+    assert forgot["context_mismatch"] == {
+        "call_context_id": str(world.ctx_a),
+        "call_context_name": name_a,
+    }
     row = await _row(world, mid)
     assert row is not None and row.deleted_at is None and row.context_id == world.ctx_b
 
@@ -919,6 +926,9 @@ async def test_mcp_forget_names_only_the_contexts_of_deleted_ids(world: World, m
         names = dict((await s.execute(stmt)).all())
     assert result["context_id"] == (None if mixed else str(world.ctx_b))
     assert result["context_name"] == (None if mixed else names[world.ctx_b])
+    # #3235: only on the rows, never at the top level of the batch.
+    assert "context_mismatch" not in result
+    mismatch = {"call_context_id": str(world.ctx_a), "call_context_name": names[world.ctx_a]}
     for row, mid, ctx in zip(result["results"], ids, [first, None, world.ctx_b, None], strict=True):
         assert row["memory_id"] == str(mid)
         if ctx is None:
@@ -927,6 +937,10 @@ async def test_mcp_forget_names_only_the_contexts_of_deleted_ids(world: World, m
             assert row["status"] == "deleted"
             assert row["context_id"] == str(ctx)
             assert row["context_name"] == names[ctx]
+            if ctx == world.ctx_a:
+                assert "context_mismatch" not in row
+            else:
+                assert row["context_mismatch"] == mismatch
 
 
 async def test_mcp_forget_names_the_context_of_a_recovered_commit(world: World) -> None:
@@ -1009,6 +1023,88 @@ async def test_mcp_forget_ignores_a_same_user_deletion_after_its_own_failed_comm
     assert "context_id" not in only and "context_name" not in only
     # Nothing was deleted by this call: the top level is the call's context.
     assert result["context_id"] == str(world.ctx_a)
+
+
+# --------------- MCP: replies name the memory's own context (#3235, #3237)
+
+
+async def _context_names(w: World) -> dict[UUID, str]:
+    async with _session(w) as s:
+        stmt = select(Context.id, Context.name).where(Context.workspace_id == w.ws)
+        return dict((await s.execute(stmt)).all())
+
+
+async def _update(w: World, ctx: UUID, mid: UUID, importance: float) -> dict[str, Any]:
+    with patch("services.memory_service.update_memory_payload_in_qdrant", AsyncMock()):
+        return await _mcp(
+            w,
+            "update_memory",
+            {"context_id": str(ctx), "memory_id": str(mid), "importance": importance},
+        )
+
+
+async def test_mcp_update_memory_names_the_edited_memorys_context(world: World) -> None:
+    """An in-place edit names the memory's context, not the one the call named."""
+    mid = await _memory(world, world.owner, world.ctx_b)
+    names = await _context_names(world)
+
+    elsewhere = await _update(world, world.ctx_a, mid, 0.7)
+    assert elsewhere["status"] == "success", elsewhere
+    assert elsewhere["context_id"] == str(world.ctx_b)
+    assert elsewhere["context_name"] == names[world.ctx_b]
+    assert elsewhere["context_is_private"] is False
+    row = await _row(world, mid)
+    assert row is not None and row.context_id == world.ctx_b and row.importance == 0.7
+
+    same = await _update(world, world.ctx_b, mid, 0.6)
+    assert same["status"] == "success", same
+    assert (same["context_id"], same["context_name"]) == (str(world.ctx_b), names[world.ctx_b])
+
+
+async def test_mcp_update_memory_upsert_names_the_calls_context(world: World) -> None:
+    """The external_id form writes into the call's context and says so."""
+    names = await _context_names(world)
+    upserted = await _mcp(
+        world,
+        "update_memory",
+        {
+            "context_id": str(world.ctx_a),
+            "external_id": f"ext-{uuid4().hex[:8]}",
+            "summary": "an upserted note",
+            "content": "body",
+            "type": "note",
+        },
+    )
+    assert upserted["status"] == "success", upserted
+    assert upserted["context_id"] == str(world.ctx_a)
+    assert upserted["context_name"] == names[world.ctx_a]
+    row = await _row(world, UUID(upserted["memory_id"]))
+    assert row is not None and row.context_id == world.ctx_a
+
+
+async def test_mcp_forget_flags_a_memory_of_another_context(world: World) -> None:
+    """#3235: a by-id forget of a memory outside the call's context says so,
+    next to context_id. A same-context delete carries no such field."""
+    names = await _context_names(world)
+    other = await _memory(world, world.owner, world.ctx_b)
+    same = await _memory(world, world.owner, world.ctx_a)
+
+    flagged = await _mcp(world, "forget", {"context_id": str(world.ctx_a), "memory_id": str(other)})
+    plain = await _mcp(world, "forget", {"context_id": str(world.ctx_a), "memory_id": str(same)})
+    missing = await _mcp(
+        world, "forget", {"context_id": str(world.ctx_a), "memory_id": str(uuid4())}
+    )
+
+    assert flagged["deleted_count"] == 1 and flagged["context_id"] == str(world.ctx_b), flagged
+    assert flagged["context_mismatch"] == {
+        "call_context_id": str(world.ctx_a),
+        "call_context_name": names[world.ctx_a],
+    }
+    keys = list(flagged)
+    assert keys.index("context_mismatch") == keys.index("context_name") + 1
+    assert plain["deleted_count"] == 1 and plain["context_id"] == str(world.ctx_a), plain
+    assert "context_mismatch" not in plain
+    assert missing["deleted_count"] == 0 and "context_mismatch" not in missing
 
 
 # ------------------------- MCP: the session workspace is not the target (#3216)

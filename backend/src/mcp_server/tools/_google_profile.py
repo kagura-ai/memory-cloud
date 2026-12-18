@@ -300,7 +300,10 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "d374c5b055bb2f31",
             "UUID of the memory to delete. Do NOT guess or fabricate IDs.",
         ),
-        _p("context_id"): ("a28d808187709c36", _CONTEXT_ID),
+        _p("context_id"): (
+            "0d6e18bc8107de45",
+            _CONTEXT_ID + " It does not filter memory_id / memory_ids.",
+        ),
     },
     "restore_memory": {
         _D: (

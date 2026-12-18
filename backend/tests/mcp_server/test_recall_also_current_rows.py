@@ -206,6 +206,46 @@ def test_the_guide_lists_the_key_in_every_shape_and_its_absence_rule():
     assert "also_current unless another memory you may see" in returns
 
 
+def test_the_guide_states_the_non_repetition_rule_everywhere():
+    """#3234: an id the row already names elsewhere is not in also_current, so
+    the mark's absence is no proof of a single current version."""
+    from mcp_server.tools.guide import GUIDE_TOPICS
+
+    named = "supersede_candidate, target_superseded_by, contradicts or folded"
+    reading = _flat(GUIDE_TOPICS["recall.reading-results"])
+    also = reading[reading.index("• also_current") : reading.index("• folded")]
+    assert f"An id the row already names in {named} is not repeated here" in also
+    assert "a row without also_current can still have another current version" in also
+    returns = _flat(GUIDE_TOPICS["recall.returns"])
+    assert f"and the row does not already name it in {named};" in returns
+
+
+def test_the_guide_says_how_a_folded_version_retires():
+    from mcp_server.tools.guide import GUIDE_TOPICS
+
+    reading = _flat(GUIDE_TOPICS["recall.reading-results"])
+    folded = reading[reading.index("• folded") : reading.index("• explore_hints")]
+    assert "Folding writes no link: a folded version is not superseded" in folded
+    assert "Accepting the row's supersede_candidate retires the version it names" in folded
+    assert (
+        "create_edge(source_id=<this row>, target_id=<folded id>, edge_type='supersedes') "
+        "retires any one" in folded
+    )
+    assert "include_superseded=true shows every version as a row with its own marks" in folded
+
+
+def test_the_guide_explains_equal_scores_and_target_superseded_by():
+    from mcp_server.tools.guide import GUIDE_TOPICS
+
+    reading = _flat(GUIDE_TOPICS["recall.reading-results"])
+    score = reading[reading.index("• score") : reading.index("• updated_at")]
+    assert "Equal scores are common under rank fusion" in score
+    assert "say nothing about which row is current: compare dates as below" in score
+    assert "is compared with the row that id names, not with the candidate" in score
+    assert "it can be the older or the newer of the two" in score
+    assert "is the older wording" not in score
+
+
 def test_the_guide_says_a_declared_edge_replaces_an_automatic_one():
     from mcp_server.tools.guide import GUIDE_TOPICS
 

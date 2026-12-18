@@ -2998,14 +2998,14 @@ class TestAccessEventEmission:
         delete_point.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_forget_with_declared_context_uses_helper_workspace(self):
-        # When a context IS declared (MCP always), the isolation helper's
-        # workspace wins over the row's.
+    async def test_forget_by_id_records_the_rows_own_workspace_and_context(self):
+        # #3236: a declared context (MCP always) does not filter a by-id
+        # forget, so the row's own workspace and context win over it.
         service = MemoryService(MagicMock())
-        ws_helper, ws_row, ctx, mid = uuid4(), uuid4(), uuid4(), uuid4()
-        mock_context = MagicMock(id=ctx, workspace_id=ws_helper)
+        ws_call, ws_row, ctx_call, ctx_row, mid = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
+        mock_context = MagicMock(id=ctx_call, workspace_id=ws_call)
         service.context_service.get_context = AsyncMock(return_value=mock_context)
-        service.memory_repo.get = AsyncMock(return_value=self._memory_row(ws_row, ctx, mid))
+        service.memory_repo.get = AsyncMock(return_value=self._memory_row(ws_row, ctx_row, mid))
         service.memory_repo.update = AsyncMock()
         service.db.commit = AsyncMock()
 
@@ -3027,12 +3027,12 @@ class TestAccessEventEmission:
         ):
             edge_cls.return_value.delete_node_edges = AsyncMock(return_value=0)
             res = await service.forget(
-                ForgetRequest(memory_id=mid), "caller", current_context_id=ctx
+                ForgetRequest(memory_id=mid), "caller", current_context_id=ctx_call
             )
 
         assert res.deleted_count == 1
         kw = emit.await_args.kwargs
-        assert kw["workspace_id"] == ws_helper
+        assert (kw["workspace_id"], kw["context_id"]) == (ws_row, ctx_row)
 
     @pytest.mark.asyncio
     async def test_forget_denied_by_id_emits_no_success_event(self):

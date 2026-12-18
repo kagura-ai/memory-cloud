@@ -2699,6 +2699,7 @@ class MemoryService:
             re_embedded=re_embedded,
             scope=memory.scope,
             version=memory.version,  # #2043
+            context_id=memory.context_id,  # #3237
             observed_at=observed_at_from_details(memory.details),  # #2689
             **event_response_kwargs(memory.details),  # the event dates after the edit
             persistence=persistence_info(  # #1505
@@ -9716,6 +9717,12 @@ class MemoryService:
         # dropped on the REST face (#1291/#1292 parity lesson).
         emit_workspace = UUID(workspace_id_str) if workspace_id_str else None
         emit_context = UUID(context_id_str) if context_id_str else None
+        if request.memory_id and deleted_ids:
+            # #3236: a by-id forget deletes the memory wherever it is, so the
+            # row belongs to that memory's workspace and context, not to the
+            # context the call named.
+            emit_workspace = next(iter(deleted_workspace_ids))
+            emit_context = next(iter(deleted_context_ids))
         if emit_workspace is None and len(deleted_workspace_ids) == 1:
             emit_workspace = next(iter(deleted_workspace_ids))
         if emit_context is None and len(deleted_context_ids) == 1:
