@@ -226,23 +226,24 @@ def test_the_guide_says_how_a_folded_version_retires():
     reading = _flat(GUIDE_TOPICS["recall.reading-results"])
     folded = reading[reading.index("• folded") : reading.index("• explore_hints")]
     assert "Folding writes no link: a folded version is not superseded" in folded
-    assert "accept the row's supersede_candidate" in folded
-    assert "create_edge(source_id=<this row>, target_id=<folded id>, edge_type='supersedes')" in (
-        folded
+    assert "Accepting the row's supersede_candidate retires the version it names" in folded
+    assert (
+        "create_edge(source_id=<this row>, target_id=<folded id>, edge_type='supersedes') "
+        "retires any one" in folded
     )
     assert "include_superseded=true shows every version as a row with its own marks" in folded
 
 
-def test_the_guide_explains_equal_scores_and_the_older_wording():
+def test_the_guide_explains_equal_scores_and_target_superseded_by():
     from mcp_server.tools.guide import GUIDE_TOPICS
 
     reading = _flat(GUIDE_TOPICS["recall.reading-results"])
     score = reading[reading.index("• score") : reading.index("• updated_at")]
     assert "Equal scores are common under rank fusion" in score
-    assert (
-        "a row whose supersede_candidate carries target_superseded_by is the older wording: "
-        "read it after the row that id names" in score
-    )
+    assert "say nothing about which row is current: compare dates as below" in score
+    assert "is compared with the row that id names, not with the candidate" in score
+    assert "it can be the older or the newer of the two" in score
+    assert "is the older wording" not in score
 
 
 def test_the_guide_says_a_declared_edge_replaces_an_automatic_one():

@@ -64,7 +64,8 @@ async def test_a_failed_lookup_keeps_the_context_id(failure: Exception | None) -
 def test_the_guide_says_whose_context_the_reply_names() -> None:
     from mcp_server.tools.guide import GUIDE_TOPICS
 
-    assert (
-        "the context_* keys name the edited memory's context"
-        in (GUIDE_TOPICS["update_memory.returns"])
+    returns = " ".join(GUIDE_TOPICS["update_memory.returns"].split())
+    assert "the context_* keys name the edited memory's context" in returns
+    assert "if that context's lookup fails, context_id stays and its name and flags are null" in (
+        returns
     )

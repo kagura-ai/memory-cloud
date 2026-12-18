@@ -75,6 +75,9 @@ def test_the_forget_texts_say_a_context_does_not_filter_ids():
     text = GUIDE_TOPICS["forget.modes"]
     assert "context_mismatch: {call_context_id, call_context_name}" in text
     assert "passed or defaulted" in text and "only on such deleted rows" in text
+    flat = " ".join(text.split())
+    assert "context_id, context_name, context_mismatch?}" in flat
+    assert "context_name?, context_mismatch?, error?, message?}]" in flat
 
 
 def test_the_maintain_skill_names_the_restore():
