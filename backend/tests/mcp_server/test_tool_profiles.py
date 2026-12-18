@@ -64,9 +64,7 @@ from mcp_server.tools._profiles import (
 # rest of recall's text is pinned): 42,133.
 # #3216 (restore_memory joined core, so a client that just ran forget can call it;
 # raise flagged to the owner): 43,149.
-# #3240 (recall: confidence rates closeness, not an answer; a close row about
-# another subject is still "not recorded" for a stated fact): 43,307.
-CORE_CHAR_BUDGET = 43_350  # (#3240) was 43,150 (#3216), 42,150 (#3155); 22 core tools
+CORE_CHAR_BUDGET = 43_150  # (#3216) was 42,150 (#3155); 22 core tools
 # #3107: the ``write`` profile (remember, remember_batch, update_memory, forget)
 # measured 12,624 on the wire; the budget is that plus a little headroom.
 WRITE_CHAR_BUDGET = 13_000  # (#3107) 4 write tools
