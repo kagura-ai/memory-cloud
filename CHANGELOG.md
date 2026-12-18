@@ -4,6 +4,25 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.211.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.211.0) — 2026-12-18
+
+By-id writes name the memory's own context, and the recall guide says when a mark is left out.
+
+### Added
+- **`context_mismatch` on a by-id `forget`** ([#3235](https://github.com/kagura-ai/memory-cloud/issues/3235)). When the deleted memory's context is not the call's context, the reply carries `context_mismatch` with `call_context_id` and `call_context_name`. Single form: next to `context_name`. `memory_ids` form: on each such deleted row; skipped rows are unchanged. The `context_id` description of `forget` says it does not filter `memory_id` / `memory_ids`.
+
+### Fixed
+- **`update_memory` names the edited memory's context** ([#3237](https://github.com/kagura-ai/memory-cloud/issues/3237)). An in-place edit of a memory in another context answered with the call's context. The reply's `context_*` fields now name the memory's own context; if its name cannot be read after the commit, `context_id` stays and the name and flags are null. The upsert form (`external_id`) keeps the call's context.
+- **History of a by-id `forget`** ([#3236](https://github.com/kagura-ai/memory-cloud/issues/3236)). The event is recorded under the deleted memory's own workspace and context, not under the context the call named.
+
+### Changed
+- **Recall guide** ([#3234](https://github.com/kagura-ai/memory-cloud/issues/3234)). `guide(["recall"])` and `docs/mcp-tools.md` say that `also_current` leaves out an id the row already names in `supersede_candidate`, `target_superseded_by`, `contradicts` or `folded`; that a folded version is not superseded and how to retire it; that equal scores do not say which row is current; and that a row with `target_superseded_by` is compared by date with the row it names.
+
+### Notes
+- No migration, no new environment variables, no operator action.
+- History rows written before this release stay where they are.
+- A rollback to v0.210.0 is safe: no schema change.
+
 ## [v0.210.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.210.0) — 2026-12-17
 
 Cursor can sign in with its native callback, and the log says why a token request failed.
