@@ -5203,7 +5203,7 @@ class MemoryService:
             if top >= _CONF_STRONG_ABS_COSINE:
                 level, note = (
                     "moderate",
-                    "single strong absolute match, no background to corroborate",
+                    "single close candidate, no background to compare — read it to check that it answers",
                 )
             else:
                 level, note = "low", "single candidate; absolute match strength is modest"
@@ -5253,8 +5253,11 @@ class MemoryService:
 
         prom_str = "n/a" if prominence is None else f"{prominence:.2f}"
         note = {
-            "high": "top hit is a strong, clearly-separated match",
-            "moderate": "top hit is a plausible match",
+            # Closeness, not correctness: a close row about another subject also
+            # reads high, so neither note may say the hit answers the query.
+            "high": "top hit is close and clearly separated — closeness, not proof that it "
+            "answers the question",
+            "moderate": "top hit is plausibly related — read it to check that it answers",
             "low": "top hit is weak — relevance uncertain, consider going external",
             "none": "top hit barely exceeds the background — likely nothing relevant",
         }[level]

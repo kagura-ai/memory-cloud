@@ -1933,6 +1933,45 @@ class TestRecallConfidenceSemantic:
         assert c.level == "moderate"
 
 
+class TestRecallConfidenceRationaleWording:
+    """#3240: the rationale says how close the top hit is, never that it answers.
+
+    The level measures closeness to the query, so a close row about another
+    subject can read high; the note must not read as a correctness verdict.
+    """
+
+    def _rationale(self, sem: list[float], level: str) -> str:
+        c = MemoryService._compute_recall_confidence([], semantic_scores=sem)
+        assert c.level == level
+        return c.rationale
+
+    def test_high_says_closeness_not_proof(self):
+        text = self._rationale(TestRecallConfidenceSemantic.PRESENT, "high")
+        assert text.endswith(
+            "; top hit is close and clearly separated — closeness, not proof that it "
+            "answers the question."
+        )
+        assert "match" not in text
+
+    def test_moderate_says_read_it_to_check(self):
+        text = self._rationale([0.55, 0.4, 0.4, 0.4], "moderate")
+        assert text.endswith("; top hit is plausibly related — read it to check that it answers.")
+        assert "plausible match" not in text
+
+    def test_single_strong_candidate_says_read_it_to_check(self):
+        text = self._rationale([0.91], "moderate")
+        assert text.endswith(
+            "; single close candidate, no background to compare — read it to check that it answers."
+        )
+        assert "match" not in text
+
+    def test_low_and_none_are_unchanged(self):
+        low = self._rationale(TestRecallConfidenceSemantic.ABSENT, "low")
+        assert low.endswith("; top hit is weak — relevance uncertain, consider going external.")
+        none = self._rationale([0.60, 0.55, 0.55, 0.55, 0.55, 0.55], "none")
+        assert none.endswith("; top hit barely exceeds the background — likely nothing relevant.")
+
+
 @pytest.mark.asyncio
 class TestRecallConfidencePool:
     """#2479: ``confidence`` describes the hits the reply could carry. A hit
