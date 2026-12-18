@@ -682,6 +682,10 @@ async def handle_update_memory(
             if result.operation == "replaced":
                 drop_quota_reading(MEMORIES)
             headroom = await _plan_headroom_field(db, current_context, workspace_id)
+            # #3237: an in-place edit names the memory's own context.
+            edited_context = await _edited_memory_context(
+                db, current_context, getattr(result, "context_id", None)
+            )
 
             return [
                 TextContent(
@@ -720,7 +724,7 @@ async def handle_update_memory(
                             **_lint_response_field(result.lint),  # #1502
                             **headroom,  # #2615
                             **_session_response_field(),  # #2044
-                            **_context_response_fields(current_context),
+                            **_context_response_fields(edited_context),
                         }
                     ),
                 )
@@ -2012,6 +2016,32 @@ async def _forget_context_names(
         except Exception:
             logger.warning("forget_context_names_unavailable", exc_info=True)
     return names
+
+
+async def _edited_memory_context(db: Any, current: Any, context_id: UUID | None) -> Any:
+    """The context of the memory an in-place update_memory edited (#3237).
+
+    A by-id edit writes the memory where it is; the call's context names
+    the reply only when it is that context. The edit has committed, so a
+    failed lookup costs the name and flags, never the context id.
+    """
+    from types import SimpleNamespace
+
+    from models.auth import Context
+
+    if context_id is None or current is None or context_id == current.id:
+        return current
+    context = None
+    try:
+        async with asyncio.timeout(FORGET_CONTEXT_NAMES_TIMEOUT_SECONDS):
+            context = await db.get(Context, context_id)
+    except Exception:
+        logger.warning("update_memory_context_unavailable", exc_info=True)
+    if context is not None:
+        return context
+    return SimpleNamespace(
+        id=context_id, name=None, display_name=None, is_private=None, is_locked=None
+    )
 
 
 def _deleted_context(prepared: dict[UUID, tuple[UUID, datetime]], memory_uuid: UUID) -> UUID | None:

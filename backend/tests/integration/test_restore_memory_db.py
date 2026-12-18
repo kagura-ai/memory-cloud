@@ -1011,6 +1011,63 @@ async def test_mcp_forget_ignores_a_same_user_deletion_after_its_own_failed_comm
     assert result["context_id"] == str(world.ctx_a)
 
 
+# ------------------------- MCP: replies name the memory's own context (#3237)
+
+
+async def _context_names(w: World) -> dict[UUID, str]:
+    async with _session(w) as s:
+        stmt = select(Context.id, Context.name).where(Context.workspace_id == w.ws)
+        return dict((await s.execute(stmt)).all())
+
+
+async def _update(w: World, ctx: UUID, mid: UUID, importance: float) -> dict[str, Any]:
+    with patch("services.memory_service.update_memory_payload_in_qdrant", AsyncMock()):
+        return await _mcp(
+            w,
+            "update_memory",
+            {"context_id": str(ctx), "memory_id": str(mid), "importance": importance},
+        )
+
+
+async def test_mcp_update_memory_names_the_edited_memorys_context(world: World) -> None:
+    """An in-place edit names the memory's context, not the one the call named."""
+    mid = await _memory(world, world.owner, world.ctx_b)
+    names = await _context_names(world)
+
+    elsewhere = await _update(world, world.ctx_a, mid, 0.7)
+    assert elsewhere["status"] == "success", elsewhere
+    assert elsewhere["context_id"] == str(world.ctx_b)
+    assert elsewhere["context_name"] == names[world.ctx_b]
+    assert elsewhere["context_is_private"] is False
+    row = await _row(world, mid)
+    assert row is not None and row.context_id == world.ctx_b and row.importance == 0.7
+
+    same = await _update(world, world.ctx_b, mid, 0.6)
+    assert same["status"] == "success", same
+    assert (same["context_id"], same["context_name"]) == (str(world.ctx_b), names[world.ctx_b])
+
+
+async def test_mcp_update_memory_upsert_names_the_calls_context(world: World) -> None:
+    """The external_id form writes into the call's context and says so."""
+    names = await _context_names(world)
+    upserted = await _mcp(
+        world,
+        "update_memory",
+        {
+            "context_id": str(world.ctx_a),
+            "external_id": f"ext-{uuid4().hex[:8]}",
+            "summary": "an upserted note",
+            "content": "body",
+            "type": "note",
+        },
+    )
+    assert upserted["status"] == "success", upserted
+    assert upserted["context_id"] == str(world.ctx_a)
+    assert upserted["context_name"] == names[world.ctx_a]
+    row = await _row(world, UUID(upserted["memory_id"]))
+    assert row is not None and row.context_id == world.ctx_a
+
+
 # ------------------------- MCP: the session workspace is not the target (#3216)
 
 

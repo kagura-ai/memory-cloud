@@ -1749,6 +1749,9 @@ class UpdateMemoryResponse(BaseModel):
     event_start: str | None = Field(default=None, exclude=True)
     event_end: str | None = Field(default=None, exclude=True)
     event_phrase: str | None = Field(default=None, exclude=True)
+    # #3237: the edited memory's own context (in-place form only; None for an
+    # upsert, which writes into the call's context).
+    context_id: UUID | None = Field(default=None, exclude=True)
 
 
 class PatchMemoryRequest(BaseModel):

@@ -2699,6 +2699,7 @@ class MemoryService:
             re_embedded=re_embedded,
             scope=memory.scope,
             version=memory.version,  # #2043
+            context_id=memory.context_id,  # #3237
             observed_at=observed_at_from_details(memory.details),  # #2689
             **event_response_kwargs(memory.details),  # the event dates after the edit
             persistence=persistence_info(  # #1505
