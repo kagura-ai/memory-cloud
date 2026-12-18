@@ -111,7 +111,10 @@ FULL_LIST_BUDGET = 112_000  # (#3216) was 111,000 (#2043, #2044)
 # one line of meaning; owner decision to take them on MCP recall): core list 40,407.
 # #3216 added restore_memory to core so a client that just ran forget can call it
 # (owner decision on the raise): core list 41,476.
-CORE_LIST_BUDGET = 41_500  # (#3216) was 40,500 (#3149); 22 core tools
+# #3240 said in recall's text that confidence rates closeness, not an answer, and that
+# for a stated fact a close row about another subject is still "not recorded" (+158):
+# core list 41,634.
+CORE_LIST_BUDGET = 42_000  # (#3240) was 41,500 (#3216), 40,500 (#3149); 22 core tools
 # #3107: the ``write`` profile (remember, remember_batch, update_memory, forget),
 # measured 12,199. Pinned so that the four tools a write-only agent pays for do
 # not grow unnoticed.
@@ -130,7 +133,10 @@ WRITE_LIST_BUDGET = 12_400  # (#3107) 4 write tools
 # what it drops; max_chars' minimum 10000 -> 2000). The rest of the text is pinned
 # by the tests below, so the ceiling moved by what it costs: recall is 4,712 and
 # the core list 40,499, under its unchanged ceiling.
-RECALL_BUDGET = 4_720  # (#3155) was 4,650 (#3149), 4,400 (#3015, #3014), 4,200 (#2755)
+# #3240 added the closeness-not-answer clause to the confidence sentence and the
+# "not recorded" rule, scoped to stated facts so it does not override the inference
+# rule (+158, both pinned below): recall is 4,857.
+RECALL_BUDGET = 4_860  # (#3240) was 4,720 (#3155), 4,650 (#3149), 4,400 (#3015, #3014)
 # #3013 added the user-conversation line (+198): remember is 4,938.
 REMEMBER_BUDGET = 5_000  # (#3013) was 4,800 (#1853)
 PER_TOOL_BUDGET = 5_000  # (#3013) the largest definition (remember)
@@ -343,6 +349,12 @@ def test_tool_selection_guidance_names_the_neighbours():
         "Not recorded: first recall again with the subject's name and the fact's key noun",
         "`list` with a tag naming the subject",
         "a row that states it answers — name it",
+        # #3240: confidence is closeness, not an answer, so a close row about
+        # another subject still means "not recorded" -- for a stated fact only, so
+        # the inference rule above keeps answering from neighbouring rows.
+        "rates how close the top hit is, not whether it answers",
+        "for a stated fact, a close row about another subject does not, even at `high`: "
+        "say it is not recorded",
         'A general statement beats single instances for "how often"',
     ],
 )

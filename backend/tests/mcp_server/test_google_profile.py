@@ -213,6 +213,21 @@ def test_every_override_still_matches_the_core_text_it_replaces():
     assert stale == []
 
 
+@pytest.mark.parametrize(
+    "clause",
+    [
+        "rates how close the top hit is, not whether it answers",
+        "for a stated fact, a close row about another subject does not, even at `high`: "
+        "say it is not recorded",
+        "decline only at `confidence.level` `none`/`low`",
+    ],
+)
+def test_google_recall_keeps_the_confidence_wording_of_the_core_text(clause):
+    """#3240: the Google copy carries the same closeness-not-answer wording."""
+    assert clause in _google()["recall"]["description"]
+    assert clause in {t["name"]: t for t in get_tool_definitions()}["recall"]["description"]
+
+
 def test_the_core_surface_is_untouched():
     core = {t["name"]: t for t in select_tool_definitions(b"profile=core")}
     full = {t["name"]: t for t in get_tool_definitions()}

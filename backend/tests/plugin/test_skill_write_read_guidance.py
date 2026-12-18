@@ -375,8 +375,9 @@ def test_recall_signals_point_at_the_time_section():
         # Before answering "not recorded", search once more by the subject.
         "first recall again with the subject's name and the fact's key noun "
         '(`search_mode="keyword"`), or `list` with a tag naming the subject; a row that '
-        'states it answers — name it. A general statement beats single instances for "how '
-        'often".',
+        "states it answers — name it; for a stated fact, a close row about another subject "
+        "does not, even at `high`: say it is not recorded. A general statement beats single "
+        'instances for "how often".',
     ],
 )
 def test_answering_rules_match_the_tool_and_both_skills(relative, rule):

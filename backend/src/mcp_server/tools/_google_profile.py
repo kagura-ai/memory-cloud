@@ -202,10 +202,11 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "recall": {
         _D: (
-            "39b7b74cbd86c032",
+            "08b6f4e230f30d97",
             "Search by meaning and keywords. Read-only here: a search changes no memory and no "
-            "association. confidence.level (high|moderate|low|none): none/low suggests an "
-            "external source; degraded=true: no semantic search. The store is the authority, "
+            "association. confidence.level (high|moderate|low|none) rates how close the top hit "
+            "is, not whether it answers: none/low suggests an external source; "
+            "degraded=true: no semantic search. The store is the authority, "
             "even over general knowledge; when rows disagree, the later observed_at (else "
             "created_at) wins.\n"
             "Every item of a kind: read every result, not only the top ones; recall once more "
@@ -224,8 +225,9 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "best-supported inference, name the memory, mark it as an inference; decline only at "
             "`confidence.level` `none`/`low`. Not recorded: first recall again with the "
             "subject's name and the fact's key noun (`search_mode=\"keyword\"`); a row that "
-            "states it answers — name it. A general statement beats single instances for "
-            '"how often".\n'
+            "states it answers — name it; for a stated fact, a close row about another "
+            "subject does not, even at `high`: say it is not recorded. A general statement "
+            'beats single instances for "how often".\n'
             "Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, "
             "date_source?, summary, summary_cut?, content?, content_truncated?, content_next_offset?, observed_at?, "
             "observed_weekday?, event_start?, event_end?, event_weekday?, superseded_by?, "
