@@ -818,6 +818,44 @@ async def test_all_records_the_mcp_writes(world: World, mark: int, principal) ->
         assert row.context_private is False
 
 
+@pytest.mark.parametrize("form", ["memory_id", "memory_ids"])
+async def test_by_id_forget_records_under_the_memorys_own_context(
+    world: World, mark: int, form: str
+) -> None:
+    """#3236: a by-id forget deletes the memory where it is, so its row is
+    the memory's workspace and context, not the context the call named. One
+    memory in O's private context P, one in W2; the call names shared A."""
+    from services.memory_service import MemoryService
+
+    _as("session", session_ref="b" * 32)
+    private = _memory(world.ws, world.ctx_p, world.owner)
+    elsewhere = _memory(world.ws2, world.ctx_w2, world.owner)
+    async with _session(world) as s:
+        s.add_all([private, elsewhere])
+        await s.commit()
+    with ExitStack() as stack:
+        _levels(stack, level="all")
+        stack.enter_context(patch("db.qdrant.delete_points_from_qdrant", AsyncMock()))
+        stack.enter_context(patch.object(MemoryService, "_delete_memory_point", new=AsyncMock()))
+        stack.enter_context(
+            patch.object(MemoryService, "_point_to_delete", new=AsyncMock(return_value=None))
+        )
+        for memory in (private, elsewhere):
+            ids = {"memory_id": str(memory.id)}
+            if form == "memory_ids":
+                ids = {"memory_ids": [str(memory.id)]}
+            body = await _mcp(
+                "forget", {"context_id": str(world.ctx_a), **ids}, world.owner, world.ws
+            )
+            assert body.get("status") == "success" and body["memory_ids"] == [str(memory.id)], body
+    rows = [r for r in await _rows(world, mark) if r.operation == "forget"]
+    assert [(r.memory_id, r.workspace_id, r.context_id, r.context_private) for r in rows] == [
+        (private.id, world.ws, world.ctx_p, True),
+        (elsewhere.id, world.ws2, world.ctx_w2, False),
+    ]
+    assert all(r.outcome == "success" and r.user_id == world.owner for r in rows)
+
+
 @pytest.mark.parametrize("principal", PEOPLE, ids=[p[0] for p in PEOPLE])
 @pytest.mark.parametrize("who", ["member", "local"])
 async def test_no_marker_in_any_row_at_all(world: World, mark: int, principal, who: str) -> None:
