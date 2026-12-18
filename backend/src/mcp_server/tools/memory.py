@@ -2044,6 +2044,26 @@ async def _edited_memory_context(db: Any, current: Any, context_id: UUID | None)
     )
 
 
+def _context_mismatch_field(
+    deleted_context_id: UUID | None, call_context_id: UUID, call_context_name: str
+) -> dict[str, Any]:
+    """Name the call's context when a by-id forget deleted a memory of another (#3235).
+
+    The call's context, passed or defaulted, does not filter a by-id forget.
+    Only for a deletion whose context is known: an unknown one is no mismatch
+    the reply can state, and a skipped id never gets the field (it must not
+    tell where a memory lives).
+    """
+    if deleted_context_id is None or deleted_context_id == call_context_id:
+        return {}
+    return {
+        "context_mismatch": {
+            "call_context_id": str(call_context_id),
+            "call_context_name": call_context_name,
+        }
+    }
+
+
 def _deleted_context(prepared: dict[UUID, tuple[UUID, datetime]], memory_uuid: UUID) -> UUID | None:
     """The context a successful by-id deletion was in, or None when the
     service did not record it: never the call's context, which a by-id forget
@@ -2150,6 +2170,9 @@ async def handle_forget(
                             **_session_response_field(),  # #2044
                             "context_id": str(target_id) if target_id else None,
                             "context_name": names.get(target_id) if target_id else None,
+                            **_context_mismatch_field(
+                                target_id, current_context.id, current_context.name
+                            ),  # #3235
                         }
                     ),
                 )
@@ -2492,6 +2515,7 @@ async def _handle_forget_many(
                     row.update(
                         context_id=str(cid) if cid else None,
                         context_name=names.get(cid) if cid else None,
+                        **_context_mismatch_field(cid, current_id, current_name),  # #3235
                     )
             # Keep the call context for no deletions. A mixed batch, or one with
             # an unknown context, has no single context.

@@ -2,7 +2,8 @@
 
 ``restore_memory(memory_id)`` brings one memory back until the purge, without
 its graph edges; ``rollback_session`` still undoes a whole session (or the
-caller's writes in a time window).
+caller's writes in a time window). #3235: the call's context does not filter
+a by-id forget.
 """
 
 from __future__ import annotations
@@ -21,6 +22,15 @@ def _core(name: str) -> str:
 
 def _google(name: str) -> str:
     return GOOGLE_PROSE[name][("description",)][1]
+
+
+def _param(name: str, param: str) -> str:
+    tool = next(t for t in get_tool_definitions() if t["name"] == name)
+    return tool["inputSchema"]["properties"][param]["description"]
+
+
+def _google_param(name: str, param: str) -> str:
+    return GOOGLE_PROSE[name][("inputSchema", "properties", param, "description")][1]
 
 
 def _maintain() -> str:
@@ -55,6 +65,16 @@ def test_the_guide_names_the_tool_its_reasons_and_rollback():
     assert "superseded" in text and "create_edge(edge_type='supersedes'" in text
     assert "rollback_session" in text and "7 days" in text and "time window" in text
     assert "a rollback does not undo a restore" in text
+
+
+def test_the_forget_texts_say_a_context_does_not_filter_ids():
+    """#3235: the call's context does not filter a by-id forget, and the
+    reply names it in context_mismatch when the memory was elsewhere."""
+    for text in (_param("forget", "context_id"), _google_param("forget", "context_id")):
+        assert "does not filter memory_id / memory_ids" in text
+    text = GUIDE_TOPICS["forget.modes"]
+    assert "context_mismatch: {call_context_id, call_context_name}" in text
+    assert "passed or defaulted" in text and "only on such deleted rows" in text
 
 
 def test_the_maintain_skill_names_the_restore():
