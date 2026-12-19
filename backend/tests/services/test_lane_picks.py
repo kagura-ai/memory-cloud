@@ -238,3 +238,96 @@ def _rev(rev_id: int, writer: str, prior: dict):
 )
 def test_declining_retype(revisions, current, declining) -> None:
     assert lane_picks.declining_retype(revisions, current) == declining
+
+
+def _writes_binding_types(node: ast.AST) -> bool:
+    """Whether a function writes a binding's ``allowed_memory_types``: builds
+    an ``AgentContextBinding`` row, assigns the attribute, or ``setattr``s a
+    field named through ``_ARRAY_FIELDS`` / the literal."""
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Call):
+            name = _name(sub)
+            if name == "AgentContextBinding" and any(
+                kw.arg == "allowed_memory_types" for kw in sub.keywords
+            ):
+                return True
+            if name in ("insert", "update") and any(
+                isinstance(a, ast.Name) and a.id == "AgentContextBinding" for a in sub.args
+            ):
+                return True
+            if name == "setattr" and len(sub.args) >= 2:
+                target = sub.args[1]
+                if isinstance(target, ast.Constant) and target.value == "allowed_memory_types":
+                    return True
+                if isinstance(target, ast.Name) and any(
+                    isinstance(n, ast.Name) and n.id == "_ARRAY_FIELDS" for n in ast.walk(node)
+                ):
+                    return True
+        if isinstance(sub, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
+            if any(
+                isinstance(t, ast.Attribute) and t.attr == "allowed_memory_types" for t in targets
+            ):
+                return True
+    return False
+
+
+def _withdraws_binding_conflicts(call: ast.Call) -> bool:
+    func = call.func
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "withdraw_binding_conflicts"
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "lane_picks"
+    )
+
+
+def test_every_binding_type_write_withdraws_the_crossing_picks() -> None:
+    """#3245: a function that writes a binding's ``allowed_memory_types``
+    (which changes what a bound agent may read) also calls
+    ``lane_picks.withdraw_binding_conflicts`` in that function, so a Sleep
+    pick never stays across a binding's type filter. The REST route and the
+    MCP tool write through ``AgentBindingService``."""
+    found: set[tuple[str, str]] = set()
+    missing: list[tuple[str, str]] = []
+    for path in sorted(SRC.rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        if rel.startswith("alembic/") or rel == "models/agent.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if not _writes_binding_types(node):
+                continue
+            key = (rel, node.name)
+            found.add(key)
+            if not any(_withdraws_binding_conflicts(c) for c in _calls(node)):
+                missing.append(key)
+    assert missing == []
+    assert found == {
+        ("services/agent_binding_service.py", "create_binding"),
+        ("services/agent_binding_service.py", "update_binding"),
+    }, sorted(found)
+
+
+async def test_a_binding_without_a_type_filter_reads_nothing() -> None:
+    from uuid import uuid4
+
+    db = _RecordingDB()
+    for allowed in (None, []):
+        result = await lane_picks.withdraw_binding_conflicts(db, uuid4(), allowed)  # type: ignore[arg-type]
+        assert result.reverted == 0
+    assert db.statements == []
+
+
+@pytest.mark.parametrize(
+    ("allowed", "needle"),
+    [
+        (["preference"], "prior_type IN ('preference')"),
+        (["fact", "note"], "prior_type NOT IN ('fact', 'note')"),
+    ],
+)
+def test_the_conflict_predicate_is_binding_conflict(allowed, needle) -> None:
+    sql = _sql(lane_picks._conflicts(frozenset(allowed)))
+    assert needle in sql

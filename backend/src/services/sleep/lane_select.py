@@ -27,11 +27,13 @@ E. write: each change in a savepoint of its own, with a guarded statement that
    repeats what it was planned on (``services.lane_picks``). Before the first
    pick the run holds the context's pick lock (``lane_picks.hold_pick_writes``)
    and reads again that the context is still private to the run's user, with
-   no live share key and the lane on (:func:`still_lane_ready`): a context
-   made shared (or given a share key) while the judge calls ran gets no pick
-   (``not_private``), and a withdrawal that starts after the lock waits for
-   this run's commit and takes the picks back (``lock_busy`` when a
-   withdrawal holds the lock).
+   no live share key and the lane on (:func:`still_lane_ready`), and reads
+   the bindings' type filters again: a context made shared (or given a share
+   key) while the judge calls ran gets no pick (``not_private``), a binding
+   whose filter a pick would cross gets none of those picks
+   (``binding_type_filter``), and a withdrawal that starts after the lock
+   waits for this run's commit and takes the picks back (``lock_busy`` when
+   a withdrawal holds the lock).
 
 Runs for the creator of a private context only (``not_owner``): in a private
 context nobody else reads another author's rows. A live share key makes the
@@ -750,15 +752,20 @@ class LaneSelectPhase(LLMSpendTracker):
         if pf.lane_ready:
             # Checked once, before the first pick ("" = the picks may be written).
             gate: str | None = None
+            # The bindings' type filters: the preflight's until the gate reads
+            # them again under the pick lock.
+            filters: Sequence[frozenset[str]] = pf.filters
             for cand in ordered:
                 if cand.decision_id is None:
                     cand.decision_id = decision_ids.get(cand.memory_id)
-                outcome = decide(cand, picker_on=pf.picker_on, filters=pf.filters, room=room)
+                outcome = decide(cand, picker_on=pf.picker_on, filters=filters, room=room)
+                if outcome == "pick" and gate is None:
+                    gate, filters = await self._pick_gate(user_id, ctx_id, filters)
+                    if not gate:
+                        outcome = decide(cand, picker_on=pf.picker_on, filters=filters, room=room)
                 if outcome != "pick":
                     reasons[outcome] = reasons.get(outcome, 0) + 1
                     continue
-                if gate is None:
-                    gate = await self._pick_gate(user_id, ctx_id)
                 if gate:
                     reasons[gate] = reasons.get(gate, 0) + 1
                     continue
@@ -1074,19 +1081,23 @@ class LaneSelectPhase(LLMSpendTracker):
             )
         return restored
 
-    async def _pick_gate(self, user_id: str, context_id: UUID) -> str:
-        """``""`` when this pass may write picks, else the reason it may not.
+    async def _pick_gate(
+        self, user_id: str, context_id: UUID, filters: Sequence[frozenset[str]]
+    ) -> tuple[str, Sequence[frozenset[str]]]:
+        """``""`` when this pass may write picks, else the reason it may not;
+        and the bindings' type filters the picks are decided on.
 
         Holds the context's pick lock (until the run commits), then reads the
-        context's state again: a privacy change that committed while the
-        judge calls ran is seen here, and one that starts later waits for
-        this run's commit and withdraws its picks.
+        context's state and the bindings' type filters again: a privacy
+        change or a binding (``lane_picks.withdraw_binding_conflicts``) that
+        committed while the judge calls ran is seen here, and one that
+        starts later waits for this run's commit and withdraws its picks.
         """
         if not await lane_picks.hold_pick_writes(self.db, context_id):
-            return REASON_LOCK_BUSY
+            return REASON_LOCK_BUSY, filters
         if not await still_lane_ready(self.db, user_id=user_id, context_id=context_id):
-            return REASON_NOT_PRIVATE
-        return ""
+            return REASON_NOT_PRIVATE, filters
+        return "", await lane_picks.binding_type_filters(self.db, context_id)
 
     async def _upsert_judgements(
         self,

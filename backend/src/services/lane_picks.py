@@ -601,6 +601,7 @@ async def withdraw(
     writer: str = REVISION_WRITER_SLEEP,
     actor_user_id: str = SLEEP_REVISION_ACTOR,
     wait: bool = False,
+    conflicting_with: frozenset[str] | None = None,
 ) -> Withdrawal:
     """Take back every Sleep-managed pick (and open question) of a context.
 
@@ -641,7 +642,10 @@ async def withdraw(
     pass would record it. Open questions become ``withdrawn``. A relayed yes
     is left (and counted ``kept``) when ``include_relayed`` is false.
     ``writer`` / ``actor_user_id`` name who the revisions are by (the revert
-    route: the person, writer ``api``).
+    route: the person, writer ``api``). With ``conflicting_with`` (a
+    binding's type filter, :func:`withdraw_binding_conflicts`) only the
+    Sleep-managed rows that filter answers differently for, for their old
+    type and for ``fact``, are taken; open questions stay.
 
     Raises:
         LockBusyError: a Sleep run (or another withdrawal) held the lock or
@@ -651,7 +655,9 @@ async def withdraw(
     from services.sleep_jobs_policy import jobs_enabled
 
     result = Withdrawal()
-    wanted = or_(sleep_managed(), SleepLaneDecision.state == STATE_ASKED)
+    wanted: ColumnElement[bool] = or_(sleep_managed(), SleepLaneDecision.state == STATE_ASKED)
+    if conflicting_with is not None:
+        wanted = and_(sleep_managed(), _conflicts(conflicting_with))
     if not jobs_enabled():
         held = await db.scalar(
             select(exists().where(SleepLaneDecision.context_id == context_id, wanted))
@@ -740,6 +746,49 @@ async def withdraw(
 # How many ledger ids one :func:`mark` statement names: far below the
 # driver's bind parameter limit (32,767).
 MARK_CHUNK = 1000
+
+
+def _conflicts(allowed: frozenset[str]) -> ColumnElement[bool]:
+    """:func:`binding_conflict` for one filter, on the ledger's ``prior_type``:
+    the filter answers differently for the old type and for ``fact``."""
+    if USER_FACTS_TYPE in allowed:
+        return or_(
+            SleepLaneDecision.prior_type.is_(None),
+            SleepLaneDecision.prior_type.not_in(sorted(allowed)),
+        )
+    return SleepLaneDecision.prior_type.in_(sorted(allowed))
+
+
+async def withdraw_binding_conflicts(
+    db: AsyncSession, context_id: UUID, allowed_memory_types: Iterable[str] | None
+) -> Withdrawal:
+    """Take back the Sleep-managed picks of ``context_id`` that a binding's
+    new type filter answers differently for (:func:`binding_conflict`): a
+    pick never changes what a bound agent may read (#3245).
+
+    Called in the transaction that writes a binding's ``allowed_memory_types``
+    (``AgentBindingService.create_binding`` / ``update_binding``), after the
+    row is written. No filter (``None``), or one that allows neither the old
+    type of any pick nor ``fact`` (``[]``): nothing can conflict, no
+    statement. Otherwise :func:`withdraw` with ``cause`` ``binding_filter``:
+    with the deployment switch off one indexed read of the ledger and no lock
+    when no pick conflicts; with it on the pick lock and the rows are waited
+    for at most :data:`LANE_LOCK_TIMEOUT` (the binding writers hold no
+    workspace row), then 409 with ``Retry-After``. A Sleep run that already
+    holds the pick lock re-reads the bindings before its first pick
+    (``lane_select``'s pick gate), so a binding committed meanwhile is seen.
+
+    Raises:
+        LockBusyError: a Sleep run of the context held the lock or the rows.
+    """
+    if allowed_memory_types is None:
+        return Withdrawal()
+    allowed = frozenset(allowed_memory_types)
+    if not allowed:
+        return Withdrawal()
+    return await withdraw(
+        db, context_id, cause=CAUSE_BINDING_FILTER, wait=True, conflicting_with=allowed
+    )
 
 
 async def mark(

@@ -1327,6 +1327,8 @@ Agents are workspace-scoped registry resources, not principals. Registry and bin
 | `DELETE /api/v1/agents/{agent_id}/bindings/{binding_id}` | Remove a binding |
 | `POST /api/v1/agents/{agent_id}/bootstrap` | Compose context info, pinned, optional trusted recall, upcoming, and state for session start |
 
+A binding created or updated with an `allowed_memory_types` that answers differently for a Sleep lane pick's old type and for `fact` takes that pick back in the same request ([#3245](https://github.com/kagura-ai/memory-cloud/issues/3245), [Sleep Maintenance](sleep-maintenance.md)); while a Sleep run of the context holds such picks uncommitted it answers `409` (`RES-002`) with `Retry-After` and writes nothing.
+
 Owner-provisioned member keys are minted through `POST /api/v1/workspaces/{workspace_id}/members/{user_id}/credentials/api-keys`; supplying `agent_id` attaches the registered agent. Such a key is issued by the owner, not by the member: it acts as the member but never reaches the member's private contexts (in `shadow` and `enforce` mode alike; a binding to one grants nothing), creates no context, mints no keys and manages nothing in the workspace. The member's credential list marks it `issued_by_other: true`. Agent-bound keys for `suspended` or `retired` agents fail verification. In `enforce` mode, requests to unbound contexts use the same not-found shape as inaccessible contexts.
 
 For registered ranking evaluations, the optional `recall_evaluation` object accepts a

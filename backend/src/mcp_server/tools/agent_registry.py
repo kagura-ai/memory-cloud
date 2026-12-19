@@ -412,7 +412,12 @@ async def handle_bind_agent_context(
         AgentBindingService,
     )
     from services.agent_registry_service import add_agent_audit_row
-    from utils.exceptions import ConflictError, NotFoundException, ValidationError
+    from utils.exceptions import (
+        ConflictError,
+        LockBusyError,
+        NotFoundException,
+        ValidationError,
+    )
 
     async for db in get_db():
         agent, err = await _resolve_agent_for_binding_op(db, user_id, workspace_id, args)
@@ -436,6 +441,10 @@ async def handle_bind_agent_context(
             return _error_response(
                 "context_not_found", "Context not found in the agent's workspace."
             )
+        except LockBusyError:
+            # #3245: a Sleep run holds the lane picks the filter takes back:
+            # the standard busy refusal (retryable), not a binding conflict.
+            raise
         except ConflictError as e:
             return _error_response("binding_conflict", e.message)
 
@@ -517,7 +526,7 @@ async def handle_update_agent_binding(
         AgentBindingService,
     )
     from services.agent_registry_service import add_agent_audit_row
-    from utils.exceptions import ConflictError, ValidationError
+    from utils.exceptions import ConflictError, LockBusyError, ValidationError
 
     async for db in get_db():
         agent, err = await _resolve_agent_for_binding_op(db, user_id, workspace_id, args)
@@ -532,6 +541,10 @@ async def handle_update_agent_binding(
             changes = await service.update_binding(binding, updates)
         except ValidationError as e:
             return _error_response("validation_error", e.message)
+        except LockBusyError:
+            # #3245: a Sleep run holds the lane picks the filter takes back:
+            # the standard busy refusal (retryable), not a binding conflict.
+            raise
         except ConflictError as e:
             return _error_response("binding_conflict", e.message)
 

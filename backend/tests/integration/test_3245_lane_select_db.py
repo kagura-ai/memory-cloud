@@ -1837,3 +1837,175 @@ async def test_a_pick_is_not_a_change_and_carries_no_admins_session(world: TurnW
             until=None,
         )
         assert sleeps.changes == []
+
+
+# ------------------------------------------------- binding writers (#3245)
+
+
+async def _agent(world: TurnWorld, ws: UUID, owner: str) -> UUID:
+    from models.agent import Agent
+
+    async with world.maker() as db:
+        agent = Agent(
+            id=uuid4(),
+            workspace_id=ws,
+            name=f"agent-{uuid4().hex[:6]}",
+            owner_user_id=owner,
+            status="active",
+            enforcement_mode="enforce",
+        )
+        db.add(agent)
+        await db.commit()
+        return agent.id
+
+
+async def _bind(
+    world: TurnWorld, agent_id: UUID, ctx: UUID, owner: str, types: list[str] | None
+) -> UUID:
+    """``AgentBindingService.create_binding`` (what the REST route and the
+    MCP tool call), committed."""
+    from models.agent import Agent
+    from services.agent_binding_service import AgentBindingService
+
+    async with world.maker() as db:
+        agent = await db.get(Agent, agent_id)
+        assert agent is not None
+        binding = await AgentBindingService(db).create_binding(
+            agent=agent, context_id=ctx, created_by=owner, allowed_memory_types=types
+        )
+        await db.commit()
+        return binding.id
+
+
+async def _rebind(world: TurnWorld, binding_id: UUID, types: list[str] | None) -> None:
+    from models.agent import AgentContextBinding
+    from services.agent_binding_service import AgentBindingService
+
+    async with world.maker() as db:
+        binding = await db.get(AgentContextBinding, binding_id)
+        assert binding is not None
+        await AgentBindingService(db).update_binding(binding, {"allowed_memory_types": types})
+        await db.commit()
+
+
+async def test_a_binding_created_with_a_crossing_filter_takes_the_pick_back(
+    world: TurnWorld,
+) -> None:
+    """A binding whose type filter answers differently for a pick's old type
+    and for ``fact`` takes the pick back in its own transaction (it used to
+    wait for the next Sleep pass, or for good when no pass came); a filter
+    that answers the same for both leaves the pick."""
+    owner, ws, ctx = await _setup(world)
+    picked = await _row(world, ctx, "Picked before the create")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Picked before the create": 0.9}))
+    assert (await _types(world, [picked]))[picked] == ("fact", 2)
+
+    await _bind(world, await _agent(world, ws, owner), ctx, owner, ["preference", "fact"])
+    assert (await _types(world, [picked]))[picked] == ("fact", 2)
+    assert (await _ledger(world, ctx))[picked] == "picked"
+
+    await _bind(world, await _agent(world, ws, owner), ctx, owner, ["preference"])
+    assert (await _types(world, [picked]))[picked] == ("preference", 3)
+    assert (await _ledger(world, ctx))[picked] == "withdrawn"
+
+
+async def test_a_binding_updated_to_a_crossing_filter_takes_the_pick_back(
+    world: TurnWorld,
+) -> None:
+    owner, ws, ctx = await _setup(world)
+    picked = await _row(world, ctx, "Picked before the update")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Picked before the update": 0.9}))
+    binding = await _bind(world, await _agent(world, ws, owner), ctx, owner, None)
+    assert (await _ledger(world, ctx))[picked] == "picked"
+
+    # ``fact`` allowed, ``preference`` not: the pick made the row readable.
+    await _rebind(world, binding, ["fact", "decision"])
+    assert (await _types(world, [picked]))[picked] == ("preference", 3)
+    assert (await _ledger(world, ctx))[picked] == "withdrawn"
+    async with world.maker() as db:
+        status = await db.scalar(select(Memory.embedding_status).where(Memory.id == picked))
+    assert status == "pending"  # re-queued: the upsert rewrites the payload
+
+
+async def test_a_binding_committed_while_the_judge_ran_blocks_the_pick(
+    world: TurnWorld,
+) -> None:
+    """The filters a run uses were read at preflight; one committed during
+    the judge calls is read again under the pick lock and the pick that
+    would cross it is not written (``binding_type_filter``)."""
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Judged during the binding")
+    agent_id = await _agent(world, ws, owner)
+
+    class _BindingJudge(FakeJudge):
+        async def complete_json(self, **kw: Any) -> LLMResponse:
+            await _bind(world, agent_id, ctx, owner, ["preference"])
+            return await super().complete_json(**kw)
+
+    with _vector_store():
+        report = await _run(
+            world, owner, ws, ctx, _BindingJudge({"Judged during the binding": 0.95})
+        )
+    assert await _actions(world, report.id) == []
+    assert (await _types(world, [mem]))[mem] == ("preference", 1)
+    assert (await _ledger(world, ctx))[mem] == "judged"
+    assert _blob(report)["details"]["no_action_reasons"] == {"binding_type_filter": 1}
+
+
+async def test_a_binding_behind_a_picking_run_answers_busy(world: TurnWorld, monkeypatch) -> None:
+    """A run that picked holds the pick lock until its commit: a binding
+    whose filter would take its picks back waits at most
+    ``LANE_LOCK_TIMEOUT`` and answers ``LockBusyError`` (409 with
+    ``Retry-After``); nothing is written."""
+    from models.agent import AgentContextBinding
+    from services import lane_picks
+    from utils.exceptions import LockBusyError
+
+    monkeypatch.setattr(lane_picks, "LANE_LOCK_TIMEOUT", "200ms")
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Picked and bound")
+    agent_id = await _agent(world, ws, owner)
+    with _vector_store():
+        async with _open_run(world, owner, ws, ctx, FakeJudge({"Picked and bound": 0.95})) as run:
+            started = time.monotonic()
+            with pytest.raises(LockBusyError):
+                await _bind(world, agent_id, ctx, owner, ["preference"])
+            assert time.monotonic() - started < 3
+            await run.commit()
+    assert (await _types(world, [mem]))[mem][0] == "fact"
+    async with world.maker() as db:
+        bindings = await db.scalar(
+            select(func.count())
+            .select_from(AgentContextBinding)
+            .where(AgentContextBinding.context_id == ctx)
+        )
+    assert bindings == 0
+
+
+async def test_a_binding_write_with_the_switch_off_reads_the_ledger_once(
+    world: TurnWorld, monkeypatch
+) -> None:
+    """Deployment switch off, no pick: a binding with a type filter adds one
+    indexed read of the ledger and no lock; one without a filter adds
+    nothing."""
+    from config.settings import get_settings
+    from models.agent import Agent
+    from services.agent_binding_service import AgentBindingService
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", False)
+    owner, ws, ctx = await _setup(world)
+    for types, expected in ((["preference"], 1), (None, 0)):
+        agent_id = await _agent(world, ws, owner)
+        async with world.maker() as db:
+            agent = await db.get(Agent, agent_id)
+            assert agent is not None
+            with _statements(db) as sent:
+                await AgentBindingService(db).create_binding(
+                    agent=agent, context_id=ctx, created_by=owner, allowed_memory_types=types
+                )
+            await db.rollback()
+        lane = [s for s in sent if "sleep_lane_decisions" in s or "advisory" in s]
+        assert len(lane) == expected, sent
+        assert all("FOR UPDATE" not in s and "lock_timeout" not in s for s in lane)
