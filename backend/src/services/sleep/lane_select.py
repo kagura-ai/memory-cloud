@@ -24,7 +24,10 @@ C. judge: one model call per :data:`LANE_BATCH` candidates, the summary and
    read again (:func:`pick_gate_reason`, no lock): a switch turned off, a
    share key or a lost write access since the preflight sends no further
    batch; and only rows still pickable in the context are sent (a row
-   forgotten since the fetch is left out, ``memory_gone``);
+   forgotten since the fetch is left out, ``memory_gone``). A judge call
+   that raises, or answers nothing usable for some rows, is followed by one
+   call per row left without a verdict while calls remain (see *A judge call
+   that fails* below);
 D. when every judge call of the run raised (the earlier phases' and this
    phase's), the run grades ``failed`` and ``rollback_sleep_run`` would not
    take it: no pick is written (``run_failed``). The rest of step E is
@@ -57,6 +60,19 @@ E. write: first the memory rows of the write set (the evictions and the
    the lock waits for this run's commit and takes the picks back
    (``lock_busy`` when a withdrawal holds the lock).
 
+A judge call that fails. A row whose batch call raised, or got no usable
+answer for it, is sent again alone in the same pass, one row per call,
+while the phase has calls left (each attempt counts against the calls the
+phase had at its start, a call that raised included). A row that fails
+alone gets a real verdict that ends the retries: ``judged``, ``p`` 0,
+``unclear``, with the prompt version and the model stored (counted under
+``judge_failed``), so it is not judged again until its text changes. Rows
+left when the calls run out keep the no-verdict mark (:func:`_no_verdict`);
+the next pass fetches them first and sends each alone, never batched with
+untried rows, so one bad row fails at most one batch. In a pass where every
+judge call of the run raised (the provider is down, not the row), a row
+that failed alone keeps the no-verdict mark too (``no_verdict``).
+
 Runs for the creator of a private context only (``not_owner``): in a private
 context nobody else reads another author's rows. A live share key makes the
 context not private here (``sleep_jobs_policy.lane_private``): its holder
@@ -69,6 +85,7 @@ from __future__ import annotations
 import hashlib
 import random
 import string
+from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -131,6 +148,13 @@ REASON_DEFERRED = "deferred"
 # A judged memory (or its context) hard-deleted before its ledger row was
 # written: skipped (``_upsert_judgements``).
 REASON_MEMORY_GONE = "memory_gone"
+# A row whose judge call failed when it was sent alone: stored as a verdict
+# (``p`` 0, ``unclear``) that ends its retries.
+REASON_JUDGE_FAILED = "judge_failed"
+# A row left with no verdict in a pass where every judge call of the run
+# raised: tried again, alone, by the next pass.
+REASON_NO_VERDICT = "no_verdict"
+REASON_NOT_JUDGED_BUDGET = "not_judged_budget"
 
 _REASONS = frozenset(LANE_DECISION_REASONS)
 
@@ -204,8 +228,8 @@ def _no_verdict(d: Any = SleepLaneDecision) -> Any:
     """A ``judged`` ledger row with no verdict: its judge call raised or the
     model gave no valid answer for it (``prompt_version`` NULL; a verdict
     always stores :data:`LANE_PROMPT_VERSION`). ``p`` 0 and ``unclear`` are
-    placeholders: never picked (:func:`decide`), and fetched again after
-    every row that was never tried (:meth:`LaneSelectPhase._candidates`)."""
+    placeholders: never picked (:func:`decide`); fetched again first and
+    sent alone (:meth:`LaneSelectPhase._candidates`, :func:`plan_calls`)."""
     return and_(d.state == lane_picks.STATE_JUDGED, d.prompt_version.is_(None))
 
 
@@ -664,6 +688,20 @@ class Candidate:
     p: float
     reason: str
     decision_id: UUID | None = None
+    # Tried before with no verdict (:func:`_no_verdict`, same text): sent alone.
+    tried: bool = False
+
+
+def plan_calls(candidates: Sequence[Candidate], calls: int) -> list[list[Candidate]]:
+    """The judge calls for ``candidates``, at most ``calls`` of them: a row
+    tried before with no verdict alone (one call each, first), the untried
+    rows by :data:`LANE_BATCH` in fetch order. A row tried before never
+    shares a call with an untried one, so one row whose batch always fails
+    fails at most one batch."""
+    units: list[list[Candidate]] = [[c] for c in candidates if c.tried]
+    fresh = [c for c in candidates if not c.tried]
+    units.extend(fresh[i : i + LANE_BATCH] for i in range(0, len(fresh), LANE_BATCH))
+    return units[: max(0, calls)]
 
 
 @dataclass
@@ -830,6 +868,11 @@ class LaneSelectPhase(LLMSpendTracker):
         # B. Plan.
         plan = plan_reconcile(ledger, lane_ready=pf.lane_ready, filters=pf.filters, now=now)
         candidates: list[Candidate] = []
+        units: list[list[Candidate]] = []
+        # Every judge call the phase may make, one that raised included: a
+        # retry of a failed batch never makes the phase call more often than
+        # the calls it had at its start.
+        calls_left = 0
         stored: list[Candidate] = []
         over: list[Eviction] = []
         already_marked = 0
@@ -849,32 +892,41 @@ class LaneSelectPhase(LLMSpendTracker):
             if pf.needs_model and not prior_failed:
                 calls_left = max(0, budget.max_llm_calls - budget.llm_calls_used)
                 limit = max(0, min(budget.max_memories, calls_left * LANE_BATCH))
-                candidates = await self._candidates(
+                fetched = await self._candidates(
                     user_id, ws_id, ctx_id, pf.mark_authors, limit=limit + 1
                 )
-                more_due = len(candidates) > limit
-                candidates = candidates[:limit]
+                units = plan_calls(fetched[:limit], calls_left)
+                candidates = [c for unit in units for c in unit]
+                more_due = len(fetched) > len(candidates)
             if pf.mark_authors is not None and pf.picker_on:
                 already_marked = await self._marked_count(user_id, ws_id, ctx_id)
 
         # C. Judge.
         judged: list[Candidate] = []
-        # Tried with no verdict (the call raised, or no valid answer for the
-        # row): stored as such, so the next pass fetches the untried rows
-        # first and a batch that always fails cannot starve them.
+        # Tried with no verdict this pass (a call raised, or no valid answer
+        # for the row) and not resolved: stored as such, so the next pass
+        # sends each alone first.
         unanswered: list[Candidate] = []
-        for start in range(0, len(candidates), LANE_BATCH):
-            batch = candidates[start : start + LANE_BATCH]
-            if not budget.can_afford(llm_calls=1):
-                reasons["not_judged_budget"] = len(candidates) - start
-                break
-            # The context as committed now, before any text leaves: the
-            # preflight is minutes old by the later batches, and a switch
-            # turned off, a share key or a lost write access since then
-            # stops the judging (no model call, no judged row).
-            refused = await pick_gate_reason(self.db, user_id=user_id, context_id=ctx_id)
+        # Failed when sent alone: a verdict that ends the retries (step E).
+        failed_alone: list[Candidate] = []
+        # (rows, retried): a retry is a row this pass tried already.
+        queue: deque[tuple[list[Candidate], bool]] = deque((unit, False) for unit in units)
+        while queue:
+            batch, retried = queue.popleft()
+            refused = ""
+            if calls_left <= 0 or not budget.can_afford(llm_calls=1):
+                refused = REASON_NOT_JUDGED_BUDGET
+            else:
+                # The context as committed now, before any text leaves: the
+                # preflight is minutes old by the later calls, and a switch
+                # turned off, a share key or a lost write access since then
+                # stops the judging (no model call, no judged row).
+                refused = await pick_gate_reason(self.db, user_id=user_id, context_id=ctx_id)
             if refused:
-                reasons[refused] = reasons.get(refused, 0) + len(candidates) - start
+                for rows, was_retried in [(batch, retried), *queue]:
+                    reasons[refused] = reasons.get(refused, 0) + len(rows)
+                    if was_retried:
+                        unanswered.extend(rows)
                 break
             # Only the rows still pickable here (a row forgotten, moved or
             # pinned since the fetch is never sent).
@@ -886,22 +938,26 @@ class LaneSelectPhase(LLMSpendTracker):
                 batch = [c for c in batch if c.memory_id in texts]
                 if not batch:
                     continue
+            calls_left -= 1
             failures_before = self._llm_failures
             verdicts = await self._judge(
                 batch, texts, user_id, context_id, workspace_id, budget, config
             )
-            if self._llm_failures > failures_before:
-                reasons["judge_failed"] = reasons.get("judge_failed", 0) + len(batch)
-                unanswered.extend(batch)
-                continue
+            raised = self._llm_failures > failures_before
+            missed: list[Candidate] = []
             for cand in batch:
-                verdict = verdicts.get(cand.memory_id)
+                verdict = None if raised else verdicts.get(cand.memory_id)
                 if verdict is None:
-                    reasons["no_answer"] = reasons.get("no_answer", 0) + 1
-                    unanswered.append(cand)
+                    missed.append(cand)
                     continue
                 cand.p, cand.reason = verdict
                 judged.append(cand)
+            if len(batch) == 1:
+                failed_alone.extend(missed)
+            else:
+                # Each row without a verdict again, alone, before the next
+                # batch: one bad row does not take its batch-mates with it.
+                queue.extendleft(([c], True) for c in reversed(missed))
 
         result.llm_calls_used = budget.llm_calls_used - calls_before
         self.record_spend(result)
@@ -911,6 +967,15 @@ class LaneSelectPhase(LLMSpendTracker):
         failures = self.prior_tally[0] + self._llm_failures
         successes = self.prior_tally[1] + sum(b.calls for b in result.llm_breakdown)
         run_failed = failures > 0 and successes == 0
+        if run_failed:
+            # The provider failed, not the row: tried again next pass.
+            reasons[REASON_NO_VERDICT] = len(failed_alone)
+            unanswered.extend(failed_alone)
+            failed_alone = []
+        else:
+            reasons[REASON_JUDGE_FAILED] = len(failed_alone)
+            for cand in failed_alone:
+                cand.p, cand.reason = 0.0, "unclear"
 
         # E. Write.
         counts = dict.fromkeys(("judged", "picked", "asked", "evicted"), 0)
@@ -948,8 +1013,10 @@ class LaneSelectPhase(LLMSpendTracker):
         decision_ids = await self._upsert_judgements(
             judged, ws_id, ctx_id, config, report_id, now, reasons, gone
         )
-        # Counted once already (``judge_failed`` / ``no_answer``): a row gone
-        # since is not counted again.
+        # Counted once already: a row gone since is not counted again.
+        await self._upsert_judgements(
+            failed_alone, ws_id, ctx_id, config, report_id, now, {}, set()
+        )
         await self._upsert_judgements(
             unanswered, ws_id, ctx_id, config, report_id, now, {}, set(), verdict=False
         )
@@ -1002,7 +1069,7 @@ class LaneSelectPhase(LLMSpendTracker):
             **phase_outcome(
                 len(candidates),
                 reasons,
-                budget_cut=more_due or reasons.get("not_judged_budget", 0) > 0,
+                budget_cut=more_due or reasons.get(REASON_NOT_JUDGED_BUDGET, 0) > 0,
             ),
             **counts,
             "expired": plan.expired,
@@ -1176,10 +1243,12 @@ class LaneSelectPhase(LLMSpendTracker):
     ) -> list[Candidate]:
         if limit <= 0:
             return []
-        # A row tried before with no verdict (same text) comes after every
-        # untried one, the longest-untried first: a batch whose judge call
-        # always fails cannot keep the head of the queue run after run.
-        # Aliased: the candidate conditions' EXISTS reads the ledger too.
+        # A row tried before with no verdict (same text) comes first, the
+        # longest-waiting first, and is sent alone (:func:`plan_calls`): it
+        # ends with a verdict, or one of failing alone, so it cannot keep
+        # the head of the queue run after run, and never fails a batch of
+        # untried rows. Aliased: the candidate conditions' EXISTS reads the
+        # ledger too.
         tried_row = aliased(SleepLaneDecision)
         tried = and_(_no_verdict(tried_row), tried_row.text_digest == Memory.embedded_text_digest)
         rows = await self.db.execute(
@@ -1190,11 +1259,12 @@ class LaneSelectPhase(LLMSpendTracker):
                 Memory.embedded_text_digest,
                 func.length(func.coalesce(Memory.summary, "")).label("summary_len"),
                 func.length(func.coalesce(Memory.content, "")).label("content_len"),
+                case((tried, True), else_=False).label("tried"),
             )
             .outerjoin(tried_row, tried_row.memory_id == Memory.id)
             .where(*_candidate_conditions(user_id, workspace_id, context_id, mark_authors))
             .order_by(
-                case((tried, 1), else_=0),
+                case((tried, 0), else_=1),
                 case((tried, tried_row.judged_at)).asc().nulls_first(),
                 (Memory.access_count + Memory.reference_count).desc(),
                 Memory.created_at.asc(),
@@ -1211,6 +1281,7 @@ class LaneSelectPhase(LLMSpendTracker):
                 chars=row_chars(r.summary_len, r.content_len),
                 p=0.0,
                 reason="unclear",
+                tried=bool(r.tried),
             )
             for r in rows.all()
         ]

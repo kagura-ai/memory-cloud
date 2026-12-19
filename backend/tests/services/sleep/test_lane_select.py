@@ -708,7 +708,113 @@ async def test_spend_is_carried_and_no_pick_written_when_every_call_raises() -> 
         result = await phase.execute(
             _config(), "u1", str(uuid4()), str(uuid4()), SleepBudget(max_llm_calls=5)
         )
-    assert result.llm_call_failures == 2 and result.details["run_failed"] is True
+    # The batch of ten, then its rows alone until the five calls are spent
+    # (a call that raised counts): the batch of two is never sent.
+    assert result.llm_call_failures == 5 and result.details["run_failed"] is True
     phase._pick.assert_not_awaited()
-    # Two batches of ten were tried, in the order they were fetched.
-    assert llm.complete_json.await_count == 2
+    assert llm.complete_json.await_count == 5
+    sizes = [c.kwargs["prompt"].count("    summary:") for c in llm.complete_json.await_args_list]
+    assert sizes == [10, 1, 1, 1, 1]
+    # Every row of the batch keeps the no-verdict mark: the provider failed.
+    (call,) = [
+        c for c in phase._upsert_judgements.await_args_list if c.kwargs.get("verdict") is False
+    ]
+    assert [c.memory_id for c in call.args[0]] == [c.memory_id for c in cands[4:10]] + [
+        c.memory_id for c in cands[:4]
+    ]
+    assert result.details["no_action_reasons"] == {"not_judged_budget": 8, "no_verdict": 4}
+
+
+def test_plan_calls_sends_a_row_tried_before_alone_and_first() -> None:
+    """Round 8 Q2: a row tried before with no verdict gets a call of its
+    own, before the untried rows' batches; at most ``calls`` calls."""
+    fresh = [_cand(0.0) for _ in range(12)]
+    tried = [replace(_cand(0.0), tried=True) for _ in range(2)]
+    units = ls.plan_calls([*tried, *fresh], 10)
+    assert units == [[tried[0]], [tried[1]], fresh[:10], fresh[10:]]
+    assert ls.plan_calls([*tried, *fresh], 3) == [[tried[0]], [tried[1]], fresh[:10]]
+    assert ls.plan_calls(fresh, 0) == []
+
+
+def _poison_llm(poison: ls.Candidate, *, answer_p: float = 0.1) -> MagicMock:
+    """A model that raises on any prompt holding ``poison``'s text and
+    answers every label of the others."""
+    import re
+
+    from services.llm_service import LLMResponse
+
+    async def _complete(*, prompt: str, **_kw):
+        if f"text of {poison.memory_id}" in prompt:
+            raise RuntimeError("this row always fails")
+        labels = re.findall(r"^\[([A-Z])\]$", prompt, flags=re.M)
+        return LLMResponse(
+            parsed={
+                "judgements": [{"label": x, "p": answer_p, "reason": "preference"} for x in labels]
+            },
+            total_tokens=1,
+            input_tokens=1,
+            output_tokens=0,
+            cached_input_tokens=0,
+            provider="openai",
+            model="m",
+        )
+
+    llm = MagicMock()
+    llm.complete_json = AsyncMock(side_effect=_complete)
+    return llm
+
+
+async def _run_poisoned(calls: int) -> tuple[ls.LaneSelectPhase, list, MagicMock, dict]:
+    from services.sleep.reporter import SleepBudget
+
+    cands = [_cand(0.0) for _ in range(10)]
+    poison = cands[0]
+    llm = _poison_llm(poison)
+    phase = _failing_phase(llm, _pf(rows=0))
+    phase._ledger_rows = AsyncMock(return_value=[])  # type: ignore[method-assign]
+    phase._candidates = AsyncMock(return_value=cands)  # type: ignore[method-assign]
+    phase._texts = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda batch, *_a: {c.memory_id: (f"text of {c.memory_id}", "c") for c in batch}
+    )
+    with (
+        patch.object(ls, "pick_gate_reason", AsyncMock(return_value="")),
+        patch.object(ls.lane_picks, "lock_memories", AsyncMock()),
+    ):
+        result = await phase.execute(
+            _config(), "u1", str(uuid4()), str(uuid4()), SleepBudget(max_llm_calls=calls)
+        )
+    stored: dict = {}
+    for c in phase._upsert_judgements.await_args_list:
+        for cand in c.args[0]:
+            stored[cand.memory_id] = (c.kwargs.get("verdict", True), cand.p, cand.reason)
+    return phase, cands, llm, {"result": result, "stored": stored}
+
+
+@pytest.mark.asyncio
+async def test_one_poisonous_row_does_not_take_its_batch_down() -> None:
+    """Round 8 Q2: a batch of ten whose call raises because of one row. Its
+    rows are sent again alone: the nine others get their verdicts, the bad
+    row a verdict of failing alone (``p`` 0, ``unclear``, stored with the
+    prompt version) that ends its retries."""
+    phase, cands, llm, out = await _run_poisoned(calls=20)
+    assert llm.complete_json.await_count == 11
+    stored = out["stored"]
+    assert stored[cands[0].memory_id] == (True, 0.0, "unclear")
+    assert all(stored[c.memory_id] == (True, 0.1, "preference") for c in cands[1:])
+    details = out["result"].details
+    assert details["no_action_reasons"]["judge_failed"] == 1
+    assert "run_failed" not in details and details["judged"] == 9
+
+
+@pytest.mark.asyncio
+async def test_retries_stop_at_the_calls_left() -> None:
+    """Round 8 Q2: four calls: the batch and three rows alone. The seven rows
+    left keep the no-verdict mark (the next pass sends them alone first)."""
+    phase, cands, llm, out = await _run_poisoned(calls=4)
+    assert llm.complete_json.await_count == 4
+    stored = out["stored"]
+    assert stored[cands[0].memory_id] == (True, 0.0, "unclear")
+    assert [stored[c.memory_id][0] for c in cands[1:3]] == [True, True]
+    assert {stored[c.memory_id][0] for c in cands[3:]} == {False}
+    reasons = out["result"].details["no_action_reasons"]
+    assert reasons["not_judged_budget"] == 7 and reasons["judge_failed"] == 1

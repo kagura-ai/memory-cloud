@@ -2904,46 +2904,98 @@ async def test_a_pick_drops_its_related_index_rows_for_a_later_rebuild(
         assert current(row, source, target)
 
 
-async def test_a_batch_whose_judge_call_fails_does_not_block_the_next_batch(
-    world: TurnWorld,
-) -> None:
-    """Round 5 L2: the most used rows' batch always fails. Its rows are
-    stored as tried without a verdict, so the next pass (one call) judges the
-    untried rows instead of the same failing batch."""
-    owner, ws, ctx = await _setup(world)
-    poison = [await _row(world, ctx, f"Poison row {i}", access_count=50) for i in range(10)]
-    first = [await _row(world, ctx, f"First plain row {i}", access_count=20) for i in range(10)]
-    later = [await _row(world, ctx, f"Later plain row {i}", access_count=0) for i in range(10)]
+class _PoisonJudge(FakeJudge):
+    """Raises on any prompt that holds a "Poison row"."""
 
-    class _PoisonJudge(FakeJudge):
-        async def complete_json(self, *, prompt: str, system_prompt: str, **kw: Any) -> Any:
-            if "Poison row" in prompt:
-                self.prompts.append(prompt)
-                raise RuntimeError("this batch always fails")
-            return await super().complete_json(prompt=prompt, system_prompt=system_prompt, **kw)
+    async def complete_json(self, *, prompt: str, system_prompt: str, **kw: Any) -> Any:
+        if "Poison row" in prompt:
+            self.prompts.append(prompt)
+            raise RuntimeError("this row always fails")
+        return await super().complete_json(prompt=prompt, system_prompt=system_prompt, **kw)
 
-    with _vector_store():
-        await _run(world, owner, ws, ctx, _PoisonJudge({}), calls=2)
+
+def _labels(prompt: str) -> list[str]:
+    return re.findall(
+        r"^\[[A-Z]\]\n    summary:\n\[BEGIN UNTRUSTED MEMORY CONTENT\]\n(.*)$", prompt, flags=re.M
+    )
+
+
+async def _decisions(world: TurnWorld, ctx: UUID) -> dict[UUID, tuple[Any, ...]]:
     async with world.maker() as db:
-        rows = {
-            r.memory_id: (r.state, r.prompt_version, r.judge_model)
+        return {
+            r.memory_id: (r.state, r.p, r.reason, r.prompt_version, r.judge_model)
             for r in (
                 await db.execute(
                     select(SleepLaneDecision).where(SleepLaneDecision.context_id == ctx)
                 )
             ).scalars()
         }
-    assert {rows[m] for m in poison} == {("judged", None, None)}
-    assert {rows[m][:2] for m in first} == {("judged", 1)}
-    assert not set(later) & set(rows)
+
+
+async def test_one_poisonous_row_does_not_fail_its_batch_mates(world: TurnWorld) -> None:
+    """Round 8 Q2: a batch of ten whose call raises because of one row. The
+    rows are sent again alone in the same pass: the nine others get real
+    verdicts; the bad row fails alone and is stored as a verdict (``p`` 0,
+    ``unclear``, with the prompt version) that is not fetched again."""
+    owner, ws, ctx = await _setup(world)
+    poison = await _row(world, ctx, "Poison row", access_count=50)
+    plain = [await _row(world, ctx, f"Plain row {i}", access_count=10) for i in range(9)]
 
     judge = _PoisonJudge({})
     with _vector_store():
-        report = await _run(world, owner, ws, ctx, judge, calls=1)
-    assert report.status == "completed", report.error_message
-    assert len(judge.prompts) == 1 and "Poison row" not in judge.prompts[0]
-    ledger = await _ledger(world, ctx)
-    assert all(ledger.get(m) == "judged" for m in later)
+        report = await _run(world, owner, ws, ctx, judge, calls=20)
+    assert report.status in ("completed", "degraded"), report.error_message
+    assert [len(_labels(p)) for p in judge.prompts] == [10, *[1] * 10]
+    rows = await _decisions(world, ctx)
+    assert rows[poison] == ("judged", 0.0, "unclear", 1, "gpt-5-nano")
+    assert {rows[m] for m in plain} == {("judged", 0.1, "preference", 1, "gpt-5-nano")}
+    details = _blob(report)["details"]
+    assert details["no_action_reasons"]["judge_failed"] == 1 and details["judged"] == 9
+
+    again = _PoisonJudge({})
+    with _vector_store():
+        await _run(world, owner, ws, ctx, again, calls=20)
+    assert again.prompts == []
+    assert (await _decisions(world, ctx))[poison] == rows[poison]
+
+
+async def test_rows_left_without_a_verdict_are_sent_alone_next_pass(world: TurnWorld) -> None:
+    """Round 8 Q2: four calls: the failing batch and three rows alone (the
+    bad row first). The seven rows left keep the no-verdict mark; the next pass
+    sends each of them alone, before the untried rows' batch."""
+    owner, ws, ctx = await _setup(world)
+    poison = await _row(world, ctx, "Poison row", access_count=50)
+    plain = [await _row(world, ctx, f"Plain row {i}", access_count=10) for i in range(9)]
+
+    first = _PoisonJudge({})
+    with _vector_store():
+        await _run(world, owner, ws, ctx, first, calls=4)
+    assert [len(_labels(p)) for p in first.prompts] == [10, 1, 1, 1]
+    assert _labels(first.prompts[1]) == ["Poison row"]
+    rows = await _decisions(world, ctx)
+    assert rows[poison] == ("judged", 0.0, "unclear", 1, "gpt-5-nano")
+    with_verdict = [m for m in plain if rows[m][3] == 1]
+    left = [m for m in plain if rows[m][3] is None]
+    assert (len(with_verdict), len(left)) == (2, 7)
+
+    fresh = [await _row(world, ctx, f"Fresh row {i}", access_count=90) for i in range(3)]
+    second = _PoisonJudge({})
+    with _vector_store():
+        await _run(world, owner, ws, ctx, second, calls=20)
+    sizes = [len(_labels(p)) for p in second.prompts]
+    assert sizes == [1] * 7 + [3]
+    async with world.maker() as db:
+        summaries = dict(
+            (
+                await db.execute(
+                    select(Memory.summary, Memory.id).where(Memory.id.in_([*left, *fresh]))
+                )
+            ).all()
+        )
+    assert {summaries[_labels(p)[0]] for p in second.prompts[:7]} == set(left)
+    assert {summaries[s] for s in _labels(second.prompts[7])} == set(fresh)
+    rows = await _decisions(world, ctx)
+    assert all(rows[m][3] == 1 for m in [*left, *fresh])
 
 
 async def test_a_fact_stored_after_the_preflight_takes_its_room(world: TurnWorld) -> None:
