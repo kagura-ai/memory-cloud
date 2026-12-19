@@ -1486,21 +1486,37 @@ def _dated_item(item: dict[str, Any], r: Any) -> dict[str, Any]:
 _RECALL_BOUND_RESERVE = _CONTEXT_SUMMARY_OMITTED_RESERVE + 1
 
 
-# #3245: the most of max_chars a lane of more than USER_FACTS_ROWS rows (a
-# context's row cap) takes: max_chars // _LANE_SHARE_DIVISOR.
+# #3245: the share of max_chars the rows past the USER_FACTS_ROWS-th of a lane
+# (a context's row cap) may bring it to: max_chars // _LANE_SHARE_DIVISOR.
 _LANE_SHARE_DIVISOR = 4
+
+# #3245: present, true, only when lane rows were dropped (#1599: absence is the
+# signal), so a reply that dropped none keeps its shape.
+_LANE_TRUNCATED_KEY = "user_facts_truncated"
 
 
 def _fit_user_facts(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
-    """Hold a lane of more than two rows to a quarter of ``max_chars`` (#3245).
+    """Hold the rows past the second of a longer lane to a quarter (#3245).
 
     The steps after this one were written for a lane of at most
     ``USER_FACTS_ROWS`` rows: all its rows lose their content together, and
     the lane is dropped whole. A lane a context's row cap made longer is
-    first held to its share here, measured as the characters of its items:
-    content comes off its rows from the lowest rank up, then its rows are
-    dropped from the lowest rank, until it fits. A lane of at most two rows
-    is returned untouched, so a reply without a cap stays as it was.
+    first fitted here, so that a cap never gives fewer rows than the lane
+    without one:
+
+    - its first ``USER_FACTS_ROWS`` rows (the head) are never changed here;
+      the later steps treat them as they treat a lane without a cap;
+    - the rows past them (the tail) fit when ``json_chars`` of the whole lane
+      is at most ``max_chars // 4``, so the head counts against the share and
+      the tail gets what it leaves. Over that, the tail's rows lose their
+      content from the lowest rank up, then are dropped from the lowest rank,
+      until the lane fits or the tail is empty.
+
+    The head and the tail's rows are the same whatever the cap, and the tail
+    keeps its longest prefix that fits once its content is off, so a higher
+    cap never keeps fewer rows. When rows were dropped the reply carries
+    ``user_facts_truncated: true``. A lane of at most two rows is returned
+    untouched, so a reply without a cap stays as it was.
     """
     from services.user_facts_lane import USER_FACTS_ROWS
 
@@ -1509,16 +1525,19 @@ def _fit_user_facts(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
         return envelope
     share = max_chars // _LANE_SHARE_DIVISOR
     items = list(lane)
-    for index in range(len(items) - 1, -1, -1):
+    for index in range(len(items) - 1, USER_FACTS_ROWS - 1, -1):
         if json_chars(items) <= share:
             break
         if any(key in items[index] for key in RECALL_CONTENT_KEYS):
             items[index] = _without_content(items[index])
-    while items and json_chars(items) > share:
+    while len(items) > USER_FACTS_ROWS and json_chars(items) > share:
         items.pop()
     if items == lane:
         return envelope
-    return {**envelope, "user_facts": items}
+    fitted = {**envelope, "user_facts": items}
+    if len(items) < len(lane):
+        fitted[_LANE_TRUNCATED_KEY] = True
+    return fitted
 
 
 def _fit_recall_content(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
@@ -1613,11 +1632,12 @@ def _recall_reply(
     recall that found none is over ``max_chars``, does :func:`_fit_recall_shell`
     trim the shell. A reply with rows left is never touched by it.
 
-    #3245: a lane of more than two rows (a context's row cap) is first held to
-    a quarter of ``max_chars`` by :func:`_fit_user_facts`, before any results
-    row gives up its content.
+    #3245: the rows past the second of a longer lane (a context's row cap)
+    are first held to a quarter of ``max_chars`` by :func:`_fit_user_facts`,
+    before any results row gives up its content; the first two rows are
+    fitted as a lane without a cap is.
     """
-    # #3245: a lane longer than two rows is held to its share first.
+    # #3245: the rows past the second of a longer lane are held to its share first.
     fitted = _fit_recall_content(
         _fit_user_facts(
             _recall_envelope(result, context, verbosity, explore_hints_omitted, order),
@@ -1655,12 +1675,24 @@ def _fit_recall_shell(fitted: dict[str, Any], max_chars: int) -> dict[str, Any]:
     the agent can read beats ``results: []``. ``count`` and ``truncated``
     follow the rows returned.
     """
+    from services.user_facts_lane import USER_FACTS_ROWS
+
     shell = dict(fitted)
     reply = _cut_recall_envelope(shell, max_chars)
     for key in _RECALL_SHELL_TRIM_ORDER:
         if key not in shell:
             continue
+        if key == "user_facts" and len(shell[key]) > USER_FACTS_ROWS:
+            # #3245: the rows past the second go before the lane goes whole,
+            # so a row cap never leaves out a lane a reply without one keeps.
+            shell[key] = shell[key][:USER_FACTS_ROWS]
+            shell[_LANE_TRUNCATED_KEY] = True
+            reply = _cut_recall_envelope(shell, max_chars)
+            if json_chars(reply) <= max_chars and (reply["results"] or not shell["results"]):
+                return reply
         del shell[key]
+        if key == "user_facts":
+            shell.pop(_LANE_TRUNCATED_KEY, None)
         reply = _cut_recall_envelope(shell, max_chars)
         if json_chars(reply) <= max_chars and (reply["results"] or not shell["results"]):
             return reply
