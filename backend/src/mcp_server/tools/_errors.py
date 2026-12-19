@@ -41,6 +41,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException
 from sqlalchemy import exc as sa_exc
 
 from mcp_server.tools._helpers import ToolErrorContent, _ContextNotFoundError, _error_response
+from utils.datetime import DateArgumentError
 from utils.db_helpers import is_deadlock
 from utils.event_dates import EventDateValidationError
 from utils.exceptions import (
@@ -104,6 +105,7 @@ _CALLER_VALUE_ERRORS: tuple[type[ValueError], ...] = (
     ToolTriggerValidationError,
     ObservedAtValidationError,
     EventDateValidationError,
+    DateArgumentError,  # #3246
 )
 
 # Envelope keys a forwarded ``details`` block must not overwrite.
@@ -687,6 +689,11 @@ _LOGGABLE_CODE = re.compile(
     r"|[A-Z][a-zA-Z0-9]*"
 )
 _LOGGABLE_CODE_MAX = 64
+# #3246: the envelope's ``argument`` (the name of the one argument that failed
+# validation: ``since``, ``filters.created_after``) as the line carries it. The
+# handlers set it from fixed names only; a value of another shape is left out,
+# so the line never carries text that is not an argument name.
+_LOGGABLE_ARGUMENT = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)?")
 
 
 def is_server_failure_code(code: str, *, cause: object) -> bool:
@@ -734,15 +741,16 @@ def _is_server_failure_envelope(code: str, payload: dict[str, Any]) -> bool:
     return False
 
 
-def _envelope_level(result: Sequence[Any]) -> tuple[str, bool]:
-    """The error code of a one-item error envelope (``"unknown"`` if unreadable)
-    and whether it reports a server failure."""
+def _envelope_level(result: Sequence[Any]) -> tuple[str, bool, str | None]:
+    """The error code of a one-item error envelope (``"unknown"`` if unreadable),
+    whether it reports a server failure, and the failing argument's name (#3246;
+    ``None`` when the envelope names none)."""
     try:
         payload = json.loads(result[0].text)
     except Exception:  # noqa: BLE001 - logging must never change the reply
-        return "unknown", True
+        return "unknown", True, None
     if not isinstance(payload, dict):
-        return "unknown", True
+        return "unknown", True, None
     code = payload.get("error")
     if (
         not isinstance(code, str)
@@ -750,7 +758,14 @@ def _envelope_level(result: Sequence[Any]) -> tuple[str, bool]:
         or not _LOGGABLE_CODE.fullmatch(code)
     ):
         code = "unknown"
-    return code, _is_server_failure_envelope(code, payload)
+    argument = payload.get("argument")
+    if (
+        not isinstance(argument, str)
+        or len(argument) > _LOGGABLE_CODE_MAX
+        or not _LOGGABLE_ARGUMENT.fullmatch(argument)
+    ):
+        argument = None
+    return code, _is_server_failure_envelope(code, payload), argument
 
 
 def log_tool_error(tool_name: object, result: Sequence[Any], *, profile: str | None) -> None:
@@ -759,9 +774,11 @@ def log_tool_error(tool_name: object, result: Sequence[Any], *, profile: str | N
     Called once per result, where the transports send it (``_tool_call_result``),
     so no error path can skip it; a success result writes nothing. The line
     carries the tool name (``"unknown"`` for a name the registry does not hold:
-    the client chose it), the envelope's error code and the URL's tool profile
-    when the caller has one. Never arguments, messages, ids or other user data
-    (an aggregate's items only decide the level). The lines the error paths
+    the client chose it), the envelope's error code, the URL's tool profile
+    when the caller has one, and the name of the argument that failed
+    validation when the envelope names one (``argument``, #3246). Never argument
+    values, messages, ids or other user data (an aggregate's items only decide
+    the level). The lines the error paths
     write themselves (``mcp_tool_refused``, ``mcp_tool_failed`` …) stay. It
     never raises: the reply goes out whatever the envelope holds.
 
@@ -773,11 +790,13 @@ def log_tool_error(tool_name: object, result: Sequence[Any], *, profile: str | N
     try:
         if getattr(result, "is_error", False) is not True:
             return
-        code, server_failure = _envelope_level(result)
+        code, server_failure, argument = _envelope_level(result)
         fields: dict[str, Any] = {
             "tool": tool_name if is_known_tool(tool_name) else "unknown",
             "error": code,
         }
+        if argument is not None:
+            fields["argument"] = argument
         if profile is not None:
             fields["profile"] = profile
         if server_failure:

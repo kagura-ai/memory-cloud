@@ -361,6 +361,38 @@ def _error_response(error: str, message: str, **extra: Any) -> ToolErrorContent:
     return ToolErrorContent([TextContent(type="text", text=_dumps(payload))])
 
 
+def argument_example(tool_name: str, argument: str, value: str) -> str:
+    """A call that passes ``value`` for ``argument``, in the form ``context_id_required`` uses.
+
+    ``filters.<key>`` is written inside ``filters={...}`` (#3246).
+    """
+    if argument.startswith("filters."):
+        key = argument.removeprefix("filters.")
+        return f'{tool_name}(..., filters={{"{key}": "{value}"}})'
+    return f'{tool_name}(..., {argument}="{value}")'
+
+
+def _validation_error_response(
+    tool_name: str, exc: ValueError, error: str = "validation_error"
+) -> ToolErrorContent:
+    """The envelope for a caller's ``ValueError``: its message as ``message``.
+
+    A :class:`~utils.datetime.DateArgumentError` adds the failing ``argument``
+    (logged on the ``mcp_tool_error`` line) and an ``example`` call with a valid
+    value (#3246); neither holds the refused value.
+    """
+    from utils.datetime import DateArgumentError
+
+    if isinstance(exc, DateArgumentError):
+        return _error_response(
+            error,
+            str(exc),
+            argument=exc.argument,
+            example=argument_example(tool_name, exc.argument, exc.example),
+        )
+    return _error_response(error, str(exc))
+
+
 def _context_cap_error_response(exc: Any) -> ToolErrorContent:
     """The ``quota_exceeded`` envelope for the context cap (#1644).
 

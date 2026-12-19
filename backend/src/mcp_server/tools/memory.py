@@ -38,6 +38,7 @@ from mcp_server.tools._helpers import (
     _session_response_field,
     _touch_context_last_used,
     _validate_memory_id,
+    _validation_error_response,
     _viewer_read_only_response,
     execute_with_timeout,
     get_mcp_key_workspace_scope,
@@ -1981,7 +1982,7 @@ async def handle_recall(
             await _log_tool_usage(
                 db, user_id, "recall", start_time, 422, current_context_id, workspace_id
             )
-            return _error_response("validation_error", str(e))
+            return _validation_error_response("recall", e)
         except Exception:
             await db.rollback()
             await _log_tool_usage(

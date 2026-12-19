@@ -22,9 +22,12 @@ from mcp_server.tools._helpers import (
     _log_tool_usage,
     _resolve_context_for_read,
     _resolve_context_id,
+    _validation_error_response,
+    argument_example,
     execute_with_timeout,
     lane_row,
 )
+from mcp_server.tools.bootstrap import SINCE_FORMS, parse_since_value
 from services.memory_access_event_writer import emit_read_success
 from services.memory_listing import (
     CHANGE_CURSOR_RESERVE,
@@ -42,7 +45,7 @@ from services.memory_listing import (
     list_memories,
     names_turn_type,
 )
-from utils.datetime import parse_iso8601_to_aware, to_naive_utc, to_utc_iso
+from utils.datetime import to_utc_iso, utcnow
 from utils.event_dates import event_dates_from_details, event_fields
 from utils.observed_at import observed_at_from_details, observed_fields
 from utils.response_budget import (
@@ -78,6 +81,10 @@ def _memory_item(m: Any, *, include_details: bool) -> dict[str, Any]:
         item["details"] = m.details
     return item
 
+
+# #3246: the valid values a since / until error shows in its example.
+_SINCE_EXAMPLE = "7d"
+_UNTIL_EXAMPLE = "1d"
 
 # list's offset cursor is shorter than the change log's keyset token; one reserve serves both.
 CURSOR_RESERVE = CHANGE_CURSOR_RESERVE
@@ -129,7 +136,9 @@ async def handle_list(
         )
     include_details = args.get("include_details", False)
     if not isinstance(include_details, bool):
-        return _error_response("validation_error", "include_details must be a boolean.")
+        return _error_response(
+            "validation_error", "include_details must be a boolean.", argument="include_details"
+        )
     try:
         limit = parse_limit(args.get("limit"), default=DEFAULT_LIMIT, maximum=MAX_LIMIT)
         offset = parse_offset_cursor(args.get("cursor"))
@@ -144,12 +153,16 @@ async def handle_list(
         filters = dict(filters)
         include_turns = filters.pop("include_turns")
         if not isinstance(include_turns, bool):
-            return _error_response("validation_error", "filters.include_turns must be a boolean.")
+            return _error_response(
+                "validation_error",
+                "filters.include_turns must be a boolean.",
+                argument="filters.include_turns",
+            )
     try:
         # Pure: a bad filter is refused before any database round trip.
         predicates = compile_memory_filters(filters, viewer_user_id=user_id)
     except ValueError as e:
-        return _error_response("validation_error", str(e))
+        return _validation_error_response("list", e)
     if isinstance(filters, dict):
         include_turns = include_turns or names_turn_type(filters.get("type"))
     start = time.time()
@@ -202,7 +215,7 @@ async def handle_list(
                 await _log_tool_usage(db, user_id, "list", start, 500, context_id, workspace_id)
                 return _tool_exception_response("list", e)
             await _log_tool_usage(db, user_id, "list", start, 422, context_id, workspace_id)
-            return _error_response("validation_error", str(e))
+            return _validation_error_response("list", e)
     return _error_response("internal_error", "Database session unavailable")
 
 
@@ -223,7 +236,9 @@ def _parse_kinds(kinds_arg: Any, *, session: bool) -> tuple[str, ...] | list[Tex
         or not all(isinstance(k, str) for k in kinds_arg)
     ):
         return _error_response(
-            "validation_error", f"kinds must be a non-empty subset of {', '.join(allowed)}."
+            "validation_error",
+            f"kinds must be a non-empty subset of {', '.join(allowed)}.",
+            argument="kinds",
         )
     known = set(KINDS) | set(SESSION_KINDS)
     picked = tuple(dict.fromkeys(k for k in kinds_arg if k in allowed))
@@ -232,6 +247,7 @@ def _parse_kinds(kinds_arg: Any, *, session: bool) -> tuple[str, ...] | list[Tex
         return _error_response(
             "validation_error",
             f"kinds must be a non-empty subset of {', '.join(allowed)}{hint}.",
+            argument="kinds",
         )
     return picked
 
@@ -244,17 +260,29 @@ async def handle_changes_since(
 
     if "context_id" not in args:
         return _error_response("missing_fields", "Missing required field: context_id")
+    # #3246: since / until take bootstrap's forms — ISO 8601 (naive = UTC) or
+    # '<N>d', N days before now. Both count back from one clock reading, so
+    # since="7d", until="1d" is the window from 7 days ago to 1 day ago.
+    now = utcnow()
     if not isinstance(args.get("since"), str):
-        return _error_response("missing_fields", "Missing required field: since (ISO 8601)")
+        return _error_response(
+            "missing_fields",
+            f"Missing required field: since ({SINCE_FORMS})",
+            argument="since",
+            example=argument_example("changes_since", "since", _SINCE_EXAMPLE),
+        )
     until_arg = args.get("until")
-    if until_arg is not None and not isinstance(until_arg, str):
-        return _error_response("validation_error", "until must be an ISO 8601 string.")
     try:
-        since = parse_iso8601_to_aware(args["since"], "since")
-        until = parse_iso8601_to_aware(until_arg, "until") if until_arg else None
+        since_naive = parse_since_value(args["since"], "since", now=now, example=_SINCE_EXAMPLE)
+        # An empty until means "until now", as before.
+        until_naive = (
+            parse_since_value(until_arg, "until", now=now, example=_UNTIL_EXAMPLE)
+            if until_arg is not None and until_arg != ""
+            else None
+        )
     except ValueError as e:
-        return _error_response("validation_error", str(e))
-    if until is not None and until <= since:
+        return _validation_error_response("changes_since", e)
+    if until_naive is not None and until_naive <= since_naive:
         return _error_response("validation_error", "until must be later than since.")
     session_id = args.get("session_id")
     if session_id is not None:
@@ -264,18 +292,21 @@ async def handle_changes_since(
             return _error_response(
                 "validation_error",
                 "session_id must be 1-128 characters of A-Z, a-z, 0-9, '.', '_' or '-'.",
+                argument="session_id",
             )
     by_me = args.get("by_me")
     if by_me is None:  # omitted or null, like the other optional arguments
         by_me = False
     if not isinstance(by_me, bool):
-        return _error_response("validation_error", "by_me must be a boolean.")
+        return _error_response("validation_error", "by_me must be a boolean.", argument="by_me")
     # #3091: stored conversation turns are left out unless asked for.
     include_turns = args.get("include_turns")
     if include_turns is None:
         include_turns = False
     if not isinstance(include_turns, bool):
-        return _error_response("validation_error", "include_turns must be a boolean.")
+        return _error_response(
+            "validation_error", "include_turns must be a boolean.", argument="include_turns"
+        )
     kinds_or_error = _parse_kinds(args.get("kinds"), session=session_id is not None or by_me)
     if not isinstance(kinds_or_error, tuple):
         return kinds_or_error
@@ -283,15 +314,15 @@ async def handle_changes_since(
     cursor = args.get("cursor")
     if cursor is not None and not isinstance(cursor, str):
         return _error_response(
-            "validation_error", "cursor must be the next_cursor of a previous response."
+            "validation_error",
+            "cursor must be the next_cursor of a previous response.",
+            argument="cursor",
         )
     try:
         limit = parse_limit(args.get("limit"), default=DEFAULT_LIMIT, maximum=MAX_LIMIT)
         max_chars = parse_max_chars(args.get("max_chars"))
     except BudgetArgumentError as e:
         return _error_response("validation_error", e.message, received=e.received)
-    since_naive = to_naive_utc(since)
-    until_naive = to_naive_utc(until) if until else None
     start = time.time()
     async for db in get_db():
         context_id: UUID | None = None

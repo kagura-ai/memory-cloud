@@ -51,7 +51,7 @@ from services.agent_binding_service import binding_memory_sql_predicate
 from services.identity_link_service import owned_by
 from services.never_delivered import never_delivered_predicates
 from services.write_provenance import SessionPrincipal, principal_predicate
-from utils.datetime import parse_iso8601_to_aware, to_utc_iso
+from utils.datetime import parse_datetime_filter, to_utc_iso
 from utils.event_dates import parse_event_bound
 from utils.observed_at import parse_observed_bound
 from utils.tag_normalize import mechanical_variant_key
@@ -132,10 +132,7 @@ _RECALL_ONLY = {"near", "within"}
 
 def _naive_utc(value: Any, name: str) -> datetime:
     """ISO 8601 (naive = UTC, or aware) → naive UTC, the storage convention."""
-    if not isinstance(value, str):
-        raise ValueError(f"{name} must be an ISO 8601 string")
-    aware = parse_iso8601_to_aware(value, name)
-    return aware.astimezone(UTC).replace(tzinfo=None)
+    return parse_datetime_filter(value, name).astimezone(UTC).replace(tzinfo=None)
 
 
 def _one_or_many(value: Any, name: str) -> list[str]:

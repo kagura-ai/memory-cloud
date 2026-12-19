@@ -34,9 +34,10 @@ from mcp_server.tools._helpers import (
     _plan_headroom_field,
     _resolve_context_for_read,
     _resolve_context_id,
+    _validation_error_response,
     execute_with_timeout,
 )
-from utils.datetime import parse_iso8601_to_aware, to_naive_utc, utcnow
+from utils.datetime import DateArgumentError, parse_iso8601_to_aware, to_naive_utc, utcnow
 from utils.response_budget import (
     MIN_MAX_CHARS,
     BudgetArgumentError,
@@ -61,6 +62,52 @@ BOOTSTRAP_INDEX_MIN_CHARS = 2_000
 FULL_FORMAT_MIN_CHARS = MIN_MAX_CHARS
 
 
+def parse_since_value(
+    raw: Any, name: str = "since", *, now: datetime | None = None, example: str = "7d"
+) -> datetime:
+    """The ``since`` grammar: ISO 8601 (naive = UTC) or ``"<N>d"`` (0-999 days before ``now``).
+
+    Shared by ``bootstrap``'s ``since`` and ``changes_since``'s ``since`` /
+    ``until`` (#3246), so the two tools accept the same forms. ``"<N>d"`` is
+    case-insensitive and may carry surrounding spaces; the ISO 8601 form is
+    read as given. No default: the caller decides what an absent value means.
+
+    Args:
+        raw: The argument as sent.
+        name: The argument's name, for the message and the error.
+        now: The instant a ``"<N>d"`` counts back from (naive UTC); one value
+            for every argument of a call keeps their order. Default: the clock.
+        example: A valid value for the error's ``example``.
+
+    Returns:
+        Naive UTC, the convention of the ``memories`` timestamps.
+
+    Raises:
+        DateArgumentError: any other value; the message names the accepted forms.
+    """
+    if now is None:
+        now = utcnow()
+    if not isinstance(raw, str):
+        raise DateArgumentError(
+            f"{name} must be a string: {SINCE_FORMS}", argument=name, example=example
+        )
+    text = raw.strip()
+    m = _RELATIVE.match(text)
+    if m:
+        return now - timedelta(days=int(m.group(1)))
+    if _RELATIVE_TOO_LONG.match(text):
+        raise DateArgumentError(
+            f"{name} '{text}' is not accepted — pass {SINCE_FORMS}; "
+            "an ISO 8601 timestamp reaches further back",
+            argument=name,
+            example=example,
+        )
+    try:
+        return to_naive_utc(parse_iso8601_to_aware(raw, name))
+    except ValueError as e:
+        raise DateArgumentError(f"{e} — pass {SINCE_FORMS}", argument=name, example=example) from e
+
+
 def parse_since(raw: Any) -> datetime:
     """``since``: ISO 8601 (naive = UTC), ``"<N>d"`` (0-999 days back), or absent → 7 days back.
 
@@ -70,21 +117,7 @@ def parse_since(raw: Any) -> datetime:
     now = utcnow()
     if raw is None or raw == "":
         return now - timedelta(days=DEFAULT_SINCE_DAYS)
-    if not isinstance(raw, str):
-        raise ValueError(f"since must be a string: {SINCE_FORMS}")
-    text = raw.strip()
-    m = _RELATIVE.match(text)
-    if m:
-        return now - timedelta(days=int(m.group(1)))
-    if _RELATIVE_TOO_LONG.match(text):
-        raise ValueError(
-            f"since '{text}' is not accepted — pass {SINCE_FORMS}; "
-            "an ISO 8601 timestamp reaches further back"
-        )
-    try:
-        return to_naive_utc(parse_iso8601_to_aware(raw, "since"))
-    except ValueError as e:
-        raise ValueError(f"{e} — pass {SINCE_FORMS}") from e
+    return parse_since_value(raw, "since", now=now)
 
 
 def parse_include(raw: Any) -> tuple[str, ...]:
@@ -214,7 +247,7 @@ async def handle_bootstrap(
     except BudgetArgumentError as e:
         return _error_response("validation_error", e.message, received=e.received)
     except ValueError as e:
-        return _error_response("validation_error", str(e))
+        return _validation_error_response("bootstrap", e)
     # #3091: the changes component leaves stored conversation turns out unless asked.
     include_turns = args.get("include_turns")
     if include_turns is None:

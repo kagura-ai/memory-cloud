@@ -12,6 +12,7 @@ for the full convention.
 """
 
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 
 def next_utc_midnight_iso(today: date) -> str:
@@ -100,3 +101,49 @@ def parse_iso8601_to_aware(value: str, field_name: str) -> datetime:
         return dt
     except (ValueError, TypeError) as e:
         raise ValueError(f"Invalid datetime for {field_name}: {value!r}") from e
+
+
+# ---------------------------------------------------------------------------
+# #3246: date arguments a caller can correct without a second call
+# ---------------------------------------------------------------------------
+
+# What a ``created_*`` / ``updated_*`` filter bound accepts, and a valid value.
+ISO_DATETIME_FORMS = "ISO 8601: a date (2024-03-07) or datetime (2024-03-07T10:00:00Z; naive = UTC)"
+ISO_DATETIME_EXAMPLE = "2024-03-07T10:00:00Z"
+
+
+class DateArgumentError(ValueError):
+    """A caller's date argument the server refuses (#3246).
+
+    The message names the accepted forms. ``argument`` is the argument's name
+    (``since``, or ``filters.<key>`` for a filter bound) and ``example`` a valid
+    value for it: never the refused value, so both may be logged and sent.
+    """
+
+    def __init__(self, message: str, *, argument: str, example: str) -> None:
+        super().__init__(message)
+        self.argument = argument
+        self.example = example
+
+
+def parse_datetime_filter(value: Any, name: str) -> datetime:
+    """A ``created_*`` / ``updated_*`` filter bound: ISO 8601 → aware (naive = UTC).
+
+    Raises:
+        DateArgumentError: not a string, or not ISO 8601; ``argument`` is
+            ``filters.<name>``.
+    """
+    argument = f"filters.{name}"
+    if not isinstance(value, str):
+        raise DateArgumentError(
+            f"{name} must be an ISO 8601 datetime string, not {type(value).__name__} — "
+            f"pass {ISO_DATETIME_FORMS}",
+            argument=argument,
+            example=ISO_DATETIME_EXAMPLE,
+        )
+    try:
+        return parse_iso8601_to_aware(value, name)
+    except ValueError as e:
+        raise DateArgumentError(
+            f"{e} — pass {ISO_DATETIME_FORMS}", argument=argument, example=ISO_DATETIME_EXAMPLE
+        ) from e

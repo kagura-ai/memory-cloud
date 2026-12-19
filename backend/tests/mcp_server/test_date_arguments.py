@@ -1,0 +1,394 @@
+"""Date arguments a caller can correct without a second call (#3246).
+
+``changes_since`` takes the forms ``bootstrap``'s ``since`` takes (ISO 8601 or
+``'<N>d'``) for ``since`` and ``until``; a refused date argument of
+``changes_since``, ``bootstrap``, ``list`` or ``recall`` names the accepted
+forms and carries ``argument`` and an ``example`` with a valid value, in the
+shape ``context_id_required`` uses. The filters of ``list`` / ``recall`` still
+take ISO 8601 only.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from db.lance_store import _build_date_clauses, extract_event_bounds, extract_observed_bounds
+from db.qdrant import _build_date_filter_conditions
+from mcp_server.tools._helpers import argument_example
+from mcp_server.tools.bootstrap import SINCE_FORMS, handle_bootstrap, parse_since_value
+from mcp_server.tools.listing import handle_changes_since, handle_list
+from mcp_server.tools.memory import handle_recall
+from services.memory_listing import compile_memory_filters
+from utils.datetime import DateArgumentError, parse_datetime_filter, utcnow
+from utils.event_dates import parse_event_bound
+from utils.observed_at import parse_observed_bound
+
+CTX = "00000000-0000-4000-8000-000000000001"
+# A refused value that must never reach an example or an argument name.
+_SECRET = "hunter2-not-a-date"
+
+DATETIME_FILTERS = ("created_after", "created_before", "updated_after", "updated_before")
+DAY_FILTERS = ("observed_after", "observed_before", "event_after", "event_before")
+DATE_FILTERS = DATETIME_FILTERS + DAY_FILTERS
+
+
+async def _err(handler, args: dict) -> dict:
+    (block,) = await handler(args, "user-1", None)
+    return json.loads(block.text)
+
+
+async def _changes_call(args: dict) -> tuple[dict, AsyncMock]:
+    """``changes_since`` with the database mocked; returns the reply and the lane."""
+    from mcp_server.tools import listing
+    from services.memory_listing import ChangePage
+
+    db = MagicMock()
+
+    async def get_db() -> AsyncIterator[object]:
+        yield db
+
+    lane = AsyncMock(return_value=ChangePage(changes=[], next_cursor=None))
+    context = MagicMock(id=uuid.UUID(CTX), is_private=False)
+    with (
+        patch("db.base.get_db", get_db),
+        patch.object(listing, "_resolve_context_for_read", AsyncMock(return_value=context)),
+        patch.object(listing, "_context_response_fields", lambda _c: {}),
+        patch.object(listing, "_log_tool_usage", AsyncMock()),
+        patch.object(listing, "changes_since", lane),
+    ):
+        (block,) = await handle_changes_since({"context_id": CTX, **args}, "caller", None)
+    return json.loads(block.text), lane
+
+
+def _close(a: datetime, b: datetime) -> bool:
+    return abs(a - b) < timedelta(seconds=5)
+
+
+# ------------------------------------------------- changes_since: accepted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("since", "days"),
+    [("7d", 7), ("0d", 0), ("999d", 999), (" 30D ", 30), ("1d", 1)],
+)
+async def test_changes_since_takes_a_duration_for_since(since, days):
+    payload, lane = await _changes_call({"since": since})
+    assert payload["status"] == "success"
+    kwargs = lane.await_args.kwargs
+    assert _close(kwargs["since"], utcnow() - timedelta(days=days))
+    assert kwargs["until"] is None
+    assert payload["until"] is None
+    # The reply echoes the resolved time, not the duration.
+    assert payload["since"].endswith("Z") and payload["since"] != since
+
+
+@pytest.mark.asyncio
+async def test_changes_since_takes_a_duration_for_until():
+    payload, lane = await _changes_call({"since": "7d", "until": "1d"})
+    assert payload["status"] == "success"
+    kwargs = lane.await_args.kwargs
+    assert _close(kwargs["since"], utcnow() - timedelta(days=7))
+    assert _close(kwargs["until"], utcnow() - timedelta(days=1))
+    # One clock reading: exactly six days apart.
+    assert kwargs["until"] - kwargs["since"] == timedelta(days=6)
+
+
+@pytest.mark.asyncio
+async def test_changes_since_mixes_a_duration_and_iso():
+    payload, lane = await _changes_call({"since": "2020-01-01T00:00:00Z", "until": "0d"})
+    assert payload["status"] == "success"
+    kwargs = lane.await_args.kwargs
+    assert kwargs["since"] == datetime(2020, 1, 1)
+    assert _close(kwargs["until"], utcnow())
+
+
+@pytest.mark.asyncio
+async def test_a_duration_answers_like_the_equivalent_iso_timestamp():
+    by_duration, lane_d = await _changes_call({"since": "7d"})
+    resolved = lane_d.await_args.kwargs["since"]
+    by_iso, lane_i = await _changes_call({"since": by_duration["since"]})
+    assert by_iso["status"] == "success"
+    # The echoed timestamp is the same instant, to the microsecond.
+    assert lane_i.await_args.kwargs["since"] == resolved
+    assert by_iso["since"] == by_duration["since"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "since", "until", "echo_since", "echo_until"),
+    [
+        (
+            {"since": "2026-10-01T00:00:00Z"},
+            datetime(2026, 10, 1),
+            None,
+            "2026-10-01T00:00:00Z",
+            None,
+        ),
+        (
+            {"since": "2026-10-01T09:00:00+09:00", "until": "2026-10-02"},
+            datetime(2026, 10, 1),
+            datetime(2026, 10, 2),
+            "2026-10-01T00:00:00Z",
+            "2026-10-02T00:00:00Z",
+        ),
+        # An empty until still means "until now".
+        ({"since": "2026-10-01T00:00:00", "until": ""}, datetime(2026, 10, 1), None, None, None),
+    ],
+)
+async def test_iso_8601_is_read_as_before(args, since, until, echo_since, echo_until):
+    payload, lane = await _changes_call(args)
+    assert payload["status"] == "success"
+    assert lane.await_args.kwargs["since"] == since
+    assert lane.await_args.kwargs["until"] == until
+    if echo_since is not None:
+        assert payload["since"] == echo_since
+    assert payload["until"] == echo_until
+
+
+# ------------------------------------------------- changes_since: refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["since", "until"])
+@pytest.mark.parametrize("value", ["24h", "1w", "1000d", "yesterday", "7", "d7", _SECRET])
+async def test_changes_since_refuses_other_forms_with_an_example(name, value):
+    args = {"since": "2026-10-01T00:00:00Z", name: value} if name == "until" else {name: value}
+    payload = await _err(handle_changes_since, {"context_id": CTX, **args})
+    assert payload["error"] == "validation_error"
+    assert SINCE_FORMS in payload["message"]
+    assert payload["argument"] == name
+    # A fixed valid call: the refused value is never echoed into it.
+    valid = "7d" if name == "since" else "1d"
+    assert payload["example"] == f'changes_since(..., {name}="{valid}")'
+
+
+@pytest.mark.asyncio
+async def test_an_empty_since_is_refused_not_defaulted():
+    """since stays required on changes_since; only bootstrap defaults it to 7 days."""
+    payload = await _err(handle_changes_since, {"context_id": CTX, "since": ""})
+    assert payload["error"] == "validation_error"
+    assert payload["argument"] == "since"
+    assert payload["example"] == 'changes_since(..., since="7d")'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [7, ["7d"], {"days": 7}, True])
+async def test_changes_since_refuses_a_non_string_until(value):
+    payload = await _err(handle_changes_since, {"context_id": CTX, "since": "7d", "until": value})
+    assert payload["error"] == "validation_error"
+    assert SINCE_FORMS in payload["message"]
+    assert payload["argument"] == "until"
+    assert payload["example"] == 'changes_since(..., until="1d")'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [None, 7, ["7d"]])
+async def test_a_missing_since_names_the_forms_and_an_example(value):
+    args: dict[str, Any] = {"context_id": CTX}
+    if value is not None:
+        args["since"] = value
+    payload = await _err(handle_changes_since, args)
+    assert payload["error"] == "missing_fields"  # the code is unchanged
+    assert SINCE_FORMS in payload["message"]
+    assert payload["argument"] == "since"
+    assert payload["example"] == 'changes_since(..., since="7d")'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"since": "1d", "until": "7d"},
+        {"since": "0d", "until": "0d"},
+        {"since": "2026-10-02T00:00:00Z", "until": "2026-10-01T00:00:00Z"},
+        {"since": "0d", "until": "2020-01-01T00:00:00Z"},
+    ],
+)
+async def test_since_must_be_earlier_than_until(args):
+    payload = await _err(handle_changes_since, {"context_id": CTX, **args})
+    assert payload["error"] == "validation_error"
+    assert payload["message"] == "until must be later than since."
+    # Two arguments disagree: no single one is named.
+    assert "argument" not in payload
+
+
+# ------------------------------------------------- bootstrap shares the grammar
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_since_error_carries_the_same_example():
+    payload = await _err(handle_bootstrap, {"context_id": CTX, "since": "24h"})
+    assert payload["error"] == "validation_error"
+    assert SINCE_FORMS in payload["message"]
+    assert payload["argument"] == "since"
+    assert payload["example"] == 'bootstrap(..., since="7d")'
+
+
+def test_parse_since_value_has_no_default():
+    with pytest.raises(DateArgumentError):
+        parse_since_value("", "since")
+    with pytest.raises(DateArgumentError):
+        parse_since_value(None, "until", example="1d")
+
+
+# ------------------------------------------------- list / recall filters
+
+
+@pytest.mark.parametrize("key", DATE_FILTERS)
+@pytest.mark.parametrize("value", [_SECRET, 20240307, True, "7d"])
+def test_every_date_filter_raises_a_date_argument_error(key, value):
+    """The filters keep ISO 8601 only: a duration is refused like any other text."""
+    with pytest.raises(DateArgumentError) as excinfo:
+        compile_memory_filters({key: value})
+    exc = excinfo.value
+    assert exc.argument == f"filters.{key}"
+    assert "ISO 8601" in str(exc) and "2024-03-07" in str(exc)
+    assert _SECRET not in exc.example
+
+
+@pytest.mark.parametrize("key", DATE_FILTERS)
+def test_every_example_is_a_valid_value(key):
+    with pytest.raises(DateArgumentError) as excinfo:
+        compile_memory_filters({key: _SECRET})
+    example = excinfo.value.example
+    # The example passes the same parser that refused the value.
+    assert compile_memory_filters({key: example})
+    if key in DATETIME_FILTERS:
+        parse_datetime_filter(example, key)
+    elif key.startswith("observed"):
+        parse_observed_bound(example, key)
+    else:
+        parse_event_bound(example, key)
+
+
+@pytest.mark.parametrize("key", DATETIME_FILTERS)
+def test_the_vector_store_filters_raise_the_same_error(key):
+    for build in (_build_date_filter_conditions, _build_date_clauses):
+        with pytest.raises(DateArgumentError) as excinfo:
+            build({key: _SECRET})
+        assert excinfo.value.argument == f"filters.{key}"
+
+
+@pytest.mark.parametrize("key", DAY_FILTERS)
+def test_the_vector_store_day_bounds_raise_the_same_error(key):
+    extract = extract_observed_bounds if key.startswith("observed") else extract_event_bounds
+    for build in (_build_date_filter_conditions, extract):
+        with pytest.raises(DateArgumentError) as excinfo:
+            build({key: _SECRET})
+        assert excinfo.value.argument == f"filters.{key}"
+
+
+def test_the_existing_messages_keep_their_prefix():
+    """The text before the named forms is the one callers already saw."""
+    with pytest.raises(DateArgumentError, match=r"^Invalid datetime for created_after: "):
+        parse_datetime_filter("x", "created_after")
+    with pytest.raises(DateArgumentError, match=r"^created_after must be an ISO 8601"):
+        parse_datetime_filter(5, "created_after")
+    with pytest.raises(DateArgumentError, match=r"^observed_after must be an ISO 8601 date"):
+        parse_observed_bound("x", "observed_after")
+    with pytest.raises(DateArgumentError, match=r"^event_before must be an ISO 8601 date"):
+        parse_event_bound("x", "event_before")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", DATE_FILTERS)
+async def test_list_date_filter_error_carries_argument_and_example(key):
+    payload = await _err(handle_list, {"context_id": CTX, "filters": {key: _SECRET}})
+    assert payload["error"] == "validation_error"
+    assert "ISO 8601" in payload["message"] and "2024-03-07" in payload["message"]
+    assert payload["argument"] == f"filters.{key}"
+    example = "2024-03-07T10:00:00Z" if key in DATETIME_FILTERS else "2024-03-07"
+    assert payload["example"] == f'list(..., filters={{"{key}": "{example}"}})'
+    assert _SECRET not in payload["example"]
+
+
+@pytest.mark.asyncio
+async def test_list_refuses_a_duration_filter():
+    payload = await _err(handle_list, {"context_id": CTX, "filters": {"created_after": "7d"}})
+    assert payload["error"] == "validation_error"
+    assert payload["argument"] == "filters.created_after"
+
+
+@pytest.mark.asyncio
+async def test_other_list_filter_errors_name_no_argument():
+    payload = await _err(handle_list, {"context_id": CTX, "filters": {"tags_match": "some"}})
+    assert payload["error"] == "validation_error"
+    assert "argument" not in payload and "example" not in payload
+
+
+@contextmanager
+def _patched_recall(service_recall: AsyncMock):
+    db = AsyncMock()
+
+    async def get_db():
+        yield db
+
+    ctx = SimpleNamespace(
+        id=uuid.uuid4(), name="ctx", last_used_at=None, workspace_id=uuid.uuid4(), is_private=False
+    )
+    service = MagicMock()
+    service.recall = service_recall
+    with (
+        patch("db.base.get_db", new=get_db),
+        patch(
+            "mcp_server.tools.memory._resolve_context_for_read",
+            new=AsyncMock(return_value=ctx),
+        ),
+        patch("mcp_server.tools.memory._context_response_fields", return_value={}),
+        patch("mcp_server.tools.memory._log_tool_usage", new=AsyncMock()) as log_mock,
+        patch("services.memory_service.MemoryService", new=MagicMock(return_value=service)),
+    ):
+        yield log_mock
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", DATE_FILTERS)
+async def test_recall_date_filter_error_carries_argument_and_example(key):
+    filters = {key: _SECRET}
+
+    async def search(*_args: Any, **_kwargs: Any):
+        # The vector store's filter builder, as the search reaches it.
+        _build_date_filter_conditions(filters)
+
+    with _patched_recall(AsyncMock(side_effect=search)) as log_mock:
+        (block,) = await handle_recall(
+            {"query": "q", "context_id": str(uuid.uuid4()), "filters": filters},
+            user_id="u1",
+            workspace_id=None,
+        )
+    payload = json.loads(block.text)
+    assert payload["error"] == "validation_error"
+    assert payload["argument"] == f"filters.{key}"
+    assert payload["example"].startswith(f'recall(..., filters={{"{key}": "2024-03-07')
+    assert _SECRET not in payload["example"]
+    assert log_mock.await_args.args[4] == 422  # a caller error, not a server fault
+
+
+# ------------------------------------------------- the example's shape
+
+
+@pytest.mark.parametrize(
+    ("tool", "argument", "value", "expected"),
+    [
+        ("changes_since", "since", "7d", 'changes_since(..., since="7d")'),
+        (
+            "list",
+            "filters.event_after",
+            "2024-03-07",
+            'list(..., filters={"event_after": "2024-03-07"})',
+        ),
+    ],
+)
+def test_argument_example_follows_context_id_required(tool, argument, value, expected):
+    # context_id_required: f'{tool_name}(..., context_id="<uuid-from-list_contexts>")'
+    assert argument_example(tool, argument, value) == expected
