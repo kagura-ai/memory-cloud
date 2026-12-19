@@ -155,6 +155,12 @@ async def system_info():
         # CHATGPT_APP_URL is empty. A public listing URL (https only, checked at
         # startup); the web UI links to it next to the plugin guide.
         "chatgpt_app_url": settings.chatgpt_app_url or None,
+        # Issue #3256: the deployment's connector listing in Claude's directory
+        # and its own connection help page, or null when CLAUDE_DIRECTORY_URL /
+        # CONNECT_HELP_URL is empty (https only, checked at startup). The web
+        # UI leads the Claude tab to the listing and the guide links to the page.
+        "claude_directory_url": settings.claude_directory_url or None,
+        "connect_help_url": settings.connect_help_url or None,
         # Issue #2950: the address the plan page links back to after an arrival
         # from the application, or null when KAGURA_PUBLIC_RETURN_URL is empty
         # (https only, checked at startup). The web UI never takes the address

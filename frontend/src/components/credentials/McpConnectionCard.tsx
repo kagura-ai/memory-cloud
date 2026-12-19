@@ -30,7 +30,7 @@ import { useTranslations } from "next-intl";
 import { ArrowRight, Check, ChevronDown, Copy } from "lucide-react";
 import { CopyIconButton } from "@/components/common/CopyIconButton";
 import { ChatGptAppLink } from "@/components/common/ChatGptAppLink";
-import { ClientConnectionSteps, MCP_CLIENTS_DOCS_URL } from "@/components/credentials/ClientConnectionSteps";
+import { ClientConnectionSteps, connectGuideHref } from "@/components/credentials/ClientConnectionSteps";
 import { PluginGuideLink } from "@/components/common/PluginGuideLink";
 import { Section } from "@/components/common/Section";
 import { Button } from "@/components/ui/button";
@@ -44,6 +44,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useWorkspace } from "@/contexts/WorkspaceContext";
 import { useCopyFeedback } from "@/hooks/useCopyFeedback";
+import { useSystemInfo } from "@/hooks/useSystemFeatures";
 import { useToast } from "@/hooks/use-toast";
 import {
   buildClaudeOAuthCommand,
@@ -82,6 +83,8 @@ export function McpConnectionCard({ variant = "full", title, description, settin
   const { currentWorkspaceId } = useWorkspace();
   const { toast } = useToast();
   const { isCopied, copyToTarget } = useCopyFeedback();
+  // #3256: the deployment's help page (CONNECT_HELP_URL) when it sets one.
+  const guideHref = connectGuideHref(useSystemInfo());
 
   const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
   const { baseUrl, mcpUrl, pinnedUrl } = useMemo(
@@ -112,19 +115,22 @@ export function McpConnectionCard({ variant = "full", title, description, settin
     ? allTools ? withFullProfile(pinnedUrl) : withAdditionalTools(pinnedUrl, additionalTools.join(","))
     : null;
 
+  // Clipboard failure is a user-action failure → destructive toast with the
+  // i18n'd "select it and copy manually" hint (copyText has already tried the
+  // execCommand fallback, #987); the raw DOM exception text would be English
+  // in every locale.
+  const copyFailedToast = () =>
+    toast({
+      title: tCommon("error"),
+      description: tCommon("copyFailedManualHint"),
+      variant: "destructive",
+    });
+
   const handleCopy = async (text: string, key: string) => {
     try {
       await copyToTarget(text, key);
     } catch {
-      // Clipboard failure is a user-action failure → destructive toast with
-      // the i18n'd "select it and copy manually" hint (copyText has already
-      // tried the execCommand fallback, #987); the raw DOM exception text
-      // would be English in every locale.
-      toast({
-        title: tCommon("error"),
-        description: tCommon("copyFailedManualHint"),
-        variant: "destructive",
-      });
+      copyFailedToast();
     }
   };
 
@@ -159,7 +165,7 @@ export function McpConnectionCard({ variant = "full", title, description, settin
         </div>
 
         {/* #3247: the same per-client steps the onboarding shows. */}
-        <ClientConnectionSteps className="mt-4" />
+        <ClientConnectionSteps className="mt-4" onCopyFailed={copyFailedToast} url={shownUrl} />
 
         <Collapsible className="mt-3">
           <CollapsibleTrigger asChild>
@@ -197,7 +203,7 @@ export function McpConnectionCard({ variant = "full", title, description, settin
             </p>
           )}
           <a
-            href={MCP_CLIENTS_DOCS_URL}
+            href={guideHref}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-blue-700 underline underline-offset-4 hover:text-blue-900 dark:text-blue-300 dark:hover:text-blue-100"
@@ -308,7 +314,7 @@ export function McpConnectionCard({ variant = "full", title, description, settin
         {/* Reference links */}
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
           <a
-            href={MCP_CLIENTS_DOCS_URL}
+            href={guideHref}
             target="_blank"
             rel="noopener noreferrer"
             className="text-primary underline hover:decoration-2"
@@ -348,8 +354,10 @@ export function McpConnectionCard({ variant = "full", title, description, settin
 export function McpReferenceLinks() {
   const t = useTranslations("mcpConnection");
   const { baseUrl } = mcpEndpoints(process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080", null);
+  // #3256: the same guide as the card's link above it (CONNECT_HELP_URL).
+  const guideHref = connectGuideHref(useSystemInfo());
   const links = [
-    { href: MCP_CLIENTS_DOCS_URL, label: "mcpClients" },
+    { href: guideHref, label: "mcpClients" },
     { href: TYPESCRIPT_SDK_URL, label: "typescriptSdk" },
     { href: PYTHON_SDK_URL, label: "pythonSdk" },
     { href: baseUrl + "/redoc", label: "restApi" },
