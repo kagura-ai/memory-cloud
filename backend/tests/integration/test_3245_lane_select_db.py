@@ -31,6 +31,7 @@ Not executed in the local unit run — needs the DB container.
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import time
 from collections.abc import AsyncIterator, Iterator
@@ -55,7 +56,7 @@ from models.memory import (
 from models.sleep import SleepAction, SleepLaneDecision, SleepReport
 from neural.config import NeuralMemoryConfig
 from repositories.config_repository import ContextSearchConfigRepository
-from services.llm_service import LLMResponse
+from services.llm_service import LLMResponse, LLMServiceError
 from services.sleep.orchestrator import SleepOrchestrator
 from services.supersede_verify import embedded_text_digest
 from tests.integration._turn_world import TurnWorld
@@ -2905,12 +2906,33 @@ async def test_a_pick_drops_its_related_index_rows_for_a_later_rebuild(
 
 
 class _PoisonJudge(FakeJudge):
-    """Raises on any prompt that holds a "Poison row"."""
+    """Fails on any prompt that holds a "Poison row": the model answers text
+    that would not parse (``LLMServiceError`` from a ``JSONDecodeError``, as
+    ``LLMService.complete_json`` raises it), or with ``transport`` the call
+    raises with no answer (a rate limit)."""
+
+    def __init__(self, table: dict[str, float], *, transport: bool = False) -> None:
+        super().__init__(table)
+        self.transport = transport
 
     async def complete_json(self, *, prompt: str, system_prompt: str, **kw: Any) -> Any:
         if "Poison row" in prompt:
             self.prompts.append(prompt)
-            raise RuntimeError("this row always fails")
+            if self.transport:
+                raise RuntimeError("429 rate limited")
+            usage = LLMResponse(
+                parsed={},
+                total_tokens=10,
+                input_tokens=8,
+                output_tokens=2,
+                cached_input_tokens=0,
+                provider="openai",
+                model="gpt-5-nano",
+            )
+            try:
+                json.loads("not json")
+            except json.JSONDecodeError as e:
+                raise LLMServiceError("LLM JSON parse failed", usage=usage) from e
         return await super().complete_json(prompt=prompt, system_prompt=system_prompt, **kw)
 
 
@@ -2970,6 +2992,35 @@ async def test_one_poisonous_row_does_not_fail_its_batch_mates(world: TurnWorld)
         await _run(world, owner, ws, ctx, again, calls=20)
     assert again.prompts == []
     assert (await _decisions(world, ctx))[poison] == rows[poison]
+
+
+async def test_a_row_whose_call_raises_two_nights_keeps_no_verdict(world: TurnWorld) -> None:
+    """Round 10 R1: the provider raises (a rate limit) on the batch holding the
+    bad row on night 1 and on its call alone on night 2, while other calls
+    answer. No made-up verdict: the row keeps the no-verdict mark and night 3
+    still sends it alone."""
+    owner, ws, ctx = await _setup(world)
+    poison = await _row(world, ctx, "Poison row", access_count=50)
+    await _row(world, ctx, "Plain row", access_count=10)
+
+    for night in (1, 2):
+        await _row(world, ctx, f"Fresh row {night}", access_count=90)
+        judge = _PoisonJudge({}, transport=True)
+        with _vector_store():
+            report = await _run(world, owner, ws, ctx, judge, calls=20)
+        alone = [_labels(p) for p in judge.prompts if len(_labels(p)) == 1]
+        assert ["Poison row"] in alone
+        if night == 2:
+            assert _labels(judge.prompts[0]) == ["Poison row"]
+        details = _blob(report)["details"]
+        assert details["no_action_reasons"]["no_verdict"] == 1
+        assert not details["no_action_reasons"].get("judge_failed")
+        assert (await _decisions(world, ctx))[poison][3:] == (None, None)
+
+    third = _PoisonJudge({}, transport=True)
+    with _vector_store():
+        await _run(world, owner, ws, ctx, third, calls=20)
+    assert [_labels(p) for p in third.prompts] == [["Poison row"]]
 
 
 async def test_rows_left_without_a_verdict_are_sent_alone_next_pass(world: TurnWorld) -> None:

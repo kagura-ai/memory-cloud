@@ -736,17 +736,21 @@ def test_plan_calls_sends_a_row_tried_before_alone_and_first() -> None:
     assert ls.plan_calls(fresh, 0) == []
 
 
-def _poison_llm(poison: ls.Candidate, *, answer_p: float = 0.1) -> MagicMock:
-    """A model that raises on any prompt holding ``poison``'s text and
-    answers every label of the others."""
+def _poison_llm(
+    poison: ls.Candidate, *, answer_p: float = 0.1, mode: str = "unparseable"
+) -> MagicMock:
+    """A model that fails on any prompt holding ``poison``'s text and answers
+    every label of the others. ``mode``: ``unparseable`` = the model answers
+    text that would not parse (``LLMServiceError`` from a
+    ``JSONDecodeError``, with its usage), ``missing`` = it answers every
+    label but ``poison``'s, ``raise`` = the call raises with no answer (a
+    rate limit, a timeout)."""
+    import json
     import re
 
-    from services.llm_service import LLMResponse
+    from services.llm_service import LLMResponse, LLMServiceError
 
-    async def _complete(*, prompt: str, **_kw):
-        if f"text of {poison.memory_id}" in prompt:
-            raise RuntimeError("this row always fails")
-        labels = re.findall(r"^\[([A-Z])\]$", prompt, flags=re.M)
+    def _resp(labels: list[str]) -> LLMResponse:
         return LLMResponse(
             parsed={
                 "judgements": [{"label": x, "p": answer_p, "reason": "preference"} for x in labels]
@@ -759,6 +763,24 @@ def _poison_llm(poison: ls.Candidate, *, answer_p: float = 0.1) -> MagicMock:
             model="m",
         )
 
+    async def _complete(*, prompt: str, **_kw):
+        labels = re.findall(r"^\[([A-Z])\]$", prompt, flags=re.M)
+        if f"text of {poison.memory_id}" in prompt:
+            if mode == "raise":
+                raise RuntimeError("429 rate limited")
+            if mode == "unparseable":
+                try:
+                    json.loads("not json")
+                except json.JSONDecodeError as e:
+                    raise LLMServiceError("LLM JSON parse failed", usage=_resp([])) from e
+            blocks = re.split(r"^\[([A-Z])\]$", prompt, flags=re.M)
+            labels = [
+                blocks[i]
+                for i in range(1, len(blocks), 2)
+                if f"text of {poison.memory_id}" not in blocks[i + 1]
+            ]
+        return _resp(labels)
+
     llm = MagicMock()
     llm.complete_json = AsyncMock(side_effect=_complete)
     return llm
@@ -769,14 +791,15 @@ async def _run_poisoned(
     cands: list[ls.Candidate] | None = None,
     *,
     prior_tally: tuple[int, int] = (0, 0),
+    mode: str = "unparseable",
 ) -> tuple[ls.LaneSelectPhase, list, MagicMock, dict]:
     """One pass over ``cands`` (ten untried rows by default) whose first row
-    always fails."""
+    always fails (``mode``, :func:`_poison_llm`)."""
     from services.sleep.reporter import SleepBudget
 
     cands = cands if cands is not None else [_cand(0.0) for _ in range(10)]
     poison = cands[0]
-    llm = _poison_llm(poison)
+    llm = _poison_llm(poison, mode=mode)
     phase = _failing_phase(llm, _pf(rows=0), prior_tally=prior_tally)
     phase._ledger_rows = AsyncMock(return_value=[])  # type: ignore[method-assign]
     phase._candidates = AsyncMock(return_value=cands)  # type: ignore[method-assign]
@@ -799,12 +822,12 @@ async def _run_poisoned(
 
 @pytest.mark.asyncio
 async def test_one_poisonous_row_does_not_take_its_batch_down() -> None:
-    """Round 8 Q2 / round 9: a batch of ten whose call raises because of one
-    row. Its rows are sent again alone: the nine others get their verdicts,
-    the bad row, first tried in this pass, keeps the no-verdict mark. The next
-    pass sends it alone (tried before); it fails again and gets a verdict of
-    failing alone (``p`` 0, ``unclear``, stored with the prompt version) that
-    ends its retries."""
+    """Round 8 Q2 / round 9 / round 10: a batch of ten whose answer does not
+    parse because of one row. Its rows are sent again alone: the nine others
+    get their verdicts, the bad row, first tried in this pass, keeps the
+    no-verdict mark. The next pass sends it alone (tried before); the model
+    answers it unusably again and it gets a verdict of failing alone (``p``
+    0, ``unclear``, stored with the prompt version) that ends its retries."""
     phase, cands, llm, out = await _run_poisoned(calls=20)
     assert llm.complete_json.await_count == 11
     stored = out["stored"]
@@ -824,11 +847,53 @@ async def test_one_poisonous_row_does_not_take_its_batch_down() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_row_tried_before_whose_label_is_missing_again_is_settled() -> None:
+    """Round 10 R1: the model answers the marked row's call alone without its
+    label: an answer with no usable verdict for the row settles it."""
+    poison = replace(_cand(0.0), tried=True)
+    _phase, _cands, llm, out = await _run_poisoned(
+        calls=20, cands=[poison], prior_tally=(0, 1), mode="missing"
+    )
+    assert llm.complete_json.await_count == 1
+    assert out["stored"][poison.memory_id] == (True, 0.0, "unclear")
+    reasons = out["result"].details["no_action_reasons"]
+    assert reasons["judge_failed"] == 1 and not reasons.get("no_verdict")
+
+
+@pytest.mark.asyncio
+async def test_a_row_whose_call_raises_on_two_nights_is_never_settled() -> None:
+    """Round 10 R1: the provider raises (a rate limit) on the row's call on
+    night 1 and again on its call alone on night 2, earlier phases' calls
+    answered both nights. Two transient errors say nothing about the row: it
+    keeps the no-verdict mark (no made-up verdict) and night 3 sends it alone
+    again, one call."""
+    cands = [_cand(0.0) for _ in range(10)]
+    _phase, _c, llm, out = await _run_poisoned(
+        calls=20, cands=cands, prior_tally=(0, 1), mode="raise"
+    )
+    assert llm.complete_json.await_count == 11
+    assert out["stored"][cands[0].memory_id][0] is False
+
+    poison = replace(cands[0], tried=True)
+    for _night in (2, 3):
+        _phase, _c, llm, out = await _run_poisoned(
+            calls=20, cands=[poison], prior_tally=(0, 1), mode="raise"
+        )
+        assert llm.complete_json.await_count == 1
+        assert out["stored"][poison.memory_id][0] is False
+        reasons = out["result"].details["no_action_reasons"]
+        assert reasons["no_verdict"] == 1 and not reasons.get("judge_failed")
+        assert ls.plan_calls([poison, *cands[1:]], 20)[0] == [poison]
+
+
+@pytest.mark.asyncio
 async def test_a_batch_of_one_failing_once_is_not_settled() -> None:
     """Round 9: one new candidate tonight (a batch of one), earlier phases'
     calls answered, the lane call fails once (a 429). The row keeps the
     no-verdict mark for the next pass; it is not settled as ``unclear``."""
-    phase, cands, llm, out = await _run_poisoned(calls=20, cands=[_cand(0.0)], prior_tally=(0, 1))
+    phase, cands, llm, out = await _run_poisoned(
+        calls=20, cands=[_cand(0.0)], prior_tally=(0, 1), mode="raise"
+    )
     assert llm.complete_json.await_count == 1
     assert out["stored"][cands[0].memory_id][0] is False
     details = out["result"].details

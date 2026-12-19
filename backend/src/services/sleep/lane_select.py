@@ -68,11 +68,17 @@ this pass that fails alone keeps the no-verdict mark (:func:`_no_verdict`,
 counted under ``no_verdict``), as do rows left when the calls run out; the
 next pass fetches them first and sends each alone, never batched with untried
 rows, so one bad row fails at most one batch. A row that already carried the
-mark and fails alone again gets a real verdict that ends the retries:
-``judged``, ``p`` 0, ``unclear``, with the prompt version and the model
-stored (counted under ``judge_failed``), so it is not judged again until its
-text changes. A row so needs failures in two passes to be settled: one
-outage does not. In a pass where every judge call of the run raised (the
+mark and whose call alone the model answered again with no usable verdict
+for it (the row's label missing, an invalid ``p``, or an answer that would
+not parse: ``LLMServiceError`` raised from ``json.JSONDecodeError``,
+:func:`_answered`) gets a real verdict that ends the retries: ``judged``,
+``p`` 0, ``unclear``, with the prompt version and the model stored (counted
+under ``judge_failed``), so it is not judged again until its text changes.
+A row so needs failures in two passes to be settled: one outage does not.
+A call alone that raised before the model answered (a rate limit, a
+timeout, any other error) never settles the row: it keeps the mark and is
+sent alone again next pass (one call per such row per pass), however many
+passes that takes. In a pass where every judge call of the run raised (the
 provider is down, not the row), no row is settled (``no_verdict``).
 
 Runs for the creator of a private context only (``not_owner``): in a private
@@ -85,6 +91,7 @@ reads the context. A pick never changes what a bound agent may read
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 import string
 from collections import deque
@@ -150,11 +157,13 @@ REASON_DEFERRED = "deferred"
 # A judged memory (or its context) hard-deleted before its ledger row was
 # written: skipped (``_upsert_judgements``).
 REASON_MEMORY_GONE = "memory_gone"
-# A row tried in an earlier pass whose judge call failed again when it was
-# sent alone: stored as a verdict (``p`` 0, ``unclear``) that ends its retries.
+# A row tried in an earlier pass whose judge call alone the model answered
+# again with no usable verdict for it: stored as a verdict (``p`` 0,
+# ``unclear``) that ends its retries.
 REASON_JUDGE_FAILED = "judge_failed"
 # A row that failed alone and keeps the no-verdict mark (first tried in this
-# pass, or every judge call of the run raised): tried again, alone, next pass.
+# pass, its call raised before the model answered, or every judge call of the
+# run raised): tried again, alone, next pass.
 REASON_NO_VERDICT = "no_verdict"
 REASON_NOT_JUDGED_BUDGET = "not_judged_budget"
 
@@ -706,6 +715,15 @@ def plan_calls(candidates: Sequence[Candidate], calls: int) -> list[list[Candida
     return units[: max(0, calls)]
 
 
+def _answered(exc: BaseException) -> bool:
+    """Whether a judge call that raised ``exc`` got an answer from the model:
+    the answer would not parse (``LLMService.complete_json`` raises
+    ``LLMServiceError`` from ``json.JSONDecodeError``, with the billed usage on
+    it, :func:`services.llm_service.billed_usage`). A rate limit, a timeout or
+    any other error, the retry's included, is no answer."""
+    return billed_usage(exc) is not None and isinstance(exc.__cause__, json.JSONDecodeError)
+
+
 @dataclass
 class Room:
     """The lane's size against its caps while picks are placed."""
@@ -797,6 +815,9 @@ class LaneSelectPhase(LLMSpendTracker):
         self.prior_tally = prior_tally
         self.requested = requested
         self._llm_failures = 0
+        # The judge calls that raised with no answer from the model (a rate
+        # limit, a timeout): a subset of ``_llm_failures`` (:func:`_answered`).
+        self._unanswered_calls = 0
         self._tokens_used = 0
         self._llm_breakdown: LLMCallBreakdown | None = None
         # The rows this phase retyped, patched after the run's commit.
@@ -818,6 +839,7 @@ class LaneSelectPhase(LLMSpendTracker):
         self.pending_type_syncs = []
         self._tokens_used = 0
         self._llm_failures = 0
+        self._unanswered_calls = 0
         self._llm_breakdown = None
         calls_before = budget.llm_calls_used
         if not context_id or not workspace_id:
@@ -909,9 +931,13 @@ class LaneSelectPhase(LLMSpendTracker):
         # for the row) and not resolved: stored as such, so the next pass
         # sends each alone first.
         unanswered: list[Candidate] = []
-        # Failed when sent alone: a verdict that ends the retries (step E) for
-        # a row tried in an earlier pass, the no-verdict mark again otherwise.
+        # Answered when sent alone, with no usable verdict for the row: a
+        # verdict that ends the retries (step E) for a row tried in an earlier
+        # pass, the no-verdict mark again otherwise.
         failed_alone: list[Candidate] = []
+        # Sent alone and the call raised before the model answered (a rate
+        # limit, a timeout): the no-verdict mark again, whatever the row.
+        no_answer: list[Candidate] = []
         # (rows, retried): a retry is a row this pass tried already.
         queue: deque[tuple[list[Candidate], bool]] = deque((unit, False) for unit in units)
         while queue:
@@ -943,10 +969,12 @@ class LaneSelectPhase(LLMSpendTracker):
                     continue
             calls_left -= 1
             failures_before = self._llm_failures
+            unanswered_before = self._unanswered_calls
             verdicts = await self._judge(
                 batch, texts, user_id, context_id, workspace_id, budget, config
             )
             raised = self._llm_failures > failures_before
+            not_answered = self._unanswered_calls > unanswered_before
             missed: list[Candidate] = []
             for cand in batch:
                 verdict = None if raised else verdicts.get(cand.memory_id)
@@ -956,7 +984,7 @@ class LaneSelectPhase(LLMSpendTracker):
                 cand.p, cand.reason = verdict
                 judged.append(cand)
             if len(batch) == 1:
-                failed_alone.extend(missed)
+                (no_answer if not_answered else failed_alone).extend(missed)
             else:
                 # Each row without a verdict again, alone, before the next
                 # batch: one bad row does not take its batch-mates with it.
@@ -970,10 +998,13 @@ class LaneSelectPhase(LLMSpendTracker):
         failures = self.prior_tally[0] + self._llm_failures
         successes = self.prior_tally[1] + sum(b.calls for b in result.llm_breakdown)
         run_failed = failures > 0 and successes == 0
-        # A row settles only on its second pass's failure: one outage (a 429,
-        # a timeout) fails a row first tried this pass in its batch and alone
-        # within seconds. When the provider failed, not the row, none settles.
-        again = [c for c in failed_alone if run_failed or not c.tried]
+        # A row settles only when the model answered its call alone with no
+        # usable verdict for it, in its second pass: one outage (a 429, a
+        # timeout) fails a row first tried this pass in its batch and alone
+        # within seconds, and a call that raised before the model answered
+        # says nothing about the row. When the provider failed, not the row,
+        # none settles.
+        again = [*no_answer, *(c for c in failed_alone if run_failed or not c.tried)]
         failed_alone = [c for c in failed_alone if c.tried and not run_failed]
         if again:
             reasons[REASON_NO_VERDICT] = len(again)
@@ -1332,6 +1363,8 @@ class LaneSelectPhase(LLMSpendTracker):
             self._llm_breakdown = accumulate_llm_response(self._llm_breakdown, resp)
         except Exception as e:
             self._llm_failures += 1
+            if not _answered(e):
+                self._unanswered_calls += 1
             logger.warning("lane_select_llm_failed", error_type=type(e).__name__)
             if (usage := billed_usage(e)) is not None:
                 budget.consume(llm_calls=1)
