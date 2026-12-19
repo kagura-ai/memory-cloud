@@ -687,3 +687,57 @@ async def test_get_context_info_counts_the_picks_and_names_the_job_state(
     assert "confirmed" not in stats and "max_chars" not in stats
     assert jobs == {"sleep_jobs": {"sleep_lane_picker": "on"}}
     assert mem
+
+
+async def test_a_pick_is_not_a_change_and_carries_no_admins_session(world: TurnWorld) -> None:
+    """An admin-triggered run inherits the request's correlation: the pick's
+    revision still names no agent and no session, and neither changes_since
+    nor changes_since(by_me=true) lists it."""
+    from datetime import timedelta
+
+    from api.correlation import CorrelationContext, set_correlation
+    from services.memory_listing import changes_in_session, changes_since
+    from services.write_provenance import SessionPrincipal
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "A pick outside the change log")
+    since = _now() - timedelta(minutes=1)
+    # The row's own creation is in the window; the pick must add nothing.
+    set_correlation(CorrelationContext(trace_id="t", span_id="s", session_id="admin-session"))
+    try:
+        with _vector_store():
+            await _run(world, owner, ws, ctx, FakeJudge({"A pick outside the change log": 0.9}))
+    finally:
+        set_correlation(None)
+    assert (await _types(world, [mem]))[mem] == ("fact", 2)
+    async with world.maker() as db:
+        rev = (
+            await db.execute(
+                select(MemoryRevision).where(
+                    MemoryRevision.memory_id == mem, MemoryRevision.writer == "sleep"
+                )
+            )
+        ).scalar_one()
+        assert rev.session_id is None and rev.agent_id is None
+        page = await changes_since(db, context_id=ctx, owner_user_id=None, since=since, until=None)
+        assert [(c.memory_id, c.kind) for c in page.changes] == [(mem, "created")]
+        mine = await changes_in_session(
+            db,
+            context_id=ctx,
+            session_id=None,
+            principal=SessionPrincipal(actor_user_id=owner, agent_id=None),
+            owner_user_id=None,
+            since=since,
+            until=None,
+        )
+        assert all(c.kind != "updated" for c in mine.changes)
+        sleeps = await changes_in_session(
+            db,
+            context_id=ctx,
+            session_id="admin-session",
+            principal=None,
+            owner_user_id=None,
+            since=since,
+            until=None,
+        )
+        assert sleeps.changes == []
