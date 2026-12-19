@@ -966,3 +966,143 @@ class TestRecallReply:
         source = inspect.getsource(mcp_memory.handle_recall)
         assert "_recall_reply(" in source
         assert "_fit_recall_content(" not in source
+
+
+# ============================================================================
+# #3245: a lane longer than two rows (a context's row cap)
+# ============================================================================
+
+
+def _fact(rank: int, content: str | None = "y" * 1_500) -> MemoryResponse:
+    return _memory(
+        summary=f"The user fact of rank {rank:02d}",
+        type="fact",
+        content=content,
+        content_truncated=True if content and len(content) == 1_500 else None,
+        content_next_offset=1_500 if content and len(content) == 1_500 else None,
+    )
+
+
+def _lane_reply(lane_rows: int, max_chars: int, *, results: int = 3, content="y" * 1_500):
+    result = RecallResponse(
+        results=[_memory(content="r" * 300) for _ in range(results)],
+        user_facts=[_fact(i, content) for i in range(lane_rows)],
+    )
+    return result, mcp_memory._recall_reply(result, _context(), "compact", max_chars)
+
+
+def _fit_item(result: RecallResponse, index: int) -> dict:
+    """The compact lane item of row ``index``, content included."""
+    from utils.recall_projection import recall_result_item
+
+    return recall_result_item(result.user_facts[index], "compact")
+
+
+def _check_lane_order(result: RecallResponse, reply: dict) -> None:
+    """The lane kept a top prefix of its rows, and content on a top prefix."""
+    ids = [item["memory_id"] for item in reply["user_facts"]]
+    assert ids == [str(r.memory_id) for r in result.user_facts[: len(ids)]]
+    with_content = ["content" in item for item in reply["user_facts"]]
+    assert with_content == sorted(with_content, reverse=True)
+
+
+class TestLaneShare:
+    @pytest.mark.parametrize("max_chars", [20_000, 2_000])
+    def test_twenty_lane_rows_take_at_most_a_quarter(self, max_chars):
+        result, reply = _lane_reply(20, max_chars)
+        lane = reply["user_facts"]
+        assert mcp_memory.json_chars(lane) <= max_chars // 4
+        _check_lane_order(result, reply)
+        # Content came off every row before any row was dropped.
+        if len(lane) < 20:
+            assert all("content" not in item for item in lane)
+        assert len(_dumps(reply)) <= max_chars
+
+    def test_at_20000_every_row_is_kept_and_no_result_row_is_cut(self):
+        result, reply = _lane_reply(20, 20_000)
+        lane = reply["user_facts"]
+        # 20 rows of 1,500 characters of content do not fit in 5,000: the
+        # rows lose their content from the lowest rank up (here all of it, as
+        # the 20 summaries alone take most of the share), and every row stays.
+        assert len(lane) == 20
+        assert not any("content" in item for item in lane)
+        assert mcp_memory.json_chars(lane) <= 5_000
+        _check_lane_order(result, reply)
+        # The results kept every row and their content: the lane gave way first.
+        assert reply["count"] == 3
+        assert "truncated" not in reply
+        assert "full_applied" not in reply
+        assert all("content" in item for item in reply["results"])
+
+    def test_at_2000_rows_are_dropped_and_the_results_row_is_kept(self):
+        result, reply = _lane_reply(20, 2_000, results=1)
+        lane = reply["user_facts"]
+        assert 0 < len(lane) < 20
+        assert all("content" not in item for item in lane)
+        _check_lane_order(result, reply)
+        assert reply["count"] == 1
+        assert "truncated" not in reply
+        assert mcp_memory.json_chars(lane) <= 500
+
+    def test_content_comes_off_from_the_lowest_rank_first(self):
+        # Five rows with 1,000 characters each: over 5,000 together; the
+        # lowest-ranked rows lose content until the lane fits, no row is dropped.
+        result, reply = _lane_reply(5, 20_000, content="z" * 1_000)
+        lane = reply["user_facts"]
+        assert len(lane) == 5
+        kept = sum("content" in item for item in lane)
+        assert 0 < kept < 5
+        _check_lane_order(result, reply)
+        # One more row with its content would not have fitted.
+        widened = [*lane[:kept], *[{**_fit_item(result, kept)}], *lane[kept + 1 :]]
+        assert mcp_memory.json_chars(widened) > 5_000
+        assert mcp_memory.json_chars(lane) <= 5_000
+
+    def test_five_lane_rows_arrive_at_the_default_max_chars(self):
+        from utils.response_budget import DEFAULT_MAX_CHARS
+
+        result, reply = _lane_reply(5, DEFAULT_MAX_CHARS, content="short body")
+        assert [item["memory_id"] for item in reply["user_facts"]] == [
+            str(r.memory_id) for r in result.user_facts
+        ]
+        assert all(item["content"] == "short body" for item in reply["user_facts"])
+
+    @pytest.mark.parametrize("max_chars", [20_000, 3_000, 2_000])
+    @pytest.mark.parametrize("lane_rows", [0, 1, 2])
+    def test_a_lane_of_two_rows_or_fewer_is_untouched(self, monkeypatch, max_chars, lane_rows):
+        result = RecallResponse(
+            results=[_memory(content="r" * 1_400) for _ in range(6)],
+            user_facts=[_fact(i) for i in range(lane_rows)],
+        )
+        reply = mcp_memory._recall_reply(result, _context(), "compact", max_chars)
+        monkeypatch.setattr(mcp_memory, "_fit_user_facts", lambda envelope, _max: envelope)
+        released = mcp_memory._recall_reply(result, _context(), "compact", max_chars)
+        assert _dumps(reply) == _dumps(released)
+
+    def test_the_fit_returns_the_envelope_itself_when_the_lane_fits(self):
+        envelope = {"results": [], "user_facts": [{"memory_id": "a"} for _ in range(5)]}
+        assert mcp_memory._fit_user_facts(envelope, 20_000) is envelope
+
+    @pytest.mark.asyncio
+    async def test_delivery_stamps_follow_the_fitted_reply(self):
+        from unittest.mock import AsyncMock
+
+        result, reply = _lane_reply(5, 20_000, content="z" * 1_000)
+        service = MagicMock()
+        service.record_delivery = AsyncMock()
+        await mcp_memory._record_reply_delivery(service, reply)
+        (shipped,) = service.record_delivery.await_args.args
+        expected = [
+            UUID(item["memory_id"])
+            for item in (*reply["results"], *reply["user_facts"])
+            if "content" in item
+        ]
+        assert shipped == expected
+        lane_ids = {str(r.memory_id) for r in result.user_facts}
+        lane_shipped = [i for i in shipped if str(i) in lane_ids]
+        kept_with_content = [
+            UUID(item["memory_id"]) for item in reply["user_facts"] if "content" in item
+        ]
+        assert lane_shipped == kept_with_content
+        # The lane's lowest-ranked rows lost their content and are not stamped.
+        assert 0 < len(lane_shipped) < 5

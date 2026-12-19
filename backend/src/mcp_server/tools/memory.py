@@ -1486,6 +1486,41 @@ def _dated_item(item: dict[str, Any], r: Any) -> dict[str, Any]:
 _RECALL_BOUND_RESERVE = _CONTEXT_SUMMARY_OMITTED_RESERVE + 1
 
 
+# #3245: the most of max_chars a lane of more than USER_FACTS_ROWS rows (a
+# context's row cap) takes: max_chars // _LANE_SHARE_DIVISOR.
+_LANE_SHARE_DIVISOR = 4
+
+
+def _fit_user_facts(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """Hold a lane of more than two rows to a quarter of ``max_chars`` (#3245).
+
+    The steps after this one were written for a lane of at most
+    ``USER_FACTS_ROWS`` rows: all its rows lose their content together, and
+    the lane is dropped whole. A lane a context's row cap made longer is
+    first held to its share here, measured as the characters of its items:
+    content comes off its rows from the lowest rank up, then its rows are
+    dropped from the lowest rank, until it fits. A lane of at most two rows
+    is returned untouched, so a reply without a cap stays as it was.
+    """
+    from services.user_facts_lane import USER_FACTS_ROWS
+
+    lane = envelope.get("user_facts")
+    if not isinstance(lane, list) or len(lane) <= USER_FACTS_ROWS:
+        return envelope
+    share = max_chars // _LANE_SHARE_DIVISOR
+    items = list(lane)
+    for index in range(len(items) - 1, -1, -1):
+        if json_chars(items) <= share:
+            break
+        if any(key in items[index] for key in RECALL_CONTENT_KEYS):
+            items[index] = _without_content(items[index])
+    while items and json_chars(items) > share:
+        items.pop()
+    if items == lane:
+        return envelope
+    return {**envelope, "user_facts": items}
+
+
 def _fit_recall_content(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
     """Lower the number of results that carry content until the reply fits (#2124).
 
@@ -1577,9 +1612,17 @@ def _recall_reply(
     #3155: only when the cut leaves no row of a recall that found some, or a
     recall that found none is over ``max_chars``, does :func:`_fit_recall_shell`
     trim the shell. A reply with rows left is never touched by it.
+
+    #3245: a lane of more than two rows (a context's row cap) is first held to
+    a quarter of ``max_chars`` by :func:`_fit_user_facts`, before any results
+    row gives up its content.
     """
+    # #3245: a lane longer than two rows is held to its share first.
     fitted = _fit_recall_content(
-        _recall_envelope(result, context, verbosity, explore_hints_omitted, order),
+        _fit_user_facts(
+            _recall_envelope(result, context, verbosity, explore_hints_omitted, order),
+            max_chars,
+        ),
         max_chars,
     )
     # #3014: the user facts rows keep their content while results can give
