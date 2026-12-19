@@ -50,13 +50,16 @@ export default function ForgotPasswordPage() {
   const [submitting, setSubmitting] = useState(false);
   const [sent, setSent] = useState(false);
   const passwordLoginOff = usePasswordLoginOff();
-  // #3243: with a site key the request needs the widget's token.
-  const turnstileSiteKey = useTurnstileSiteKey(!passwordLoginOff);
+  // #3243: with a site key the request needs the widget's token. Until the
+  // key is known (or known to be absent) the submit stays disabled.
+  const { siteKey: turnstileSiteKey, loading: turnstileLoading } =
+    useTurnstileSiteKey(!passwordLoginOff);
   const turnstileRef = useRef<TurnstileHandle>(null);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (turnstileLoading) return;
     setSubmitting(true);
     try {
       if (turnstileToken) {
@@ -135,6 +138,7 @@ export default function ForgotPasswordPage() {
                 disabled={
                   submitting ||
                   !email.trim() ||
+                  turnstileLoading ||
                   (turnstileSiteKey !== null && !turnstileToken)
                 }
               >

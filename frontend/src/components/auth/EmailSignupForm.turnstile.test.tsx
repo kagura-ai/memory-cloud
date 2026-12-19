@@ -35,7 +35,10 @@ vi.mock("@/lib/auth/emailSignup", () => ({
 }));
 vi.mock("@/lib/api/base", () => ({ ApiError: FakeApiError }));
 vi.mock("@/hooks/useTurnstileSiteKey", () => ({
-  useTurnstileSiteKey: (enabled?: boolean) => mockSiteKey(enabled),
+  useTurnstileSiteKey: (enabled?: boolean) => ({
+    siteKey: mockSiteKey(enabled),
+    loading: false,
+  }),
   refreshTurnstileSiteKey: () => mockRefresh(),
 }));
 vi.mock(
@@ -87,7 +90,7 @@ describe("EmailSignupForm without a site key", () => {
   });
 
   it("reads the site key again when the request is refused for a missing token", async () => {
-    // The config read failed or had not answered: no widget, yet Turnstile is on.
+    // The config read failed: no widget, yet Turnstile is on.
     mockRequest.mockRejectedValueOnce(new FakeApiError(403, "AUTH-314"));
     mockRefresh.mockImplementation(async () => {
       mockSiteKey.mockReturnValue(SITE_KEY);

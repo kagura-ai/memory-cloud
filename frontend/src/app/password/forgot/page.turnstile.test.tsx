@@ -41,7 +41,10 @@ vi.mock("@/hooks/useSystemFeatures", () => ({
   usePasswordLoginOff: () => false,
 }));
 vi.mock("@/hooks/useTurnstileSiteKey", () => ({
-  useTurnstileSiteKey: (enabled?: boolean) => mockSiteKey(enabled),
+  useTurnstileSiteKey: (enabled?: boolean) => ({
+    siteKey: mockSiteKey(enabled),
+    loading: false,
+  }),
   refreshTurnstileSiteKey: () => mockRefresh(),
 }));
 vi.mock(
@@ -89,7 +92,7 @@ describe("ForgotPasswordPage without a site key", () => {
   });
 
   it("reads the site key again when the request is refused for a missing token", async () => {
-    // The config read failed or had not answered: no widget, yet Turnstile is on.
+    // The config read failed: no widget, yet Turnstile is on.
     mockRequestReset.mockRejectedValueOnce(new FakeApiError(403, "AUTH-314"));
     // The re-read hands the key to the hook.
     mockRefresh.mockImplementation(async () => {

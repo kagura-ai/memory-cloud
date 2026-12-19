@@ -76,8 +76,10 @@ export function EmailSignupForm({
   const [email, setEmail] = useState("");
   const [phase, setPhase] = useState<Phase>("idle");
   const [problem, setProblem] = useState<Problem | null>(null);
-  // #3243: with a site key the request needs the widget's token.
-  const turnstileSiteKey = useTurnstileSiteKey(open);
+  // #3243: with a site key the request needs the widget's token. Until the
+  // key is known (or known to be absent) the submit stays disabled.
+  const { siteKey: turnstileSiteKey, loading: turnstileLoading } =
+    useTurnstileSiteKey(open);
   const turnstileRef = useRef<TurnstileHandle>(null);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
 
@@ -140,7 +142,7 @@ export function EmailSignupForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!trimmed || submitting) return;
+    if (!trimmed || submitting || turnstileLoading) return;
     setPhase("submitting");
     setProblem(null);
     // Kept before the request: an older sign-up's path must never apply.
@@ -228,6 +230,7 @@ export function EmailSignupForm({
         disabled={
           submitting ||
           !trimmed ||
+          turnstileLoading ||
           (turnstileSiteKey !== null && !turnstileToken)
         }
       >

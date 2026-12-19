@@ -5,7 +5,13 @@
  * reset after every attempt.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 
 const { mockGetAuthConfig, mockLogin, FakeApiError } = vi.hoisted(() => {
   class FakeApiError extends Error {
@@ -242,5 +248,30 @@ describe("/login with a site key", () => {
 
     await waitFor(() => expect(turnstileSpy.resets).toBe(1));
     expect(screen.queryByTestId("turnstile-widget")).toBeNull();
+  });
+});
+
+describe("/login while /auth/config has not answered", () => {
+  // The page reads the config itself and renders the password form only once
+  // it has it: there is no form to submit before the site key is known.
+  it("renders no password form, and with the key the button waits for a token", async () => {
+    let answer: (config: unknown) => void = () => {};
+    mockGetAuthConfig.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    render(<LoginPage />);
+    await act(async () => {});
+
+    expect(screen.queryByLabelText("loginId")).toBeNull();
+    expect(screen.queryByRole("button", { name: "signIn" })).toBeNull();
+
+    await act(async () => answer({ ...CONFIG, turnstile_site_key: SITE_KEY }));
+
+    expect(screen.getByLabelText("loginId")).toBeTruthy();
+    expect(screen.getByTestId("turnstile-widget")).toBeTruthy();
+    expect(signInButton()).toBeDisabled();
+    expect(mockLogin).not.toHaveBeenCalled();
   });
 });
