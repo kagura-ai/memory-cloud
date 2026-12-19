@@ -131,6 +131,8 @@ class Preflight:
     mark_authors: list[str] | None = None
     filters: list[frozenset[str]] = field(default_factory=list)
     has_candidate: bool = False
+    # ``lane_size`` was read (rows, chars, fact_rows, marked_rows are real).
+    measured: bool = False
 
     @property
     def lane_ready(self) -> bool:
@@ -312,6 +314,7 @@ async def _read_lane_size(
     size = await lane_size(db, context.id, fact_authors=fact_authors, mark_authors=pf.mark_authors)
     pf.rows, pf.chars = size.rows, size.chars
     pf.fact_rows, pf.marked_rows = size.fact_rows, size.marked_rows
+    pf.measured = True
 
 
 # ----------------------------------------------------------------------- plan
@@ -764,14 +767,7 @@ class LaneSelectPhase(LLMSpendTracker):
             "expired": plan.expired,
             "declined_seen": plan.declined_seen,
             "llm_call_failures": self._llm_failures,
-            "lane": {
-                "rows": room.rows,
-                "chars": room.chars,
-                "fact_rows": pf.fact_rows,
-                "marked_rows": pf.marked_rows,
-                "max_rows": pf.max_rows,
-                "max_chars": pf.max_chars,
-            },
+            "lane": self._lane_blob(pf, room, evicted, counts["picked"]),
             "policy": {
                 "pick_p": LANE_PICK_P,
                 "ask_p": LANE_ASK_P,
@@ -780,6 +776,27 @@ class LaneSelectPhase(LLMSpendTracker):
             },
         }
         return result
+
+    @staticmethod
+    def _lane_blob(
+        pf: Preflight, room: Room, evicted: Sequence[Eviction], picked: int
+    ) -> dict[str, Any] | None:
+        """The lane's size after the pass and before it (``*_before``), or
+        ``None`` when the pass did not measure it (the lane is not ready)."""
+        if not pf.measured:
+            return None
+        freed = sum(1 for e in evicted if e.row.counted)
+        return {
+            "rows": room.rows,
+            "chars": room.chars,
+            "fact_rows": pf.fact_rows - freed + picked,
+            "rows_before": pf.rows,
+            "chars_before": pf.chars,
+            "fact_rows_before": pf.fact_rows,
+            "marked_rows": pf.marked_rows,
+            "max_rows": pf.max_rows,
+            "max_chars": pf.max_chars,
+        }
 
     # ------------------------------------------------------------------ reads
 

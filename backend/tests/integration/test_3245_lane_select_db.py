@@ -248,6 +248,10 @@ async def test_a_one_phase_pass_picks_up_to_the_caps(world: TurnWorld) -> None:
     assert details["picked"] == 2 and details["judged"] == 4
     assert details["no_action_reasons"] == {"below_threshold": 1, "cap_rows": 1}
     assert details["lane"]["max_rows"] == 3 and details["policy"]["pick_p"] == 0.8
+    # The size after the pass and before it, each for the same moment.
+    lane = details["lane"]
+    assert (lane["rows"], lane["fact_rows"]) == (3, 3)
+    assert (lane["rows_before"], lane["fact_rows_before"]) == (1, 1)
 
     actions = await _actions(world, report.id)
     assert [a.action_type for a in actions] == ["lane_pick", "lane_pick"]
@@ -491,6 +495,8 @@ async def test_the_safety_net_puts_back_a_forgotten_pick_and_keeps_a_persons_no(
         "declined",
     )
     assert {c.kwargs["memory_id"] for c in store.await_args_list} == {live}
+    # The lane was not measured in a shared context: no size is reported.
+    assert _blob(report)["details"]["lane"] is None
 
 
 async def _make_shared(world: TurnWorld, ctx: UUID) -> None:
