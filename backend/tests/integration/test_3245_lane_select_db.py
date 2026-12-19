@@ -2933,10 +2933,12 @@ async def _decisions(world: TurnWorld, ctx: UUID) -> dict[UUID, tuple[Any, ...]]
 
 
 async def test_one_poisonous_row_does_not_fail_its_batch_mates(world: TurnWorld) -> None:
-    """Round 8 Q2: a batch of ten whose call raises because of one row. The
-    rows are sent again alone in the same pass: the nine others get real
-    verdicts; the bad row fails alone and is stored as a verdict (``p`` 0,
-    ``unclear``, with the prompt version) that is not fetched again."""
+    """Round 8 Q2 / round 9: a batch of ten whose call raises because of one
+    row. The rows are sent again alone in the same pass: the nine others get
+    real verdicts; the bad row, first tried in this pass, keeps the
+    no-verdict mark. The next pass sends it alone, first; it fails again and
+    is stored as a verdict (``p`` 0, ``unclear``, with the prompt version)
+    that is not fetched again."""
     owner, ws, ctx = await _setup(world)
     poison = await _row(world, ctx, "Poison row", access_count=50)
     plain = [await _row(world, ctx, f"Plain row {i}", access_count=10) for i in range(9)]
@@ -2947,10 +2949,21 @@ async def test_one_poisonous_row_does_not_fail_its_batch_mates(world: TurnWorld)
     assert report.status in ("completed", "degraded"), report.error_message
     assert [len(_labels(p)) for p in judge.prompts] == [10, *[1] * 10]
     rows = await _decisions(world, ctx)
-    assert rows[poison] == ("judged", 0.0, "unclear", 1, "gpt-5-nano")
+    assert rows[poison][3:] == (None, None)
     assert {rows[m] for m in plain} == {("judged", 0.1, "preference", 1, "gpt-5-nano")}
     details = _blob(report)["details"]
-    assert details["no_action_reasons"]["judge_failed"] == 1 and details["judged"] == 9
+    assert details["no_action_reasons"]["no_verdict"] == 1 and details["judged"] == 9
+    assert not details["no_action_reasons"].get("judge_failed")
+
+    fresh = await _row(world, ctx, "Fresh row", access_count=90)
+    second = _PoisonJudge({})
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, second, calls=20)
+    assert [_labels(p) for p in second.prompts] == [["Poison row"], ["Fresh row"]]
+    rows = await _decisions(world, ctx)
+    assert rows[poison] == ("judged", 0.0, "unclear", 1, "gpt-5-nano")
+    assert rows[fresh][3] == 1
+    assert _blob(report)["details"]["no_action_reasons"]["judge_failed"] == 1
 
     again = _PoisonJudge({})
     with _vector_store():
@@ -2960,9 +2973,10 @@ async def test_one_poisonous_row_does_not_fail_its_batch_mates(world: TurnWorld)
 
 
 async def test_rows_left_without_a_verdict_are_sent_alone_next_pass(world: TurnWorld) -> None:
-    """Round 8 Q2: four calls: the failing batch and three rows alone (the
-    bad row first). The seven rows left keep the no-verdict mark; the next pass
-    sends each of them alone, before the untried rows' batch."""
+    """Round 8 Q2 / round 9: four calls: the failing batch and three rows
+    alone (the bad row first). The bad row and the seven rows left keep the
+    no-verdict mark; the next pass sends each of them alone, before the
+    untried rows' batch, and settles the bad row on its second failure."""
     owner, ws, ctx = await _setup(world)
     poison = await _row(world, ctx, "Poison row", access_count=50)
     plain = [await _row(world, ctx, f"Plain row {i}", access_count=10) for i in range(9)]
@@ -2973,7 +2987,7 @@ async def test_rows_left_without_a_verdict_are_sent_alone_next_pass(world: TurnW
     assert [len(_labels(p)) for p in first.prompts] == [10, 1, 1, 1]
     assert _labels(first.prompts[1]) == ["Poison row"]
     rows = await _decisions(world, ctx)
-    assert rows[poison] == ("judged", 0.0, "unclear", 1, "gpt-5-nano")
+    assert rows[poison][3:] == (None, None)
     with_verdict = [m for m in plain if rows[m][3] == 1]
     left = [m for m in plain if rows[m][3] is None]
     assert (len(with_verdict), len(left)) == (2, 7)
@@ -2983,19 +2997,20 @@ async def test_rows_left_without_a_verdict_are_sent_alone_next_pass(world: TurnW
     with _vector_store():
         await _run(world, owner, ws, ctx, second, calls=20)
     sizes = [len(_labels(p)) for p in second.prompts]
-    assert sizes == [1] * 7 + [3]
+    assert sizes == [1] * 8 + [3]
     async with world.maker() as db:
         summaries = dict(
             (
                 await db.execute(
-                    select(Memory.summary, Memory.id).where(Memory.id.in_([*left, *fresh]))
+                    select(Memory.summary, Memory.id).where(Memory.id.in_([poison, *left, *fresh]))
                 )
             ).all()
         )
-    assert {summaries[_labels(p)[0]] for p in second.prompts[:7]} == set(left)
-    assert {summaries[s] for s in _labels(second.prompts[7])} == set(fresh)
+    assert {summaries[_labels(p)[0]] for p in second.prompts[:8]} == {poison, *left}
+    assert {summaries[s] for s in _labels(second.prompts[8])} == set(fresh)
     rows = await _decisions(world, ctx)
     assert all(rows[m][3] == 1 for m in [*left, *fresh])
+    assert rows[poison] == ("judged", 0.0, "unclear", 1, "gpt-5-nano")
 
 
 async def test_a_fact_stored_after_the_preflight_takes_its_room(world: TurnWorld) -> None:

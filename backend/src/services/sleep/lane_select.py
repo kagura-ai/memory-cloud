@@ -63,15 +63,17 @@ E. write: first the memory rows of the write set (the evictions and the
 A judge call that fails. A row whose batch call raised, or got no usable
 answer for it, is sent again alone in the same pass, one row per call,
 while the phase has calls left (each attempt counts against the calls the
-phase had at its start, a call that raised included). A row that fails
-alone gets a real verdict that ends the retries: ``judged``, ``p`` 0,
-``unclear``, with the prompt version and the model stored (counted under
-``judge_failed``), so it is not judged again until its text changes. Rows
-left when the calls run out keep the no-verdict mark (:func:`_no_verdict`);
-the next pass fetches them first and sends each alone, never batched with
-untried rows, so one bad row fails at most one batch. In a pass where every
-judge call of the run raised (the provider is down, not the row), a row
-that failed alone keeps the no-verdict mark too (``no_verdict``).
+phase had at its start, a call that raised included). A row first tried in
+this pass that fails alone keeps the no-verdict mark (:func:`_no_verdict`,
+counted under ``no_verdict``), as do rows left when the calls run out; the
+next pass fetches them first and sends each alone, never batched with untried
+rows, so one bad row fails at most one batch. A row that already carried the
+mark and fails alone again gets a real verdict that ends the retries:
+``judged``, ``p`` 0, ``unclear``, with the prompt version and the model
+stored (counted under ``judge_failed``), so it is not judged again until its
+text changes. A row so needs failures in two passes to be settled: one
+outage does not. In a pass where every judge call of the run raised (the
+provider is down, not the row), no row is settled (``no_verdict``).
 
 Runs for the creator of a private context only (``not_owner``): in a private
 context nobody else reads another author's rows. A live share key makes the
@@ -148,11 +150,11 @@ REASON_DEFERRED = "deferred"
 # A judged memory (or its context) hard-deleted before its ledger row was
 # written: skipped (``_upsert_judgements``).
 REASON_MEMORY_GONE = "memory_gone"
-# A row whose judge call failed when it was sent alone: stored as a verdict
-# (``p`` 0, ``unclear``) that ends its retries.
+# A row tried in an earlier pass whose judge call failed again when it was
+# sent alone: stored as a verdict (``p`` 0, ``unclear``) that ends its retries.
 REASON_JUDGE_FAILED = "judge_failed"
-# A row left with no verdict in a pass where every judge call of the run
-# raised: tried again, alone, by the next pass.
+# A row that failed alone and keeps the no-verdict mark (first tried in this
+# pass, or every judge call of the run raised): tried again, alone, next pass.
 REASON_NO_VERDICT = "no_verdict"
 REASON_NOT_JUDGED_BUDGET = "not_judged_budget"
 
@@ -907,7 +909,8 @@ class LaneSelectPhase(LLMSpendTracker):
         # for the row) and not resolved: stored as such, so the next pass
         # sends each alone first.
         unanswered: list[Candidate] = []
-        # Failed when sent alone: a verdict that ends the retries (step E).
+        # Failed when sent alone: a verdict that ends the retries (step E) for
+        # a row tried in an earlier pass, the no-verdict mark again otherwise.
         failed_alone: list[Candidate] = []
         # (rows, retried): a retry is a row this pass tried already.
         queue: deque[tuple[list[Candidate], bool]] = deque((unit, False) for unit in units)
@@ -967,12 +970,15 @@ class LaneSelectPhase(LLMSpendTracker):
         failures = self.prior_tally[0] + self._llm_failures
         successes = self.prior_tally[1] + sum(b.calls for b in result.llm_breakdown)
         run_failed = failures > 0 and successes == 0
-        if run_failed:
-            # The provider failed, not the row: tried again next pass.
-            reasons[REASON_NO_VERDICT] = len(failed_alone)
-            unanswered.extend(failed_alone)
-            failed_alone = []
-        else:
+        # A row settles only on its second pass's failure: one outage (a 429,
+        # a timeout) fails a row first tried this pass in its batch and alone
+        # within seconds. When the provider failed, not the row, none settles.
+        again = [c for c in failed_alone if run_failed or not c.tried]
+        failed_alone = [c for c in failed_alone if c.tried and not run_failed]
+        if again:
+            reasons[REASON_NO_VERDICT] = len(again)
+            unanswered.extend(again)
+        if not run_failed:
             reasons[REASON_JUDGE_FAILED] = len(failed_alone)
             for cand in failed_alone:
                 cand.p, cand.reason = 0.0, "unclear"

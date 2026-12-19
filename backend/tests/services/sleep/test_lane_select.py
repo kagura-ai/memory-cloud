@@ -764,13 +764,20 @@ def _poison_llm(poison: ls.Candidate, *, answer_p: float = 0.1) -> MagicMock:
     return llm
 
 
-async def _run_poisoned(calls: int) -> tuple[ls.LaneSelectPhase, list, MagicMock, dict]:
+async def _run_poisoned(
+    calls: int,
+    cands: list[ls.Candidate] | None = None,
+    *,
+    prior_tally: tuple[int, int] = (0, 0),
+) -> tuple[ls.LaneSelectPhase, list, MagicMock, dict]:
+    """One pass over ``cands`` (ten untried rows by default) whose first row
+    always fails."""
     from services.sleep.reporter import SleepBudget
 
-    cands = [_cand(0.0) for _ in range(10)]
+    cands = cands if cands is not None else [_cand(0.0) for _ in range(10)]
     poison = cands[0]
     llm = _poison_llm(poison)
-    phase = _failing_phase(llm, _pf(rows=0))
+    phase = _failing_phase(llm, _pf(rows=0), prior_tally=prior_tally)
     phase._ledger_rows = AsyncMock(return_value=[])  # type: ignore[method-assign]
     phase._candidates = AsyncMock(return_value=cands)  # type: ignore[method-assign]
     phase._texts = AsyncMock(  # type: ignore[method-assign]
@@ -792,29 +799,55 @@ async def _run_poisoned(calls: int) -> tuple[ls.LaneSelectPhase, list, MagicMock
 
 @pytest.mark.asyncio
 async def test_one_poisonous_row_does_not_take_its_batch_down() -> None:
-    """Round 8 Q2: a batch of ten whose call raises because of one row. Its
-    rows are sent again alone: the nine others get their verdicts, the bad
-    row a verdict of failing alone (``p`` 0, ``unclear``, stored with the
-    prompt version) that ends its retries."""
+    """Round 8 Q2 / round 9: a batch of ten whose call raises because of one
+    row. Its rows are sent again alone: the nine others get their verdicts,
+    the bad row, first tried in this pass, keeps the no-verdict mark. The next
+    pass sends it alone (tried before); it fails again and gets a verdict of
+    failing alone (``p`` 0, ``unclear``, stored with the prompt version) that
+    ends its retries."""
     phase, cands, llm, out = await _run_poisoned(calls=20)
     assert llm.complete_json.await_count == 11
     stored = out["stored"]
-    assert stored[cands[0].memory_id] == (True, 0.0, "unclear")
+    assert stored[cands[0].memory_id][0] is False
     assert all(stored[c.memory_id] == (True, 0.1, "preference") for c in cands[1:])
     details = out["result"].details
-    assert details["no_action_reasons"]["judge_failed"] == 1
+    assert details["no_action_reasons"]["no_verdict"] == 1
+    assert not details["no_action_reasons"].get("judge_failed")
     assert "run_failed" not in details and details["judged"] == 9
+
+    poison = replace(cands[0], tried=True)
+    _phase, _cands, llm, out = await _run_poisoned(calls=20, cands=[poison], prior_tally=(0, 1))
+    assert llm.complete_json.await_count == 1
+    assert out["stored"][poison.memory_id] == (True, 0.0, "unclear")
+    reasons = out["result"].details["no_action_reasons"]
+    assert reasons["judge_failed"] == 1 and not reasons.get("no_verdict")
+
+
+@pytest.mark.asyncio
+async def test_a_batch_of_one_failing_once_is_not_settled() -> None:
+    """Round 9: one new candidate tonight (a batch of one), earlier phases'
+    calls answered, the lane call fails once (a 429). The row keeps the
+    no-verdict mark for the next pass; it is not settled as ``unclear``."""
+    phase, cands, llm, out = await _run_poisoned(calls=20, cands=[_cand(0.0)], prior_tally=(0, 1))
+    assert llm.complete_json.await_count == 1
+    assert out["stored"][cands[0].memory_id][0] is False
+    details = out["result"].details
+    assert "run_failed" not in details
+    assert details["no_action_reasons"]["no_verdict"] == 1
+    assert not details["no_action_reasons"].get("judge_failed")
 
 
 @pytest.mark.asyncio
 async def test_retries_stop_at_the_calls_left() -> None:
-    """Round 8 Q2: four calls: the batch and three rows alone. The seven rows
-    left keep the no-verdict mark (the next pass sends them alone first)."""
+    """Round 8 Q2: four calls: the batch and three rows alone. The bad row
+    (first tried) and the seven rows left keep the no-verdict mark (the next
+    pass sends them alone first)."""
     phase, cands, llm, out = await _run_poisoned(calls=4)
     assert llm.complete_json.await_count == 4
     stored = out["stored"]
-    assert stored[cands[0].memory_id] == (True, 0.0, "unclear")
+    assert stored[cands[0].memory_id][0] is False
     assert [stored[c.memory_id][0] for c in cands[1:3]] == [True, True]
     assert {stored[c.memory_id][0] for c in cands[3:]} == {False}
     reasons = out["result"].details["no_action_reasons"]
-    assert reasons["not_judged_budget"] == 7 and reasons["judge_failed"] == 1
+    assert reasons["not_judged_budget"] == 7 and reasons["no_verdict"] == 1
+    assert not reasons.get("judge_failed")
