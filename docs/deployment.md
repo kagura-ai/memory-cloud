@@ -5904,14 +5904,31 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    migrated schema.
 3. **The deployment switch.** `SLEEP_EXPERIMENTAL_JOBS_ENABLED` (environment variable, default
    `false`; `GET /api/v1/system/info` reports it as `features.sleep_experimental_jobs`). While it is
-   off no experimental Sleep job runs, whatever a context's switches say. This release adds the
-   switches only, with no job behind them: a run lists the same phases and makes the same model
-   calls whatever is set. Turn the switch on only after every API and worker instance runs a release
-   that has the jobs, and only after reading [Experimental Sleep jobs](sleep-maintenance.md#experimental-sleep-jobs-3245).
+   off no experimental Sleep job runs, whatever a context's switches say. A run lists a job's phase
+   only where a context turns that job on (the lane picker, below, is the first). Turn the switch on
+   only after every API and worker instance runs a release that has the jobs, and only after reading
+   [Experimental Sleep jobs](sleep-maintenance.md#experimental-sleep-jobs-3245).
 4. **Rollback.** The previous release ignores the columns. Keep the schema;
    `alembic downgrade f87_3245_lane_caps` drops the columns and the CHECK, and restores the
    previous phase CHECK. Usage rows of the two new phases are kept (a cost ledger): while any
    exists the restored CHECK stays `NOT VALID`, and the next upgrade validates it again.
+
+### The lane picker's ledger (#3245)
+
+1. **Migration** `f89_3245_lane_decisions` (after `f88_3245_sleep_job_switches`): creates
+   `sleep_lane_decisions` (one row per memory Sleep's lane picker judged: a probability, a reason
+   code, the state and the type a pick replaced; no memory text) and lets the `memory_revisions`
+   writer CHECK accept `sleep`. The new table is empty; the writer CHECK is dropped and added
+   `NOT VALID` in one statement (a brief `ACCESS EXCLUSIVE` lock on `memory_revisions`), then
+   validated in its own transaction under `SHARE UPDATE EXCLUSIVE`.
+2. **Order.** Run the migration before starting the new code. The previous release never reads the
+   table and never writes the `sleep` writer.
+3. **Turning it off.** Before turning `SLEEP_EXPERIMENTAL_JOBS_ENABLED` off, revert the picks
+   (`POST /api/v1/contexts/{context_id}/lane-decisions/revert` or `rollback_sleep_run`).
+4. **Rollback.** Roll back the runs that picked rows first: a release without the lane picker
+   skips `lane_pick` actions. `alembic downgrade f88_3245_sleep_job_switches` refuses, before
+   changing anything, while a revision with writer `sleep` exists; otherwise it drops the table and
+   restores the previous writer CHECK.
 
 ## Audit trail retention — Issue #3166
 
