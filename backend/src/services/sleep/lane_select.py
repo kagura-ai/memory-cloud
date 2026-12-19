@@ -365,6 +365,9 @@ class LedgerRow:
     # A Sleep-managed row whose ``fact`` the person typed themself after
     # retyping the pick away (``lane_picks.typed_by_person``): theirs.
     person_typed: bool = False
+    # The memory row meets ``lane_picks.pickable`` now (and is in the
+    # context): a stored judgement is offered to the plan only then.
+    pickable: bool = False
 
     @property
     def managed(self) -> bool:
@@ -915,6 +918,9 @@ class LaneSelectPhase(LLMSpendTracker):
                     Memory.embedding_suppressed_at.is_(None),
                     ~lane_picks.hidden_by_supersedes(Memory),
                 ).label("lane_visible"),
+                and_(Memory.context_id == context_id, *lane_picks.pickable(user_id)).label(
+                    "pickable"
+                ),
             )
             .join(Memory, Memory.id == d.memory_id)
             .where(d.context_id == context_id, Memory.user_id == user_id)
@@ -956,13 +962,18 @@ class LaneSelectPhase(LLMSpendTracker):
                 last_delivered_at=r.last_delivered_at,
                 lane_visible=bool(r.lane_visible),
                 person_typed=r.memory_id in typed,
+                pickable=bool(r.pickable),
             )
             for r in rows
         ]
 
     def _stored_judgements(self, ledger: Sequence[LedgerRow]) -> list[Candidate]:
-        """Stored ``judged`` rows whose text is the one judged: decided again,
-        no model call."""
+        """Stored ``judged`` rows whose text is the one judged and whose row
+        Sleep may pick now (``lane_picks.pickable``, the condition of the
+        candidate fetch and of the guarded UPDATE): decided again, no model
+        call. A row that became pinned, superseded, a guardrail and so on
+        since its judgement is not offered, so it never takes a slot its
+        guarded write would refuse, pass after pass."""
         return [
             Candidate(
                 memory_id=r.memory_id,
@@ -976,8 +987,7 @@ class LaneSelectPhase(LLMSpendTracker):
             )
             for r in ledger
             if r.state == lane_picks.STATE_JUDGED
-            and r.memory_live
-            and r.memory_type != USER_FACTS_TYPE
+            and r.pickable
             and r.memory_digest == r.text_digest
             and r.p >= LANE_PICK_P
         ]
@@ -1088,9 +1098,9 @@ class LaneSelectPhase(LLMSpendTracker):
         """The ledger-only changes of the plan, each only while the row is
         still in the state it was planned on (a withdrawal or an answer that
         committed since the read stands), and a person's retype only while
-        the memory is still typed as the read saw it: a session rollback
-        that put ``fact`` back (or took it away) while the judge calls ran
-        holds no lock this pass would wait on, and its restore stands."""
+        the memory is still typed as the read saw it: an edit or a session
+        rollback that changed the type while the judge calls ran holds no
+        lock this pass would wait on, and its type stands."""
         for decision_id, (state, via) in plan.ledger.items():
             memory_is_fact: bool | None = None
             if state == lane_picks.STATE_DECLINED:
