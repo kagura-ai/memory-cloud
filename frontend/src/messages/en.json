@@ -123,10 +123,10 @@
     "chat": {
       "title": "Connect your AI chat",
       "body": "Paste this URL into the connector (MCP) settings of Claude, ChatGPT, Gemini or another client, then sign in when asked. From then on, your AI saves and recalls memories in the context you just created while you chat.",
-      "copy": "Copy URL",
-      "copied": "Copied",
-      "guide": "Steps for each client",
-      "next": "Next: try it in the web app"
+      "guide": "Connection settings (tools, workspace)",
+      "next": "Next: try it in the web app",
+      "later": "Do this later",
+      "laterHint": "These steps stay on the Integrations page."
     },
     "context": {
       "title": "1. Create your first context",
@@ -2259,6 +2259,7 @@
       "description": "Configure the AI client's endpoint, tools and workspace pinning.",
       "apiDescription": "Choose the endpoint and tools. The selected URL also updates the SDK examples and client configurations below."
     },
+    "noSecret": "The URL holds no secret: you sign in inside the AI client.",
     "clients": {
       "label": "Steps for each client",
       "guide": "{client} in the MCP client setup guide",
