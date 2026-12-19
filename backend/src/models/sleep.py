@@ -9,13 +9,17 @@ from typing import Any, Literal, get_args
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -56,8 +60,9 @@ BudgetLimit = Literal["skipped", "cut"]
 # #3019: every phase result a report stores, in run order: (phase, column,
 # key inside that column's blob or None for the blob itself). The related
 # index is stored inside edge_discovery_result, the forget and measurement
-# retention results inside merge_retention_result and (#3020) the supersede
-# apply result inside dedup_result.
+# retention results inside merge_retention_result, (#3020) the supersede
+# apply result inside dedup_result and (#3245) the topic bundle result inside
+# consolidation_result.
 _PHASE_RESULT_BLOBS: tuple[tuple[str, str, str | None], ...] = (
     ("edge_discovery", "edge_discovery_result", None),
     ("related_index", "edge_discovery_result", "related_index"),
@@ -67,6 +72,7 @@ _PHASE_RESULT_BLOBS: tuple[tuple[str, str, str | None], ...] = (
     ("measurement_retention", "merge_retention_result", "measurement_retention"),
     ("importance_reeval", "importance_result", None),
     ("consolidation", "consolidation_result", None),
+    ("topic_bundle", "consolidation_result", "topic_bundle"),
     ("supersede_apply", "dedup_result", "supersede_apply"),
     ("reindex", "reindex_result", None),
 )
@@ -338,6 +344,90 @@ class SleepRelatedIndex(Base):
         Index("ix_sleep_related_context", "context_id"),
         Index("ix_sleep_related_workspace", "workspace_id"),
         Index("ix_sleep_related_report", "report_id"),
+    )
+
+
+class SleepTopicBundle(Base):
+    """A topic bundle Sleep built around one seed memory (#3245, job 3).
+
+    Ids, numbers and digests only, never memory text: what a recall shows is
+    rendered from the live rows (``services.topic_bundles``). No author
+    column: a bundle's author is its seed memory's ``user_id``, so a creator
+    transfer or an erasure needs no step here. Deleted with its seed, its
+    context or its workspace.
+
+    Attributes:
+        id: UUID primary key
+        workspace_id: The seed's workspace
+        context_id: The seed's context (every member is in it)
+        seed_memory_id: The memory the bundle was built around (one bundle per seed)
+        member_count: Members, the seed included, when it was written (3-12);
+            a bundle whose member rows no longer add up to it is not served
+        similarity_threshold: The cosine threshold the members passed against the seed
+        report_id: The Sleep run that last wrote it (NULL once rolled back)
+        built_at: When that run wrote it
+    """
+
+    __tablename__ = "sleep_topic_bundles"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    context_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("contexts.id", ondelete="CASCADE"), nullable=False
+    )
+    seed_memory_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("memories.id", ondelete="CASCADE"), nullable=False
+    )
+    member_count: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    similarity_threshold: Mapped[float] = mapped_column(Float, nullable=False)
+    report_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sleep_reports.id", ondelete="SET NULL"), nullable=True
+    )
+    built_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("seed_memory_id", name="sleep_topic_bundles_seed_memory_id_key"),
+        Index("ix_sleep_topic_bundles_context", "context_id"),
+    )
+
+
+class SleepTopicBundleMember(Base):
+    """One memory of a topic bundle (#3245); the seed is a member too.
+
+    A memory is in at most one bundle (the unique ``memory_id``, also the
+    lookup a recall makes from its page). ``text_digest`` and
+    ``was_superseded`` are the member's state when the bundle was written: a
+    bundle is served only while every member still has them
+    (``services.topic_bundles.current``).
+
+    Attributes:
+        bundle_id: The bundle
+        memory_id: The member memory
+        text_digest: Its ``embedded_text_digest`` when the bundle was written
+        was_superseded: Whether a live memory superseded it then
+        similarity: Its cosine similarity to the seed (1.0 for the seed)
+        question: The question its summary answers (question-and-answer form only)
+    """
+
+    __tablename__ = "sleep_topic_bundle_members"
+
+    bundle_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("sleep_topic_bundles.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    memory_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("memories.id", ondelete="CASCADE"), primary_key=True
+    )
+    text_digest: Mapped[str] = mapped_column(String(32), nullable=False)
+    was_superseded: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    similarity: Mapped[float] = mapped_column(Float, nullable=False)
+    question: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("memory_id", name="sleep_topic_bundle_members_memory_id_key"),
     )
 
 
