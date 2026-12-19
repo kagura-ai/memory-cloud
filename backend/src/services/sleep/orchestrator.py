@@ -40,10 +40,12 @@ from services.plan_suspension import sleep_suspended
 from services.sleep.consolidation import ConsolidationPhase
 from services.sleep.coverage import (
     ApplyCoverage,
+    BundleCoverage,
     CoverageState,
     DedupCoverage,
     JudgeCoverage,
     advance_apply,
+    advance_bundle,
     advance_dedup,
     advance_judge,
     current_state,
@@ -66,7 +68,8 @@ from services.sleep.reporter import (
     judge_total_failure,
 )
 from services.sleep.supersede_apply import SKIP_RUN_FAILED, SupersedeApplyPhase
-from services.sleep_jobs_policy import ALL_OFF, SleepJobs, stored_jobs
+from services.sleep.topic_bundle import TopicBundlePhase
+from services.sleep_jobs_policy import ALL_OFF, TOPIC_BUNDLE_FORMS, SleepJobs, stored_jobs
 from services.workspace_slot_gate import slot_suspended
 from utils.datetime import utcnow
 from utils.logger import get_logger
@@ -87,6 +90,9 @@ FULL_PHASES = {
     "related_index",
     # #3020: listed in a run only when the deployment switch is on.
     "supersede_apply",
+    # #3245: listed only when the experimental jobs and the context's
+    # sleep_topic_bundles switch are on.
+    "topic_bundle",
 }
 EDGES_ONLY_PHASES = {"edge_discovery"}
 # #1939: the non-LLM housekeeping (retention / privacy purges) of full mode.
@@ -120,7 +126,12 @@ def phase_calls_model(phase_name: str, config: NeuralMemoryConfig) -> bool:
 _NEVER_GATED_LLM_PHASES = {"consolidation"}
 
 # #3019: the phases that work through the partition from a stored position.
-COVERAGE_PHASES = {"dedup_merge", "consolidation", "supersede_apply"}
+COVERAGE_PHASES = {"dedup_merge", "consolidation", "supersede_apply", "topic_bundle"}
+
+# #3020 / #3245: the phases skipped with ``run_failed`` when every judge call
+# of the run raised: their writes could not be rolled back under a run that
+# grades ``failed``. Each makes no model call, so the grade is decided.
+_SKIPPED_ON_FAILED_RUN = {"topic_bundle", "supersede_apply"}
 
 # #3245: the phases a run can be limited to, in run order. The reindex and the
 # report always run and are not named. A phase a run does not list (the
@@ -134,6 +145,7 @@ SleepPhaseName = Literal[
     "measurement_retention",
     "importance_reeval",
     "consolidation",
+    "topic_bundle",
     "supersede_apply",
 ]
 SLEEP_PHASE_NAMES: tuple[str, ...] = get_args(SleepPhaseName)
@@ -268,6 +280,15 @@ class SleepOrchestrator:
             # winner's updated_at (importance re-evaluation no longer stamps
             # it, #3019). Later source edits still fail the fingerprint.
             phases.insert(1, ("related_index", lambda: RelatedIndexPhase(self.db)))
+        if self.sleep_jobs.topic_bundles in TOPIC_BUNDLE_FORMS:
+            # #3245: after consolidation, before supersede apply: no model
+            # call, writes in the bundle tables only.
+            phases.append(
+                (
+                    "topic_bundle",
+                    lambda: TopicBundlePhase(self.db, em, cn, coverage=coverage.bundle),
+                )
+            )
         if config.sleep_supersede_apply_enabled is True:
             # #3020: last, after dedup settled tonight's pairs: the phase holds
             # its pairs' row locks until the run commits, so they are held
@@ -313,7 +334,7 @@ class SleepOrchestrator:
                         )
                     )
                     continue
-                if phase_name == "supersede_apply" and judge_total_failure(phase_results):
+                if phase_name in _SKIPPED_ON_FAILED_RUN and judge_total_failure(phase_results):
                     # #3020: every judge call of the run raised, so the run
                     # grades ``failed`` and ``rollback_sleep_run`` would not
                     # take it: no link is written under such a report. The
@@ -423,9 +444,17 @@ class SleepOrchestrator:
         if not isinstance(judge_window, JudgeCoverage):
             judge_window = None
         apply_window = getattr(instances.get("supersede_apply"), "coverage_outcome", None)
-        if not isinstance(apply_window, ApplyCoverage):
+        if not isinstance(apply_window, ApplyCoverage) or isinstance(apply_window, BundleCoverage):
             apply_window = None
-        if dedup_window is None and judge_window is None and apply_window is None:
+        bundle_window = getattr(instances.get("topic_bundle"), "coverage_outcome", None)
+        if not isinstance(bundle_window, BundleCoverage):
+            bundle_window = None
+        if (
+            dedup_window is None
+            and judge_window is None
+            and apply_window is None
+            and bundle_window is None
+        ):
             return
         lanes, dedup_report = advance_dedup(
             coverage.dedup, dedup_window, returned=returned("dedup_merge"), now=now
@@ -436,12 +465,16 @@ class SleepOrchestrator:
         apply_entry, apply_report = advance_apply(
             coverage.apply, apply_window, returned=returned("supersede_apply")
         )
+        bundle_entry, bundle_report = advance_bundle(
+            coverage.bundle, bundle_window, returned=returned("topic_bundle")
+        )
         report.coverage_state = dump_state(
-            CoverageState(dedup=lanes, judge=judge, apply=apply_entry)
+            CoverageState(dedup=lanes, judge=judge, apply=apply_entry, bundle=bundle_entry)
         )
         report_on("dedup_merge", dedup_report)
         report_on("consolidation", judge_report)
         report_on("supersede_apply", apply_report)
+        report_on("topic_bundle", bundle_report)
 
     async def delete_committed_points(self) -> None:
         """Delete the points this run queued; call only after the caller's commit.

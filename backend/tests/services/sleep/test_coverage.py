@@ -698,3 +698,32 @@ class TestAdvanceApply3020:
         coverage = ApplyCoverage(keys=keys, exhausted=False, outcomes={keys[0][1]: SETTLED})
         assert coverage.rows() == [(keys[0], SETTLED), (keys[1], FAILURE)]
         assert coverage.rows(returned=False) == [(keys[0], FAILURE), (keys[1], FAILURE)]
+
+
+# #3245: the topic bundle phase's sweep entry.
+
+
+def test_the_topic_bundle_sweep_is_stored_only_once_it_moved():
+    from services.sleep.coverage import (
+        BundleCoverage,
+        CoverageState,
+        LaneEntry,
+        advance_bundle,
+        dump_state,
+        parse_state,
+    )
+
+    assert "topic_bundle" not in dump_state(CoverageState())
+    key = (datetime(2026, 1, 2, 3, 4, 5), uuid4())
+    outcome = BundleCoverage(keys=[key], exhausted=False, outcomes={key[1]: "settled"})
+    entry, report = advance_bundle(LaneEntry(), outcome, returned=True)
+    assert entry.position == key
+    assert report["sweep"]["advanced"] == 1
+    dumped = dump_state(CoverageState(bundle=entry))
+    assert dumped["topic_bundle"]["sweep"]["id"] == str(key[1])
+    assert parse_state(dumped).bundle == entry
+    # A phase that did not return moves nothing.
+    held, _ = advance_bundle(LaneEntry(), outcome, returned=False)
+    assert held.position is None
+    # No rows read: the entry is carried.
+    assert advance_bundle(entry, None, returned=True) == (entry, None)

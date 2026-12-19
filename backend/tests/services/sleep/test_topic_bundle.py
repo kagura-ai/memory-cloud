@@ -1,0 +1,558 @@
+"""#3245: the experimental Sleep phase ``topic_bundle`` and its undo.
+
+Run against a real ``db_session`` (Postgres); the vector search and the
+embedding are faked, so no model, provider or vector store is called. A
+fake neighbour table decides which rows are each other's neighbours.
+
+Covers: a new bundle around a seed (ids, a mode and the added ids in the
+action, embedding spend on the result); a row that joins the bundle a hit
+seeds; no topic; the size bounds (under 3 members nothing, at most 12, a
+full bundle); repair of a stale bundle and the drop of one whose seed is no
+longer eligible; the sweep position and the budget cut; ineligible rows
+(another author, a connector row, a pending embedding); the undo per mode,
+a later run's bundle left alone, an undo after a member's hard delete; no
+``memories`` row written.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import delete, func, select, update
+
+from models.auth import Context, Workspace
+from models.memory import Memory
+from models.sleep import SleepAction, SleepReport, SleepTopicBundle, SleepTopicBundleMember
+from services.sleep.coverage import LaneEntry
+from services.sleep.reporter import SleepBudget, SleepReporter
+from services.sleep.topic_bundle import (
+    TOPIC_MAX_MEMBERS,
+    TopicBundlePhase,
+    undo_bundle_write,
+)
+from services.topic_bundles import current_bundle_ids
+from utils.datetime import utcnow
+
+pytestmark = pytest.mark.asyncio
+
+
+class _World:
+    """One partition: a workspace, a context, a user, a report and its rows."""
+
+    def __init__(self, db) -> None:
+        self.db = db
+        self.user = f"tb-{uuid4().hex[:10]}"
+        self.ws = uuid4()
+        self.ctx = uuid4()
+        # memory id -> {neighbour id: score}
+        self.neighbours: dict[UUID, dict[UUID, float]] = {}
+        self._clock = utcnow().replace(microsecond=0)
+        self._n = 0
+
+    async def setup(self) -> None:
+        self.db.add(Workspace(id=self.ws, name="tb", owner_user_id=self.user))
+        await self.db.flush()
+        self.db.add(Context(id=self.ctx, workspace_id=self.ws, name="tb", created_by=self.user))
+        await self.db.flush()
+
+    async def report(self) -> SleepReport:
+        return await SleepReporter(self.db).create_report(self.user, str(self.ws), str(self.ctx))
+
+    async def row(self, *, user: str | None = None, **overrides: Any) -> UUID:
+        from datetime import timedelta
+
+        self._n += 1
+        memory_id = uuid4()
+        values: dict[str, Any] = {
+            "id": memory_id,
+            "user_id": user or self.user,
+            "workspace_id": self.ws,
+            "context_id": self.ctx,
+            "summary": f"row {self._n}",
+            "content": f"row {self._n} body",
+            "type": "note",
+            "importance": 0.5,
+            "scope": "working",
+            "client": "pytest",
+            "created_at": self._clock + timedelta(seconds=self._n),
+            "embedding_status": "success",
+            "embedded_text_digest": f"d{self._n:031d}",
+        }
+        values.update(overrides)
+        self.db.add(Memory(**values))
+        await self.db.flush()
+        return memory_id
+
+    def link(self, a: UUID, *others: UUID, score: float = 0.8) -> None:
+        """Make ``a`` and each of ``others`` neighbours of each other."""
+        for other in others:
+            self.neighbours.setdefault(a, {})[other] = score
+            self.neighbours.setdefault(other, {})[a] = score
+
+    def phase(self, coverage: LaneEntry | None = None) -> TopicBundlePhase:
+        phase = TopicBundlePhase(self.db, None, "c", coverage=coverage)
+        summaries: dict[str, UUID] = {}
+
+        async def embed(summary: str, **kwargs: Any):
+            return [summaries_lookup(summary)], 7
+
+        def summaries_lookup(summary: str) -> float:
+            # The "vector" carries the row's number; the search maps it back.
+            return float(summary.split()[-1])
+
+        phase.embedding_service = MagicMock(
+            embed_with_usage=AsyncMock(side_effect=embed), provider="p", model="m"
+        )
+        self._summaries = summaries
+        return phase
+
+    async def search(self, **kwargs: Any) -> list[dict[str, Any]]:
+        number = int(kwargs["query_vector"][0])
+        rows = (
+            (
+                await self.db.execute(
+                    select(Memory.id).where(
+                        Memory.summary == f"row {number}", Memory.context_id == self.ctx
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        hits: list[dict[str, Any]] = []
+        for memory_id in rows:
+            for other, score in self.neighbours.get(memory_id, {}).items():
+                hits.append({"id": str(other), "score": score})
+            hits.append({"id": str(memory_id), "score": 1.0})
+        return hits
+
+    async def run(self, report: SleepReport, *, budget: int = 200, coverage=None):
+        phase = self.phase(coverage)
+        with patch("services.sleep.topic_bundle.search_memories_qdrant", self.search):
+            result = await phase.execute(
+                SimpleNamespace(sleep_topic_bundle_similarity=0.6),
+                self.user,
+                str(self.ws),
+                str(self.ctx),
+                SleepBudget(max_llm_calls=0, max_memories=budget),
+                report_id=report.id,
+            )
+        await self.db.flush()
+        return result, phase
+
+    async def bundles(self) -> dict[UUID, set[UUID]]:
+        rows = (
+            await self.db.execute(
+                select(SleepTopicBundle.seed_memory_id, SleepTopicBundleMember.memory_id)
+                .join(
+                    SleepTopicBundleMember, SleepTopicBundleMember.bundle_id == SleepTopicBundle.id
+                )
+                .where(SleepTopicBundle.context_id == self.ctx)
+            )
+        ).all()
+        grouped: dict[UUID, set[UUID]] = {}
+        for seed, member in rows:
+            grouped.setdefault(seed, set()).add(member)
+        return grouped
+
+    async def actions(self, report: SleepReport) -> list[SleepAction]:
+        return list(
+            (
+                await self.db.execute(
+                    select(SleepAction)
+                    .where(SleepAction.report_id == report.id)
+                    .order_by(SleepAction.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+
+@pytest.fixture
+async def world(db_session):
+    w = _World(db_session)
+    await w.setup()
+    return w
+
+
+def _ctx(world: _World) -> SimpleNamespace:
+    return SimpleNamespace(user_id=world.user)
+
+
+async def test_a_new_bundle_around_a_seed_holds_ids_only(world):
+    a, b, c, d = [await world.row() for _ in range(4)]
+    world.link(a, b, c)
+    report = await world.report()
+    memories_before = (await world.db.execute(select(func.count(Memory.id)))).scalar_one()
+
+    result, phase = await world.run(report)
+
+    assert await world.bundles() == {a: {a, b, c}}
+    (action,) = await world.actions(report)
+    assert (action.phase, action.action_type, action.memory_id) == (
+        "topic_bundle",
+        "bundle_write",
+        a,
+    )
+    assert set(action.details) == {"bundle_id", "mode", "added_member_ids"}
+    assert action.details["mode"] == "new"
+    assert set(action.details["added_member_ids"]) == {str(a), str(b), str(c)}
+    # d has no neighbour; b and c were assigned with a.
+    assert result.details["no_action_reasons"] == {"no_topic": 1}
+    assert result.details["bundles_written"] == 1
+    assert result.details["members_added"] == 3
+    assert result.embedding_calls_used == 2
+    assert result.embedding_tokens == 14
+    assert result.llm_calls_used == 0 and result.llm_breakdown == []
+    assert result.changed_memory_ids == set()
+    memories_after = (await world.db.execute(select(func.count(Memory.id)))).scalar_one()
+    assert memories_after == memories_before
+    # The members store the state the bundle saw, and the bundle is current.
+    bundle_id = UUID(action.details["bundle_id"])
+    assert await current_bundle_ids(world.db, [bundle_id]) == {bundle_id}
+    assert phase.coverage_outcome is not None and phase.coverage_outcome.exhausted
+
+
+async def test_a_row_joins_the_bundle_a_hit_seeds(world):
+    a, b, c = [await world.row() for _ in range(3)]
+    world.link(a, b, c)
+    first = await world.report()
+    await world.run(first)
+    late = await world.row()
+    # late is near the seed a and near b; membership is decided against a.
+    world.link(late, a, score=0.7)
+    world.link(late, b, score=0.9)
+    second = await world.report()
+
+    await world.run(second)
+
+    assert await world.bundles() == {a: {a, b, c, late}}
+    (action,) = await world.actions(second)
+    assert action.details["mode"] == "join"
+    assert action.details["added_member_ids"] == [str(late)]
+    bundle = (await world.db.execute(select(SleepTopicBundle))).scalars().all()
+    assert [x.member_count for x in bundle if x.context_id == world.ctx] == [4]
+
+
+async def test_no_bundle_under_three_members(world):
+    a, b = await world.row(), await world.row()
+    world.link(a, b)
+    report = await world.report()
+
+    result, _ = await world.run(report)
+
+    assert await world.bundles() == {}
+    assert result.details["no_action_reasons"] == {"no_topic": 2}
+
+
+async def test_at_most_twelve_members_and_a_full_bundle(world):
+    seed = await world.row()
+    others = [await world.row() for _ in range(14)]
+    for index, other in enumerate(others):
+        world.link(seed, other, score=0.95 - index * 0.01)
+    report = await world.report()
+
+    result, _ = await world.run(report)
+
+    groups = await world.bundles()
+    assert len(groups[seed]) == TOPIC_MAX_MEMBERS
+    # The three lowest-scored rows were left; each finds only the full seed.
+    assert result.details["no_action_reasons"] == {"bundle_full": 3}
+
+
+async def test_rows_another_author_wrote_or_not_embedded_are_not_members(world):
+    a = await world.row()
+    foreign = await world.row(user=f"other-{uuid4().hex[:6]}")
+    pending = await world.row(embedding_status="pending")
+    connector = await world.row(source_type="connector")
+    b, c = await world.row(), await world.row()
+    world.link(a, foreign, pending, connector, b, c)
+    report = await world.report()
+
+    await world.run(report)
+
+    assert await world.bundles() == {a: {a, b, c}}
+
+
+async def test_a_stale_bundle_is_repaired_and_one_without_its_seed_dropped(world):
+    a, b, c, d = [await world.row() for _ in range(4)]
+    world.link(a, b, c, d)
+    first = await world.report()
+    await world.run(first)
+    assert await world.bundles() == {a: {a, b, c, d}}
+    # d's text changes: the bundle is no longer current.
+    await world.db.execute(
+        update(Memory).where(Memory.id == d).values(embedded_text_digest="x" * 32)
+    )
+    (bundle_id,) = (
+        (
+            await world.db.execute(
+                select(SleepTopicBundle.id).where(SleepTopicBundle.context_id == world.ctx)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert await current_bundle_ids(world.db, [bundle_id]) == set()
+    second = await world.report()
+
+    result, _ = await world.run(second)
+
+    assert await current_bundle_ids(world.db, [bundle_id]) == {bundle_id}
+    (action,) = await world.actions(second)
+    assert action.details["mode"] == "repair"
+    assert action.details["added_member_ids"] == []
+    assert result.details["bundles_written"] == 1
+
+    # The seed is forgotten: the next pass drops the bundle.
+    await world.db.execute(update(Memory).where(Memory.id == a).values(deleted_at=utcnow()))
+    third = await world.report()
+    result, _ = await world.run(third)
+    assert await world.bundles() == {}
+    (drop,) = [x for x in await world.actions(third) if x.action_type == "bundle_drop"]
+    assert drop.details == {"bundle_id": str(bundle_id), "cause": "seed_gone"}
+    assert result.details["bundles_dropped"] == 1
+
+
+async def test_the_sweep_starts_after_the_stored_position_and_stops_at_the_budget(world):
+    rows = [await world.row() for _ in range(5)]
+    created = (
+        await world.db.execute(select(Memory.created_at).where(Memory.id == rows[1]))
+    ).scalar_one()
+    report = await world.report()
+
+    result, phase = await world.run(report, budget=2, coverage=LaneEntry(at=created, id=rows[1]))
+
+    outcome = phase.coverage_outcome
+    assert [key[1] for key in outcome.keys] == rows[2:4]
+    assert outcome.exhausted is False
+    assert result.details["budget_cut"] is True
+
+
+async def test_undo_per_mode_and_a_later_run_left_alone(world):
+    a, b, c = [await world.row() for _ in range(3)]
+    world.link(a, b, c)
+    first = await world.report()
+    await world.run(first)
+    late = await world.row()
+    world.link(late, a)
+    second = await world.report()
+    await world.run(second)
+    summary: dict[str, Any] = {}
+
+    # The first run's bundle now carries the second run's report: kept.
+    (new_action,) = await world.actions(first)
+    await undo_bundle_write(world.db, new_action, _ctx(world), summary)
+    assert summary == {"bundles_kept": 1}
+    assert await world.bundles() == {a: {a, b, c, late}}
+
+    # The join is undone: the member it added goes, the bundle stays.
+    (join_action,) = await world.actions(second)
+    await undo_bundle_write(world.db, join_action, _ctx(world), summary)
+    assert await world.bundles() == {a: {a, b, c}}
+    assert summary == {"bundles_kept": 1, "bundles_reverted": 1}
+    bundle = (
+        await world.db.execute(
+            select(SleepTopicBundle).where(SleepTopicBundle.context_id == world.ctx)
+        )
+    ).scalar_one()
+    await world.db.refresh(bundle)
+    assert bundle.member_count == 3
+
+
+async def test_undo_of_a_new_bundle_after_a_members_hard_delete(world):
+    a, b, c = [await world.row() for _ in range(3)]
+    world.link(a, b, c)
+    report = await world.report()
+    await world.run(report)
+    await world.db.execute(delete(Memory).where(Memory.id == c))
+    (action,) = await world.actions(report)
+    summary: dict[str, Any] = {}
+
+    await undo_bundle_write(world.db, action, _ctx(world), summary)
+
+    assert summary == {"bundles_reverted": 1}
+    assert await world.bundles() == {}
+
+
+async def test_a_join_undo_below_three_members_deletes_the_bundle(world):
+    a, b, c = [await world.row() for _ in range(3)]
+    world.link(a, b, c)
+    report = await world.report()
+    await world.run(report)
+    late = await world.row()
+    world.link(late, a)
+    second = await world.report()
+    await world.run(second)
+    # Two of the original members are hard-deleted since.
+    await world.db.execute(delete(Memory).where(Memory.id.in_([b, c])))
+    (join_action,) = await world.actions(second)
+    summary: dict[str, Any] = {}
+
+    await undo_bundle_write(world.db, join_action, _ctx(world), summary)
+
+    assert summary == {"bundles_reverted": 1}
+    assert await world.bundles() == {}
+
+
+async def test_undo_refuses_another_users_bundle(world):
+    a, b, c = [await world.row() for _ in range(3)]
+    world.link(a, b, c)
+    report = await world.report()
+    await world.run(report)
+    (action,) = await world.actions(report)
+    summary: dict[str, Any] = {}
+
+    await undo_bundle_write(world.db, action, SimpleNamespace(user_id="someone-else"), summary)
+
+    assert summary == {"bundles_kept": 1}
+    assert await world.bundles() == {a: {a, b, c}}
+
+
+# ------------------------------------------------- orchestrator and reporter
+
+
+def _orchestrator_config() -> MagicMock:
+    config = MagicMock()
+    config.sleep_max_llm_calls_per_run = 50
+    config.sleep_max_memories_per_run = 200
+    config.sleep_llm_provider = "openai"
+    config.sleep_supersede_apply_enabled = True
+    return config
+
+
+async def _orchestrate(jobs, *, consolidation=None, only_phases=None):
+    """A run with every phase stubbed; returns the results the report got."""
+    from services.sleep.orchestrator import SleepOrchestrator
+    from services.sleep.reporter import PhaseResult
+
+    db = AsyncMock()
+    db.begin_nested = MagicMock(return_value=AsyncMock())
+    classes = [
+        "EdgeDiscoveryPhase",
+        "DedupMergePhase",
+        "MergeRetentionPhase",
+        "ForgetRetentionPhase",
+        "MeasurementRetentionPhase",
+        "ImportanceReevalPhase",
+        "ConsolidationPhase",
+        "TopicBundlePhase",
+        "SupersedeApplyPhase",
+    ]
+    started = []
+    with (
+        patch("services.sleep.orchestrator.current_state", AsyncMock(return_value=None)),
+        patch("services.sleep.orchestrator.LLMService"),
+        patch("services.sleep.orchestrator.SleepReporter") as reporter_cls,
+        patch("services.sleep.orchestrator.ReindexPhase") as reindex_cls,
+    ):
+        reporter = AsyncMock()
+        report = MagicMock(id=uuid4(), coverage_state=None)
+        reporter.create_report = AsyncMock(return_value=report)
+        reporter_cls.return_value = reporter
+        for cls in classes:
+            name = cls
+            inst = MagicMock(pending_point_deletes=[], coverage_outcome=None)
+
+            async def _execute(cfg, uid, ws, ctx, budget, n=name, **kwargs):
+                if n == "ConsolidationPhase" and consolidation is not None:
+                    return consolidation
+                return PhaseResult(phase_name=n)
+
+            inst.execute = _execute
+            p = patch(f"services.sleep.orchestrator.{cls}", return_value=inst)
+            p.start()
+            started.append(p)
+        reindex_cls.return_value.execute = AsyncMock(return_value=PhaseResult(phase_name="reindex"))
+        try:
+            orchestrator = SleepOrchestrator(db)
+            orchestrator._get_sleep_mode = AsyncMock(return_value="full")
+            orchestrator._get_context_embedding_info = AsyncMock(return_value=(None, "c"))
+            orchestrator.sleep_jobs = jobs
+            kwargs = {} if only_phases is None else {"only_phases": only_phases}
+            await orchestrator.run("u", "ws", str(uuid4()), config=_orchestrator_config(), **kwargs)
+        finally:
+            for p in started:
+                p.stop()
+    return reporter.complete_report.call_args.args[1]
+
+
+async def test_the_phase_is_listed_only_with_its_switch_on():
+    from services.sleep_jobs_policy import ALL_OFF, SleepJobs
+
+    off = await _orchestrate(ALL_OFF)
+    assert "topic_bundle" not in [r.phase_name for r in off]
+    assert "TopicBundlePhase" not in [r.phase_name for r in off]
+    on = await _orchestrate(SleepJobs(topic_bundles="timeline"))
+    names = [r.phase_name for r in on]
+    # Listed after consolidation, before supersede apply.
+    assert names.index("ConsolidationPhase") < names.index("TopicBundlePhase")
+    assert names.index("TopicBundlePhase") < names.index("SupersedeApplyPhase")
+
+
+async def test_a_one_phase_run_runs_the_phase_alone():
+    from services.sleep_jobs_policy import SleepJobs
+
+    results = await _orchestrate(
+        SleepJobs(topic_bundles="timeline"), only_phases=frozenset({"topic_bundle"})
+    )
+    ran = [r.phase_name for r in results if not r.skipped]
+    assert ran == ["TopicBundlePhase", "reindex"]
+
+
+async def test_a_run_already_graded_failed_skips_the_phase():
+    from services.sleep.reporter import PhaseResult
+    from services.sleep.supersede_apply import SKIP_RUN_FAILED
+    from services.sleep_jobs_policy import SleepJobs
+
+    failed = PhaseResult(phase_name="consolidation", llm_call_failures=2)
+    results = await _orchestrate(SleepJobs(topic_bundles="timeline"), consolidation=failed)
+    by_name = {r.phase_name: r for r in results}
+    assert by_name["topic_bundle"].skipped is True
+    assert by_name["topic_bundle"].skip_reason == SKIP_RUN_FAILED
+
+
+def test_the_phase_name_is_requestable_and_calls_no_model():
+    from services.sleep.orchestrator import (
+        COVERAGE_PHASES,
+        FULL_PHASES,
+        SLEEP_PHASE_NAMES,
+        phase_calls_model,
+    )
+
+    assert "topic_bundle" in SLEEP_PHASE_NAMES
+    assert "topic_bundle" in FULL_PHASES and "topic_bundle" in COVERAGE_PHASES
+    assert phase_calls_model("topic_bundle", _orchestrator_config()) is False
+
+
+async def test_the_report_nests_the_blob_under_consolidation_result():
+    from services.sleep.reporter import PhaseResult
+
+    db = MagicMock()
+    db.add = MagicMock()
+    report = SleepReport(id=uuid4(), user_id="u", source="sleep", status="running")
+    report.context_id = None
+    await SleepReporter(db).complete_report(
+        report,
+        [
+            PhaseResult(phase_name="consolidation", details={"rule_promoted": 0}),
+            PhaseResult(phase_name="topic_bundle", details={"bundles_written": 2}),
+        ],
+    )
+    assert report.consolidation_result["details"] == {"rule_promoted": 0}
+    assert report.consolidation_result["topic_bundle"]["details"] == {"bundles_written": 2}
+    assert report.status == "completed"
+
+
+def test_budget_limited_phases_reads_the_nested_blob():
+    from models.sleep import budget_limited_phases
+
+    report = SimpleNamespace(
+        consolidation_result={"topic_bundle": {"details": {"budget_cut": True}}}
+    )
+    assert budget_limited_phases(report) == {"topic_bundle": "cut"}

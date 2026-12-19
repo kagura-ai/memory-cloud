@@ -112,12 +112,14 @@ class CoverageState:
 
     ``apply`` (#3020) is the supersede-apply phase's sweep; it is stored only
     once that phase moved it, so a deployment that never ran the phase stores
-    the state it stored before.
+    the state it stored before. ``bundle`` (#3245) is the topic bundle
+    phase's sweep, stored the same way.
     """
 
     dedup: DedupLanes = field(default_factory=DedupLanes)
     judge: LaneEntry = field(default_factory=LaneEntry)
     apply: LaneEntry = field(default_factory=LaneEntry)
+    bundle: LaneEntry = field(default_factory=LaneEntry)
 
 
 # ---------------------------------------------------------------- state I/O
@@ -193,6 +195,7 @@ def parse_state(value: Any) -> CoverageState | None:
         ),
         judge=entry(value.get("consolidation"), "judge", "consolidation.judge"),
         apply=entry(value.get("supersede_apply"), LANE_SWEEP, "supersede_apply.sweep"),
+        bundle=entry(value.get("topic_bundle"), LANE_SWEEP, "topic_bundle.sweep"),
     )
     if unreadable:
         logger.warning("sleep_coverage_state_entries_reset", entries=unreadable)
@@ -228,6 +231,9 @@ def dump_state(state: CoverageState) -> dict[str, Any]:
     }
     if state.apply != LaneEntry():
         dumped["supersede_apply"] = {LANE_SWEEP: _dump_entry(state.apply, passes=True)}
+    # #3245: likewise the topic bundle phase's sweep.
+    if state.bundle != LaneEntry():
+        dumped["topic_bundle"] = {LANE_SWEEP: _dump_entry(state.bundle, passes=True)}
     return dumped
 
 
@@ -368,6 +374,16 @@ class ApplyCoverage:
         if not returned:
             return [(key, FAILURE) for key in self.keys]
         return [(key, self.outcomes.get(key[1], FAILURE)) for key in self.keys]
+
+
+@dataclass
+class BundleCoverage(ApplyCoverage):
+    """The topic bundle phase's unassigned rows of one run (#3245).
+
+    The supersede-apply shape: ``keys`` in ``(created_at, id)`` order,
+    ``exhausted`` that no unassigned row was left after them, every outcome
+    ``failure`` until the phase decided the row.
+    """
 
 
 def rotate(memories: list[Memory], position: Key | None) -> list[Memory]:
@@ -718,6 +734,39 @@ def advance_apply(
         logger.info(
             "sleep_coverage_passed_after_stalls",
             phase="supersede_apply",
+            rows=plan.skipped_after_stalls,
+        )
+    return plan.entry, {
+        LANE_SWEEP: {
+            "taken": plan.taken,
+            "advanced": plan.advanced,
+            "pass_completed": plan.pass_completed,
+            "passes": plan.entry.passes,
+        },
+        "skipped_after_stalls": plan.skipped_after_stalls,
+    }
+
+
+def advance_bundle(
+    entry: LaneEntry,
+    coverage: BundleCoverage | None,
+    *,
+    returned: bool,
+) -> tuple[LaneEntry, dict[str, Any] | None]:
+    """The topic bundle phase's next position and its ``details["coverage"]`` (#3245).
+
+    The supersede-apply sweep (:func:`advance_apply`) over the phase's own
+    rows: the position moves to the last settled-or-passed row, back to the
+    start with one more pass when the read was exhausted, and nothing moves
+    when the phase did not return.
+    """
+    if coverage is None:
+        return entry, None
+    plan = plan_sweep(entry, coverage.rows(returned=returned), exhausted=coverage.exhausted)
+    if plan.skipped_after_stalls:
+        logger.info(
+            "sleep_coverage_passed_after_stalls",
+            phase="topic_bundle",
             rows=plan.skipped_after_stalls,
         )
     return plan.entry, {

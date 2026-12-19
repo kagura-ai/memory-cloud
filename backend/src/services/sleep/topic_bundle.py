@@ -1,0 +1,647 @@
+"""Sleep phase ``topic_bundle``: experimental job 3, timeline form (#3245).
+
+Groups the run user's memories of one context into topic bundles around a
+seed memory, by vector neighbours, with no model call. A bundle is stored as
+ids and digests only (``sleep_topic_bundles``, ``sleep_topic_bundle_members``)
+and never as a ``memories`` row; a recall renders it from the live rows
+(:mod:`services.topic_bundles`). The phase is listed only when the deployment
+runs the experimental jobs and the context's ``sleep_topic_bundles`` is
+``timeline`` (or ``qa``, which builds the same bundles until its own form
+exists).
+
+Eligible rows: the run user's rows dedup may compare (``dedup_eligible``:
+live, not pinned, not a tool guardrail, not a time row, not owned by the
+resource indexer, not a stored turn), not suppressed by an erasure, not
+written by a connector, embedded (``embedding_status = 'success'`` with a
+digest). ``fact`` rows and superseded rows are eligible.
+
+Two steps, every write in the bundle tables, each bundle in a savepoint:
+
+1. Repair. The partition's bundles (seed written by the run user) that are no
+   longer current are rebuilt from their seed with one neighbour search,
+   keeping the seed and the passing hits that are in no other bundle. With
+   fewer than :data:`TOPIC_MIN_MEMBERS` members left, or the seed no longer
+   eligible, the bundle is deleted. Actions ``bundle_write`` (mode
+   ``repair``) or ``bundle_drop``.
+2. Assign. Eligible rows in no bundle are read in ``(created_at, id)`` order
+   from the stored sweep position (``services.sleep.coverage``), at most the
+   phase's memory allowance. Per row, its summary is embedded (spend
+   recorded) and its neighbours above the threshold are searched in the same
+   user's and context's points; the hits are filtered through the eligibility
+   rule in one statement. A hit that seeds a bundle with fewer than
+   :data:`TOPIC_MAX_MEMBERS` members takes the row (highest score first; mode
+   ``join``): membership is always decided against a seed, so topics do not
+   chain. Otherwise, with at least two hits in no bundle, a new bundle is
+   written with this row as seed (mode ``new``). Otherwise nothing.
+
+Each member stores the memory's ``embedded_text_digest``, its similarity to
+the seed and whether a live memory superseded it, which is what
+``services.topic_bundles.current_bundle_ids`` checks when a bundle is read.
+Action details hold ids, a mode and a cause, never text or a digest.
+``rollback_sleep_run`` reverses a ``bundle_write`` (``undo_bundle_write``); a
+``bundle_drop`` is not undone (the bundle was not being served).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
+
+from db.qdrant import search_memories_qdrant
+from models.memory import SOURCE_TYPE_CONNECTOR, Memory
+from models.sleep import SleepTopicBundle, SleepTopicBundleMember
+from services.embedding_service import EmbeddingService
+from services.sleep.coverage import (
+    FAILURE,
+    PASSED,
+    SETTLED,
+    BundleCoverage,
+    LaneEntry,
+    after_sweep_position,
+)
+from services.sleep.dedup_merge import dedup_eligible
+from services.sleep.reporter import (
+    EmbeddingSpendTracker,
+    PhaseResult,
+    SleepBudget,
+    SleepReporter,
+    phase_outcome,
+)
+from services.topic_bundles import (
+    BUNDLE_DROP,
+    BUNDLE_WRITE,
+    TOPIC_BUNDLE_PHASE,
+    built_at_now,
+    bundle_author_clause,
+    current_bundle_ids,
+    superseded_clause,
+)
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+PHASE_NAME = TOPIC_BUNDLE_PHASE
+# Members of a bundle, the seed included.
+TOPIC_MIN_MEMBERS = 3
+TOPIC_MAX_MEMBERS = 12
+# Neighbours fetched per searched row.
+TOPIC_NEIGHBOR_LIMIT = 20
+# The threshold when the config carries none (a test double).
+DEFAULT_SIMILARITY = 0.60
+
+MODE_NEW = "new"
+MODE_JOIN = "join"
+MODE_REPAIR = "repair"
+# Why a bundle was dropped (``bundle_drop`` details).
+CAUSE_SEED_GONE = "seed_gone"
+CAUSE_TOO_FEW = "too_few_members"
+
+REASON_NO_TOPIC = "no_topic"
+REASON_BUNDLE_FULL = "bundle_full"
+REASON_SEARCH_FAILED = "search_failed"
+REASON_WRITE_FAILED = "write_failed"
+
+
+def bundle_eligible(user_id: str, workspace_id: str, context_id: str) -> ColumnElement[bool]:
+    """The rows a bundle may hold: dedup's rule plus an embedding of their text."""
+    return and_(
+        dedup_eligible(user_id, workspace_id, context_id),
+        Memory.embedding_suppressed_at.is_(None),
+        Memory.source_type != SOURCE_TYPE_CONNECTOR,
+        Memory.embedding_status == "success",
+        Memory.embedded_text_digest.is_not(None),
+    )
+
+
+def similarity_threshold(config: Any) -> float:
+    """``config.sleep_topic_bundle_similarity``, or the default for a test double."""
+    value = getattr(config, "sleep_topic_bundle_similarity", None)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return float(value)
+    return DEFAULT_SIMILARITY
+
+
+class TopicBundlePhase(EmbeddingSpendTracker):
+    """Write and repair the topic bundles of one partition (no model call)."""
+
+    def __init__(
+        self,
+        db: AsyncSession,
+        embedding_model: str | None = None,
+        collection_name: str | None = None,
+        *,
+        coverage: LaneEntry | None = None,
+    ) -> None:
+        self.db = db
+        self.embedding_service = EmbeddingService(db, model=embedding_model)
+        self.collection_name = collection_name
+        # The partition's sweep position as the last run left it; this run's
+        # rows with their outcomes, which the orchestrator turns into the next.
+        self._entry = coverage or LaneEntry()
+        self.coverage_outcome: BundleCoverage | None = None
+        self._embedding_calls_used = 0
+        self._embedding_tokens_used = 0
+
+    async def execute(
+        self,
+        config: Any,
+        user_id: str,
+        workspace_id: str | None,
+        context_id: str | None,
+        budget: SleepBudget,
+        *,
+        reporter: SleepReporter | None = None,
+        report_id: UUID | None = None,
+    ) -> PhaseResult:
+        """Repair, then assign, within the phase's memory allowance."""
+        result = PhaseResult(phase_name=PHASE_NAME)
+        if not workspace_id or not context_id:
+            result.skipped, result.skip_reason = True, "no_context"
+            return result
+        if report_id is None:
+            raise ValueError("topic_bundle needs the run's report_id")
+        self._reporter = reporter or SleepReporter(self.db)
+        self._report_id = report_id
+        self._user_id, self._workspace_id, self._context_id = user_id, workspace_id, context_id
+        self._threshold = similarity_threshold(config)
+        self._eligible = bundle_eligible(user_id, workspace_id, context_id)
+        self._reasons: dict[str, int] = {}
+        self._written = self._dropped = self._added = 0
+        self._failed_writes = 0
+        try:
+            considered, budget_cut = await self._repair(budget)
+            assigned, more = await self._assign(budget)
+        finally:
+            self.record_spend(result)
+        result.memories_processed = considered + assigned
+        result.operation_failures = self._failed_writes
+        result.details = {
+            **phase_outcome(considered + assigned, self._reasons, budget_cut=budget_cut or more),
+            "similarity_threshold": self._threshold,
+            "bundles_written": self._written,
+            "bundles_dropped": self._dropped,
+            "members_added": self._added,
+        }
+        return result
+
+    # ------------------------------------------------------------- repair
+
+    async def _repair(self, budget: SleepBudget) -> tuple[int, bool]:
+        """Rebuild or drop the partition's bundles that are no longer current."""
+        ids = list(
+            (
+                await self.db.execute(
+                    select(SleepTopicBundle.id)
+                    .where(
+                        SleepTopicBundle.context_id == UUID(self._context_id),
+                        bundle_author_clause([self._user_id]),
+                    )
+                    .order_by(SleepTopicBundle.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        current = await current_bundle_ids(self.db, ids)
+        stale = [bundle_id for bundle_id in ids if bundle_id not in current]
+        considered = 0
+        for index, bundle_id in enumerate(stale):
+            if not budget.can_afford(memories=1):
+                return considered, index < len(stale)
+            budget.consume(memories=1)
+            considered += 1
+            await self._repair_one(bundle_id)
+        return considered, False
+
+    async def _repair_one(self, bundle_id: UUID) -> None:
+        bundle = await self.db.get(SleepTopicBundle, bundle_id)
+        if bundle is None:
+            return
+        seed = (
+            await self.db.execute(
+                select(Memory.id, Memory.summary).where(
+                    Memory.id == bundle.seed_memory_id, self._eligible
+                )
+            )
+        ).one_or_none()
+        if seed is None:
+            await self._drop(bundle, CAUSE_SEED_GONE)
+            return
+        hits = await self._neighbours(seed.id, seed.summary)
+        if hits is None:
+            self._count(REASON_SEARCH_FAILED)
+            return
+        before = set(
+            (
+                await self.db.execute(
+                    select(SleepTopicBundleMember.memory_id).where(
+                        SleepTopicBundleMember.bundle_id == bundle_id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        passing = await self._passing(hits)
+        kept = [
+            (memory_id, score)
+            for memory_id, score in hits
+            if memory_id in passing and passing[memory_id] in (None, bundle_id)
+        ][: TOPIC_MAX_MEMBERS - 1]
+        if len(kept) + 1 < TOPIC_MIN_MEMBERS:
+            await self._drop(bundle, CAUSE_TOO_FEW)
+            return
+        members = [(seed.id, 1.0), *kept]
+        try:
+            async with self.db.begin_nested():
+                await self.db.execute(
+                    delete(SleepTopicBundleMember).where(
+                        SleepTopicBundleMember.bundle_id == bundle_id
+                    )
+                )
+                await self._insert_members(bundle_id, members)
+                await self.db.execute(
+                    update(SleepTopicBundle)
+                    .where(SleepTopicBundle.id == bundle_id)
+                    .values(
+                        member_count=len(members),
+                        similarity_threshold=self._threshold,
+                        report_id=self._report_id,
+                        built_at=built_at_now(),
+                    )
+                )
+                added = [memory_id for memory_id, _ in members if memory_id not in before]
+                await self._action(
+                    BUNDLE_WRITE,
+                    seed.id,
+                    {
+                        "bundle_id": str(bundle_id),
+                        "mode": MODE_REPAIR,
+                        "added_member_ids": [str(m) for m in added],
+                    },
+                )
+        except Exception as exc:  # noqa: BLE001 — one bundle never stops the phase
+            self._write_failed("repair", bundle_id, exc)
+            return
+        self._written += 1
+        self._added += len(added)
+
+    async def _drop(self, bundle: SleepTopicBundle, cause: str) -> None:
+        try:
+            async with self.db.begin_nested():
+                await self.db.execute(
+                    delete(SleepTopicBundle).where(SleepTopicBundle.id == bundle.id)
+                )
+                await self._action(
+                    BUNDLE_DROP,
+                    bundle.seed_memory_id,
+                    {"bundle_id": str(bundle.id), "cause": cause},
+                )
+        except Exception as exc:  # noqa: BLE001 — one bundle never stops the phase
+            self._write_failed("drop", bundle.id, exc)
+            return
+        self._dropped += 1
+
+    # ------------------------------------------------------------- assign
+
+    async def _assign(self, budget: SleepBudget) -> tuple[int, bool]:
+        """Bundle the unassigned rows from the stored sweep position."""
+        allowance = budget.max_memories - budget.memories_used
+        if allowance <= 0:
+            self.coverage_outcome = None
+            return 0, True
+        stmt = select(Memory.id, Memory.created_at, Memory.summary).where(
+            self._eligible,
+            ~select(SleepTopicBundleMember.memory_id)
+            .where(SleepTopicBundleMember.memory_id == Memory.id)
+            .exists(),
+        )
+        position = self._entry.position
+        if position is not None:
+            stmt = stmt.where(after_sweep_position(position))
+        stmt = stmt.order_by(Memory.created_at.asc(), Memory.id.asc()).limit(allowance + 1)
+        rows = list((await self.db.execute(stmt)).all())
+        more = len(rows) > allowance
+        rows = rows[:allowance]
+        budget.consume(memories=len(rows))
+        outcomes: dict[UUID, str] = dict.fromkeys((row.id for row in rows), FAILURE)
+        self.coverage_outcome = BundleCoverage(
+            keys=[(row.created_at, row.id) for row in rows], exhausted=not more, outcomes=outcomes
+        )
+        # What this run assigned so far: a row it put in a bundle is skipped.
+        assigned: set[UUID] = set()
+        failed: list[UUID] = []
+        decided = 0
+        for row in rows:
+            if row.id in assigned:
+                outcomes[row.id] = SETTLED
+                continue
+            hits = await self._neighbours(row.id, row.summary)
+            if hits is None:
+                self._count(REASON_SEARCH_FAILED)
+                failed.append(row.id)
+                continue
+            ok = await self._place(row.id, hits, assigned)
+            if ok:
+                decided += 1
+                outcomes[row.id] = SETTLED
+            else:
+                failed.append(row.id)
+        # A failure of its own while the same kind of work succeeded moves on.
+        for row_id in failed:
+            outcomes[row_id] = PASSED if decided else FAILURE
+        return len(rows), more
+
+    async def _place(
+        self, row_id: UUID, hits: list[tuple[UUID, float]], assigned: set[UUID]
+    ) -> bool:
+        """Join a bundle a hit seeds, start a new one, or do nothing. False: a write failed."""
+        passing = await self._passing(hits)
+        hits = [(memory_id, score) for memory_id, score in hits if memory_id in passing]
+        seeds = await self._seeded_bundles([memory_id for memory_id, _ in hits])
+        full = False
+        for memory_id, score in hits:
+            bundle = seeds.get(memory_id)
+            if bundle is None:
+                continue
+            bundle_id, count = bundle
+            if count >= TOPIC_MAX_MEMBERS:
+                full = True
+                continue
+            if not await self._join(bundle_id, memory_id, row_id, score):
+                return False
+            assigned.add(row_id)
+            return True
+        free = [
+            (memory_id, score)
+            for memory_id, score in hits
+            if passing[memory_id] is None and memory_id not in assigned
+        ][: TOPIC_MAX_MEMBERS - 1]
+        if len(free) + 1 >= TOPIC_MIN_MEMBERS:
+            if not await self._new(row_id, free):
+                return False
+            assigned.add(row_id)
+            assigned.update(memory_id for memory_id, _ in free)
+            return True
+        self._count(REASON_BUNDLE_FULL if full else REASON_NO_TOPIC)
+        return True
+
+    async def _join(self, bundle_id: UUID, seed_id: UUID, row_id: UUID, score: float) -> bool:
+        try:
+            async with self.db.begin_nested():
+                await self._insert_members(bundle_id, [(row_id, score)])
+                await self.db.execute(
+                    update(SleepTopicBundle)
+                    .where(SleepTopicBundle.id == bundle_id)
+                    .values(
+                        member_count=SleepTopicBundle.member_count + 1,
+                        report_id=self._report_id,
+                        built_at=built_at_now(),
+                    )
+                )
+                await self._action(
+                    BUNDLE_WRITE,
+                    seed_id,
+                    {
+                        "bundle_id": str(bundle_id),
+                        "mode": MODE_JOIN,
+                        "added_member_ids": [str(row_id)],
+                    },
+                )
+        except Exception as exc:  # noqa: BLE001 — one bundle never stops the phase
+            self._write_failed("join", bundle_id, exc)
+            return False
+        self._written += 1
+        self._added += 1
+        return True
+
+    async def _new(self, seed_id: UUID, hits: list[tuple[UUID, float]]) -> bool:
+        members = [(seed_id, 1.0), *hits]
+        bundle = SleepTopicBundle(
+            workspace_id=UUID(self._workspace_id),
+            context_id=UUID(self._context_id),
+            seed_memory_id=seed_id,
+            member_count=len(members),
+            similarity_threshold=self._threshold,
+            report_id=self._report_id,
+            built_at=built_at_now(),
+        )
+        try:
+            async with self.db.begin_nested():
+                self.db.add(bundle)
+                await self.db.flush()
+                await self._insert_members(bundle.id, members)
+                await self._action(
+                    BUNDLE_WRITE,
+                    seed_id,
+                    {
+                        "bundle_id": str(bundle.id),
+                        "mode": MODE_NEW,
+                        "added_member_ids": [str(m) for m, _ in members],
+                    },
+                )
+        except Exception as exc:  # noqa: BLE001 — one bundle never stops the phase
+            self._write_failed("new", None, exc)
+            return False
+        self._written += 1
+        self._added += len(members)
+        return True
+
+    # ------------------------------------------------------------ helpers
+
+    async def _neighbours(self, memory_id: UUID, summary: str) -> list[tuple[UUID, float]] | None:
+        """The row's neighbours above the threshold, best first; None: the search failed."""
+        try:
+            vector, tokens = await self.embedding_service.embed_with_usage(
+                summary,
+                user_id=self._user_id,
+                context_id=self._context_id,
+                workspace_id=self._workspace_id,
+            )
+            self._embedding_calls_used += 1
+            self._embedding_tokens_used += tokens
+            results = await search_memories_qdrant(
+                user_id=self._user_id,
+                query_vector=vector,
+                workspace_id=self._workspace_id,
+                context_id=self._context_id,
+                limit=TOPIC_NEIGHBOR_LIMIT,
+                filters={"score_threshold": self._threshold},
+                collection_name=self.collection_name or "kagura_memories",
+            )
+        except Exception as exc:  # noqa: BLE001 — the row is retried next run
+            logger.warning(
+                "sleep_topic_bundle_search_failed",
+                memory_id=str(memory_id),
+                error_type=type(exc).__name__,
+            )
+            return None
+        hits: list[tuple[UUID, float]] = []
+        seen: set[UUID] = {memory_id}
+        for hit in sorted(results, key=lambda h: -float(h["score"])):
+            hit_id = UUID(str(hit["id"]))
+            if hit_id in seen or float(hit["score"]) < self._threshold:
+                continue
+            seen.add(hit_id)
+            hits.append((hit_id, float(hit["score"])))
+        return hits
+
+    async def _passing(self, hits: list[tuple[UUID, float]]) -> dict[UUID, UUID | None]:
+        """The hits that pass the eligibility rule, each with its bundle (or None)."""
+        if not hits:
+            return {}
+        rows = (
+            await self.db.execute(
+                select(Memory.id, SleepTopicBundleMember.bundle_id)
+                .outerjoin(SleepTopicBundleMember, SleepTopicBundleMember.memory_id == Memory.id)
+                .where(Memory.id.in_([memory_id for memory_id, _ in hits]), self._eligible)
+            )
+        ).all()
+        return dict(rows)
+
+    async def _seeded_bundles(self, memory_ids: list[UUID]) -> dict[UUID, tuple[UUID, int]]:
+        """Seed memory -> (its bundle, member count), for the seeds among ``memory_ids``."""
+        if not memory_ids:
+            return {}
+        rows = (
+            await self.db.execute(
+                select(
+                    SleepTopicBundle.seed_memory_id,
+                    SleepTopicBundle.id,
+                    SleepTopicBundle.member_count,
+                ).where(
+                    SleepTopicBundle.seed_memory_id.in_(memory_ids),
+                    SleepTopicBundle.context_id == UUID(self._context_id),
+                )
+            )
+        ).all()
+        return {seed: (bundle_id, count) for seed, bundle_id, count in rows}
+
+    async def _insert_members(self, bundle_id: UUID, members: list[tuple[UUID, float]]) -> None:
+        """The member rows, with each memory's digest and superseded state now."""
+        ids = [memory_id for memory_id, _ in members]
+        state = {
+            memory_id: (digest, bool(superseded))
+            for memory_id, digest, superseded in (
+                await self.db.execute(
+                    select(
+                        Memory.id,
+                        Memory.embedded_text_digest,
+                        superseded_clause(Memory.id),
+                    ).where(Memory.id.in_(ids))
+                )
+            ).all()
+        }
+        for memory_id, score in members:
+            digest, superseded = state[memory_id]
+            self.db.add(
+                SleepTopicBundleMember(
+                    bundle_id=bundle_id,
+                    memory_id=memory_id,
+                    text_digest=digest,
+                    was_superseded=superseded,
+                    similarity=min(1.0, float(score)),
+                )
+            )
+        await self.db.flush()
+
+    async def _action(self, action_type: str, memory_id: UUID, details: dict[str, Any]) -> None:
+        await self._reporter.add_action(
+            report_id=self._report_id,
+            phase=PHASE_NAME,
+            action_type=action_type,
+            memory_id=memory_id,
+            details=details,
+        )
+        await self.db.flush()
+
+    def _count(self, reason: str) -> None:
+        self._reasons[reason] = self._reasons.get(reason, 0) + 1
+
+    def _write_failed(self, step: str, bundle_id: UUID | None, exc: Exception) -> None:
+        self._failed_writes += 1
+        self._count(REASON_WRITE_FAILED)
+        logger.warning(
+            "sleep_topic_bundle_write_failed",
+            step=step,
+            bundle_id=str(bundle_id) if bundle_id else None,
+            error_type=type(exc).__name__,
+        )
+
+
+async def undo_bundle_write(
+    db: AsyncSession, action: Any, ctx: Any, summary: dict[str, Any]
+) -> None:
+    """Reverse one ``bundle_write`` action in ``rollback_sleep_run`` (#3245).
+
+    Only while the bundle's ``report_id`` is this action's report (a later
+    run's write stands) and its seed is the caller's. Mode ``new`` or
+    ``repair``: the bundle is deleted (a repaired bundle was not being served
+    before the run). Mode ``join``: the members the action added are removed
+    and ``member_count`` goes down by as many rows as were removed; with
+    fewer than :data:`TOPIC_MIN_MEMBERS` member rows left the bundle is
+    deleted. ``report_id`` is left as it is: the run's other actions on the
+    same bundle (an earlier join, the ``new`` that wrote it) are undone after
+    this one and match on it; the report is ``rolled_back`` afterwards, so it
+    names no live run. No stored member list is restored, so no undo fails on
+    a member hard-deleted since. Counters (``bundles_reverted``,
+    ``bundles_kept``) are added only when used.
+    """
+    details = action.details or {}
+    try:
+        bundle_id = UUID(str(details.get("bundle_id")))
+    except ValueError:
+        summary["bundles_kept"] = summary.get("bundles_kept", 0) + 1
+        return
+    bundle = (
+        await db.execute(
+            select(SleepTopicBundle)
+            .where(
+                SleepTopicBundle.id == bundle_id,
+                SleepTopicBundle.report_id == action.report_id,
+                bundle_author_clause([ctx.user_id]),
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if bundle is None:
+        summary["bundles_kept"] = summary.get("bundles_kept", 0) + 1
+        return
+    if details.get("mode") == MODE_JOIN:
+        added: list[UUID] = []
+        for raw in details.get("added_member_ids") or []:
+            try:
+                added.append(UUID(str(raw)))
+            except ValueError:
+                continue
+        added = [memory_id for memory_id in added if memory_id != bundle.seed_memory_id]
+        removed = 0
+        if added:
+            deleted = await db.execute(
+                delete(SleepTopicBundleMember).where(
+                    SleepTopicBundleMember.bundle_id == bundle_id,
+                    SleepTopicBundleMember.memory_id.in_(added),
+                )
+            )
+            removed = int(getattr(deleted, "rowcount", 0) or 0)
+        left = (
+            await db.execute(
+                select(func.count())
+                .select_from(SleepTopicBundleMember)
+                .where(SleepTopicBundleMember.bundle_id == bundle_id)
+            )
+        ).scalar_one()
+        if left >= TOPIC_MIN_MEMBERS:
+            await db.execute(
+                update(SleepTopicBundle)
+                .where(SleepTopicBundle.id == bundle_id)
+                .values(member_count=max(0, bundle.member_count - removed))
+            )
+            summary["bundles_reverted"] = summary.get("bundles_reverted", 0) + 1
+            return
+    await db.execute(delete(SleepTopicBundle).where(SleepTopicBundle.id == bundle_id))
+    summary["bundles_reverted"] = summary.get("bundles_reverted", 0) + 1
