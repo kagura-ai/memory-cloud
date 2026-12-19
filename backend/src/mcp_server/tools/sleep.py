@@ -469,8 +469,11 @@ async def handle_get_sleep_report(
                 return _report_not_found(report_uuid)
 
             # #3245: without the person's own credential the lane picker's
-            # actions and blob are left out (counted, never shown).
-            withhold = _ran_lane_select(report) and not _lane_details_allowed()
+            # actions and blob are left out (counted, never shown). Decided
+            # by the credential alone, so lane actions under a report without
+            # the blob are never shown either; the filter adds no statement,
+            # the count runs only where the phase ran (its blob is there).
+            withhold = not _lane_details_allowed()
             shown = [SleepAction.phase != _LANE_PHASE] if withhold else []
             actions_stmt = (
                 select(SleepAction)
@@ -486,12 +489,13 @@ async def handle_get_sleep_report(
 
             detail = _report_to_detail(report)
             note = {"note": _ANALYSIS_REPORT_NOTE} if report.source == _SOURCE_ANALYSIS else {}
-            if withhold:
+            if withhold and isinstance(detail.get("importance_result"), dict):
                 detail["importance_result"] = {
                     key: value
-                    for key, value in report.importance_result.items()
+                    for key, value in detail["importance_result"].items()
                     if key != _LANE_PHASE
                 }
+            if withhold and _ran_lane_select(report):
                 withheld = (
                     await db.execute(
                         select(func.count())

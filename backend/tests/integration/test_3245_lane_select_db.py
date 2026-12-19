@@ -1211,6 +1211,35 @@ async def test_other_credentials_neither_see_nor_undo_the_lane_actions(world: Tu
     assert set((await _ledger(world, ctx)).values()) == {"picked"}
 
 
+async def test_lane_actions_under_a_report_without_the_blob_stay_withheld(
+    world: TurnWorld,
+) -> None:
+    """The withholding follows the credential alone: lane actions under a
+    report whose ``lane_select`` blob is gone (stripped, or a later job that
+    writes no blob) are still left out for another credential."""
+    owner, ws, ctx = await _setup(world, rows=3)
+    rows = [await _row(world, ctx, f"Blobless pick {i}") for i in range(2)]
+    with _vector_store():
+        report = await _run(
+            world, owner, ws, ctx, FakeJudge({f"Blobless pick {i}": 0.9 for i in range(2)})
+        )
+    async with world.maker() as db:
+        stored = await db.get(SleepReport, report.id)
+        assert stored is not None
+        stored.importance_result = {
+            k: v for k, v in (stored.importance_result or {}).items() if k != "lane_select"
+        }
+        await db.commit()
+
+    other = await _report(world, owner, report.id, own=False)
+    assert other["status"] == "success", other
+    assert all(a["phase"] != "lane_select" for a in other["actions"])
+    assert other["action_count"] == len(other["actions"])
+    mine = await _report(world, owner, report.id, own=True)
+    assert [a["action_type"] for a in mine["actions"]] == ["lane_pick", "lane_pick"]
+    assert len(rows) == 2
+
+
 async def test_rollback_restores_the_picks_and_withdraws_them(world: TurnWorld) -> None:
     owner, ws, ctx = await _setup(world, rows=3)
     rows = [await _row(world, ctx, f"Rolled back pick {i}") for i in range(2)]
