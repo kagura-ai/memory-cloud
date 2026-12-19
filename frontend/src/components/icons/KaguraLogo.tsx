@@ -11,6 +11,8 @@
  * sidebar) — "AI" keeps the ukon accent on every theme.
  */
 
+import { useId } from "react";
+
 interface KaguraLogoProps {
   className?: string;
   /**
@@ -79,13 +81,23 @@ function MarkDefs() {
 }
 
 function MarkBody() {
+  // One id per rendered logo: a fixed id would resolve to the first logo in the
+  // document, and a mask in a hidden subtree hides the petals.
+  const maskId = `kg-notches-${useId().replace(/:/g, "")}`;
   // The notches are cut out of the petals (transparent), as in the official
   // mark: a mask paints them black, so the surface behind shows through on
   // every theme. They were once painted near-white, which showed as white
   // marks on dark surfaces (#3254).
   return (
     <>
-      <mask id="kg-notches" maskUnits="userSpaceOnUse">
+      <mask
+        id={maskId}
+        maskUnits="userSpaceOnUse"
+        x="0"
+        y="0"
+        width="200"
+        height="200"
+      >
         <rect x="0" y="0" width="200" height="200" fill="#fff" />
         <g stroke="#000" strokeWidth="9" strokeLinecap="round" fill="#000">
           {NOTCHES.map((n) => (
@@ -108,7 +120,7 @@ function MarkBody() {
           ))}
         </g>
       </mask>
-      <g mask="url(#kg-notches)">
+      <g mask={`url(#${maskId})`}>
         {PETALS.map((p) => (
           <circle
             key={p.grad}

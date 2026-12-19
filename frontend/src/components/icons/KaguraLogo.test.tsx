@@ -47,10 +47,14 @@ describe("KaguraLogo image variant", () => {
     "cuts the notches out of the %s mark instead of painting them (#3254)",
     (variant) => {
       const { container } = render(<KaguraLogo variant={variant} />);
-      const mask = container.querySelector("mask#kg-notches");
-      expect(mask).not.toBeNull();
+      const mask = container.querySelector("mask");
+      expect(mask?.id).toMatch(/^kg-notches-/);
+      // An explicit region: the default one follows the viewport and would cut
+      // the lower petals of the wide lockup.
+      expect(mask?.getAttribute("width")).toBe("200");
+      expect(mask?.getAttribute("height")).toBe("200");
       // The petals are the masked group; the notch shapes live in the mask only.
-      const petals = container.querySelector('g[mask="url(#kg-notches)"]');
+      const petals = container.querySelector(`g[mask="url(#${mask?.id})"]`);
       expect(petals?.querySelectorAll("circle")).toHaveLength(5);
       expect(mask?.querySelectorAll("line")).toHaveLength(5);
       const painted = Array.from(
@@ -60,4 +64,14 @@ describe("KaguraLogo image variant", () => {
       expect(container.innerHTML.toLowerCase()).not.toContain("#fffffb");
     },
   );
+  it("gives each rendered mark its own mask id (#3254)", () => {
+    const { container } = render(
+      <>
+        <KaguraLogo variant="mark" />
+        <KaguraLogo variant="full" />
+      </>,
+    );
+    const ids = Array.from(container.querySelectorAll("mask")).map((m) => m.id);
+    expect(new Set(ids).size).toBe(2);
+  });
 });
