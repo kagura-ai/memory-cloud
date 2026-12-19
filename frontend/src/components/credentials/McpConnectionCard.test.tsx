@@ -78,9 +78,22 @@ describe("McpConnectionCard — ChatGPT app link (#2760)", () => {
     }
   });
 
-  it.each(["summary", "full"] as const)("links the listing in a new tab on the %s card, next to the plugin guide", (variant) => {
+  it("links the listing once on the summary card, at the top of the ChatGPT tab (#3247)", () => {
     mockSystemInfo = { chatgpt_app_url: LISTING };
-    render(<McpConnectionCard variant={variant} />);
+    render(<McpConnectionCard variant="summary" />);
+    // The footer no longer repeats it: only the ChatGPT tab shows the listing.
+    expect(chatGptLink()).toHaveLength(0);
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "ChatGPT" }));
+    const links = chatGptLink();
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("target", "_blank");
+    expect(links[0]).toHaveAccessibleName("label newTab");
+    expect(screen.getByRole("tabpanel")).toContainElement(links[0]);
+  });
+
+  it("links the listing in a new tab on the full card, next to the plugin guide", () => {
+    mockSystemInfo = { chatgpt_app_url: LISTING };
+    render(<McpConnectionCard variant="full" />);
     const [link] = chatGptLink();
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");

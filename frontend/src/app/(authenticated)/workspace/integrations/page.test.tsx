@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "@/messages/en.json";
@@ -98,11 +98,16 @@ describe("first click from Integrations", () => {
       expect(screen.getAllByRole("link")).toHaveLength(10);
     },
   );
-  it.each([["en", en], ["ja", ja]] as const)("links the deployment's ChatGPT app next to the plugin guide in %s (#2760)", (locale, messages) => {
+  it.each([["en", en], ["ja", ja]] as const)("links the deployment's ChatGPT app once, at the top of the ChatGPT tab, in %s (#2760, #3247)", (locale, messages) => {
     currentLocale = locale;
     chatgptAppUrl = "https://example.com/chatgpt-app";
     render(<NextIntlClientProvider locale={locale} messages={messages}><IntegrationsPage /></NextIntlClientProvider>);
-    const link = screen.getByRole("link", { name: `${messages.chatgptApp.label} ${messages.chatgptApp.newTab.trim()}` });
+    const name = `${messages.chatgptApp.label} ${messages.chatgptApp.newTab.trim()}`;
+    // The card's footer no longer repeats it; the Claude tab is open first.
+    expect(screen.queryByRole("link", { name })).toBeNull();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "ChatGPT" }));
+    const link = screen.getByRole("link", { name });
+    expect(screen.getByRole("tabpanel")).toContainElement(link);
     expect(link).toHaveAttribute("href", "https://example.com/chatgpt-app");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");

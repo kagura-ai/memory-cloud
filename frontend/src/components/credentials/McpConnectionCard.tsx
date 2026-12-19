@@ -205,7 +205,7 @@ export function McpConnectionCard({ variant = "full", title, description, settin
             {t("links.mcpClients")}
             <ArrowRight aria-hidden="true" className="h-4 w-4" />
           </a>
-          <ChatGptAppLink />
+          {/* The ChatGPT app listing leads the steps' ChatGPT tab (#3247). */}
           <PluginGuideLink />
         </div>
       </section>
