@@ -22,6 +22,13 @@ USER_FACTS_ARM_FILTER_KEY = "_user_facts_arm"
 # The vector payload key of a valid mark (absent otherwise; ``false`` after a
 # revert). Indexed as a bool (``db.qdrant.LATE_PAYLOAD_INDEXES``).
 USER_FACT_PAYLOAD_KEY = "user_fact"
+# #3245: the ranges of a context's lane caps (``context_search_configs``
+# ``user_facts_lane_rows`` / ``user_facts_lane_chars``; NULL keeps the lane as
+# released). Here, in a leaf module, so the schemas and the model share them.
+USER_FACTS_LANE_ROWS_MIN = 1
+USER_FACTS_LANE_ROWS_MAX = 20
+USER_FACTS_LANE_CHARS_MIN = 500
+USER_FACTS_LANE_CHARS_MAX = 20_000
 
 
 def arm_author_ids(filters: Any) -> list[str] | None:
