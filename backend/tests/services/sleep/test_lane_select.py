@@ -388,6 +388,7 @@ async def _orchestrate(
     picker: bool = True,
     lane_rows: bool = False,
     preflight: ls.Preflight | None = None,
+    preflight_error: Exception | None = None,
     results: dict[str, PhaseResult] | None = None,
     only_phases: frozenset[str] | None = None,
 ):
@@ -402,6 +403,8 @@ async def _orchestrate(
     seen: dict[str, tuple[int, dict]] = {}
     started = []
     pre = AsyncMock(return_value=preflight if preflight is not None else _pf())
+    if preflight_error is not None:
+        pre.side_effect = preflight_error
     with (
         patch("services.sleep.orchestrator.LLMService"),
         patch("services.sleep.orchestrator.SleepReporter") as MockReporter,
@@ -515,6 +518,25 @@ async def test_a_one_phase_run_names_it(monkeypatch) -> None:
     assert seen["lane_select"][1]["requested"] is True
     assert pre.await_args.kwargs["requested"] is True
     assert {r.phase_name for r in results if not r.skipped} == {"lane_select", "reindex"}
+
+
+@pytest.mark.asyncio
+async def test_a_raising_preflight_skips_only_the_lane_phase(monkeypatch) -> None:
+    """The preflight's reads raised: the lane phase is skipped with
+    ``preflight_failed`` (never constructed), the other model phases get
+    today's split and every other phase and the report run."""
+    seen, results, pre = await _orchestrate(monkeypatch, preflight_error=RuntimeError("db down"))
+    assert pre.await_count == 1
+    by_name = {r.phase_name: r for r in results}
+    lane = by_name["lane_select"]
+    assert (lane.skipped, lane.skip_reason) == (True, "preflight_failed")
+    assert "lane_select" not in seen
+    assert [
+        seen[n][0] for n in ("edge_discovery", "dedup_merge", "importance_reeval", "consolidation")
+    ] == [13, 13, 12, 12]
+    assert {n for n, r in by_name.items() if not r.skipped} == set(_CLASSES) - {"lane_select"} | {
+        "reindex"
+    }
 
 
 @pytest.mark.asyncio

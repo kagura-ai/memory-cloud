@@ -132,6 +132,10 @@ _NEVER_GATED_LLM_PHASES = {"consolidation", "lane_select"}
 # ``rollback_sleep_run`` would not take what they wrote.
 _SKIPPED_WHEN_RUN_FAILED = {"lane_select", "supersede_apply"}
 
+# #3245: the lane-select phase's reads before the run's budget plan raised;
+# the phase is skipped and the rest of the run goes on.
+SKIP_PREFLIGHT_FAILED = "preflight_failed"
+
 # #3019: the phases that work through the partition from a stored position.
 COVERAGE_PHASES = {"dedup_merge", "consolidation", "supersede_apply"}
 
@@ -297,17 +301,32 @@ class SleepOrchestrator:
             or self.has_lane_rows is True
         )
         lane_preflight = None
+        lane_preflight_failed = False
         if lane_listed:
             if "lane_select" in runnable and context_id:
-                lane_preflight = await lane_select_preflight(
-                    self.db,
-                    config=config,
-                    user_id=user_id,
-                    context_id=UUID(context_id),
-                    jobs=self.sleep_jobs,
-                    search_config=self.search_config,
-                    requested=only_phases is not None and "lane_select" in only_phases,
-                )
+                # Reads only, in a savepoint of its own: a failure skips the
+                # lane phase (``preflight_failed``) with the budget split of
+                # a run without it, and every other phase and the report run.
+                try:
+                    async with self.db.begin_nested():
+                        lane_preflight = await lane_select_preflight(
+                            self.db,
+                            config=config,
+                            user_id=user_id,
+                            context_id=UUID(context_id),
+                            jobs=self.sleep_jobs,
+                            search_config=self.search_config,
+                            requested=only_phases is not None and "lane_select" in only_phases,
+                        )
+                except Exception as exc:  # noqa: BLE001 — the phase is skipped, logged
+                    lane_preflight, lane_preflight_failed = None, True
+                    logger.warning(
+                        "sleep_lane_preflight_failed",
+                        user_id=user_id,
+                        context_id=context_id,
+                        error_class=type(exc).__name__,
+                        exc_info=exc,
+                    )
             jobs, search_config = self.sleep_jobs, self.search_config
             phases.append(
                 (
@@ -377,6 +396,15 @@ class SleepOrchestrator:
                             phase_name=phase_name,
                             skipped=True,
                             skip_reason=SKIP_NOT_REQUESTED,
+                        )
+                    )
+                    continue
+                if phase_name == "lane_select" and lane_preflight_failed:
+                    phase_results.append(
+                        PhaseResult(
+                            phase_name=phase_name,
+                            skipped=True,
+                            skip_reason=SKIP_PREFLIGHT_FAILED,
                         )
                     )
                     continue

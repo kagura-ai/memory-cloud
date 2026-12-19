@@ -1232,8 +1232,8 @@ async def _report(world: TurnWorld, owner: str, report_id: UUID, *, own: bool) -
 async def test_other_credentials_neither_see_nor_undo_the_lane_actions(world: TurnWorld) -> None:
     """An agent-bound, delegated or connector credential gets the report
     without the lane picker's actions and blob (only how many were left
-    out), and its rollback leaves the picks; the person's own credential
-    sees and undoes them."""
+    out), and its rollback is refused before anything is undone (the report
+    stays rollback-able); the person's own credential sees and undoes them."""
     owner, ws, ctx = await _setup(world, rows=3)
     rows = [await _row(world, ctx, f"Withheld pick {i}") for i in range(2)]
     with _vector_store():
@@ -1253,14 +1253,21 @@ async def test_other_credentials_neither_see_nor_undo_the_lane_actions(world: Tu
     assert "lane_select" in mine["report"]["importance_result"] and "withheld" not in mine
 
     data = await _rollback(world, owner, report.id, own=False)
-    assert data["status"] == "rolled_back", data
-    summary = data["rollback_summary"]
-    assert summary["lane_actions_kept"] == 2
-    assert summary["lane_actions_kept_reason"] == "own_credential_required"
-    assert "lane_picks_reversed" not in summary
+    assert (data["status"], data["error"]) == ("error", "permission_denied"), data
+    assert data["reason"] == "own_credential_required" and data["help"]
+    assert "rollback_summary" not in data
     types = await _types(world, rows)
     assert {types[m][0] for m in rows} == {"fact"}
     assert set((await _ledger(world, ctx)).values()) == {"picked"}
+    async with world.maker() as db:
+        stored = await db.get(SleepReport, report.id)
+        assert stored is not None and stored.status == report.status
+
+    data = await _rollback(world, owner, report.id, own=True)
+    assert data["status"] == "rolled_back", data
+    assert data["rollback_summary"]["lane_picks_reversed"] == 2
+    types = await _types(world, rows)
+    assert {types[m][0] for m in rows} == {"preference"}
 
 
 async def test_another_member_with_their_own_credential_gets_report_not_found(
@@ -1309,6 +1316,7 @@ async def test_lane_actions_under_a_report_without_the_blob_stay_withheld(
     assert other["status"] == "success", other
     assert all(a["phase"] != "lane_select" for a in other["actions"])
     assert other["action_count"] == len(other["actions"])
+    assert other["withheld"]["lane_select_actions"] == 2
     mine = await _report(world, owner, report.id, own=True)
     assert [a["action_type"] for a in mine["actions"]] == ["lane_pick", "lane_pick"]
     assert len(rows) == 2
@@ -2015,11 +2023,10 @@ async def test_a_retype_undone_while_the_judge_ran_is_not_recorded_as_a_no(
     world: TurnWorld,
 ) -> None:
     """The pass read a pick the person had retyped to note (plan:
-    ``declined``); while its judge calls ran, a session rollback put ``fact``
-    back (the ledger still ``picked``, nothing to resume). The pass's
-    ``declined`` mark is guarded on the memory's type as it is then: the
-    pick stays Sleep-managed. It used to be marked ``declined``, leaving
-    Sleep's ``fact`` unmanaged for good."""
+    ``declined``); while its judge calls ran, the row became ``fact`` again
+    (the ledger still ``picked``). The pass's ``declined`` mark is guarded
+    on the memory's type as it is then: no ``declined`` is written over a
+    row typed ``fact``; the next pass reads it as it is then."""
     owner, ws, ctx = await _setup(world)
     picked = await _row(world, ctx, "Picked then retyped")
     with _vector_store():
@@ -2233,3 +2240,106 @@ async def test_a_merge_and_an_erasure_keep_a_fact_the_person_typed_again(
     assert counts["lane_picks_reverted"] == 1
     types = await _types(world, [sleeps, persons])
     assert types[sleeps][0] == "preference" and types[persons] == ("fact", 4)
+
+
+@pytest.mark.parametrize("why", ["pinned", "superseded"])
+async def test_a_stored_judgement_no_longer_pickable_takes_no_slot(
+    world: TurnWorld, why: str
+) -> None:
+    """Cap 2 with one row a person typed ``fact``: a stored judgement S (p
+    0.95) whose row became pinned or superseded since is not offered to the
+    plan (its guarded write would refuse it every pass), so the fresh
+    candidate C (p 0.9) takes the free slot. S used to be planned first and
+    C counted ``deferred``, pass after pass."""
+    owner, ws, ctx = await _setup(world, rows=2)
+    await _row(world, ctx, "The user is a person-typed fact", type="fact")
+    stored = await _row(world, ctx, "Stored judgement row")
+    fresh = await _row(world, ctx, "Fresh candidate row")
+    async with world.maker() as db:
+        memory = await db.get(Memory, stored)
+        assert memory is not None
+        db.add(
+            SleepLaneDecision(
+                memory_id=stored,
+                workspace_id=ws,
+                context_id=ctx,
+                text_digest=memory.embedded_text_digest,
+                p=0.95,
+                reason="preference",
+                judged_at=_now(),
+                state="judged",
+            )
+        )
+        if why == "pinned":
+            memory.delivery_mode = "always"
+        else:
+            newer = await _row(world, ctx, "The newer row", type="note")
+            db.add(
+                NeuralMemoryEdge(
+                    workspace_id=ws,
+                    context_id=ctx,
+                    user_id=owner,
+                    src_id=newer,
+                    dst_id=stored,
+                    edge_type=EDGE_TYPE_SUPERSEDES,
+                    origin=EDGE_ORIGIN_DECLARED,
+                    weight=1.0,
+                )
+            )
+        await db.commit()
+
+    judge = FakeJudge({"Fresh candidate row": 0.9})
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, judge)
+    types = await _types(world, [stored, fresh])
+    assert types[fresh][0] == "fact"
+    assert types[stored][0] == "preference"
+    reasons = _blob(report)["details"].get("no_action_reasons") or {}
+    assert "deferred" not in reasons and "changed_since_fetch" not in reasons
+    assert (await _ledger(world, ctx))[stored] == "judged"
+
+
+async def test_a_raising_preflight_leaves_the_rest_of_the_run(world: TurnWorld) -> None:
+    """The lane phase's preflight fails on the database (an aborted
+    statement): in its savepoint, so the lane phase is skipped with
+    ``preflight_failed`` and the other phases and the report complete."""
+    owner, ws, ctx = await _setup(world)
+    row = await _row(world, ctx, "Never judged")
+
+    async def _failing(db: AsyncSession, **_kw: Any) -> Any:
+        await db.execute(text("SELECT 1 / 0"))
+
+    async with world.maker() as db:
+        llm = MagicMock()
+        llm.complete_json = FakeJudge({"Never judged": 0.99}).complete_json
+        with (
+            patch("services.sleep.orchestrator.LLMService", return_value=llm),
+            patch("services.sleep.orchestrator.lane_select_preflight", new=_failing),
+            _vector_store(),
+        ):
+            await SleepOrchestrator(db).run(
+                owner,
+                str(ws),
+                str(ctx),
+                config=_config(),
+                only_phases=frozenset({"lane_select", "consolidation"}),
+            )
+        await db.commit()
+        report = (
+            await db.execute(
+                select(SleepReport)
+                .where(SleepReport.context_id == ctx)
+                .order_by(SleepReport.started_at.desc())
+                .limit(1)
+            )
+        ).scalar_one()
+    assert report.status == "completed", report.error_message
+    lane = _blob(report)
+    assert (lane["skipped"], lane["skip_reason"]) == (True, "preflight_failed")
+    # A phase that reads the database after the failed preflight ran on the
+    # same transaction (without the savepoint it would have been aborted).
+    consolidation = report.consolidation_result or {}
+    assert consolidation.get("success") is True, consolidation
+    assert consolidation.get("skipped") is False, consolidation
+    assert (await _types(world, [row]))[row][0] == "preference"
+    assert await _ledger(world, ctx) == {}
