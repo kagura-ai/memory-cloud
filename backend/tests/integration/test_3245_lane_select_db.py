@@ -404,6 +404,48 @@ async def test_a_binding_type_filter_blocks_and_evicts(world: TurnWorld) -> None
     assert (await _ledger(world, ctx))[picked] == "withdrawn"
 
 
+async def test_the_safety_net_puts_back_a_forgotten_pick_and_keeps_a_persons_no(
+    world: TurnWorld,
+) -> None:
+    """The context left private without the transition's withdrawal (the
+    safety net): a forgotten pick gets its old type back (no payload patch),
+    a pick the person retyped is ``declined``, a live pick is evicted."""
+    from models.auth import Context
+
+    owner, ws, ctx = await _setup(world, rows=3)
+    live, forgotten, retyped = (
+        await _row(world, ctx, "Live pick"),
+        await _row(world, ctx, "Forgotten pick"),
+        await _row(world, ctx, "Retyped pick"),
+    )
+    with _vector_store():
+        await _run(
+            world,
+            owner,
+            ws,
+            ctx,
+            FakeJudge({"Live pick": 0.9, "Forgotten pick": 0.91, "Retyped pick": 0.92}),
+        )
+    assert {t for t, _v in (await _types(world, [live, forgotten, retyped])).values()} == {"fact"}
+    await world.execute(update(Memory).where(Memory.id == forgotten).values(deleted_at=_now()))
+    await world.execute(update(Memory).where(Memory.id == retyped).values(type="note", version=3))
+    await world.execute(update(Context).where(Context.id == ctx).values(is_private=False))
+
+    with _vector_store() as store:
+        report = await _run(world, owner, ws, ctx, FakeJudge({}))
+    causes = {a.memory_id: a.details["cause"] for a in await _actions(world, report.id)}
+    assert causes == {live: "not_private", forgotten: "not_private"}
+    types = await _types(world, [live, forgotten, retyped])
+    assert types == {live: ("preference", 3), forgotten: ("preference", 3), retyped: ("note", 3)}
+    ledger = await _ledger(world, ctx)
+    assert (ledger[live], ledger[forgotten], ledger[retyped]) == (
+        "withdrawn",
+        "withdrawn",
+        "declined",
+    )
+    assert {c.kwargs["memory_id"] for c in store.await_args_list} == {live}
+
+
 async def test_off_the_phase_is_not_listed(world: TurnWorld) -> None:
     owner, ws, ctx = await _setup(world, picker=False)
     await _row(world, ctx, "The user likes jazz")

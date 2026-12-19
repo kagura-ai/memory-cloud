@@ -228,23 +228,28 @@ async def put_back(
     report_id: UUID | None = None,
     writer: str = REVISION_WRITER_SLEEP,
     actor_user_id: str = SLEEP_REVISION_ACTOR,
+    include_deleted: bool = False,
 ) -> PutBack | None:
     """Give a Sleep-typed ``fact`` row its old type back, guarded, and log it.
 
     Only a live row still typed ``fact`` (of ``user_id`` and at ``version``
-    when given) is written; ``None`` otherwise. Version + 1 and one revision
+    when given) is written; ``None`` otherwise. ``include_deleted`` also
+    writes a soft-deleted (forgotten) row, so a later restore does not bring
+    Sleep's ``fact`` back outside any reconcile. Version + 1 and one revision
     (``writer``, ``actor_user_id``); ``updated_at`` is not stamped. With
-    ``requeue`` an embedded row (not erasure-suppressed) goes back to the
+    ``requeue`` a live embedded row (not erasure-suppressed) goes back to the
     embedding queue (``embedding_status = 'pending'``), whose upsert rewrites
     its vector payload from the row: transactional with the change, unlike a
     payload patch. Until then the payload still says ``fact`` and the lane's
-    Postgres check (``user_facts_lane.row_in_lane``) drops the row.
+    Postgres check (``user_facts_lane.row_in_lane``) drops the row. A
+    forgotten row is not queued: a restore embeds it again from the row.
     """
     conditions = [
         Memory.id == memory_id,
-        Memory.deleted_at.is_(None),
         Memory.type == USER_FACTS_TYPE,
     ]
+    if not include_deleted:
+        conditions.append(Memory.deleted_at.is_(None))
     if user_id is not None:
         conditions.append(Memory.user_id == user_id)
     if version is not None:
@@ -256,6 +261,7 @@ async def put_back(
                 and_(
                     Memory.embedding_status == "success",
                     Memory.embedding_suppressed_at.is_(None),
+                    Memory.deleted_at.is_(None),
                 ),
                 "pending",
             ),
@@ -293,12 +299,15 @@ class Withdrawal:
         reverted: Rows whose old type was put back.
         kept: Sleep-managed rows left as they are (relayed yes rows when
             ``include_relayed`` is false).
+        declined: Picks the person had retyped away from ``fact`` since,
+            recorded as their no (``declined``, via ``edit``).
         questions_withdrawn: Open questions withdrawn.
         put_back: The rows reverted, for a payload patch after the commit.
     """
 
     reverted: int = 0
     kept: int = 0
+    declined: int = 0
     questions_withdrawn: int = 0
     put_back: list[PutBack] = field(default_factory=list)
 
@@ -311,6 +320,8 @@ async def withdraw(
     user_id: str | None = None,
     include_relayed: bool = True,
     requeue: bool = True,
+    writer: str = REVISION_WRITER_SLEEP,
+    actor_user_id: str = SLEEP_REVISION_ACTOR,
 ) -> Withdrawal:
     """Take back every Sleep-managed pick (and open question) of a context.
 
@@ -321,12 +332,16 @@ async def withdraw(
     was on must still be withdrawn. One indexed read of the ledger when it
     holds nothing for the context.
 
-    The memory rows are locked in id order first, then each row that is live
-    and still ``fact`` gets its ``prior_type`` back (:func:`put_back`, with
-    ``requeue``); the ledger row becomes ``withdrawn`` either way (a row the
-    person retyped since is theirs). Open questions become ``withdrawn``.
-    A relayed yes is left (and counted ``kept``) when ``include_relayed`` is
-    false.
+    The memory rows are locked in id order first, then each row still
+    ``fact`` gets its ``prior_type`` back (:func:`put_back`, with
+    ``requeue``), a forgotten one included (a restore would otherwise bring
+    Sleep's ``fact`` back), and its ledger row becomes ``withdrawn``. A row
+    the person retyped away from ``fact`` since is their no: ``declined``
+    via ``edit``, never picked again, as the next pass would record it.
+    Open questions become ``withdrawn``. A relayed yes is left (and counted
+    ``kept``) when ``include_relayed`` is false. ``writer`` /
+    ``actor_user_id`` name who the revisions are by (the revert route: the
+    person, writer ``api``).
     """
     managed = sleep_managed()
     wanted = or_(managed, SleepLaneDecision.state == STATE_ASKED)
@@ -337,6 +352,7 @@ async def withdraw(
             SleepLaneDecision.state,
             SleepLaneDecision.prior_type,
             SleepLaneDecision.answered_via,
+            Memory.type.label("memory_type"),
         )
         .join(Memory, Memory.id == SleepLaneDecision.memory_id)
         .where(SleepLaneDecision.context_id == context_id, wanted)
@@ -350,6 +366,7 @@ async def withdraw(
     if not rows:
         return result
     done: list[UUID] = []
+    declined: list[UUID] = []
     for row in rows:
         if row.state == STATE_ASKED:
             result.questions_withdrawn += 1
@@ -362,6 +379,9 @@ async def withdraw(
         ):
             result.kept += 1
             continue
+        if row.memory_type != USER_FACTS_TYPE:
+            declined.append(row.id)
+            continue
         if row.prior_type:
             restored = await put_back(
                 db,
@@ -369,31 +389,48 @@ async def withdraw(
                 prior_type=row.prior_type,
                 user_id=user_id,
                 requeue=requeue,
+                writer=writer,
+                actor_user_id=actor_user_id,
+                include_deleted=True,
             )
             if restored is not None:
                 result.reverted += 1
                 result.put_back.append(restored)
         done.append(row.id)
     await mark(db, done, STATE_WITHDRAWN)
+    await mark(db, declined, STATE_DECLINED, answered_via="edit")
+    result.declined = len(declined)
     logger.info(
         "lane_picks_withdrawn",
         context_id=str(context_id),
         cause=cause,
         reverted=result.reverted,
         kept=result.kept,
+        declined=result.declined,
         questions=result.questions_withdrawn,
     )
     return result
 
 
-async def mark(db: AsyncSession, decision_ids: Sequence[UUID], state: str) -> None:
-    """Set ``state`` on the given ledger rows."""
+async def mark(
+    db: AsyncSession,
+    decision_ids: Sequence[UUID],
+    state: str,
+    *,
+    answered_via: str | None = None,
+) -> None:
+    """Set ``state`` on the given ledger rows (with ``answered_via`` and
+    ``answered_at`` for a person's answer)."""
     if not decision_ids:
         return
+    now = utcnow()
+    values: dict[str, Any] = {"state": state, "updated_at": now}
+    if answered_via is not None:
+        values.update(answered_via=answered_via, answered_at=now)
     await db.execute(
         update(SleepLaneDecision)
         .where(SleepLaneDecision.id.in_(list(decision_ids)))
-        .values(state=state, updated_at=utcnow())
+        .values(**values)
         .execution_options(synchronize_session=False)
     )
 

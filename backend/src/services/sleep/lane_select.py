@@ -344,8 +344,11 @@ def plan_reconcile(
     """Reconcile the ledger with the rows as they are now (no model call).
 
     * the context left private, or the lane is off: every Sleep-managed row
-      in the lane is evicted (``not_private``, ``withdrawn``) and open
-      questions are withdrawn; nothing else;
+      still ``fact`` is evicted (``not_private``, ``withdrawn``), a forgotten
+      one included (a restore would bring Sleep's ``fact`` back); one the
+      person retyped since is ``declined`` (via ``edit``), as
+      ``lane_picks.withdraw`` records it; open questions are withdrawn;
+      nothing else;
     * a pick or a yes whose live row is no longer ``fact``: the person
       retyped it (``declined``, via ``edit``): never picked again;
     * an open question whose row is now ``fact``: the person typed it
@@ -358,11 +361,14 @@ def plan_reconcile(
     plan = Plan()
     for row in rows:
         if not lane_ready:
-            if row.managed and row.in_lane:
+            if row.managed and row.memory_type == USER_FACTS_TYPE:
                 plan.evictions.append(
                     Eviction(row, lane_picks.CAUSE_NOT_PRIVATE, lane_picks.STATE_WITHDRAWN)
                 )
-            elif row.managed or row.state == lane_picks.STATE_ASKED:
+            elif row.managed:
+                plan.ledger[row.decision_id] = (lane_picks.STATE_DECLINED, "edit")
+                plan.declined_seen += 1
+            elif row.state == lane_picks.STATE_ASKED:
                 plan.ledger[row.decision_id] = (lane_picks.STATE_WITHDRAWN, None)
             continue
         if row.state in (lane_picks.STATE_PICKED, lane_picks.STATE_CONFIRMED):
@@ -917,6 +923,8 @@ class LaneSelectPhase(LLMSpendTracker):
                 user_id=user_id,
                 version=row.memory_version,
                 report_id=report_id,
+                # Only ``not_private`` plans a forgotten row (no vector to patch).
+                include_deleted=not row.memory_live,
             )
             if restored is None:
                 return False
@@ -935,7 +943,8 @@ class LaneSelectPhase(LLMSpendTracker):
                         "version_to": restored.version,
                     },
                 )
-        await self._sync_type(row.memory_id, row.prior_type, context_id, result)
+        if row.memory_live:
+            await self._sync_type(row.memory_id, row.prior_type, context_id, result)
         return True
 
     async def _upsert_judgements(

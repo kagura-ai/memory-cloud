@@ -195,6 +195,33 @@ async def test_leaving_private_withdraws_the_picks(world: TurnWorld, change) -> 
     assert await _state(world, firm) == ("fact", 2, "success", "confirmed")
 
 
+async def test_leaving_private_puts_back_a_forgotten_pick_and_keeps_a_persons_no(
+    world: TurnWorld,
+) -> None:
+    """A forgotten pick gets its old type back while forgotten (a restore
+    would otherwise bring Sleep's ``fact`` back into a shared context, out of
+    every reconcile). A pick the person retyped since is their no:
+    ``declined``, never picked again, not ``withdrawn``."""
+    owner, _ws, ctx = await _setup(world)
+    forgotten = await _picked(world, ctx, summary="The user has a pacemaker")
+    await world.execute(update(Memory).where(Memory.id == forgotten).values(deleted_at=utcnow()))
+    retyped = await _picked(world, ctx, summary="The user owns a cat")
+    await world.execute(update(Memory).where(Memory.id == retyped).values(type="note", version=3))
+
+    async with _client(world, _principal(owner)) as c:
+        r = await c.put(f"/api/v1/contexts/{ctx}", json={"is_private": False})
+    assert r.status_code == 200, r.text
+
+    # Forgotten: not queued for embedding (a restore embeds it from the row).
+    assert await _state(world, forgotten) == ("preference", 3, "success", "withdrawn")
+    assert await _state(world, retyped) == ("note", 3, "success", "declined")
+    async with world.maker() as db:
+        via = await db.scalar(
+            select(SleepLaneDecision.answered_via).where(SleepLaneDecision.memory_id == retyped)
+        )
+    assert via == "edit"
+
+
 async def test_a_connector_target_withdraws_the_picks(world: TurnWorld) -> None:
     from services.connector_provisioning import ConnectorProvisioningService
 

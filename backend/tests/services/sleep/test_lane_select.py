@@ -102,17 +102,30 @@ def test_reconcile_off_the_lane_withdraws_everything_and_nothing_else() -> None:
     firm = _row(state="confirmed", answered_via="web")
     asked = _row(state="asked", memory_type="note")
     retyped = _row(memory_type="note")
+    # A forgotten pick still typed fact: its old type goes back too, so a
+    # restore does not bring Sleep's fact back outside any reconcile.
+    forgotten = _row(memory_live=False)
+    # A forgotten row the person had retyped first: their no.
+    forgotten_retyped = _row(memory_live=False, memory_type="note")
     plan = ls.plan_reconcile(
-        [picked, relayed, firm, asked, retyped], lane_ready=False, filters=[], now=NOW
+        [picked, relayed, firm, asked, retyped, forgotten, forgotten_retyped],
+        lane_ready=False,
+        filters=[],
+        now=NOW,
     )
     assert {e.row.decision_id: (e.cause, e.state) for e in plan.evictions} == {
         picked.decision_id: ("not_private", "withdrawn"),
         relayed.decision_id: ("not_private", "withdrawn"),
+        forgotten.decision_id: ("not_private", "withdrawn"),
     }
+    # The person retyped a pick back: declined (never picked again), not
+    # withdrawn (picked again after a text edit).
     assert plan.ledger == {
         asked.decision_id: ("withdrawn", None),
-        retyped.decision_id: ("withdrawn", None),
+        retyped.decision_id: ("declined", "edit"),
+        forgotten_retyped.decision_id: ("declined", "edit"),
     }
+    assert plan.declined_seen == 2
 
 
 # -------------------------------------------------------------- over cap
