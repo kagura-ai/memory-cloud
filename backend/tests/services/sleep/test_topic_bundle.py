@@ -718,6 +718,22 @@ async def test_an_outage_in_the_repair_searches_nothing_more(world):
     assert await world.actions(report) == []
 
 
+async def test_rows_embedded_without_a_digest_are_left_out_and_counted(world):
+    """N3: a row embedded with no text digest (a context merge or recover
+    writes them) cannot be checked when a bundle is read: it is not bundled,
+    and the report counts it under ``no_text_digest``."""
+    a, b, c = [await world.row(embedded_text_digest=None) for _ in range(3)]
+    await world.row(embedded_text_digest=None, embedding_status="pending")
+    await world.row(embedded_text_digest=None, source_type="connector")
+    world.link(a, b, c)
+    report = await world.report()
+
+    result, _ = await world.run(report)
+
+    assert await world.bundles() == {}
+    assert result.details["no_action_reasons"] == {"no_text_digest": 3}
+
+
 async def test_undo_per_mode_and_a_later_run_left_alone(world):
     a, b, c = [await world.row() for _ in range(3)]
     world.link(a, b, c)

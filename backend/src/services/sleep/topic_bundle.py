@@ -13,7 +13,11 @@ Eligible rows: the run user's rows dedup may compare (``dedup_eligible``:
 live, not pinned, not a tool guardrail, not a time row, not owned by the
 resource indexer, not a stored turn), not suppressed by an erasure, not
 written by a connector, embedded (``embedding_status = 'success'`` with a
-digest). ``fact`` rows and superseded rows are eligible.
+digest). ``fact`` rows and superseded rows are eligible. A row embedded with
+no digest (``merge_contexts`` and ``POST /admin/contexts/recover`` write them,
+and the f11 backfill is skipped on a FIPS server) cannot be checked when a
+bundle is read, so it stays out until it is re-embedded; each pass counts
+such rows under ``no_text_digest``.
 
 Two steps, every write in the bundle tables, each bundle in a savepoint:
 
@@ -150,6 +154,8 @@ REASON_WRITE_FAILED = "write_failed"
 # A stale bundle left as it is this pass (see the module docstring).
 REASON_EMBEDDING_PENDING = "embedding_pending"
 REASON_CHANGED_DURING_RUN = "changed_during_run"
+# Rows embedded with no text digest, left out until they are re-embedded.
+REASON_NO_TEXT_DIGEST = "no_text_digest"
 
 
 def bundle_member_rule(user_id: str, workspace_id: str, context_id: str) -> ColumnElement[bool]:
@@ -322,6 +328,7 @@ class TopicBundlePhase(EmbeddingSpendTracker):
             assigned, more = await self._assign(budget)
         finally:
             self.record_spend(result)
+        self._count_many(REASON_NO_TEXT_DIGEST, await self._rows_without_digest())
         result.memories_processed = considered + assigned
         result.operation_failures = self._failed_writes + (1 if self._stopped else 0)
         result.details = {
@@ -825,7 +832,26 @@ class TopicBundlePhase(EmbeddingSpendTracker):
             self._stopped = "refused" if isinstance(exc, _REFUSALS_NOT_ROW_SPECIFIC) else step
 
     def _count(self, reason: str) -> None:
-        self._reasons[reason] = self._reasons.get(reason, 0) + 1
+        self._count_many(reason, 1)
+
+    def _count_many(self, reason: str, count: int) -> None:
+        if count:
+            self._reasons[reason] = self._reasons.get(reason, 0) + count
+
+    async def _rows_without_digest(self) -> int:
+        """The partition's rows that pass the rule, embedded with no text digest."""
+        return int(
+            await self.db.scalar(
+                select(func.count())
+                .select_from(Memory)
+                .where(
+                    self._member_rule,
+                    Memory.embedding_status == "success",
+                    Memory.embedded_text_digest.is_(None),
+                )
+            )
+            or 0
+        )
 
     def _write_failed(self, step: str, bundle_id: UUID | None, exc: Exception) -> None:
         self._failed_writes += 1
