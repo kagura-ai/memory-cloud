@@ -902,6 +902,18 @@ async def mark(
     return written
 
 
+def _sleep_retype(revision: Any) -> bool:
+    """Whether a type revision is Sleep's lane retype: writer ``sleep`` and a
+    ``prior`` of the type and at most the run's report id."""
+    from services.memory_versions import PRIOR_SLEEP_REPORT_KEY
+
+    prior = revision.prior or {}
+    return revision.writer == REVISION_WRITER_SLEEP and set(prior) <= {
+        "type",
+        PRIOR_SLEEP_REPORT_KEY,
+    }
+
+
 def declining_retype(revisions: Sequence[Any], current_type: str | None) -> int | None:
     """The id of the retype that declined the row's latest pick, or ``None``.
 
@@ -912,23 +924,15 @@ def declining_retype(revisions: Sequence[Any], current_type: str | None) -> int 
     ``fact`` and is Sleep's retype (writer ``sleep``, a ``prior`` of the type
     and at most the run's report id); the retype that declined it is the
     next revision that changed the type. Only Sleep writes Sleep's ``fact``:
-    a session rollback never does (:func:`sleep_fact_prior`).
+    a session rollback never restores it (:func:`sleep_fact_prior`).
     """
-    from services.memory_versions import PRIOR_SLEEP_REPORT_KEY
 
     def left(index: int) -> str:
         after = revisions[index + 1].prior["type"] if index + 1 < len(revisions) else current_type
         return str(after or "").strip().lower()
 
-    def sleep_pick(revision: Any) -> bool:
-        prior = revision.prior or {}
-        return revision.writer == REVISION_WRITER_SLEEP and set(prior) <= {
-            "type",
-            PRIOR_SLEEP_REPORT_KEY,
-        }
-
     for index in range(len(revisions) - 1, -1, -1):
-        if left(index) == USER_FACTS_TYPE and sleep_pick(revisions[index]):
+        if left(index) == USER_FACTS_TYPE and _sleep_retype(revisions[index]):
             following = index + 1
             return int(revisions[following].id) if following < len(revisions) else None
     return None
@@ -977,25 +981,21 @@ async def typed_by_person(db: AsyncSession, memory_ids: Iterable[UUID]) -> set[U
     return out
 
 
-async def sleep_fact_prior(
-    db: AsyncSession,
-    *,
-    memory_id: UUID,
-    current_type: str | None,
-    session_event_ids: Iterable[int],
-) -> str | None:
+async def sleep_fact_prior(db: AsyncSession, *, memory_id: UUID, retype_id: int) -> str | None:
     """The type a session rollback writes instead of ``fact``, or ``None``.
 
-    A session rollback is about to put ``fact`` back on ``memory_id``. When
-    that ``fact`` was Sleep's pick and the session holds the retype that
-    declined it (:func:`declining_retype`), the rollback writes the type the
-    pick replaced (the ledger row's ``prior_type``) instead: a rollback never
-    makes a row Sleep's pick again. The ledger is left as it is (a pass, or
-    a withdrawal, records the declined pick; a declined row is not picked
-    again until its text changes). A ``fact`` the person typed themself
-    (after declining, before the session) is theirs: ``None``, and the
-    rollback writes what the session's prior says, as does any row without a
-    ledger row that names a ``prior_type``.
+    A session rollback is about to put ``fact`` back on ``memory_id``: the
+    ``prior`` of ``retype_id``, the session's first revision that changed the
+    row's type. When the type revision right before it is Sleep's pick (the
+    retype that wrote that ``fact``), the rollback writes the type the pick
+    replaced (the ledger row's ``prior_type``) instead: a rollback never makes
+    a row Sleep's pick again. The ledger is left as it is (a pass, or a
+    withdrawal, records the declined pick; a declined row is never picked
+    again). Any other ``fact`` (one the person typed, before the pick or
+    after declining it) is theirs: ``None``, and the rollback writes what the
+    session's prior says, as for any row without a ledger row that names a
+    ``prior_type``. A pick written between two of the session's retypes does
+    not count: the restored ``fact`` is the one before the first.
 
     Read only, with no lock: one read of the ledger by ``memory_id`` (its
     unique index), and only for a row it names, one read of the row's type
@@ -1018,8 +1018,8 @@ async def sleep_fact_prior(
             .order_by(MemoryRevision.version, MemoryRevision.id)
         )
     ).all()
-    declining = declining_retype(revisions, current_type)
-    if declining is None or declining not in set(session_event_ids):
+    index = next((i for i, row in enumerate(revisions) if row.id == retype_id), None)
+    if not index or not _sleep_retype(revisions[index - 1]):
         return None
     return str(prior_type)
 

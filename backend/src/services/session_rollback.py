@@ -708,17 +708,24 @@ async def _sleep_fact_prior(
     """The type to restore instead of ``fact`` (#3245), or ``None``.
 
     Read only, no lock, and only for a restore that writes ``fact``
-    (``_restores_fact``): ``lane_picks.sleep_fact_prior``. A rollback never
-    makes a row Sleep's pick and never writes or locks the lane ledger.
+    (``_restores_fact``): ``lane_picks.sleep_fact_prior`` on the session's
+    first ``updated`` event that changed the type, the one whose ``prior``
+    the restored ``fact`` is (``combined_prior``). A rollback never makes a
+    row Sleep's pick and never writes or locks the lane ledger.
     """
     from services.lane_picks import sleep_fact_prior
 
-    return await sleep_fact_prior(
-        db,
-        memory_id=memory.id,
-        current_type=memory.type,
-        session_event_ids=[event.id for event in session_events],
+    retype_id = next(
+        (
+            event.id
+            for event in session_events
+            if event.kind == REVISION_KIND_UPDATED and "type" in prior_values(event.prior)
+        ),
+        None,
     )
+    if retype_id is None:
+        return None
+    return await sleep_fact_prior(db, memory_id=memory.id, retype_id=retype_id)
 
 
 def plan_counts(items: list[PlanItem]) -> dict[str, int]:

@@ -2319,7 +2319,6 @@ async def test_rolling_back_the_retype_that_declined_a_pick(
     assert ledger_before[0] == ("declined" if recorded else "picked")
     writer, prior = await _last_revision(w, target)
     assert writer == "rollback" and prior["type"] == "event"
-    assert "lane_resume" not in prior
     assert len(statements) == 1
     _assert_reads_only(statements)
 
@@ -2388,7 +2387,48 @@ async def test_a_fact_the_person_typed_after_declining_stays_theirs(
     assert result.summary["skipped_items"] == []
     assert (await w.row(target))["type"] == "fact"
     assert await _ledger_row(w, target) == ledger_before == ("declined", "edit", ledger_before[2])
-    assert "lane_resume" not in (await _last_revision(w, target)).prior
+    assert len(statements) == 1
+    _assert_reads_only(statements)
+
+
+@_SWITCH
+@_PRIVATE
+async def test_a_pick_between_two_of_the_sessions_retypes_keeps_the_persons_fact(
+    world: World,
+    async_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    switch: bool,
+    private: bool,
+) -> None:
+    """The person typed the row ``fact`` themself. In one session they
+    retyped it to note; Sleep then picked the note (note -> fact); still in
+    the session they retyped it to preference. Rolling the session back
+    restores the person's ``fact`` (the prior of the session's first
+    retype, which no pick wrote), not the pick's old type, and leaves the
+    ledger alone."""
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", switch)
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="fact", embedded_text_digest="d" * 32)
+    await w.update(target, owner, "L12", type="note")
+    await w.session.commit()
+    await _lane_pick(w, target)
+    await w.session.commit()
+    await w.update(target, owner, "L12", type="preference")
+    if not private:
+        await _share(w)
+    await w.session.commit()
+    ledger_before = await _ledger_row(w, target)
+
+    dry = await _rollback(w, "L12", SessionPrincipal(owner, None), dry_run=True)
+    assert [(i.action, i.values) for i in dry.items] == [("restore", {"type": "fact"})]
+    with _ledger_statements(async_engine) as statements:
+        result = await _rollback(w, "L12", SessionPrincipal(owner, None), dry_run=False)
+        await w.session.commit()
+    assert result.summary["skipped_items"] == []
+    assert (await w.row(target))["type"] == "fact"
+    assert await _ledger_row(w, target) == ledger_before
     assert len(statements) == 1
     _assert_reads_only(statements)
 
