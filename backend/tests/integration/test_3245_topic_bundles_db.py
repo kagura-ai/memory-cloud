@@ -975,3 +975,79 @@ async def test_the_search_config_reports_the_switch_and_its_state(db_session, mo
         state = await reported_sleep_jobs_state(db_session, ctx.id, config)
     # The scope's context keeps its default Sleep mode.
     assert state["sleep_topic_bundles"] in ("on", "sleep_off")
+
+
+@pytest.mark.asyncio
+async def test_a_live_share_key_leaves_the_bundles_on_for_their_author_only(db_session, jobs_on):
+    """The share-key rule of the lane jobs (``not_private``) is not the bundles':
+    the search-config state, the phase's switch and the author's recall all
+    read ``on``, while a share-key reader never gets the bundle."""
+    from datetime import timedelta
+
+    from api.routes.context_search_config import reported_sleep_jobs_state
+    from api.routes.share_keys import share_recall
+    from models.auth import Context, ShareKey
+    from services.sleep_jobs_policy import stored_jobs
+    from utils.datetime import utcnow
+
+    owner, ws, ctx = await _scope(db_session, lane=True)
+    rows = await _three(db_session, owner, ws, ctx)
+    await _bundle(db_session, ws, ctx, rows[0], rows[1:])
+    await db_session.execute(
+        update(Context).where(Context.id == ctx.id).values(sleep_mode="full", is_private=True)
+    )
+    await db_session.execute(
+        update(ContextSearchConfig)
+        .where(ContextSearchConfig.context_id == ctx.id)
+        .values(sleep_topic_bundles="timeline", sleep_lane_picker=True)
+    )
+    await db_session.commit()
+    config = (
+        await db_session.execute(
+            select(ContextSearchConfig).where(ContextSearchConfig.context_id == ctx.id)
+        )
+    ).scalar_one()
+    with patch("services.plan_suspension.sleep_suspended", return_value=False):
+        before = await reported_sleep_jobs_state(db_session, ctx.id, config)
+    # A private context: the lane job is not refused for privacy before the key.
+    assert before["sleep_lane_picker"] in ("on", "not_writable")
+    assert before["sleep_topic_bundles"] == "on"
+
+    db_session.add(
+        ShareKey(
+            key_hash=uuid4().hex + uuid4().hex,
+            key_prefix="sk_test",
+            name=f"k-{uuid4().hex[:6]}",
+            user_id=owner,
+            context_id=ctx.id,
+            expires_at=utcnow() + timedelta(days=7),
+        )
+    )
+    await db_session.commit()
+    await db_session.refresh(config)
+
+    with patch("services.plan_suspension.sleep_suspended", return_value=False):
+        state = await reported_sleep_jobs_state(db_session, ctx.id, config)
+    assert state["sleep_lane_picker"] == "not_private"
+    assert state["sleep_topic_bundles"] == "on"
+    assert stored_jobs(config).topic_bundles == "timeline"  # the run lists the phase
+
+    own = await _recall(db_session, owner, ws, ctx, _Search(main=[rows[0]], lane=[]))
+    assert own.topic_bundles is not None
+
+    principal = {
+        "user_id": owner,
+        "role": "share-key",
+        "current_context_id": ctx.id,
+        "current_workspace_id": ws.id,
+        "share_key_id": 1,
+        "share_key_context_id": ctx.id,
+        "scope": "memory:read",
+    }
+    with _patched(_Search(main=[rows[0]], lane=[])):
+        shared = await share_recall(
+            RecallRequest(query="what is the trip plan"),
+            principal,
+            MemoryService(db_session),
+        )
+    assert shared.results and shared.topic_bundles is None
