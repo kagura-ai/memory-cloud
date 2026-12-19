@@ -201,6 +201,18 @@ export interface SystemInfo {
    */
   chatgpt_app_url?: string | null;
   /**
+   * The deployment's connector listing in Claude's directory (#3256), or null
+   * when `CLAUDE_DIRECTORY_URL` is empty. Absent on older backends — treat like
+   * null. The Claude tab leads there only for an https value (`httpsHref`).
+   */
+  claude_directory_url?: string | null;
+  /**
+   * The deployment's own page on connecting AI clients (#3256), or null when
+   * `CONNECT_HELP_URL` is empty. Absent on older backends — treat like null.
+   * The guide links go there only for an https value, else to the docs.
+   */
+  connect_help_url?: string | null;
+  /**
    * The address the plan page links back to after an arrival from the
    * application (#2950), or null when `KAGURA_PUBLIC_RETURN_URL` is empty.
    * Absent on older backends — treat like null. The link is shown only for an

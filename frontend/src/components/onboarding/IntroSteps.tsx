@@ -4,8 +4,9 @@
  * The welcome dialog's first two screens (#2701), shown before the optional
  * in-app practice in OnboardingCard: the user's language and timezone, then
  * connecting an AI chat client over MCP — how the product is actually used.
- * The connection screen shows the URL for the context onboarding just
- * created, with the per-client steps the Integrations card shows (#3247).
+ * The connection screen is the per-client steps the Integrations card shows
+ * (#3247); a tab shows the deployment's plain MCP URL only where its steps
+ * need it, never a `?context=` URL (#3256).
  */
 
 import Link from "next/link";
@@ -15,7 +16,6 @@ import { useId, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
-import { useCopyFeedback } from "@/hooks/useCopyFeedback";
 import {
   defaultLocale,
   localeNames,
@@ -23,10 +23,7 @@ import {
   useLocale,
   type Locale,
 } from "@/i18n";
-import { API_BASE_URL } from "@/lib/api/base";
 import { saveUserPreferences } from "@/lib/auth/saveUserPreferences";
-import { CopyIconButton } from "@/components/common/CopyIconButton";
-import { mcpEndpoints, withDefaultContext } from "@/lib/mcp/url";
 import { browserTimezone, timezoneOptions } from "@/lib/utils/datetime";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -43,7 +40,6 @@ import { InlineSpinner } from "@/components/common/LoadingState";
 /** The connection card on the Integrations entry, with the per-client steps. */
 export const MCP_CONNECTION_HREF = "/workspace/integrations#mcp-connection";
 
-const COPY_KEY = "onboarding-mcp-url";
 /** The timezone a new account starts with (backend column default). */
 const DEFAULT_TIMEZONE = "UTC";
 
@@ -193,39 +189,14 @@ export function PreferencesStep({
 }
 
 export function ChatStep({
-  contextId,
   onNext,
   onLater,
 }: {
-  /** The context onboarding just created: the URL names it (#3247). */
-  contextId: string;
   onNext: () => void;
   /** "Do this later": the step counts as done; the steps stay on Integrations. */
   onLater: () => void;
 }) {
   const t = useTranslations("onboarding");
-  const connection = useTranslations("mcpConnection");
-  const common = useTranslations("common");
-  const { isCopied, copyToTarget } = useCopyFeedback();
-  const [copyFailed, setCopyFailed] = useState(false);
-  // #3247: `?context=` makes the new context the connection's default, and
-  // its workspace the connection's (#3000), so no pinning is needed here.
-  const mcpUrl = withDefaultContext(
-    mcpEndpoints(API_BASE_URL, null).mcpUrl,
-    contextId,
-  );
-  const copied = isCopied(COPY_KEY);
-
-  const copy = async () => {
-    setCopyFailed(false);
-    try {
-      await copyToTarget(mcpUrl, COPY_KEY);
-    } catch {
-      // Inside a dialog the failure stays in the dialog; the URL is
-      // select-all, so the hint to copy by hand is enough.
-      setCopyFailed(true);
-    }
-  };
 
   return (
     <div className="space-y-4">
@@ -233,35 +204,11 @@ export function ChatStep({
         <h3 className="font-semibold">{t("chat.title")}</h3>
         <p className="text-sm text-muted-foreground">{t("chat.body")}</p>
       </div>
-      {copyFailed && (
-        <Alert variant="destructive">
-          <AlertDescription>{common("copyFailedManualHint")}</AlertDescription>
-        </Alert>
-      )}
-      <div className="space-y-2">
-        <p className="text-sm font-medium">{connection("quickStart.title")}</p>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-stretch">
-          <code className="min-w-0 flex-1 select-all break-all rounded-md border bg-muted/30 px-3 py-2 font-mono text-sm">
-            {mcpUrl}
-          </code>
-          <CopyIconButton
-            value={mcpUrl}
-            copyKey={COPY_KEY}
-            label={copied ? connection("quickStart.copied") : connection("copyUrl")}
-            isCopied={isCopied}
-            onCopy={() => void copy()}
-            className="shrink-0"
-          />
-          {/* The icon button's label change is not announced; this region is. */}
-          <span className="sr-only" aria-live="polite">
-            {copied ? connection("quickStart.copied") : ""}
-          </span>
-        </div>
-        <p className="text-xs text-muted-foreground">{connection("noSecret")}</p>
-      </div>
-      <ClientConnectionSteps />
-      {/* Following it leaves the screen due: the card's URL has no
-          `?context=`, so onboarding shows this one again on the next visit. */}
+      {/* #3256: no URL box of its own; a tab shows the plain MCP URL where its
+          steps need one, and a failed copy stays in the dialog. */}
+      <ClientConnectionSteps showUrl />
+      {/* Following it leaves the screen due: onboarding shows it again on the
+          next visit until "Next" or "Do this later". */}
       <Link
         href={MCP_CONNECTION_HREF}
         className="inline-block text-sm text-primary underline"

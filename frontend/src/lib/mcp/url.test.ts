@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { apiOrigin, mcpEndpoints, withAdditionalTools, withDefaultContext } from "./url";
+import { apiOrigin, mcpEndpoints, withAdditionalTools } from "./url";
 
 describe("apiOrigin", () => {
   it.each([
@@ -52,33 +52,11 @@ describe("withAdditionalTools", () => {
   });
 });
 
-describe("withDefaultContext (#3247)", () => {
-  it("names the connection's default context on the bare endpoint", () => {
-    expect(withDefaultContext("https://host/mcp", "c1d2e3f4-0000-4000-8000-000000000001"))
-      .toBe("https://host/mcp?context=c1d2e3f4-0000-4000-8000-000000000001");
-  });
-  it("replaces an existing context and keeps other query options and a fragment", () => {
-    expect(withDefaultContext("https://host/mcp?profile=full&context=old#help", "new"))
-      .toBe("https://host/mcp?profile=full&context=new#help");
-  });
-  it("encodes the id so it cannot add query parameters", () => {
-    expect(withDefaultContext("https://host/mcp", "a&profile=full"))
-      .toBe("https://host/mcp?context=a%26profile%3Dfull");
-  });
-});
-
-describe("withAdditionalTools and withDefaultContext share one query builder (#3247)", () => {
-  it("compose in either order without dropping or repeating the other's parameter", () => {
-    const base = "https://host/mcp?profile=full#help";
-    expect(withDefaultContext(withAdditionalTools(base, "explore"), "c1"))
-      .toBe("https://host/mcp?profile=full&add_tools=explore&context=c1#help");
-    expect(withAdditionalTools(withDefaultContext(base, "c1"), "explore"))
-      .toBe("https://host/mcp?profile=full&context=c1&add_tools=explore#help");
-  });
-  it("clearing the tools keeps the default context, and a context named like the prefix is not matched", () => {
+describe("withAdditionalTools query handling", () => {
+  it("does not match a parameter that only starts with its name, and clearing keeps the rest", () => {
+    expect(withAdditionalTools("https://host/mcp?add_toolsx=1", "explore"))
+      .toBe("https://host/mcp?add_toolsx=1&add_tools=explore");
     expect(withAdditionalTools("https://host/mcp?context=c1&add_tools=explore", ""))
       .toBe("https://host/mcp?context=c1");
-    expect(withDefaultContext("https://host/mcp?contexts=x", "c1"))
-      .toBe("https://host/mcp?contexts=x&context=c1");
   });
 });

@@ -27,6 +27,7 @@ vi.mock("@/contexts/WorkspaceContext", () => ({
 }));
 
 vi.mock("@/lib/api/base", () => ({
+  API_BASE_URL: "https://memory.example.test/api/v1",
   apiClient: { get: vi.fn().mockResolvedValue({ tools: [
     { name: "explore", description: "Explore related memories" },
     { name: "setup_resource", description: "Create a resource" },
@@ -47,7 +48,11 @@ vi.mock("@/hooks/use-toast", () => ({
 }));
 
 // #2760: the ChatGPT app link reads the deployment's listing from /system/info.
-let mockSystemInfo: { chatgpt_app_url?: string | null } | null = null;
+let mockSystemInfo: {
+  chatgpt_app_url?: string | null;
+  claude_directory_url?: string | null;
+  connect_help_url?: string | null;
+} | null = null;
 vi.mock("@/hooks/useSystemFeatures", () => ({ useSystemInfo: () => mockSystemInfo }));
 
 beforeEach(() => {
@@ -267,6 +272,47 @@ describe("McpConnectionCard — overview summary", () => {
       description: "copyFailedManualHint",
       variant: "destructive",
     }));
+  });
+});
+
+describe("McpConnectionCard — the deployment's help page and directory (#3256)", () => {
+  const DOCS = "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md";
+  const HELP = "https://example.com/help/connect";
+
+  it.each(["summary", "full"] as const)("points the %s card's guide link at CONNECT_HELP_URL, without an anchor", (variant) => {
+    mockSystemInfo = { connect_help_url: HELP };
+    render(<McpConnectionCard variant={variant} />);
+    expect(screen.getByRole("link", { name: "links.mcpClients" })).toHaveAttribute("href", HELP);
+  });
+
+  it.each(["summary", "full"] as const)("keeps the docs link on the %s card for a non-https help URL", (variant) => {
+    mockSystemInfo = { connect_help_url: "http://example.com/help/connect" };
+    render(<McpConnectionCard variant={variant} />);
+    expect(screen.getByRole("link", { name: "links.mcpClients" })).toHaveAttribute("href", DOCS);
+  });
+
+  it("keeps its own URL box when the Claude tab leads to the directory", () => {
+    mockSystemInfo = { claude_directory_url: "https://example.com/claude-directory" };
+    render(<McpConnectionCard variant="summary" />);
+    expect(screen.getByText("https://memory.example.test/mcp")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "clients.claude.listed.button clients.newTab" })).toHaveAttribute(
+      "href", "https://example.com/claude-directory",
+    );
+    // One URL box on the card: the tabs do not repeat it.
+    expect(screen.getAllByText("https://memory.example.test/mcp")).toHaveLength(1);
+  });
+
+  it("reports a failed copy of the Muse request with the card's toast", async () => {
+    mockCopyToTarget.mockRejectedValueOnce(new Error("clipboard unavailable"));
+    render(<McpConnectionCard variant="summary" />);
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Muse" }));
+    fireEvent.click(screen.getByRole("button", { name: "clients.muse.copyRequest" }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith({
+      title: "error",
+      description: "copyFailedManualHint",
+      variant: "destructive",
+    }));
+    expect(screen.queryByText("copyFailedManualHint")).toBeNull();
   });
 });
 
