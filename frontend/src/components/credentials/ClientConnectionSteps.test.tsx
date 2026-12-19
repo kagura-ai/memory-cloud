@@ -266,14 +266,22 @@ describe("ClientConnectionSteps — ChatGPT", () => {
 });
 
 describe("ClientConnectionSteps — Muse (#3256)", () => {
-  const REQUEST = `clients.muse.request kaguraLogoAria ${MCP_URL}`;
+  const REQUEST = `clients.muse.request productName ${MCP_URL}`;
 
   it("explains why, then shows the request built from the plain MCP URL and the product name", () => {
     render(<ClientConnectionSteps />);
     const panel = open("Muse");
     expect(within(panel).getByText("clients.muse.intro")).toBeInTheDocument();
-    const request = within(panel).getByText(REQUEST);
-    expect(request).toHaveAccessibleName("clients.muse.requestLabel");
+    // The label names the group holding the request and its copy button.
+    const group = within(panel).getByRole("group", {
+      name: "clients.muse.requestLabel",
+    });
+    const request = within(group).getByText(REQUEST);
+    expect(request.tagName).toBe("PRE");
+    expect(request).not.toHaveAttribute("aria-labelledby");
+    expect(
+      within(group).getByRole("button", { name: "clients.muse.copyRequest" }),
+    ).toBeInTheDocument();
     expect(stepTexts(panel)).toEqual([
       "clients.muse.step1",
       "clients.muse.step2",
@@ -422,7 +430,7 @@ describe("ClientConnectionSteps and the full guide agree (#3247)", () => {
 
   it("the Muse section gives the tab's request word for word, with a placeholder URL", () => {
     const request = en.mcpConnection.clients.muse.request
-      .replace("{name}", en.sidebar.kaguraLogoAria)
+      .replace("{name}", en.common.productName)
       .replace("{url}", "https://<your-host>/mcp");
     const muse = section("#muse")!;
     expect(muse).toContain(request);

@@ -118,7 +118,6 @@ export function ClientConnectionSteps({
   onCopyFailed?: () => void;
 }) {
   const t = useTranslations("mcpConnection");
-  const product = useTranslations("sidebar");
   const common = useTranslations("common");
   const info = useSystemInfo();
   const { isCopied, copyToTarget } = useCopyFeedback();
@@ -130,7 +129,8 @@ export function ClientConnectionSteps({
   // The deployment's plain endpoint: never `?context=` or a workspace pin.
   const mcpUrl = mcpEndpoints(API_BASE_URL, null).mcpUrl;
   const museRequest = t("clients.muse.request", {
-    name: product("kaguraLogoAria"),
+    // Its own key, so rewording the logo's aria-label cannot rename it.
+    name: common("productName"),
     url: mcpUrl,
   });
   const copied = isCopied(URL_COPY_KEY) || isCopied(REQUEST_COPY_KEY);
@@ -216,15 +216,17 @@ export function ClientConnectionSteps({
         <p className="text-sm text-muted-foreground">
           {t("clients.muse.intro")}
         </p>
-        <div className="space-y-1">
+        {/* A <pre> cannot carry a name; the group around it can. */}
+        <div
+          role="group"
+          aria-labelledby={requestLabelId}
+          className="space-y-1"
+        >
           <p id={requestLabelId} className="text-sm font-medium">
             {t("clients.muse.requestLabel")}
           </p>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
-            <pre
-              aria-labelledby={requestLabelId}
-              className="min-w-0 flex-1 select-all whitespace-pre-wrap break-words rounded-md border bg-muted/30 px-3 py-2 font-mono text-sm"
-            >
+            <pre className="min-w-0 flex-1 select-all whitespace-pre-wrap break-words rounded-md border bg-muted/30 px-3 py-2 font-mono text-sm">
               {museRequest}
             </pre>
             <CopyIconButton

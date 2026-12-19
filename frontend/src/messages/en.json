@@ -266,6 +266,7 @@
     "error": "Error",
     "success": "Success",
     "copyFailedManualHint": "Couldn't copy automatically. The value stays visible — select it and copy manually.",
+    "productName": "Kagura Memory Cloud",
     "confirm": "Confirm",
     "back": "Back",
     "next": "Next",
