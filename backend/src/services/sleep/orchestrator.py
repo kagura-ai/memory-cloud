@@ -565,8 +565,12 @@ class SleepOrchestrator:
         The lane picker queues each pick and eviction instead of patching the
         payload in the run: a phase or a run that rolled back left the
         payload saying a type Postgres no longer held. A caller that rolled
-        back does not call it. Never raises; a failed patch re-queues the row
-        for embedding (``lane_picks.sync_types_after_commit``).
+        back does not call it. The fast path only: each retype also put its
+        row back in the embedding queue in the run's transaction
+        (``lane_picks.pick`` / ``put_back``), so when the process stops
+        before this runs, the embedding sweep rewrites the payload from the
+        row. Never raises; a failed patch re-queues the row for embedding
+        (``lane_picks.sync_types_after_commit``).
         """
         entries, self.pending_type_syncs = self.pending_type_syncs, []
         if not entries:

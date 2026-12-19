@@ -962,7 +962,6 @@ async def test_a_withdrawal_that_waited_on_an_eviction_reads_the_ledger_again(
                         cause=lane_picks.CAUSE_REVERT,
                         user_id=owner,
                         include_relayed=False,
-                        requeue=False,
                         writer=REVISION_WRITER_API,
                         actor_user_id=owner,
                         wait=True,
@@ -1426,7 +1425,12 @@ async def test_the_undo_of_a_pick_locks_the_memory_row_before_the_ledger_row(
     assert other
 
 
-async def test_rollback_reverses_an_over_cap_eviction_only_with_room(world: TurnWorld) -> None:
+async def test_rollback_leaves_every_eviction_in_place(world: TurnWorld) -> None:
+    """An eviction is never undone, room or not: the row keeps its old type
+    and the ledger stays as the later passes left it, reported under
+    ``lane_evictions_kept``. Re-picking it would need the ledger row as it is
+    now (a judgement since may say the text is no user fact) and every gate
+    of a pick checked again; the next pass may pick it on its own."""
     owner, ws, ctx = await _setup(world, rows=1)
     picked = await _row(world, ctx, "Evicted pick")
     with _vector_store():
@@ -1436,34 +1440,28 @@ async def test_rollback_reverses_an_over_cap_eviction_only_with_room(world: Turn
         report = await _run(world, owner, ws, ctx, FakeJudge({}))
     (evict,) = await _actions(world, report.id)
     assert (evict.action_type, evict.details["cause"]) == ("lane_evict", "over_cap")
-
-    # The person's row still fills the cap: the eviction stands.
-    data = await _rollback(world, owner, report.id)
-    assert data["rollback_summary"]["lane_evictions_kept"] == 1
-    assert (await _types(world, [picked]))[picked][0] == "preference"
-
-    # Room again (the person retyped their row): a rollback of that run now
-    # puts the pick back (the report is made rollbackable again here).
+    # Room again (the person retyped their row): still nothing is put back.
     await world.execute(update(Memory).where(Memory.id == person).values(type="note"))
-    async with world.maker() as db:
-        await db.execute(
-            update(SleepReport).where(SleepReport.id == report.id).values(status="completed")
-        )
-        await db.commit()
+    # A judgement since says the row states no user fact; the embedding
+    # sweep re-embedded the evicted row.
+    await world.execute(
+        update(SleepLaneDecision).where(SleepLaneDecision.memory_id == picked).values(p=0.05)
+    )
+    await world.execute(
+        update(Memory).where(Memory.id == picked).values(embedding_status="success")
+    )
+
     data = await _rollback(world, owner, report.id)
-    assert data["rollback_summary"]["lane_evictions_reversed"] == 1
-    assert (await _types(world, [picked]))[picked] == ("fact", 4)
-    assert (await _ledger(world, ctx))[picked] == "picked"
-    # The restored pick still names the run that picked it: rolling that
-    # run back takes the pick back too.
-    async with world.maker() as db:
-        applied = await db.scalar(
-            select(SleepLaneDecision.applied_report_id).where(SleepLaneDecision.memory_id == picked)
-        )
-    assert applied == first.id
+
+    assert data["status"] == "rolled_back", data
+    summary = data["rollback_summary"]
+    assert summary["lane_evictions_kept"] == 1 and "lane_evictions_reversed" not in summary
+    assert (await _types(world, [picked]))[picked] == ("preference", 3)
+    assert (await _ledger(world, ctx))[picked] == "judged"
+    # The run that picked it no longer holds the pick: nothing to undo there.
     data = await _rollback(world, owner, first.id)
-    assert data["rollback_summary"]["lane_picks_reversed"] == 1
-    assert (await _types(world, [picked]))[picked] == ("preference", 5)
+    assert data["rollback_summary"]["lane_picks_kept"] == 1
+    assert (await _types(world, [picked]))[picked] == ("preference", 3)
 
 
 # ------------------------------------------------------------- REST routes
@@ -2387,3 +2385,182 @@ async def test_a_raising_preflight_leaves_the_rest_of_the_run(world: TurnWorld) 
     assert consolidation.get("skipped") is False, consolidation
     assert (await _types(world, [row]))[row][0] == "preference"
     assert await _ledger(world, ctx) == {}
+
+
+# ------------------------------------------ round 4: durable payload, FK, marks
+
+
+async def _status(world: TurnWorld, mem: UUID) -> tuple[str, str, str | None]:
+    async with world.maker() as db:
+        row = (
+            await db.execute(
+                select(Memory.type, Memory.embedding_status, Memory.embedded_text_digest).where(
+                    Memory.id == mem
+                )
+            )
+        ).one()
+        return row[0], row[1], row[2]
+
+
+async def test_a_pick_whose_payload_patch_never_ran_is_repaired_by_the_embedding_sweep(
+    world: TurnWorld,
+) -> None:
+    """The process stops after the run's commit, before the payload patch
+    (``sync_committed_payloads``): the pick itself put the row back in the
+    embedding queue, so the sweep's upsert writes the point from the row,
+    type ``fact``. The re-embed keeps the digest: the next pass sees the
+    same text (no ``text_changed`` eviction). The undo of the pick re-queues
+    the row the same way."""
+    owner, ws, ctx = await _setup(world, rows=3)
+    mem = await _row(world, ctx, "The user is allergic to peanuts")
+    before = await _status(world, mem)
+    judge = FakeJudge({"The user is allergic to peanuts": 0.95})
+    with _vector_store() as store:
+        async with world.maker() as db:
+            llm = MagicMock()
+            llm.complete_json = judge.complete_json
+            with patch("services.sleep.orchestrator.LLMService", return_value=llm):
+                orchestrator = SleepOrchestrator(db)
+                await orchestrator.run(
+                    owner,
+                    str(ws),
+                    str(ctx),
+                    config=_config(),
+                    only_phases=frozenset({"lane_select"}),
+                )
+            await db.commit()
+            # The process stops here: no ``sync_committed_payloads``.
+    store.assert_not_awaited()
+    assert await _status(world, mem) == ("fact", "pending", before[2])
+
+    # The embedding sweep: the point is written from the row as it is now.
+    from services.memory_service import process_pending_embedding
+
+    written: list[str] = []
+
+    async def _write_point(_db: Any, memory: Memory, **_kw: Any) -> None:
+        written.append(memory.type)
+        return None
+
+    async def _get_db():
+        async with world.maker() as db:
+            yield db
+
+    with (
+        patch("db.base.get_db", new=_get_db),
+        patch("services.memory_service.write_memory_point", new=_write_point),
+        patch(
+            "services.context_routing.resolve_context_routing",
+            new=AsyncMock(return_value=("lane-collection", MagicMock())),
+        ),
+        patch("services.user_fact_mark.spawn_user_fact_mark", new=MagicMock()),
+    ):
+        await process_pending_embedding(mem)
+    assert written == ["fact"]
+    assert await _status(world, mem) == ("fact", "success", before[2])
+
+    # The next pass reads the same text: nothing evicted.
+    with _vector_store():
+        again = await _run(world, owner, ws, ctx, FakeJudge({}))
+    assert await _actions(world, again.id) == []
+    assert (await _ledger(world, ctx))[mem] == "picked"
+
+    # Rolling the picking run back re-queues the row too.
+    first = await _actions(world, (await _reports(world, ctx))[-1])
+    assert [a.action_type for a in first] == ["lane_pick"]
+    data = await _rollback(world, owner, first[0].report_id)
+    assert data["rollback_summary"]["lane_picks_reversed"] == 1, data
+    assert await _status(world, mem) == ("preference", "pending", before[2])
+
+
+async def _reports(world: TurnWorld, ctx: UUID) -> list[UUID]:
+    """The context's report ids, newest first."""
+    async with world.maker() as db:
+        return list(
+            (
+                await db.execute(
+                    select(SleepReport.id)
+                    .where(SleepReport.context_id == ctx)
+                    .order_by(SleepReport.started_at.desc())
+                )
+            ).scalars()
+        )
+
+
+async def test_a_candidate_deleted_during_the_judge_call_is_skipped(world: TurnWorld) -> None:
+    """A judged candidate hard-deleted while the judge call ran: its ledger
+    INSERT fails on the foreign key inside its own savepoint; the pass skips
+    it (``memory_gone``) and writes the rest, the pick included."""
+    owner, ws, ctx = await _setup(world, rows=3)
+    gone = await _row(world, ctx, "Deleted while judged")
+    kept = await _row(world, ctx, "Kept and picked")
+
+    class DeletingJudge(FakeJudge):
+        async def complete_json(self, **kw: Any) -> LLMResponse:
+            async with world.maker() as db:
+                await db.execute(text("DELETE FROM memories WHERE id = :id"), {"id": gone})
+                await db.commit()
+            return await super().complete_json(**kw)
+
+    judge = DeletingJudge({"Deleted while judged": 0.95, "Kept and picked": 0.9})
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, judge)
+
+    assert report.status == "completed", report.error_message
+    blob = _blob(report)
+    assert blob["skipped"] is False and blob.get("error") is None, blob
+    details = blob["details"]
+    assert details["no_action_reasons"].get("memory_gone") == 1, details
+    assert details["picked"] == 1
+    assert (await _types(world, [kept]))[kept][0] == "fact"
+    assert set(await _ledger(world, ctx)) == {kept}
+
+
+async def test_an_eviction_that_stays_marked_frees_nothing(world: TurnWorld) -> None:
+    """The lane reads marks, cap 2: two picks, then a person types a third
+    ``fact`` (over the cap). The least used pick carries a valid user-fact
+    mark: evicting it would only move it to the marked arm, freeing
+    nothing. The pass evicts the other pick instead, the lane is back at its
+    cap, and the blob says what ``lane_size`` reads."""
+    from services.memory_counts import lane_size
+
+    owner, ws, ctx = await _setup(world, rows=2)
+    busy = await _row(world, ctx, "Busy marked pick", access_count=9)
+    idle = await _row(world, ctx, "Idle marked pick", access_count=0)
+    mark = (
+        patch("services.user_fact_mark.mark_enabled", return_value=True),
+        patch("services.user_fact_mark_policy.mark_gated", return_value=False),
+    )
+    with mark[0], mark[1], _vector_store():
+        await _run(
+            world, owner, ws, ctx, FakeJudge({"Busy marked pick": 0.9, "Idle marked pick": 0.95})
+        )
+    assert {t for t, _v in (await _types(world, [busy, idle])).values()} == {"fact"}
+    async with world.maker() as db:
+        # The idle pick got a valid mark since; the sweep re-embedded both.
+        await db.execute(
+            update(Memory)
+            .where(Memory.id == idle)
+            .values(user_fact=True, user_fact_digest=Memory.embedded_text_digest)
+        )
+        await db.execute(
+            update(Memory).where(Memory.id.in_([busy, idle])).values(embedding_status="success")
+        )
+        await db.commit()
+    await _row(world, ctx, "Typed by a person", type="fact")
+
+    with mark[0], mark[1], _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({}))
+
+    actions = await _actions(world, report.id)
+    assert [(a.action_type, a.memory_id, a.details["cause"]) for a in actions] == [
+        ("lane_evict", busy, "over_cap")
+    ]
+    # The eviction re-queued the row for embedding (H1).
+    assert (await _status(world, busy))[:2] == ("preference", "pending")
+    assert (await _types(world, [idle]))[idle][0] == "fact"
+    async with world.maker() as db:
+        size = await lane_size(db, ctx, fact_authors=[owner], mark_authors=[owner])
+    lane = _blob(report)["details"]["lane"]
+    assert (lane["rows"], lane["chars"]) == (size.rows, size.chars) == (2, lane["chars"])
+    assert (lane["fact_rows"], lane["marked_rows"]) == (size.fact_rows, size.marked_rows)

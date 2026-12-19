@@ -223,7 +223,6 @@ async def revert_lane_decisions(
         cause=lane_picks.CAUSE_REVERT,
         user_id=user["user_id"],
         include_relayed=request.include_relayed,
-        requeue=False,
         writer=REVISION_WRITER_API,
         actor_user_id=user["user_id"],
         wait=True,

@@ -118,6 +118,11 @@ async def _picked(
             report_id=None,
         )
         assert version == 2
+        # The pick re-queued the row for embedding (its payload is rewritten
+        # from the row); the sweep has embedded it again since.
+        status = await db.scalar(select(Memory.embedding_status).where(Memory.id == mem))
+        assert status == "pending"
+        await db.execute(update(Memory).where(Memory.id == mem).values(embedding_status="success"))
         db.add(
             SleepLaneDecision(
                 memory_id=mem,

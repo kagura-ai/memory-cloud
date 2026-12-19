@@ -56,7 +56,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy import and_, exists, false, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -106,6 +106,9 @@ REASON_LOCK_BUSY = "lock_busy"
 # A pick that fits only because an earlier planned pick was not written:
 # its memory row is not in the write set locked up front, the next pass.
 REASON_DEFERRED = "deferred"
+# A judged memory (or its context) hard-deleted before its ledger row was
+# written: skipped (``_upsert_judgements``).
+REASON_MEMORY_GONE = "memory_gone"
 
 _REASONS = frozenset(LANE_DECISION_REASONS)
 
@@ -370,6 +373,11 @@ class LedgerRow:
     # candidate fetch's conditions): a stored judgement is offered to the
     # plan only then.
     pickable: bool = False
+    # Where the lane reads marks: the row would stay in the lane's marked
+    # arm once its old type is back (a valid mark of one of the arm's
+    # authors, ``memory_counts.marked_arm`` on ``prior_type``). Evicting it
+    # frees no room.
+    stays_marked: bool = False
 
     @property
     def managed(self) -> bool:
@@ -386,15 +394,22 @@ class LedgerRow:
 
     @property
     def counted(self) -> bool:
-        """The lane's size counts the row: taking it back frees room."""
+        """The lane's size counts the row in its fact arm."""
         return self.in_lane and self.lane_visible
+
+    @property
+    def frees(self) -> bool:
+        """Taking the row back frees room: counted, and not staying in the
+        lane through its mark (:attr:`stays_marked`)."""
+        return self.counted and not self.stays_marked
 
 
 def size_after(rows: int, chars: int, evictions: Iterable[Eviction]) -> tuple[int, int]:
-    """The lane's size once ``evictions`` are written: only a row the size
-    counted (:attr:`LedgerRow.counted`) frees a row and its characters."""
+    """The lane's size once ``evictions`` are written: only a row whose
+    eviction frees room (:attr:`LedgerRow.frees`) takes a row and its
+    characters off; a validly marked one moves to the marked arm."""
     for eviction in evictions:
-        if eviction.row.counted:
+        if eviction.row.frees:
             rows -= 1
             chars -= eviction.row.chars
     return rows, chars
@@ -523,8 +538,9 @@ def plan_over_cap(
     already planned. Sleep's own picks leave first (back to ``judged``), then
     relayed yes rows (``withdrawn``), least used first within each. Firm yes
     rows and rows a person typed are never evicted: when they alone are over
-    the caps, nothing more is done. A pick the size does not count (hidden by
-    a ``supersedes`` edge) frees nothing and is left.
+    the caps, nothing more is done. A pick whose eviction frees nothing (one
+    the size does not count, hidden by a ``supersedes`` edge, or one that
+    stays in the lane's marked arm, :attr:`LedgerRow.stays_marked`) is left.
     """
     gone = set(evicted)
     out: list[Eviction] = []
@@ -537,7 +553,7 @@ def plan_over_cap(
             r
             for r in rows
             if r.state == lane_picks.STATE_PICKED
-            and r.counted
+            and r.frees
             and not r.person_typed
             and r.memory_id not in gone
         ),
@@ -549,7 +565,7 @@ def plan_over_cap(
             for r in rows
             if r.state == lane_picks.STATE_CONFIRMED
             and r.answered_via in lane_picks.RELAYED_CHANNELS
-            and r.counted
+            and r.frees
             and not r.person_typed
             and r.memory_id not in gone
         ),
@@ -816,7 +832,9 @@ class LaneSelectPhase(LLMSpendTracker):
         # The room the picks fill: what the evictions written freed (one whose
         # guarded write found the row changed freed nothing).
         room = Room(*size_after(pf.rows, pf.chars, evicted), pf.max_rows, pf.max_chars)
-        decision_ids = await self._upsert_judgements(judged, ws_id, ctx_id, config, report_id, now)
+        decision_ids = await self._upsert_judgements(
+            judged, ws_id, ctx_id, config, report_id, now, reasons
+        )
         counts["judged"] = len(judged)
         if pf.lane_ready:
             # Checked once, before the first pick ("" = the picks may be written).
@@ -877,18 +895,22 @@ class LaneSelectPhase(LLMSpendTracker):
         pf: Preflight, room: Room, evicted: Sequence[Eviction], picked: int
     ) -> dict[str, Any] | None:
         """The lane's size after the pass and before it (``*_before``), or
-        ``None`` when the pass did not measure it (the lane is not ready)."""
+        ``None`` when the pass did not measure it (the lane is not ready).
+        The numbers ``memory_counts.lane_size`` would read after the pass: an
+        evicted row that stays validly marked moves from the fact arm to the
+        marked arm (``rows`` and ``chars`` unchanged)."""
         if not pf.measured:
             return None
-        freed = sum(1 for e in evicted if e.row.counted)
+        left_fact = sum(1 for e in evicted if e.row.counted)
+        to_marked = sum(1 for e in evicted if e.row.counted and e.row.stays_marked)
         return {
             "rows": room.rows,
             "chars": room.chars,
-            "fact_rows": pf.fact_rows - freed + picked,
+            "fact_rows": pf.fact_rows - left_fact + picked,
             "rows_before": pf.rows,
             "chars_before": pf.chars,
             "fact_rows_before": pf.fact_rows,
-            "marked_rows": pf.marked_rows,
+            "marked_rows": (pf.marked_rows + to_marked if pf.marked_rows is not None else None),
             "max_rows": pf.max_rows,
             "max_chars": pf.max_chars,
         }
@@ -898,12 +920,16 @@ class LaneSelectPhase(LLMSpendTracker):
     async def _ledger_rows(
         self, user_id: str, context_id: UUID, mark_authors: list[str] | None
     ) -> list[LedgerRow]:
+        from services.memory_counts import marked_arm
+
         d = SleepLaneDecision
         offered = [Memory.context_id == context_id, *lane_picks.pickable(user_id)]
+        stays_marked: Any = false()
         if mark_authors is not None:
             # As in ``_candidate_conditions``: the lane delivers a validly
             # marked row already.
             offered.append(~_validly_marked())
+            stays_marked = marked_arm(mark_authors, d.prior_type)
         result = await self.db.execute(
             select(
                 d.id,
@@ -928,6 +954,7 @@ class LaneSelectPhase(LLMSpendTracker):
                     ~lane_picks.hidden_by_supersedes(Memory),
                 ).label("lane_visible"),
                 and_(*offered).label("pickable"),
+                stays_marked.label("stays_marked"),
             )
             .join(Memory, Memory.id == d.memory_id)
             .where(d.context_id == context_id, Memory.user_id == user_id)
@@ -970,6 +997,7 @@ class LaneSelectPhase(LLMSpendTracker):
                 lane_visible=bool(r.lane_visible),
                 person_typed=r.memory_id in typed,
                 pickable=bool(r.pickable),
+                stays_marked=bool(r.stays_marked),
             )
             for r in rows
         ]
@@ -1220,8 +1248,19 @@ class LaneSelectPhase(LLMSpendTracker):
         config: NeuralMemoryConfig,
         report_id: UUID | None,
         now: datetime,
+        reasons: dict[str, int],
     ) -> dict[UUID, UUID]:
-        """One ledger row per judged memory, whatever the outcome."""
+        """One ledger row per judged memory, whatever the outcome.
+
+        A memory (or the context) hard-deleted while the judge calls ran
+        makes its INSERT fail on the foreign key: that savepoint is rolled
+        back, the memory is skipped and counted under
+        :data:`REASON_MEMORY_GONE`, and the pass goes on.
+        """
+        from sqlalchemy.exc import IntegrityError
+
+        from utils.db_helpers import is_foreign_key_violation
+
         out: dict[UUID, UUID] = {}
         for cand in judged:
             values = {
@@ -1252,8 +1291,14 @@ class LaneSelectPhase(LLMSpendTracker):
                     (lane_picks.STATE_JUDGED, lane_picks.STATE_EXPIRED, lane_picks.STATE_WITHDRAWN)
                 ),
             ).returning(SleepLaneDecision.id)
-            async with self.db.begin_nested():
-                decision_id = (await self.db.execute(stmt)).scalar_one_or_none()
+            try:
+                async with self.db.begin_nested():
+                    decision_id = (await self.db.execute(stmt)).scalar_one_or_none()
+            except IntegrityError as exc:
+                if not is_foreign_key_violation(exc):
+                    raise
+                reasons[REASON_MEMORY_GONE] = reasons.get(REASON_MEMORY_GONE, 0) + 1
+                continue
             if decision_id is not None:
                 out[cand.memory_id] = decision_id
         return out
@@ -1350,7 +1395,10 @@ class LaneSelectPhase(LLMSpendTracker):
         payload patched before that would say a type Postgres does not hold.
         The orchestrator takes the queue only from a phase whose savepoint
         held. Until the patch the payload says the old type; the lane reads
-        the type from Postgres (``user_facts_lane.row_in_lane``).
+        the type from Postgres (``user_facts_lane.row_in_lane``). The
+        durable repair is the embedding re-queue the retype wrote with it
+        (``lane_picks.pick`` / ``put_back``): a patch that never runs (the
+        process stopped after the commit) is made up by the embedding sweep.
         """
         self.pending_type_syncs.append(
             lane_picks.TypeSync(memory_id, context_id, version, new_type)

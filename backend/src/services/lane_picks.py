@@ -9,12 +9,23 @@ through this module:
   writer ``sleep``, ``updated_at`` left alone);
 * :func:`put_back`: the reverse, for an eviction, a rollback, the revert
   route, a withdrawal and account erasure;
+
+Every one of these writes, account erasure's aside, also puts the row back in
+the embedding queue (``embedding_status = 'pending'``) in the same statement:
+the embedding sweep then rewrites the vector payload from the row, so the
+payload follows the committed type even when the patch after the commit
+(:func:`sync_types_after_commit`, the fast path) never runs because the
+process stopped in between. Until either has run the payload says the old
+type: the lane, which searches the payload and checks the type in Postgres
+(``user_facts_lane.row_in_lane``), does not deliver a pick yet and drops an
+evicted row. Re-embedding unchanged text keeps ``embedded_text_digest``
+(and is a mechanical re-embed: no supersede judge call).
+
 * :func:`withdraw`: every Sleep-managed pick of a context goes back, in the
   transaction that makes the context stop being private (shared, public, a
   resource, a connector write target), and for the revert route;
 * :func:`hold_pick_writes` / :func:`exclude_pick_writes`: the per-context
-  lock between a write that makes a row ``fact`` (a pick, the undo of an
-  eviction) and :func:`withdraw`, so no pick commits into a context that
+  lock between a write that makes a row ``fact`` (a pick) and :func:`withdraw`, so no pick commits into a context that
   stopped being private while the Sleep run judged;
 * :func:`sleep_managed`: the one SQL predicate for "Sleep put this row in the
   lane": state ``picked``, or a yes relayed over MCP or an API credential;
@@ -44,10 +55,12 @@ The ledger's writers, and the locks each takes (nothing else writes it):
   route and the binding type writes (:func:`withdraw_binding_conflicts`):
   the pick lock exclusive, then the memory rows ``FOR NO KEY UPDATE`` in id
   order, then their ledger rows ``FOR UPDATE``;
-* ``rollback_sleep_run``'s undo of ``lane_pick`` / ``lane_evict`` actions
-  (``mcp_server.tools.sleep``): the memory rows of every lane action of the
-  run first (:func:`lock_memories`), then per action the ledger row; the
-  undo of an eviction also holds the pick lock shared;
+* ``rollback_sleep_run``'s undo of ``lane_pick`` actions
+  (``mcp_server.tools.sleep``): the memory rows of every pick of the run
+  first (:func:`lock_memories`), then per action the ledger row. It does not
+  undo a ``lane_evict``: the evicted row keeps its old type and the ledger
+  stays as the later passes left it (a pass may pick the row again on its
+  own judgement);
 * :func:`erase_subject` (account erasure, user deletion): the caller has
   locked the subject's memories (erasure) or deleted them (user deletion,
   whose ledger rows cascade) before it.
@@ -294,7 +307,9 @@ def pickable(user_id: str) -> list[ColumnElement[bool]]:
     The author's own live row, not erasure-suppressed, embedded (a digest to
     judge against), not pinned, not a tool guardrail, not resource-owned,
     not a stored turn, not a connector's row, not of a type in
-    :data:`NEVER_PICKED_TYPES` and not hidden by a ``supersedes`` edge. The
+    :data:`NEVER_PICKED_TYPES`, not hidden by a ``supersedes`` edge and never
+    moved away from ``fact`` by a write other than Sleep's
+    (:func:`moved_off_fact_by_another`). The
     candidate fetch and the guarded UPDATE both use it, so a row that became
     one of these since the fetch is never written.
     """
@@ -311,7 +326,33 @@ def pickable(user_id: str) -> list[ColumnElement[bool]]:
         Memory.source_type != SOURCE_TYPE_CONNECTOR,
         func.lower(func.trim(Memory.type)).not_in(NEVER_PICKED_TYPES),
         ~hidden_by_supersedes(Memory),
+        ~moved_off_fact_by_another(Memory),
     ]
+
+
+def moved_off_fact_by_another(memory: Any = Memory) -> ColumnElement[bool]:
+    """Whether a write other than Sleep's ever moved ``memory`` away from
+    ``fact``: a revision with ``prior`` type ``fact`` whose writer is not
+    ``sleep`` (a person's or a session's retype over MCP or REST, the revert
+    route, a session rollback).
+
+    Such a row was once someone's ``fact``, or Sleep's pick that a person
+    declined; the picker leaves it alone for good. Sleep never moves a
+    ``fact`` it did not write (:func:`put_back` takes back only its own
+    picks), so the writer tells whose move it was. Without this a session
+    that retyped the person's own ``fact`` away, followed by a pick, would
+    leave the row Sleep-managed with the session's type as ``prior_type``:
+    rolling the session back finds the row ``fact`` already, and a later
+    eviction would write the very type the rollback undid. One ``EXISTS`` on
+    ``idx_memory_revisions_memory`` (``memory_id`` leads).
+    """
+    from models.memory import MemoryRevision
+
+    return exists().where(
+        MemoryRevision.memory_id == memory.id,
+        MemoryRevision.writer != REVISION_WRITER_SLEEP,
+        func.lower(func.trim(MemoryRevision.prior["type"].astext)) == USER_FACTS_TYPE,
+    )
 
 
 async def binding_type_filters(db: AsyncSession, context_id: UUID) -> list[frozenset[str]]:
@@ -349,9 +390,11 @@ async def pick(
     The UPDATE repeats what the row was planned on (author, version, type,
     text digest) and :func:`pickable`; zero rows (``None``) means the row
     changed since the fetch. ``updated_at`` is not stamped: a pick is not an
-    edit (``changes_since`` does not list it). The vector payload is the
-    caller's: a :class:`TypeSync` for :func:`sync_types_after_commit` once
-    the write committed (nothing else patches it).
+    edit (``changes_since`` does not list it). The row goes back to the
+    embedding queue in the same statement (``embedding_status = 'pending'``;
+    :func:`pickable` asked for ``success``), so the embedding sweep rewrites
+    its vector payload from the row; the caller's :class:`TypeSync` for
+    :func:`sync_types_after_commit` after the commit is the fast path.
     """
     row = (
         await db.execute(
@@ -363,7 +406,11 @@ async def pick(
                 Memory.embedded_text_digest == digest,
                 *pickable(user_id),
             )
-            .values(type=USER_FACTS_TYPE, version=Memory.version + 1)
+            .values(
+                type=USER_FACTS_TYPE,
+                version=Memory.version + 1,
+                embedding_status="pending",
+            )
             .returning(Memory.context_id, Memory.version)
             .execution_options(synchronize_session=False)
         )
@@ -398,7 +445,7 @@ async def put_back(
     prior_type: str,
     user_id: str | None = None,
     version: int | None = None,
-    requeue: bool = False,
+    requeue: bool = True,
     report_id: UUID | None = None,
     writer: str = REVISION_WRITER_SLEEP,
     actor_user_id: str = SLEEP_REVISION_ACTOR,
@@ -411,12 +458,14 @@ async def put_back(
     writes a soft-deleted (forgotten) row, so a later restore does not bring
     Sleep's ``fact`` back outside any reconcile. Version + 1 and one revision
     (``writer``, ``actor_user_id``); ``updated_at`` is not stamped. With
-    ``requeue`` a live embedded row (not erasure-suppressed) goes back to the
-    embedding queue (``embedding_status = 'pending'``), whose upsert rewrites
-    its vector payload from the row: transactional with the change, unlike a
-    payload patch. Until then the payload still says ``fact`` and the lane's
-    Postgres check (``user_facts_lane.row_in_lane``) drops the row. A
-    forgotten row is not queued: a restore embeds it again from the row.
+    ``requeue`` (every lane write; only account erasure, which deletes the
+    points, passes ``False``) a live embedded row (not erasure-suppressed)
+    goes back to the embedding queue (``embedding_status = 'pending'``),
+    whose upsert rewrites its vector payload from the row: transactional with
+    the change, unlike a payload patch. Until then the payload still says
+    ``fact`` and the lane's Postgres check (``user_facts_lane.row_in_lane``)
+    drops the row. A forgotten row is not queued: a restore embeds it again
+    from the row.
     """
     conditions = [
         Memory.id == memory_id,
@@ -498,8 +547,11 @@ async def sync_types_after_commit(
     the version (an edit since patches only the fields it names, never the
     type a lane write changed). A row gone or forgotten is skipped. A failed
     patch puts the row back in the embedding queue, whose upsert rewrites
-    the payload from the row (``RequeueEmbeddingOnFailure``). Nothing to do
-    without items: no statement. Never raises.
+    the payload from the row (``RequeueEmbeddingOnFailure``). The fast path
+    only: the lane write queued the row for embedding already
+    (:func:`pick`, :func:`put_back`), so a patch that never runs (the
+    process stopped after the commit) is repaired by the embedding sweep.
+    Nothing to do without items: no statement. Never raises.
     """
     if not items:
         return
@@ -621,7 +673,6 @@ async def withdraw(
     cause: str,
     user_id: str | None = None,
     include_relayed: bool = True,
-    requeue: bool = True,
     writer: str = REVISION_WRITER_SLEEP,
     actor_user_id: str = SLEEP_REVISION_ACTOR,
     wait: bool = False,
@@ -659,7 +710,7 @@ async def withdraw(
     row) each wait is bounded (:func:`bounded_lock_wait`).
 
     Then each row still ``fact`` gets its ``prior_type`` back
-    (:func:`put_back`, with ``requeue``), a forgotten one included (a
+    (:func:`put_back`, which re-queues it for embedding), a forgotten one included (a
     restore would otherwise bring Sleep's ``fact`` back), and its ledger row
     becomes ``withdrawn``. A row the person retyped away from ``fact`` since
     is their no: ``declined`` via ``edit``, never picked again, as the next
@@ -757,7 +808,6 @@ async def withdraw(
                 memory_id=row.memory_id,
                 prior_type=row.prior_type,
                 user_id=user_id,
-                requeue=requeue,
                 writer=writer,
                 actor_user_id=actor_user_id,
                 include_deleted=True,
@@ -1113,6 +1163,7 @@ async def erase_subject(
                 memory_id=row.memory_id,
                 prior_type=row.prior_type,
                 user_id=user_id,
+                requeue=False,
                 writer=REVISION_WRITER_ERASURE,
                 actor_user_id=actor_user_id,
             ):

@@ -2098,7 +2098,6 @@ async def test_the_revert_of_a_lane_pick_is_not_a_window_write(world: World) -> 
         cause=lane_picks.CAUSE_REVERT,
         user_id=owner,
         include_relayed=False,
-        requeue=False,
         writer=REVISION_WRITER_API,
         actor_user_id=owner,
     )
@@ -2392,45 +2391,81 @@ async def test_a_fact_the_person_typed_after_declining_stays_theirs(
 
 
 @_SWITCH
-@_PRIVATE
-async def test_a_pick_between_two_of_the_sessions_retypes_keeps_the_persons_fact(
+async def test_a_row_a_session_moved_off_the_persons_fact_is_never_picked(
     world: World,
     async_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
     switch: bool,
-    private: bool,
 ) -> None:
-    """The person typed the row ``fact`` themself. In one session they
-    retyped it to note; Sleep then picked the note (note -> fact); still in
-    the session they retyped it to preference. Rolling the session back
-    restores the person's ``fact`` (the prior of the session's first
-    retype, which no pick wrote), not the pick's old type, and leaves the
-    ledger alone."""
+    """#3245: the person typed the row ``fact``; a session retyped it to
+    note. Sleep's guarded pick refuses the row, and so does the candidate
+    fetch's condition (``lane_picks.pickable``): a row once someone's
+    ``fact`` is left alone by the picker. So the session's rollback never
+    meets a Sleep pick: it restores the person's ``fact`` and the ledger
+    holds nothing. Without the rule the pick took the note for its
+    ``prior_type``, the rollback skipped the row as ``fact`` already, and a
+    later eviction wrote the very note the rollback undid."""
+    from sqlalchemy import exists
+
     from config.settings import get_settings
+    from models.sleep import SleepLaneDecision
+    from services import lane_picks
 
     monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", switch)
     w, owner = world, world.owner
     target = await w.create(owner, None, type="fact", embedded_text_digest="d" * 32)
     await w.update(target, owner, "L12", type="note")
     await w.session.commit()
-    await _lane_pick(w, target)
-    await w.session.commit()
-    await w.update(target, owner, "L12", type="preference")
-    if not private:
-        await _share(w)
-    await w.session.commit()
-    ledger_before = await _ledger_row(w, target)
 
-    dry = await _rollback(w, "L12", SessionPrincipal(owner, None), dry_run=True)
-    assert [(i.action, i.values) for i in dry.items] == [("restore", {"type": "fact"})]
-    with _ledger_statements(async_engine) as statements:
-        result = await _rollback(w, "L12", SessionPrincipal(owner, None), dry_run=False)
-        await w.session.commit()
+    assert not await w.session.scalar(
+        select(exists().where(Memory.id == target, *lane_picks.pickable(owner)))
+    )
+    memory = await w.session.get(Memory, target, populate_existing=True)
+    assert memory is not None and memory.embedding_status == "success"
+    assert (
+        await lane_picks.pick(
+            w.session,
+            memory_id=target,
+            user_id=owner,
+            version=memory.version,
+            old_type="note",
+            digest="d" * 32,
+            report_id=None,
+        )
+        is None
+    )
+    await w.session.commit()
+    assert (await w.row(target))["type"] == "note"
+
+    result = await _rollback(w, "L12", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
     assert result.summary["skipped_items"] == []
     assert (await w.row(target))["type"] == "fact"
-    assert await _ledger_row(w, target) == ledger_before
-    assert len(statements) == 1
-    _assert_reads_only(statements)
+    ledger = await w.session.scalar(
+        select(func.count()).where(SleepLaneDecision.memory_id == target)
+    )
+    assert ledger == 0
+
+
+async def test_a_row_sleep_moved_off_its_own_pick_stays_pickable(world: World) -> None:
+    """The rule names writes other than Sleep's: a pick Sleep took back
+    itself (an eviction, writer ``sleep``) may be picked again once the
+    embedding sweep re-embedded it."""
+    from sqlalchemy import exists, update
+
+    from services import lane_picks
+
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    assert await lane_picks.put_back(w.session, memory_id=target, prior_type="preference")
+    await w.session.execute(
+        update(Memory).where(Memory.id == target).values(embedding_status="success")
+    )
+    await w.session.commit()
+    assert await w.session.scalar(
+        select(exists().where(Memory.id == target, *lane_picks.pickable(owner)))
+    )
 
 
 async def test_rolling_back_twice_never_makes_the_row_sleeps(

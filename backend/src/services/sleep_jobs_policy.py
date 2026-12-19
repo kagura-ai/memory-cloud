@@ -230,8 +230,8 @@ async def lane_private(db: Any, context: Any) -> bool:
     and no live share key reads it (``turn_store.has_live_share_key``:
     unrevoked and unexpired; a share key reads the context through
     ``POST /api/v1/share/recall``), the rule of stored turns. One rule for
-    :func:`job_states` and the ``lane_select`` phase (its preflight, its
-    re-read under the pick lock and the undo of an eviction), so the state a
+    :func:`job_states` and the ``lane_select`` phase (its preflight and its
+    re-read under the pick lock), so the state a
     person reads and what a run does agree. A revoked or expired key does
     not count.
     """

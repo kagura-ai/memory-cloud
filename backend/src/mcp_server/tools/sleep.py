@@ -942,125 +942,6 @@ async def _undo_lane_pick(db: Any, action: Any, ctx: _RollbackCtx, summary: dict
     _bump(summary, "lane_picks_reversed")
 
 
-async def _undo_lane_evict(
-    db: Any, action: Any, ctx: _RollbackCtx, summary: dict[str, Any]
-) -> None:
-    """#3245: put back a pick the run evicted because the lane was over its caps.
-
-    Only an ``over_cap`` eviction, only while the row is at the version the
-    eviction left, the context is still private to its creator with the lane
-    on, no binding's type filter answers differently and the lane has room
-    under its caps; the row is retyped to ``fact`` again and its ledger row is
-    ``picked``. Any other cause (the text changed, a binding, the context left
-    private) is kept: putting the row back would deliver it where it must not
-    be, or restore a judgement about other text. ``lane_evictions_kept``.
-    Kept as well while the deployment switch is off: with it off no Sleep
-    write makes a row ``fact``, which lets ``lane_picks.withdraw`` skip its
-    lock when the ledger holds no pick.
-    """
-    from types import SimpleNamespace
-
-    from sqlalchemy import update
-
-    from models.config import ContextSearchConfig
-    from models.memory import Memory
-    from models.sleep import SleepLaneDecision
-    from services import lane_picks
-    from services.sleep.lane_select import preflight, row_chars
-    from services.sleep_jobs_policy import ALL_OFF, jobs_enabled
-
-    details = action.details or {}
-    restored_type = details.get("restored_type")
-    version_to = details.get("version_to")
-    decision_id = details.get("decision_id")
-    if (
-        not jobs_enabled()
-        or details.get("cause") != lane_picks.CAUSE_OVER_CAP
-        or not (action.memory_id and isinstance(restored_type, str) and decision_id)
-        or not isinstance(version_to, int)
-        or not ctx.ctx_id_str
-    ):
-        _bump(summary, "lane_evictions_kept")
-        return
-    context_id = UUID(ctx.ctx_id_str)
-    # The pick lock first, so the checks below see a privacy change that
-    # committed, and one that starts later waits for this rollback's commit
-    # and withdraws the row again (``lane_picks.hold_pick_writes``).
-    if not await lane_picks.hold_pick_writes(db, context_id):
-        _bump(summary, "lane_evictions_kept")
-        return
-    search_config = await db.scalar(
-        select(ContextSearchConfig)
-        .where(ContextSearchConfig.context_id == context_id)
-        .execution_options(populate_existing=True)
-    )
-    pf = await preflight(
-        db,
-        config=cast(Any, SimpleNamespace(sleep_llm_provider="")),
-        user_id=ctx.user_id,
-        context_id=context_id,
-        jobs=ALL_OFF,
-        search_config=search_config,
-        requested=False,
-    )
-    # The memory row is locked before the ledger row is written
-    # (``lane_picks``' lock order).
-    row = (
-        await db.execute(
-            select(
-                Memory.version,
-                Memory.embedded_text_digest,
-                func.length(func.coalesce(Memory.summary, "")).label("summary_len"),
-                func.length(func.coalesce(Memory.content, "")).label("content_len"),
-            )
-            .where(Memory.id == action.memory_id, Memory.user_id == ctx.user_id)
-            .with_for_update(of=Memory, key_share=True)
-        )
-    ).one_or_none()
-    if (
-        row is None
-        or row.version != version_to
-        or not (pf.lane_ready and pf.owner and pf.writable)
-        or lane_picks.binding_conflict(pf.filters, restored_type)
-        or lane_select_room(pf, row_chars(row.summary_len, row.content_len)) is not None
-    ):
-        _bump(summary, "lane_evictions_kept")
-        return
-    version = await lane_picks.pick(
-        db,
-        memory_id=action.memory_id,
-        user_id=ctx.user_id,
-        version=version_to,
-        old_type=restored_type,
-        digest=row.embedded_text_digest or "",
-        report_id=action.report_id,
-    )
-    if version is None:
-        _bump(summary, "lane_evictions_kept")
-        return
-    await db.execute(
-        update(SleepLaneDecision)
-        .where(SleepLaneDecision.id == UUID(str(decision_id)))
-        # ``applied_report_id`` keeps naming the run that picked the row (an
-        # over-cap eviction leaves it), so rolling that run back still takes
-        # the pick back.
-        .values(
-            state=lane_picks.STATE_PICKED,
-            prior_type=restored_type,
-            updated_at=func.now(),
-        )
-    )
-    _queue_lane_type(ctx, action.memory_id, version, "fact")
-    _bump(summary, "lane_evictions_reversed")
-
-
-def lane_select_room(pf: Any, chars: int) -> str | None:
-    """``None`` when one more lane row of ``chars`` fits the caps (#3245)."""
-    from services.sleep.lane_select import Room
-
-    return Room(pf.rows, pf.chars, pf.max_rows, pf.max_chars).fits(chars)
-
-
 # Action type → undoer. An action type absent from this table is skipped
 # silently, which is the pre-existing behaviour of the if/elif chain this
 # replaces — ``undo_merge`` rows (written by the per-merge undo onto the same
@@ -1075,15 +956,21 @@ _UNDO_HANDLERS = {
     "archive": _undo_archive,
     # #3020: the links the supersede-apply phase wrote.
     "apply_supersede": undo_apply_supersede,
-    # #3245: the lane picker's picks and evictions.
+    # #3245: the lane picker's picks.
     "lane_pick": _undo_lane_pick,
-    "lane_evict": _undo_lane_evict,
 }
 
 # #3245: the action types a rollback leaves as they are, by design: a purge
-# deleted a tombstone past its retention window (nothing to restore), and
-# ``undo_merge`` records a per-merge undo already done.
-NOT_UNDONE_ACTION_TYPES: frozenset[str] = frozenset({"purge", "undo_merge"})
+# deleted a tombstone past its retention window (nothing to restore),
+# ``undo_merge`` records a per-merge undo already done, and a ``lane_evict``
+# is left in place: the row keeps its old type and the ledger stays as the
+# later passes left it (putting the pick back would need the ledger row as
+# it is now, the context's privacy, the bindings and the caps checked again;
+# the next pass may pick the row again on its own judgement).
+NOT_UNDONE_ACTION_TYPES: frozenset[str] = frozenset({"purge", "undo_merge", "lane_evict"})
+# The summary counter an action type left in place is reported under (only
+# for the types a person would expect undone).
+_NOT_UNDONE_COUNTERS: dict[str, str] = {"lane_evict": "lane_evictions_kept"}
 
 
 # The one definition of "this undo restores a tombstone" (#2157):
@@ -1308,15 +1195,19 @@ async def handle_rollback_sleep_run(
                 lane_type_syncs=[],
             )
 
-            # #3245: the memory rows of the lane actions first, in id order
+            # #3245: the memory rows of the lane picks first, in id order
             # (``lane_picks``' lock order, a pass's own): undone one by one in
             # reverse action order they could cross a pass that writes them in
-            # plan order. No lane action: no statement.
+            # plan order. No pick: no statement.
             from services import lane_picks
 
             await lane_picks.lock_memories(
                 db,
-                [a.memory_id for a in actions if a.phase == LANE_PHASE and a.memory_id],
+                [
+                    a.memory_id
+                    for a in actions
+                    if a.phase == LANE_PHASE and a.action_type in _UNDO_HANDLERS and a.memory_id
+                ],
                 user_id=user_id,
             )
             # One id per run, shared by every failed action's log line (#1684).
@@ -1324,6 +1215,9 @@ async def handle_rollback_sleep_run(
             for action in actions:
                 handler = _UNDO_HANDLERS.get(action.action_type)
                 if handler is None:
+                    counter = _NOT_UNDONE_COUNTERS.get(action.action_type)
+                    if counter is not None:
+                        _bump(rollback_summary, counter)
                     continue
                 # #3245: a handler that raises queued nothing that stands.
                 queued = len(ctx.lane_type_syncs or ())
