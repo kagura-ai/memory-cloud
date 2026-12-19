@@ -40,6 +40,8 @@ import re
 from datetime import UTC, date, datetime
 from typing import Any
 
+from utils.datetime import DateArgumentError
+
 # Regex literals of the generated column (models/memory.py). A parity test
 # keeps them equal to the SQL text.
 DATE_RE = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
@@ -69,6 +71,18 @@ class ObservedAtValidationError(ValueError):
 
     Subclasses ``ValueError`` so the MCP ``validation_error`` / REST 422
     mappings apply as for ``LocationValidationError``.
+    """
+
+
+# #3246: what a date filter bound (observed_* / event_*) accepts, and a valid value.
+DATE_BOUND_FORMS = "an ISO 8601 date (2024-03-07) or datetime (2024-03-07T10:00:00Z)"
+DATE_BOUND_EXAMPLE = "2024-03-07"
+
+
+class DateBoundError(ObservedAtValidationError, DateArgumentError):
+    """An ``observed_after`` / ``observed_before`` filter bound the server refuses.
+
+    Carries the filter's name and a valid example (#3246).
     """
 
 
@@ -229,17 +243,20 @@ def parse_observed_bound(value: Any, name: str) -> tuple[str, datetime]:
         ``(column form, aware UTC datetime)``.
 
     Raises:
-        ObservedAtValidationError: not an ISO 8601 date or datetime string.
+        DateBoundError: not an ISO 8601 date or datetime string.
     """
+    refused = DateBoundError(
+        f"{name} must be {DATE_BOUND_FORMS}",
+        argument=f"filters.{name}",
+        example=DATE_BOUND_EXAMPLE,
+    )
     if isinstance(value, bool) or not isinstance(value, str):
-        raise ObservedAtValidationError(f"{name} must be an ISO 8601 date or datetime string")
+        raise refused
     try:
         canonical = canonical_observed_at(value)
     except ObservedAtValidationError as exc:
-        raise ObservedAtValidationError(
-            f"{name} must be an ISO 8601 date (2024-03-07) or datetime (2024-03-07T10:00:00Z)"
-        ) from exc
+        raise refused from exc
     column = column_value({"observed_at": canonical})
     if column is None:  # pragma: no cover - canonical forms always match
-        raise ObservedAtValidationError(f"{name} must be an ISO 8601 date or datetime string")
+        raise refused
     return column, datetime.fromisoformat(column)

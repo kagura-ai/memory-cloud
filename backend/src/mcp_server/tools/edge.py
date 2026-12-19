@@ -11,6 +11,7 @@ from uuid import UUID
 from mcp.types import TextContent
 
 from mcp_server.tools._helpers import (
+    _budget_error_response,
     _ContextNotFoundError,
     _error_response,
     _log_tool_usage,
@@ -140,7 +141,7 @@ async def handle_list_edges(
             args.get("limit"), default=LIST_EDGES_DEFAULT_LIMIT, maximum=LIST_EDGES_MAX_LIMIT
         )
     except BudgetArgumentError as e:
-        return _error_response("validation_error", e.message, received=e.received)
+        return _budget_error_response(e)
 
     start_time = time.time()
     current_context_id = None

@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from db.qdrant import _MAX_ANY_SPELLINGS, extract_score_threshold, widened_tag_groups
-from utils.datetime import parse_iso8601_to_aware, to_utc_iso
+from utils.datetime import parse_datetime_filter, to_utc_iso
 from utils.event_dates import event_payload_value, parse_event_bound
 from utils.exceptions import QdrantError
 from utils.geo_location import (
@@ -182,15 +182,11 @@ def _build_date_clauses(filters: dict[str, Any]) -> list[str]:
         value = filters.get(key)
         if value is None:
             continue
-        if not isinstance(value, str):
-            raise ValueError(
-                f"{key} must be an ISO 8601 datetime string, got {type(value).__name__}"
-            )
         # Normalize to canonical UTC '...Z' (validates the input, converts any
         # offset to UTC, and matches the to_utc_iso format stored in
         # created_at/updated_at) so the lexical string comparison orders
-        # chronologically. Mirrors the Qdrant path's parse_iso8601_to_aware.
-        normalized = to_utc_iso(parse_iso8601_to_aware(value, key).astimezone(UTC))
+        # chronologically. The Qdrant path parses with the same helper.
+        normalized = to_utc_iso(parse_datetime_filter(value, key).astimezone(UTC))
         out.append(f"{col} {op} {_sql_str(normalized)}")
     return out
 
