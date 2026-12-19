@@ -23,9 +23,13 @@ export function apiOrigin(apiUrl: string): string {
   return apiUrl.replace(/\/api\/v1\/*$/, "").replace(/\/+$/, "");
 }
 
-/** Add tool names to the default profile while preserving other query options. */
-export function withAdditionalTools(mcpUrl: string, toolNames: string): string {
-  const tools = [...new Set(toolNames.split(/[\s,]+/).filter(Boolean))];
+/**
+ * Set (or with `value` null, remove) one query parameter on an MCP URL with
+ * plain string handling: other query options keep their order, an existing
+ * `name` is replaced rather than repeated, and a fragment stays last.
+ * `value` is put in as given (callers encode it).
+ */
+function withQueryParam(mcpUrl: string, name: string, value: string | null): string {
   const hashAt = mcpUrl.indexOf("#");
   const beforeHash = hashAt === -1 ? mcpUrl : mcpUrl.slice(0, hashAt);
   const hash = hashAt === -1 ? "" : mcpUrl.slice(hashAt);
@@ -33,11 +37,19 @@ export function withAdditionalTools(mcpUrl: string, toolNames: string): string {
   const base = queryAt === -1 ? beforeHash : beforeHash.slice(0, queryAt);
   const params = (queryAt === -1 ? "" : beforeHash.slice(queryAt + 1))
     .split("&")
-    .filter(param => param && param !== "add_tools" && !param.startsWith("add_tools="));
-  if (tools.length > 0) {
-    params.push("add_tools=" + tools.map(encodeURIComponent).join(","));
-  }
+    .filter(param => param && param !== name && !param.startsWith(name + "="));
+  if (value !== null) params.push(`${name}=${value}`);
   return base + (params.length > 0 ? "?" + params.join("&") : "") + hash;
+}
+
+/** Add tool names to the default profile while preserving other query options. */
+export function withAdditionalTools(mcpUrl: string, toolNames: string): string {
+  const tools = [...new Set(toolNames.split(/[\s,]+/).filter(Boolean))];
+  return withQueryParam(
+    mcpUrl,
+    "add_tools",
+    tools.length > 0 ? tools.map(encodeURIComponent).join(",") : null,
+  );
 }
 
 /**
@@ -66,16 +78,7 @@ export function mcpEndpoints(
  * fragment are kept, an existing `context` is replaced, the id is encoded.
  */
 export function withDefaultContext(mcpUrl: string, contextId: string): string {
-  const hashAt = mcpUrl.indexOf("#");
-  const beforeHash = hashAt === -1 ? mcpUrl : mcpUrl.slice(0, hashAt);
-  const hash = hashAt === -1 ? "" : mcpUrl.slice(hashAt);
-  const queryAt = beforeHash.indexOf("?");
-  const base = queryAt === -1 ? beforeHash : beforeHash.slice(0, queryAt);
-  const params = (queryAt === -1 ? "" : beforeHash.slice(queryAt + 1))
-    .split("&")
-    .filter(param => param && param !== "context" && !param.startsWith("context="));
-  params.push("context=" + encodeURIComponent(contextId));
-  return `${base}?${params.join("&")}${hash}`;
+  return withQueryParam(mcpUrl, "context", encodeURIComponent(contextId));
 }
 
 /**

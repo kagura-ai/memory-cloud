@@ -66,3 +66,19 @@ describe("withDefaultContext (#3247)", () => {
       .toBe("https://host/mcp?context=a%26profile%3Dfull");
   });
 });
+
+describe("withAdditionalTools and withDefaultContext share one query builder (#3247)", () => {
+  it("compose in either order without dropping or repeating the other's parameter", () => {
+    const base = "https://host/mcp?profile=full#help";
+    expect(withDefaultContext(withAdditionalTools(base, "explore"), "c1"))
+      .toBe("https://host/mcp?profile=full&add_tools=explore&context=c1#help");
+    expect(withAdditionalTools(withDefaultContext(base, "c1"), "explore"))
+      .toBe("https://host/mcp?profile=full&context=c1&add_tools=explore#help");
+  });
+  it("clearing the tools keeps the default context, and a context named like the prefix is not matched", () => {
+    expect(withAdditionalTools("https://host/mcp?context=c1&add_tools=explore", ""))
+      .toBe("https://host/mcp?context=c1");
+    expect(withDefaultContext("https://host/mcp?contexts=x", "c1"))
+      .toBe("https://host/mcp?contexts=x&context=c1");
+  });
+});
