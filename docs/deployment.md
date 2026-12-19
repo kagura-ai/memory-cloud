@@ -1846,6 +1846,82 @@ password.
 | Lost every working method, the account never had a password | Not recoverable by the CLI (it finds password accounts only) |
 | New deployment | Keep the switch on until the first admin has a passkey or a provider |
 
+## Turnstile on the sign-in forms (Issue #3243)
+
+Optional [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/)
+verification for the three public forms that take an email address or a
+password. Off by default: a deployment that sets none of the three settings
+behaves as before.
+
+| Setting | Value |
+|---|---|
+| `TURNSTILE_SITE_KEY` | The widget's site key. Public: `GET /api/v1/auth/config` returns it to the web UI |
+| `TURNSTILE_SECRET_KEY` | The widget's secret key. A secret: it is sent only to siteverify and never logged |
+| `TURNSTILE_HOSTNAMES` | The hostnames of the web UI, comma-separated, without scheme or port (`app.example.com,www.example.com`) |
+
+Turnstile is on when both keys are set. `TURNSTILE_HOSTNAMES` is then
+required. One key without the other, both keys without a hostname, or an
+entry that is not a bare hostname refuses startup. The settings are read per
+API process (not in the Environment console): set the same values on every
+API process and restart them all. The frontend needs no build argument; it
+reads the site key from the API.
+
+To set it up, create a Turnstile widget in the Cloudflare dashboard, add the
+hostnames of the web UI to the widget, and put the same hostnames in
+`TURNSTILE_HOSTNAMES`.
+
+| Request | Turnstile action |
+|---|---|
+| `POST /api/v1/auth/login` (password sign-in) | `login` |
+| `POST /api/v1/auth/password/reset-request` | `password_reset` |
+| `POST /api/v1/auth/signup/email/request` | `email_signup` |
+
+With Turnstile on, the web UI renders the widget on the password form of
+`/login`, on `/password/forgot` and on the email sign-up form, and sends the
+token as `turnstile_token` in the request body. The API checks it with
+siteverify and accepts it only when the call answers 2xx with `success: true`,
+the action of that form and a hostname listed in `TURNSTILE_HOSTNAMES`.
+Anything else answers `403 AUTH-314`:
+
+- no token, or one that is not a string of at most 2048 characters (no
+  siteverify call is made);
+- a token siteverify rejects, including an expired one (5 minutes) or one
+  already used (a token is single-use; the web UI asks for a new one after
+  every attempt);
+- a token solved for another form or on a hostname that is not listed;
+- siteverify cannot be reached, times out (10 seconds) or answers something
+  else than a 2xx JSON object. The check fails closed: while siteverify is
+  unreachable from the API, nobody signs in with a password, asks for a reset
+  link or starts an email sign-up. Passkeys, Google and GitHub keep working.
+
+The check runs after each route's own rate limit (a limited caller causes no
+siteverify call) and before the route's work. A refused sign-in is not a
+failed password attempt and counts toward no lockout. The reset and sign-up
+requests still answer the same `202` for every address; their `403` depends
+on the token alone.
+
+Not covered: Google and GitHub sign-in, passkey sign-in, the second step of a
+password sign-in, the emailed reset / set-up / sign-up links, and everything
+authenticated with an API key or an OAuth token (REST and MCP).
+
+- **Scripts that call these three routes.** A client without a browser cannot
+  get a token, so with Turnstile on a script that signs in through
+  `POST /api/v1/auth/login` is refused. Use an API key for automation.
+- **Content-Security-Policy.** The application sets none on these pages. If a
+  proxy in front of the web UI adds one, allow `https://challenges.cloudflare.com`
+  in `script-src` and `frame-src`.
+- **Log lines** (API): `turnstile_refused` (info, with a `reason` and the
+  action), `turnstile_siteverify_unreachable`, `turnstile_siteverify_bad_status`
+  and `turnstile_siteverify_bad_body` (warning), and `turnstile_secret_rejected`
+  (error: siteverify does not accept `TURNSTILE_SECRET_KEY`). None carries the
+  token or the secret.
+- **Cloudflare's test keys.** The documented dummy keys render the widget
+  without a real challenge, but their siteverify answer carries no action and
+  the hostname `example.com`, so the API refuses their token. Use them to look
+  at the forms; a full pass needs a real widget.
+- **Turning it off.** Unset both keys and restart every API process. No data
+  is written by this feature, so there is nothing to migrate or roll back.
+
 ## Email sign-up (Issue #1734)
 
 `ENABLE_EMAIL_SIGNUP=true` lets a person without a Google or GitHub account
