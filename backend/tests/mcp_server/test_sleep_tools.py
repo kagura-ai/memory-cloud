@@ -1591,3 +1591,34 @@ def test_apply_supersede_actions_reach_their_undoer():
     from services.sleep.supersede_apply import undo_apply_supersede
 
     assert _UNDO_HANDLERS["apply_supersede"] is undo_apply_supersede
+
+
+def test_bundle_write_reaches_its_undoer_and_bundle_drop_is_not_undone():
+    """#3245: rollback_sleep_run reverses a topic bundle a run wrote; a drop
+    is left as it is (the bundle was not being served)."""
+    from mcp_server.tools.sleep import _UNDO_HANDLERS, NOT_UNDONE_ACTION_TYPES
+    from services.sleep.topic_bundle import undo_bundle_write
+
+    assert _UNDO_HANDLERS["bundle_write"] is undo_bundle_write
+    assert "bundle_drop" in NOT_UNDONE_ACTION_TYPES
+    assert "bundle_drop" not in _UNDO_HANDLERS
+    assert not NOT_UNDONE_ACTION_TYPES & set(_UNDO_HANDLERS)
+
+
+def test_every_topic_bundle_action_type_is_undone_or_exempt():
+    """#3245: each action type the topic bundle phase records has an undo or
+    is in NOT_UNDONE_ACTION_TYPES (the phase passes module constants)."""
+    from mcp_server.tools.sleep import _UNDO_HANDLERS, NOT_UNDONE_ACTION_TYPES
+    from services.topic_bundles import BUNDLE_DROP, BUNDLE_WRITE
+
+    for action_type in (BUNDLE_WRITE, BUNDLE_DROP):
+        assert action_type in _UNDO_HANDLERS or action_type in NOT_UNDONE_ACTION_TYPES
+
+
+def test_the_two_descriptions_name_the_bundle_actions():
+    from mcp_server.tools._definitions import get_tool_definitions
+
+    tools = {t["name"]: t["description"] for t in get_tool_definitions()}
+    assert "bundle_write | bundle_drop" in tools["get_sleep_report"]
+    assert "bundle_write →" in tools["rollback_sleep_run"]
+    assert "bundles_reverted?, bundles_kept?" in tools["rollback_sleep_run"]

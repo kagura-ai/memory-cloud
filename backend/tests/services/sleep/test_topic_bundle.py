@@ -556,3 +556,26 @@ def test_budget_limited_phases_reads_the_nested_blob():
         consolidation_result={"topic_bundle": {"details": {"budget_cut": True}}}
     )
     assert budget_limited_phases(report) == {"topic_bundle": "cut"}
+
+
+def test_only_the_mcp_tool_and_the_rest_route_opt_into_bundles():
+    """The two callers of the lane, and no other ``.recall(...)``, pass
+    ``topic_bundles=True`` (bootstrap, share-key reads and forget(query=)
+    never get a bundle)."""
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[3] / "src"
+    found: set[str] = set()
+    for path in src.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "recall"
+            ):
+                for kw in node.keywords:
+                    if kw.arg == "topic_bundles":
+                        assert isinstance(kw.value, ast.Constant) and kw.value.value is True
+                        found.add(str(path.relative_to(src)))
+    assert found == {"mcp_server/tools/memory.py", "api/routes/memory.py"}
