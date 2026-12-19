@@ -226,31 +226,47 @@ def _as_the_run() -> Iterator[None]:
     """Judge a probe as a Sleep run is judged: no agent scope, not delegated.
 
     A Sleep run carries no credential of the person who reads the settings;
-    an agent-bound or delegated caller must not change the answer.
+    an agent-bound, delegated or connector caller must not change the answer.
+    Every flag is restored on exit (``set_agent_scope`` clears the other two).
     """
     from auth.agent_scope import get_agent_scope, set_agent_scope
-    from auth.credential_delegation import credential_is_delegated, set_credential_delegated
+    from auth.credential_delegation import (
+        credential_is_connector,
+        credential_is_delegated,
+        set_credential_connector,
+        set_credential_delegated,
+    )
 
     scope = get_agent_scope()
     delegated = credential_is_delegated()
+    connector = credential_is_connector()
     set_agent_scope(None)
+    set_credential_delegated(False)
+    set_credential_connector(False)
     try:
         yield
     finally:
         set_agent_scope(scope)
         set_credential_delegated(delegated)
+        set_credential_connector(connector)
 
 
 def own_credential() -> bool:
     """Whether the request authenticated with the person's own credential.
 
-    Not an agent-bound key and not a key someone else issued for the holder.
-    The REST twin of the MCP ``get_mcp_notice_eligible()``.
+    Not an agent-bound key, not a key someone else issued for the holder and
+    not a connector's shared key (refused here even where
+    ``CONNECTOR_KEY_SCOPE=log`` lets it reach a REST route). The REST twin of
+    the MCP ``get_mcp_notice_eligible()``.
     """
     from auth.agent_scope import get_agent_scope
-    from auth.credential_delegation import credential_is_delegated
+    from auth.credential_delegation import credential_is_connector, credential_is_delegated
 
-    return get_agent_scope() is None and not credential_is_delegated()
+    return (
+        get_agent_scope() is None
+        and not credential_is_delegated()
+        and not credential_is_connector()
+    )
 
 
 def require_own_credential() -> None:

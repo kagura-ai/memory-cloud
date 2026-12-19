@@ -349,6 +349,40 @@ async def test_the_write_probe_is_judged_without_the_callers_agent_or_delegation
         set_agent_scope(None)
 
 
+@pytest.mark.asyncio
+async def test_the_write_probe_clears_and_restores_every_credential_flag(deployment):
+    """A delegated or connector caller without an agent scope: the probe sees
+    neither flag, and both are back when it returns."""
+    from auth.agent_scope import set_agent_scope
+    from auth.credential_delegation import (
+        credential_is_connector,
+        credential_is_delegated,
+        set_credential_connector,
+        set_credential_delegated,
+    )
+
+    deployment(True)
+    seen: list[tuple[bool, bool]] = []
+    probes = _Probes()
+
+    async def _write(*_a, **_kw):
+        seen.append((credential_is_delegated(), credential_is_connector()))
+        return True
+
+    probes.write = AsyncMock(side_effect=_write)
+    set_agent_scope(None)
+    set_credential_delegated(True)
+    set_credential_connector(True)
+    try:
+        states, _, _ = await _states(_config(picker=True), probes=probes)
+        assert states[policy.SLEEP_LANE_PICKER] == "on"
+        assert seen == [(False, False)]
+        assert credential_is_delegated() is True
+        assert credential_is_connector() is True
+    finally:
+        set_agent_scope(None)
+
+
 # -------------------------------------------------------- own credential
 
 
@@ -384,3 +418,15 @@ def test_a_delegated_key_is_refused(credential):
     assert policy.own_credential() is False
     with pytest.raises(AuthorizationError):
         policy.require_own_credential()
+
+
+def test_a_connector_key_is_refused(credential):
+    """A connector's shared key speaks for its owner, not for the person on
+    the other end of the connector (``get_mcp_notice_eligible`` on MCP)."""
+    from auth.credential_delegation import set_credential_connector
+
+    set_credential_connector(True)
+    assert policy.own_credential() is False
+    with pytest.raises(AuthorizationError) as exc:
+        policy.require_own_credential()
+    assert exc.value.reason == "own_credential_required"

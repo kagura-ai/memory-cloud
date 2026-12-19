@@ -16,6 +16,13 @@ leaves the private-context rules unchanged there.
 The rule itself is applied by ``services.identity_link_service``
 (``opens_private_context`` / ``private_context_visible``) and the permission
 chokepoints; this module only carries the per-request fact.
+
+A second flag rides on the same two calls (#3245): the request's API key is a
+connector's shared key (``VerifiedKey.connector_scoped`` or
+``is_connector_key``). Its owner is not the person on the other end of the
+connector, so a read that is for the person only refuses it
+(``services.sleep_jobs_policy.own_credential``) even where
+``CONNECTOR_KEY_SCOPE=log`` lets the key reach the route.
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ from contextvars import ContextVar
 from typing import Any
 
 _delegated: ContextVar[bool] = ContextVar("credential_delegated", default=False)
+_connector: ContextVar[bool] = ContextVar("credential_connector", default=False)
 
 
 def set_credential_delegated(value: bool) -> None:
@@ -36,6 +44,31 @@ def set_credential_delegated(value: bool) -> None:
 def credential_is_delegated() -> bool:
     """Whether the current request authenticated with a delegated API key."""
     return _delegated.get()
+
+
+def set_credential_connector(value: bool) -> None:
+    """Set (or clear) the current request's connector-key flag."""
+    _connector.set(bool(value))
+
+
+def credential_is_connector() -> bool:
+    """Whether the current request authenticated with a connector's shared key."""
+    return _connector.get()
+
+
+def set_credential_connector_from_verified(verified: Any) -> None:
+    """Set the connector-key flag from a ``VerifiedKey``-shaped object.
+
+    Read strictly (``is True``) so a test double's attribute does not count;
+    ``None`` (no key) clears it.
+    """
+    if verified is None:
+        set_credential_connector(False)
+        return
+    set_credential_connector(
+        getattr(verified, "connector_scoped", False) is True
+        or getattr(verified, "is_connector_key", False) is True
+    )
 
 
 def set_credential_delegated_from_verified(verified: Any) -> None:
