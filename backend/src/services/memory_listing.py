@@ -666,22 +666,94 @@ def change_item(c: Change) -> dict[str, Any]:
     }
 
 
-def encode_change_cursor(change: Change) -> str:
+@dataclass(frozen=True)
+class ChangeCursor:
+    """A decoded ``changes_since`` continuation token.
+
+    ``at`` / ``kind`` / ``memory_id`` are the keyset position. ``since`` /
+    ``until`` are the window a duration argument resolved to on the first
+    page (#3246), pinned so later pages keep it; ``None`` when that argument
+    was not a duration (or the token predates the pin).
+    """
+
+    at: datetime
+    kind: str
+    memory_id: UUID
+    since: datetime | None = None
+    until: datetime | None = None
+
+
+_INVALID_CURSOR = "cursor must be the next_cursor of a previous changes_since response"
+
+
+def encode_change_cursor(
+    change: Change, *, since: datetime | None = None, until: datetime | None = None
+) -> str:
+    """The continuation token after ``change``.
+
+    Without ``since`` / ``until`` the token is ``base64("<at>|<kind>|<id>")``,
+    as it always was. With either (a duration window, #3246) two fields
+    follow — ``"|<since>|<until>"``, an unpinned one empty — so a follow-up
+    page resolves the duration to the first page's instant.
+    """
     raw = f"{change.at.isoformat()}|{change.kind}|{change.memory_id}"
+    if since is not None or until is not None:
+        pinned_since = since.isoformat() if since is not None else ""
+        pinned_until = until.isoformat() if until is not None else ""
+        raw += f"|{pinned_since}|{pinned_until}"
     return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
 
 
-def decode_change_cursor(cursor: str) -> tuple[datetime, str, UUID]:
+def read_change_cursor(cursor: str) -> ChangeCursor:
+    """Decode a continuation token, pinned window included (#3246).
+
+    A token without the pinned fields (every token before #3246, and every one
+    of an ISO-only window) decodes with ``since`` / ``until`` ``None``. Pinned
+    values must be naive UTC and hold the position (``since <= at < until``);
+    any other token raises the same ``ValueError`` a malformed one does.
+    """
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
-        at_s, kind, mid = base64.urlsafe_b64decode(padded.encode()).decode().split("|")
+        parts = base64.urlsafe_b64decode(padded.encode()).decode().split("|")
+        if len(parts) not in (3, 5):
+            raise ValueError
+        at_s, kind, mid = parts[:3]
         if kind not in _CURSOR_KINDS:
             raise ValueError
-        return datetime.fromisoformat(at_s), kind, UUID(mid)
+        at = datetime.fromisoformat(at_s)
+        since = until = None
+        if len(parts) == 5:
+            since_s, until_s = parts[3:]
+            if not since_s and not until_s:
+                raise ValueError
+            since = datetime.fromisoformat(since_s) if since_s else None
+            until = datetime.fromisoformat(until_s) if until_s else None
+            if at.tzinfo is not None or any(
+                v is not None and v.tzinfo is not None for v in (since, until)
+            ):
+                raise ValueError  # stored change times and windows are naive UTC
+            if since is not None and since > at:
+                raise ValueError
+            if until is not None and at >= until:
+                raise ValueError
+        return ChangeCursor(at=at, kind=kind, memory_id=UUID(mid), since=since, until=until)
     except Exception as e:  # any malformed token is a caller error
-        raise ValueError(
-            "cursor must be the next_cursor of a previous changes_since response"
-        ) from e
+        raise ValueError(_INVALID_CURSOR) from e
+
+
+def decode_change_cursor(cursor: str) -> tuple[datetime, str, UUID]:
+    """The keyset position of a continuation token (see :func:`read_change_cursor`)."""
+    c = read_change_cursor(cursor)
+    return c.at, c.kind, c.memory_id
+
+
+def pin_change_cursor(cursor: str, *, since: datetime | None, until: datetime | None) -> str:
+    """``cursor`` re-encoded with the pinned window (#3246); unchanged without one."""
+    if since is None and until is None:
+        return cursor
+    c = read_change_cursor(cursor)
+    change = Change(memory_id=c.memory_id, kind=c.kind, at=c.at, summary=None, superseded_by=None)
+    return encode_change_cursor(change, since=since, until=until)
 
 
 async def changes_since(

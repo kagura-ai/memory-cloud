@@ -1036,8 +1036,9 @@ GUIDE_TOPICS: dict[str, str] = {
         "since / until) is outside the core profile: "
         'describe_tools(["rollback_session"]) has its schema. next_cursor '
         "is a keyset token over (at, kind, id): pass it back unchanged, and a page is "
-        "never shifted by rows written after you read it; a '<N>d' is resolved again "
-        "on every call, so page on with the first reply's since / until beside it. "
+        "never shifted by rows written after you read it. A '<N>d' is resolved when "
+        "the first page is read; resend the same arguments with next_cursor and every "
+        "page keeps that first page's window (the cursor carries it). "
         "Pair it with "
         'set_state / get_state — outside the core profile, describe_tools(["set_state", '
         '"get_state"]) has their schemas — to remember the last since you processed.'

@@ -28,7 +28,12 @@ from mcp_server.tools.bootstrap import SINCE_FORMS, handle_bootstrap, parse_sinc
 from mcp_server.tools.listing import handle_changes_since, handle_list
 from mcp_server.tools.memory import handle_recall
 from mcp_server.tools.session_rollback import handle_rollback_session
-from services.memory_listing import Change, compile_memory_filters, encode_change_cursor
+from services.memory_listing import (
+    Change,
+    compile_memory_filters,
+    encode_change_cursor,
+    read_change_cursor,
+)
 from utils.datetime import DateArgumentError, parse_datetime_filter, utcnow
 from utils.event_dates import parse_event_bound
 from utils.observed_at import parse_observed_bound
@@ -536,3 +541,207 @@ async def test_a_single_failing_argument_is_named_without_an_example(handler, ar
     assert payload["error"] == "validation_error"
     assert payload["argument"] == name
     assert "example" not in payload
+
+
+# ------------------------------------------------- the window pinned in the cursor
+
+
+def _change(at: datetime, summary: str = "s") -> Change:
+    return Change(
+        memory_id=uuid.uuid4(), kind="updated", at=at, summary=summary, superseded_by=None
+    )
+
+
+async def _paged_call(
+    args: dict, now: datetime, changes: list[Change], *, more: bool = True
+) -> tuple[dict, AsyncMock]:
+    """``changes_since`` whose lane returns ``changes`` and, with ``more``, a cursor.
+
+    The lane decodes the cursor it is handed, as the real lanes do, so a
+    malformed token is refused the way the database lane refuses it.
+    """
+    from mcp_server.tools import listing
+    from services.memory_listing import ChangePage, decode_change_cursor
+
+    db = MagicMock()
+
+    async def get_db() -> AsyncIterator[object]:
+        yield db
+
+    async def lane_fn(*_a: Any, **kw: Any) -> ChangePage:
+        if kw.get("cursor"):
+            decode_change_cursor(kw["cursor"])
+        nxt = encode_change_cursor(changes[-1]) if more and changes else None
+        return ChangePage(changes=changes, next_cursor=nxt)
+
+    lane = AsyncMock(side_effect=lane_fn)
+    context = MagicMock(id=uuid.UUID(CTX), is_private=False)
+    with (
+        patch("db.base.get_db", get_db),
+        patch.object(listing, "_resolve_context_for_read", AsyncMock(return_value=context)),
+        patch.object(listing, "_context_response_fields", lambda _c: {}),
+        patch.object(listing, "_log_tool_usage", AsyncMock()),
+        patch.object(listing, "emit_read_success", AsyncMock()),
+        patch.object(listing, "changes_since", lane),
+        patch.object(listing, "utcnow", lambda: now),
+    ):
+        (block,) = await handle_changes_since({"context_id": CTX, **args}, "caller", None)
+    return json.loads(block.text), lane
+
+
+def _raw_cursor(raw: str) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+@pytest.mark.asyncio
+async def test_a_duration_since_keeps_page_ones_order_against_an_iso_until():
+    """Page 2 of since="7d" with an ISO until 30 s after page 1's since, sent 40 s later.
+
+    "7d" re-resolved on page 2 lies past until; the order is checked on the
+    first page's window, so the remaining rows are delivered.
+    """
+    since_1 = T0 - timedelta(days=7)
+    args = {"since": "7d", "until": (since_1 + timedelta(seconds=30)).isoformat() + "Z"}
+    page1, _lane = await _paged_call(args, T0, [_change(since_1 + timedelta(seconds=10))])
+    assert page1["status"] == "success" and page1["has_more"] is True
+    later = T0 + timedelta(seconds=40)
+    page2, lane = await _paged_call(
+        {**args, "cursor": page1["next_cursor"]}, later, [_change(since_1 + timedelta(seconds=20))]
+    )
+    assert page2["status"] == "success", page2
+    assert lane.await_args.kwargs["since"] == since_1
+    assert page2["since"] == page1["since"]
+
+
+@pytest.mark.asyncio
+async def test_a_duration_until_stays_where_page_one_put_it():
+    """until="1d" resolves on page 1 only; page 2, an hour later, keeps its end."""
+    args = {"since": "7d", "until": "1d"}
+    page1, lane1 = await _paged_call(args, T0, [_change(T0 - timedelta(days=6))])
+    assert lane1.await_args.kwargs["until"] == T0 - timedelta(days=1)
+    later = T0 + timedelta(hours=1)
+    page2, lane2 = await _paged_call(
+        {**args, "cursor": page1["next_cursor"]}, later, [_change(T0 - timedelta(days=5))]
+    )
+    assert page2["status"] == "success", page2
+    assert lane2.await_args.kwargs["until"] == T0 - timedelta(days=1)
+    assert lane2.await_args.kwargs["since"] == T0 - timedelta(days=7)
+    assert (page2["since"], page2["until"]) == (page1["since"], page1["until"])
+    # Page 2's own cursor carries the same window to page 3.
+    pinned = read_change_cursor(page2["next_cursor"])
+    assert (pinned.since, pinned.until) == (T0 - timedelta(days=7), T0 - timedelta(days=1))
+
+
+@pytest.mark.asyncio
+async def test_only_the_duration_arguments_are_pinned():
+    page, _lane = await _paged_call(
+        {"since": "2026-10-01T00:00:00Z", "until": "1d"}, T0, [_change(datetime(2026, 10, 2))]
+    )
+    pinned = read_change_cursor(page["next_cursor"])
+    assert (pinned.since, pinned.until) == (None, T0 - timedelta(days=1))
+    page, _lane = await _paged_call({"since": "7d"}, T0, [_change(T0 - timedelta(days=1))])
+    pinned = read_change_cursor(page["next_cursor"])
+    assert (pinned.since, pinned.until) == (T0 - timedelta(days=7), None)
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_iso_value_wins_over_the_pinned_one():
+    page1, _lane = await _paged_call({"since": "7d"}, T0, [_change(T0 - timedelta(days=6))])
+    page2, lane = await _paged_call(
+        {"since": "2026-10-01T00:00:00Z", "cursor": page1["next_cursor"]},
+        T0 + timedelta(hours=1),
+        [_change(T0 - timedelta(days=5))],
+    )
+    assert page2["status"] == "success"
+    assert lane.await_args.kwargs["since"] == datetime(2026, 10, 1)
+    assert read_change_cursor(page2["next_cursor"]).since is None
+
+
+@pytest.mark.asyncio
+async def test_iso_arguments_leave_the_cursor_as_it_was():
+    """No duration, no pinned fields: the token is byte-identical to before #3246."""
+    change = _change(datetime(2026, 10, 2, 3, 4, 5, 678901))
+    args = {"since": "2026-10-01T00:00:00Z", "until": "2026-10-09T00:00:00Z"}
+    page, _lane = await _paged_call(args, T0, [change])
+    assert page["next_cursor"] == encode_change_cursor(change)
+    raw = f"{change.at.isoformat()}|updated|{change.memory_id}"
+    assert page["next_cursor"] == _raw_cursor(raw)
+    assert (page["since"], page["until"]) == ("2026-10-01T00:00:00Z", "2026-10-09T00:00:00Z")
+
+
+@pytest.mark.asyncio
+async def test_a_page_cut_by_max_chars_carries_the_pin():
+    big = "x" * 6_000
+    first, second = _change(T0 - timedelta(days=6), big), _change(T0 - timedelta(days=5), big)
+    page, _lane = await _paged_call(
+        {"since": "7d", "until": "1d", "max_chars": 10_000}, T0, [first, second], more=False
+    )
+    assert page["count"] == 1 and page["has_more"] is True
+    assert len(json.dumps(page)) <= 10_000
+    pinned = read_change_cursor(page["next_cursor"])
+    assert (pinned.at, pinned.memory_id) == (first.at, first.memory_id)
+    assert (pinned.since, pinned.until) == (T0 - timedelta(days=7), T0 - timedelta(days=1))
+    page, _lane = await _paged_call(
+        {"since": "2026-10-01T00:00:00Z", "max_chars": 10_000}, T0, [first, second], more=False
+    )
+    assert page["next_cursor"] == encode_change_cursor(first)
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_from_before_the_pin_still_pages():
+    """An old three-field token: since keeps its floor, until re-resolves as before."""
+    cursor_at = T0 - timedelta(days=6)
+    later = T0 + timedelta(hours=1)
+    page, lane = await _paged_call(
+        {"since": "7d", "until": "1d", "cursor": _cursor_at(cursor_at)}, later, [_change(T0)]
+    )
+    assert page["status"] == "success"
+    assert lane.await_args.kwargs["since"] == later - timedelta(days=7)
+    assert lane.await_args.kwargs["until"] == later - timedelta(days=1)
+
+
+_AT = "2026-10-05T00:00:00"
+_ID = "00000000-0000-4000-8000-0000000000aa"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "||",  # both pinned fields empty
+        "|not-a-date|",
+        "||not-a-date",
+        "|2026-10-01T00:00:00+00:00|",  # aware
+        "||2026-10-09T00:00:00+09:00",
+        "|2026-10-06T00:00:00|",  # since after the position
+        "||2026-10-05T00:00:00",  # until not after the position
+        "|2026-10-01T00:00:00",  # one field only
+        "|2026-10-01T00:00:00||",  # three
+        "|2026-10-01T00:00:00|2026-10-09T00:00:00|x",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_malformed_pinned_window_is_the_invalid_cursor_error(tail):
+    cursor = _raw_cursor(f"{_AT}|updated|{_ID}{tail}")
+    with pytest.raises(ValueError, match="next_cursor of a previous changes_since"):
+        read_change_cursor(cursor)
+    payload, _lane = await _paged_call({"since": "7d", "until": "1d", "cursor": cursor}, T0, [])
+    assert payload["status"] == "error"
+    assert payload["error"] == "validation_error", payload
+    assert "next_cursor of a previous changes_since" in payload["message"]
+
+
+def test_a_pinned_cursor_round_trips():
+    since, until = datetime(2026, 10, 1, 0, 0, 0, 123), datetime(2026, 10, 9)
+    change = _change(datetime(2026, 10, 5))
+    c = read_change_cursor(encode_change_cursor(change, since=since, until=until))
+    assert (c.at, c.kind, c.memory_id, c.since, c.until) == (
+        change.at,
+        "updated",
+        change.memory_id,
+        since,
+        until,
+    )
+    old = read_change_cursor(encode_change_cursor(change))
+    assert (old.since, old.until) == (None, None)
