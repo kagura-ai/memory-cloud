@@ -1475,8 +1475,8 @@ class TestOnlyPhases3245:
         "measurement_retention": "MeasurementRetentionPhase",
         "importance_reeval": "ImportanceReevalPhase",
         "consolidation": "ConsolidationPhase",
-        "topic_bundle": "TopicBundlePhase",
         "supersede_apply": "SupersedeApplyPhase",
+        "topic_bundle": "TopicBundlePhase",
     }
 
     async def _run(self, mock_db, monkeypatch, *, only_phases=None, sleep_mode="full"):
@@ -1496,6 +1496,7 @@ class TestOnlyPhases3245:
             patch("services.sleep.orchestrator.LLMService"),
             patch("services.sleep.orchestrator.SleepReporter") as MockReporter,
             patch("services.sleep.orchestrator.ReindexPhase") as MockRI,
+            patch("services.sleep.orchestrator.stale_bundle_ids", AsyncMock(return_value=set())),
         ):
             reporter = AsyncMock()
             report = MagicMock()

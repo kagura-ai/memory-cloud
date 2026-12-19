@@ -19,10 +19,24 @@ Two steps, every write in the bundle tables, each bundle in a savepoint:
 
 1. Repair. The partition's bundles (seed written by the run user) that are no
    longer current are rebuilt from their seed with one neighbour search,
-   keeping the seed and the passing hits that are in no other bundle. With
-   fewer than :data:`TOPIC_MIN_MEMBERS` members left, or the seed no longer
-   eligible, the bundle is deleted. Actions ``bundle_write`` (mode
-   ``repair``) or ``bundle_drop``.
+   keeping the seed and the passing hits that are in no other bundle. The
+   bundle is deleted when its seed no longer passes the rule (deleted, moved
+   to another context, written by someone else, pinned, suppressed by an
+   erasure, ...), or when, every member embedded, fewer than
+   :data:`TOPIC_MIN_MEMBERS` members are left. Actions ``bundle_write`` (mode
+   ``repair``) or ``bundle_drop``. Two kinds of stale bundle are left as they
+   are this pass, stored and not served, and counted under a reason:
+
+   * ``embedding_pending``: the seed or a live member is not embedded
+     (``pending``, ``processing`` or ``failed``), as during a re-embed of the
+     context. The bundle is current again once the embedding ends with the
+     same text, with no rewrite; otherwise a later pass repairs it.
+   * ``changed_during_run``: the bundle was current when the run began
+     (:func:`stale_bundle_ids`, read by the orchestrator before the first
+     phase), so what made it stale is a write of this run's earlier phases (a
+     dedup merge, a supersede link) or one made meanwhile. A rollback of the
+     run then finds the bundle as it was; if the change stands, the next pass
+     repairs it.
 2. Assign. Eligible rows in no bundle are read in ``(created_at, id)`` order
    from the stored sweep position (``services.sleep.coverage``), at most the
    phase's memory allowance. Per row, its summary is embedded (spend
@@ -39,7 +53,9 @@ the seed and whether a live memory superseded it, which is what
 ``services.topic_bundles.bundle_is_current`` checks when a bundle is read.
 Action details hold ids, a mode and a cause, never text or a digest.
 ``rollback_sleep_run`` reverses a ``bundle_write`` (``undo_bundle_write``); a
-``bundle_drop`` is not undone (the bundle was not being served).
+``bundle_drop`` is not undone. Both touch only bundles that were not being
+served when the run began, so a rollback takes nothing away that readers had
+before the run.
 """
 
 from __future__ import annotations
@@ -47,8 +63,9 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, not_, select, update
+from sqlalchemy import Select, and_, delete, exists, func, not_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
 from db.qdrant import search_memories_qdrant
@@ -106,17 +123,96 @@ REASON_NO_TOPIC = "no_topic"
 REASON_BUNDLE_FULL = "bundle_full"
 REASON_SEARCH_FAILED = "search_failed"
 REASON_WRITE_FAILED = "write_failed"
+# A stale bundle left as it is this pass (see the module docstring).
+REASON_EMBEDDING_PENDING = "embedding_pending"
+REASON_CHANGED_DURING_RUN = "changed_during_run"
 
 
-def bundle_eligible(user_id: str, workspace_id: str, context_id: str) -> ColumnElement[bool]:
-    """The rows a bundle may hold: dedup's rule plus an embedding of their text."""
+def bundle_member_rule(user_id: str, workspace_id: str, context_id: str) -> ColumnElement[bool]:
+    """Dedup's rule minus erasure-suppressed and connector rows, embedded or not.
+
+    A seed that fails it is gone for good (the bundle is dropped); a seed
+    that passes it but is not embedded yet waits (:func:`waiting_for_embedding`).
+    """
     return and_(
         dedup_eligible(user_id, workspace_id, context_id),
         Memory.embedding_suppressed_at.is_(None),
         Memory.source_type != SOURCE_TYPE_CONNECTOR,
+    )
+
+
+def bundle_eligible(user_id: str, workspace_id: str, context_id: str) -> ColumnElement[bool]:
+    """The rows a bundle may hold: :func:`bundle_member_rule` plus an embedding of their text."""
+    return and_(
+        bundle_member_rule(user_id, workspace_id, context_id),
         Memory.embedding_status == "success",
         Memory.embedded_text_digest.is_not(None),
     )
+
+
+def waiting_for_embedding() -> ColumnElement[bool]:
+    """The enclosing query's ``SleepTopicBundle`` has a seed or member not embedded now.
+
+    Its seed is live in the bundle's context and not suppressed (a seed gone
+    for good drops the bundle at once), and a live, unsuppressed row of the
+    bundle in that context has an ``embedding_status`` other than
+    ``success`` (``pending``, ``processing`` or ``failed``). Such a bundle is
+    not repaired or dropped: a re-embed of the whole context (content chunks
+    turned on, a model migration) would otherwise take every bundle apart.
+    It waits until the embedding ends.
+    """
+    seed = aliased(Memory)
+    seed_live = (
+        exists()
+        .where(
+            seed.id == SleepTopicBundle.seed_memory_id,
+            seed.deleted_at.is_(None),
+            seed.context_id == SleepTopicBundle.context_id,
+            seed.embedding_suppressed_at.is_(None),
+        )
+        .correlate(SleepTopicBundle)
+    )
+    member_of_bundle = (
+        select(SleepTopicBundleMember.memory_id)
+        .where(SleepTopicBundleMember.bundle_id == SleepTopicBundle.id)
+        .correlate(SleepTopicBundle)
+    )
+    return and_(
+        seed_live,
+        (
+            exists()
+            .where(
+                or_(
+                    Memory.id == SleepTopicBundle.seed_memory_id,
+                    Memory.id.in_(member_of_bundle),
+                ),
+                Memory.deleted_at.is_(None),
+                Memory.context_id == SleepTopicBundle.context_id,
+                Memory.embedding_suppressed_at.is_(None),
+                Memory.embedding_status != "success",
+            )
+            .correlate(SleepTopicBundle)
+        ),
+    )
+
+
+def _stale_bundles(user_id: str, context_id: str) -> Select[Any]:
+    """The partition's bundles that are not current, by predicate (no id list)."""
+    return select(SleepTopicBundle.id).where(
+        SleepTopicBundle.context_id == UUID(context_id),
+        bundle_author_clause([user_id]),
+        not_(bundle_is_current()),
+    )
+
+
+async def stale_bundle_ids(db: AsyncSession, user_id: str, context_id: str) -> set[UUID]:
+    """The partition's bundles not current now: read before a run's first phase.
+
+    The phase repairs or drops only these, so a bundle that a write of the
+    same run made stale (or one made while it ran) is left for the next pass,
+    and a rollback of the run finds it as it was.
+    """
+    return set((await db.execute(_stale_bundles(user_id, context_id))).scalars().all())
 
 
 def similarity_threshold(config: Any) -> float:
@@ -137,6 +233,7 @@ class TopicBundlePhase(EmbeddingSpendTracker):
         collection_name: str | None = None,
         *,
         coverage: LaneEntry | None = None,
+        stale_at_start: set[UUID] | None = None,
     ) -> None:
         self.db = db
         self.embedding_service = EmbeddingService(db, model=embedding_model)
@@ -144,6 +241,9 @@ class TopicBundlePhase(EmbeddingSpendTracker):
         # The partition's sweep position as the last run left it; this run's
         # rows with their outcomes, which the orchestrator turns into the next.
         self._entry = coverage or LaneEntry()
+        # The bundles that were not current when the run began
+        # (:func:`stale_bundle_ids`); None: every stale bundle (a direct call).
+        self._stale_at_start = stale_at_start
         self.coverage_outcome: BundleCoverage | None = None
         self._embedding_calls_used = 0
         self._embedding_tokens_used = 0
@@ -171,6 +271,7 @@ class TopicBundlePhase(EmbeddingSpendTracker):
         self._user_id, self._workspace_id, self._context_id = user_id, workspace_id, context_id
         self._threshold = similarity_threshold(config)
         self._eligible = bundle_eligible(user_id, workspace_id, context_id)
+        self._member_rule = bundle_member_rule(user_id, workspace_id, context_id)
         self._reasons: dict[str, int] = {}
         self._written = self._dropped = self._added = 0
         self._failed_writes = 0
@@ -196,23 +297,25 @@ class TopicBundlePhase(EmbeddingSpendTracker):
         """Rebuild or drop the partition's bundles that are no longer current.
 
         The stale bundles are read in one statement by predicate (no id list),
-        however many bundles the partition holds.
+        however many bundles the partition holds. A bundle waiting for an
+        embedding, or one that was current when the run began, is counted
+        and left as it is, at no cost to the memory allowance.
         """
-        stale = list(
-            (
-                await self.db.execute(
-                    select(SleepTopicBundle.id)
-                    .where(
-                        SleepTopicBundle.context_id == UUID(self._context_id),
-                        bundle_author_clause([self._user_id]),
-                        not_(bundle_is_current()),
-                    )
-                    .order_by(SleepTopicBundle.id)
-                )
+        rows = (
+            await self.db.execute(
+                _stale_bundles(self._user_id, self._context_id)
+                .add_columns(waiting_for_embedding())
+                .order_by(SleepTopicBundle.id)
             )
-            .scalars()
-            .all()
-        )
+        ).all()
+        stale: list[UUID] = []
+        for bundle_id, waiting in rows:
+            if waiting:
+                self._count(REASON_EMBEDDING_PENDING)
+            elif self._stale_at_start is not None and bundle_id not in self._stale_at_start:
+                self._count(REASON_CHANGED_DURING_RUN)
+            else:
+                stale.append(bundle_id)
         considered = 0
         for index, bundle_id in enumerate(stale):
             if not budget.can_afford(memories=1):
@@ -229,12 +332,20 @@ class TopicBundlePhase(EmbeddingSpendTracker):
         seed = (
             await self.db.execute(
                 select(Memory.id, Memory.summary).where(
-                    Memory.id == bundle.seed_memory_id, self._eligible
+                    Memory.id == bundle.seed_memory_id, self._member_rule
                 )
             )
         ).one_or_none()
         if seed is None:
             await self._drop(bundle, CAUSE_SEED_GONE)
+            return
+        # Read again here: an embedding may have been queued since the
+        # bundles were read. A member not embedded would fail the rule below
+        # and leave the bundle as if it were gone.
+        if await self.db.scalar(
+            select(waiting_for_embedding()).where(SleepTopicBundle.id == bundle_id)
+        ):
+            self._count(REASON_EMBEDDING_PENDING)
             return
         hits = await self._neighbours(seed.id, seed.summary)
         if hits is None:
@@ -593,8 +704,9 @@ async def undo_bundle_write(
 
     Only while the bundle's ``report_id`` is this action's report (a later
     run's write stands) and its seed is the caller's. Mode ``new`` or
-    ``repair``: the bundle is deleted (a repaired bundle was not being served
-    before the run). Mode ``join``: the members the action added are removed
+    ``repair``: the bundle is deleted (the phase repairs only a bundle that
+    was not current when the run began, so a repaired bundle was not being
+    served before the run). Mode ``join``: the members the action added are removed
     and ``member_count`` goes down by as many rows as were removed; with
     fewer than :data:`TOPIC_MIN_MEMBERS` member rows left the bundle is
     deleted. A bundle a join undo leaves standing gets back the

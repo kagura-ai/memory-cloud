@@ -820,7 +820,7 @@ _UNDO_HANDLERS = {
 # #3245: the action types a rollback leaves as they are, by design: a purge
 # deleted a tombstone past its retention window (nothing to restore),
 # ``undo_merge`` records a per-merge undo already done, and ``bundle_drop``
-# deleted a topic bundle that was not being served.
+# deleted a topic bundle that was not current when its run began.
 NOT_UNDONE_ACTION_TYPES: frozenset[str] = frozenset({"purge", "undo_merge", "bundle_drop"})
 
 

@@ -14158,8 +14158,8 @@
                     "measurement_retention",
                     "importance_reeval",
                     "consolidation",
-                    "topic_bundle",
-                    "supersede_apply"
+                    "supersede_apply",
+                    "topic_bundle"
                   ],
                   "type": "string"
                 },
@@ -14203,8 +14203,8 @@
                     "measurement_retention",
                     "importance_reeval",
                     "consolidation",
-                    "topic_bundle",
-                    "supersede_apply"
+                    "supersede_apply",
+                    "topic_bundle"
                   ],
                   "type": "string"
                 },

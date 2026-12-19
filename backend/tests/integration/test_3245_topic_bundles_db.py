@@ -1310,3 +1310,245 @@ async def test_a_live_share_key_leaves_the_bundles_on_for_their_author_only(db_s
             MemoryService(db_session),
         )
     assert shared.results and shared.topic_bundles is None
+
+
+# ------------------------------------ the run's own writes (J2, J3 of round 2)
+
+
+@contextmanager
+def _faked_bundle_search(neighbours: dict[UUID, list[UUID]], summaries: dict[str, UUID]):
+    """The bundle phase's embedding and vector search, from a neighbour table."""
+    order = list(summaries)
+
+    async def embed(summary, **kwargs):
+        return [float(order.index(summary))], 3
+
+    async def search(**kwargs):
+        me = summaries[order[int(kwargs["query_vector"][0])]]
+        return [{"id": str(m), "score": 0.8} for m in neighbours.get(me, [])]
+
+    embedding = MagicMock(embed_with_usage=AsyncMock(side_effect=embed), provider="p", model="m")
+    with ExitStack() as stack:
+        stack.enter_context(patch("services.sleep.topic_bundle.search_memories_qdrant", search))
+        stack.enter_context(
+            patch("services.sleep.topic_bundle.EmbeddingService", return_value=embedding)
+        )
+        yield
+
+
+async def _run_sleep(db, owner, ws, ctx, phases: set[str], **patches: Any) -> SleepReport:
+    """One orchestrator run limited to ``phases``; the reindex is stubbed."""
+    from neural.config import NeuralMemoryConfig
+    from services.sleep.orchestrator import SleepOrchestrator
+    from services.sleep.reporter import PhaseResult
+
+    config = NeuralMemoryConfig(sleep_supersede_apply_enabled=True, sleep_llm_provider="")
+    with ExitStack() as stack:
+        stack.enter_context(
+            patch("services.sleep.orchestrator.sleep_suspended", return_value=False)
+        )
+        stack.enter_context(
+            patch("services.sleep.orchestrator.slot_suspended", AsyncMock(return_value=False))
+        )
+        stack.enter_context(patch("db.qdrant.get_qdrant_client", return_value=MagicMock()))
+        stack.enter_context(patch("services.sleep.orchestrator.LLMService"))
+        reindex = stack.enter_context(patch("services.sleep.orchestrator.ReindexPhase"))
+        reindex.return_value.execute = AsyncMock(return_value=PhaseResult(phase_name="reindex"))
+        for name, value in patches.items():
+            stack.enter_context(patch(f"services.sleep.orchestrator.{name}", value))
+        await SleepOrchestrator(db).run(
+            owner, str(ws.id), str(ctx.id), config=config, only_phases=frozenset(phases)
+        )
+        await db.commit()
+    return (
+        await db.execute(
+            select(SleepReport)
+            .where(SleepReport.user_id == owner)
+            .order_by(SleepReport.started_at.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_a_bundle_written_after_tonights_supersede_link_is_current(db_session, jobs_on):
+    """J2: supersede apply runs before the bundle phase, so a bundle written in
+    the run records the link the run wrote and is current when it commits."""
+    from datetime import timedelta
+
+    from tests.integration._supersede_apply_support import Scope, memory, verified_pair
+    from utils.datetime import utcnow
+
+    db = db_session
+    owner, ws, ctx = await _scope(db, lane=False)
+    await _bundles_on(db, ctx.id)
+    ctx.sleep_mode = "full"
+    s = Scope(owner=owner, ws=ws, ctx=ctx)
+    base = utcnow() - timedelta(days=10)
+    newer, older = await verified_pair(db, s, created_at=base)
+    x = memory(s, summary="office topic x", created_at=base + timedelta(hours=1))
+    y = memory(s, summary="office topic y", created_at=base + timedelta(hours=2))
+    db.add_all([x, y])
+    await db.flush()
+    ids = {m.summary: m.id for m in (older, newer, x, y)}
+    older_id = older.id
+    await db.commit()
+    await _embedded(db, list(ids.values()))
+
+    with _faked_bundle_search({older_id: [ids["office topic x"], ids["office topic y"]]}, ids):
+        report = await _run_sleep(db, owner, ws, ctx, {"supersede_apply", "topic_bundle"})
+
+    assert report.status == "completed", report.error_message
+    assert report.dedup_result["supersede_apply"]["details"]["applied"] == 1
+    (bundle,) = (
+        (await db.execute(select(SleepTopicBundle).where(SleepTopicBundle.context_id == ctx.id)))
+        .scalars()
+        .all()
+    )
+    assert bundle.seed_memory_id == older_id
+    superseded = await db.scalar(
+        select(SleepTopicBundleMember.was_superseded).where(
+            SleepTopicBundleMember.memory_id == older_id
+        )
+    )
+    assert superseded is True
+    assert await current_bundle_ids(db, [bundle.id]) == {bundle.id}
+
+
+class _MergeOneMember:
+    """A dedup phase that merges one bundle member away, as dedup's remove mode does."""
+
+    winner: UUID
+    loser: UUID
+
+    def __init__(self, db, *args: Any, **kwargs: Any) -> None:
+        self.db = db
+        self.pending_point_deletes: list[Any] = []
+        self.coverage_outcome = None
+
+    async def execute(self, config, user_id, workspace_id, context_id, budget, **kwargs):
+        from services.sleep.dedup_merge import DedupMergePhase
+        from services.sleep.reporter import PhaseResult
+
+        with patch("services.sleep.dedup_merge.EmbeddingService"):
+            real = DedupMergePhase(self.db, AsyncMock())
+        rows = {
+            m.id: m
+            for m in (
+                await self.db.execute(
+                    select(Memory)
+                    .where(Memory.id.in_([self.winner, self.loser]))
+                    .execution_options(populate_existing=True)
+                )
+            ).scalars()
+        }
+        with patch("services.sleep.dedup_merge.unshared_point_id", AsyncMock(return_value=None)):
+            assert await real._execute_merge(
+                rows[self.winner], rows[self.loser], user_id, workspace_id, context_id
+            )
+        await kwargs["reporter"].add_action(
+            report_id=kwargs["report_id"],
+            phase="dedup_merge",
+            action_type="merge",
+            memory_id=self.winner,
+            target_id=self.loser,
+            details={"mode": "remove", "similarity": 0.95},
+        )
+        return PhaseResult(phase_name="dedup_merge", changed_memory_ids={self.winner})
+
+
+@pytest.mark.asyncio
+async def test_a_rollback_after_a_merge_of_a_member_serves_the_bundle_again(db_session, jobs_on):
+    """J3: dedup merges a member away earlier in the same run; the bundle phase
+    leaves the bundle as it was (stored, not served), and
+    ``rollback_sleep_run`` restores the member, so the bundle that was served
+    before the run is served again once the member's vector is rebuilt."""
+    from mcp_server.tools.sleep import handle_rollback_sleep_run
+
+    db = db_session
+    owner, ws, ctx = await _scope(db, lane=False)
+    await _bundles_on(db, ctx.id)
+    ctx.sleep_mode = "full"
+    await db.commit()
+    a, b, c, d = [
+        await _remember(db, owner, ws, ctx, f"Garden plan part {i}", f"Beds {i}", "note")
+        for i in range(4)
+    ]
+    winner = await _remember(db, owner, ws, ctx, "Garden plan part 3, again", "Beds 3", "note")
+    await _embedded(db, [winner])
+    bundle_id = await _bundle(db, ws, ctx, a, [b, c, d])
+    assert await current_bundle_ids(db, [bundle_id]) == {bundle_id}
+    summaries = {}
+    for memory_id in (a, b, c, d, winner):
+        summaries[(await db.get(Memory, memory_id)).summary] = memory_id
+    _MergeOneMember.winner, _MergeOneMember.loser = winner, d
+
+    with _faked_bundle_search({a: [b, c, d]}, summaries):
+        report = await _run_sleep(
+            db,
+            owner,
+            ws,
+            ctx,
+            {"dedup_merge", "topic_bundle"},
+            DedupMergePhase=_MergeOneMember,
+        )
+
+    assert report.status == "completed", report.error_message
+    assert (await db.get(Memory, d, populate_existing=True)).deleted_at is not None
+    blob = report.consolidation_result["topic_bundle"]["details"]
+    # The winner found no topic; the bundle was left as it was.
+    assert blob["no_action_reasons"] == {"changed_during_run": 1, "no_topic": 1}
+    assert (blob["bundles_written"], blob["bundles_dropped"]) == (0, 0)
+    bundle_actions = (
+        (
+            await db.execute(
+                select(SleepAction).where(
+                    SleepAction.report_id == report.id, SleepAction.phase == "topic_bundle"
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert bundle_actions == []
+
+    async def _get_db():
+        yield db
+
+    with (
+        patch("db.base.get_db", new=_get_db),
+        patch(
+            "mcp_server.tools.sleep._authorize_report_rollback",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("mcp_server.tools.sleep._log_tool_usage", new=AsyncMock()),
+        patch("services.operation_history_writer.record_operation"),
+        patch("db.qdrant.get_qdrant_client", return_value=MagicMock()),
+        # The point write fails: the restored row goes back to the embed sweep.
+        patch(
+            "services.memory_service.write_memory_point",
+            AsyncMock(side_effect=RuntimeError("no vector store in this test")),
+        ),
+    ):
+        response = await handle_rollback_sleep_run({"report_id": str(report.id)}, owner, None)
+    data = json.loads(response[0].text)
+    assert data["status"] == "rolled_back", data
+    assert data["rollback_summary"]["merges_reversed"] == 1, data
+
+    rows = (
+        await db.execute(
+            select(SleepTopicBundleMember.memory_id).where(
+                SleepTopicBundleMember.bundle_id == bundle_id
+            )
+        )
+    ).scalars()
+    assert set(rows) == {a, b, c, d}
+    restored = await db.get(Memory, d, populate_existing=True)
+    assert restored.deleted_at is None and restored.embedding_status == "pending"
+    # Waiting for its vector: kept, not served; the embed sweep ends it with
+    # the same text, and the bundle is served again with no rewrite.
+    assert await current_bundle_ids(db, [bundle_id]) == set()
+    await db.execute(update(Memory).where(Memory.id == d).values(embedding_status="success"))
+    await db.commit()
+    assert await current_bundle_ids(db, [bundle_id]) == {bundle_id}

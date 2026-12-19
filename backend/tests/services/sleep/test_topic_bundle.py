@@ -32,6 +32,7 @@ from services.sleep.reporter import SleepBudget, SleepReporter
 from services.sleep.topic_bundle import (
     TOPIC_MAX_MEMBERS,
     TopicBundlePhase,
+    stale_bundle_ids,
     undo_bundle_write,
 )
 from services.topic_bundles import current_bundle_ids
@@ -93,8 +94,12 @@ class _World:
             self.neighbours.setdefault(a, {})[other] = score
             self.neighbours.setdefault(other, {})[a] = score
 
-    def phase(self, coverage: LaneEntry | None = None) -> TopicBundlePhase:
-        phase = TopicBundlePhase(self.db, None, "c", coverage=coverage)
+    def phase(
+        self, coverage: LaneEntry | None = None, stale_at_start: set[UUID] | None = None
+    ) -> TopicBundlePhase:
+        phase = TopicBundlePhase(
+            self.db, None, "c", coverage=coverage, stale_at_start=stale_at_start
+        )
         summaries: dict[str, UUID] = {}
 
         async def embed(summary: str, **kwargs: Any):
@@ -130,8 +135,10 @@ class _World:
             hits.append({"id": str(memory_id), "score": 1.0})
         return hits
 
-    async def run(self, report: SleepReport, *, budget: int = 200, coverage=None):
-        phase = self.phase(coverage)
+    async def run(
+        self, report: SleepReport, *, budget: int = 200, coverage=None, stale_at_start=None
+    ):
+        phase = self.phase(coverage, stale_at_start)
         with patch("services.sleep.topic_bundle.search_memories_qdrant", self.search):
             result = await phase.execute(
                 SimpleNamespace(sleep_topic_bundle_similarity=0.6),
@@ -317,6 +324,106 @@ async def test_a_stale_bundle_is_repaired_and_one_without_its_seed_dropped(world
     (drop,) = [x for x in await world.actions(third) if x.action_type == "bundle_drop"]
     assert drop.details == {"bundle_id": str(bundle_id), "cause": "seed_gone"}
     assert result.details["bundles_dropped"] == 1
+
+
+async def _only_bundle(world: _World) -> SleepTopicBundle:
+    bundle = (
+        await world.db.execute(
+            select(SleepTopicBundle).where(SleepTopicBundle.context_id == world.ctx)
+        )
+    ).scalar_one()
+    await world.db.refresh(bundle)
+    return bundle
+
+
+@pytest.mark.parametrize("status", ["pending", "processing", "failed"])
+@pytest.mark.parametrize("which", ["all", "seed", "one_member"])
+async def test_a_bundle_waiting_for_an_embedding_is_left_and_current_again_after(
+    world, which, status
+):
+    """J1: a re-embed of the context (every row ``pending``) neither drops a
+    bundle nor removes a member; once the embedding ends with the same text
+    the bundle is current again, with no rewrite."""
+    a, b, c, d = [await world.row() for _ in range(4)]
+    world.link(a, b, c, d)
+    first = await world.report()
+    await world.run(first)
+    before = await _only_bundle(world)
+    bundle_id, built_at = before.id, before.built_at
+    waiting = {"all": [a, b, c, d], "seed": [a], "one_member": [d]}[which]
+    await world.db.execute(
+        update(Memory).where(Memory.id.in_(waiting)).values(embedding_status=status)
+    )
+    assert await current_bundle_ids(world.db, [bundle_id]) == set()
+    second = await world.report()
+
+    result, _ = await world.run(second, stale_at_start={bundle_id})
+
+    assert await world.actions(second) == []
+    assert await world.bundles() == {a: {a, b, c, d}}
+    assert result.details["no_action_reasons"] == {"embedding_pending": 1}
+    assert result.details["bundles_dropped"] == 0
+    assert result.details["bundles_written"] == 0
+    # The embedding ends with the same text: current again, not rewritten.
+    await world.db.execute(
+        update(Memory).where(Memory.id.in_(waiting)).values(embedding_status="success")
+    )
+    assert await current_bundle_ids(world.db, [bundle_id]) == {bundle_id}
+    after = await _only_bundle(world)
+    assert (after.report_id, after.built_at) == (first.id, built_at)
+
+
+async def test_a_seed_gone_for_good_drops_the_bundle_while_members_wait(world):
+    a, b, c, d = [await world.row() for _ in range(4)]
+    world.link(a, b, c, d)
+    await world.run(await world.report())
+    await world.db.execute(
+        update(Memory).where(Memory.id.in_([b, c, d])).values(embedding_status="pending")
+    )
+    await world.db.execute(update(Memory).where(Memory.id == a).values(deleted_at=utcnow()))
+    second = await world.report()
+
+    result, _ = await world.run(second)
+
+    assert await world.bundles() == {}
+    (drop,) = await world.actions(second)
+    assert (drop.action_type, drop.details["cause"]) == ("bundle_drop", "seed_gone")
+
+
+async def test_a_bundle_made_stale_during_the_run_is_left_for_the_next_pass(world):
+    """J3: what an earlier phase of the same run changed (here a member
+    forgotten after the run began, as a dedup merge does) is not repaired or
+    dropped in this run, so a rollback of the run finds the bundle as it was;
+    if the change stands the next pass repairs it."""
+    a, b, c, d = [await world.row() for _ in range(4)]
+    world.link(a, b, c, d)
+    first = await world.report()
+    await world.run(first)
+    bundle_id = (await _only_bundle(world)).id
+    # The run begins: nothing is stale.
+    snapshot = await stale_bundle_ids(world.db, world.user, str(world.ctx))
+    assert snapshot == set()
+    # An earlier phase of the run removes a member.
+    await world.db.execute(update(Memory).where(Memory.id == d).values(deleted_at=utcnow()))
+    second = await world.report()
+
+    result, _ = await world.run(second, stale_at_start=snapshot)
+
+    assert await world.actions(second) == []
+    assert await world.bundles() == {a: {a, b, c, d}}
+    assert result.details["no_action_reasons"] == {"changed_during_run": 1}
+    # The run's change is rolled back: the bundle is served again as it was.
+    await world.db.execute(update(Memory).where(Memory.id == d).values(deleted_at=None))
+    assert await current_bundle_ids(world.db, [bundle_id]) == {bundle_id}
+    # Had the change stood, the next pass (which sees it stale at its start)
+    # repairs it.
+    await world.db.execute(update(Memory).where(Memory.id == d).values(deleted_at=utcnow()))
+    third = await world.report()
+    snapshot = await stale_bundle_ids(world.db, world.user, str(world.ctx))
+    assert snapshot == {bundle_id}
+    await world.run(third, stale_at_start=snapshot)
+    assert await world.bundles() == {a: {a, b, c}}
+    assert await current_bundle_ids(world.db, [bundle_id]) == {bundle_id}
 
 
 async def test_the_sweep_starts_after_the_stored_position_and_stops_at_the_budget(world):
@@ -511,7 +618,12 @@ def _orchestrator_config() -> MagicMock:
     return config
 
 
-async def _orchestrate(jobs, *, consolidation=None, only_phases=None):
+def _note(events: list[Any] | None, event: Any) -> None:
+    if events is not None:
+        events.append(event)
+
+
+async def _orchestrate(jobs, *, consolidation=None, only_phases=None, events=None):
     """A run with every phase stubbed; returns the results the report got."""
     from services.sleep.orchestrator import SleepOrchestrator
     from services.sleep.reporter import PhaseResult
@@ -532,6 +644,10 @@ async def _orchestrate(jobs, *, consolidation=None, only_phases=None):
     started = []
     with (
         patch("services.sleep.orchestrator.current_state", AsyncMock(return_value=None)),
+        patch(
+            "services.sleep.orchestrator.stale_bundle_ids",
+            AsyncMock(side_effect=lambda *a: _note(events, "snapshot") or {"s"}),
+        ),
         patch("services.sleep.orchestrator.LLMService"),
         patch("services.sleep.orchestrator.SleepReporter") as reporter_cls,
         patch("services.sleep.orchestrator.ReindexPhase") as reindex_cls,
@@ -545,14 +661,21 @@ async def _orchestrate(jobs, *, consolidation=None, only_phases=None):
             inst = MagicMock(pending_point_deletes=[], coverage_outcome=None)
 
             async def _execute(cfg, uid, ws, ctx, budget, n=name, **kwargs):
+                if events is not None:
+                    events.append(n)
                 if n == "ConsolidationPhase" and consolidation is not None:
                     return consolidation
                 return PhaseResult(phase_name=n)
 
             inst.execute = _execute
             p = patch(f"services.sleep.orchestrator.{cls}", return_value=inst)
-            p.start()
+            factory = p.start()
             started.append(p)
+            if events is not None and cls == "TopicBundlePhase":
+                # The phase's constructor sees the snapshot.
+                factory.side_effect = lambda *a, i=inst, **k: (
+                    events.append(("stale_at_start", k.get("stale_at_start"))) or i
+                )
         reindex_cls.return_value.execute = AsyncMock(return_value=PhaseResult(phase_name="reindex"))
         try:
             orchestrator = SleepOrchestrator(db)
@@ -575,9 +698,21 @@ async def test_the_phase_is_listed_only_with_its_switch_on():
     assert "TopicBundlePhase" not in [r.phase_name for r in off]
     on = await _orchestrate(SleepJobs(topic_bundles="timeline"))
     names = [r.phase_name for r in on]
-    # Listed after consolidation, before supersede apply.
-    assert names.index("ConsolidationPhase") < names.index("TopicBundlePhase")
-    assert names.index("TopicBundlePhase") < names.index("SupersedeApplyPhase")
+    # Listed last, after supersede apply (so a bundle records tonight's links).
+    assert names.index("ConsolidationPhase") < names.index("SupersedeApplyPhase")
+    assert names.index("SupersedeApplyPhase") < names.index("TopicBundlePhase")
+    assert names[-2:] == ["TopicBundlePhase", "reindex"]
+
+
+async def test_the_run_reads_the_stale_bundles_before_its_first_phase():
+    """J3: the phase repairs only what was stale before any phase wrote."""
+    from services.sleep_jobs_policy import SleepJobs
+
+    events: list[Any] = []
+    await _orchestrate(SleepJobs(topic_bundles="timeline"), events=events)
+    assert events[0] == "snapshot"
+    assert ("stale_at_start", {"s"}) in events
+    assert events.index("DedupMergePhase") < events.index("TopicBundlePhase")
 
 
 async def test_a_one_phase_run_runs_the_phase_alone():

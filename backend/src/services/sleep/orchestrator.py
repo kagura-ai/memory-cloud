@@ -68,7 +68,7 @@ from services.sleep.reporter import (
     judge_total_failure,
 )
 from services.sleep.supersede_apply import SKIP_RUN_FAILED, SupersedeApplyPhase
-from services.sleep.topic_bundle import TopicBundlePhase
+from services.sleep.topic_bundle import TopicBundlePhase, stale_bundle_ids
 from services.sleep_jobs_policy import ALL_OFF, TOPIC_BUNDLE_FORMS, SleepJobs, stored_jobs
 from services.workspace_slot_gate import slot_suspended
 from utils.datetime import utcnow
@@ -145,8 +145,8 @@ SleepPhaseName = Literal[
     "measurement_retention",
     "importance_reeval",
     "consolidation",
-    "topic_bundle",
     "supersede_apply",
+    "topic_bundle",
 ]
 SLEEP_PHASE_NAMES: tuple[str, ...] = get_args(SleepPhaseName)
 # The skip reason of a phase left out of a run limited to named phases.
@@ -280,24 +280,36 @@ class SleepOrchestrator:
             # winner's updated_at (importance re-evaluation no longer stamps
             # it, #3019). Later source edits still fail the fingerprint.
             phases.insert(1, ("related_index", lambda: RelatedIndexPhase(self.db)))
-        if self.sleep_jobs.topic_bundles in TOPIC_BUNDLE_FORMS:
-            # #3245: after consolidation, before supersede apply: no model
-            # call, writes in the bundle tables only.
-            phases.append(
-                (
-                    "topic_bundle",
-                    lambda: TopicBundlePhase(self.db, em, cn, coverage=coverage.bundle),
-                )
-            )
         if config.sleep_supersede_apply_enabled is True:
-            # #3020: last, after dedup settled tonight's pairs: the phase holds
-            # its pairs' row locks until the run commits, so they are held
-            # through the reindex only, not through the model calls before it.
+            # #3020: after dedup settled tonight's pairs: the phase holds its
+            # pairs' row locks until the run commits, so they are held through
+            # the topic bundle phase and the reindex only (neither calls a
+            # model), not through the model calls before it.
             # ``is True``: a config built from MagicMock (the unit tests) is off.
             phases.append(
                 (
                     "supersede_apply",
                     lambda: SupersedeApplyPhase(self.db, coverage=coverage.apply),
+                )
+            )
+        if self.sleep_jobs.topic_bundles in TOPIC_BUNDLE_FORMS:
+            # #3245: last, after supersede apply, so a bundle written tonight
+            # records the links this run wrote. No model call, writes in the
+            # bundle tables only. It repairs only the bundles that were not
+            # current when the run began (read here, before any phase writes):
+            # one that a write of this run made stale is left for the next
+            # pass, so a rollback of this run finds it as it was.
+            stale_at_start = (
+                await stale_bundle_ids(self.db, user_id, context_id)
+                if "topic_bundle" in runnable and context_id
+                else set()
+            )
+            phases.append(
+                (
+                    "topic_bundle",
+                    lambda: TopicBundlePhase(
+                        self.db, em, cn, coverage=coverage.bundle, stale_at_start=stale_at_start
+                    ),
                 )
             )
 
