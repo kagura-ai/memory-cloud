@@ -147,6 +147,42 @@ async def _user_facts_lane_stats(
     return out
 
 
+async def _topic_bundle_stats(
+    db: Any, user_id: str, context: Any, search_config: Any
+) -> dict[str, int] | None:
+    """``stats.topic_bundles`` / ``stats.topic_bundles_stale`` (#3245), or ``None``.
+
+    Present only while the deployment runs the experimental jobs and the
+    context's ``sleep_topic_bundles`` is on, and only for the person's own
+    credential (``get_mcp_notice_eligible``). Counts the bundles whose seed
+    the caller or a linked account wrote; a failed read leaves the keys out.
+    """
+    from services.sleep_jobs_policy import SLEEP_TOPIC_BUNDLES, jobs_enabled, stored_switch
+
+    if not jobs_enabled() or stored_switch(search_config, SLEEP_TOPIC_BUNDLES) == "off":
+        return None
+    from mcp_server.auth import get_mcp_notice_eligible
+
+    if not get_mcp_notice_eligible():
+        return None
+    from services.search_service import own_author_ids
+    from services.topic_bundles import bundle_stats
+
+    try:
+        async with db.begin_nested():
+            authors = await own_author_ids(
+                db, user_id, workspace_id=context.workspace_id, context_ids=[context.id]
+            )
+            return await bundle_stats(db, authors=authors, context_id=context.id)
+    except Exception as exc:  # noqa: BLE001 — informational only
+        logger.warning(
+            "topic_bundle_stats_failed context_id=%s error_class=%s",
+            context.id,
+            type(exc).__name__,
+        )
+        return None
+
+
 async def handle_get_context_info(
     args: dict[str, Any], user_id: str, workspace_id: UUID | None
 ) -> list[TextContent]:
@@ -319,6 +355,12 @@ async def handle_get_context_info(
                 )
                 if lane_stats is not None:
                     stats_data["user_facts_lane"] = lane_stats
+                # #3245: the topic bundles, only while the job is on.
+                bundle_stats = await _topic_bundle_stats(
+                    db, user_id, current_context, search_config
+                )
+                if bundle_stats is not None:
+                    stats_data.update(bundle_stats)
             if include_details:
                 by_type, by_type_truncated, total_types = _cap_by_type(result.by_type)
                 details: dict[str, Any] = {
