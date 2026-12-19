@@ -2,7 +2,7 @@
 
 /**
  * Cloudflare Turnstile widget (#3243), for the forms whose request the
- * backend verifies while `TURNSTILE_SITE_KEY` is set: password sign-in,
+ * backend verifies while Turnstile is on: password sign-in,
  * the password reset request and the email sign-up request.
  *
  * Rendered only with a site key (`useTurnstileSiteKey`, or the login page's

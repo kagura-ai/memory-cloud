@@ -1906,7 +1906,9 @@ address every request shares one, and such a limit would lock everybody out
 together. Refused sign-ins therefore never answer `429` on Turnstile's
 account, however many there are, and never keep a later valid token from
 being accepted; the siteverify calls they cause are bounded by the 16 calls
-at once and the 10 seconds above. The reset and sign-up
+at once and the 10 seconds above. Each of the three forms has its own 16
+places per API process, so a flood of sign-ins can delay or time out other
+sign-ins for as long as it lasts, but not reset or sign-up requests. The reset and sign-up
 requests still answer the same `202` for every address; their `403` depends
 on the token alone.
 
@@ -1925,7 +1927,9 @@ authenticated with an API key or an OAuth token (REST and MCP).
   instead of `no-referrer`, because Turnstile needs the page's origin; only the
   origin is sent, never the path or the query. A proxy that overwrites
   `Referrer-Policy` with `no-referrer` on those pages can stop the widget from
-  issuing a token.
+  issuing a token. `/login` and `/invite/{token}` also render the widget and
+  send no `Referrer-Policy` of their own; the same applies if a proxy adds
+  `no-referrer` there.
 - **Log lines** (API): `turnstile_refused` (info, with a `reason` and the
   action), `turnstile_siteverify_unreachable`, `turnstile_siteverify_bad_status`
   and `turnstile_siteverify_bad_body` (warning), and `turnstile_secret_rejected`

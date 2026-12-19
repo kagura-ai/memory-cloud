@@ -14,8 +14,9 @@ the expected one and whose ``hostname`` is listed. Everything else refuses the
 request (403 ``AUTH-314``), including a siteverify that cannot be reached:
 the check fails closed.
 
-Outbound calls are bounded: at most ``MAX_CONCURRENT_CALLS`` run at once in a
-process, each within ``_TIMEOUT_SECONDS`` in total (the wait for a free place
+Outbound calls are bounded: at most ``MAX_CONCURRENT_CALLS`` per action run at
+once in a process (each action has its own places, so a flood of sign-ins
+cannot hold up reset or sign-up requests), each within ``_TIMEOUT_SECONDS`` in total (the wait for a free place
 included). The reset and sign-up routes count each client address before the
 call. Sign-in counts no client address, here or in its route (see
 ``_login_rate_key``: where a proxy forwards none, such a counter locks every
@@ -28,7 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 import httpx
 from pydantic import WithJsonSchema
@@ -49,10 +50,11 @@ MAX_TOKEN_LENGTH = 2048
 # answer; also httpx's own per-phase timeout.
 _TIMEOUT_SECONDS = 10.0
 
-# siteverify calls in flight at once, per process. A request over the cap
-# waits inside its own ``_TIMEOUT_SECONDS`` and is refused when none frees up.
+# siteverify calls in flight at once, per action and process. A request over
+# the cap waits inside its own ``_TIMEOUT_SECONDS`` and is refused when none
+# frees up. The places are per action: sign-in has no per-client limit, and a
+# flood of it must not use up the places of the other two forms.
 MAX_CONCURRENT_CALLS = 16
-_call_slots = asyncio.Semaphore(MAX_CONCURRENT_CALLS)
 
 # The request-body field of the three forms. Any JSON value is taken, so the
 # request model never answers for the token: while Turnstile is off the field
@@ -67,6 +69,10 @@ TurnstileTokenField = Annotated[
 _SECRET_ERROR_CODES = frozenset({"missing-input-secret", "invalid-input-secret"})
 
 TurnstileAction = Literal["login", "password_reset", "email_signup"]
+
+_call_slots: dict[str, asyncio.Semaphore] = {
+    action: asyncio.Semaphore(MAX_CONCURRENT_CALLS) for action in get_args(TurnstileAction)
+}
 
 
 def _settings() -> _config_settings.Settings:
@@ -137,7 +143,7 @@ async def verify(token: object, expected_action: TurnstileAction, client_ip: str
     if remote_ip:
         form["remoteip"] = remote_ip
     try:
-        async with asyncio.timeout(_TIMEOUT_SECONDS), _call_slots:
+        async with asyncio.timeout(_TIMEOUT_SECONDS), _call_slots[expected_action]:
             async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
                 response = await client.post(SITEVERIFY_URL, data=form)
     except (httpx.HTTPError, TimeoutError) as exc:
@@ -184,7 +190,7 @@ async def require_turnstile(
 
     A no-op while Turnstile is off. Call it after the route's own cheap rate
     limit: every call with a well-formed token is one outbound request, of
-    which ``MAX_CONCURRENT_CALLS`` run at once.
+    which ``MAX_CONCURRENT_CALLS`` per action run at once.
     """
     if await verify(token, expected_action, client_ip):
         return

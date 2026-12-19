@@ -2071,7 +2071,7 @@ class PasswordLoginDisabledError(MemoryCloudException):
 class TurnstileVerificationError(MemoryCloudException):
     """The request carried no Turnstile token siteverify accepts (403, #3243).
 
-    Only with ``TURNSTILE_SITE_KEY`` and ``TURNSTILE_SECRET_KEY`` set: password
+    Only while Turnstile is on (both keys set, ``TURNSTILE_ENABLED`` not false): password
     sign-in, the password reset request and the email sign-up request answer
     this for a missing, rejected, expired or already used token, a token solved
     for another form or hostname, and when siteverify cannot be reached. The

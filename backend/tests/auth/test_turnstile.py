@@ -216,7 +216,7 @@ class TestBounded:
     async def test_calls_over_the_cap_wait_and_fail_closed(self, monkeypatch) -> None:
         turn_on(monkeypatch)
         monkeypatch.setattr(turnstile, "_TIMEOUT_SECONDS", 0.2)
-        monkeypatch.setattr(turnstile, "_call_slots", asyncio.Semaphore(2))
+        monkeypatch.setitem(turnstile._call_slots, "login", asyncio.Semaphore(2))
         calls = _slow_siteverify(monkeypatch, 5)
 
         results = await asyncio.gather(*(turnstile.verify(TOKEN, "login", IP) for _ in range(7)))
@@ -227,7 +227,7 @@ class TestBounded:
 
     async def test_a_freed_place_is_used_by_the_next_call(self, monkeypatch) -> None:
         turn_on(monkeypatch)
-        monkeypatch.setattr(turnstile, "_call_slots", asyncio.Semaphore(1))
+        monkeypatch.setitem(turnstile._call_slots, "login", asyncio.Semaphore(1))
         calls = _slow_siteverify(monkeypatch, 0.01)
 
         results = await asyncio.gather(*(turnstile.verify(TOKEN, "login", IP) for _ in range(4)))
@@ -237,7 +237,42 @@ class TestBounded:
 
     def test_the_cap_is_the_documented_one(self) -> None:
         assert turnstile.MAX_CONCURRENT_CALLS == 16
-        assert turnstile._call_slots._value == 16
+        assert set(turnstile._call_slots) == {"login", "password_reset", "email_signup"}
+        assert all(slots._value == 16 for slots in turnstile._call_slots.values())
+
+    async def test_a_flood_of_one_action_leaves_the_others_their_places(self, monkeypatch) -> None:
+        turn_on(monkeypatch)
+        monkeypatch.setattr(turnstile, "_TIMEOUT_SECONDS", 0.3)
+        monkeypatch.setitem(turnstile._call_slots, "login", asyncio.Semaphore(1))
+        gate = asyncio.Event()
+        seen: list[str] = []
+
+        class _Client:
+            def __init__(self, **_: object) -> None:
+                pass
+
+            async def __aenter__(self) -> _Client:
+                return self
+
+            async def __aexit__(self, *_: object) -> None:
+                return None
+
+            async def post(self, url: str, data: dict[str, str]) -> httpx.Response:
+                seen.append(data["response"])
+                if data["response"] == "login-token":
+                    await gate.wait()
+                return httpx.Response(200, json=passing("password_reset"))
+
+        monkeypatch.setattr(turnstile.httpx, "AsyncClient", _Client)
+
+        flood = [
+            asyncio.create_task(turnstile.verify("login-token", "login", IP)) for _ in range(5)
+        ]
+        await asyncio.sleep(0.01)
+        # The one sign-in place is held and four more wait for it.
+        assert await turnstile.verify("reset-token", "password_reset", IP) is True
+        assert await asyncio.gather(*flood) == [False] * 5
+        assert seen.count("login-token") == 1
 
 
 class TestNoClientAddressCounter:
@@ -261,7 +296,7 @@ class TestNoClientAddressCounter:
 
     async def test_a_concurrent_flood_is_bounded_by_the_places_alone(self, monkeypatch) -> None:
         turn_on(monkeypatch)
-        monkeypatch.setattr(turnstile, "_call_slots", asyncio.Semaphore(2))
+        monkeypatch.setitem(turnstile._call_slots, "login", asyncio.Semaphore(2))
         calls = _slow_siteverify(monkeypatch, 0.005)
 
         results = await asyncio.gather(
