@@ -20,20 +20,34 @@ instead, which double-counted a member's memories from their other workspaces
 (refusing ``remember`` before the limit was reached) and silently dropped rows
 whose author had left the workspace.
 
-This module is a leaf: it depends only on the ``Memory`` model and SQLAlchemy,
-so ``quota_service``, ``workspace_service`` and the routes can all import it
-without a cycle.
+#3245: :func:`lane_size` counts what a context's user facts lane can return,
+for ``get_context_info``.
+
+This module is a leaf: it depends only on the memory models, two constant
+modules under ``utils`` and SQLAlchemy, so ``quota_service``,
+``workspace_service`` and the routes can all import it without a cycle.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, and_, exists, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
-from models.memory import Memory, not_turn_row_predicate, turn_row_predicate
+from models.memory import (
+    EDGE_TYPE_SUPERSEDES,
+    Memory,
+    NeuralMemoryEdge,
+    not_turn_row_predicate,
+    supersedes_edge_hides,
+    turn_row_predicate,
+)
+from utils.recall_projection import RECALL_CONTENT_CHARS
+from utils.user_facts_arm import USER_FACTS_TYPE
 
 
 def _live_total_stmt(workspace_id: UUID) -> Select[int]:
@@ -268,3 +282,96 @@ async def live_memory_counts_by_workspace(
         .group_by(Memory.workspace_id)
     )
     return {row.workspace_id: int(row.memory_count) for row in result.all()}
+
+
+@dataclass(frozen=True)
+class LaneSize:
+    """What a context's user facts lane can return, as counts (#3245).
+
+    ``rows`` is ``fact_rows`` plus ``marked_rows``; ``chars`` the memory text
+    of those rows, each counted as ``len(summary) + min(len(content), 1500)``
+    (the most content a lane row ships). ``marked_rows`` is ``None`` when the
+    marked arm was not counted.
+    """
+
+    rows: int
+    chars: int
+    fact_rows: int
+    marked_rows: int | None
+
+
+async def lane_size(
+    db: AsyncSession,
+    context_id: UUID,
+    *,
+    fact_authors: Collection[str] | None = None,
+    mark_authors: Collection[str] | None = None,
+) -> LaneSize:
+    """The rows and the characters the user facts lane can return (#3245).
+
+    One statement over the context's live rows (not soft-deleted, not carrying
+    the erased-author marker, not hidden by a live ``supersedes`` edge as
+    recall hides them):
+
+    * the fact arm: rows typed ``fact``, of ``fact_authors`` only when given
+      (in a private context the reader sees the creator's and linked
+      accounts' rows only);
+    * the marked arm, only when ``mark_authors`` is given (the caller passes
+      it where the lane reads marks, ``user_facts_lane.marked_arm_authors``):
+      rows of those authors, not typed ``fact``, whose mark is valid for the
+      text they were last embedded with (the SQL form of
+      ``services.memory_listing``).
+
+    Args:
+        db: The session to read with.
+        context_id: The context whose lane is measured.
+        fact_authors: The authors the fact arm is limited to, or ``None``.
+        mark_authors: The authors of the marked arm, or ``None`` (not read).
+
+    Returns:
+        The counts (:class:`LaneSize`).
+    """
+    superseder = aliased(Memory)
+    edge = aliased(NeuralMemoryEdge)
+    hidden = exists().where(
+        edge.edge_type == EDGE_TYPE_SUPERSEDES,
+        edge.dst_id == Memory.id,
+        supersedes_edge_hides(edge),
+        superseder.id == edge.src_id,
+        superseder.deleted_at.is_(None),
+    )
+    fact = Memory.type == USER_FACTS_TYPE
+    if fact_authors is not None:
+        fact = and_(fact, Memory.user_id.in_(sorted(fact_authors)))
+    marked = (
+        and_(
+            Memory.type != USER_FACTS_TYPE,
+            Memory.user_fact.is_(True),
+            Memory.user_fact_digest == Memory.embedded_text_digest,
+            Memory.user_id.in_(sorted(mark_authors)),
+        )
+        if mark_authors is not None
+        else false()
+    )
+    text_chars = func.length(func.coalesce(Memory.summary, "")) + func.least(
+        func.length(func.coalesce(Memory.content, "")), RECALL_CONTENT_CHARS
+    )
+    stmt = select(
+        func.count().filter(fact),
+        func.count().filter(marked),
+        func.coalesce(func.sum(text_chars), 0),
+    ).where(
+        Memory.context_id == context_id,
+        Memory.deleted_at.is_(None),
+        Memory.embedding_suppressed_at.is_(None),
+        or_(fact, marked),
+        ~hidden,
+    )
+    fact_rows, marked_rows, chars = (await db.execute(stmt)).one()
+    fact_rows, marked_rows = int(fact_rows or 0), int(marked_rows or 0)
+    return LaneSize(
+        rows=fact_rows + marked_rows,
+        chars=int(chars or 0),
+        fact_rows=fact_rows,
+        marked_rows=marked_rows if mark_authors is not None else None,
+    )

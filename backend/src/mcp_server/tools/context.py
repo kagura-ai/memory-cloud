@@ -67,6 +67,86 @@ def _cap_by_type(by_type: dict[str, int]) -> tuple[dict[str, int], bool, int]:
     return kept, True, total_types
 
 
+def _lane_cap_fields(search_config: Any) -> dict[str, int]:
+    """``user_facts_lane_rows`` / ``user_facts_lane_chars`` for
+    ``context.search_config``, each only when set (#3245)."""
+    from services.user_facts_lane import stored_lane_caps
+
+    caps = stored_lane_caps(search_config)
+    return {
+        **({"user_facts_lane_rows": caps.rows} if caps.rows is not None else {}),
+        **({"user_facts_lane_chars": caps.chars} if caps.chars is not None else {}),
+    }
+
+
+async def _user_facts_lane_stats(
+    db: Any, user_id: str, context: Any, search_config: Any
+) -> dict[str, Any] | None:
+    """``stats.user_facts_lane`` of ``get_context_info`` (#3245), or ``None``.
+
+    Present only while the context's lane is on and a cap is set, and never
+    for an agent-bound credential. ``rows`` / ``chars`` are what the lane can
+    return (``services.memory_counts.lane_size``): its ``fact`` rows
+    (``fact_rows``, in a private context the caller's and linked accounts'
+    only) and, only where the lane reads marks for this context, the caller's
+    validly marked rows (``marked_rows``). ``max_rows`` is the row cap (two
+    without one), ``max_chars`` the character cap when set, ``over_cap`` true
+    when either is passed. A failed read leaves the key out.
+    """
+    if getattr(search_config, "user_facts_lane", False) is not True:
+        return None
+    from services.user_facts_lane import USER_FACTS_ROWS, stored_lane_caps
+
+    caps = stored_lane_caps(search_config)
+    if caps.rows is None and caps.chars is None:
+        return None
+    from auth.agent_scope import get_agent_scope
+
+    if get_agent_scope() is not None:
+        return None
+    from services.memory_counts import lane_size
+    from services.search_service import own_author_ids
+    from services.user_fact_mark_policy import MARK_SETTING_OFF, stored_mark_setting
+    from services.user_facts_lane import marked_arm_authors
+
+    try:
+        async with db.begin_nested():
+            fact_authors = (
+                await own_author_ids(
+                    db, user_id, workspace_id=context.workspace_id, context_ids=[context.id]
+                )
+                if context.is_private
+                else None
+            )
+            mark_authors = await marked_arm_authors(
+                db,
+                user_id=user_id,
+                workspace_id=context.workspace_id,
+                context_id=context.id,
+                context_mark_off=stored_mark_setting(search_config) == MARK_SETTING_OFF,
+            )
+            size = await lane_size(
+                db, context.id, fact_authors=fact_authors, mark_authors=mark_authors
+            )
+    except Exception as exc:  # noqa: BLE001 — informational only
+        logger.warning(
+            "user_facts_lane_size_failed context_id=%s error_class=%s",
+            context.id,
+            type(exc).__name__,
+        )
+        return None
+    max_rows = caps.rows if caps.rows is not None else USER_FACTS_ROWS
+    out: dict[str, Any] = {"rows": size.rows, "chars": size.chars, "fact_rows": size.fact_rows}
+    if size.marked_rows is not None:
+        out["marked_rows"] = size.marked_rows
+    out["max_rows"] = max_rows
+    if caps.chars is not None:
+        out["max_chars"] = caps.chars
+    if size.rows > max_rows or (caps.chars is not None and size.chars > caps.chars):
+        out["over_cap"] = True
+    return out
+
+
 async def handle_get_context_info(
     args: dict[str, Any], user_id: str, workspace_id: UUID | None
 ) -> list[TextContent]:
@@ -130,6 +210,7 @@ async def handle_get_context_info(
             )
 
             context_data = None
+            search_config: Any = None
             if current_context:
                 # Get embedding model info from search config
                 from sqlalchemy import select as _ctx_select
@@ -195,6 +276,8 @@ async def handle_get_context_info(
                         # #3095: the stored setting (no row reads auto).
                         "user_fact_mark": stored_mark_setting(search_config),
                         **({"user_fact_mark_state": mark_state} if mark_state is not None else {}),
+                        # #3245: the lane caps, only when set.
+                        **_lane_cap_fields(search_config),
                     },
                 }
                 # #3091: present only while the context stores turns.
@@ -230,6 +313,12 @@ async def handle_get_context_info(
                     stats_data["turn_memories"] = turn_count
                 if unjudged_count > 0:
                     stats_data["turns_unjudged"] = unjudged_count
+                # #3245: the lane's size against its caps, only when a cap is set.
+                lane_stats = await _user_facts_lane_stats(
+                    db, user_id, current_context, search_config
+                )
+                if lane_stats is not None:
+                    stats_data["user_facts_lane"] = lane_stats
             if include_details:
                 by_type, by_type_truncated, total_types = _cap_by_type(result.by_type)
                 details: dict[str, Any] = {
