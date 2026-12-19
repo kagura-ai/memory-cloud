@@ -2114,3 +2114,122 @@ async def test_a_rollback_locks_the_lane_rows_in_id_order_before_undoing(
     first_ledger = next(i for i, s in enumerate(sent) if "sleep_lane_decisions" in s)
     assert prelock < first_ledger, sent
     assert {t for t, _v in (await _types(world, rows)).values()} == {"preference"}
+
+
+async def _person_retypes(world: TurnWorld, memory_id: UUID, owner: str, *types: str) -> None:
+    """The person's own edits of the row's type, one revision each (writer
+    ``api``), as ``update_memory`` records them."""
+    async with world.maker() as db:
+        for new_type in types:
+            memory = await db.get(Memory, memory_id)
+            assert memory is not None
+            prior = memory.type
+            memory.type = new_type
+            memory.version += 1
+            db.add(
+                MemoryRevision(
+                    memory_id=memory_id,
+                    context_id=memory.context_id,
+                    version=memory.version,
+                    kind="updated",
+                    writer="api",
+                    actor_user_id=owner,
+                    prior={"type": prior},
+                    at=_now(),
+                )
+            )
+            await db.flush()
+        await db.commit()
+
+
+async def _ledger_answer(world: TurnWorld, memory_id: UUID) -> tuple[str, str | None]:
+    async with world.maker() as db:
+        row = (
+            await db.execute(
+                select(SleepLaneDecision.state, SleepLaneDecision.answered_via).where(
+                    SleepLaneDecision.memory_id == memory_id
+                )
+            )
+        ).one()
+        return row[0], row[1]
+
+
+async def test_a_fact_the_person_typed_again_is_not_evicted_over_the_cap(
+    world: TurnWorld,
+) -> None:
+    """Sleep picked the row; before the next pass the person retyped it to
+    note and then typed ``fact`` themself. Over the cap the pass records it
+    as theirs (``confirmed`` via ``edit``) and evicts nothing: it used to
+    read a ``picked`` row still ``fact`` and put Sleep's old type back over
+    the person's ``fact``."""
+    owner, ws, ctx = await _setup(world, rows=1)
+    mem = await _row(world, ctx, "Typed fact again")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Typed fact again": 0.9}))
+    await _person_retypes(world, mem, owner, "note", "fact")
+    await _row(world, ctx, "A fact a person typed first", type="fact")
+
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({}))
+    assert await _actions(world, report.id) == []
+    assert (await _types(world, [mem]))[mem] == ("fact", 4)
+    assert await _ledger_answer(world, mem) == ("confirmed", "edit")
+
+
+async def test_a_withdrawal_and_a_rollback_keep_a_fact_the_person_typed_again(
+    world: TurnWorld,
+) -> None:
+    """The same row reached by a run's rollback and by a withdrawal (the
+    context leaving private) before any pass saw it: both leave the
+    person's ``fact``; the withdrawal records it as theirs."""
+    from services import lane_picks
+
+    owner, ws, ctx = await _setup(world, rows=3)
+    mem = await _row(world, ctx, "Typed fact before the rollback")
+    with _vector_store():
+        report = await _run(
+            world, owner, ws, ctx, FakeJudge({"Typed fact before the rollback": 0.9})
+        )
+    await _person_retypes(world, mem, owner, "note", "fact")
+
+    data = await _rollback(world, owner, report.id)
+    assert data["rollback_summary"]["lane_picks_kept"] == 1, data
+    assert (await _types(world, [mem]))[mem] == ("fact", 4)
+    assert (await _ledger(world, ctx))[mem] == "picked"
+
+    async with world.maker() as db:
+        result = await lane_picks.withdraw(db, ctx, cause=lane_picks.CAUSE_NOT_PRIVATE)
+        await db.commit()
+    assert (result.reverted, result.confirmed) == (0, 1)
+    assert (await _types(world, [mem]))[mem] == ("fact", 4)
+    assert await _ledger_answer(world, mem) == ("confirmed", "edit")
+
+
+async def test_a_merge_and_an_erasure_keep_a_fact_the_person_typed_again(
+    world: TurnWorld,
+) -> None:
+    """A context merge copies Sleep's pick with its old type, and account
+    erasure puts it back, but neither touches a ``fact`` the person typed
+    themself after retyping the pick away."""
+    from services import lane_picks
+
+    owner, ws, ctx = await _setup(world, rows=3)
+    sleeps = await _row(world, ctx, "Still Sleep's pick")
+    persons = await _row(world, ctx, "The person's own fact")
+    with _vector_store():
+        await _run(
+            world,
+            owner,
+            ws,
+            ctx,
+            FakeJudge({"Still Sleep's pick": 0.9, "The person's own fact": 0.9}),
+        )
+    await _person_retypes(world, persons, owner, "note", "fact")
+
+    async with world.maker() as db:
+        assert await lane_picks.managed_prior_types(db, ctx) == {sleeps: "preference"}
+        counts = await lane_picks.erase_subject(db, owner, actor_user_id="erased-pseudonym")
+        await db.commit()
+    assert counts["lane_picks_reverted"] == 1
+    types = await _types(world, [sleeps, persons])
+    assert types[sleeps][0] == "preference" and types[persons] == ("fact", 4)

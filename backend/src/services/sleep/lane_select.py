@@ -362,6 +362,9 @@ class LedgerRow:
     # Not erasure-suppressed and not hidden by a ``supersedes`` edge: the
     # rows ``memory_counts.lane_size`` counts when live and ``fact``.
     lane_visible: bool = True
+    # A Sleep-managed row whose ``fact`` the person typed themself after
+    # retyping the pick away (``lane_picks.typed_by_person``): theirs.
+    person_typed: bool = False
 
     @property
     def managed(self) -> bool:
@@ -435,9 +438,19 @@ def plan_reconcile(
       ``judged``: judged again once its text is read);
     * a Sleep-managed row a binding's type filter now answers differently
       for: evicted (``binding_filter``, ``withdrawn``).
+
+    Before all of these, a Sleep-managed row typed ``fact`` whose ``fact``
+    the person typed themself after retyping the pick away
+    (:attr:`LedgerRow.person_typed`) is theirs: ``confirmed`` via ``edit``,
+    never evicted or put back.
     """
     plan = Plan()
     for row in rows:
+        if row.managed and row.memory_type == USER_FACTS_TYPE and row.person_typed:
+            # Retyped away and typed ``fact`` again by the person between two
+            # passes: their own ``fact``, never put back.
+            plan.ledger[row.decision_id] = (lane_picks.STATE_CONFIRMED, "edit")
+            continue
         if not lane_ready:
             if row.managed and row.memory_type == USER_FACTS_TYPE:
                 plan.evictions.append(
@@ -518,7 +531,10 @@ def plan_over_cap(
         (
             r
             for r in rows
-            if r.state == lane_picks.STATE_PICKED and r.counted and r.memory_id not in gone
+            if r.state == lane_picks.STATE_PICKED
+            and r.counted
+            and not r.person_typed
+            and r.memory_id not in gone
         ),
         key=eviction_order,
     )
@@ -529,6 +545,7 @@ def plan_over_cap(
             if r.state == lane_picks.STATE_CONFIRMED
             and r.answered_via in lane_picks.RELAYED_CHANNELS
             and r.counted
+            and not r.person_typed
             and r.memory_id not in gone
         ),
         key=eviction_order,
@@ -875,7 +892,7 @@ class LaneSelectPhase(LLMSpendTracker):
 
     async def _ledger_rows(self, user_id: str, context_id: UUID) -> list[LedgerRow]:
         d = SleepLaneDecision
-        rows = await self.db.execute(
+        result = await self.db.execute(
             select(
                 d.id,
                 d.memory_id,
@@ -903,6 +920,22 @@ class LaneSelectPhase(LLMSpendTracker):
             .where(d.context_id == context_id, Memory.user_id == user_id)
             .order_by(Memory.id)
         )
+        rows = result.all()
+        typed = await lane_picks.typed_by_person(
+            self.db,
+            [
+                r.memory_id
+                for r in rows
+                if r.type == USER_FACTS_TYPE
+                and (
+                    r.state == lane_picks.STATE_PICKED
+                    or (
+                        r.state == lane_picks.STATE_CONFIRMED
+                        and r.answered_via in lane_picks.RELAYED_CHANNELS
+                    )
+                )
+            ],
+        )
         return [
             LedgerRow(
                 decision_id=r.id,
@@ -922,8 +955,9 @@ class LaneSelectPhase(LLMSpendTracker):
                 used=int(r.used or 0),
                 last_delivered_at=r.last_delivered_at,
                 lane_visible=bool(r.lane_visible),
+                person_typed=r.memory_id in typed,
             )
-            for r in rows.all()
+            for r in rows
         ]
 
     def _stored_judgements(self, ledger: Sequence[LedgerRow]) -> list[Candidate]:

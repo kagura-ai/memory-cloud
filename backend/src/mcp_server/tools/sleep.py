@@ -926,7 +926,7 @@ async def _undo_lane_pick(db: Any, action: Any, ctx: _RollbackCtx, summary: dict
         .with_for_update()
     )
     restored = None
-    if held is not None:
+    if held is not None and not await lane_picks.typed_by_person(db, [action.memory_id]):
         restored = await lane_picks.put_back(
             db,
             memory_id=action.memory_id,
@@ -935,8 +935,9 @@ async def _undo_lane_pick(db: Any, action: Any, ctx: _RollbackCtx, summary: dict
             report_id=action.report_id,
         )
     if restored is None:
-        # A pick taken back since, answered, or a row a person retyped (the
-        # next pass records that as declined) stands.
+        # A pick taken back since, answered, a row a person retyped (the
+        # next pass records that as declined), or a ``fact`` the person typed
+        # themself after retyping the pick away (``typed_by_person``) stands.
         _bump(summary, "lane_picks_kept")
         return
     await db.execute(

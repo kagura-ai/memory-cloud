@@ -584,6 +584,9 @@ class Withdrawal:
             ``include_relayed`` is false).
         declined: Picks the person had retyped away from ``fact`` since,
             recorded as their no (``declined``, via ``edit``).
+        confirmed: Picks the person had retyped away from ``fact`` and then
+            typed ``fact`` themself (:func:`typed_by_person`), recorded as
+            their own (``confirmed``, via ``edit``); the type stays.
         questions_withdrawn: Open questions withdrawn.
         put_back: The rows reverted, for a payload patch after the commit.
     """
@@ -591,6 +594,7 @@ class Withdrawal:
     reverted: int = 0
     kept: int = 0
     declined: int = 0
+    confirmed: int = 0
     questions_withdrawn: int = 0
     put_back: list[PutBack] = field(default_factory=list)
 
@@ -644,7 +648,9 @@ async def withdraw(
     restore would otherwise bring Sleep's ``fact`` back), and its ledger row
     becomes ``withdrawn``. A row the person retyped away from ``fact`` since
     is their no: ``declined`` via ``edit``, never picked again, as the next
-    pass would record it. Open questions become ``withdrawn``. A relayed yes
+    pass would record it; one they retyped away and then typed ``fact``
+    themself (:func:`typed_by_person`) is theirs: ``confirmed`` via
+    ``edit``, the type stays. Open questions become ``withdrawn``. A relayed yes
     is left (and counted ``kept``) when ``include_relayed`` is false.
     ``writer`` / ``actor_user_id`` name who the revisions are by (the revert
     route: the person, writer ``api``). With ``conflicting_with`` (a
@@ -701,8 +707,17 @@ async def withdraw(
         rows = await _read_without_waiting(db, context_id, memory_stmt, ledger_stmt)
     if not rows:
         return result
+    typed = await typed_by_person(
+        db,
+        [
+            row.memory_id
+            for row in rows
+            if row.state in MANAGED_STATES and row.memory_type == USER_FACTS_TYPE
+        ],
+    )
     done: list[UUID] = []
     declined: list[UUID] = []
+    confirmed: list[UUID] = []
     for row in rows:
         if row.state == STATE_ASKED:
             result.questions_withdrawn += 1
@@ -717,6 +732,9 @@ async def withdraw(
             continue
         if row.memory_type != USER_FACTS_TYPE:
             declined.append(row.id)
+            continue
+        if row.memory_id in typed:
+            confirmed.append(row.id)
             continue
         if row.prior_type:
             restored = await put_back(
@@ -735,7 +753,9 @@ async def withdraw(
         done.append(row.id)
     await mark(db, done, STATE_WITHDRAWN, only_from=(*MANAGED_STATES, STATE_ASKED))
     await mark(db, declined, STATE_DECLINED, answered_via="edit", only_from=MANAGED_STATES)
+    await mark(db, confirmed, STATE_CONFIRMED, answered_via="edit", only_from=MANAGED_STATES)
     result.declined = len(declined)
+    result.confirmed = len(confirmed)
     logger.info(
         "lane_picks_withdrawn",
         context_id=str(context_id),
@@ -743,6 +763,7 @@ async def withdraw(
         reverted=result.reverted,
         kept=result.kept,
         declined=result.declined,
+        confirmed=result.confirmed,
         questions=result.questions_withdrawn,
     )
     return result
@@ -913,6 +934,49 @@ def declining_retype(revisions: Sequence[Any], current_type: str | None) -> int 
     return None
 
 
+async def typed_by_person(db: AsyncSession, memory_ids: Iterable[UUID]) -> set[UUID]:
+    """Of ``memory_ids`` (rows typed ``fact`` now whose ledger row is
+    Sleep-managed), the ones whose ``fact`` a person typed: their latest
+    Sleep pick was retyped away since (:func:`declining_retype` names that
+    retype) and the row is ``fact`` again by another write. The ledger says
+    ``picked`` until a pass sees the retype, and a pass that runs after the
+    row is ``fact`` again cannot see it from the row alone; a put-back would
+    then override a type the person typed. Such a row is the person's own:
+    the callers record it ``confirmed`` via ``edit`` (firm) and leave the
+    type. A row whose revisions hold no Sleep pick (pruned) counts as
+    Sleep's. One read of the rows' type revisions per :data:`MARK_CHUNK`
+    ids; none without ids."""
+    from models.memory import MemoryRevision
+
+    ids = sorted(set(memory_ids))
+    out: set[UUID] = set()
+    for start in range(0, len(ids), MARK_CHUNK):
+        rows = (
+            await db.execute(
+                select(
+                    MemoryRevision.memory_id,
+                    MemoryRevision.id,
+                    MemoryRevision.writer,
+                    MemoryRevision.prior,
+                )
+                .where(
+                    MemoryRevision.memory_id.in_(ids[start : start + MARK_CHUNK]),
+                    MemoryRevision.prior.has_key("type"),
+                )
+                .order_by(MemoryRevision.memory_id, MemoryRevision.version, MemoryRevision.id)
+            )
+        ).all()
+        by_memory: dict[UUID, list[Any]] = {}
+        for row in rows:
+            by_memory.setdefault(row.memory_id, []).append(row)
+        out.update(
+            memory_id
+            for memory_id, revisions in by_memory.items()
+            if declining_retype(revisions, USER_FACTS_TYPE) is not None
+        )
+    return out
+
+
 async def resume_declined_pick(
     db: AsyncSession,
     *,
@@ -1030,23 +1094,30 @@ async def managed_prior_types(db: AsyncSession, context_id: UUID) -> dict[UUID, 
 
     For ``ContextService.merge_contexts``: a copy of such a row takes its old
     type (a server judgement is not carried; a firm yes is the person's own).
-    Only a row still typed ``fact``: one the person retyped since (the ledger
-    says ``picked`` until the next pass records ``declined``) keeps the
-    person's type. One read on the ``(context_id, state)`` index, whatever
+    Only a row still typed ``fact`` that Sleep typed so: one the person
+    retyped since (the ledger says ``picked`` until the next pass records
+    ``declined``) keeps the person's type, and so does a ``fact`` the
+    person typed themself after that (:func:`typed_by_person`, one more read
+    when the context holds such rows). One read on the ``(context_id, state)`` index, whatever
     the context's size: never a list of the source's memory ids, which past
     32,767 rows the driver refuses as bind parameters.
     """
-    rows = await db.execute(
-        select(SleepLaneDecision.memory_id, SleepLaneDecision.prior_type)
-        .join(Memory, Memory.id == SleepLaneDecision.memory_id)
-        .where(
-            SleepLaneDecision.context_id == context_id,
-            sleep_managed(),
-            SleepLaneDecision.prior_type.is_not(None),
-            Memory.type == USER_FACTS_TYPE,
+    rows = (
+        await db.execute(
+            select(SleepLaneDecision.memory_id, SleepLaneDecision.prior_type)
+            .join(Memory, Memory.id == SleepLaneDecision.memory_id)
+            .where(
+                SleepLaneDecision.context_id == context_id,
+                sleep_managed(),
+                SleepLaneDecision.prior_type.is_not(None),
+                Memory.type == USER_FACTS_TYPE,
+            )
         )
-    )
-    return {row.memory_id: row.prior_type for row in rows.all()}
+    ).all()
+    if not rows:
+        return {}
+    typed = await typed_by_person(db, [row.memory_id for row in rows])
+    return {row.memory_id: row.prior_type for row in rows if row.memory_id not in typed}
 
 
 async def erase_subject(
@@ -1059,8 +1130,9 @@ async def erase_subject(
     locked by the caller:
 
     * with ``actor_user_id`` (account erasure, the pseudonym): the subject's
-      surviving rows that are Sleep-managed and still ``fact`` go back to
-      their old type, version + 1 and one revision with writer ``erasure``
+      surviving rows that are Sleep-managed and still ``fact`` (and not a
+      ``fact`` the subject typed themself, :func:`typed_by_person`) go back
+      to their old type, version + 1 and one revision with writer ``erasure``
       under that actor. A pick is the server's judgement about the author,
       the rule that already clears the ``user_fact`` mark. No payload step:
       the erasure deleted the subject's points and takes the rows out of the
@@ -1085,7 +1157,7 @@ async def erase_subject(
     if actor_user_id is not None:
         rows = (
             await db.execute(
-                select(SleepLaneDecision.memory_id, SleepLaneDecision.prior_type)
+                select(SleepLaneDecision.memory_id, SleepLaneDecision.prior_type, Memory.type)
                 .join(Memory, Memory.id == SleepLaneDecision.memory_id)
                 .where(
                     Memory.user_id == user_id,
@@ -1095,7 +1167,12 @@ async def erase_subject(
                 .order_by(Memory.id)
             )
         ).all()
+        typed = await typed_by_person(
+            db, [row.memory_id for row in rows if row.type == USER_FACTS_TYPE]
+        )
         for row in rows:
+            if row.memory_id in typed:
+                continue  # the person typed this ``fact`` themself
             if await put_back(
                 db,
                 memory_id=row.memory_id,

@@ -128,6 +128,27 @@ def test_reconcile_off_the_lane_withdraws_everything_and_nothing_else() -> None:
     assert plan.declined_seen == 2
 
 
+@pytest.mark.parametrize("lane_ready", [True, False])
+def test_a_fact_the_person_typed_again_is_theirs(lane_ready: bool) -> None:
+    """A pick the person retyped away and typed ``fact`` again between two
+    passes (``person_typed``) is recorded as their own and never put back:
+    not over the caps, not by a binding, not when the context left private."""
+    typed = _row(person_typed=True, memory_digest="d2")
+    relayed = _row(state="confirmed", answered_via="mcp", person_typed=True)
+    plan = ls.plan_reconcile(
+        [typed, relayed], lane_ready=lane_ready, filters=[frozenset({"fact"})], now=NOW
+    )
+    assert plan.evictions == []
+    assert plan.ledger == {
+        typed.decision_id: ("confirmed", "edit"),
+        relayed.decision_id: ("confirmed", "edit"),
+    }
+    out, rows, _ = ls.plan_over_cap(
+        [typed, relayed], evicted=[], size_rows=5, size_chars=0, max_rows=1, max_chars=None
+    )
+    assert out == [] and rows == 5
+
+
 # -------------------------------------------------------------- over cap
 
 
