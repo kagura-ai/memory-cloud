@@ -967,10 +967,12 @@ async def _undo_lane_evict(
     await db.execute(
         update(SleepLaneDecision)
         .where(SleepLaneDecision.id == UUID(str(decision_id)))
+        # ``applied_report_id`` keeps naming the run that picked the row (an
+        # over-cap eviction leaves it), so rolling that run back still takes
+        # the pick back.
         .values(
             state=lane_picks.STATE_PICKED,
             prior_type=restored_type,
-            applied_report_id=action.report_id,
             updated_at=func.now(),
         )
     )

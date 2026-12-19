@@ -511,7 +511,7 @@ async def test_rollback_reverses_an_over_cap_eviction_only_with_room(world: Turn
     owner, ws, ctx = await _setup(world, rows=1)
     picked = await _row(world, ctx, "Evicted pick")
     with _vector_store():
-        await _run(world, owner, ws, ctx, FakeJudge({"Evicted pick": 0.9}))
+        first = await _run(world, owner, ws, ctx, FakeJudge({"Evicted pick": 0.9}))
     person = await _row(world, ctx, "A fact a person typed", type="fact")
     with _vector_store():
         report = await _run(world, owner, ws, ctx, FakeJudge({}))
@@ -535,6 +535,16 @@ async def test_rollback_reverses_an_over_cap_eviction_only_with_room(world: Turn
     assert data["rollback_summary"]["lane_evictions_reversed"] == 1
     assert (await _types(world, [picked]))[picked] == ("fact", 4)
     assert (await _ledger(world, ctx))[picked] == "picked"
+    # The restored pick still names the run that picked it: rolling that
+    # run back takes the pick back too.
+    async with world.maker() as db:
+        applied = await db.scalar(
+            select(SleepLaneDecision.applied_report_id).where(SleepLaneDecision.memory_id == picked)
+        )
+    assert applied == first.id
+    data = await _rollback(world, owner, first.id)
+    assert data["rollback_summary"]["lane_picks_reversed"] == 1
+    assert (await _types(world, [picked]))[picked] == ("preference", 5)
 
 
 # ------------------------------------------------------------- REST routes
