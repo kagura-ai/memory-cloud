@@ -123,10 +123,10 @@
     "chat": {
       "title": "チャットに設定しよう",
       "body": "Claude、ChatGPT、Gemini などのコネクタ(MCP)設定にこの URL を貼り付け、案内に沿ってサインインします。あとはチャットしながら、AI がいま作ったコンテキストに記憶を保存・検索します。",
-      "copy": "URL をコピー",
-      "copied": "コピーしました",
-      "guide": "クライアント別の手順を見る",
-      "next": "次へ: Web で試す"
+      "guide": "接続設定（ツール、ワークスペース）を開く",
+      "next": "次へ: Web で試す",
+      "later": "あとで設定する",
+      "laterHint": "この手順は「インテグレーション」画面にもあります。そこの URL はコンテキストを指定しないため、使うコンテキストを AI に伝えてください。"
     },
     "context": {
       "title": "1. 最初のコンテキストを作成",
@@ -607,9 +607,6 @@
     "setupStep2_1": "ワークスペース → 認証情報 に移動",
     "setupStep2_2": "「APIキーを作成」をクリックして名前を付ける",
     "setupStep2_3": "キーをコピー（10分間表示）",
-    "chatgptStep1": "ChatGPT → 設定 → カスタム指示 を開く",
-    "chatgptStep2": "APIキーを含むコンテキスト指示を貼り付け",
-    "chatgptStep3": "Kaguraメモリーツールの使用を開始",
     "replaceApiKey": "YOUR_API_KEYをステップ1で取得したAPIキーに置き換えてください",
     "startSetupNow": "今すぐセットアップを開始",
     "hebbianLearning": "ヘブ学習",
@@ -2258,6 +2255,28 @@
       "title": "MCP接続URL設定",
       "description": "AIクライアントの接続先URL、ツール、ワークスペース固定を設定します。",
       "apiDescription": "接続先と使うツールを選びます。選んだURLは、下のSDK例とクライアント設定にも反映されます。"
+    },
+    "noSecret": "このURLに秘密の情報は含まれません。サインインはAIクライアント側で行います。",
+    "clients": {
+      "label": "クライアント別の手順",
+      "guide": "MCP クライアント設定ガイド（{client}）",
+      "newTab": "（新しいタブで開く）",
+      "orUrl": "またはMCP URLで接続します:",
+      "claude": {
+        "step1": "Claude.ai または Claude Desktop のコネクタ設定を開き、カスタムコネクタを追加します。",
+        "step2": "MCPサーバーのアドレスにMCP URLを貼り付けます。",
+        "step3": "接続し、案内に沿ってOAuthでサインインします。Claudeは自動で登録されるため、APIキーは不要です。"
+      },
+      "chatgpt": {
+        "step1": "ChatGPTの設定で、カスタムコネクタ（MCPサーバー）を追加します。",
+        "step2": "サーバーURLにMCP URLを貼り付け、認証方式にOAuthを選びます。",
+        "step3": "案内に沿ってサインインし、アクセスを許可します。"
+      },
+      "muse": {
+        "step1": "Museで、リモートMCPサーバーを追加します。",
+        "step2": "そのアドレスにMCP URLを貼り付けます。",
+        "step3": "案内に沿ってサインインし、アクセスを許可します。"
+      }
     }
   },
   "apiKeys": {
