@@ -5933,7 +5933,18 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    `SLEEP_EXPERIMENTAL_JOBS_ENABLED` is unset and no context holds a pick:
    - the edit paths' row lock (`update_memory` and the other edits) and `rollback_session`'s row
      lock are `FOR NO KEY UPDATE` instead of `FOR UPDATE` (an edit never changes a memory's key);
-   - `rollback_session`'s event reads carry the lane-retype predicate (the same statements);
+   - `rollback_session`'s event reads carry the lane-retype predicate (the same statements); a
+     rollback that would write `fact` as a memory's type reads the ledger once by that memory's id
+     and, only when the ledger names it, the memory's type revisions: when the `fact` was Sleep's
+     pick and the session's retype declined it, the pick's old type is written instead (the dry
+     run plans the same). No lock, no ledger write; a rollback that writes no `fact` sends no
+     ledger statement;
+   - the admin Sleep report routes (`GET /admin/sleep-reports/{report_id}?include_actions=false`
+     and `.../actions`, which now reads the report row instead of its id alone) and
+     `get_sleep_report` with a credential that is not the person's own count the run's
+     `lane_select` actions when the reader may not see them (one more statement; the REST
+     detail with actions counts them from the rows it read); the REST responses carry
+     `lane_select_actions_withheld`;
    - account erasure runs four more statements (`lane_picks.erase_subject`), user deletion three;
    - a context merge reads the ledger once, by the source context; making a context stop being
      private (contexts `PUT`, `update_context`, a share key, a connector write target) and writing a
