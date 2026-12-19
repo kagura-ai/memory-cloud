@@ -37,7 +37,14 @@ import pytest_asyncio
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from models.memory import Memory, MemoryRevision
+from models.memory import (
+    EDGE_ORIGIN_DECLARED,
+    EDGE_TYPE_SUPERSEDES,
+    TURN_SOURCE,
+    Memory,
+    MemoryRevision,
+    NeuralMemoryEdge,
+)
 from models.sleep import SleepAction, SleepLaneDecision, SleepReport
 from neural.config import NeuralMemoryConfig
 from repositories.config_repository import ContextSearchConfigRepository
@@ -212,7 +219,7 @@ def _blob(report: SleepReport) -> dict[str, Any]:
 
 
 async def test_a_one_phase_pass_picks_up_to_the_caps(world: TurnWorld) -> None:
-    owner, ws, ctx = await _setup(world, rows=3)
+    owner, ws, ctx = await _setup(world, rows=4)
     # Already in the lane: one row a person typed ``fact``.
     await _row(world, ctx, "The user is left-handed", type="fact")
     good = [await _row(world, ctx, f"The user cannot eat gluten {i}") for i in range(3)]
@@ -233,9 +240,52 @@ async def test_a_one_phase_pass_picks_up_to_the_caps(world: TurnWorld) -> None:
         await _row(world, ctx, "An erased author's row", embedding_suppressed_at=_now()),
         await _row(world, ctx, "A forgotten row", deleted_at=_now()),
         await _row(world, ctx, "Not embedded yet", embedding_status="pending"),
+        # The resource indexer's row (the full natural key, another point).
+        await _row(
+            world,
+            ctx,
+            "A resource-owned row",
+            details={"resource_id": "lane-res", "doc_id": "doc-1", "version": "1"},
+            summary_embedding_id=uuid4(),
+        ),
+        # A stored conversation turn typed as a preference (the turn
+        # predicate, not the type, keeps it out).
+        await _row(world, ctx, "A stored turn", source=TURN_SOURCE),
+        # A row typed fact already.
+        await _row(world, ctx, "Already a fact", type="fact"),
     ]
+    # A row hidden by a live supersedes edge (the newer row is a note).
+    newer = await _row(world, ctx, "The newer state", type="note")
+    superseded = await _row(world, ctx, "A superseded row")
+    excluded.append(superseded)
+    async with world.maker() as db:
+        db.add(
+            NeuralMemoryEdge(
+                workspace_id=ws,
+                context_id=ctx,
+                user_id=owner,
+                src_id=newer,
+                dst_id=superseded,
+                edge_type=EDGE_TYPE_SUPERSEDES,
+                origin=EDGE_ORIGIN_DECLARED,
+                weight=1.0,
+            )
+        )
+        await db.commit()
     table = {f"The user cannot eat gluten {i}": 0.95 - i * 0.01 for i in range(3)}
-    table.update(dict.fromkeys(("Pinned preference", "A time row", "A connector row"), 0.99))
+    table.update(
+        dict.fromkeys(
+            (
+                "Pinned preference",
+                "A time row",
+                "A connector row",
+                "A resource-owned row",
+                "A stored turn",
+                "A superseded row",
+            ),
+            0.99,
+        )
+    )
     judge = FakeJudge(table)
 
     with _vector_store() as store:
@@ -245,13 +295,14 @@ async def test_a_one_phase_pass_picks_up_to_the_caps(world: TurnWorld) -> None:
     blob = _blob(report)
     assert blob["skipped"] is False and blob["llm_calls"] == 1
     details = blob["details"]
-    assert details["picked"] == 2 and details["judged"] == 4
-    assert details["no_action_reasons"] == {"below_threshold": 1, "cap_rows": 1}
-    assert details["lane"]["max_rows"] == 3 and details["policy"]["pick_p"] == 0.8
-    # The size after the pass and before it, each for the same moment.
+    assert details["picked"] == 2 and details["judged"] == 5
+    assert details["no_action_reasons"] == {"below_threshold": 2, "cap_rows": 1}
+    assert details["lane"]["max_rows"] == 4 and details["policy"]["pick_p"] == 0.8
+    # The size after the pass and before it, each for the same moment (two
+    # rows a person typed fact, then two picks).
     lane = details["lane"]
-    assert (lane["rows"], lane["fact_rows"]) == (3, 3)
-    assert (lane["rows_before"], lane["fact_rows_before"]) == (1, 1)
+    assert (lane["rows"], lane["fact_rows"]) == (4, 4)
+    assert (lane["rows_before"], lane["fact_rows_before"]) == (2, 2)
 
     actions = await _actions(world, report.id)
     assert [a.action_type for a in actions] == ["lane_pick", "lane_pick"]
@@ -269,9 +320,31 @@ async def test_a_one_phase_pass_picks_up_to_the_caps(world: TurnWorld) -> None:
     assert types[low] == ("preference", 1)
     assert all(types[m][1] == 1 for m in excluded)
     ledger = await _ledger(world, ctx)
-    assert ledger == {good[0]: "picked", good[1]: "picked", good[2]: "judged", low: "judged"}
+    assert ledger == {
+        good[0]: "picked",
+        good[1]: "picked",
+        good[2]: "judged",
+        low: "judged",
+        newer: "judged",
+    }
     # The excluded rows never reached the model.
-    assert not any(s in judge.prompts[0] for s in ("Pinned", "time row", "connector", "guardrail"))
+    assert not any(
+        s in judge.prompts[0]
+        for s in (
+            "Pinned",
+            "time row",
+            "connector",
+            "guardrail",
+            "Another author",
+            "erased author",
+            "forgotten",
+            "Not embedded",
+            "resource-owned",
+            "stored turn",
+            "Already a fact",
+            "superseded",
+        )
+    )
 
     async with world.maker() as db:
         mem = await db.get(Memory, good[0])
