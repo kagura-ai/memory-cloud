@@ -5929,7 +5929,19 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    worker instance: with the switch off a context that holds no committed pick is made shared
    without taking the pick lock, so a run that still writes first picks under the switch on would
    commit them into the shared context.
-4. **Rollback.** Roll back the runs that picked rows first: a release without the lane picker
+4. **With the switch off.** What differs from the previous release while
+   `SLEEP_EXPERIMENTAL_JOBS_ENABLED` is unset and no context holds a pick:
+   - the edit paths' row lock (`update_memory` and the other edits) and `rollback_session`'s row
+     lock are `FOR NO KEY UPDATE` instead of `FOR UPDATE` (an edit never changes a memory's key);
+   - `rollback_session`'s event reads carry the lane-retype predicate (the same statements);
+   - account erasure runs four more statements (`lane_picks.erase_subject`), user deletion three;
+   - a context merge reads the ledger once, by the source context; making a context stop being
+     private (contexts `PUT`, `update_context`, a share key, a connector write target) and writing a
+     binding with a non-empty type filter read it once (`EXISTS`) and take no lock;
+   - `get_context_info` reads the ledger for a context whose stored `sleep_lane_picker` is on.
+
+   Memory create, edit, forget and recall send no new statement.
+5. **Rollback.** Roll back the runs that picked rows first: a release without the lane picker
    skips `lane_pick` actions. `alembic downgrade f88_3245_sleep_job_switches` refuses, before
    changing anything, while a revision with writer `sleep` exists; otherwise it drops the table and
    restores the previous writer CHECK.
