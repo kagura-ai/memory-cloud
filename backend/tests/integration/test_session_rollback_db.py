@@ -2122,3 +2122,68 @@ async def test_the_revert_of_a_lane_pick_is_not_a_window_write(world: World) -> 
             dry_run=True,
         )
     assert (await w.row(target))["type"] == "preference"
+
+
+async def _judged_by_an_open_run(maker: Any, world: World, memory_id: uuid.UUID) -> AsyncSession:
+    """A Sleep run's ledger row on ``memory_id``, inserted and not committed:
+    its foreign key check holds the memory row ``KEY SHARE``. The caller
+    rolls the returned session back and closes it."""
+    from models.sleep import SleepLaneDecision
+
+    run = maker()
+    run.add(
+        SleepLaneDecision(
+            memory_id=memory_id,
+            workspace_id=world.workspace_id,
+            context_id=world.context_id,
+            text_digest="d" * 32,
+            p=0.2,
+            reason="preference",
+            judged_at=utcnow(),
+            state="judged",
+        )
+    )
+    await run.flush()
+    return run
+
+
+async def test_a_running_lane_pass_does_not_hold_up_a_rollback_or_an_edit(
+    world: World, async_engine: AsyncEngine
+) -> None:
+    """A pass that judged a memory holds its row ``KEY SHARE`` (the ledger's
+    foreign key) until the run commits: the rollback's row lock (under the
+    workspace row) and an edit's row lock are ``FOR NO KEY UPDATE``, which
+    that does not block."""
+    from repositories.memory import MemoryRepository
+
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", content="before")
+    edited = await w.create(owner, None, type="preference")
+    await w.update(target, owner, "L5", content="session body")
+    await w.session.commit()
+
+    maker = _maker(async_engine)
+    run = await _judged_by_an_open_run(maker, w, target)
+    try:
+        # Before #3245's fix the row lock waited for the run's commit.
+        result = await asyncio.wait_for(
+            _rollback(w, "L5", SessionPrincipal(owner, None), dry_run=False), timeout=10
+        )
+        await w.session.commit()
+        assert result.summary["skipped_items"] == []
+        assert (await w.row(target))["content"] == "before"
+        await run.rollback()
+
+        run2 = await _judged_by_an_open_run(maker, w, edited)
+        try:
+            async with maker() as editor:
+                await editor.execute(text("SET LOCAL lock_timeout = '1s'"))
+                row = await MemoryRepository(editor).get(edited, for_update=True)
+                assert row is not None
+                await editor.rollback()
+        finally:
+            await run2.rollback()
+            await run2.close()
+    finally:
+        await run.rollback()
+        await run.close()

@@ -798,7 +798,11 @@ async def _read_batch(
     stmt = select(Memory).where(Memory.id.in_(chosen)).order_by(Memory.id)
     if lock:
         # Id order, like every multi-row lock here (backend rules, #1985).
-        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        # FOR NO KEY UPDATE: the rollback never changes a key, and the
+        # stronger FOR UPDATE would also wait on every KEY SHARE a foreign
+        # key check holds, such as a Sleep run's uncommitted ledger row on a
+        # memory it judged (#3245), while this call holds the workspace row.
+        stmt = stmt.with_for_update(key_share=True).execution_options(populate_existing=True)
     memories = {m.id: m for m in (await db.execute(stmt)).scalars()}
     # Counted after the lock, with the events below, so ``remaining`` includes
     # an event committed while the lock was awaited.

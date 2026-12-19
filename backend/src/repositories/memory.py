@@ -176,11 +176,15 @@ class MemoryRepository(BaseRepository[Memory]):
         Args:
             id: Memory UUID
             include_deleted: When True, return the row even if soft-deleted.
-            for_update: #2043 — lock the row (``SELECT ... FOR UPDATE``) until
-                the transaction ends, and overwrite an already-loaded instance
-                with the locked state (``populate_existing``). The edit paths
-                re-read their target this way after authorization, so the
-                version check and the version bump see the latest commit.
+            for_update: #2043 — lock the row (``SELECT ... FOR NO KEY
+                UPDATE``) until the transaction ends, and overwrite an
+                already-loaded instance with the locked state
+                (``populate_existing``). The edit paths re-read their target
+                this way after authorization, so the version check and the
+                version bump see the latest commit. ``NO KEY``: an edit never
+                changes the id, and ``FOR UPDATE`` would also wait on every
+                foreign key check holding the row ``KEY SHARE`` (a Sleep run's
+                uncommitted ledger or edge row, until the run commits; #3245).
 
         Returns:
             Memory or None
@@ -189,7 +193,7 @@ class MemoryRepository(BaseRepository[Memory]):
         if not include_deleted:
             stmt = stmt.where(Memory.deleted_at.is_(None))
         if for_update:
-            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+            stmt = stmt.with_for_update(key_share=True).execution_options(populate_existing=True)
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
 
