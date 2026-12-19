@@ -164,7 +164,7 @@ def _workspace(limit: int = 3) -> SimpleNamespace:
 
 
 class _Probes:
-    """The four reads ``job_states`` may make, each a recording mock."""
+    """The five reads ``job_states`` may make, each a recording mock."""
 
     def __init__(
         self,
@@ -172,11 +172,13 @@ class _Probes:
         slot: bool = False,
         managed: str | None = None,
         private: bool = True,
+        shared: bool = False,
         writable: bool | BaseException = True,
     ) -> None:
         self.slot = AsyncMock(return_value=slot)
         self.modes = AsyncMock(side_effect=lambda _db, ids: {ids[0]: managed} if managed else {})
         self.private = AsyncMock(return_value=private)
+        self.shared = AsyncMock(return_value=shared)
         self.write = AsyncMock(
             side_effect=writable if isinstance(writable, BaseException) else None,
             return_value=writable,
@@ -184,13 +186,15 @@ class _Probes:
 
     @property
     def calls(self) -> int:
-        return sum(m.await_count for m in (self.slot, self.modes, self.private, self.write))
+        probes = (self.slot, self.modes, self.private, self.shared, self.write)
+        return sum(m.await_count for m in probes)
 
     def patched(self) -> ExitStack:
         stack = ExitStack()
         stack.enter_context(patch("services.workspace_slot_gate.slot_suspended", self.slot))
         stack.enter_context(patch("services.sync_managed_guard.management_modes", self.modes))
         stack.enter_context(patch("services.turn_store.is_private_target", self.private))
+        stack.enter_context(patch("services.turn_store.has_live_share_key", self.shared))
         stack.enter_context(patch("services.supersede_acceptance.can_write_edges", self.write))
         return stack
 
@@ -283,6 +287,27 @@ async def test_not_private_applies_to_the_lane_jobs_only(deployment):
 
 
 @pytest.mark.asyncio
+async def test_a_live_share_key_is_not_private_for_the_lane_jobs(deployment):
+    """A share key reads the context, so its creator is not the one reader."""
+    deployment(True)
+    context = _context()
+    states, probes, db = await _states(
+        _config(**ALL_ON), context=context, probes=_Probes(shared=True)
+    )
+    assert states == _expect("not_private", "not_private", "on")
+    probes.shared.assert_awaited_once_with(db, context.id)
+    probes.write.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_shared_context_never_reads_the_share_keys(deployment):
+    deployment(True)
+    states, probes, _ = await _states(_config(**ALL_ON), probes=_Probes(private=False))
+    assert states == _expect("not_private", "not_private", "on")
+    probes.shared.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "writable", [False, WorkspaceSlotSuspendedError("suspended")], ids=["no-write", "slot-raised"]
 )
@@ -307,6 +332,7 @@ async def test_on_with_one_read_of_each_lane_check(deployment):
     states, probes, _ = await _states(_config(**ALL_ON))
     assert states == _expect("on", "on", "on")
     assert probes.private.await_count == 1
+    assert probes.shared.await_count == 1
     assert probes.write.await_count == 1
 
 
@@ -316,6 +342,7 @@ async def test_bundles_alone_never_read_the_lane_checks(deployment):
     states, probes, _ = await _states(_config(bundles="qa", lane=False))
     assert states == _expect("off", "off", "on")
     probes.private.assert_not_awaited()
+    probes.shared.assert_not_awaited()
     probes.write.assert_not_awaited()
 
 

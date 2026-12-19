@@ -289,6 +289,8 @@ STORED: dict[str, tuple[str, str, str, str | None, str | None, dict[str, Any]]] 
             "workspace_id": "5d5b1c50-4c6b-4f0e-8a41-3f0f6a7f3c02",
             "context_id": "1b2c3d4e-0000-4000-8000-000000000042",
             "report_id": "7e6d5c4b-0000-4000-8000-000000000011",
+            # #3245: a one-phase run's list reads back as stored.
+            "phases": ["dedup_merge", "importance_reeval"],
         },
     ),
     "sleep_merge_undo": (

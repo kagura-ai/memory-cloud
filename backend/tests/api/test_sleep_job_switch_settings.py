@@ -3,8 +3,9 @@
 The REST field of a switch arrives with its job; until then the gate covers
 the switches dormantly. These tests carry them on a subclass of the update
 model, which is how a job's change will add them: an editor's change is
-refused, the stored value is dropped, an agent-bound credential cannot change
-a switch, and a real change is named for the operation history. The history
+refused, the stored value is dropped, only the person's own credential (not
+an agent-bound, delegated or connector key) changes a switch, and a real
+change is named for the operation history. The history
 vocabulary and its labels in both web catalogues are pinned here too.
 """
 
@@ -58,10 +59,32 @@ async def _gate(update, *, current, owner: bool):
 @pytest.fixture(autouse=True)
 def _no_agent():
     from auth.agent_scope import set_agent_scope
+    from auth.credential_delegation import set_credential_connector, set_credential_delegated
 
     set_agent_scope(None)
     yield
     set_agent_scope(None)
+    set_credential_delegated(False)
+    set_credential_connector(False)
+
+
+def _connector_key(monkeypatch) -> None:
+    """A connector's shared key on a route ``CONNECTOR_KEY_SCOPE=log`` lets it reach."""
+    from auth.credential_delegation import set_credential_connector_from_verified
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "connector_key_scope", "log")
+    set_credential_connector_from_verified(SimpleNamespace(connector_scoped=True))
+
+
+def _delegated_key(monkeypatch) -> None:
+    """A key a workspace owner issued for the holder."""
+    from auth.credential_delegation import set_credential_delegated_from_verified
+
+    set_credential_delegated_from_verified(SimpleNamespace(issued_by_user_id="ws-owner"))
+
+
+_NOT_OWN = {"connector": _connector_key, "delegated": _delegated_key}
 
 
 def test_the_gate_names_the_caps_and_the_switches():
@@ -155,7 +178,7 @@ async def test_an_agent_bound_credential_cannot_change_a_switch(owner):
             _WithSwitches(**_BASE, sleep_lane_questions=True), current=_switches(), owner=owner
         )
     assert exc.value.error_code == "AUTH-101"
-    assert exc.value.reason == "sleep_jobs_agent_credential"
+    assert exc.value.reason == "own_credential_required"
 
 
 @pytest.mark.asyncio
@@ -168,6 +191,41 @@ async def test_an_agent_bound_owner_may_still_change_a_cap_or_send_a_stored_swit
     out, perms = await _gate(update, current=_switches(picker=True), owner=True)
     perms.check_context_owner.assert_awaited_once()
     assert lane_settings_changed(out) == ["user_facts_lane_rows"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", sorted(_NOT_OWN))
+@pytest.mark.parametrize("owner", [True, False], ids=["owner", "editor"])
+async def test_a_connector_or_delegated_key_cannot_change_a_switch(monkeypatch, credential, owner):
+    """The read rule of the jobs' output (``own_credential``) governs the change too."""
+    _NOT_OWN[credential](monkeypatch)
+    with pytest.raises(AuthorizationError) as exc:
+        await _gate(
+            _WithSwitches(**_BASE, sleep_topic_bundles="qa"), current=_switches(), owner=owner
+        )
+    assert exc.value.status_code == 403
+    assert exc.value.error_code == "AUTH-101"
+    assert exc.value.reason == "own_credential_required"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", sorted(_NOT_OWN))
+async def test_a_connector_or_delegated_key_may_send_the_stored_switch_or_change_a_cap(
+    monkeypatch, credential
+):
+    """Sending the stored value is no change; a cap keeps the owner rule alone."""
+    _NOT_OWN[credential](monkeypatch)
+    update = _WithSwitches(
+        **_BASE, user_facts_lane_rows=5, sleep_lane_picker=True, sleep_topic_bundles="off"
+    )
+    out, perms = await _gate(update, current=_switches(picker=True), owner=True)
+    perms.check_context_owner.assert_awaited_once()
+    assert lane_settings_changed(out) == ["user_facts_lane_rows"]
+
+    stored_only = _WithSwitches(**_BASE, sleep_lane_picker=True)
+    out, perms = await _gate(stored_only, current=_switches(picker=True), owner=False)
+    perms.check_context_owner.assert_not_awaited()
+    assert lane_settings_changed(out) == []
 
 
 @pytest.mark.asyncio

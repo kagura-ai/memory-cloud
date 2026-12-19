@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import secrets
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
@@ -28,11 +29,13 @@ from sqlalchemy.dialects import postgresql
 
 from api.main import app
 from api.routes import admin_sleep
+from api.routes.admin_audit_logs import audit_metadata_of
 from auth.dependencies import get_current_user_optional, require_admin
 from auth.system_admin_mode import build_operator_principal
 from config.settings import get_settings
 from db.base import get_db
 from models.auth import AuditLog
+from services.audit_envelope import audit_log_event
 from services.sleep.undo import UndoMergeError
 
 TARGET = "target-user-1"
@@ -637,6 +640,23 @@ class TestGate:
         stub.assert_awaited_once_with(mock_db, 9, acting_user_id=ADMIN_SESSION["user_id"])
 
 
+def _stored_row(audit: AuditLog) -> SimpleNamespace:
+    """The written row as the export reads it back (id and time as stored)."""
+    return SimpleNamespace(
+        id=1,
+        created_at=datetime(2026, 12, 1, 9, 30),
+        user_id=audit.user_id,
+        user_email=audit.user_email,
+        action=audit.action,
+        resource=audit.resource,
+        old_value_hash=None,
+        new_value_hash=None,
+        user_metadata=audit.user_metadata,
+        ip_address=None,
+        user_agent=None,
+    )
+
+
 class TestRunForTargetUserPhases3245:
     """#3245: ``phases`` on the target-user trigger: the batch runs only the
     named phases, and the audit row records them in run order."""
@@ -671,6 +691,12 @@ class TestRunForTargetUserPhases3245:
             # Once each, in run order.
             "phases": ["dedup_merge", "importance_reeval"],
         }
+        # The row reads back with the list, through the admin read and the
+        # export envelope alike.
+        assert audit_metadata_of(audit.action, audit.user_metadata) == audit.user_metadata
+        event = audit_log_event(_stored_row(audit))
+        assert event["details"]["phases"] == ["dedup_merge", "importance_reeval"]
+        assert event["details"]["report_id"] == str(report["id"])
 
     def test_null_phases_is_a_run_of_every_phase(self, client, events, scheduled, created):
         mock_db, workspace_id, context_id = _run_db(events)
@@ -685,6 +711,10 @@ class TestRunForTargetUserPhases3245:
         )
         [audit] = [e[1] for e in events if isinstance(e, tuple)]
         assert "phases" not in audit.user_metadata
+        # A full run reads back without the key.
+        answered = audit_metadata_of(audit.action, audit.user_metadata)
+        assert answered == audit.user_metadata and "phases" not in answered
+        assert "phases" not in audit_log_event(_stored_row(audit))["details"]
 
     @pytest.mark.parametrize(
         "phases",
