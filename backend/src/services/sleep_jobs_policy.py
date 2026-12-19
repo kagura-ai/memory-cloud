@@ -203,14 +203,11 @@ async def _sleep_reaches_the_phases(db: Any, context: Any, workspace: Any) -> bo
 async def _lane_job_state(db: Any, context: Any, search_config: object) -> str:
     """The state of a lane job in a context Sleep reaches."""
     from services.supersede_acceptance import can_write_edges
-    from services.turn_store import has_live_share_key, is_private_target
     from utils.exceptions import WorkspaceSlotSuspendedError
 
     if getattr(search_config, "user_facts_lane", None) is not True:
         return STATE_LANE_OFF
-    # A share key reads the context (``POST /api/v1/share/recall``), so its
-    # creator is not the one reader: the stored-turn rule pairs the two too.
-    if not await is_private_target(db, context) or await has_live_share_key(db, context.id):
+    if not await lane_private(db, context):
         return STATE_NOT_PRIVATE
     with _as_the_run():
         try:
@@ -223,6 +220,24 @@ async def _lane_job_state(db: Any, context: Any, search_config: object) -> str:
         except WorkspaceSlotSuspendedError:
             writable = False
     return STATE_ON if writable else STATE_NOT_WRITABLE
+
+
+async def lane_private(db: Any, context: Any) -> bool:
+    """Whether the lane jobs may write in ``context``: its creator is the one
+    reader.
+
+    The context is private to its creator (``turn_store.is_private_target``)
+    and no live share key reads it (``turn_store.has_live_share_key``:
+    unrevoked and unexpired; a share key reads the context through
+    ``POST /api/v1/share/recall``), the rule of stored turns. One rule for
+    :func:`job_states` and the ``lane_select`` phase (its preflight, its
+    re-read under the pick lock and the undo of an eviction), so the state a
+    person reads and what a run does agree. A revoked or expired key does
+    not count.
+    """
+    from services.turn_store import has_live_share_key, is_private_target
+
+    return await is_private_target(db, context) and not await has_live_share_key(db, context.id)
 
 
 @contextmanager

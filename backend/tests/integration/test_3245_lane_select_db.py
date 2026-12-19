@@ -19,6 +19,9 @@ keyed by the summary. The vector store is a recorder.
    ``fact``: nothing is picked (``binding_type_filter``) and an existing
    pick is evicted (``binding_filter``).
 5. The listing: off (no switch, no ledger rows) the phase is not listed.
+6. A live share key: a pass makes no model call and no pick and evicts the
+   picks (``not_private``), also when the key is minted while the judge
+   runs; a revoked or expired key does not count.
 
 Not executed in the local unit run — needs the DB container.
 """
@@ -573,7 +576,7 @@ async def test_the_safety_net_puts_back_a_forgotten_pick_and_keeps_a_persons_no(
 
 
 async def _make_shared(world: TurnWorld, ctx: UUID) -> None:
-    """The privacy transition as the five sites run it: the context leaves
+    """The privacy transition as the six sites run it: the context leaves
     private and ``lane_picks.withdraw`` runs in that transaction."""
     from models.auth import Context
     from services import lane_picks
@@ -604,6 +607,124 @@ async def test_a_context_made_shared_while_the_judge_ran_gets_no_pick(world: Tur
     assert (await _ledger(world, ctx))[mem] == "judged"
     assert _blob(report)["details"]["no_action_reasons"] == {"not_private": 1}
     assert store.await_count == 0
+
+
+async def _share_key(world: TurnWorld, ctx: UUID, owner: str, **fields: Any) -> UUID:
+    """A share key row bound to ``ctx`` (live unless ``fields`` say otherwise),
+    written directly: the route's withdrawal is not run, so the phase's own
+    check is what is tested."""
+    from datetime import timedelta
+
+    from models.auth import ShareKey
+
+    async with world.maker() as db:
+        key = ShareKey(
+            key_hash=uuid4().hex + uuid4().hex,
+            key_prefix="sk_test",
+            name=f"k-{uuid4().hex[:6]}",
+            user_id=owner,
+            context_id=ctx,
+            **{"expires_at": _now() + timedelta(days=7), **fields},
+        )
+        db.add(key)
+        await db.commit()
+        return key.id
+
+
+async def test_a_live_share_key_picks_nothing_and_evicts_the_picks(world: TurnWorld) -> None:
+    """A live share key's holder reads the context: a pass there makes no
+    model call and no pick, and takes the existing picks back
+    (``not_private``). Revoking the key restores nothing by itself; the next
+    pass may pick again (a withdrawn row only once its text changes)."""
+    from models.auth import ShareKey
+
+    owner, ws, ctx = await _setup(world, rows=3)
+    first = await _row(world, ctx, "The user is allergic to cats")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"The user is allergic to cats": 0.95}))
+    assert (await _types(world, [first]))[first] == ("fact", 2)
+
+    key = await _share_key(world, ctx, owner)
+    fresh = await _row(world, ctx, "The user works from home")
+    judge = FakeJudge({"The user works from home": 0.95, "The user is allergic to cats": 0.95})
+    with _vector_store() as store:
+        report = await _run(world, owner, ws, ctx, judge)
+
+    assert judge.prompts == []
+    actions = await _actions(world, report.id)
+    assert [(a.action_type, a.memory_id, a.details.get("cause")) for a in actions] == [
+        ("lane_evict", first, "not_private")
+    ]
+    assert await _types(world, [first, fresh]) == {
+        first: ("preference", 3),
+        fresh: ("preference", 1),
+    }
+    assert await _ledger(world, ctx) == {first: "withdrawn"}
+    assert {c.kwargs["memory_id"] for c in store.await_args_list} == {first}
+    # The lane was not measured where it may not run.
+    assert _blob(report)["details"]["lane"] is None
+
+    # The key revoked: nothing comes back by itself, the next pass picks the
+    # fresh row and leaves the withdrawn one (same text) alone.
+    await world.execute(update(ShareKey).where(ShareKey.id == key).values(revoked_at=_now()))
+    assert await _types(world, [first]) == {first: ("preference", 3)}
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, judge)
+    assert [(a.action_type, a.memory_id) for a in await _actions(world, report.id)] == [
+        ("lane_pick", fresh)
+    ]
+    assert await _types(world, [first, fresh]) == {first: ("preference", 3), fresh: ("fact", 2)}
+
+
+async def test_a_share_key_minted_while_the_judge_ran_gets_no_pick(world: TurnWorld) -> None:
+    """The key commits during the judge call (the route's withdrawal found
+    nothing yet): the run reads the state again under the pick lock and
+    writes no pick."""
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Judged while a key was minted")
+
+    class _MintingJudge(FakeJudge):
+        async def complete_json(self, **kw: Any) -> LLMResponse:
+            await _share_key(world, ctx, owner)
+            return await super().complete_json(**kw)
+
+    with _vector_store() as store:
+        report = await _run(
+            world, owner, ws, ctx, _MintingJudge({"Judged while a key was minted": 0.95})
+        )
+    assert await _actions(world, report.id) == []
+    assert (await _types(world, [mem]))[mem] == ("preference", 1)
+    assert (await _ledger(world, ctx))[mem] == "judged"
+    assert _blob(report)["details"]["no_action_reasons"] == {"not_private": 1}
+    assert store.await_count == 0
+
+
+async def test_a_revoked_or_expired_share_key_does_not_block_a_pick(world: TurnWorld) -> None:
+    from datetime import timedelta
+
+    from models.auth import Context, Workspace
+    from models.config import ContextSearchConfig
+    from services import sleep_jobs_policy
+
+    owner, ws, ctx = await _setup(world)
+    await _share_key(world, ctx, owner, revoked_at=_now())
+    await _share_key(world, ctx, owner, expires_at=_now() - timedelta(minutes=1))
+    mem = await _row(world, ctx, "The user is a vegetarian")
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({"The user is a vegetarian": 0.95}))
+    assert [(a.action_type, a.memory_id) for a in await _actions(world, report.id)] == [
+        ("lane_pick", mem)
+    ]
+    assert (await _types(world, [mem]))[mem] == ("fact", 2)
+    # The state a person reads agrees with the run.
+    async with world.maker() as db:
+        context = await db.get(Context, ctx)
+        workspace = await db.get(Workspace, ws)
+        config = await db.scalar(
+            select(ContextSearchConfig).where(ContextSearchConfig.context_id == ctx)
+        )
+        states = await sleep_jobs_policy.job_states(db, context, workspace, config)
+    assert states[sleep_jobs_policy.SLEEP_LANE_PICKER] == sleep_jobs_policy.STATE_ON
 
 
 async def test_a_withdrawal_waits_for_a_run_that_picked_and_takes_its_picks(

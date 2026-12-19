@@ -394,7 +394,9 @@ async def withdraw(
 
     Called right after ``turn_store.refuse_if_turns`` where a context stops
     being private to its creator, in that transaction (``cause``
-    ``not_private``), and by the revert route (``user_id``: the caller's own
+    ``not_private``; share-key creation included: a live share key's holder
+    reads the context, ``sleep_jobs_policy.lane_private``), and by the
+    revert route (``user_id``: the caller's own
     memories only). Works without the deployment switch: picks made while it
     was on must still be withdrawn. The pick lock and one indexed read of
     the ledger when it holds nothing for the context.

@@ -3,7 +3,8 @@
 The binding rule, the Sleep-managed predicate, the pick guard's conditions
 and the structural pairing: every place a context stops being a private
 target (a ``turn_store.refuse_if_turns`` call) withdraws Sleep's picks in the
-same function, except the allowlisted share-key and merge sites.
+same function, except the allowlisted merge site. Share-key creation is one
+of them: a live share key's holder reads the context.
 """
 
 from __future__ import annotations
@@ -20,10 +21,6 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 
 # The refuse_if_turns callers that need no withdrawal, with the reason.
 _NO_WITHDRAWAL = {
-    # Share-key creation: share-key recall does not run the lane and the
-    # context stays a private target, so withdrawn picks would be lost for
-    # nothing (withdrawn rows are not picked again).
-    ("api/routes/share_keys.py", "create_share_key"),
     # The merge guard: ``ContextService.merge_contexts`` copies a
     # Sleep-typed row with its old type (``lane_picks.managed_prior_types``).
     ("services/turn_store.py", "refuse_merge_if_turns"),
@@ -139,6 +136,8 @@ def test_every_privacy_exit_withdraws_the_picks() -> None:
             if not any(_is_withdraw(c) for c in calls):
                 missing.append(key)
     assert missing == []
-    # Five sites withdraw; the allowlist names real callers.
+    # Six sites withdraw, share-key creation among them; the allowlist names
+    # real callers.
     assert _NO_WITHDRAWAL <= found
-    assert len(found - _NO_WITHDRAWAL) == 5, sorted(found)
+    assert ("api/routes/share_keys.py", "create_share_key") in found - _NO_WITHDRAWAL
+    assert len(found - _NO_WITHDRAWAL) == 6, sorted(found)

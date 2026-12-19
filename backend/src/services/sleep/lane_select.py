@@ -26,15 +26,18 @@ D. when every judge call of the run so far raised, nothing is written: the
 E. write: each change in a savepoint of its own, with a guarded statement that
    repeats what it was planned on (``services.lane_picks``). Before the first
    pick the run holds the context's pick lock (``lane_picks.hold_pick_writes``)
-   and reads again that the context is still private to the run's user with
-   the lane on (:func:`still_lane_ready`): a context made shared while the
-   judge calls ran gets no pick (``not_private``), and a withdrawal that
-   starts after the lock waits for this run's commit and takes the picks
-   back (``lock_busy`` when a withdrawal holds the lock).
+   and reads again that the context is still private to the run's user, with
+   no live share key and the lane on (:func:`still_lane_ready`): a context
+   made shared (or given a share key) while the judge calls ran gets no pick
+   (``not_private``), and a withdrawal that starts after the lock waits for
+   this run's commit and takes the picks back (``lock_busy`` when a
+   withdrawal holds the lock).
 
 Runs for the creator of a private context only (``not_owner``): in a private
-context nobody else reads another author's rows. A pick never changes what a
-bound agent may read (``lane_picks.binding_conflict``).
+context nobody else reads another author's rows. A live share key makes the
+context not private here (``sleep_jobs_policy.lane_private``): its holder
+reads the context. A pick never changes what a bound agent may read
+(``lane_picks.binding_conflict``).
 """
 
 from __future__ import annotations
@@ -136,7 +139,8 @@ class Preflight:
 
     @property
     def lane_ready(self) -> bool:
-        """The context can carry picks: private to its creator, the lane on."""
+        """The context can carry picks: private to its creator with no live
+        share key (``sleep_jobs_policy.lane_private``), the lane on."""
         return self.private and self.lane_on
 
     @property
@@ -203,12 +207,13 @@ async def preflight(
     """Read what the phase needs to know before the run's budget plan.
 
     The context row, the search config (both held by the orchestrator), then
-    at most: the private-target check, the bindings' type filters, the write
+    at most: the privacy check (``sleep_jobs_policy.lane_private``), the
+    bindings' type filters, the write
     probe, the lane size and one ``EXISTS`` for a candidate; each only when
     the earlier ones leave work to do.
     """
     from models.auth import Context
-    from services.turn_store import is_private_target
+    from services.sleep_jobs_policy import lane_private
     from services.user_facts_lane import USER_FACTS_ROWS, stored_lane_caps
 
     pf = Preflight(
@@ -226,7 +231,7 @@ async def preflight(
     pf.owner = context.created_by == user_id
     if not pf.lane_on:
         return pf
-    pf.private = await is_private_target(db, context)
+    pf.private = await lane_private(db, context)
     if not pf.private or not pf.owner:
         return pf
     pf.filters = await lane_picks.binding_type_filters(db, context_id)
@@ -251,7 +256,8 @@ async def preflight(
 
 async def still_lane_ready(db: AsyncSession, *, user_id: str, context_id: UUID) -> bool:
     """Whether the context is, as committed now, live, created by ``user_id``,
-    private to them (``turn_store.is_private_target``) with the lane on.
+    private to them with no live share key (``sleep_jobs_policy.lane_private``)
+    and the lane on.
 
     Read again under the pick lock right before a write that makes a row
     ``fact`` (the preflight read is minutes old by then): fresh statements,
@@ -259,7 +265,7 @@ async def still_lane_ready(db: AsyncSession, *, user_id: str, context_id: UUID) 
     """
     from models.auth import Context
     from models.config import ContextSearchConfig
-    from services.turn_store import is_private_target
+    from services.sleep_jobs_policy import lane_private
 
     context = (
         await db.execute(
@@ -275,7 +281,7 @@ async def still_lane_ready(db: AsyncSession, *, user_id: str, context_id: UUID) 
             ContextSearchConfig.context_id == context_id
         )
     )
-    return lane_on is True and await is_private_target(db, context)
+    return lane_on is True and await lane_private(db, context)
 
 
 async def _creator_can_write(db: AsyncSession, context: Any) -> bool:
@@ -402,12 +408,12 @@ def plan_reconcile(
 ) -> Plan:
     """Reconcile the ledger with the rows as they are now (no model call).
 
-    * the context left private, or the lane is off: every Sleep-managed row
-      still ``fact`` is evicted (``not_private``, ``withdrawn``), a forgotten
-      one included (a restore would bring Sleep's ``fact`` back); one the
-      person retyped since is ``declined`` (via ``edit``), as
-      ``lane_picks.withdraw`` records it; open questions are withdrawn;
-      nothing else;
+    * the context left private (a live share key included), or the lane is
+      off: every Sleep-managed row still ``fact`` is evicted (``not_private``,
+      ``withdrawn``), a forgotten one included (a restore would bring
+      Sleep's ``fact`` back); one the person retyped since is ``declined``
+      (via ``edit``), as ``lane_picks.withdraw`` records it; open questions
+      are withdrawn; nothing else;
     * a pick or a yes whose live row is no longer ``fact``: the person
       retyped it (``declined``, via ``edit``): never picked again;
     * an open question whose row is now ``fact``: the person typed it

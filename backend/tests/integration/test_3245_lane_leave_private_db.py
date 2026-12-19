@@ -5,10 +5,12 @@
    transaction (version + 1, a ``sleep`` revision, the row re-queued for
    embedding, the ledger row ``withdrawn``); a pick the person confirmed in
    the web UI stays ``fact``. A context made a connector's write target does
-   the same. Creating a share key withdraws nothing.
+   the same, and so does creating a share key (its holder reads the
+   context).
 2. After the change, another member's recall has none of the withdrawn rows
    under ``user_facts`` (the stale vector payload still says ``fact``; the
-   lane's Postgres check drops them).
+   lane's Postgres check drops them), and neither has the share key's
+   recall.
 3. ``merge_contexts`` copies a Sleep-picked row with its old type, as
    ``pending``; a row a person typed ``fact`` is copied as ``fact``.
 
@@ -237,13 +239,51 @@ async def test_a_connector_target_withdraws_the_picks(world: TurnWorld) -> None:
     assert await _state(world, picked) == ("preference", 3, "pending", "withdrawn")
 
 
-async def test_a_share_key_withdraws_nothing(world: TurnWorld) -> None:
+async def test_a_share_key_withdraws_the_picks(world: TurnWorld) -> None:
+    """A share key's holder reads the context (``POST /api/v1/share/recall``):
+    minting one takes Sleep's picks back in that transaction, like making the
+    context shared, and the holder's recall shows none of them as a fact."""
+    from repositories.config_repository import ContextSearchConfigRepository
+    from tests.integration.test_3014_user_facts_lane_db import _patched, _Search
+
     owner, _ws, ctx = await _setup(world)
+    async with world.maker() as db:
+        config = await ContextSearchConfigRepository(db).create_or_get(ctx)
+        config.user_facts_lane = True
+        await db.commit()
     picked = await _picked(world, ctx, summary="The user prefers tea")
+    relayed = await _picked(
+        world, ctx, summary="The user walks to work", state="confirmed", via="rest"
+    )
+    firm = await _picked(world, ctx, summary="The user is diabetic", state="confirmed", via="web")
+
     async with _client(world, _principal(owner)) as c:
         r = await c.post("/api/v1/config/share-keys", json={"name": "k", "context_id": str(ctx)})
-    assert r.status_code == 201, r.text
-    assert await _state(world, picked) == ("fact", 2, "success", "picked")
+        assert r.status_code == 201, r.text
+        plaintext = r.json()["share_key"]
+
+        for mem in (picked, relayed):
+            assert await _state(world, mem) == ("preference", 3, "pending", "withdrawn")
+            revisions = await _sleep_revisions(world, mem)
+            assert [rev["version"] for rev in revisions] == [2, 3]
+            assert revisions[1]["prior"] == {"type": "fact"}
+        # A firm yes is the person's own: it stays.
+        assert await _state(world, firm) == ("fact", 2, "success", "confirmed")
+
+        # The stale payload still says fact: the vector search returns the
+        # rows to the share key's recall, which reads their type from Postgres.
+        search = _Search(main=[picked, relayed], lane=[picked, relayed])
+        with _patched(search):
+            r = await c.post(
+                "/api/v1/share/recall",
+                json={"query": "what does the user drink"},
+                headers={"Authorization": f"Bearer {plaintext}"},
+            )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert not body.get("user_facts")
+    types = {row["memory_id"]: row["type"] for row in body["results"]}
+    assert types == {str(picked): "preference", str(relayed): "preference"}
 
 
 async def test_another_member_recall_has_no_withdrawn_row(world: TurnWorld) -> None:
