@@ -418,3 +418,78 @@ def _now():
     from utils.datetime import utcnow
 
     return utcnow()
+
+
+async def _rollback(world: TurnWorld, owner: str, report_id: UUID) -> dict[str, Any]:
+    import json
+
+    from mcp_server.tools.sleep import handle_rollback_sleep_run
+
+    async with world.maker() as db:
+
+        async def _get_db():
+            yield db
+
+        with (
+            patch("db.base.get_db", new=_get_db),
+            patch("mcp_server.tools.sleep._log_tool_usage", new=AsyncMock()),
+            _vector_store(),
+        ):
+            response = await handle_rollback_sleep_run({"report_id": str(report_id)}, owner, None)
+    return json.loads(response[0].text)
+
+
+async def test_rollback_restores_the_picks_and_withdraws_them(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world, rows=3)
+    rows = [await _row(world, ctx, f"Rolled back pick {i}") for i in range(2)]
+    judge = FakeJudge({f"Rolled back pick {i}": 0.9 for i in range(2)})
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, judge)
+    # A person retyped one of them since: that one is theirs.
+    await world.execute(update(Memory).where(Memory.id == rows[1]).values(type="note", version=3))
+
+    data = await _rollback(world, owner, report.id)
+
+    assert data["status"] == "rolled_back", data
+    summary = data["rollback_summary"]
+    assert (summary["lane_picks_reversed"], summary["lane_picks_kept"]) == (1, 1)
+    assert "lane_evictions_reversed" not in summary
+    types = await _types(world, rows)
+    assert types[rows[0]] == ("preference", 3) and types[rows[1]] == ("note", 3)
+    ledger = await _ledger(world, ctx)
+    assert ledger[rows[0]] == "withdrawn" and ledger[rows[1]] == "picked"
+    # A withdrawn row is not picked again while its text is the same.
+    with _vector_store():
+        again = await _run(world, owner, ws, ctx, judge)
+    assert [a.memory_id for a in await _actions(world, again.id)] == []
+    assert (await _ledger(world, ctx))[rows[0]] == "withdrawn"
+
+
+async def test_rollback_reverses_an_over_cap_eviction_only_with_room(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world, rows=1)
+    picked = await _row(world, ctx, "Evicted pick")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Evicted pick": 0.9}))
+    person = await _row(world, ctx, "A fact a person typed", type="fact")
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({}))
+    (evict,) = await _actions(world, report.id)
+    assert (evict.action_type, evict.details["cause"]) == ("lane_evict", "over_cap")
+
+    # The person's row still fills the cap: the eviction stands.
+    data = await _rollback(world, owner, report.id)
+    assert data["rollback_summary"]["lane_evictions_kept"] == 1
+    assert (await _types(world, [picked]))[picked][0] == "preference"
+
+    # Room again (the person retyped their row): a rollback of that run now
+    # puts the pick back (the report is made rollbackable again here).
+    await world.execute(update(Memory).where(Memory.id == person).values(type="note"))
+    async with world.maker() as db:
+        await db.execute(
+            update(SleepReport).where(SleepReport.id == report.id).values(status="completed")
+        )
+        await db.commit()
+    data = await _rollback(world, owner, report.id)
+    assert data["rollback_summary"]["lane_evictions_reversed"] == 1
+    assert (await _types(world, [picked]))[picked] == ("fact", 4)
+    assert (await _ledger(world, ctx))[picked] == "picked"

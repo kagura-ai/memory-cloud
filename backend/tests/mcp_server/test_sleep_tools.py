@@ -1591,3 +1591,79 @@ def test_apply_supersede_actions_reach_their_undoer():
     from services.sleep.supersede_apply import undo_apply_supersede
 
     assert _UNDO_HANDLERS["apply_supersede"] is undo_apply_supersede
+
+
+# --- #3245: the lane picker's actions ---------------------------------------
+
+
+def _lane_ctx():
+    from mcp_server.tools.sleep import _RollbackCtx
+
+    return _RollbackCtx(
+        user_id="u1",
+        ws_id="",
+        ctx_id_str=str(uuid4()),
+        collection_name="c",
+        embedding_svc=None,
+        memory_cache={},
+        edge_repo=None,
+    )
+
+
+def test_the_lane_actions_dispatch_to_their_handlers() -> None:
+    from mcp_server.tools.sleep import (
+        _UNDO_HANDLERS,
+        NOT_UNDONE_ACTION_TYPES,
+        _undo_lane_evict,
+        _undo_lane_pick,
+    )
+
+    assert _UNDO_HANDLERS["lane_pick"] is _undo_lane_pick
+    assert _UNDO_HANDLERS["lane_evict"] is _undo_lane_evict
+    assert NOT_UNDONE_ACTION_TYPES == {"purge", "undo_merge"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["text_changed", "binding_filter", "not_private", None])
+async def test_only_an_over_cap_eviction_is_reversed(cause) -> None:
+    """Any other cause is kept without a read: putting the row back would
+    deliver it where it must not be, or restore a judgement about other text."""
+    from mcp_server.tools.sleep import _undo_lane_evict
+
+    db = MagicMock()
+    db.execute = AsyncMock()
+    db.scalar = AsyncMock()
+    action = MagicMock(
+        memory_id=uuid4(),
+        report_id=uuid4(),
+        details={
+            "decision_id": str(uuid4()),
+            "restored_type": "preference",
+            "cause": cause,
+            "version_from": 2,
+            "version_to": 3,
+        },
+    )
+    summary: dict = {"errors": []}
+    await _undo_lane_evict(db, action, _lane_ctx(), summary)
+    assert summary == {"errors": [], "lane_evictions_kept": 1}
+    db.execute.assert_not_awaited()
+    db.scalar.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_pick_no_longer_held_is_kept() -> None:
+    from mcp_server.tools.sleep import _undo_lane_pick
+
+    db = MagicMock()
+    db.scalar = AsyncMock(return_value=None)
+    db.execute = AsyncMock()
+    action = MagicMock(
+        memory_id=uuid4(),
+        report_id=uuid4(),
+        details={"decision_id": str(uuid4()), "old_type": "preference"},
+    )
+    summary: dict = {"errors": []}
+    await _undo_lane_pick(db, action, _lane_ctx(), summary)
+    assert summary == {"errors": [], "lane_picks_kept": 1}
+    db.execute.assert_not_awaited()

@@ -799,10 +799,197 @@ async def _undo_archive(db: Any, action: Any, ctx: _RollbackCtx, summary: dict[s
     )
 
 
+async def _sync_lane_type(
+    db: Any, memory_id: UUID, new_type: str, ctx: _RollbackCtx, summary: dict[str, Any]
+) -> None:
+    """Patch a retyped row's vector payload (#3245); never fails the undo.
+
+    A failed patch leaves the payload until the row's next re-embed; the lane
+    reads the type from Postgres (``user_facts_lane.row_in_lane``), so a stale
+    ``fact`` never delivers a row that is not ``fact``.
+    """
+    from db.qdrant import update_memory_payload_in_qdrant
+    from services.content_chunk_writer import chunk_cascade_needed
+
+    try:
+        await update_memory_payload_in_qdrant(
+            memory_id=memory_id,
+            payload_updates={"type": new_type},
+            collection_name=ctx.collection_name,
+            cascade_chunks=(
+                await chunk_cascade_needed(db, UUID(ctx.ctx_id_str)) if ctx.ctx_id_str else True
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 — Postgres holds the type
+        logger.warning(
+            "lane_rollback_payload_failed",
+            memory_id=str(memory_id),
+            error_type=type(exc).__name__,
+        )
+
+
+def _bump(summary: dict[str, Any], key: str) -> None:
+    """Add a counter only when it is used, so older runs keep their shape."""
+    summary[key] = summary.get(key, 0) + 1
+
+
+async def _undo_lane_pick(db: Any, action: Any, ctx: _RollbackCtx, summary: dict[str, Any]) -> None:
+    """#3245: give a row Sleep picked for the user facts lane its old type back.
+
+    Only while the ledger row is still ``picked`` by this run and the memory
+    is the caller's, live and still ``fact``; the ledger row becomes
+    ``withdrawn`` (not picked again until its text changes). Otherwise the
+    pick is kept (a person's answer or edit since stands): ``lane_picks_kept``.
+    """
+    from sqlalchemy import update
+
+    from models.sleep import SleepLaneDecision
+    from services import lane_picks
+
+    details = action.details or {}
+    old_type = details.get("old_type")
+    decision_id = details.get("decision_id")
+    if not (action.memory_id and isinstance(old_type, str) and decision_id):
+        return
+    held = await db.scalar(
+        select(SleepLaneDecision.id)
+        .where(
+            SleepLaneDecision.id == UUID(str(decision_id)),
+            SleepLaneDecision.memory_id == action.memory_id,
+            SleepLaneDecision.state == lane_picks.STATE_PICKED,
+            SleepLaneDecision.applied_report_id == action.report_id,
+        )
+        .with_for_update()
+    )
+    restored = None
+    if held is not None:
+        restored = await lane_picks.put_back(
+            db,
+            memory_id=action.memory_id,
+            prior_type=old_type,
+            user_id=ctx.user_id,
+            report_id=action.report_id,
+        )
+    if restored is None:
+        # A pick taken back since, answered, or a row a person retyped (the
+        # next pass records that as declined) stands.
+        _bump(summary, "lane_picks_kept")
+        return
+    await db.execute(
+        update(SleepLaneDecision)
+        .where(SleepLaneDecision.id == held)
+        .values(state=lane_picks.STATE_WITHDRAWN, updated_at=func.now())
+    )
+    await _sync_lane_type(db, action.memory_id, old_type, ctx, summary)
+    _bump(summary, "lane_picks_reversed")
+
+
+async def _undo_lane_evict(
+    db: Any, action: Any, ctx: _RollbackCtx, summary: dict[str, Any]
+) -> None:
+    """#3245: put back a pick the run evicted because the lane was over its caps.
+
+    Only an ``over_cap`` eviction, only while the row is at the version the
+    eviction left, the context is still private to its creator with the lane
+    on, no binding's type filter answers differently and the lane has room
+    under its caps; the row is retyped to ``fact`` again and its ledger row is
+    ``picked``. Any other cause (the text changed, a binding, the context left
+    private) is kept: putting the row back would deliver it where it must not
+    be, or restore a judgement about other text. ``lane_evictions_kept``.
+    """
+    from types import SimpleNamespace
+
+    from sqlalchemy import update
+
+    from models.config import ContextSearchConfig
+    from models.memory import Memory
+    from models.sleep import SleepLaneDecision
+    from services import lane_picks
+    from services.sleep.lane_select import preflight, row_chars
+    from services.sleep_jobs_policy import ALL_OFF
+
+    details = action.details or {}
+    restored_type = details.get("restored_type")
+    version_to = details.get("version_to")
+    decision_id = details.get("decision_id")
+    if (
+        details.get("cause") != lane_picks.CAUSE_OVER_CAP
+        or not (action.memory_id and isinstance(restored_type, str) and decision_id)
+        or not isinstance(version_to, int)
+        or not ctx.ctx_id_str
+    ):
+        _bump(summary, "lane_evictions_kept")
+        return
+    context_id = UUID(ctx.ctx_id_str)
+    search_config = await db.scalar(
+        select(ContextSearchConfig).where(ContextSearchConfig.context_id == context_id)
+    )
+    pf = await preflight(
+        db,
+        config=cast(Any, SimpleNamespace(sleep_llm_provider="")),
+        user_id=ctx.user_id,
+        context_id=context_id,
+        jobs=ALL_OFF,
+        search_config=search_config,
+        requested=False,
+    )
+    row = (
+        await db.execute(
+            select(
+                Memory.version,
+                Memory.embedded_text_digest,
+                func.length(func.coalesce(Memory.summary, "")).label("summary_len"),
+                func.length(func.coalesce(Memory.content, "")).label("content_len"),
+            ).where(Memory.id == action.memory_id, Memory.user_id == ctx.user_id)
+        )
+    ).one_or_none()
+    if (
+        row is None
+        or row.version != version_to
+        or not (pf.lane_ready and pf.owner and pf.writable)
+        or lane_picks.binding_conflict(pf.filters, restored_type)
+        or lane_select_room(pf, row_chars(row.summary_len, row.content_len)) is not None
+    ):
+        _bump(summary, "lane_evictions_kept")
+        return
+    version = await lane_picks.pick(
+        db,
+        memory_id=action.memory_id,
+        user_id=ctx.user_id,
+        version=version_to,
+        old_type=restored_type,
+        digest=row.embedded_text_digest or "",
+        report_id=action.report_id,
+    )
+    if version is None:
+        _bump(summary, "lane_evictions_kept")
+        return
+    await db.execute(
+        update(SleepLaneDecision)
+        .where(SleepLaneDecision.id == UUID(str(decision_id)))
+        .values(
+            state=lane_picks.STATE_PICKED,
+            prior_type=restored_type,
+            applied_report_id=action.report_id,
+            updated_at=func.now(),
+        )
+    )
+    await _sync_lane_type(db, action.memory_id, "fact", ctx, summary)
+    _bump(summary, "lane_evictions_reversed")
+
+
+def lane_select_room(pf: Any, chars: int) -> str | None:
+    """``None`` when one more lane row of ``chars`` fits the caps (#3245)."""
+    from services.sleep.lane_select import Room
+
+    return Room(pf.rows, pf.chars, pf.max_rows, pf.max_chars).fits(chars)
+
+
 # Action type → undoer. An action type absent from this table is skipped
 # silently, which is the pre-existing behaviour of the if/elif chain this
 # replaces — ``undo_merge`` rows (written by the per-merge undo onto the same
-# report) rely on it.
+# report) rely on it. Every action type a Sleep phase writes is either here
+# or in ``NOT_UNDONE_ACTION_TYPES`` (tests/services/sleep/test_undo_coverage.py).
 _UNDO_HANDLERS = {
     "index_related": undo_related_index,
     "create_edge": _undo_create_edge,
@@ -812,7 +999,15 @@ _UNDO_HANDLERS = {
     "archive": _undo_archive,
     # #3020: the links the supersede-apply phase wrote.
     "apply_supersede": undo_apply_supersede,
+    # #3245: the lane picker's picks and evictions.
+    "lane_pick": _undo_lane_pick,
+    "lane_evict": _undo_lane_evict,
 }
+
+# #3245: the action types a rollback leaves as they are, by design: a purge
+# deleted a tombstone past its retention window (nothing to restore), and
+# ``undo_merge`` records a per-merge undo already done.
+NOT_UNDONE_ACTION_TYPES: frozenset[str] = frozenset({"purge", "undo_merge"})
 
 
 # The one definition of "this undo restores a tombstone" (#2157):

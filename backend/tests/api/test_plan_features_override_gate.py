@@ -28,7 +28,12 @@ _WS = uuid.uuid4()
 def _no_stored_turns():
     """#3091: the context update's store_turns guard reads the database; the
     mocked sessions here script none of it (the guard has its own DB tests)."""
-    with patch("services.turn_store.refuse_if_turns", new_callable=AsyncMock):
+    # #3245: and the lane picks' withdrawal beside it (DB-tested in
+    # tests/integration/test_3245_lane_leave_private_db.py).
+    with (
+        patch("services.turn_store.refuse_if_turns", new_callable=AsyncMock),
+        patch("services.lane_picks.withdraw", new_callable=AsyncMock),
+    ):
         yield
 
 

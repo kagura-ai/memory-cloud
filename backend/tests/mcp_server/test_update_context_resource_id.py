@@ -192,6 +192,7 @@ async def test_rest_route_saves_a_hyphenated_slug(upsert_resource: AsyncMock) ->
         patch.object(service, "get_context", AsyncMock(return_value=context)),
         # #3091: the store_turns guard reads the database (its own DB tests).
         patch("services.turn_store.refuse_if_turns", new_callable=AsyncMock),
+        patch("services.lane_picks.withdraw", new_callable=AsyncMock),
     ):
         response = await update_context(
             context.id,
