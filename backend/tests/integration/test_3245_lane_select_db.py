@@ -1327,7 +1327,11 @@ async def test_the_ledger_lists_the_callers_rows_and_the_revert_takes_them_back(
                 .limit(1)
             )
         ).scalar_one()
-    assert (rev.writer, rev.actor_user_id, rev.prior) == ("api", owner, {"type": "fact"})
+    assert (rev.writer, rev.actor_user_id, rev.prior) == (
+        "api",
+        owner,
+        {"type": "fact", "lane_revert": True},
+    )
     with _vector_store():
         r = await _http(world, owner, "POST", f"{base}/revert", json={"include_relayed": True})
     assert r.json() == {"reverted": 1, "kept": 0}

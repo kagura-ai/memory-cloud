@@ -20,7 +20,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Select, or_, select, tuple_
+from sqlalchemy import ColumnElement, Select, Text, and_, cast, literal, or_, select, tuple_
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.util import AliasedClass
 
@@ -293,6 +294,37 @@ SLEEP_REVISION_ACTOR = "sleep_maintenance"
 # The key of a Sleep revision's ``prior`` that names the run; not a versioned
 # field, so ``prior_values`` and every reader of the log ignore it.
 PRIOR_SLEEP_REPORT_KEY = "sleep_report_id"
+# The marker of the person's revert of Sleep's lane picks
+# (``POST /contexts/{id}/lane-decisions/revert``, writer ``api``): the
+# revision is the person's, and it is still a lane retype
+# (:func:`lane_retype_revision`). Not a versioned field either.
+PRIOR_LANE_REVERT_KEY = "lane_revert"
+
+
+def lane_retype_revision(revision: Any = MemoryRevision) -> ColumnElement[bool]:
+    """Whether a revision is a lane retype (#3245): Sleep's pick, eviction or
+    withdrawal (writer ``sleep``, a ``prior`` of ``type`` and at most the
+    run's report id), or the person's revert of those picks (writer ``api``
+    with :data:`PRIOR_LANE_REVERT_KEY`).
+
+    ``rollback_session`` neither reverses such a revision nor counts it as
+    another writer's change: it moves the row's type into or out of the user
+    facts lane and nothing else.
+    """
+    only_type = and_(
+        revision.prior.has_key("type"),
+        revision.prior.op("-", return_type=JSONB)(
+            cast(literal(["type", PRIOR_SLEEP_REPORT_KEY], ARRAY(Text)), ARRAY(Text))
+        )
+        == cast(literal("{}"), JSONB),
+    )
+    return or_(
+        and_(revision.writer == REVISION_WRITER_SLEEP, only_type),
+        and_(
+            revision.writer == REVISION_WRITER_API,
+            revision.prior.has_key(PRIOR_LANE_REVERT_KEY),
+        ),
+    )
 
 
 def record_sleep_retype(
@@ -322,6 +354,10 @@ def record_sleep_retype(
     prior: dict[str, Any] = {"type": prior_type}
     if report_id is not None:
         prior[PRIOR_SLEEP_REPORT_KEY] = str(report_id)
+    if writer == REVISION_WRITER_API:
+        # The person's revert (the only ``api`` writer here): marked so a
+        # session rollback tells it from an edit (``lane_retype_revision``).
+        prior[PRIOR_LANE_REVERT_KEY] = True
     db.add(
         MemoryRevision(
             **revision_values(

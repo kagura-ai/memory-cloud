@@ -105,6 +105,7 @@ from services.deferred_point_deletes import PointDelete
 from services.memory_versions import (
     PRIOR_RESTORED_FROM_KEY,
     _comparable,  # one "is this the same value" rule with the version bump
+    lane_retype_revision,
     prior_erased,
     prior_values,
     record_edit,
@@ -335,9 +336,15 @@ def _api_event_predicates(scope: SessionScope) -> list[ColumnElement[bool]]:
     """The session's own API writes — what a rollback reverses.
 
     The rollback's own events (``writer='rollback'``) are never reversed by a
-    rollback; they count as another writer's events instead.
+    rollback; they count as another writer's events instead. Nor is the
+    person's revert of Sleep's lane picks (#3245, ``lane_retype_revision``):
+    undoing it would put back a ``fact`` the ledger no longer manages.
     """
-    return [*_scope_predicates(scope), MemoryRevision.writer == REVISION_WRITER_API]
+    return [
+        *_scope_predicates(scope),
+        MemoryRevision.writer == REVISION_WRITER_API,
+        not_(lane_retype_revision()),
+    ]
 
 
 def _foreign_predicate(scope: SessionScope) -> ColumnElement[bool]:
@@ -455,6 +462,9 @@ class MemoryState:
     resource_row: bool = False
     # Another writer's event after the session's first event on this memory.
     foreign_after: bool = False
+    # #3245: lane retypes (``lane_retype_revision``) after the session's last
+    # event: each moved ``version`` by one and is not another writer's edit.
+    lane_after: int = 0
     permitted: bool = True
     # #3091: a stored conversation turn (``source = TURN_SOURCE``), and whether
     # its context may hold live stored turns now (``turn_restore_allowed``).
@@ -610,7 +620,15 @@ def plan_memory(events: list[SessionEvent], state: MemoryState) -> PlanItem:
         return skip(CAUSE_RESOURCE_ROW)
     if not state.permitted:
         return skip(CAUSE_NOT_PERMITTED)
-    if state.foreign_after or state.version != last.version:
+    # #3245: a lane retype since (Sleep's pick, eviction or withdrawal, or
+    # the person's revert of a pick) moved the version and is not another
+    # writer's edit: the rollback goes on around it. A ``type`` the session
+    # changed is still put back below; otherwise the row keeps the type the
+    # lane retype left, and the ledger stays as it is (the next pass reads
+    # the row as it is then: a pick whose text the rollback put back is
+    # judged again, one whose type it changed away from ``fact`` is recorded
+    # as the person's retype).
+    if state.foreign_after or state.version != last.version + state.lane_after:
         return skip(CAUSE_MODIFIED_SINCE)
     forgotten_by_session = (
         state.deleted
@@ -805,16 +823,26 @@ async def _read_batch(
             )
         )
     # The newest event by anyone else on each memory, compared with the
-    # session's first one there.
-    foreign_last = dict(
-        (
-            await db.execute(
-                select(MemoryRevision.memory_id, func.max(MemoryRevision.id))
-                .where(MemoryRevision.memory_id.in_(chosen), _foreign_predicate(scope))
-                .group_by(MemoryRevision.memory_id)
+    # session's first one there; and (#3245) the versions lane retypes left,
+    # which are neither the session's events nor another writer's.
+    lane = lane_retype_revision()
+    foreign_last: dict[UUID, int] = {}
+    lane_versions: dict[UUID, list[int]] = {}
+    for memory_id, newest, versions in (
+        await db.execute(
+            select(
+                MemoryRevision.memory_id,
+                func.max(MemoryRevision.id).filter(not_(lane)),
+                func.array_agg(MemoryRevision.version).filter(lane),
             )
-        ).all()
-    )
+            .where(MemoryRevision.memory_id.in_(chosen), or_(_foreign_predicate(scope), lane))
+            .group_by(MemoryRevision.memory_id)
+        )
+    ).all():
+        if newest is not None:
+            foreign_last[memory_id] = newest
+        if versions:
+            lane_versions[memory_id] = list(versions)
     check = _WriteCheck(db, user_id, workspace_id, scope.context_id)
     permitted = {
         memory_id: await check(memory, memory.type) for memory_id, memory in memories.items()
@@ -845,6 +873,11 @@ async def _read_batch(
                 version=memory.version,
                 resource_row=memory.resource_id is not None,
                 foreign_after=foreign is not None and foreign > session_events[0].id,
+                lane_after=sum(
+                    1
+                    for version in lane_versions.get(memory_id, ())
+                    if version > session_events[-1].version
+                ),
                 permitted=permitted.get(memory_id, False),
                 turn_row=memory.source == TURN_SOURCE,
                 turn_private=turn_private,

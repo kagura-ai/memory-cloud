@@ -1992,3 +1992,133 @@ async def test_a_lock_timeout_on_one_row_leaves_the_rest_of_its_group_patched(
     log.warning.assert_any_call(
         "session_rollback_payload_syncs_failed", failed=0, unread=1, recovered=1, of=2
     )
+
+
+# --- #3245: Sleep's lane retypes ---------------------------------------------
+
+
+async def _lane_pick(world: World, memory_id: uuid.UUID) -> int:
+    """Sleep's lane picker retypes the row to ``fact`` (writer ``sleep``) and
+    records the pick in its ledger, as ``lane_select`` does."""
+    from models.sleep import SleepLaneDecision
+    from services import lane_picks
+
+    memory = await world.session.get(Memory, memory_id, populate_existing=True)
+    assert memory is not None
+    old_type = memory.type
+    version = await lane_picks.pick(
+        world.session,
+        memory_id=memory_id,
+        user_id=memory.user_id,
+        version=memory.version,
+        old_type=old_type,
+        digest=memory.embedded_text_digest or "",
+        report_id=None,
+    )
+    assert version is not None
+    world.session.add(
+        SleepLaneDecision(
+            memory_id=memory_id,
+            workspace_id=world.workspace_id,
+            context_id=world.context_id,
+            text_digest=memory.embedded_text_digest,
+            p=0.93,
+            reason="preference",
+            judged_at=utcnow(),
+            state="picked",
+            prior_type=old_type,
+        )
+    )
+    await world.session.flush()
+    await world.session.refresh(memory)
+    return version
+
+
+async def test_a_lane_pick_after_the_session_does_not_block_its_rollback(world: World) -> None:
+    """A Sleep lane pick after the session's writes moved the version and wrote
+    a ``sleep`` revision; the rollback goes on around it: a row the session
+    created is forgotten (``fact`` or not), an edit's fields go back and the
+    row keeps the type the pick left unless the session changed the type."""
+    w, owner = world, world.owner
+    digest = {"embedded_text_digest": "d" * 32}
+    created = await w.create(owner, "L1", type="preference", **digest)
+    edited = await w.create(owner, None, type="preference", content="before", **digest)
+    retyped = await w.create(owner, None, type="note", **digest)
+    await w.update(edited, owner, "L1", content="session body")
+    await w.update(retyped, owner, "L1", type="event")
+    for memory_id in (created, edited, retyped):
+        await _lane_pick(w, memory_id)
+    await w.session.commit()
+
+    result = await _rollback(w, "L1", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert result.summary["skipped_items"] == []
+    assert (await w.row(created))["deleted_at"] is not None
+    row = await w.row(edited)
+    assert (row["content"], row["type"], row["version"]) == ("before", "fact", 4)
+    row = await w.row(retyped)
+    assert (row["type"], row["version"]) == ("note", 4)
+
+
+async def test_a_later_edit_still_skips_after_a_lane_pick(world: World) -> None:
+    """Only the lane retype is stepped around: another writer's edit after
+    it still skips the memory (``modified_since``)."""
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", embedded_text_digest="d" * 32)
+    await w.update(target, owner, "L2", content="session body")
+    await _lane_pick(w, target)
+    await w.update(target, w.member, None, tags=["later"])
+    await w.session.commit()
+
+    result = await _rollback(w, "L2", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert result.summary["skipped_items"] == [
+        {"memory_id": str(target), "kind": "updated", "cause": "modified_since"}
+    ]
+
+
+async def test_the_revert_of_a_lane_pick_is_not_a_window_write(world: World) -> None:
+    """The person's revert of Sleep's picks (writer ``api``, marked) is not
+    an event a window rollback reverses: undoing it would put back a ``fact``
+    the ledger no longer manages."""
+    from models.memory import REVISION_WRITER_API
+    from services import lane_picks
+
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    await w.session.commit()
+    await asyncio.sleep(0.05)
+    since = max(utcnow(), w.clock[-1]) + _MS
+    await asyncio.sleep(0.01)
+    reverted = await lane_picks.withdraw(
+        w.session,
+        w.context_id,
+        cause=lane_picks.CAUSE_REVERT,
+        user_id=owner,
+        include_relayed=False,
+        requeue=False,
+        writer=REVISION_WRITER_API,
+        actor_user_id=owner,
+    )
+    await w.session.commit()
+    assert reverted.reverted == 1
+    rev = (
+        await w.session.execute(
+            select(MemoryRevision)
+            .where(MemoryRevision.memory_id == target)
+            .order_by(MemoryRevision.version.desc())
+            .limit(1)
+        )
+    ).scalar_one()
+    assert (rev.writer, rev.actor_user_id, rev.at >= since) == ("api", owner, True)
+
+    with pytest.raises(sr.NoWritesInWindowError):
+        await _window(
+            w,
+            SessionPrincipal(owner, None),
+            since,
+            utcnow() + timedelta(seconds=5),
+            dry_run=True,
+        )
+    assert (await w.row(target))["type"] == "preference"
