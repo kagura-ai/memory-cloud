@@ -634,6 +634,151 @@ async def test_the_report_nests_the_blob_under_consolidation_result():
     assert report.status == "completed"
 
 
+# ------------------------------------------- no unbounded id list (G3)
+
+
+async def _direct_bundles(world: _World, count: int) -> list[UUID]:
+    """``count`` current bundles of three rows each, written as the phase does."""
+    ids: list[UUID] = []
+    for _ in range(count):
+        rows = [await world.row() for _ in range(3)]
+        bundle = SleepTopicBundle(
+            workspace_id=world.ws,
+            context_id=world.ctx,
+            seed_memory_id=rows[0],
+            member_count=3,
+            similarity_threshold=0.6,
+            built_at=utcnow(),
+        )
+        world.db.add(bundle)
+        await world.db.flush()
+        digests = dict(
+            (
+                await world.db.execute(
+                    select(Memory.id, Memory.embedded_text_digest).where(Memory.id.in_(rows))
+                )
+            ).all()
+        )
+        for memory_id in rows:
+            world.db.add(
+                SleepTopicBundleMember(
+                    bundle_id=bundle.id,
+                    memory_id=memory_id,
+                    text_digest=digests[memory_id],
+                    was_superseded=False,
+                    similarity=1.0 if memory_id == rows[0] else 0.7,
+                )
+            )
+        await world.db.flush()
+        ids.append(bundle.id)
+    return ids
+
+
+async def _make_stale(world: _World, bundle_ids: list[UUID]) -> None:
+    """Forget one non-seed member of each bundle."""
+    members = (
+        (
+            await world.db.execute(
+                select(SleepTopicBundleMember.memory_id)
+                .join(SleepTopicBundle, SleepTopicBundle.id == SleepTopicBundleMember.bundle_id)
+                .where(
+                    SleepTopicBundleMember.bundle_id.in_(bundle_ids),
+                    SleepTopicBundleMember.memory_id != SleepTopicBundle.seed_memory_id,
+                )
+                .distinct(SleepTopicBundleMember.bundle_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(members) == len(bundle_ids)
+    await world.db.execute(update(Memory).where(Memory.id.in_(members)).values(deleted_at=utcnow()))
+    await world.db.flush()
+
+
+class _BindCounter:
+    """The most bound parameters one statement carried while it was active."""
+
+    def __init__(self, db) -> None:
+        self.db = db
+        self.most = 0
+
+    def _seen(self, conn, cursor, statement, parameters, context, executemany) -> None:
+        if executemany and parameters:
+            parameters = parameters[0]
+        self.most = max(self.most, len(parameters or ()))
+
+    async def __aenter__(self) -> _BindCounter:
+        from sqlalchemy import event
+
+        self._engine = (await self.db.connection()).sync_connection.engine
+        event.listen(self._engine, "before_cursor_execute", self._seen)
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        from sqlalchemy import event
+
+        event.remove(self._engine, "before_cursor_execute", self._seen)
+
+
+_MANY = 24
+
+
+async def test_current_bundle_ids_checks_a_long_list_in_chunks(world):
+    """More ids than one chunk: every chunk is checked, none passes the chunk
+    size in bound ids (asyncpg's 32,767-argument limit, patched down)."""
+    ids = await _direct_bundles(world, _MANY)
+    await _make_stale(world, ids[::2])
+
+    with patch("services.topic_bundles._BUNDLE_ID_CHUNK", 5):
+        async with _BindCounter(world.db) as counter:
+            current = await current_bundle_ids(world.db, ids)
+
+    assert current == set(ids[1::2])
+    assert counter.most < _MANY // 2
+
+
+async def test_bundle_stats_counts_by_predicate_without_an_id_list(world):
+    from services.topic_bundles import bundle_stats
+
+    ids = await _direct_bundles(world, _MANY)
+    await _make_stale(world, ids[:5])
+
+    async with _BindCounter(world.db) as counter:
+        stats = await bundle_stats(world.db, authors=[world.user], context_id=world.ctx)
+
+    assert stats == {"topic_bundles": _MANY, "topic_bundles_stale": 5}
+    # The author and the context, not one parameter per bundle.
+    assert counter.most < _MANY
+
+
+async def test_repair_reads_the_stale_bundles_by_predicate_without_an_id_list(world):
+    """The partition's bundles are never passed as one IN list: the stale
+    ones are read by predicate and repaired (here dropped: no neighbours)."""
+    ids = await _direct_bundles(world, _MANY)
+    stale = ids[:3]
+    await _make_stale(world, stale)
+    report = await world.report()
+
+    async with _BindCounter(world.db) as counter:
+        result, _ = await world.run(report, budget=_MANY * 4)
+
+    assert result.details["bundles_dropped"] == 3
+    left = set(
+        (
+            await world.db.execute(
+                select(SleepTopicBundle.id).where(SleepTopicBundle.context_id == world.ctx)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert left == set(ids[3:])
+    drops = [x for x in await world.actions(report) if x.action_type == "bundle_drop"]
+    assert {x.details["bundle_id"] for x in drops} == {str(b) for b in stale}
+    assert counter.most < _MANY
+
+
 def test_budget_limited_phases_reads_the_nested_blob():
     from models.sleep import budget_limited_phases
 

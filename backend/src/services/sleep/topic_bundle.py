@@ -36,7 +36,7 @@ Two steps, every write in the bundle tables, each bundle in a savepoint:
 
 Each member stores the memory's ``embedded_text_digest``, its similarity to
 the seed and whether a live memory superseded it, which is what
-``services.topic_bundles.current_bundle_ids`` checks when a bundle is read.
+``services.topic_bundles.bundle_is_current`` checks when a bundle is read.
 Action details hold ids, a mode and a cause, never text or a digest.
 ``rollback_sleep_run`` reverses a ``bundle_write`` (``undo_bundle_write``); a
 ``bundle_drop`` is not undone (the bundle was not being served).
@@ -47,7 +47,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, delete, func, select, update
+from sqlalchemy import and_, delete, func, not_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -75,7 +75,7 @@ from services.topic_bundles import (
     TOPIC_BUNDLE_PHASE,
     built_at_now,
     bundle_author_clause,
-    current_bundle_ids,
+    bundle_is_current,
     superseded_clause,
 )
 from utils.logger import get_logger
@@ -193,14 +193,19 @@ class TopicBundlePhase(EmbeddingSpendTracker):
     # ------------------------------------------------------------- repair
 
     async def _repair(self, budget: SleepBudget) -> tuple[int, bool]:
-        """Rebuild or drop the partition's bundles that are no longer current."""
-        ids = list(
+        """Rebuild or drop the partition's bundles that are no longer current.
+
+        The stale bundles are read in one statement by predicate (no id list),
+        however many bundles the partition holds.
+        """
+        stale = list(
             (
                 await self.db.execute(
                     select(SleepTopicBundle.id)
                     .where(
                         SleepTopicBundle.context_id == UUID(self._context_id),
                         bundle_author_clause([self._user_id]),
+                        not_(bundle_is_current()),
                     )
                     .order_by(SleepTopicBundle.id)
                 )
@@ -208,8 +213,6 @@ class TopicBundlePhase(EmbeddingSpendTracker):
             .scalars()
             .all()
         )
-        current = await current_bundle_ids(self.db, ids)
-        stale = [bundle_id for bundle_id in ids if bundle_id not in current]
         considered = 0
         for index, bundle_id in enumerate(stale):
             if not budget.can_afford(memories=1):

@@ -5,8 +5,8 @@ seed memory with its vector neighbours and stores ids and digests only, in
 ``sleep_topic_bundles`` and ``sleep_topic_bundle_members``. This module holds
 what reads them:
 
-* :func:`current_bundle_ids`: whether a bundle may be served, checked in one
-  statement when it is read. A bundle is current only while every member is
+* :func:`bundle_is_current` / :func:`current_bundle_ids`: whether a bundle
+  may be served, checked in the statement that reads it. A bundle is current only while every member is
   live, in the bundle's context, written by the seed's author, not
   suppressed by an erasure, embedded (``embedding_status = 'success'``) from
   the text the bundle saw (``embedded_text_digest``), superseded or not as it
@@ -117,17 +117,17 @@ def _member_is_current() -> ColumnElement[bool]:
     )
 
 
-async def current_bundle_ids(db: Any, bundle_ids: Iterable[UUID]) -> set[UUID]:
-    """The bundles of ``bundle_ids`` that may be served now, in one statement.
+def bundle_is_current() -> ColumnElement[bool]:
+    """Whether the ``SleepTopicBundle`` row of the enclosing query may be served now.
 
-    Current: the member rows found equal ``member_count`` (a member's hard
-    delete removes its row), and every member is live, in the bundle's
-    context, written by the seed's author, not suppressed by an erasure,
-    embedded from the stored digest and superseded exactly as it was.
+    A correlated predicate, so a caller names its bundles by a predicate of
+    their own (a context and an author) and never passes an id list, whose
+    size would be bounded by nothing. Current: the member rows found equal
+    ``member_count`` (a member's hard delete removes its row), the seed row
+    exists, and every member is live, in the bundle's context, written by the
+    seed's author, not suppressed by an erasure, embedded from the stored
+    digest and superseded exactly as it was.
     """
-    ids = list(dict.fromkeys(bundle_ids))
-    if not ids:
-        return set()
     seed = aliased(Memory)
     member_rows = (
         select(func.count())
@@ -135,21 +135,45 @@ async def current_bundle_ids(db: Any, bundle_ids: Iterable[UUID]) -> set[UUID]:
         .where(SleepTopicBundleMember.bundle_id == SleepTopicBundle.id)
         .scalar_subquery()
     )
-    stale_member = exists().where(
-        SleepTopicBundleMember.bundle_id == SleepTopicBundle.id,
-        Memory.id == SleepTopicBundleMember.memory_id,
-        or_(not_(_member_is_current()), Memory.user_id != seed.user_id),
-    )
-    stmt = (
-        select(SleepTopicBundle.id)
-        .join(seed, seed.id == SleepTopicBundle.seed_memory_id)
+    # Two levels below the bundle's query: correlated to it by name, as
+    # automatic correlation reaches only the enclosing statement (the seed's).
+    stale_member = (
+        exists()
         .where(
-            SleepTopicBundle.id.in_(ids),
-            member_rows == SleepTopicBundle.member_count,
-            not_(stale_member),
+            SleepTopicBundleMember.bundle_id == SleepTopicBundle.id,
+            Memory.id == SleepTopicBundleMember.memory_id,
+            or_(not_(_member_is_current()), Memory.user_id != seed.user_id),
         )
+        .correlate(SleepTopicBundle, seed)
     )
-    return set((await db.execute(stmt)).scalars().all())
+    return and_(
+        member_rows == SleepTopicBundle.member_count,
+        exists().where(seed.id == SleepTopicBundle.seed_memory_id, not_(stale_member)),
+    )
+
+
+# Bundle ids per statement in :func:`current_bundle_ids` (asyncpg takes at
+# most 32,767 bound arguments in one statement).
+_BUNDLE_ID_CHUNK = 1000
+
+
+async def current_bundle_ids(db: Any, bundle_ids: Iterable[UUID]) -> set[UUID]:
+    """The bundles of ``bundle_ids`` that may be served now (:func:`bundle_is_current`).
+
+    For a short list a caller holds (one recall's bundle, a listing page);
+    checked :data:`_BUNDLE_ID_CHUNK` ids per statement, so no list is too
+    long. A caller that means every bundle of a context or an author uses
+    :func:`bundle_is_current` in its own statement instead.
+    """
+    ids = list(dict.fromkeys(bundle_ids))
+    current: set[UUID] = set()
+    for start in range(0, len(ids), _BUNDLE_ID_CHUNK):
+        chunk = ids[start : start + _BUNDLE_ID_CHUNK]
+        stmt = select(SleepTopicBundle.id).where(
+            SleepTopicBundle.id.in_(chunk), bundle_is_current()
+        )
+        current.update((await db.execute(stmt)).scalars().all())
+    return current
 
 
 def _item_date_row(memory: Memory) -> Any:
@@ -531,20 +555,19 @@ async def list_bundles(
 
 
 async def bundle_stats(db: Any, *, authors: Sequence[str], context_id: UUID) -> dict[str, int]:
-    """``{topic_bundles, topic_bundles_stale}`` for ``authors`` in a context."""
-    ids = list(
-        (
-            await db.execute(
-                select(SleepTopicBundle.id).where(
-                    SleepTopicBundle.context_id == context_id, bundle_author_clause(authors)
-                )
+    """``{topic_bundles, topic_bundles_stale}`` for ``authors`` in a context.
+
+    One statement that counts by predicate (no id list), however many
+    bundles the authors have.
+    """
+    total, current = (
+        await db.execute(
+            select(func.count(), func.count().filter(bundle_is_current())).where(
+                SleepTopicBundle.context_id == context_id, bundle_author_clause(authors)
             )
         )
-        .scalars()
-        .all()
-    )
-    current = await current_bundle_ids(db, ids)
-    return {"topic_bundles": len(ids), "topic_bundles_stale": len(ids) - len(current)}
+    ).one()
+    return {"topic_bundles": int(total), "topic_bundles_stale": int(total) - int(current)}
 
 
 # ---------------------------------------------------------------- erasure
