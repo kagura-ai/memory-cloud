@@ -31,6 +31,7 @@ from services.sleep.coverage import LaneEntry
 from services.sleep.reporter import SleepBudget, SleepReporter
 from services.sleep.topic_bundle import (
     TOPIC_MAX_MEMBERS,
+    TOPIC_NEIGHBOR_LIMIT,
     TopicBundlePhase,
     stale_bundle_ids,
     undo_bundle_write,
@@ -53,6 +54,9 @@ class _World:
         self.neighbours: dict[UUID, dict[UUID, float]] = {}
         self._clock = utcnow().replace(microsecond=0)
         self._n = 0
+        # The row the last search was for: the stored-vector read scores
+        # against it (the phase reads the vectors after the search).
+        self._searched: UUID | None = None
 
     async def setup(self) -> None:
         self.db.add(Workspace(id=self.ws, name="tb", owner_user_id=self.user))
@@ -103,7 +107,7 @@ class _World:
         summaries: dict[str, UUID] = {}
 
         async def embed(summary: str, **kwargs: Any):
-            return [summaries_lookup(summary)], 7
+            return [summaries_lookup(summary), 0.0], 7
 
         def summaries_lookup(summary: str) -> float:
             # The "vector" carries the row's number; the search maps it back.
@@ -130,16 +134,32 @@ class _World:
         )
         hits: list[dict[str, Any]] = []
         for memory_id in rows:
+            self._searched = memory_id
             for other, score in self.neighbours.get(memory_id, {}).items():
                 hits.append({"id": str(other), "score": score})
             hits.append({"id": str(memory_id), "score": 1.0})
-        return hits
+        # The store's top ``limit`` by score, as the real search answers.
+        hits.sort(key=lambda hit: -hit["score"])
+        return hits[: kwargs["limit"]]
+
+    async def retrieve(self, collection_name: str, point_ids: list[str]) -> dict[str, list[float]]:
+        """Stored vectors whose cosine with the searched row's query is the
+        neighbour table's score (0 for a row that is not its neighbour)."""
+        table = self.neighbours.get(self._searched, {}) if self._searched else {}
+        out: dict[str, list[float]] = {}
+        for point_id in point_ids:
+            score = table.get(UUID(point_id), 0.0)
+            out[point_id] = [score, (1.0 - score * score) ** 0.5]
+        return out
 
     async def run(
         self, report: SleepReport, *, budget: int = 200, coverage=None, stale_at_start=None
     ):
         phase = self.phase(coverage, stale_at_start)
-        with patch("services.sleep.topic_bundle.search_memories_qdrant", self.search):
+        with (
+            patch("services.sleep.topic_bundle.search_memories_qdrant", self.search),
+            patch("services.sleep.topic_bundle.retrieve_dense_vectors", self.retrieve),
+        ):
             result = await phase.execute(
                 SimpleNamespace(sleep_topic_bundle_similarity=0.6),
                 self.user,
@@ -483,6 +503,77 @@ async def test_a_member_queued_for_embedding_during_the_search_is_not_removed(wo
     assert await world.actions(second) == []
     assert await world.bundles() == {a: {a, b, c, d}}
     assert result.details["no_action_reasons"] == {"embedding_pending": 1}
+
+
+@pytest.mark.parametrize("noise", [TOPIC_NEIGHBOR_LIMIT - 2, TOPIC_NEIGHBOR_LIMIT])
+async def test_a_repair_keeps_members_above_the_threshold_outside_the_seeds_top_hits(world, noise):
+    """K1: the seed's search returns its top neighbours before the
+    eligibility filter, and a member may have joined from its own search, so
+    a member still above the threshold need not be among them. The repair
+    scores the bundle's members against the seed directly: none is evicted
+    (``noise`` 18) and the bundle is not dropped as too few (``noise`` 20)."""
+    a, b, c, d = [await world.row() for _ in range(4)]
+    world.link(a, b, score=0.75)
+    world.link(a, c, score=0.72)
+    world.link(a, d, score=0.7)
+    await world.run(await world.report())
+    assert await world.bundles() == {a: {a, b, c, d}}
+    bundle_id = (await _only_bundle(world)).id
+    # Rows that never pass the rule crowd the seed's top neighbours.
+    for _ in range(noise):
+        world.link(a, await world.row(source_type="connector"), score=0.9)
+    # A member that fell below the threshold is evicted all the same.
+    e = await world.row()
+    world.link(a, e, score=0.7)
+    world.link(e, b, score=0.8)
+    await world.run(await world.report())
+    assert await world.bundles() == {a: {a, b, c, d, e}}
+    world.neighbours[a][e] = world.neighbours[e][a] = 0.5
+    await world.db.execute(
+        update(Memory).where(Memory.id == d).values(embedded_text_digest="z" * 32)
+    )
+    report = await world.report()
+
+    result, _ = await world.run(report)
+
+    assert await world.bundles() == {a: {a, b, c, d}}
+    assert await current_bundle_ids(world.db, [bundle_id]) == {bundle_id}
+    (action,) = await world.actions(report)
+    assert (action.action_type, action.details["mode"]) == ("bundle_write", "repair")
+    assert result.details["bundles_dropped"] == 0
+
+
+@pytest.mark.parametrize("cause", ["embedding_pending", "failed", "changed_during_run"])
+async def test_a_row_does_not_join_a_bundle_that_is_not_current(world, cause):
+    """K2: a row joins only a bundle current now. A stale bundle left this
+    pass (or stuck on a failed embedding) takes no row, which would never
+    reach a served bundle; the row goes on to the new-bundle path."""
+    a, b, c = [await world.row() for _ in range(3)]
+    world.link(a, b, c)
+    await world.run(await world.report())
+    bundle_id = (await _only_bundle(world)).id
+    stale_at_start: set[UUID] | None = None
+    if cause == "changed_during_run":
+        stale_at_start = await stale_bundle_ids(world.db, world.user, str(world.ctx))
+        await world.db.execute(
+            update(Memory).where(Memory.id == c).values(embedded_text_digest="w" * 32)
+        )
+    else:
+        status = "pending" if cause == "embedding_pending" else "failed"
+        await world.db.execute(update(Memory).where(Memory.id == b).values(embedding_status=status))
+    f1, f2, late = await world.row(), await world.row(), await world.row()
+    world.link(late, a, score=0.9)
+    world.link(late, f1, f2, score=0.8)
+    report = await world.report()
+
+    result, _ = await world.run(report, stale_at_start=stale_at_start)
+
+    assert await world.bundles() == {a: {a, b, c}, late: {late, f1, f2}}
+    (action,) = await world.actions(report)
+    assert action.details["mode"] == "new"
+    reason = "embedding_pending" if cause == "failed" else cause
+    assert result.details["no_action_reasons"][reason] == 1
+    assert await current_bundle_ids(world.db, [bundle_id]) == set()
 
 
 async def test_the_sweep_starts_after_the_stored_position_and_stops_at_the_budget(world):

@@ -18,8 +18,10 @@ digest). ``fact`` rows and superseded rows are eligible.
 Two steps, every write in the bundle tables, each bundle in a savepoint:
 
 1. Repair. The partition's bundles (seed written by the run user) that are no
-   longer current are rebuilt from their seed with one neighbour search,
-   keeping the seed and the passing hits that are in no other bundle. The
+   longer current are rebuilt from their seed: the bundle's members that
+   still pass the rule are scored against the seed from their stored vectors
+   and kept while at or above the threshold, then free places go to the
+   seed's passing neighbour hits that are in no other bundle. The
    bundle is deleted when its seed no longer passes the rule (deleted, moved
    to another context, written by someone else, pinned, suppressed by an
    erasure, ...), or when, every member embedded, fewer than
@@ -46,7 +48,7 @@ Two steps, every write in the bundle tables, each bundle in a savepoint:
    phase's memory allowance. Per row, its summary is embedded (spend
    recorded) and its neighbours above the threshold are searched in the same
    user's and context's points; the hits are filtered through the eligibility
-   rule in one statement. A hit that seeds a bundle with fewer than
+   rule in one statement. A hit that seeds a current bundle with fewer than
    :data:`TOPIC_MAX_MEMBERS` members takes the row (highest score first; mode
    ``join``): membership is always decided against a seed, so topics do not
    chain. Otherwise, with at least two hits in no bundle, a new bundle is
@@ -65,6 +67,7 @@ has run (see ``changed_during_run`` above).
 
 from __future__ import annotations
 
+import math
 from typing import Any
 from uuid import UUID
 
@@ -73,7 +76,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
-from db.qdrant import search_memories_qdrant
+from db.qdrant import retrieve_dense_vectors, search_memories_qdrant
 from models.memory import SOURCE_TYPE_CONNECTOR, Memory
 from models.sleep import SleepReport, SleepTopicBundle, SleepTopicBundleMember
 from services.embedding_service import EmbeddingService
@@ -342,10 +345,11 @@ class TopicBundlePhase(EmbeddingSpendTracker):
         if seed is None:
             await self._drop(bundle, CAUSE_SEED_GONE)
             return
-        hits = await self._neighbours(seed.id, seed.summary)
-        if hits is None:
+        searched = await self._neighbours(seed.id, seed.summary)
+        if searched is None:
             self._count(REASON_SEARCH_FAILED)
             return
+        vector, hits = searched
         before = set(
             (
                 await self.db.execute(
@@ -357,7 +361,26 @@ class TopicBundlePhase(EmbeddingSpendTracker):
             .scalars()
             .all()
         )
-        passing = await self._passing(hits)
+        # The members already in the bundle are scored against the seed
+        # directly (their stored vectors), not only through the search: the
+        # search returns the seed's top neighbours before the eligibility and
+        # other-bundle filters, and a member may have joined from its own
+        # search, so a member still above the threshold need not be among them.
+        direct = await self._member_scores(vector, [m for m in before if m != seed.id])
+        if direct is None:
+            self._count(REASON_SEARCH_FAILED)
+            return
+        # The members still above the threshold first, then new hits; a member
+        # whose stored vector was found is decided by that score alone, one
+        # with none (no point to read) only through the search.
+        candidates = [
+            *sorted(
+                ((m, score) for m, score in direct.items() if score >= self._threshold),
+                key=lambda item: -item[1],
+            ),
+            *((m, score) for m, score in hits if m not in direct),
+        ]
+        passing = await self._passing(candidates)
         # Read again after the eligibility read, right before the drop or the
         # rewrite: an embedding may have been queued since the bundles were
         # read, and a member not embedded fails the rule above, which would
@@ -369,7 +392,7 @@ class TopicBundlePhase(EmbeddingSpendTracker):
             return
         kept = [
             (memory_id, score)
-            for memory_id, score in hits
+            for memory_id, score in candidates
             if memory_id in passing and passing[memory_id] in (None, bundle_id)
         ][: TOPIC_MAX_MEMBERS - 1]
         if len(kept) + 1 < TOPIC_MIN_MEMBERS:
@@ -466,12 +489,12 @@ class TopicBundlePhase(EmbeddingSpendTracker):
             if row.id in assigned:
                 outcomes[row.id] = SETTLED
                 continue
-            hits = await self._neighbours(row.id, row.summary)
-            if hits is None:
+            searched = await self._neighbours(row.id, row.summary)
+            if searched is None:
                 self._count(REASON_SEARCH_FAILED)
                 failed.append(row.id)
                 continue
-            ok = await self._place(row.id, hits, assigned)
+            ok = await self._place(row.id, searched[1], assigned)
             if ok:
                 decided += 1
                 outcomes[row.id] = SETTLED
@@ -591,8 +614,13 @@ class TopicBundlePhase(EmbeddingSpendTracker):
 
     # ------------------------------------------------------------ helpers
 
-    async def _neighbours(self, memory_id: UUID, summary: str) -> list[tuple[UUID, float]] | None:
-        """The row's neighbours above the threshold, best first; None: the search failed."""
+    async def _neighbours(
+        self, memory_id: UUID, summary: str
+    ) -> tuple[list[float], list[tuple[UUID, float]]] | None:
+        """The row's query vector and its neighbours above the threshold, best first.
+
+        None: the embedding or the search failed.
+        """
         try:
             vector, tokens = await self.embedding_service.embed_with_usage(
                 summary,
@@ -626,7 +654,46 @@ class TopicBundlePhase(EmbeddingSpendTracker):
                 continue
             seen.add(hit_id)
             hits.append((hit_id, float(hit["score"])))
-        return hits
+        return vector, hits
+
+    async def _member_scores(
+        self, vector: list[float], memory_ids: list[UUID]
+    ) -> dict[UUID, float] | None:
+        """Each memory's similarity to ``vector``, from its stored dense vector.
+
+        One read of the stored vectors (``retrieve_dense_vectors``, both
+        backends) for the memories' summary points, scored by cosine, the
+        search's own measure. A memory with no stored vector is absent.
+        None: the read failed.
+        """
+        if not memory_ids:
+            return {}
+        points = {
+            memory_id: str(point_id or memory_id)
+            for memory_id, point_id in (
+                await self.db.execute(
+                    select(Memory.id, Memory.summary_embedding_id).where(Memory.id.in_(memory_ids))
+                )
+            ).all()
+        }
+        try:
+            stored = await retrieve_dense_vectors(
+                self.collection_name or "kagura_memories", list(points.values())
+            )
+        except Exception as exc:  # noqa: BLE001 — the bundle is retried next run
+            logger.warning(
+                "sleep_topic_bundle_vectors_unavailable",
+                count=len(points),
+                error_type=type(exc).__name__,
+            )
+            return None
+        scores: dict[UUID, float] = {}
+        for memory_id, point_id in points.items():
+            other = stored.get(point_id)
+            score = _cosine(vector, other) if other is not None else None
+            if score is not None:
+                scores[memory_id] = score
+        return scores
 
     async def _passing(self, hits: list[tuple[UUID, float]]) -> dict[UUID, UUID | None]:
         """The hits that pass the eligibility rule, each with its bundle (or None)."""
@@ -642,7 +709,13 @@ class TopicBundlePhase(EmbeddingSpendTracker):
         return dict(rows)
 
     async def _seeded_bundles(self, memory_ids: list[UUID]) -> dict[UUID, tuple[UUID, int]]:
-        """Seed memory -> (its bundle, member count), for the seeds among ``memory_ids``."""
+        """Seed memory -> (its bundle, member count), for the seeds among ``memory_ids``.
+
+        Only bundles current now (:func:`bundle_is_current`): a stale one,
+        left this pass (``embedding_pending``, ``changed_during_run``) or
+        stuck (a member whose embedding stays failed), takes no row, since a
+        memory sits in one bundle only and would never reach a served one.
+        """
         if not memory_ids:
             return {}
         rows = (
@@ -654,6 +727,7 @@ class TopicBundlePhase(EmbeddingSpendTracker):
                 ).where(
                     SleepTopicBundle.seed_memory_id.in_(memory_ids),
                     SleepTopicBundle.context_id == UUID(self._context_id),
+                    bundle_is_current(),
                 )
             )
         ).all()
@@ -699,6 +773,16 @@ class TopicBundlePhase(EmbeddingSpendTracker):
             bundle_id=str(bundle_id) if bundle_id else None,
             error_type=type(exc).__name__,
         )
+
+
+def _cosine(a: list[float], b: list[float]) -> float | None:
+    """Cosine similarity of two dense vectors; None when it is undefined."""
+    if len(a) != len(b) or not a:
+        return None
+    norm = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    if norm == 0.0:
+        return None
+    return sum(x * y for x, y in zip(a, b, strict=True)) / norm
 
 
 async def undo_bundle_write(
