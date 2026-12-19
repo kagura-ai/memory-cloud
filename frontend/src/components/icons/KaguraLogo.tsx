@@ -11,6 +11,8 @@
  * sidebar) — "AI" keeps the ukon accent on every theme.
  */
 
+import { useId } from "react";
+
 interface KaguraLogoProps {
   className?: string;
   /**
@@ -40,9 +42,9 @@ const PETALS = [
   { cx: 45, cy: 82, grad: "kg-kodai" }, // left — purple
 ] as const;
 
-// White "pinwheel" notch per petal: a head dot near the inner rim plus a
-// short stem pointing at the centre (100,100). Pre-computed so the mark stays
-// declarative.
+// "Pinwheel" notch per petal: a head dot near the inner rim plus a short stem
+// pointing at the centre (100,100), cut out of the petal. Pre-computed so the
+// mark stays declarative.
 const NOTCHES = [
   { hx: 100, hy: 58, sx: 100, sy: 82 },
   { hx: 139.8, hy: 87, sx: 117, sy: 94.4 },
@@ -79,34 +81,53 @@ function MarkDefs() {
 }
 
 function MarkBody() {
+  // One id per rendered logo: a fixed id would resolve to the first logo in the
+  // document, and a mask in a hidden subtree hides the petals.
+  const maskId = `kg-notches-${useId().replace(/:/g, "")}`;
+  // The notches are cut out of the petals (transparent), as in the official
+  // mark: a mask paints them black, so the surface behind shows through on
+  // every theme. They were once painted near-white, which showed as white
+  // marks on dark surfaces (#3254).
   return (
     <>
-      {PETALS.map((p) => (
-        <circle
-          key={p.grad}
-          cx={p.cx}
-          cy={p.cy}
-          r="38"
-          fill={`url(#${p.grad})`}
-        />
-      ))}
-      <g stroke="#fffffb" strokeWidth="9" strokeLinecap="round" fill="#fffffb">
-        {NOTCHES.map((n) => (
-          <line
-            key={`s-${n.hx}-${n.hy}`}
-            x1={n.hx}
-            y1={n.hy}
-            x2={n.sx}
-            y2={n.sy}
-          />
-        ))}
-        {NOTCHES.map((n) => (
+      <mask
+        id={maskId}
+        maskUnits="userSpaceOnUse"
+        x="0"
+        y="0"
+        width="200"
+        height="200"
+      >
+        <rect x="0" y="0" width="200" height="200" fill="#fff" />
+        <g stroke="#000" strokeWidth="9" strokeLinecap="round" fill="#000">
+          {NOTCHES.map((n) => (
+            <line
+              key={`s-${n.hx}-${n.hy}`}
+              x1={n.hx}
+              y1={n.hy}
+              x2={n.sx}
+              y2={n.sy}
+            />
+          ))}
+          {NOTCHES.map((n) => (
+            <circle
+              key={`h-${n.hx}-${n.hy}`}
+              cx={n.hx}
+              cy={n.hy}
+              r="8"
+              stroke="none"
+            />
+          ))}
+        </g>
+      </mask>
+      <g mask={`url(#${maskId})`}>
+        {PETALS.map((p) => (
           <circle
-            key={`h-${n.hx}-${n.hy}`}
-            cx={n.hx}
-            cy={n.hy}
-            r="8"
-            stroke="none"
+            key={p.grad}
+            cx={p.cx}
+            cy={p.cy}
+            r="38"
+            fill={`url(#${p.grad})`}
           />
         ))}
       </g>
