@@ -319,6 +319,28 @@ class TestAuditLogMapping:
         }
         env.AuditEvent.model_validate(event)
 
+    def test_sleep_run_phases_are_exported_for_the_trigger_only(self) -> None:
+        # #3245: the requested phases of a one-phase run; a full run has none,
+        # and the undo, which shares the id keys, never exports the key.
+        ids = {
+            "target_user_id": "local:alice",
+            "workspace_id": str(uuid4()),
+            "context_id": str(uuid4()),
+            "report_id": str(uuid4()),
+        }
+        phases = ["dedup_merge", "importance_reeval"]
+
+        def details(action: str, metadata: dict[str, Any]) -> dict[str, Any]:
+            row = audit_row(action=action, resource="context:x", user_metadata=metadata)
+            return env.audit_log_event(row)["details"]
+
+        assert details("sleep_run_trigger", {**ids, "phases": phases}) == {
+            **ids,
+            "phases": phases,
+        }
+        assert details("sleep_run_trigger", ids) == ids
+        assert "phases" not in details("sleep_merge_undo", {**ids, "phases": phases})
+
     def test_plain_values_only_for_plain_value_actions(self) -> None:
         plain = env.audit_log_event(
             audit_row(

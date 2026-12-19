@@ -2868,7 +2868,7 @@ Some actions and what their three columns hold:
 | `signup_blocked` | the subject | `oauth-callback` | `signup_gate:<provider>` | `provider` |
 | `signup_admitted` | the subject | the sign-up path | `signup_gate:<provider>` | `provider`, `admission`, `invitations` (each `id`, `workspace_id`, `invited_by`), `invitation_count` |
 | `beta_invite.redeemed` | the subject | `email-signup` or `oauth-callback` | `beta_invite:<id>` | `provider`, `inviter_user_id`, `allowlist_entry_id` |
-| `sleep_run_trigger` | the actor | the actor | `context:<id>` | `target_user_id`, `workspace_id`, `context_id`, `report_id` |
+| `sleep_run_trigger` | the actor | the actor | `context:<id>` | `target_user_id`, `workspace_id`, `context_id`, `report_id`, `phases` (only when the run named them, #3245) |
 | `sleep_merge_undo` | the actor | the actor | `sleep_report:<id>` | `target_user_id`, `workspace_id`, `context_id`, `report_id`, `action_id`, `restored_memory_id`, `winner_id` |
 | `user_deleted` | the admin | the admin | `user:<deleted id>` | `target_user_id` and the counts the deletion answers (`memories`, `api_keys`, `share_keys`, `contexts`, `agent_api_keys`, `bound_api_keys`, `connector_api_keys_reowned`, `agents_reowned`, `agents_suspended`, `workspaces_transferred`, `workspaces_purged`) |
 | `signup_gate.config_updated` | the admin | the admin | `signup_gate:config` | `enabled`, `mode`, `previous_enabled`, `previous_mode` |
@@ -2888,7 +2888,7 @@ Some actions and what their three columns hold:
 | `audit_export_read` | the exporter (`cli:audit-export` for the CLI, `audit_reader:<n>` for the audit reader token, the admin or `operator:<address>` over HTTP) | the exporter | `audit_export:<trail>` | `trail`, `workspace_id`, `categories`, `from`, `to` (the end actually exported), `cursor_given`, `max_rows`, `via`; written only for an export that wrote rows |
 
 - `old_value` and `new_value` are the stored values for `system_role_update`, `system_admin_promote`, `system_admin_demote`, `role_assign`, `workspace_slot_bonus_update` and `referral_grant_revoke` (roles and numbers) and for `agent_updated` and `agent_enforcement_widened` (the old and new agent status or enforcement mode), and `null` for every other action: their writers store nothing there or a keyed hash.
-- `metadata` holds the keys listed for the row's action that the row has, each as stored when it is a string, a number, a boolean or null (`plans`, `changed_fields`, `suspended_agent_ids`, `reowned_agent_ids`, `actions` and `categories` also a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none. `backend/src/services/audit_log_catalog.py` lists every action's keys; keys that hold free text, names, addresses or keyed hashes are never answered.
+- `metadata` holds the keys listed for the row's action that the row has, each as stored when it is a string, a number, a boolean or null (`plans`, `changed_fields`, `suspended_agent_ids`, `reowned_agent_ids`, `actions`, `categories` and `phases` also a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none. `backend/src/services/audit_log_catalog.py` lists every action's keys; keys that hold free text, names, addresses or keyed hashes are never answered.
 - A row of an action no writer stores (a removed writer, a row written by hand) is not returned; asking for one with `action` is a `422`. Plan changes have their own read, `GET /api/v1/admin/plans/audit`.
 
 ### Access events

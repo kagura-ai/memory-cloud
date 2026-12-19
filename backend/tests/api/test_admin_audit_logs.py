@@ -128,7 +128,7 @@ ORIGINAL_METADATA_KEYS = {
     "signup_blocked": {"provider"},
     "signup_admitted": {"provider", "admission", "invitations", "invitation_count"},
     "beta_invite.redeemed": {"provider", "inviter_user_id", "allowlist_entry_id"},
-    "sleep_run_trigger": {"target_user_id", "workspace_id", "context_id", "report_id"},
+    "sleep_run_trigger": {"target_user_id", "workspace_id", "context_id", "report_id", "phases"},
     "sleep_merge_undo": {
         "target_user_id",
         "workspace_id",
@@ -513,7 +513,8 @@ def test_the_two_sleep_actions_are_the_ones_their_writers_name() -> None:
     run_keys = module.AUDIT_METADATA_KEYS[SLEEP_RUN_TRIGGER_AUDIT_ACTION]
     undo_keys = module.AUDIT_METADATA_KEYS[SLEEP_MERGE_UNDO_AUDIT_ACTION]
     assert undo_keys - run_keys == {"action_id", "restored_memory_id", "winner_id"}
-    assert run_keys < undo_keys
+    # The run alone records the requested phases (#3245); the ids are shared.
+    assert run_keys - undo_keys == {"phases"}
 
 
 def test_the_openapi_description_names_every_action_and_its_columns() -> None:
@@ -662,6 +663,22 @@ def test_metadata_string_lists_are_answered_for_their_keys_only() -> None:
         "actions": ["a"],
         "categories": None,
     }
+
+
+def test_metadata_sleep_run_phases_is_a_list_for_the_trigger_only() -> None:
+    # #3245: a one-phase run's row reads back with its phases; a full run's
+    # row has no such key; the undo, which shares the id keys, never lists it.
+    ids = {
+        "target_user_id": "local:alice",
+        "workspace_id": "5d5b1c50-4c6b-4f0e-8a41-3f0f6a7f3c02",
+        "context_id": "1b2c3d4e-0000-4000-8000-000000000042",
+        "report_id": "7e6d5c4b-0000-4000-8000-000000000011",
+    }
+    phases = {**ids, "phases": ["dedup_merge", "importance_reeval"]}
+    assert _metadata("sleep_run_trigger", phases) == phases
+    assert _metadata("sleep_run_trigger", ids) == ids
+    assert _metadata("sleep_run_trigger", {**ids, "phases": ["dedup_merge", 3]}) == ids
+    assert _metadata("sleep_merge_undo", phases) == ids
 
 
 # --- the gate ------------------------------------------------------------------------
