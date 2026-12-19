@@ -15,7 +15,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { McpConnectionCard, McpReferenceLinks } from "./McpConnectionCard";
 
 vi.mock("next-intl", () => ({
-  useTranslations: () => Object.assign((key: string) => key, { has: () => false }),
+  // A `url` value is appended, so a test can see which URL a message was built
+  // from (the Muse request); every other message stays its bare key.
+  useTranslations: () =>
+    Object.assign(
+      (key: string, values?: { url?: string }) =>
+        values?.url ? `${key} ${values.url}` : key,
+      { has: () => false },
+    ),
 }));
 
 const mockWorkspace = {
