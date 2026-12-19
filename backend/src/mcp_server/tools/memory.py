@@ -1549,7 +1549,9 @@ def _without_unfit_bundle(envelope: dict[str, Any], max_chars: int) -> dict[str,
     """``envelope`` without ``topic_bundles`` when it does not fit with it (#3245).
 
     The bundle is derived and optional: it goes whole before any stored row
-    (a results row or a lane row) gives up its content or is cut.
+    (a results row or a lane row) gives up its content or is cut. Runs after
+    :func:`_fit_user_facts`, whose cut of a long lane's tail does not depend
+    on the bundle, so the bundle is measured against the lane as shipped.
     """
     if "topic_bundles" not in envelope:
         return envelope
@@ -1654,14 +1656,16 @@ def _recall_reply(
     are first held to a quarter of ``max_chars`` by :func:`_fit_user_facts`,
     before any results row gives up its content; the first two rows are
     fitted as a lane without a cap is. A topic bundle (#3245) is left out
-    whole, before any of that, when the reply with it does not fit
-    (:func:`_without_unfit_bundle`).
+    whole when the reply with it does not fit (:func:`_without_unfit_bundle`),
+    measured after that lane cut (which holds the tail to its share whatever
+    the rest of the reply is) and before any results row gives up content.
     """
     # #3245: the rows past the second of a longer lane are held to its share
-    # first; before that, a topic bundle that does not fit is left out.
+    # first (whatever the reply's size); then a topic bundle that does not
+    # fit is left out, before any results row gives up its content.
     fitted = _fit_recall_content(
-        _fit_user_facts(
-            _without_unfit_bundle(
+        _without_unfit_bundle(
+            _fit_user_facts(
                 _recall_envelope(result, context, verbosity, explore_hints_omitted, order),
                 max_chars,
             ),
