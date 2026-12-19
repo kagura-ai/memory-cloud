@@ -30,10 +30,11 @@
  *    first.
  *  - MCP links (#2698) point at the connection card on the Integrations
  *    entry: clients register over OAuth, so a new user needs no API key.
- *  - #3247: creating the context always ends on the connection screen for
- *    that context (`?context=<id>` URL, per-client steps), a replay from
- *    Getting started and a second workspace included; "do this later" moves
- *    on, and the same steps stay on the Integrations connection card.
+ *  - #3247: creating the context always ends on the connection screen (the
+ *    per-client steps), a replay from Getting started and a second workspace
+ *    included; "do this later" moves on, and the same steps stay on the
+ *    Integrations connection card. #3256: the screen shows no `?context=`
+ *    URL, only the deployment's plain MCP URL where a client's steps need it.
  */
 
 import Link from "next/link";
@@ -416,9 +417,9 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
         ) : connectId ? (
           // Once the first context exists, which is where the AI saves, and
           // after the key notice: MCP writes need the same embedding key.
-          // The link to the Integrations card leaves nothing done: its URL
-          // has no `?context=`, so this screen comes back on the next visit.
-          <ChatStep contextId={connectId} onNext={leaveConnect} onLater={leaveConnect} />
+          // The link to the Integrations card leaves nothing done, so this
+          // screen comes back on the next visit.
+          <ChatStep onNext={leaveConnect} onLater={leaveConnect} />
         ) : (
           <div className="space-y-4">
             {step !== "done" && (

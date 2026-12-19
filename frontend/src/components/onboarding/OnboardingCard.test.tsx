@@ -12,6 +12,7 @@ import {
   waitFor,
   fireEvent,
   cleanup,
+  within,
 } from "@testing-library/react";
 
 let mockUserId = "u1";
@@ -80,7 +81,7 @@ vi.mock("@/lib/api/workspaces", () => ({
 // #1167: the key probe is gated on features.byok; default on, flip per-test.
 let mockFeatures: Record<string, boolean> | null = { byok: true };
 // #2760: the chat screen's ChatGPT app link reads /system/info; unset by default.
-let mockSystemInfo: { chatgpt_app_url?: string | null } | null = null;
+let mockSystemInfo: { chatgpt_app_url?: string | null; claude_directory_url?: string | null } | null = null;
 vi.mock("@/hooks/useSystemFeatures", () => ({
   useSystemFeatures: () => mockFeatures,
   useSystemInfo: () => mockSystemInfo,
@@ -443,7 +444,7 @@ describe("OnboardingCard value-moment happy path", () => {
 
     // #3247: the connection screen for the new context comes first, also
     // when the first screens were seen already; "later" moves on.
-    expect(await screen.findByText(/\/mcp\?context=ctx-1$/)).toBeInTheDocument();
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "chat.later" }));
     expect(localStorage.getItem("onboarding:u1:intro")).toBe("done");
 
@@ -591,13 +592,13 @@ describe("OnboardingCard value-moment happy path", () => {
     mockCreateContext.mockResolvedValue({ id: "ctx-1", workspace_id: "ws-1", is_private: true, created_by: "u1" });
     const first = render(<OnboardingCard />);
     fireEvent.click(await screen.findByText("context.createButton"));
-    expect(await screen.findByText(/\/mcp\?context=ctx-1$/)).toBeInTheDocument();
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
     expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1", connect: true });
     first.unmount();
 
     mockGetContexts.mockResolvedValue({ contexts: [{ id: "ctx-1", workspace_id: "ws-1", is_private: true, created_by: "u1" }] });
     const second = render(<OnboardingCard />);
-    expect(await screen.findByText(/\/mcp\?context=ctx-1$/)).toBeInTheDocument();
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "chat.later" }));
     expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
     await waitFor(() => expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1" }));
@@ -614,20 +615,20 @@ describe("OnboardingCard value-moment happy path", () => {
     const first = render(<OnboardingCard />);
     fireEvent.click(await screen.findByText("context.createButton"));
     fireEvent.click(await screen.findByRole("link", { name: "chat.guide" }));
-    // The card's URL has no ?context=, so the context-scoped one stays due.
+    // Following the link leaves nothing done, so the screen stays due.
     expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1", connect: true });
     expect(localStorage.getItem("onboarding:u1:intro")).toBe("done");
     first.unmount();
 
     mockGetContexts.mockResolvedValue({ contexts: [{ id: "ctx-1", workspace_id: "ws-1", is_private: true, created_by: "u1" }] });
     const second = render(<OnboardingCard />);
-    expect(await screen.findByText(/\/mcp\?context=ctx-1$/)).toBeInTheDocument();
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("link", { name: "chat.guide" }));
     expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1", connect: true });
     second.unmount();
 
     const third = render(<OnboardingCard />);
-    expect(await screen.findByText(/\/mcp\?context=ctx-1$/)).toBeInTheDocument();
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "chat.next" }));
     await waitFor(() => expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1" }));
     third.unmount();
@@ -768,17 +769,20 @@ describe("OnboardingCard first screens (#2701)", () => {
     expect(localStorage.getItem("onboarding:u1:intro")).toBe("done");
   });
 
-  it("shows the MCP URL to paste into a chat client and the per-client steps", async () => {
+  it("shows the per-client steps with the plain MCP URL in the tab that needs it, never ?context= (#3256)", async () => {
     window.localStorage.setItem("onboarding:u1:intro", "chat");
     withPracticeContext();
     render(<OnboardingCard />);
     expect(await screen.findByText("chat.title")).toBeInTheDocument();
-    // #3247: the URL names the practice context, and says it holds no secret.
-    const url = screen.getByText(/\/mcp\?context=c1$/);
-    expect(screen.getByText("noSecret")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "copyUrl" }));
-    expect(mockCopy).toHaveBeenCalledWith(url.textContent, expect.any(String));
     expect(screen.getByRole("tablist", { name: "clients.label" })).toBeInTheDocument();
+    // No URL block above the tabs; the Claude tab shows the deployment's URL.
+    expect(screen.queryByText("quickStart.title")).not.toBeInTheDocument();
+    const panel = screen.getByRole("tabpanel");
+    const url = within(panel).getByText(/\/mcp$/);
+    expect(within(panel).getByText("noSecret")).toBeInTheDocument();
+    fireEvent.click(within(panel).getByRole("button", { name: "copyUrl" }));
+    expect(mockCopy).toHaveBeenCalledWith(url.textContent, expect.any(String));
+    expect(screen.getByRole("dialog").textContent).not.toContain("?context=");
     expect(screen.getByRole("link", { name: "chat.guide" })).toHaveAttribute(
       "href",
       "/workspace/integrations#mcp-connection",
@@ -855,7 +859,7 @@ describe("OnboardingCard first screens (#2701)", () => {
     first.unmount();
 
     const second = render(<OnboardingCard />);
-    expect(await screen.findByText(/\/mcp\?context=c1$/)).toBeInTheDocument();
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "chat.next" }));
     expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
     expect(localStorage.getItem("onboarding:u1:intro")).toBe("done");
@@ -896,7 +900,7 @@ describe("OnboardingCard first screens (#2701)", () => {
     mockCreateContext.mockResolvedValue({ id: "ctx-9", workspace_id: "ws-1", is_private: true, created_by: "u1" });
     render(<OnboardingCard replay />);
     fireEvent.click(await screen.findByText("context.createButton"));
-    expect(await screen.findByText(/\/mcp\?context=ctx-9$/)).toBeInTheDocument();
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "chat.later" }));
     expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
     expect(screen.queryByText("chat.title")).not.toBeInTheDocument();
@@ -911,7 +915,7 @@ describe("OnboardingCard first screens (#2701)", () => {
     mockCreateContext.mockResolvedValue({ id: "ctx-9", workspace_id: "ws-1", is_private: true, created_by: "u1" });
     const replay = render(<OnboardingCard replay />);
     fireEvent.click(await screen.findByText("context.createButton"));
-    expect(await screen.findByText(/\/mcp\?context=ctx-9$/)).toBeInTheDocument();
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "chat.later" }));
     expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
     expect(localStorage.getItem("onboarding:u1:intro")).toBe("done");

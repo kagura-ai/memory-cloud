@@ -1,10 +1,16 @@
 /**
- * Tests for the onboarding connection screen (ChatStep, #3247): the MCP URL
- * of the context onboarding just created, its copy button, the per-client
- * steps and "do this later".
+ * Tests for the onboarding connection screen (ChatStep, #3247, #3256): the
+ * per-client steps with the deployment's plain MCP URL where a tab needs it
+ * (never `?context=`), its copy button and "do this later".
  */
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 let mockCopied = false;
@@ -33,20 +39,22 @@ vi.mock("@/lib/api/base", () => ({
 vi.mock("@/lib/auth/saveUserPreferences", () => ({
   saveUserPreferences: vi.fn(),
 }));
-let mockSystemInfo: { chatgpt_app_url?: string | null } | null = null;
+let mockSystemInfo: {
+  chatgpt_app_url?: string | null;
+  claude_directory_url?: string | null;
+} | null = null;
 vi.mock("@/hooks/useSystemFeatures", () => ({
   useSystemInfo: () => mockSystemInfo,
 }));
 
 import { ChatStep } from "./IntroSteps";
 
-const CONTEXT_ID = "0b6c7d1e-1111-4222-8333-444455556666";
-const URL = `https://memory.example.test/mcp?context=${CONTEXT_ID}`;
+const URL = "https://memory.example.test/mcp";
 
 function renderStep() {
   const handlers = { onNext: vi.fn(), onLater: vi.fn() };
-  render(<ChatStep contextId={CONTEXT_ID} {...handlers} />);
-  return handlers;
+  const view = render(<ChatStep {...handlers} />);
+  return { ...handlers, container: view.container };
 }
 
 beforeEach(() => {
@@ -56,19 +64,31 @@ beforeEach(() => {
   mockSystemInfo = null;
 });
 
-describe("ChatStep — the connection screen after onboarding creates a context (#3247)", () => {
-  it("shows the deployment's MCP URL scoped to that context, and that it holds no secret", () => {
+describe("ChatStep — the connection screen after onboarding creates a context (#3247, #3256)", () => {
+  it("is the per-client tabs, with no URL block of its own and no ?context= URL", () => {
+    const { container } = renderStep();
+    expect(
+      screen.getByRole("tablist", { name: "clients.label" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("quickStart.title")).toBeNull();
+    for (const name of ["Claude", "ChatGPT", "Muse"]) {
+      fireEvent.mouseDown(screen.getByRole("tab", { name }));
+      expect(container.textContent).not.toContain("?context=");
+    }
+  });
+
+  it("shows the deployment's plain MCP URL inside the tab whose steps need it", () => {
     renderStep();
-    expect(screen.getByText("quickStart.title")).toBeInTheDocument();
-    expect(screen.getByText(URL)).toBeInTheDocument();
-    expect(screen.getByText("noSecret")).toBeInTheDocument();
+    const panel = screen.getByRole("tabpanel");
+    expect(within(panel).getByText(URL)).toBeInTheDocument();
+    expect(within(panel).getByText("noSecret")).toBeInTheDocument();
   });
 
   it("copies that URL with the connection card's words", async () => {
     renderStep();
     fireEvent.click(screen.getByRole("button", { name: "copyUrl" }));
     await waitFor(() =>
-      expect(mockCopy).toHaveBeenCalledWith(URL, "onboarding-mcp-url"),
+      expect(mockCopy).toHaveBeenCalledWith(URL, "client-steps-mcp-url"),
     );
   });
 
@@ -91,38 +111,55 @@ describe("ChatStep — the connection screen after onboarding creates a context 
     expect(await screen.findByText("copyFailedManualHint")).toBeVisible();
   });
 
-  it("shows the per-client steps and switches tabs", () => {
+  it("shows the Muse request in the Muse tab", () => {
     renderStep();
-    expect(
-      screen.getByRole("tablist", { name: "clients.label" }),
-    ).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Muse" }));
-    expect(screen.getByRole("tabpanel")).toHaveTextContent(
-      "clients.muse.step1",
-    );
+    const panel = screen.getByRole("tabpanel");
+    expect(panel).toHaveTextContent("clients.muse.request");
+    expect(panel).toHaveTextContent("clients.muse.step1");
+    expect(
+      within(panel).getByRole("button", { name: "clients.muse.copyRequest" }),
+    ).toBeInTheDocument();
   });
 
-  it("shows the ChatGPT app first only when the deployment configures one", () => {
+  it("shows the ChatGPT URL steps when the deployment configures no app", () => {
     renderStep();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "ChatGPT" }));
-    expect(screen.queryByText("clients.orUrl")).toBeNull();
+    const panel = screen.getByRole("tabpanel");
     expect(
-      screen
+      within(panel)
         .queryAllByRole("link")
         .filter((a) => a.getAttribute("href") === "https://example.com/app"),
     ).toHaveLength(0);
+    expect(within(panel).getByText(URL)).toBeInTheDocument();
+    expect(panel).toHaveTextContent("clients.chatgpt.step1");
   });
 
-  it("links the ChatGPT app listing when configured", () => {
+  it("leads to the ChatGPT app listing, with no URL, when configured", () => {
     mockSystemInfo = { chatgpt_app_url: "https://example.com/app" };
     renderStep();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "ChatGPT" }));
+    const panel = screen.getByRole("tabpanel");
     expect(
-      screen
+      within(panel)
         .getAllByRole("link")
         .filter((a) => a.getAttribute("href") === "https://example.com/app"),
     ).toHaveLength(1);
-    expect(screen.getByText("clients.orUrl")).toBeInTheDocument();
+    expect(within(panel).queryByText(URL)).toBeNull();
+    expect(panel).toHaveTextContent("clients.chatgpt.listed.step1");
+  });
+
+  it("leads to the Claude directory listing, with no URL, when configured", () => {
+    mockSystemInfo = { claude_directory_url: "https://example.com/claude" };
+    renderStep();
+    const panel = screen.getByRole("tabpanel");
+    expect(
+      within(panel)
+        .getAllByRole("link")
+        .filter((a) => a.getAttribute("href") === "https://example.com/claude"),
+    ).toHaveLength(1);
+    expect(within(panel).queryByText(URL)).toBeNull();
+    expect(screen.queryByRole("button", { name: "copyUrl" })).toBeNull();
   });
 
   it('"do this later" and "next" each complete the step once', () => {
