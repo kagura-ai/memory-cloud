@@ -216,14 +216,23 @@ class TestBounded:
     async def test_calls_over_the_cap_wait_and_fail_closed(self, monkeypatch) -> None:
         turn_on(monkeypatch)
         monkeypatch.setattr(turnstile, "_TIMEOUT_SECONDS", 0.2)
-        monkeypatch.setitem(turnstile._call_slots, "login", asyncio.Semaphore(2))
-        calls = _slow_siteverify(monkeypatch, 5)
+        places = asyncio.Semaphore(2)
+        monkeypatch.setitem(turnstile._call_slots, "login", places)
+        calls = _slow_siteverify(monkeypatch, 0)
+        # Both places are held for the whole test, so the outcome does not
+        # depend on which waiter's timeout fires first.
+        await places.acquire()
+        await places.acquire()
 
-        results = await asyncio.gather(*(turnstile.verify(TOKEN, "login", IP) for _ in range(7)))
+        results = await asyncio.gather(*(turnstile.verify(TOKEN, "login", IP) for _ in range(5)))
 
-        # Two places: two calls went out, the rest never left the process.
-        assert results == [False] * 7
-        assert len(calls) == 2
+        # No place freed up: every call was refused and none left the process.
+        assert results == [False] * 5
+        assert calls == []
+
+        places.release()
+        assert await turnstile.verify(TOKEN, "login", IP) is True
+        assert len(calls) == 1
 
     async def test_a_freed_place_is_used_by_the_next_call(self, monkeypatch) -> None:
         turn_on(monkeypatch)
@@ -243,8 +252,11 @@ class TestBounded:
     async def test_a_flood_of_one_action_leaves_the_others_their_places(self, monkeypatch) -> None:
         turn_on(monkeypatch)
         monkeypatch.setattr(turnstile, "_TIMEOUT_SECONDS", 0.3)
-        monkeypatch.setitem(turnstile._call_slots, "login", asyncio.Semaphore(1))
-        gate = asyncio.Event()
+        login_places = asyncio.Semaphore(1)
+        monkeypatch.setitem(turnstile._call_slots, "login", login_places)
+        # The one sign-in place is held for the whole test (as by a call in
+        # flight), so no waiter can take it when another one times out.
+        await login_places.acquire()
         seen: list[str] = []
 
         class _Client:
@@ -259,8 +271,6 @@ class TestBounded:
 
             async def post(self, url: str, data: dict[str, str]) -> httpx.Response:
                 seen.append(data["response"])
-                if data["response"] == "login-token":
-                    await gate.wait()
                 return httpx.Response(200, json=passing("password_reset"))
 
         monkeypatch.setattr(turnstile.httpx, "AsyncClient", _Client)
@@ -269,10 +279,10 @@ class TestBounded:
             asyncio.create_task(turnstile.verify("login-token", "login", IP)) for _ in range(5)
         ]
         await asyncio.sleep(0.01)
-        # The one sign-in place is held and four more wait for it.
+        # Five sign-ins wait for the held place; the reset form has its own.
         assert await turnstile.verify("reset-token", "password_reset", IP) is True
         assert await asyncio.gather(*flood) == [False] * 5
-        assert seen.count("login-token") == 1
+        assert seen == ["reset-token"]
 
 
 class TestNoClientAddressCounter:
