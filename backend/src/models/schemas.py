@@ -990,6 +990,61 @@ class RecallHybridWeights(BaseModel):
     fusion: Literal["weighted"] = "weighted"
 
 
+class TopicBundleItem(BaseModel):
+    """One memory of a topic bundle in a recall (#3245): ids and its current summary head."""
+
+    memory_id: str = Field(description="The member memory's id")
+    date: str = Field(description="Its day (YYYY-MM-DD): event day, observed day, else created")
+    type: str = Field(description="Its memory type")
+    summary: str = Field(description="The first 200 characters of its current summary")
+    superseded_by: str | None = Field(
+        default=None, description="The memory that supersedes it; absent when none"
+    )
+    on_page: bool | None = Field(
+        default=None, description="True when it is also in results; absent otherwise"
+    )
+
+    # No return annotation on purpose: see MemoryResponse._omit_unset_date.
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler):
+        """Leave the two optional keys out when unset."""
+        payload = handler(self)
+        if isinstance(payload, dict):
+            for key in ("superseded_by", "on_page"):
+                if payload.get(key) is None:
+                    payload.pop(key, None)
+        return payload
+
+
+class TopicBundle(BaseModel):
+    """A topic bundle Sleep built (#3245, experimental): derived, not a memory.
+
+    Rendered from the live member rows: items in date order with their memory
+    ids and current summaries, at most 2,000 characters (the oldest items are
+    dropped first, ``truncated``).
+    """
+
+    bundle_id: str = Field(description="The bundle's id")
+    type: Literal["topic_bundle"] = Field(description="Always 'topic_bundle': not a memory")
+    derived: bool = Field(description="Always true: built by Sleep from the listed memories")
+    form: Literal["timeline", "qa"] = Field(description="The bundle form")
+    built_at: str | None = Field(default=None, description="When Sleep last wrote it (UTC)")
+    items: list[TopicBundleItem] = Field(description="The members, oldest first")
+    total_items: int = Field(description="Members in the bundle, shown or not")
+    truncated: bool | None = Field(
+        default=None, description="True when the oldest items were left out; absent otherwise"
+    )
+
+    # No return annotation on purpose: see MemoryResponse._omit_unset_date.
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler):
+        """Leave ``truncated`` out when unset."""
+        payload = handler(self)
+        if isinstance(payload, dict) and payload.get("truncated") is None:
+            payload.pop("truncated", None)
+        return payload
+
+
 class RecallResponse(BaseModel):
     """Response schema for recall() API.
 
@@ -1076,6 +1131,17 @@ class RecallResponse(BaseModel):
         ),
     )
 
+    # #3245: one topic bundle Sleep built (experimental, off by default);
+    # absent unless the context turns bundles on and a page row is a member.
+    topic_bundles: list[TopicBundle] | None = Field(
+        default=None,
+        description=(
+            "At most one topic bundle (experimental, off by default): memories Sleep "
+            "grouped with a memory in results, as derived references with their current "
+            "summaries in date order, at most 2,000 characters. Absent when none."
+        ),
+    )
+
     # #3149: present only when the request carried semantic_weight /
     # bm25_weight; a recall without them answers as before.
     hybrid_weights: RecallHybridWeights | None = Field(
@@ -1097,6 +1163,9 @@ class RecallResponse(BaseModel):
         # serializes exactly as before.
         if isinstance(payload, dict) and self.hybrid_weights is None:
             payload.pop("hybrid_weights", None)
+        # #3245: likewise ``topic_bundles``.
+        if isinstance(payload, dict) and self.topic_bundles is None:
+            payload.pop("topic_bundles", None)
         return payload
 
 

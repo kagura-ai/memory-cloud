@@ -7984,6 +7984,7 @@ class MemoryService:
         learning: bool = True,
         user_facts_lane: bool = False,
         stamp_delivery: bool = True,
+        topic_bundles: bool = False,
     ) -> RecallResponse:
         """Search memories with Hybrid Search + Neural Memory.
 
@@ -8051,6 +8052,11 @@ class MemoryService:
                 none: the MCP recall tool fits its reply to ``max_chars``
                 afterwards and stamps what the fitted reply carries with
                 :meth:`record_delivery`.
+            topic_bundles: #3245 the caller lets recall add one topic bundle
+                Sleep built (``topic_bundles``) when the deployment and the
+                context turn the experimental job on
+                (:mod:`services.topic_bundles`). Only the MCP recall tool and
+                the REST recall route pass True, the two callers of the lane.
 
         Returns:
             RecallResponse with search results
@@ -8114,6 +8120,35 @@ class MemoryService:
         # #3149: the request's own hybrid weights (None without them).
         request_weights: tuple[float, float] | None = getattr(request, "hybrid_weights", None)
 
+        async def with_recall_extras(response: RecallResponse) -> RecallResponse:
+            """#3245: ``response`` with the user facts lane, then a topic bundle.
+
+            Two independent steps, each with its own check: the lane
+            (:func:`with_user_facts`), then one topic bundle where it applies,
+            whether or not the lane ran. The bundle's decision is read from
+            the search config the recall loaded at its start, before the
+            lane's commit.
+            """
+            from services.topic_bundles import attach_topic_bundle, bundle_applies
+
+            with_bundle = topic_bundles and bundle_applies(
+                request,
+                search_config=search_config,
+                context_ids=context_ids,
+                selection=selection_config is not None,
+                response=response,
+            )
+            response = await with_user_facts(response)
+            if not with_bundle:
+                return response
+            return await attach_topic_bundle(
+                self,
+                response,
+                user_id=user_id,
+                context_id=current_context_id,  # type: ignore[arg-type]
+                workspace_id=effective_workspace_id,
+            )
+
         async def with_user_facts(response: RecallResponse) -> RecallResponse:
             """#3014: ``response`` with the user facts lane, where it applies.
 
@@ -8170,7 +8205,7 @@ class MemoryService:
             request, effective_workspace_id=effective_workspace_id
         )
         if cluster_memory_ids is not None and not cluster_memory_ids:
-            return await with_user_facts(
+            return await with_recall_extras(
                 await self._empty_recall_response(
                     request=request,
                     selection_config=selection_config,
@@ -8300,7 +8335,7 @@ class MemoryService:
         )
 
         if not search_results:
-            return await with_user_facts(
+            return await with_recall_extras(
                 await self._empty_recall_response(
                     request=request,
                     selection_config=selection_config,
@@ -8571,7 +8606,7 @@ class MemoryService:
                 else:
                     await self._recall_ensure_graph_row(user_id)
 
-        return await with_user_facts(
+        return await with_recall_extras(
             await self._recall_finalize(
                 request,
                 search_results,

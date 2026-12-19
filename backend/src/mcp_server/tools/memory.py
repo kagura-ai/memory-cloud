@@ -1417,6 +1417,11 @@ def _recall_envelope(
             else recall_result_item(r, verbosity)
             for r in user_facts
         ]
+    # #3245: one Sleep topic bundle, right after the lane; never at minimal
+    # verbosity. Absent unless the recall attached one.
+    topic_bundles = getattr(result, "topic_bundles", None)
+    if isinstance(topic_bundles, list) and topic_bundles and not minimal:
+        response_data["topic_bundles"] = [b.model_dump(mode="json") for b in topic_bundles]
     if minimal:
         # #3155: the caller named the context; related_tags and the hint are
         # suggestions a minimal reply leaves out.
@@ -1540,6 +1545,19 @@ def _fit_user_facts(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
     return fitted
 
 
+def _without_unfit_bundle(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """``envelope`` without ``topic_bundles`` when it does not fit with it (#3245).
+
+    The bundle is derived and optional: it goes whole before any stored row
+    (a results row or a lane row) gives up its content or is cut.
+    """
+    if "topic_bundles" not in envelope:
+        return envelope
+    if json_chars(envelope) <= max_chars - _RECALL_BOUND_RESERVE:
+        return envelope
+    return {key: value for key, value in envelope.items() if key != "topic_bundles"}
+
+
 def _fit_recall_content(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
     """Lower the number of results that carry content until the reply fits (#2124).
 
@@ -1635,12 +1653,18 @@ def _recall_reply(
     #3245: the rows past the second of a longer lane (a context's row cap)
     are first held to a quarter of ``max_chars`` by :func:`_fit_user_facts`,
     before any results row gives up its content; the first two rows are
-    fitted as a lane without a cap is.
+    fitted as a lane without a cap is. A topic bundle (#3245) is left out
+    whole, before any of that, when the reply with it does not fit
+    (:func:`_without_unfit_bundle`).
     """
-    # #3245: the rows past the second of a longer lane are held to its share first.
+    # #3245: the rows past the second of a longer lane are held to its share
+    # first; before that, a topic bundle that does not fit is left out.
     fitted = _fit_recall_content(
         _fit_user_facts(
-            _recall_envelope(result, context, verbosity, explore_hints_omitted, order),
+            _without_unfit_bundle(
+                _recall_envelope(result, context, verbosity, explore_hints_omitted, order),
+                max_chars,
+            ),
             max_chars,
         ),
         max_chars,
@@ -1969,6 +1993,8 @@ async def handle_recall(
                     learning=learning,
                     # #3014: the context's user facts lane, where it is on.
                     user_facts_lane=True,
+                    # #3245: one Sleep topic bundle, where it is on.
+                    topic_bundles=True,
                     # #3022: the reply below is fitted to max_chars; the
                     # delivery stamp follows what it carries, not the page.
                     stamp_delivery=False,

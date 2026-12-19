@@ -356,6 +356,7 @@ async def recall(
             context_workspace_id=context_workspace_id,
             related_index=True,  # #2728: opt-in Sleep related index
             user_facts_lane=True,  # #3014: the context's user facts lane, where on
+            topic_bundles=True,  # #3245: one Sleep topic bundle, where on
         )
     except ValueError as e:
         # Mirror /remember: MemoryService.recall raises ValueError for bad
