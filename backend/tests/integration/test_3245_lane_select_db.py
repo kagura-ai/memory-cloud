@@ -1074,6 +1074,39 @@ async def test_a_rollback_patches_the_payload_after_its_commit(world: TurnWorld)
     assert seen == {mem: "preference"}
 
 
+async def test_an_unresolved_payload_target_requeues_the_rows(world: TurnWorld) -> None:
+    """The payload target (collection, chunk cascade) cannot be read after the
+    commit: the retyped rows go back to the embedding queue, whose upsert
+    rewrites the payload from the row, instead of keeping the old type in
+    the payload with nothing to repair it."""
+    from services import lane_picks
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Picked, target unreadable")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Picked, target unreadable": 0.95}))
+    version = (await _types(world, [mem]))[mem][1]
+    store = AsyncMock()
+    async with world.maker() as db:
+        with (
+            patch(
+                "services.context_routing.resolve_collection_name",
+                new=AsyncMock(side_effect=RuntimeError("routing read failed")),
+            ),
+            patch("db.qdrant.update_memory_payload_in_qdrant", new=store),
+        ):
+            await lane_picks.sync_types_after_commit(
+                db,
+                [lane_picks.TypeSync(mem, ctx, version, "fact")],
+                event_prefix="lane_test_payload",
+                reason="lane_test",
+            )
+    store.assert_not_awaited()
+    async with world.maker() as db:
+        status = await db.scalar(select(Memory.embedding_status).where(Memory.id == mem))
+    assert status == "pending"
+
+
 async def test_off_the_phase_is_not_listed(world: TurnWorld) -> None:
     owner, ws, ctx = await _setup(world, picker=False)
     await _row(world, ctx, "The user likes jazz")

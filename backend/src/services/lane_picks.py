@@ -467,16 +467,13 @@ async def sync_types_after_commit(
                 await resolve_collection_name(db, context_id),
                 await chunk_cascade_needed(db, context_id),
             )
-    except Exception as exc:  # noqa: BLE001 — the rows keep their type; log it
+    except Exception as exc:  # noqa: BLE001 — re-queued below; never raised
         logger.warning(
             f"{event_prefix}_target_failed",
             memory_ids=[str(i) for i in sorted(by_id, key=str)],
             error_class=type(exc).__name__,
         )
-        try:
-            await db.rollback()
-        except Exception:  # noqa: BLE001, S110 — the session ends with the caller
-            pass
+        await _requeue_all(db, sorted(by_id, key=str), event_prefix=event_prefix, reason=reason)
         return
 
     def plan(memory_id: UUID, rows: Any) -> PlannedPatch[TypeSync] | None:
@@ -503,6 +500,36 @@ async def sync_types_after_commit(
         apply=apply,
         on_failure=RequeueEmbeddingOnFailure(event_prefix, reason=reason),
     )
+
+
+async def _requeue_all(
+    db: AsyncSession, memory_ids: Sequence[UUID], *, event_prefix: str, reason: str
+) -> None:
+    """Put the rows back in the embedding queue, whose upsert rewrites their
+    payload from the row: the repair when the payload target could not be
+    resolved. Never raises; a row that fails is logged by id."""
+    from services.content_chunk_writer import requeue_embedding
+
+    try:
+        await db.rollback()
+    except Exception:  # noqa: BLE001, S110 — the session ends with the caller
+        pass
+    failed: list[str] = []
+    for memory_id in memory_ids:
+        try:
+            await requeue_embedding(db, memory_id, reason=reason)
+        except Exception:  # noqa: BLE001 — logged below by id
+            failed.append(str(memory_id))
+    try:
+        await db.commit()
+    except Exception:  # noqa: BLE001 — every id goes to the log line
+        failed = [str(i) for i in memory_ids]
+        try:
+            await db.rollback()
+        except Exception:  # noqa: BLE001, S110 — the session ends with the caller
+            pass
+    if failed:
+        logger.warning(f"{event_prefix}_requeue_failed", memory_ids=failed)
 
 
 @dataclass
