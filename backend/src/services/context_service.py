@@ -732,6 +732,7 @@ class ContextService:
         from services.permission_service import PermissionService
         from services.search_service import stored_fusion
         from services.user_fact_mark_policy import stored_mark_setting
+        from services.user_facts_lane import stored_lane_caps
 
         ctx = await PermissionService(self.db).resolve_context_for_workspace_read(
             user_id=user_id,
@@ -786,6 +787,9 @@ class ContextService:
                 user_facts_lane=getattr(cfg, "user_facts_lane", False) is True,
                 # #3095: the stored setting.
                 user_fact_mark=stored_mark_setting(cfg),
+                # #3245: the lane caps as stored (null: as released).
+                user_facts_lane_rows=stored_lane_caps(cfg).rows,
+                user_facts_lane_chars=stored_lane_caps(cfg).chars,
             )
             if cfg is not None
             else None

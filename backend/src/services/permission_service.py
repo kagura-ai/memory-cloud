@@ -1949,3 +1949,79 @@ def log_user_fact_mark_change(
             user_id=user_id,
             value=update.user_fact_mark,
         )
+
+
+# #3245: the per-context settings of the user facts lane that take the context
+# owner to change. The caps decide how much of the context's memory text every
+# recall returns; the experimental Sleep job switches join them later.
+LANE_SETTINGS_FIELDS: tuple[str, ...] = ("user_facts_lane_rows", "user_facts_lane_chars")
+
+LANE_SETTINGS_OWNER_ONLY_MESSAGE = (
+    "Only the context owner or a workspace owner/admin can change the user facts lane settings"
+)
+
+
+async def check_lane_settings_change(
+    perm_service: PermissionService, user_id: str, context_id: UUID
+) -> None:
+    """Require the context owner to change a lane setting (#3245).
+
+    Raises:
+        AuthorizationError: 403 (``AUTH-101``, reason ``lane_settings_owner_only``)
+            for anyone below context owner.
+    """
+    try:
+        # The write check before this one carries the capacity decision.
+        await perm_service.check_context_owner(user_id, context_id, capacity=CapacityPolicy.ALLOWED)
+    except AuthorizationError as exc:
+        raise AuthorizationError(
+            LANE_SETTINGS_OWNER_ONLY_MESSAGE, reason="lane_settings_owner_only"
+        ) from exc
+
+
+async def gate_lane_settings_change(
+    perm_service: PermissionService,
+    user_id: str,
+    context_id: UUID,
+    update: ContextSearchConfigUpdate,
+    *,
+    current: object,
+) -> ContextSearchConfigUpdate:
+    """Apply the #3245 owner rule to the lane settings of a search-config update.
+
+    For each of :data:`LANE_SETTINGS_FIELDS`: an omitted field is untouched; one
+    that sends the stored value (read from ``current``, the stored row, or
+    ``None`` for a context without one, whose values are all NULL) is dropped,
+    so the write never touches it. When a real change is left, the caller must
+    be the context owner or a workspace owner/admin
+    (:func:`check_lane_settings_change`). An explicit ``null`` on a set cap is a
+    change (it clears the cap). No plan gate, no lock.
+
+    Returns:
+        The update to apply (``update`` itself, or a copy without the fields
+        that were not changes).
+
+    Raises:
+        AuthorizationError: 403 (``AUTH-101``) when a field changes and the
+            caller is not the context owner or a workspace owner/admin.
+    """
+    sent = [name for name in LANE_SETTINGS_FIELDS if name in update.model_fields_set]
+    if not sent:
+        return update
+    unchanged = {
+        name for name in sent if getattr(update, name) == _stored_lane_setting(current, name)
+    }
+    if unchanged:
+        update = ContextSearchConfigUpdate(
+            **update.model_dump(exclude_unset=True, exclude=unchanged)
+        )
+    if len(unchanged) < len(sent):
+        await check_lane_settings_change(perm_service, user_id, context_id)
+    return update
+
+
+def _stored_lane_setting(current: object, name: str) -> int | None:
+    """The stored value of a lane cap: an int, or ``None`` (no row, NULL, or
+    anything that is not an int, such as a test double's attribute)."""
+    value = getattr(current, name, None)
+    return value if type(value) is int else None

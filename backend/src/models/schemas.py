@@ -29,6 +29,12 @@ from models.api_base import TZAwareBaseModel
 from utils.hybrid_weights import validate_hybrid_weights
 from utils.public_id import PublicIdPrefix, public_id_pattern
 from utils.query_bounds import NO_NUL_PATTERN
+from utils.user_facts_arm import (
+    USER_FACTS_LANE_CHARS_MAX,
+    USER_FACTS_LANE_CHARS_MIN,
+    USER_FACTS_LANE_ROWS_MAX,
+    USER_FACTS_LANE_ROWS_MIN,
+)
 from utils.user_prefs import LOCALE_PATTERN
 
 logger = logging.getLogger(__name__)
@@ -1060,7 +1066,8 @@ class RecallResponse(BaseModel):
     user_facts: list[MemoryResponse] | None = Field(
         default=None,
         description=(
-            "Up to two memories about the user that are not in results, with dates "
+            "Up to the context's row cap (two by default) of memories about the user that "
+            "are not in results, with dates "
             "(and content when full is 1 or more), from the context's user facts lane: "
             "'fact' memories and, where the deployment enables the user-fact mark, the "
             "caller's own memories the server judged to be about the user, whatever their "
@@ -1261,6 +1268,13 @@ class ExportedSearchConfig(BaseModel):
     user_facts_lane: bool = False
     # #3095: default keeps older exports parseable.
     user_fact_mark: str = "auto"
+    # #3245: optional, so older exports parse (null: the lane as released).
+    user_facts_lane_rows: int | None = Field(
+        default=None, ge=USER_FACTS_LANE_ROWS_MIN, le=USER_FACTS_LANE_ROWS_MAX
+    )
+    user_facts_lane_chars: int | None = Field(
+        default=None, ge=USER_FACTS_LANE_CHARS_MIN, le=USER_FACTS_LANE_CHARS_MAX
+    )
 
 
 class ExportedMemory(TZAwareBaseModel):
@@ -2109,8 +2123,9 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
     user_facts_lane: bool = Field(
         default=False,
         description=(
-            "When true, a recall of this context also returns up to two of its "
-            "memories about the user under user_facts: 'fact' memories and, where the "
+            "When true, a recall of this context also returns up to the context's row cap "
+            "(two by default) of its memories about the user under user_facts: 'fact' "
+            "memories and, where the "
             "deployment enables the user-fact mark, the caller's own memories the server "
             "judged to be about the user (their text is sent to the deployment's judge "
             "model)"
@@ -2125,6 +2140,21 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "(the text of this context's memories is not sent to the judge model for "
             "the mark and the lane returns 'fact' memories only). "
             "user_fact_mark_state says what applies now"
+        ),
+    )
+    # Issue #3245: the caps of the user facts lane (null: as released).
+    user_facts_lane_rows: int | None = Field(
+        default=None,
+        description=(
+            "Rows the user facts lane returns per recall (1-20); null is the default, two"
+        ),
+    )
+    user_facts_lane_chars: int | None = Field(
+        default=None,
+        description=(
+            "Characters of memory text (summary plus the content it ships) the user "
+            "facts lane returns per recall (500-20000); a row that would pass it "
+            "ships without content, or the list stops there. Null is no cap"
         ),
     )
     # Issue #2015: content chunk vectors opt-in.
@@ -2285,8 +2315,8 @@ class ContextSearchConfigUpdate(BaseModel):
         default=False,
         description="User facts lane: when true, a recall of this context (MCP recall, "
         "POST /api/v1/memory/recall) also runs one fixed search over the context's "
-        "'fact' memories about the user and returns up to two that are not already "
-        "in results under user_facts. Where the deployment enables the user-fact mark, "
+        "'fact' memories about the user and returns up to the context's row cap (two by "
+        "default) that are not already in results under user_facts. Where the deployment enables the user-fact mark, "
         "the lane also reads the caller's own memories the server judged to be about "
         "the user, whatever their type; to judge them, the text of this context's "
         "memories is sent to the deployment's judge model. Skipped when the recall "
@@ -2302,6 +2332,28 @@ class ContextSearchConfigUpdate(BaseModel):
         "kept and not read. With auto the mark runs while user_facts_lane is on, where "
         "the deployment and the plan run it. Changing it takes the context owner or a "
         "workspace owner/admin (403 for an editor); sending the stored value is a no-op",
+    )
+    # Issue #3245: optional (default-preserving via exclude_unset in the repo);
+    # an explicit null clears the cap.
+    user_facts_lane_rows: int | None = Field(
+        default=None,
+        ge=USER_FACTS_LANE_ROWS_MIN,
+        le=USER_FACTS_LANE_ROWS_MAX,
+        description="Rows the user facts lane returns per recall, 1-20. Omitted: unchanged; "
+        "null: the default, two. Changing it takes the context owner or a workspace "
+        "owner/admin (403 for an editor); sending the stored value is a no-op; a reset "
+        "keeps it",
+    )
+    user_facts_lane_chars: int | None = Field(
+        default=None,
+        ge=USER_FACTS_LANE_CHARS_MIN,
+        le=USER_FACTS_LANE_CHARS_MAX,
+        description="Characters of memory text (summary plus the content it ships) the user "
+        "facts lane returns per recall, 500-20000: rows are taken in rank order, a row "
+        "that would pass the cap ships without its content when its summary still fits, "
+        "otherwise the list stops there. Omitted: unchanged; null: no cap. Changing it "
+        "takes the context owner or a workspace owner/admin (403 for an editor); sending "
+        "the stored value is a no-op; a reset keeps it",
     )
     # Issue #2015: optional (default-preserving via exclude_unset in the repo).
     content_chunks_enabled: bool = Field(

@@ -3282,7 +3282,9 @@
           "use_rerank": {},
           "user_fact_mark": {},
           "user_fact_mark_state": {},
-          "user_facts_lane": {}
+          "user_facts_lane": {},
+          "user_facts_lane_chars": {},
+          "user_facts_lane_rows": {}
         },
         "required": [
           "bm25_weight",
@@ -3368,6 +3370,30 @@
           "user_facts_lane": {
             "default": false,
             "type": "boolean"
+          },
+          "user_facts_lane_chars": {
+            "anyOf": [
+              {
+                "maximum": 20000.0,
+                "minimum": 500.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "user_facts_lane_rows": {
+            "anyOf": [
+              {
+                "maximum": 20.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -5300,6 +5326,30 @@
           "user_facts_lane": {
             "default": false,
             "type": "boolean"
+          },
+          "user_facts_lane_chars": {
+            "anyOf": [
+              {
+                "maximum": 20000.0,
+                "minimum": 500.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "user_facts_lane_rows": {
+            "anyOf": [
+              {
+                "maximum": 20.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

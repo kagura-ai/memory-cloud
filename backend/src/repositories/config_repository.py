@@ -417,7 +417,9 @@ class ContextSearchConfigRepository:
         lane_reset: dict[str, bool] = (
             {"user_facts_lane": False} if reset_user_facts_lane and not stores_turns else {}
         )
-        # #3095: user_fact_mark is not reset (see the route).
+        # #3095: user_fact_mark is not reset (see the route). #3245: nor are
+        # the lane caps (user_facts_lane_rows / user_facts_lane_chars): left
+        # out of the update, so exclude_unset keeps the stored values.
         defaults = ContextSearchConfigUpdate(
             semantic_weight=DEFAULT_SEMANTIC_WEIGHT,
             bm25_weight=DEFAULT_BM25_WEIGHT,
