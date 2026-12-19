@@ -127,10 +127,12 @@ def phase_calls_model(phase_name: str, config: NeuralMemoryConfig) -> bool:
 # skipped at entry: its rule pass needs no model.
 _NEVER_GATED_LLM_PHASES = {"consolidation", "lane_select"}
 
-# #3020/#3245: the phases that are skipped with ``run_failed`` when every judge
-# call of the run so far raised: the run grades ``failed`` and
-# ``rollback_sleep_run`` would not take what they wrote.
-_SKIPPED_WHEN_RUN_FAILED = {"lane_select", "supersede_apply"}
+# #3020: the phases that are skipped with ``run_failed`` when every judge call
+# of the run so far raised: the run grades ``failed`` and ``rollback_sleep_run``
+# would not take what they wrote. Not the lane-select phase (#3245): it runs
+# in such a run with no judge call and no pick, and writes only its no-model
+# reconcile (``lane_select`` module docstring, step D).
+_SKIPPED_WHEN_RUN_FAILED = {"supersede_apply"}
 
 # #3245: the lane-select phase's reads before the run's budget plan raised;
 # the phase is skipped and the rest of the run goes on.

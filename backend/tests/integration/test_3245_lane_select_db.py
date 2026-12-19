@@ -11,8 +11,10 @@ keyed by the summary. The vector store is a recorder.
    ``updated_at`` stays NULL; ``changes_since`` does not list it; the next
    recall returns it under ``user_facts``. Excluded rows are never fetched
    and never written.
-2. Every judge call raising while the lane is over its cap: no action, no
-   ledger row, no type change; the report grades ``failed``.
+2. Every judge call raising while the lane is over its cap: no pick, but
+   the no-model reconcile is written (the over-cap eviction, a pick whose
+   text changed) and the rows tried are stored with no verdict; the report
+   grades ``failed``.
 3. ``update_memory`` back to the old type is ``declined`` on the next pass
    and never picked again; over the cap the least used pick leaves first.
 4. A binding whose type filter answers differently for the old type and for
@@ -382,26 +384,85 @@ async def test_a_one_phase_pass_picks_up_to_the_caps(world: TurnWorld) -> None:
     assert [r.memory_id for r in response.user_facts] == [good[0]]
 
 
-async def test_a_pass_with_every_judge_call_failing_writes_nothing(world: TurnWorld) -> None:
+async def test_a_pass_with_every_judge_call_failing_writes_the_reconcile_and_no_pick(
+    world: TurnWorld,
+) -> None:
+    """Round 8 Q1: every judge call raises. The run grades ``failed``: no
+    pick is written (a stored ``p`` 0.95 with room stays ``judged``), but the
+    over-cap eviction is, and the row tried is stored with no verdict."""
     owner, ws, ctx = await _setup(world, rows=1)
     picked = [await _row(world, ctx, f"Picked before {i}") for i in range(2)]
     await _run(world, owner, ws, ctx, FakeJudge({f"Picked before {i}": 0.95 for i in range(2)}))
     first = await _types(world, picked)
+    assert sorted(t for t, _v in first.values()) == ["fact", "preference"]
+    (pick,) = [m for m, (t, _v) in first.items() if t == "fact"]
     # A person typed a fact since: the lane is over its cap of one row.
     await _row(world, ctx, "The user is a nurse", type="fact")
-    await _row(world, ctx, "The user rides a bike")
-    before = await _ledger(world, ctx)
+    bike = await _row(world, ctx, "The user rides a bike")
 
     with _vector_store() as store:
         report = await _run(world, owner, ws, ctx, FakeJudge({}, raises=True))
 
     assert report.status == "failed"
-    assert await _actions(world, report.id) == []
-    assert await _ledger(world, ctx) == before
-    assert await _types(world, picked) == first
-    assert store.await_count == 0
+    actions = await _actions(world, report.id)
+    assert [(a.action_type, a.memory_id, a.details["cause"]) for a in actions] == [
+        ("lane_evict", pick, "over_cap")
+    ]
+    types = await _types(world, picked)
+    assert types[pick] == ("preference", 3)
+    assert {m: t for m, (t, _v) in types.items()} == dict.fromkeys(picked, "preference")
+    ledger = await _ledger(world, ctx)
+    assert ledger[pick] == "judged" and ledger[bike] == "judged"
+    async with world.maker() as db:
+        tried = await db.scalar(
+            select(SleepLaneDecision).where(SleepLaneDecision.memory_id == bike)
+        )
+        assert tried is not None
+        assert (tried.prompt_version, tried.judge_model) == (None, None)
+    assert {c.kwargs["memory_id"] for c in store.await_args_list} == {pick}
     details = _blob(report)["details"]
     assert details["run_failed"] is True
+    assert (details["picked"], details["evicted"]) == (0, 1)
+
+
+async def test_a_failed_run_takes_back_a_pick_whose_text_changed(world: TurnWorld) -> None:
+    """Round 8 Q1: while the provider is broken, a pick whose text the
+    person rewrote is evicted (``text_changed``) all the same: it does not
+    stay ``fact`` with text nobody judged."""
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "The user is vegan")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"The user is vegan": 0.95}))
+    assert (await _types(world, [mem]))[mem] == ("fact", 2)
+    await world.execute(
+        update(Memory)
+        .where(Memory.id == mem)
+        .values(
+            summary="The user was vegan until 2025",
+            embedded_text_digest=embedded_text_digest("The user was vegan until 2025", "x"),
+            version=3,
+        )
+    )
+    # A row to judge, so the pass makes a call (that raises).
+    await _row(world, ctx, "The user rides a bike")
+
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({}, raises=True))
+
+    assert report.status == "failed"
+    actions = await _actions(world, report.id)
+    assert [(a.action_type, a.details["cause"]) for a in actions] == [
+        ("lane_evict", "text_changed")
+    ]
+    assert (await _types(world, [mem]))[mem][0] == "preference"
+    # Back to ``judged`` on the old text: judged again once a run can call
+    # the model.
+    async with world.maker() as db:
+        row = await db.scalar(select(SleepLaneDecision).where(SleepLaneDecision.memory_id == mem))
+        assert row is not None and row.state == "judged"
+        assert row.text_digest == embedded_text_digest(
+            "The user is vegan", "The user is vegan. More detail."
+        )
 
 
 async def test_a_person_retyping_a_pick_back_declines_it(world: TurnWorld) -> None:

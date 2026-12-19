@@ -25,8 +25,19 @@ C. judge: one model call per :data:`LANE_BATCH` candidates, the summary and
    share key or a lost write access since the preflight sends no further
    batch; and only rows still pickable in the context are sent (a row
    forgotten since the fetch is left out, ``memory_gone``);
-D. when every judge call of the run so far raised, nothing is written: the
-   run grades ``failed`` and ``rollback_sleep_run`` would not take it;
+D. when every judge call of the run raised (the earlier phases' and this
+   phase's), the run grades ``failed`` and ``rollback_sleep_run`` would not
+   take it: no pick is written (``run_failed``). The rest of step E is
+   written all the same: the reconcile (evictions for ``text_changed``,
+   ``binding_filter``, ``not_private`` and ``over_cap``, the ``declined`` /
+   ``confirmed`` / ``expired`` / ``withdrawn`` records) and the rows tried
+   with no verdict. These writes only ever move a row back to the type it
+   had or record what the person did, and ``rollback_sleep_run`` leaves an
+   eviction in place anyway, so they are safe to commit in a run that cannot
+   be rolled back as a whole; skipping them would leave a pick whose text the
+   person rewrote typed ``fact`` with unjudged text for as long as the
+   provider is broken. When the run has already graded ``failed`` before the
+   phase starts (``prior_tally``), the phase makes no judge call at all;
 E. write: first the memory rows of the write set (the evictions and the
    picks the caps leave room for, :func:`plan_picks`) are locked in id
    order, before any ledger row (``lane_picks``' lock order); then each
@@ -786,6 +797,9 @@ class LaneSelectPhase(LLMSpendTracker):
             )
         reasons: dict[str, int] = {}
         now = utcnow()
+        # Every judge call of the run so far raised: it grades ``failed``
+        # whatever this phase does, so no judge call is made (step D).
+        prior_failed = self.prior_tally[0] > 0 and self.prior_tally[1] == 0
 
         # A. Read.
         ledger = await self._ledger_rows(user_id, ctx_id, pf.mark_authors)
@@ -832,7 +846,7 @@ class LaneSelectPhase(LLMSpendTracker):
                 max_chars=pf.max_chars,
             )
             stored = self._stored_judgements(ledger)
-            if pf.needs_model:
+            if pf.needs_model and not prior_failed:
                 calls_left = max(0, budget.max_llm_calls - budget.llm_calls_used)
                 limit = max(0, min(budget.max_memories, calls_left * LANE_BATCH))
                 candidates = await self._candidates(
@@ -892,16 +906,11 @@ class LaneSelectPhase(LLMSpendTracker):
         result.llm_calls_used = budget.llm_calls_used - calls_before
         self.record_spend(result)
 
-        # D. A run that will grade failed writes nothing.
+        # D. A run that grades failed writes no pick; the reconcile and the
+        # rows tried with no verdict are written (see the module docstring).
         failures = self.prior_tally[0] + self._llm_failures
         successes = self.prior_tally[1] + sum(b.calls for b in result.llm_breakdown)
-        if failures > 0 and successes == 0:
-            result.details = {
-                "run_failed": True,
-                "llm_call_failures": self._llm_failures,
-                **phase_outcome(len(candidates), reasons, budget_cut=more_due),
-            }
-            return result
+        run_failed = failures > 0 and successes == 0
 
         # E. Write.
         counts = dict.fromkeys(("judged", "picked", "asked", "evicted"), 0)
@@ -912,7 +921,7 @@ class LaneSelectPhase(LLMSpendTracker):
         # row (``lane_picks``' lock order): the evictions and the picks the
         # caps leave room for. A row outside it is not picked this pass.
         planned_picks: set[UUID] = set()
-        if pf.lane_ready:
+        if pf.lane_ready and not run_failed:
             planned_picks = plan_picks(
                 ordered,
                 picker_on=pf.picker_on,
@@ -945,7 +954,7 @@ class LaneSelectPhase(LLMSpendTracker):
             unanswered, ws_id, ctx_id, config, report_id, now, {}, set(), verdict=False
         )
         counts["judged"] = len(judged)
-        if pf.lane_ready:
+        if pf.lane_ready and not run_failed:
             # Checked once, before the first pick ("" = the picks may be written).
             gate: str | None = None
             # The bindings' type filters: the preflight's until the gate reads
@@ -1007,6 +1016,8 @@ class LaneSelectPhase(LLMSpendTracker):
                 "prompt_version": LANE_PROMPT_VERSION,
             },
         }
+        if run_failed:
+            result.details["run_failed"] = True
         return result
 
     @staticmethod

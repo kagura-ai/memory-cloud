@@ -540,12 +540,15 @@ async def test_a_raising_preflight_skips_only_the_lane_phase(monkeypatch) -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_failed_run_skips_the_phase(monkeypatch) -> None:
+async def test_a_failed_run_runs_the_phase_with_the_failed_tally(monkeypatch) -> None:
+    """Round 8 Q1: a run whose judge calls all failed still runs the lane
+    phase (its no-model reconcile is written); the phase gets the failed
+    tally, from which it makes no judge call and writes no pick."""
     failing = PhaseResult(phase_name="edge_discovery", llm_call_failures=3)
     seen, results, _ = await _orchestrate(monkeypatch, results={"edge_discovery": failing})
     by_name = {r.phase_name: r for r in results}
-    assert by_name["lane_select"].skipped and by_name["lane_select"].skip_reason == "run_failed"
-    assert "lane_select" not in seen
+    assert not by_name["lane_select"].skipped
+    assert seen["lane_select"][1]["prior_tally"] == (3, 0)
 
 
 @pytest.mark.asyncio
@@ -584,8 +587,98 @@ async def test_the_phase_skips_for_another_author_and_for_no_write() -> None:
         assert (result.skipped, result.skip_reason) == (True, reason)
 
 
+def _failing_phase(
+    llm: MagicMock, pf: ls.Preflight, *, prior_tally: tuple[int, int] = (0, 0)
+) -> ls.LaneSelectPhase:
+    """A phase whose writes are mocks, its ledger one pick whose text changed."""
+    from services.sleep_jobs_policy import SleepJobs
+
+    phase = ls.LaneSelectPhase(
+        MagicMock(),
+        llm,
+        jobs=SleepJobs(lane_picker=True),
+        search_config=None,
+        preflight_result=pf,
+        prior_tally=prior_tally,
+    )
+    phase._ledger_rows = AsyncMock(  # type: ignore[method-assign]
+        return_value=[_row(used=0, memory_digest="d2")]
+    )
+    phase._texts = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda batch, *_a: {c.memory_id: ("s", "c") for c in batch}
+    )
+    phase._write_ledger = AsyncMock()  # type: ignore[method-assign]
+    phase._evict = AsyncMock(return_value=True)  # type: ignore[method-assign]
+    phase._upsert_judgements = AsyncMock(return_value={})  # type: ignore[method-assign]
+    phase._pick = AsyncMock()  # type: ignore[method-assign]
+    return phase
+
+
 @pytest.mark.asyncio
-async def test_spend_is_carried_and_nothing_written_when_every_call_raises() -> None:
+async def test_a_failed_run_writes_the_reconcile_and_no_pick() -> None:
+    """Round 8 Q1: every judge call of the pass raises. The run grades
+    ``failed``: no pick is written, but the reconcile (here a pick whose text
+    changed) is evicted and the rows tried are stored with no verdict."""
+    from services.sleep.reporter import SleepBudget
+
+    llm = MagicMock()
+    llm.complete_json = AsyncMock(side_effect=RuntimeError("down"))
+    phase = _failing_phase(llm, _pf(rows=0))
+    stored = _cand(0.95)
+    phase._stored_judgements = MagicMock(return_value=[stored])  # type: ignore[method-assign]
+    cands = [_cand(0.0) for _ in range(3)]
+    phase._candidates = AsyncMock(return_value=cands)  # type: ignore[method-assign]
+    with (
+        patch.object(ls, "pick_gate_reason", AsyncMock(return_value="")),
+        patch.object(ls.lane_picks, "lock_memories", AsyncMock()) as lock,
+    ):
+        result = await phase.execute(
+            _config(), "u1", str(uuid4()), str(uuid4()), SleepBudget(max_llm_calls=5)
+        )
+    assert result.details["run_failed"] is True
+    phase._pick.assert_not_awaited()
+    # The eviction is written (its row locked), no pick's row is.
+    (eviction,) = [c.args[0] for c in phase._evict.await_args_list]
+    assert eviction.cause == "text_changed"
+    assert lock.await_args.args[1] == [eviction.row.memory_id]
+    phase._write_ledger.assert_awaited_once()
+    assert result.details["evicted"] == 1 and result.details["picked"] == 0
+    # The rows tried are stored with no verdict, none as a verdict.
+    stored_calls = {
+        c.kwargs.get("verdict", True): [x.memory_id for x in c.args[0]]
+        for c in phase._upsert_judgements.await_args_list
+    }
+    assert stored_calls[True] == []
+    assert set(stored_calls[False]) == {c.memory_id for c in cands}
+
+
+@pytest.mark.asyncio
+async def test_a_run_failed_before_the_phase_makes_no_call_and_no_pick() -> None:
+    """Round 8 Q1: the run's earlier judge calls all raised. The phase makes
+    no judge call (no candidate is fetched) and no pick, and writes its
+    reconcile."""
+    from services.sleep.reporter import SleepBudget
+
+    llm = MagicMock()
+    llm.complete_json = AsyncMock()
+    phase = _failing_phase(llm, _pf(rows=0), prior_tally=(2, 0))
+    phase._stored_judgements = MagicMock(return_value=[_cand(0.95)])  # type: ignore[method-assign]
+    phase._candidates = AsyncMock(return_value=[_cand(0.0)])  # type: ignore[method-assign]
+    with (
+        patch.object(ls, "pick_gate_reason", AsyncMock(return_value="")),
+        patch.object(ls.lane_picks, "lock_memories", AsyncMock()),
+    ):
+        result = await phase.execute(
+            _config(), "u1", str(uuid4()), str(uuid4()), SleepBudget(max_llm_calls=5)
+        )
+    llm.complete_json.assert_not_awaited()
+    phase._candidates.assert_not_awaited()
+    phase._pick.assert_not_awaited()
+    assert result.details["run_failed"] is True and result.details["evicted"] == 1
+
+
+@pytest.mark.asyncio
+async def test_spend_is_carried_and_no_pick_written_when_every_call_raises() -> None:
     from services.sleep.reporter import SleepBudget
     from services.sleep_jobs_policy import SleepJobs
 
@@ -606,14 +699,16 @@ async def test_spend_is_carried_and_nothing_written_when_every_call_raises() -> 
     )
     phase._write_ledger = AsyncMock()  # type: ignore[method-assign]
     phase._evict = AsyncMock()  # type: ignore[method-assign]
-    phase._upsert_judgements = AsyncMock()  # type: ignore[method-assign]
+    phase._upsert_judgements = AsyncMock(return_value={})  # type: ignore[method-assign]
     phase._pick = AsyncMock()  # type: ignore[method-assign]
-    with patch.object(ls, "pick_gate_reason", AsyncMock(return_value="")):
+    with (
+        patch.object(ls, "pick_gate_reason", AsyncMock(return_value="")),
+        patch.object(ls.lane_picks, "lock_memories", AsyncMock()),
+    ):
         result = await phase.execute(
             _config(), "u1", str(uuid4()), str(uuid4()), SleepBudget(max_llm_calls=5)
         )
     assert result.llm_call_failures == 2 and result.details["run_failed"] is True
-    for name in ("_write_ledger", "_evict", "_upsert_judgements", "_pick"):
-        getattr(phase, name).assert_not_awaited()
+    phase._pick.assert_not_awaited()
     # Two batches of ten were tried, in the order they were fetched.
     assert llm.complete_json.await_count == 2
