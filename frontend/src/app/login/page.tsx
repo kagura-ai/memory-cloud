@@ -75,6 +75,11 @@ import PasskeyLogin from "@/components/auth/PasskeyLogin";
 import { TermsAgreement } from "@/components/auth/TermsAgreement";
 import { AnnouncementEmailsOptIn } from "@/components/auth/AnnouncementEmailsOptIn";
 import { EmailSignupForm } from "@/components/auth/EmailSignupForm";
+import {
+  TURNSTILE_ERROR_CODE,
+  TurnstileWidget,
+  type TurnstileHandle,
+} from "@/components/auth/TurnstileWidget";
 
 // #1594: how long the form waits for the session check before rendering
 // anyway. A slow or broken /auth/me must never lock anyone out of /login.
@@ -82,6 +87,7 @@ const SESSION_CHECK_TIMEOUT_MS = 3_000;
 
 function LoginContent() {
   const t = useTranslations("login");
+  const tTurnstile = useTranslations("turnstile");
   const router = useRouter();
   const searchParams = useSearchParams();
   // #1594: the session comes from the AuthProvider (root layout — one
@@ -126,6 +132,10 @@ function LoginContent() {
   // Password login state
   const [loginId, setLoginId] = useState("");
   const [password, setPassword] = useState("");
+  // #3243: with a site key the password sign-in needs the widget's token.
+  const turnstileSiteKey = authConfig?.turnstile_site_key || null;
+  const turnstileRef = useRef<TurnstileHandle>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
 
   // #1655: "I have an invite link" entry. The pasted value holds a credential:
   // it lives in component state only — never logged, never stored.
@@ -300,6 +310,7 @@ function LoginContent() {
         password,
         returnTo,
         termsVersion,
+        turnstileToken ?? undefined,
       );
 
       if (result.mfa_required && result.mfa_session_token) {
@@ -319,9 +330,24 @@ function LoginContent() {
       } else {
         router.push("/workspace/dashboard");
       }
-    } catch {
+    } catch (err) {
       setLoadingAction(null);
-      setError(t("invalidCredentials"));
+      const refused =
+        err instanceof ApiError && err.error === TURNSTILE_ERROR_CODE;
+      setError(
+        refused ? tTurnstile("verificationFailed") : t("invalidCredentials"),
+      );
+      // Refused without a widget on the form: the config read failed (the
+      // fallback above has no site key). Read it again so the widget appears
+      // and the retry can work; the form shown stays as it is.
+      if (refused && !turnstileSiteKey) {
+        getAuthConfig()
+          .then(setAuthConfig)
+          .catch(() => {});
+      }
+    } finally {
+      // A token is single-use, whatever the answer was.
+      turnstileRef.current?.reset();
     }
   };
 
@@ -710,6 +736,16 @@ function LoginContent() {
                       />
                     </div>
 
+                    {turnstileSiteKey && (
+                      <TurnstileWidget
+                        ref={turnstileRef}
+                        siteKey={turnstileSiteKey}
+                        action="login"
+                        onToken={setTurnstileToken}
+                        theme="light"
+                      />
+                    )}
+
                     <Button
                       type="submit"
                       disabled={
@@ -717,7 +753,8 @@ function LoginContent() {
                         !agreedToTerms ||
                         systemInfoPending ||
                         !loginId ||
-                        !password
+                        !password ||
+                        (turnstileSiteKey !== null && !turnstileToken)
                       }
                       className="h-12 w-full rounded-full text-base font-semibold"
                     >

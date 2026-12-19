@@ -34,6 +34,8 @@ With `REQUIRE_MFA_FOR_PASSWORD` set to `admins` or `all` (#3162; [deployment](de
 
 With `PASSWORD_LOGIN_ENABLED=false` (#3162; [deployment](deployment.md#turning-password-sign-in-off-issue-3162)), `POST /api/v1/auth/login`, `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/passkeys/mfa/options`, `POST /api/v1/auth/passkeys/mfa/verify`, `POST /api/v1/auth/password/reset-request`, `/reset`, `/setup` and `POST /api/v1/me/password/setup-request` answer `403 AUTH-312` before anything is read; `GET /api/v1/auth/config` returns `password_login_enabled: false`; the email sign-up routes answer `404`; a session opened with a password answers `401 AUTH-313` (sign in with a passkey, Google or GitHub). Changing or removing a password from a session is unchanged.
 
+While Turnstile is on (both keys set and `TURNSTILE_ENABLED` not `false`; #3243; [deployment](deployment.md#turnstile-on-the-sign-in-forms-issue-3243)), `POST /api/v1/auth/login`, `POST /api/v1/auth/password/reset-request` and `POST /api/v1/auth/signup/email/request` need a Turnstile token in the body field `turnstile_token`, issued for the action `login`, `password_reset` or `email_signup`; without one that siteverify accepts they answer `403 AUTH-314`, also when siteverify cannot be reached. `GET /api/v1/auth/config` returns the site key as `turnstile_site_key` (`null` while Turnstile is off, the default; the field is then ignored in the three bodies).
+
 Successful recovery-code sign-ins consume one code, append a `recovery_code_used` audit entry and notify the account owner. A failed sign-in releases its reservation. If a worker stops mid-sign-in, the reservation expires after five minutes. Code regeneration also writes an audit entry and notifies the owner. Creating an admin with MFA or re-enabling MFA in the operator CLI displays a new recovery set after the change commits.
 
 All API requests require authentication using one of the following methods:
@@ -141,7 +143,7 @@ credential.
 
 | Method / path | Body | Answers |
 |---|---|---|
-| `POST /api/v1/auth/signup/email/request` | `{"email", "invite"?, "locale"?, "timezone"?}` | `202 {"status": "accepted", "message": ...}` for every address; `429` per client address; `422` only for an address of the wrong shape (one ASCII mailbox) |
+| `POST /api/v1/auth/signup/email/request` | `{"email", "invite"?, "locale"?, "timezone"?, "turnstile_token"?}` | `202 {"status": "accepted", "message": ...}` for every address; `429` per client address; `422` only for an address of the wrong shape (one ASCII mailbox); `403 AUTH-314` with Turnstile on and no valid `turnstile_token` (#3243), whatever the address |
 | `POST /api/v1/auth/signup/email/preview` | `{"token"}` | `200 {"email", "expires_at"}`; `400 AUTH-301` unknown, expired or used link |
 | `POST /api/v1/auth/signup/email/complete` | `{"token", "new_password", "name"?, "accepted_terms"?, "return_to"?, "announcement_emails"?, "announcement_consent_version"?}` | `200 {"redirect_url"}` plus the session cookie; `400 AUTH-301`; `403 AUTH-308` the sign-up controls refuse it now; `409 AUTH-309` the address has an account; `422` password policy (`field: new_password`) or terms (`field: accepted_terms`); `429`; `503` the account was created but no session could be opened (sign in with the password) |
 

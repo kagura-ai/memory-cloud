@@ -24,11 +24,19 @@ const nextConfig: NextConfig = {
   // so the token cannot reach a proxy access log through a second field; the
   // invite URL must never be indexed either. app/join/layout.tsx repeats both
   // as <meta> for deployments whose proxy overwrites response headers.
+  //
+  // #3243: the pages that render the Turnstile widget (/join/{token} with the
+  // email sign-up form, /password/forgot) send `strict-origin` instead. The
+  // widget's challenge frame learns the page's hostname from its referrer;
+  // `strict-origin` sends the origin alone, never the path or the query, so
+  // the tokens stay out of Referer all the same. When two entries match a
+  // path and set the same key, the LAST one wins (Next.js "Header Overriding
+  // Behavior"): the entry of a widget page comes after its section's.
   async headers() {
     return [
       {
         // #1734: /signup/verify carries a one-time account-creation token in
-        // the query string; same policy as /join (app/signup/layout.tsx).
+        // the query string; no referrer, noindex (app/signup/layout.tsx).
         source: "/signup/:path*",
         headers: [
           { key: "Referrer-Policy", value: "no-referrer" },
@@ -37,7 +45,7 @@ const nextConfig: NextConfig = {
       },
       {
         // #2786: /link/confirm carries a one-time provider link token in the
-        // query string; same policy as /join (app/link/layout.tsx).
+        // query string; no referrer, noindex (app/link/layout.tsx).
         source: "/link/:path*",
         headers: [
           { key: "Referrer-Policy", value: "no-referrer" },
@@ -45,15 +53,16 @@ const nextConfig: NextConfig = {
         ],
       },
       {
+        // #3243: the page renders the Turnstile widget (see above).
         source: "/join/:path*",
         headers: [
-          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "Referrer-Policy", value: "strict-origin" },
           { key: "X-Robots-Tag", value: "noindex, nofollow" },
         ],
       },
       {
         // #1678: /password/reset and /password/setup carry a one-time token in
-        // the query string; same policy as /join (app/password/layout.tsx).
+        // the query string; no referrer, noindex (app/password/layout.tsx).
         source: "/password/:path*",
         headers: [
           { key: "Referrer-Policy", value: "no-referrer" },
@@ -61,8 +70,18 @@ const nextConfig: NextConfig = {
         ],
       },
       {
+        // #3243: /password/forgot carries no token and renders the Turnstile
+        // widget. After "/password/:path*" so that this value is the one sent
+        // (app/password/forgot/layout.tsx).
+        source: "/password/forgot",
+        headers: [
+          { key: "Referrer-Policy", value: "strict-origin" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+        ],
+      },
+      {
         // #2761: /email/unsubscribe#<token> — the announcement unsubscribe
-        // link; same policy as /join and /password (app/email/layout.tsx).
+        // link; same policy as /password (app/email/layout.tsx).
         source: "/email/:path*",
         headers: [
           { key: "Referrer-Policy", value: "no-referrer" },

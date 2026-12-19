@@ -276,6 +276,12 @@ export interface AuthConfig {
   password_login_enabled: boolean;
   google_oauth_enabled: boolean;
   github_oauth_enabled: boolean;
+  /**
+   * #3243: the Turnstile site key; null (or absent, from an older server)
+   * while Turnstile is off. With a key, the password sign-in, password reset
+   * request and email sign-up forms render the widget and send its token.
+   */
+  turnstile_site_key?: string | null;
 }
 
 /** A factor that finishes a password sign-in's pending second step (#3162). */
@@ -303,13 +309,15 @@ export async function getAuthConfig(): Promise<AuthConfig> {
  * `acceptedTerms` (#1665) is the terms version the checkbox referred to; the
  * backend records it on success (after MFA, when MFA is on). Omitted from the
  * body when absent, so a deployment without `TERMS_VERSION` sends the same
- * request as before.
+ * request as before. `turnstileToken` (#3243) likewise: sent only when the
+ * form rendered the Turnstile widget.
  */
 export async function loginWithPassword(
   loginId: string,
   password: string,
   returnTo?: string,
   acceptedTerms?: string,
+  turnstileToken?: string,
 ): Promise<PasswordLoginResult> {
   return apiClient.post<PasswordLoginResult>(
     `/api/v1/auth/login${returnToParam(returnTo)}`,
@@ -317,6 +325,7 @@ export async function loginWithPassword(
       login_id: loginId,
       password,
       ...(acceptedTerms ? { accepted_terms: acceptedTerms } : {}),
+      ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
     },
   );
 }
@@ -362,9 +371,16 @@ export async function verifyMfa(
 /**
  * Ask for a password-reset link. The backend answers the same way whether or
  * not an account exists, so the caller shows one neutral message either way.
+ * `turnstileToken` (#3243) is sent only when the form rendered the widget.
  */
-export async function requestPasswordReset(email: string): Promise<void> {
-  await apiClient.post("/api/v1/auth/password/reset-request", { email });
+export async function requestPasswordReset(
+  email: string,
+  turnstileToken?: string,
+): Promise<void> {
+  await apiClient.post("/api/v1/auth/password/reset-request", {
+    email,
+    ...(turnstileToken ? { turnstile_token: turnstileToken } : {}),
+  });
 }
 
 /**

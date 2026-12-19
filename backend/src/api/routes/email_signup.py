@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes import auth as auth_module
 from auth.sign_in_policy import email_signup_enabled, session_verdict
+from auth.turnstile import TurnstileTokenField, require_turnstile
 from config.settings import get_settings
 from db.base import get_db
 from db.redis import increment_counter
@@ -111,6 +112,9 @@ class EmailSignupRequestBody(BaseModel):
     invite: str | None = Field(None, max_length=256)
     locale: str | None = Field(None, max_length=16)
     timezone: str | None = Field(None, max_length=64)
+    # #3243: the Turnstile token of the form; read only while Turnstile is on
+    # (any JSON value is taken; ``auth.turnstile.verify`` checks its shape).
+    turnstile_token: TurnstileTokenField = None
 
     @field_validator("email")
     @classmethod
@@ -200,6 +204,11 @@ async def request_email_signup(
     """Email a sign-up link if the address may sign up; always 202, same body.
 
     Sending fails closed: when the limiter cannot count, nothing is scheduled.
+
+    With Turnstile on (#3243) the body needs a ``turnstile_token`` for the
+    action ``email_signup``: 403 ``AUTH-314`` otherwise, after the per-client
+    limit and before the per-address one, so the refusal depends on the token
+    alone and never on the address.
     """
     ip = auth_module._login_client_ip(request)
     per_ip = await _count(f"email_signup_ip:{ip}")
@@ -209,6 +218,7 @@ async def request_email_signup(
         raise RateLimitError(
             "Too many sign-up requests. Please try again later.", retry_after=_WINDOW_SECONDS
         )
+    await require_turnstile(body.turnstile_token, "email_signup", ip)
     # A keyed digest, not the address: the key is logged when Redis fails.
     per_email = await _count(f"email_signup_email:{redact_recipient(body.email)}")
     if per_email is None or per_email > _REQUESTS_PER_EMAIL:

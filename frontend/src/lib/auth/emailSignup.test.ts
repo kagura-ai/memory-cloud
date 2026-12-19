@@ -52,6 +52,22 @@ describe("requestEmailSignup", () => {
     expect(body.invite).toBe("inv_tok");
     expect(body).not.toHaveProperty("return_to");
   });
+
+  it("adds the Turnstile token only when the form has one (#3243)", async () => {
+    await requestEmailSignup({ email: "new@example.com" });
+    expect(mockPost.mock.calls[0][1]).not.toHaveProperty("turnstile_token");
+
+    await requestEmailSignup({
+      email: "new@example.com",
+      turnstileToken: "tok",
+    });
+    expect(mockPost.mock.calls[1][1]).toEqual({
+      email: "new@example.com",
+      turnstile_token: "tok",
+      locale: "ja",
+      timezone: "Asia/Tokyo",
+    });
+  });
 });
 
 describe("previewEmailSignup", () => {

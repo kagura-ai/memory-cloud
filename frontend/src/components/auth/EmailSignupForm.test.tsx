@@ -26,6 +26,12 @@ vi.mock("@/lib/auth/emailSignup", () => ({
   rememberSignupReturnTo: (...a: unknown[]) => mockRemember(...a),
 }));
 vi.mock("@/lib/api/base", () => ({ ApiError: FakeApiError }));
+// Turnstile off and its config read settled (#3243); the read itself and the
+// form while it is pending are covered in the *.turnstile*.test.tsx files.
+vi.mock("@/hooks/useTurnstileSiteKey", () => ({
+  useTurnstileSiteKey: () => ({ siteKey: null, loading: false }),
+  refreshTurnstileSiteKey: vi.fn(),
+}));
 
 import { EmailSignupForm } from "./EmailSignupForm";
 

@@ -161,6 +161,13 @@ def split_previous_secrets(raw: str, current: str) -> tuple[str, ...]:
     return tuple(keys)
 
 
+# Issue #3243: one TURNSTILE_HOSTNAMES entry. A bare hostname of dot-separated
+# labels; no scheme, port, path, wildcard or whitespace.
+_TURNSTILE_HOSTNAME_RE = re.compile(
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*"
+)
+
+
 def _validate_handoff_base_url(value: str) -> str:
     """Validate/normalize the optional billing handoff base URL (#1118).
 
@@ -2686,6 +2693,107 @@ class Settings(BaseSettings):
             "ends the sessions opened with a password, and turns email sign-up off"
         ),
     )
+
+    # Issue #3243: optional Cloudflare Turnstile on the three public forms
+    # that take an address or a password (password sign-in, password reset
+    # request, email sign-up request). On when both keys are set; a
+    # half-configured setup refuses startup (``_validate_turnstile``). See
+    # docs/deployment.md, "Turnstile on the sign-in forms".
+    turnstile_enabled: bool = Field(
+        default=True,
+        description=(
+            "Switch for Cloudflare Turnstile. true (default): Turnstile is on once "
+            "TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are set. false: off even with "
+            "the keys set, so a long siteverify outage can be bridged without removing them."
+        ),
+    )
+    turnstile_site_key: str = Field(
+        default="",
+        description=(
+            "Cloudflare Turnstile site key (public; GET /api/v1/auth/config returns it "
+            "to the web UI). Set together with TURNSTILE_SECRET_KEY to require a "
+            "Turnstile token on password sign-in, the password reset request and the "
+            "email sign-up request. Empty (default): no verification"
+        ),
+    )
+    turnstile_secret_key: str = Field(
+        default="",
+        description=(
+            "Cloudflare Turnstile secret key (secret; sent only to siteverify). Set "
+            "together with TURNSTILE_SITE_KEY"
+        ),
+    )
+    turnstile_hostnames: str = Field(
+        default="",
+        description=(
+            "Comma-separated hostnames of the web UI a Turnstile token may come from "
+            "(no scheme or port). Required while Turnstile is on: a token solved on "
+            "any other hostname is refused"
+        ),
+    )
+
+    @field_validator("turnstile_site_key", "turnstile_secret_key", mode="before")
+    @classmethod
+    def _strip_turnstile_key(cls, v: Any) -> Any:
+        """Trim whitespace, so a blank value means unset (#3243)."""
+        return v.strip() if isinstance(v, str) else v
+
+    @field_validator("turnstile_hostnames")
+    @classmethod
+    def _check_turnstile_hostnames(cls, value: str) -> str:
+        """Every entry a bare hostname, lower-cased (#3243).
+
+        Single-label names (``localhost``) are allowed: siteverify reports the
+        hostname the widget ran on, whatever it is.
+        """
+        entries: list[str] = []
+        for raw in value.split(","):
+            entry = raw.strip().lower()
+            if not entry:
+                continue
+            if not _TURNSTILE_HOSTNAME_RE.fullmatch(entry):
+                raise ValueError(
+                    "TURNSTILE_HOSTNAMES entries must be hostnames (no scheme, port, "
+                    "path or wildcard)"
+                )
+            if entry not in entries:
+                entries.append(entry)
+        return ",".join(entries)
+
+    @property
+    def turnstile_active(self) -> bool:
+        """Whether Turnstile verification is on (#3243).
+
+        Both keys are set and ``TURNSTILE_ENABLED`` is not false.
+        """
+        return bool(
+            self.turnstile_enabled and self.turnstile_site_key and self.turnstile_secret_key
+        )
+
+    @property
+    def turnstile_hostname_set(self) -> frozenset[str]:
+        """The hostnames a Turnstile token may come from (#3243)."""
+        return frozenset(h for h in self.turnstile_hostnames.split(",") if h)
+
+    @model_validator(mode="after")
+    def _validate_turnstile(self) -> "Settings":
+        """Refuse a half-configured Turnstile setup at startup (#3243).
+
+        One key without the other would either show a widget whose token
+        nothing verifies or refuse every request; no hostname would refuse
+        every token. Neither message carries a key.
+        """
+        if bool(self.turnstile_site_key) != bool(self.turnstile_secret_key):
+            raise ValueError(
+                "TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY must be set together "
+                "(set both to turn Turnstile on, neither to leave it off)"
+            )
+        if self.turnstile_site_key and not self.turnstile_hostname_set:
+            raise ValueError(
+                "TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are set but "
+                "TURNSTILE_HOSTNAMES is empty: list the hostnames of the web UI"
+            )
+        return self
 
     @field_validator("require_mfa_for_password", mode="before")
     @classmethod

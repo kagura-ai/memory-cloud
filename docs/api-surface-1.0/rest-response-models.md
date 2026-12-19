@@ -21,6 +21,7 @@
 > Changed by #3162: the pending-step body of `POST /api/v1/auth/login` (the one with `mfa_required: true`, returned only for an account with MFA) gains `mfa_methods` (`["totp"]` or `["totp", "passkey"]`) through the subclass `PasswordLoginStep(PasswordLoginResponse)`; a sign-in without a second step keeps the plain `PasswordLoginResponse` body byte for byte. New `passkeys.py` request models `MfaOptions` and `MfaPasskeyVerify` (`CredentialResponse` plus `mfa_session_token`) for `POST /api/v1/auth/passkeys/mfa/options` and `/mfa/verify`; their responses are plain dicts (WebAuthn request options, `{"redirect_url"}`), outside this enumeration's scope. Browser sessions also record their sign-in method server-side; no response carries it.
 > Changed by #3162 (`REQUIRE_MFA_FOR_PASSWORD`): `LinkableIdentityItem` (`me_account.py`) gains `second_step_required: bool` (default false; true for a linkable account the setting holds at the set-up page). `/auth/me` gains `user.mfa_enrolment_required`, `user.mfa_enforced` and `user.mfa_password_removal_allowed`, and `/system/info` gains `features.require_mfa_for_password` (plain dicts, outside this enumeration's scope; all false while the setting is off). With the password-only pending step, `mfa_methods` can also be `["passkey"]` (an account in scope whose only second step is a passkey). The refusals (`AUTH-311`, `AUTH-313`) are in `error-responses.md`.
 > Changed by #3162 (`PASSWORD_LOGIN_ENABLED`): `AuthConfigResponse.password_login_enabled` (`GET /api/v1/auth/config`) reports the setting instead of a constant `true`; `/system/info` gains `features.password_login` (a plain dict, outside this enumeration's scope; `true` by default). No model gains or loses a field. The refusal (`AUTH-312`) is in `error-responses.md`.
+> Changed by #3243 (Turnstile): `AuthConfigResponse` (`GET /api/v1/auth/config`) gains `turnstile_site_key: str | None` (null while Turnstile is off: `TURNSTILE_ENABLED=false`, or `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` unset, the default). The request models `PasswordLoginRequest`, `PasswordResetRequestBody` (`password.py`) and `EmailSignupRequestBody` (`email_signup.py`) gain the optional `turnstile_token` (documented as `str | None`; any JSON value is accepted and never a 422), ignored while Turnstile is off. No response body changes. The refusal (`AUTH-314`) is in `error-responses.md`.
 
 Notes:
 
@@ -442,6 +443,7 @@ Notes:
 > Password login request.
 - `login_id: str` — required (a login ID, or a verified email address since #1678)
 - `password: str` — required
+- `turnstile_token: str | None` — optional (#3243; read only while Turnstile is on)
 
 ### PasswordLoginResponse (BaseModel, L1300)
 > Password login response.
@@ -463,6 +465,7 @@ Notes:
 - `password_login_enabled: bool` — required
 - `google_oauth_enabled: bool` — required
 - `github_oauth_enabled: bool` — required
+- `turnstile_site_key: str | None` — optional (#3243; null while Turnstile is off)
 
 ## bm25_drift.py
 
@@ -1258,6 +1261,7 @@ Notes:
 ### PasswordResetRequestBody (BaseModel) (request model)
 > Body for POST /auth/password/reset-request.
 - `email: str` — required
+- `turnstile_token: str | None` — optional (#3243; read only while Turnstile is on)
 
 ### PasswordEmailAcceptedResponse (BaseModel)
 > Identical for every reset request, whether or not an email was sent.

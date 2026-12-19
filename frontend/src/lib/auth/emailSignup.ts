@@ -31,6 +31,8 @@ export interface RequestEmailSignupInput {
   email: string;
   /** A beta invite token (`/join/<token>`); the backend ignores a bad one. */
   invite?: string;
+  /** #3243: the Turnstile token, when the form rendered the widget. */
+  turnstileToken?: string;
 }
 
 /** Ask for a sign-up link. Resolves the same way for every address. */
@@ -39,6 +41,7 @@ export async function requestEmailSignup(
 ): Promise<void> {
   const body: Record<string, unknown> = { email: input.email };
   if (input.invite) body.invite = input.invite;
+  if (input.turnstileToken) body.turnstile_token = input.turnstileToken;
   // #2700: the new account starts in the page's language and time zone.
   Object.assign(body, signupPrefs());
   await apiClient.post(`${BASE}/request`, body);
