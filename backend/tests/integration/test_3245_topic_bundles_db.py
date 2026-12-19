@@ -12,8 +12,8 @@ a one-phase pass writing bundles of 3-12 with ids-only actions and the
 embedding spend on the report; delivery in date order with ids and current
 summaries; delivery with the lane off; one pooled connection at a time;
 each cause that stops delivery (edit, forget, hard delete, supersession,
-a member's change of author, erasure suppression), a Sleep retype that does
-not, and a real creator transfer (served to the new creator); the author
+a member's change of author, erasure suppression), a Sleep retype that
+pauses it until the re-embed, and a real creator transfer (served to the new creator); the author
 rule, the person's own credential on the REST route, the MCP tool and the
 service (agent-bound, delegated and connector keys get none), the caller's
 own bundle behind another member's higher-ranked one, a binding denial and every skipped request shape; the failure
@@ -432,17 +432,39 @@ async def test_each_change_of_a_member_stops_delivery_at_once(db_session, jobs_o
 
 
 @pytest.mark.asyncio
-async def test_a_sleep_retype_of_a_member_does_not_stop_delivery(db_session, jobs_on):
+async def test_a_sleep_retype_of_a_member_pauses_delivery_until_the_re_embed(db_session, jobs_on):
+    """A lane pick (``lane_picks.pick``) changes the type and the version, not
+    the text, and queues the row for re-embedding: the bundle is not served
+    until the embedding sweep has re-embedded it (the documented gap), then
+    is current again with no repair (same digest)."""
+    from services import lane_picks
+
     owner, ws, ctx = await _scope(db_session, lane=False)
     rows = await _three(db_session, owner, ws, ctx)
     bundle_id = await _bundle(db_session, ws, ctx, rows[0], rows[1:])
     await _bundles_on(db_session, ctx.id)
-    # A lane pick changes the type and the version, not the text.
-    await db_session.execute(
-        update(Memory).where(Memory.id == rows[1]).values(type="fact", version=Memory.version + 1)
+    member = await db_session.get(Memory, rows[1])
+    assert member is not None
+    version, old_type, digest = member.version, member.type, member.embedded_text_digest
+    assert digest is not None
+    picked = await lane_picks.pick(
+        db_session,
+        memory_id=rows[1],
+        user_id=owner,
+        version=version,
+        old_type=old_type,
+        digest=digest,
+        report_id=None,
     )
     await db_session.commit()
+    assert picked == version + 1
 
+    assert await current_bundle_ids(db_session, [bundle_id]) == set()
+    response = await _recall(db_session, owner, ws, ctx, _Search(main=[rows[0]], lane=[]))
+    assert response.topic_bundles is None
+
+    # The sweep re-embeds the unchanged text: same digest, ``success``.
+    await _embedded(db_session, [rows[1]])
     assert await current_bundle_ids(db_session, [bundle_id]) == {bundle_id}
     response = await _recall(db_session, owner, ws, ctx, _Search(main=[rows[0]], lane=[]))
     assert response.topic_bundles is not None
