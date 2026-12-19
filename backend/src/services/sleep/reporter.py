@@ -147,8 +147,9 @@ def judge_total_failure(phase_results: Iterable[PhaseResult]) -> bool:
 
     The condition that grades a run ``failed`` (``complete_report``), which
     ``rollback_sleep_run`` does not take. The tallies are run-wide. The
-    orchestrator reads it before the supersede-apply phase (#3020): that phase
-    makes no model call and runs last, so the grade is already decided.
+    orchestrator reads it before the supersede-apply phase (#3020) and the
+    topic bundle phase (#3245): both make no LLM call and run after every
+    phase that does, so the grade is already decided.
     """
     results = list(phase_results)
     failures = sum(r.llm_call_failures for r in results)

@@ -72,8 +72,8 @@ _PHASE_RESULT_BLOBS: tuple[tuple[str, str, str | None], ...] = (
     ("measurement_retention", "merge_retention_result", "measurement_retention"),
     ("importance_reeval", "importance_result", None),
     ("consolidation", "consolidation_result", None),
-    ("topic_bundle", "consolidation_result", "topic_bundle"),
     ("supersede_apply", "dedup_result", "supersede_apply"),
+    ("topic_bundle", "consolidation_result", "topic_bundle"),
     ("reindex", "reindex_result", None),
 )
 

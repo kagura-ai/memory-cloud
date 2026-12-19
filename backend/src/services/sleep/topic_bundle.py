@@ -35,8 +35,12 @@ Two steps, every write in the bundle tables, each bundle in a savepoint:
      (:func:`stale_bundle_ids`, read by the orchestrator before the first
      phase), so what made it stale is a write of this run's earlier phases (a
      dedup merge, a supersede link) or one made meanwhile. A rollback of the
-     run then finds the bundle as it was; if the change stands, the next pass
-     repairs it.
+     run before the context's next pass then finds the bundle as it was; if
+     the change stands, the next pass repairs it. A rollback after that pass
+     does not bring back what the pass repaired or dropped: a ``bundle_drop``
+     is never undone, and the undo of the later pass's repair deletes the
+     bundle. The rows the run restores are bundled again when the sweep
+     reaches them.
 2. Assign. Eligible rows in no bundle are read in ``(created_at, id)`` order
    from the stored sweep position (``services.sleep.coverage``), at most the
    phase's memory allowance. Per row, its summary is embedded (spend
@@ -55,7 +59,8 @@ Action details hold ids, a mode and a cause, never text or a digest.
 ``rollback_sleep_run`` reverses a ``bundle_write`` (``undo_bundle_write``); a
 ``bundle_drop`` is not undone. Both touch only bundles that were not being
 served when the run began, so a rollback takes nothing away that readers had
-before the run.
+before the run. That holds for the run's own changes only while no later pass
+has run (see ``changed_during_run`` above).
 """
 
 from __future__ import annotations
@@ -63,7 +68,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, and_, delete, exists, func, not_, or_, select, update
+from sqlalchemy import Select, and_, delete, exists, func, not_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -172,28 +177,23 @@ def waiting_for_embedding() -> ColumnElement[bool]:
         )
         .correlate(SleepTopicBundle)
     )
-    member_of_bundle = (
+    # The seed is one of the bundle's member rows (every write puts it
+    # there), so the member rows alone are read, each joined to its memory
+    # by primary key.
+    member_waiting = (
         select(SleepTopicBundleMember.memory_id)
-        .where(SleepTopicBundleMember.bundle_id == SleepTopicBundle.id)
+        .join(Memory, Memory.id == SleepTopicBundleMember.memory_id)
+        .where(
+            SleepTopicBundleMember.bundle_id == SleepTopicBundle.id,
+            Memory.deleted_at.is_(None),
+            Memory.context_id == SleepTopicBundle.context_id,
+            Memory.embedding_suppressed_at.is_(None),
+            Memory.embedding_status != "success",
+        )
         .correlate(SleepTopicBundle)
+        .exists()
     )
-    return and_(
-        seed_live,
-        (
-            exists()
-            .where(
-                or_(
-                    Memory.id == SleepTopicBundle.seed_memory_id,
-                    Memory.id.in_(member_of_bundle),
-                ),
-                Memory.deleted_at.is_(None),
-                Memory.context_id == SleepTopicBundle.context_id,
-                Memory.embedding_suppressed_at.is_(None),
-                Memory.embedding_status != "success",
-            )
-            .correlate(SleepTopicBundle)
-        ),
-    )
+    return and_(seed_live, member_waiting)
 
 
 def _stale_bundles(user_id: str, context_id: str) -> Select[Any]:
@@ -210,9 +210,12 @@ async def stale_bundle_ids(db: AsyncSession, user_id: str, context_id: str) -> s
 
     The phase repairs or drops only these, so a bundle that a write of the
     same run made stale (or one made while it ran) is left for the next pass,
-    and a rollback of the run finds it as it was.
+    and a rollback of the run finds it as it was. A bundle only waiting for an
+    embedding is left out: had it stopped waiting by the time the phase reads
+    it, what made it stale may be this run's own write.
     """
-    return set((await db.execute(_stale_bundles(user_id, context_id))).scalars().all())
+    stmt = _stale_bundles(user_id, context_id).where(not_(waiting_for_embedding()))
+    return set((await db.execute(stmt)).scalars().all())
 
 
 def similarity_threshold(config: Any) -> float:
@@ -339,14 +342,6 @@ class TopicBundlePhase(EmbeddingSpendTracker):
         if seed is None:
             await self._drop(bundle, CAUSE_SEED_GONE)
             return
-        # Read again here: an embedding may have been queued since the
-        # bundles were read. A member not embedded would fail the rule below
-        # and leave the bundle as if it were gone.
-        if await self.db.scalar(
-            select(waiting_for_embedding()).where(SleepTopicBundle.id == bundle_id)
-        ):
-            self._count(REASON_EMBEDDING_PENDING)
-            return
         hits = await self._neighbours(seed.id, seed.summary)
         if hits is None:
             self._count(REASON_SEARCH_FAILED)
@@ -363,6 +358,15 @@ class TopicBundlePhase(EmbeddingSpendTracker):
             .all()
         )
         passing = await self._passing(hits)
+        # Read again after the eligibility read, right before the drop or the
+        # rewrite: an embedding may have been queued since the bundles were
+        # read, and a member not embedded fails the rule above, which would
+        # leave the bundle as if the member were gone.
+        if await self.db.scalar(
+            select(waiting_for_embedding()).where(SleepTopicBundle.id == bundle_id)
+        ):
+            self._count(REASON_EMBEDDING_PENDING)
+            return
         kept = [
             (memory_id, score)
             for memory_id, score in hits

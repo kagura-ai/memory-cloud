@@ -6,6 +6,8 @@ Issue #101/#103: Coordinates all sleep maintenance phases in order:
   Phase 3: Importance Re-eval
   Phase 4: Consolidation
   Phase 4.5: Supersede Apply (#3020, only when the deployment switches it on)
+  Phase 4.6: Topic Bundle (#3245, experimental, only when the context's
+             ``sleep_topic_bundles`` and the deployment switch are on)
   Phase 5: Reindex
   Phase 6: Report
 
@@ -132,6 +134,11 @@ COVERAGE_PHASES = {"dedup_merge", "consolidation", "supersede_apply", "topic_bun
 # of the run raised: their writes could not be rolled back under a run that
 # grades ``failed``. Each makes no model call, so the grade is decided.
 _SKIPPED_ON_FAILED_RUN = {"topic_bundle", "supersede_apply"}
+
+# #3245: the topic bundle phase's read before the first phase (the bundles not
+# current when the run began) raised; the phase is skipped and the rest of the
+# run goes on.
+SKIP_PREFLIGHT_FAILED = "preflight_failed"
 
 # #3245: the phases a run can be limited to, in run order. The reindex and the
 # report always run and are not named. A phase a run does not list (the
@@ -283,8 +290,10 @@ class SleepOrchestrator:
         if config.sleep_supersede_apply_enabled is True:
             # #3020: after dedup settled tonight's pairs: the phase holds its
             # pairs' row locks until the run commits, so they are held through
-            # the topic bundle phase and the reindex only (neither calls a
-            # model), not through the model calls before it.
+            # the topic bundle phase and the reindex only, not through the LLM
+            # calls before it. Neither calls an LLM, but the bundle phase makes
+            # up to one embedding call and one vector search per row of its
+            # memory allowance, so with both on the locks are held that long.
             # ``is True``: a config built from MagicMock (the unit tests) is off.
             phases.append(
                 (
@@ -292,18 +301,32 @@ class SleepOrchestrator:
                     lambda: SupersedeApplyPhase(self.db, coverage=coverage.apply),
                 )
             )
+        bundle_preflight_failed = False
         if self.sleep_jobs.topic_bundles in TOPIC_BUNDLE_FORMS:
             # #3245: last, after supersede apply, so a bundle written tonight
-            # records the links this run wrote. No model call, writes in the
-            # bundle tables only. It repairs only the bundles that were not
-            # current when the run began (read here, before any phase writes):
-            # one that a write of this run made stale is left for the next
-            # pass, so a rollback of this run finds it as it was.
-            stale_at_start = (
-                await stale_bundle_ids(self.db, user_id, context_id)
-                if "topic_bundle" in runnable and context_id
-                else set()
-            )
+            # records the links this run wrote. No LLM call (embeddings and
+            # vector searches only), writes in the bundle tables only. It
+            # repairs only the bundles that were not current when the run
+            # began (read here, before any phase writes): one that a write of
+            # this run made stale is left for the next pass, so a rollback of
+            # this run before the next pass finds it as it was.
+            stale_at_start: set[UUID] = set()
+            if "topic_bundle" in runnable and context_id:
+                # Reads only, in a savepoint of its own: a failure skips the
+                # phase (``preflight_failed``) and every other phase and the
+                # report run.
+                try:
+                    async with self.db.begin_nested():
+                        stale_at_start = await stale_bundle_ids(self.db, user_id, context_id)
+                except Exception as exc:  # noqa: BLE001 — the phase is skipped, logged
+                    bundle_preflight_failed = True
+                    logger.warning(
+                        "sleep_topic_bundle_preflight_failed",
+                        user_id=user_id,
+                        context_id=context_id,
+                        error_class=type(exc).__name__,
+                        exc_info=exc,
+                    )
             phases.append(
                 (
                     "topic_bundle",
@@ -346,12 +369,22 @@ class SleepOrchestrator:
                         )
                     )
                     continue
+                if phase_name == "topic_bundle" and bundle_preflight_failed:
+                    phase_results.append(
+                        PhaseResult(
+                            phase_name=phase_name,
+                            skipped=True,
+                            skip_reason=SKIP_PREFLIGHT_FAILED,
+                        )
+                    )
+                    continue
                 if phase_name in _SKIPPED_ON_FAILED_RUN and judge_total_failure(phase_results):
                     # #3020: every judge call of the run raised, so the run
                     # grades ``failed`` and ``rollback_sleep_run`` would not
-                    # take it: no link is written under such a report. The
-                    # phase runs last and makes no model call, so the grade is
-                    # already decided. Never constructed: its entry is carried.
+                    # take it: no link is written under such a report. These
+                    # phases run after every phase that calls an LLM and make
+                    # no LLM call, so the grade is already decided. Never
+                    # constructed: its entry is carried.
                     phase_results.append(
                         PhaseResult(
                             phase_name=phase_name, skipped=True, skip_reason=SKIP_RUN_FAILED

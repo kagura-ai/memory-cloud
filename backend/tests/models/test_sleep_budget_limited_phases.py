@@ -181,3 +181,15 @@ class TestMcpSummary:
         report.started_at = None
         report.completed_at = None
         assert _report_to_summary(report)["budget_limited_phases"] == {}
+
+
+def test_the_blob_table_lists_the_phases_in_run_order():
+    """#3245: ``budget_limited_phases`` reads its table in run order, so the
+    table follows the orchestrator's phase order (topic_bundle after
+    supersede_apply), the reindex last."""
+    from models.sleep import _PHASE_RESULT_BLOBS
+    from services.sleep.orchestrator import SLEEP_PHASE_NAMES
+
+    names = [phase for phase, _, _ in _PHASE_RESULT_BLOBS]
+    assert names[-1] == "reindex"
+    assert names[:-1] == list(SLEEP_PHASE_NAMES)

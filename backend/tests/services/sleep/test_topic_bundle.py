@@ -426,6 +426,65 @@ async def test_a_bundle_made_stale_during_the_run_is_left_for_the_next_pass(worl
     assert await current_bundle_ids(world.db, [bundle_id]) == {bundle_id}
 
 
+async def test_a_bundle_only_waiting_at_the_start_is_left_when_the_run_changes_it(world):
+    """A bundle that was stale at the start only because a member waited for
+    its embedding is not in the snapshot: when the embedding ends during the
+    run and the run's own write (here a member forgotten, as a merge does)
+    makes it stale, it is left as ``changed_during_run``, not repaired."""
+    a, b, c, d = [await world.row() for _ in range(4)]
+    world.link(a, b, c, d)
+    await world.run(await world.report())
+    bundle_id = (await _only_bundle(world)).id
+    await world.db.execute(update(Memory).where(Memory.id == d).values(embedding_status="pending"))
+    assert await current_bundle_ids(world.db, [bundle_id]) == set()
+    snapshot = await stale_bundle_ids(world.db, world.user, str(world.ctx))
+    assert snapshot == set()
+    # The embedding of d ends with the same text; the run merges c away.
+    await world.db.execute(update(Memory).where(Memory.id == d).values(embedding_status="success"))
+    await world.db.execute(update(Memory).where(Memory.id == c).values(deleted_at=utcnow()))
+    second = await world.report()
+
+    result, _ = await world.run(second, stale_at_start=snapshot)
+
+    assert await world.actions(second) == []
+    assert await world.bundles() == {a: {a, b, c, d}}
+    assert result.details["no_action_reasons"] == {"changed_during_run": 1}
+
+
+async def test_a_member_queued_for_embedding_during_the_search_is_not_removed(world):
+    """The embedding check runs after the eligibility read, right before the
+    rewrite: a member queued for a re-embed while the seed's neighbours are
+    searched leaves the bundle as it is (``embedding_pending``)."""
+    a, b, c, d = [await world.row() for _ in range(4)]
+    world.link(a, b, c, d)
+    await world.run(await world.report())
+    bundle_id = (await _only_bundle(world)).id
+    # b's text changes: the bundle is stale and in the snapshot.
+    await world.db.execute(
+        update(Memory).where(Memory.id == b).values(embedded_text_digest="y" * 32)
+    )
+    snapshot = await stale_bundle_ids(world.db, world.user, str(world.ctx))
+    assert snapshot == {bundle_id}
+    search = world.search
+
+    async def search_then_queue(**kwargs: Any) -> list[dict[str, Any]]:
+        hits = await search(**kwargs)
+        # A re-embed batch queues c while the search is in flight.
+        await world.db.execute(
+            update(Memory).where(Memory.id == c).values(embedding_status="pending")
+        )
+        return hits
+
+    world.search = search_then_queue  # type: ignore[method-assign]
+    second = await world.report()
+
+    result, _ = await world.run(second, stale_at_start=snapshot)
+
+    assert await world.actions(second) == []
+    assert await world.bundles() == {a: {a, b, c, d}}
+    assert result.details["no_action_reasons"] == {"embedding_pending": 1}
+
+
 async def test_the_sweep_starts_after_the_stored_position_and_stops_at_the_budget(world):
     rows = [await world.row() for _ in range(5)]
     created = (
@@ -623,7 +682,9 @@ def _note(events: list[Any] | None, event: Any) -> None:
         events.append(event)
 
 
-async def _orchestrate(jobs, *, consolidation=None, only_phases=None, events=None):
+async def _orchestrate(
+    jobs, *, consolidation=None, only_phases=None, events=None, snapshot_error=None
+):
     """A run with every phase stubbed; returns the results the report got."""
     from services.sleep.orchestrator import SleepOrchestrator
     from services.sleep.reporter import PhaseResult
@@ -646,7 +707,9 @@ async def _orchestrate(jobs, *, consolidation=None, only_phases=None, events=Non
         patch("services.sleep.orchestrator.current_state", AsyncMock(return_value=None)),
         patch(
             "services.sleep.orchestrator.stale_bundle_ids",
-            AsyncMock(side_effect=lambda *a: _note(events, "snapshot") or {"s"}),
+            AsyncMock(
+                side_effect=snapshot_error or (lambda *a: _note(events, "snapshot") or {"s"})
+            ),
         ),
         patch("services.sleep.orchestrator.LLMService"),
         patch("services.sleep.orchestrator.SleepReporter") as reporter_cls,
@@ -735,6 +798,26 @@ async def test_a_run_already_graded_failed_skips_the_phase():
     by_name = {r.phase_name: r for r in results}
     assert by_name["topic_bundle"].skipped is True
     assert by_name["topic_bundle"].skip_reason == SKIP_RUN_FAILED
+
+
+async def test_a_failed_snapshot_skips_the_phase_and_the_run_goes_on():
+    """The read of the stale bundles before the first phase is in a savepoint
+    of its own: a failure skips only the topic bundle phase."""
+    from services.sleep.orchestrator import SKIP_PREFLIGHT_FAILED
+    from services.sleep_jobs_policy import SleepJobs
+
+    events: list[Any] = []
+    results = await _orchestrate(
+        SleepJobs(topic_bundles="timeline"),
+        events=events,
+        snapshot_error=RuntimeError("relation sleep_topic_bundles does not exist"),
+    )
+    by_name = {r.phase_name: r for r in results}
+    assert by_name["topic_bundle"].skipped is True
+    assert by_name["topic_bundle"].skip_reason == SKIP_PREFLIGHT_FAILED
+    assert "TopicBundlePhase" not in events
+    assert "DedupMergePhase" in events and "ConsolidationPhase" in events
+    assert by_name["reindex"].skipped is False
 
 
 def test_the_phase_name_is_requestable_and_calls_no_model():

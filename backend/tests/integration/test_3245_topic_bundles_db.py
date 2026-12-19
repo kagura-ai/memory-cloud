@@ -1459,11 +1459,17 @@ class _MergeOneMember:
 
 
 @pytest.mark.asyncio
-async def test_a_rollback_after_a_merge_of_a_member_serves_the_bundle_again(db_session, jobs_on):
+@pytest.mark.parametrize("winner_joins", [False, True])
+async def test_a_rollback_after_a_merge_of_a_member_serves_the_bundle_again(
+    db_session, jobs_on, winner_joins
+):
     """J3: dedup merges a member away earlier in the same run; the bundle phase
     leaves the bundle as it was (stored, not served), and
     ``rollback_sleep_run`` restores the member, so the bundle that was served
-    before the run is served again once the member's vector is rebuilt."""
+    before the run is served again once the member's vector is rebuilt.
+    ``winner_joins``: the merge winner, a near duplicate of a member, joins
+    the same bundle in the run (its neighbour is the seed); the rollback
+    undoes that join too."""
     from mcp_server.tools.sleep import handle_rollback_sleep_run
 
     db = db_session
@@ -1484,7 +1490,8 @@ async def test_a_rollback_after_a_merge_of_a_member_serves_the_bundle_again(db_s
         summaries[(await db.get(Memory, memory_id)).summary] = memory_id
     _MergeOneMember.winner, _MergeOneMember.loser = winner, d
 
-    with _faked_bundle_search({a: [b, c, d]}, summaries):
+    neighbours = {a: [b, c, d], **({winner: [a]} if winner_joins else {})}
+    with _faked_bundle_search(neighbours, summaries):
         report = await _run_sleep(
             db,
             owner,
@@ -1497,9 +1504,13 @@ async def test_a_rollback_after_a_merge_of_a_member_serves_the_bundle_again(db_s
     assert report.status == "completed", report.error_message
     assert (await db.get(Memory, d, populate_existing=True)).deleted_at is not None
     blob = report.consolidation_result["topic_bundle"]["details"]
-    # The winner found no topic; the bundle was left as it was.
-    assert blob["no_action_reasons"] == {"changed_during_run": 1, "no_topic": 1}
-    assert (blob["bundles_written"], blob["bundles_dropped"]) == (0, 0)
+    # The bundle was left as it was; the winner found no topic, or joined it.
+    if winner_joins:
+        assert blob["no_action_reasons"] == {"changed_during_run": 1}
+        assert (blob["bundles_written"], blob["bundles_dropped"]) == (1, 0)
+    else:
+        assert blob["no_action_reasons"] == {"changed_during_run": 1, "no_topic": 1}
+        assert (blob["bundles_written"], blob["bundles_dropped"]) == (0, 0)
     bundle_actions = (
         (
             await db.execute(
@@ -1511,7 +1522,20 @@ async def test_a_rollback_after_a_merge_of_a_member_serves_the_bundle_again(db_s
         .scalars()
         .all()
     )
-    assert bundle_actions == []
+    if winner_joins:
+        (join,) = bundle_actions
+        assert join.details["mode"] == "join"
+        assert join.details["added_member_ids"] == [str(winner)]
+        members = (
+            await db.execute(
+                select(SleepTopicBundleMember.memory_id).where(
+                    SleepTopicBundleMember.bundle_id == bundle_id
+                )
+            )
+        ).scalars()
+        assert set(members) == {a, b, c, d, winner}
+    else:
+        assert bundle_actions == []
 
     async def _get_db():
         yield db
@@ -1535,6 +1559,10 @@ async def test_a_rollback_after_a_merge_of_a_member_serves_the_bundle_again(db_s
     data = json.loads(response[0].text)
     assert data["status"] == "rolled_back", data
     assert data["rollback_summary"]["merges_reversed"] == 1, data
+    if winner_joins:
+        assert data["rollback_summary"]["bundles_reverted"] == 1, data
+    else:
+        assert "bundles_reverted" not in data["rollback_summary"], data
 
     rows = (
         await db.execute(
@@ -1544,6 +1572,8 @@ async def test_a_rollback_after_a_merge_of_a_member_serves_the_bundle_again(db_s
         )
     ).scalars()
     assert set(rows) == {a, b, c, d}
+    bundle = await db.get(SleepTopicBundle, bundle_id, populate_existing=True)
+    assert bundle.member_count == 4 and bundle.report_id is None
     restored = await db.get(Memory, d, populate_existing=True)
     assert restored.deleted_at is None and restored.embedding_status == "pending"
     # Waiting for its vector: kept, not served; the embed sweep ends it with
