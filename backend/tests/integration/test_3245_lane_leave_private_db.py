@@ -397,19 +397,21 @@ async def test_withdraw_reads_one_statement_when_nothing_is_picked(world: TurnWo
     assert "FOR UPDATE" not in statements[0] and "advisory" not in statements[0]
 
 
-async def test_withdraw_with_the_switch_on_bounds_its_lock_wait(
+async def test_withdraw_with_the_switch_on_takes_the_lock_without_waiting(
     world: TurnWorld, monkeypatch
 ) -> None:
     """Deployment switch on: a run may be writing its first picks, so the pick
-    lock is taken, under a ``SET LOCAL lock_timeout`` that is put back."""
+    lock is taken, tried once (the caller holds the workspace row), and the
+    ledger read ``NOWAIT``: two statements, no ``lock_timeout`` change."""
     from config.settings import get_settings
 
     monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
     _owner, _ws, ctx = await _setup(world)
     result, statements, timeout = await _withdraw_statements(world, ctx)
     assert (result.reverted, result.kept, result.questions_withdrawn) == (0, 0, 0)
-    joined = "\n".join(statements)
-    assert "pg_advisory_xact_lock" in joined and "set_config('lock_timeout'" in joined
+    assert len(statements) == 2, statements
+    assert "pg_try_advisory_xact_lock(" in statements[0]
+    assert "NOWAIT" in statements[1] and "lock_timeout" not in "\n".join(statements)
     assert timeout == "0"
 
 

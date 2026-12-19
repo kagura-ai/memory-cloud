@@ -180,9 +180,10 @@ async def create_share_key(
     caller reaches it without owner rights. This prevents minting a share
     key for a context the user cannot administer. Sleep's lane picks in the
     context are taken back in the same transaction (#3245): a context a live
-    share key reads is not private to its creator for the lane jobs. A Sleep
-    run of the context that is writing picks is waited for at most a few
-    seconds; past that the answer is 409 with ``Retry-After``.
+    share key reads is not private to its creator for the lane jobs. While
+    a Sleep run of the context holds picks or picked rows it has not
+    committed, the answer is 409 with ``Retry-After`` and no key is minted
+    (nothing waits: the request holds the workspace row).
     """
     user_id = get_user_id(user)
 
@@ -210,8 +211,9 @@ async def create_share_key(
         raise BadRequestError(str(e)) from e
     # #3245: the key's holder reads the context, so it is no longer private
     # to its creator for Sleep's lane jobs: their picks go back in this
-    # transaction, as when a context is made shared. A Sleep run that is
-    # writing picks is waited for; one that picks later reads the key.
+    # transaction, as when a context is made shared. A Sleep run that holds
+    # uncommitted picks answers 409 (no wait); one that picks later reads
+    # the key.
     from services import lane_picks
 
     await lane_picks.withdraw(db, data.context_id, cause=lane_picks.CAUSE_NOT_PRIVATE)

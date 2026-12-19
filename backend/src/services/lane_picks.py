@@ -104,22 +104,28 @@ CAUSE_ERASURE = "erasure"
 # advisory lock on ``lane_picks:<context id>``). A write that makes a row
 # ``fact`` holds it shared, without waiting, and then checks that the context
 # is still private with the lane on; :func:`withdraw` takes it exclusively
-# before it reads the ledger. Either the withdrawal waits for the Sleep run's
-# commit and then sees (and takes back) its picks, or the run sees the new
-# state and picks nothing. A dedicated key: the workspace row would also hold
-# every memory create of the workspace for the rest of the run.
+# before it reads the ledger. Either the withdrawal finds the lock free (no
+# run holds uncommitted picks: it sees every committed one and takes it
+# back), or it answers 409 and the run's re-read sees nothing new, or the
+# run sees the new state and picks nothing. A dedicated key: the workspace
+# row would also hold every memory create of the workspace for the rest of
+# the run.
 _PICK_LOCK_PREFIX = "lane_picks:"
 _TRY_SHARED_SQL = text("SELECT pg_try_advisory_xact_lock_shared(hashtextextended(:key, 0))")
+_TRY_EXCLUSIVE_SQL = text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))")
 _EXCLUSIVE_SQL = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 # A held exclusive lock is a withdrawal about to commit: try again for a
 # moment (0.05 + 0.1 + 0.2 + 0.4 s of sleep at most) before giving up.
 PICK_LOCK_TRIES = 5
 PICK_LOCK_BACKOFF_SECONDS = 0.05
-# How long a withdrawal waits on a Sleep run's locks (the pick lock, the rows
-# the run wrote) before it answers 409 with ``Retry-After``. A request that
-# withdraws holds the workspace row (``turn_store.refuse_if_turns``), and
-# every memory create of the workspace waits on that row: the wait is short.
-LANE_LOCK_TIMEOUT = "3s"
+# How long the revert route's withdrawal (``wait=True``) waits on a Sleep
+# run's locks (the pick lock, the rows the run wrote) before it answers 409
+# with ``Retry-After``. Below Postgres's default ``deadlock_timeout`` (1 s):
+# in a lock cycle with a run the withdrawal gives up before the deadlock
+# detector could pick the run's statement. Every other withdrawal holds the
+# workspace row (``turn_store.refuse_if_turns``), which every memory create
+# of the workspace waits on, so it does not wait at all.
+LANE_LOCK_TIMEOUT = "500ms"
 LANE_LOCK_BUSY_MESSAGE = "Sleep is writing to this context; retry the operation"
 
 
@@ -185,6 +191,26 @@ async def exclude_pick_writes(db: AsyncSession, context_id: UUID) -> None:
     holds the lock until its commit, after its reindex's embedding calls.
     """
     await db.execute(_EXCLUSIVE_SQL, {"key": _pick_lock_key(context_id)})
+
+
+async def _read_without_waiting(db: AsyncSession, context_id: UUID, stmt: Any) -> list[Any]:
+    """:func:`withdraw`'s locks without a wait: the pick lock tried once, the
+    rows read ``NOWAIT``. Two statements; nothing is set or restored.
+
+    Raises:
+        LockBusyError: the lock or a row was held.
+    """
+    from utils.db_helpers import is_lock_not_available
+    from utils.exceptions import LockBusyError
+
+    if not (await db.execute(_TRY_EXCLUSIVE_SQL, {"key": _pick_lock_key(context_id)})).scalar():
+        raise LockBusyError(LANE_LOCK_BUSY_MESSAGE)
+    try:
+        return list((await db.execute(stmt)).all())
+    except DBAPIError as exc:
+        if is_lock_not_available(exc):
+            raise LockBusyError(LANE_LOCK_BUSY_MESSAGE) from exc
+        raise
 
 
 def sleep_managed(decision: Any = SleepLaneDecision) -> ColumnElement[bool]:
@@ -275,7 +301,8 @@ async def pick(
     text digest) and :func:`pickable`; zero rows (``None``) means the row
     changed since the fetch. ``updated_at`` is not stamped: a pick is not an
     edit (``changes_since`` does not list it). The vector payload is the
-    caller's (``update_memory_payload_in_qdrant``, else the reindex).
+    caller's: a :class:`TypeSync` for :func:`sync_types_after_commit` once
+    the write committed (nothing else patches it).
     """
     row = (
         await db.execute(
@@ -509,6 +536,7 @@ async def withdraw(
     requeue: bool = True,
     writer: str = REVISION_WRITER_SLEEP,
     actor_user_id: str = SLEEP_REVISION_ACTOR,
+    wait: bool = False,
 ) -> Withdrawal:
     """Take back every Sleep-managed pick (and open question) of a context.
 
@@ -516,39 +544,44 @@ async def withdraw(
     being private to its creator, in that transaction (``cause``
     ``not_private``; share-key creation included: a live share key's holder
     reads the context, ``sleep_jobs_policy.lane_private``), and by the
-    revert route (``user_id``: the caller's own
-    memories only). Works without the deployment switch: picks made while it
-    was on must still be withdrawn.
+    revert route (``user_id``: the caller's own memories only; ``wait``).
+    Works without the deployment switch: picks made while it was on must
+    still be withdrawn.
 
     While the deployment switch is off, one indexed read of the ledger comes
     first, and when the context holds no Sleep-managed row and no open
     question the call takes no lock and returns: with the switch off nothing
     writes such a row (no ``lane_select`` phase runs, and a rollback does not
-    put an evicted pick back). With the switch on a run may be writing its
-    first picks, not visible yet, so the lock is always taken.
+    put an evicted pick back). This trusts the switch of the process that
+    runs the call: API and worker must agree, and no run may still be going
+    when it is turned off (``docs/deployment.md``). With the switch on a run
+    may be writing its first picks, not visible yet, so the lock is always
+    taken.
 
-    The memory rows are locked in id order first, then each row still
-    ``fact`` gets its ``prior_type`` back (:func:`put_back`, with
-    ``requeue``), a forgotten one included (a restore would otherwise bring
-    Sleep's ``fact`` back), and its ledger row becomes ``withdrawn``. A row
-    the person retyped away from ``fact`` since is their no: ``declined``
-    via ``edit``, never picked again, as the next pass would record it.
-    Open questions become ``withdrawn``. A relayed yes is left (and counted
-    ``kept``) when ``include_relayed`` is false. ``writer`` /
-    ``actor_user_id`` name who the revisions are by (the revert route: the
-    person, writer ``api``).
+    Locks, in this order: the context's pick lock exclusively (a Sleep run
+    that picked here holds it shared until its commit), then the ledger rows
+    and their memory rows ``FOR UPDATE`` (both tables, in memory id order),
+    so a row a run wrote is read as the run committed it and a row that is
+    no longer Sleep-managed (evicted meanwhile) drops out. Without ``wait``
+    neither lock is waited for (``pg_try_advisory_xact_lock``, ``NOWAIT``):
+    the caller holds the workspace row, which every memory create of the
+    workspace waits on. With ``wait`` (the revert route, which holds no such
+    row) each wait is bounded (:func:`bounded_lock_wait`).
 
-    Then it takes the context's pick lock exclusively
-    (:func:`exclude_pick_writes`): a Sleep run that picked in this context
-    and has not committed yet is waited for, so its picks are read here. The
-    ledger rows and their memory rows are read ``FOR UPDATE`` (both tables,
-    in memory id order): a row a run wrote is read as the run committed it,
-    and a row that is no longer Sleep-managed (evicted meanwhile) drops out.
-    Both waits are bounded (:func:`bounded_lock_wait`).
+    Then each row still ``fact`` gets its ``prior_type`` back
+    (:func:`put_back`, with ``requeue``), a forgotten one included (a
+    restore would otherwise bring Sleep's ``fact`` back), and its ledger row
+    becomes ``withdrawn``. A row the person retyped away from ``fact`` since
+    is their no: ``declined`` via ``edit``, never picked again, as the next
+    pass would record it. Open questions become ``withdrawn``. A relayed yes
+    is left (and counted ``kept``) when ``include_relayed`` is false.
+    ``writer`` / ``actor_user_id`` name who the revisions are by (the revert
+    route: the person, writer ``api``).
 
     Raises:
-        LockBusyError: a Sleep run held the lock or the rows past
-            :data:`LANE_LOCK_TIMEOUT` (409 with ``Retry-After``).
+        LockBusyError: a Sleep run (or another withdrawal) held the lock or
+            the rows (409 with ``Retry-After``): at once without ``wait``,
+            after :data:`LANE_LOCK_TIMEOUT` with it.
     """
     from services.sleep_jobs_policy import jobs_enabled
 
@@ -572,13 +605,16 @@ async def withdraw(
         .join(Memory, Memory.id == SleepLaneDecision.memory_id)
         .where(SleepLaneDecision.context_id == context_id, wanted)
         .order_by(Memory.id)
-        .with_for_update(of=(Memory, SleepLaneDecision))
+        .with_for_update(of=(Memory, SleepLaneDecision), nowait=not wait)
     )
     if user_id is not None:
         stmt = stmt.where(Memory.user_id == user_id)
-    async with bounded_lock_wait(db):
-        await exclude_pick_writes(db, context_id)
-        rows = (await db.execute(stmt)).all()
+    if wait:
+        async with bounded_lock_wait(db):
+            await exclude_pick_writes(db, context_id)
+            rows = (await db.execute(stmt)).all()
+    else:
+        rows = await _read_without_waiting(db, context_id, stmt)
     if not rows:
         return result
     done: list[UUID] = []

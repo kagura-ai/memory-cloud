@@ -731,12 +731,17 @@ async def test_a_revoked_or_expired_share_key_does_not_block_a_pick(world: TurnW
 
 
 async def test_a_withdrawal_waits_for_a_run_that_picked_and_takes_its_picks(
-    world: TurnWorld,
+    world: TurnWorld, monkeypatch
 ) -> None:
-    """The transition starts after the run wrote its pick but before the run
-    committed: ``withdraw`` waits on the pick lock, then reads and takes
-    back the committed pick in its own transaction."""
+    """The waiting withdrawal (``wait=True``, the revert route's mode) starts
+    after the run wrote its pick but before the run committed: it waits on
+    the pick lock, then reads and takes back the committed pick in its own
+    transaction."""
     import asyncio
+
+    from services import lane_picks as _lane_picks
+
+    monkeypatch.setattr(_lane_picks, "LANE_LOCK_TIMEOUT", "10s")
 
     from tests.integration._turn_world import backend_pid, wait_blocked
 
@@ -766,7 +771,9 @@ async def test_a_withdrawal_waits_for_a_run_that_picked_and_takes_its_picks(
                     await change_db.execute(
                         update(Context).where(Context.id == ctx).values(is_private=False)
                     )
-                    await lane_picks.withdraw(change_db, ctx, cause=lane_picks.CAUSE_NOT_PRIVATE)
+                    await lane_picks.withdraw(
+                        change_db, ctx, cause=lane_picks.CAUSE_NOT_PRIVATE, wait=True
+                    )
                     await change_db.commit()
 
                 change = asyncio.create_task(_change())
@@ -831,6 +838,7 @@ async def _open_run(
 
 
 async def _withdraw_in(world: TurnWorld, ctx: UUID, **kw: Any) -> Any:
+    """``withdraw`` in a session of its own, committed (``kw``: its options)."""
     from services import lane_picks
 
     async with world.maker() as db:
@@ -854,23 +862,31 @@ async def _evicting_pass_setup(world: TurnWorld) -> tuple[str, UUID, UUID, UUID]
     return owner, ws, ctx, picked
 
 
-async def test_a_withdrawal_behind_a_picking_run_answers_busy(
-    world: TurnWorld, monkeypatch
-) -> None:
+async def test_a_withdrawal_behind_a_picking_run_answers_busy(world: TurnWorld) -> None:
     """A run that picked holds the pick lock until its commit: a withdrawal
-    waits at most ``LANE_LOCK_TIMEOUT`` and answers ``LockBusyError``; the
-    revert and share-key routes answer 409 with ``Retry-After``."""
+    that holds the workspace row (every site but the revert route) does not
+    wait at all and answers ``LockBusyError``; the revert route waits at most
+    ``LANE_LOCK_TIMEOUT``; the revert and share-key routes answer 409 with
+    ``Retry-After`` and the share-key route mints no key."""
+    from models.auth import ShareKey
     from services import lane_picks
+    from services.turn_store import refuse_if_turns
     from utils.exceptions import LockBusyError
 
-    monkeypatch.setattr(lane_picks, "LANE_LOCK_TIMEOUT", "200ms")
     owner, ws, ctx = await _setup(world)
     mem = await _row(world, ctx, "Picked and held")
     with _vector_store():
         async with _open_run(world, owner, ws, ctx, FakeJudge({"Picked and held": 0.95})) as run:
+            async with world.maker() as db:
+                await refuse_if_turns(db, ctx)  # the workspace row, as the routes hold it
+                started = time.monotonic()
+                with pytest.raises(LockBusyError):
+                    await lane_picks.withdraw(db, ctx, cause=lane_picks.CAUSE_NOT_PRIVATE)
+                assert time.monotonic() - started < 0.4
+                await db.rollback()
             started = time.monotonic()
             with pytest.raises(LockBusyError):
-                await _withdraw_in(world, ctx)
+                await _withdraw_in(world, ctx, wait=True)
             assert time.monotonic() - started < 3
             revert = await _http(
                 world, owner, "POST", f"/api/v1/contexts/{ctx}/lane-decisions/revert"
@@ -890,13 +906,20 @@ async def test_a_withdrawal_behind_a_picking_run_answers_busy(
     # Nothing was taken back, and no key was minted.
     assert (await _types(world, [mem]))[mem][0] == "fact"
     assert (await _ledger(world, ctx))[mem] == "picked"
+    async with world.maker() as db:
+        keys = await db.scalar(
+            select(func.count()).select_from(ShareKey).where(ShareKey.context_id == ctx)
+        )
+    assert keys == 0
 
 
+@pytest.mark.parametrize("wait", [False, True])
 async def test_a_withdrawal_behind_an_evicting_run_answers_busy(
-    world: TurnWorld, monkeypatch
+    world: TurnWorld, monkeypatch, wait: bool
 ) -> None:
     """A run that only evicted holds no pick lock but holds the rows it
-    wrote: the withdrawal's row lock wait is bounded the same way."""
+    wrote: the withdrawal reads them ``NOWAIT`` (or, waiting, for at most
+    ``LANE_LOCK_TIMEOUT``) and answers busy."""
     from services import lane_picks
     from utils.exceptions import LockBusyError
 
@@ -905,13 +928,13 @@ async def test_a_withdrawal_behind_an_evicting_run_answers_busy(
     with _vector_store():
         async with _open_run(world, owner, ws, ctx, FakeJudge({})) as run:
             with pytest.raises(LockBusyError):
-                await _withdraw_in(world, ctx, user_id=owner)
+                await _withdraw_in(world, ctx, user_id=owner, wait=wait)
             await run.commit()
     assert (await _ledger(world, ctx))[picked] == "judged"
 
 
 async def test_a_withdrawal_that_waited_on_an_eviction_reads_the_ledger_again(
-    world: TurnWorld,
+    world: TurnWorld, monkeypatch
 ) -> None:
     """The revert starts while a run's eviction is uncommitted: it waits on
     the rows, then reads the ledger row as the run left it (``judged``, no
@@ -919,8 +942,10 @@ async def test_a_withdrawal_that_waited_on_an_eviction_reads_the_ledger_again(
     (``declined``)."""
     import asyncio
 
+    from services import lane_picks as _lane_picks
     from tests.integration._turn_world import backend_pid, wait_blocked
 
+    monkeypatch.setattr(_lane_picks, "LANE_LOCK_TIMEOUT", "10s")
     owner, ws, ctx, picked = await _evicting_pass_setup(world)
     with _vector_store():
         async with _open_run(world, owner, ws, ctx, FakeJudge({})) as run:
@@ -940,6 +965,7 @@ async def test_a_withdrawal_that_waited_on_an_eviction_reads_the_ledger_again(
                         requeue=False,
                         writer=REVISION_WRITER_API,
                         actor_user_id=owner,
+                        wait=True,
                     )
                     await revert_db.commit()
                     return result

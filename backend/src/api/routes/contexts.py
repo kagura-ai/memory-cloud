@@ -1017,9 +1017,10 @@ async def update_context(
         403: If insufficient permissions
         404: If context not found
         409: Making the context shared or public, or giving it a
-            ``resource_id``, while a Sleep run of the context is writing lane
-            picks that it would take back (#3245): the run is waited for at
-            most a few seconds; ``Retry-After`` says when to send it again.
+            ``resource_id``, while a Sleep run of the context holds lane
+            picks or picked rows it has not committed (#3245): nothing is
+            waited for (the request holds the workspace row) and nothing is
+            changed; ``Retry-After`` says when to send it again.
     """
     user_id = user.get("user_id")
     # Issue #246: current_context_id removed

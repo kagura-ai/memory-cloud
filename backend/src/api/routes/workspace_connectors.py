@@ -843,9 +843,9 @@ async def update_workspace_connector_settings(
     the only writer of these columns). True PATCH semantics — absent fields
     are untouched, explicit ``null`` clears — with the runtime PATCH's
     ``expected_config_version`` optimistic lock (409 on staleness). A new
-    write-target context takes Sleep's lane picks back (#3245); a Sleep run
-    of that context writing picks is waited for at most a few seconds, then
-    the answer is 409 with ``Retry-After``.
+    write-target context takes Sleep's lane picks back (#3245); while a
+    Sleep run of that context holds picks or picked rows it has not
+    committed, the answer is 409 with ``Retry-After`` (nothing waits).
     """
     workspace_id = admin.get("current_workspace_id")
     if workspace_id is None:

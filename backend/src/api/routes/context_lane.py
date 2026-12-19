@@ -201,9 +201,10 @@ async def revert_lane_decisions(
     an agent-bound, delegated or connector key); refused while the workspace
     is over its capacity. A memory the person retyped since keeps its type.
     The vector payloads are patched after the commit; a failed patch
-    re-queues the memory for embedding. A Sleep run of the context that is
-    writing picks is waited for at most a few seconds; past that the answer
-    is 409 (``RES-002``) with ``Retry-After``.
+    re-queues the memory for embedding. A Sleep run of the context that
+    holds picks or picked rows it has not committed is waited for at most
+    half a second; past that the answer is 409 (``RES-002``) with
+    ``Retry-After``.
     """
     request = body or LaneRevertRequest()
     await PermissionService(db).check_context_access(
@@ -225,6 +226,7 @@ async def revert_lane_decisions(
         requeue=False,
         writer=REVISION_WRITER_API,
         actor_user_id=user["user_id"],
+        wait=True,
     )
     await db.commit()
     await lane_picks.sync_types_after_commit(

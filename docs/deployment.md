@@ -5924,7 +5924,11 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 2. **Order.** Run the migration before starting the new code. The previous release never reads the
    table and never writes the `sleep` writer.
 3. **Turning it off.** Before turning `SLEEP_EXPERIMENTAL_JOBS_ENABLED` off, revert the picks
-   (`POST /api/v1/contexts/{context_id}/lane-decisions/revert` or `rollback_sleep_run`).
+   (`POST /api/v1/contexts/{context_id}/lane-decisions/revert` or `rollback_sleep_run`), and let
+   running Sleep runs finish (or stop the workers) first. Set the same value on every API and
+   worker instance: with the switch off a context that holds no committed pick is made shared
+   without taking the pick lock, so a run that still writes first picks under the switch on would
+   commit them into the shared context.
 4. **Rollback.** Roll back the runs that picked rows first: a release without the lane picker
    skips `lane_pick` actions. `alembic downgrade f88_3245_sleep_job_switches` refuses, before
    changing anything, while a revision with writer `sleep` exists; otherwise it drops the table and
