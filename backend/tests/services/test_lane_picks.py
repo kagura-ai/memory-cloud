@@ -218,31 +218,8 @@ def _rev(rev_id: int, writer: str, prior: dict):
             "event",
             2,
         ),
-        # A rollback restore that made the pick Sleep's again is the new pick.
-        (
-            [
-                _rev(1, "sleep", {"type": "preference"}),
-                _rev(2, "api", {"type": "fact"}),
-                _rev(3, "rollback", {"type": "note", "lane_resume": True}),
-                _rev(4, "api", {"type": "fact"}),
-            ],
-            "event",
-            4,
-        ),
-        # A rollback of a retype the ledger had not recorded yet (still
-        # ``picked``) restores Sleep's fact, marked: the later retype is the
-        # one that declines the pick ...
-        (
-            [
-                _rev(1, "sleep", {"type": "preference"}),
-                _rev(2, "api", {"type": "fact"}),
-                _rev(3, "rollback", {"type": "note", "lane_resume": True}),
-                _rev(4, "api", {"type": "fact"}),
-            ],
-            "note",
-            4,
-        ),
-        # ... unmarked, the earlier retype would still count as the decline.
+        # A session rollback's restore of ``fact`` is never Sleep's pick: the
+        # earlier retype still declined it.
         (
             [
                 _rev(1, "sleep", {"type": "preference"}),
@@ -252,6 +229,18 @@ def _rev(rev_id: int, writer: str, prior: dict):
             ],
             "note",
             2,
+        ),
+        # Sleep's eviction, then its pick again (a run's rollback undid the
+        # eviction): the retype after that second pick declines it.
+        (
+            [
+                _rev(1, "sleep", {"type": "preference"}),
+                _rev(2, "sleep", {"type": "fact"}),
+                _rev(3, "sleep", {"type": "preference", "sleep_report_id": "r"}),
+                _rev(4, "api", {"type": "fact"}),
+            ],
+            "note",
+            4,
         ),
         # Sleep's put-back is no pick; nothing declined the last pick.
         ([_rev(1, "sleep", {"type": "fact"})], "preference", None),

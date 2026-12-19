@@ -26,23 +26,38 @@ context are read from the memory row.
 
 Lock order, everywhere a lane write holds both rows of one memory: the
 ``memories`` rows first, in id order, then their ``sleep_lane_decisions``
-rows. The lane phase locks the memory rows it may write (its evictions and
-the picks it planned, :func:`lock_memories`) at the start of its write
-block, before any ledger row, and picks no other row in that pass;
-``rollback_sleep_run`` locks the memory rows of the run's lane actions the
-same way before it undoes them, and each undo then reads or writes the
-ledger row; :func:`withdraw` (the privacy exits, the revert route and the
-binding writers) locks the memory rows, then the ledger rows; a session
-rollback holds its memory rows (in id order) before
-:func:`resume_declined_pick` locks the ledger row; account erasure locks
-the subject's memories before :func:`erase_subject`, and user deletion
-deletes them (their ledger rows cascade) before it; a context merge reads
-the ledger without a lock after it locked the source rows. Taken the other
-way round by one writer, a second one holding the memory row and waiting on
-the ledger row deadlocks with it. The phase's ledger-only writes (a
-person's retype recorded as ``declined``, a judgement upserted for a row it
-does not pick) lock no memory row after the ledger row: their memory rows
-are not in the write set, and the write set is locked before them.
+rows. Taken the other way round by one writer, a second one holding the
+memory row and waiting on the ledger row deadlocks with it.
+
+The ledger's writers, and the locks each takes (nothing else writes it):
+
+* the ``lane_select`` phase (``services.sleep.lane_select``): the memory
+  rows of its write set (its evictions and the picks it planned,
+  :func:`lock_memories`, ``FOR NO KEY UPDATE`` in id order) before any
+  ledger row, then the context's pick lock shared before its first pick
+  (:func:`hold_pick_writes`); it picks no other row in that pass. Its
+  ledger-only writes (a person's retype recorded as ``declined`` or
+  ``confirmed``, a judgement upserted) lock only the ledger row, for a
+  memory row outside the write set, which is locked before them;
+* :func:`withdraw`, for the privacy exits (contexts ``PUT``,
+  ``update_context``, a share key, a connector write target), the revert
+  route and the binding type writes (:func:`withdraw_binding_conflicts`):
+  the pick lock exclusive, then the memory rows ``FOR NO KEY UPDATE`` in id
+  order, then their ledger rows ``FOR UPDATE``;
+* ``rollback_sleep_run``'s undo of ``lane_pick`` / ``lane_evict`` actions
+  (``mcp_server.tools.sleep``): the memory rows of every lane action of the
+  run first (:func:`lock_memories`), then per action the ledger row; the
+  undo of an eviction also holds the pick lock shared;
+* :func:`erase_subject` (account erasure, user deletion): the caller has
+  locked the subject's memories (erasure) or deleted them (user deletion,
+  whose ledger rows cascade) before it.
+
+Deleting a memory row or a context deletes its ledger rows, and deleting
+a Sleep report clears the ``judged_report_id`` naming it (foreign key
+actions). Read without a lock: a session rollback that restores ``fact``
+(:func:`sleep_fact_prior`; it never writes or locks the ledger), a context
+merge (:func:`managed_prior_types`), the Sleep run's listing ``EXISTS`` and
+``get_context_info``.
 """
 
 from __future__ import annotations
@@ -887,19 +902,6 @@ async def mark(
     return written
 
 
-@dataclass(frozen=True)
-class ResumedPick:
-    """What :func:`resume_declined_pick` did to a declined pick.
-
-    Attributes:
-        write_type: The type the rollback writes instead of ``fact`` (the
-            pick's old type, the context no longer private), or ``None``:
-            write ``fact``, the row is Sleep's pick again.
-    """
-
-    write_type: str | None
-
-
 def declining_retype(revisions: Sequence[Any], current_type: str | None) -> int | None:
     """The id of the retype that declined the row's latest pick, or ``None``.
 
@@ -907,12 +909,12 @@ def declining_retype(revisions: Sequence[Any], current_type: str | None) -> int 
     with ``id``, ``writer`` and ``prior``), in version order; the type a
     revision left is the next one's ``prior`` type, the last one's is
     ``current_type``. The latest pick is the last revision that left
-    ``fact`` and is Sleep's retype (writer ``sleep``) or a session
-    rollback's restore that made the pick Sleep's again
-    (:data:`PRIOR_LANE_RESUME_KEY`); the retype that declined it is the next
-    revision that changed the type.
+    ``fact`` and is Sleep's retype (writer ``sleep``, a ``prior`` of the type
+    and at most the run's report id); the retype that declined it is the
+    next revision that changed the type. Only Sleep writes Sleep's ``fact``:
+    a session rollback never does (:func:`sleep_fact_prior`).
     """
-    from services.memory_versions import PRIOR_LANE_RESUME_KEY, PRIOR_SLEEP_REPORT_KEY
+    from services.memory_versions import PRIOR_SLEEP_REPORT_KEY
 
     def left(index: int) -> str:
         after = revisions[index + 1].prior["type"] if index + 1 < len(revisions) else current_type
@@ -920,8 +922,6 @@ def declining_retype(revisions: Sequence[Any], current_type: str | None) -> int 
 
     def sleep_pick(revision: Any) -> bool:
         prior = revision.prior or {}
-        if prior.get(PRIOR_LANE_RESUME_KEY):
-            return True
         return revision.writer == REVISION_WRITER_SLEEP and set(prior) <= {
             "type",
             PRIOR_SLEEP_REPORT_KEY,
@@ -977,70 +977,36 @@ async def typed_by_person(db: AsyncSession, memory_ids: Iterable[UUID]) -> set[U
     return out
 
 
-async def resume_declined_pick(
+async def sleep_fact_prior(
     db: AsyncSession,
     *,
     memory_id: UUID,
-    context_id: UUID,
     current_type: str | None,
     session_event_ids: Iterable[int],
-) -> ResumedPick | None:
-    """A session rollback is about to put ``fact`` back on ``memory_id``.
+) -> str | None:
+    """The type a session rollback writes instead of ``fact``, or ``None``.
 
-    Only when the row has a ledger row with a ``prior_type`` that is either
-    ``declined`` via ``edit`` (a pass, or a withdrawal, recorded the person's
-    retype as their no) or still Sleep-managed (:func:`sleep_managed`: the
-    retype has not been recorded yet), and the retype that declined Sleep's
-    latest pick (:func:`declining_retype`) is one of the session's events
-    (``session_event_ids``): the rollback undoes that very retype, so the
-    row goes back to what it was before the session, Sleep's pick. Where
-    that pick may stand (the context is still private to its creator,
-    :func:`sleep_jobs_policy.lane_private`, the rollback holding the
-    workspace row as every change that leaves private does; and no binding's
-    type filter answers differently for the pick's old type and ``fact``,
-    :func:`binding_conflict`), the ledger row is ``picked`` (a declined one
-    again; a managed one stays as it is), Sleep-managed (evicted over the
-    cap, withdrawn when the context leaves private or a binding crosses it,
-    reverted by the revert route), and the caller writes ``fact`` and marks
-    its restore revision (:data:`PRIOR_LANE_RESUME_KEY`), so a later retype
-    away from it declines that pick. Otherwise the pick would have been
-    withdrawn (when the context left private, or the binding was written):
-    the ledger row becomes ``withdrawn`` and the caller writes the pick's
-    old type instead of ``fact``.
+    A session rollback is about to put ``fact`` back on ``memory_id``. When
+    that ``fact`` was Sleep's pick and the session holds the retype that
+    declined it (:func:`declining_retype`), the rollback writes the type the
+    pick replaced (the ledger row's ``prior_type``) instead: a rollback never
+    makes a row Sleep's pick again. The ledger is left as it is (a pass, or
+    a withdrawal, records the declined pick; a declined row is not picked
+    again until its text changes). A ``fact`` the person typed themself
+    (after declining, before the session) is theirs: ``None``, and the
+    rollback writes what the session's prior says, as does any row without a
+    ledger row that names a ``prior_type``.
 
-    In every other case (no such ledger row; the ``fact`` the session
-    replaced was one the person typed themself after declining, or the
-    retype that declined the pick is not the session's) nothing is written
-    and ``None`` comes back: the rollback writes what the session's prior
-    says. The caller holds the memory row (``lane_picks``' lock order). One
-    locked read of the ledger row; for such a row the row's type revisions,
-    and when the session holds the declining retype the context, its share
-    keys and its bindings' type filters, and for a declined row or one
-    that may not stand one UPDATE.
+    Read only, with no lock: one read of the ledger by ``memory_id`` (its
+    unique index), and only for a row it names, one read of the row's type
+    revisions. The same with the deployment switch on or off.
     """
-    from models.auth import Context
     from models.memory import MemoryRevision
-    from services.sleep_jobs_policy import lane_private
 
-    row = (
-        await db.execute(
-            select(SleepLaneDecision.id, SleepLaneDecision.state, SleepLaneDecision.prior_type)
-            .where(
-                SleepLaneDecision.memory_id == memory_id,
-                SleepLaneDecision.context_id == context_id,
-                SleepLaneDecision.prior_type.is_not(None),
-                or_(
-                    and_(
-                        SleepLaneDecision.state == STATE_DECLINED,
-                        SleepLaneDecision.answered_via == "edit",
-                    ),
-                    sleep_managed(),
-                ),
-            )
-            .with_for_update()
-        )
-    ).one_or_none()
-    if row is None:
+    prior_type = await db.scalar(
+        select(SleepLaneDecision.prior_type).where(SleepLaneDecision.memory_id == memory_id)
+    )
+    if not prior_type:
         return None
     revisions = (
         await db.execute(
@@ -1055,38 +1021,7 @@ async def resume_declined_pick(
     declining = declining_retype(revisions, current_type)
     if declining is None or declining not in set(session_event_ids):
         return None
-    context = await db.get(Context, context_id)
-    may_stand = (
-        context is not None
-        and context.deleted_at is None
-        and await lane_private(db, context)
-        and not binding_conflict(await binding_type_filters(db, context_id), row.prior_type)
-    )
-    declined = row.state == STATE_DECLINED
-    if may_stand:
-        if declined:
-            await db.execute(
-                update(SleepLaneDecision)
-                .where(SleepLaneDecision.id == row.id, SleepLaneDecision.state == STATE_DECLINED)
-                .values(
-                    state=STATE_PICKED,
-                    answered_via=None,
-                    answered_at=None,
-                    answered_by=None,
-                    answered_agent_id=None,
-                    answered_session_id=None,
-                    updated_at=utcnow(),
-                )
-                .execution_options(synchronize_session=False)
-            )
-        return ResumedPick(None)
-    await mark(
-        db,
-        [row.id],
-        STATE_WITHDRAWN,
-        only_from=(STATE_DECLINED,) if declined else MANAGED_STATES,
-    )
-    return ResumedPick(str(row.prior_type))
+    return str(prior_type)
 
 
 async def managed_prior_types(db: AsyncSession, context_id: UUID) -> dict[UUID, str]:

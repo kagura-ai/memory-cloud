@@ -72,7 +72,7 @@ import asyncio
 import time
 from collections import defaultdict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
@@ -103,7 +103,6 @@ from models.memory import (
 )
 from services.deferred_point_deletes import PointDelete
 from services.memory_versions import (
-    PRIOR_LANE_RESUME_KEY,
     PRIOR_RESTORED_FROM_KEY,
     _comparable,  # one "is this the same value" rule with the version bump
     lane_retype_revision,
@@ -467,6 +466,10 @@ class MemoryState:
     # #3245: lane retypes (``lane_retype_revision``) after the session's last
     # event: each moved ``version`` by one and is not another writer's edit.
     lane_after: int = 0
+    # #3245: the type written instead of ``fact`` when the ``fact`` the
+    # session's retype replaced was Sleep's lane pick (``_sleep_fact_prior``);
+    # None: what the session's prior says.
+    sleep_fact_prior: str | None = None
     permitted: bool = True
     # #3091: a stored conversation turn (``source = TURN_SOURCE``), and whether
     # its context may hold live stored turns now (``turn_restore_allowed``).
@@ -657,6 +660,10 @@ def plan_memory(events: list[SessionEvent], state: MemoryState) -> PlanItem:
     values, erased = combined_prior(updates)
     if erased:
         return skip(CAUSE_PRIOR_ERASED)
+    if state.sleep_fact_prior is not None and _is_fact(values.get("type")):
+        # #3245: the ``fact`` before the session was Sleep's pick, which the
+        # session's retype declined: the row gets the type the pick replaced.
+        values["type"] = state.sleep_fact_prior
     # A field the session changed and changed back needs no write.
     values = {
         name: value
@@ -684,6 +691,34 @@ def plan_memory(events: list[SessionEvent], state: MemoryState) -> PlanItem:
             event_ids=ids,
         )
     return skip(CAUSE_ALREADY_RESTORED)
+
+
+def _is_fact(value: Any) -> bool:
+    return isinstance(value, str) and value.strip().lower() == USER_FACTS_TYPE
+
+
+def _restores_fact(item: PlanItem) -> bool:
+    """Whether a planned restore writes ``fact`` as the row's type."""
+    return item.action == ACTION_RESTORE and _is_fact(item.values.get("type"))
+
+
+async def _sleep_fact_prior(
+    db: AsyncSession, memory: Any, session_events: list[SessionEvent]
+) -> str | None:
+    """The type to restore instead of ``fact`` (#3245), or ``None``.
+
+    Read only, no lock, and only for a restore that writes ``fact``
+    (``_restores_fact``): ``lane_picks.sleep_fact_prior``. A rollback never
+    makes a row Sleep's pick and never writes or locks the lane ledger.
+    """
+    from services.lane_picks import sleep_fact_prior
+
+    return await sleep_fact_prior(
+        db,
+        memory_id=memory.id,
+        current_type=memory.type,
+        session_event_ids=[event.id for event in session_events],
+    )
 
 
 def plan_counts(items: list[PlanItem]) -> dict[str, int]:
@@ -889,7 +924,12 @@ async def _read_batch(
                 turn_private=turn_private,
                 current=versioned_snapshot(memory),
             )
-        item = await _judge_restored_type(plan_memory(session_events, state), memory, check)
+        item = plan_memory(session_events, state)
+        if memory is not None and _restores_fact(item):
+            prior = await _sleep_fact_prior(db, memory, session_events)
+            if prior is not None:
+                item = plan_memory(session_events, replace(state, sleep_fact_prior=prior))
+        item = await _judge_restored_type(item, memory, check)
         if item.unforget and memory is not None and memory.source == TURN_SOURCE:
             if turn_room is not None:
                 if turn_room <= 0:
@@ -1508,13 +1548,12 @@ class _Executor:
             )
         text_changed = False
         changed: set[str] = set()
-        values, lane_resumed = await self._lane_restored_values(item)
-        if values:
+        if item.values:
             before = versioned_snapshot(memory)
-            for name, value in values.items():
+            for name, value in item.values.items():
                 setattr(memory, name, value)
             memory.updated_at = now  # a restore of values is an edit
-            changed = {name for name in values if before[name] != getattr(memory, name)}
+            changed = {name for name in item.values if before[name] != getattr(memory, name)}
             text_changed = bool(changed & _TEXT_FIELDS)
             record_edit(
                 self.db,
@@ -1524,11 +1563,7 @@ class _Executor:
                 writer=REVISION_WRITER_ROLLBACK,
                 provenance=self.provenance,
                 # #2266: the block it reverted, like an erasure row's
-                extra={
-                    PRIOR_RESTORED_FROM_KEY: item.from_version,
-                    # #3245: the ``fact`` written is Sleep's pick again
-                    PRIOR_LANE_RESUME_KEY: True if lane_resumed else None,
-                },
+                extra={PRIOR_RESTORED_FROM_KEY: item.from_version},
             )
         if item.unforget:
             # Embedded after the commit (finish), as restore_memory's row is:
@@ -1547,41 +1582,6 @@ class _Executor:
         elif changed:
             await self._queue_payload_sync(memory, changed)
         self.summary["updated_restored"] += 1
-
-    async def _lane_restored_values(self, item: PlanItem) -> tuple[dict[str, Any], bool]:
-        """``item.values``, with the ledger kept consistent when they put
-        ``fact`` back (#3245, ``lane_picks.resume_declined_pick``), and
-        whether the ``fact`` restored is Sleep's pick (its revision is
-        marked then). Only when the session holds the very retype that
-        declined Sleep's pick, recorded as declined or not yet: the row is
-        that pick again, or, where the context is no longer private or a
-        binding's type filter crosses the pick, the type the pick replaced.
-        A ``fact`` the person typed themself after declining is restored as
-        ``fact`` with the ledger left alone. Only while the deployment
-        switch is on: with it off no statement is added and the row keeps
-        the restored ``fact``."""
-        values = dict(item.values or {})
-        restored = values.get("type")
-        if not (isinstance(restored, str) and restored.strip().lower() == USER_FACTS_TYPE):
-            return values, False
-        from services import lane_picks
-        from services.sleep_jobs_policy import jobs_enabled
-
-        if not jobs_enabled():
-            return values, False
-        resumed = await lane_picks.resume_declined_pick(
-            self.db,
-            memory_id=item.memory_id,
-            context_id=self.scope.context_id,
-            current_type=self.memories[item.memory_id].type,
-            session_event_ids=item.event_ids,
-        )
-        if resumed is None:
-            return values, False
-        if resumed.write_type is not None:
-            values["type"] = resumed.write_type
-            return values, False
-        return values, True
 
     async def _queue_payload_sync(self, memory: Any, changed: set[str]) -> None:
         """Queue the restored fields' payload patch for ``finish`` (after the commit).
