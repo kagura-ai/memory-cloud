@@ -183,6 +183,32 @@ async def _topic_bundle_stats(
         return None
 
 
+async def _topic_bundle_job_state(db: Any, context: Any, search_config: Any) -> str | None:
+    """``context.search_config.sleep_jobs.sleep_topic_bundles`` (#3245), or ``None``.
+
+    Why the topic bundle job does or does not run (``sleep_jobs_policy.job_states``),
+    only while its stored switch is on; a failed read leaves it out.
+    """
+    from services.sleep_jobs_policy import SLEEP_TOPIC_BUNDLES, job_states, stored_switch
+
+    if stored_switch(search_config, SLEEP_TOPIC_BUNDLES) == "off":
+        return None
+    from models.auth import Workspace
+
+    try:
+        async with db.begin_nested():
+            workspace = await db.get(Workspace, context.workspace_id)
+            states = await job_states(db, context, workspace, search_config)
+    except Exception as exc:  # noqa: BLE001 — informational only
+        logger.warning(
+            "topic_bundle_job_state_failed context_id=%s error_class=%s",
+            context.id,
+            type(exc).__name__,
+        )
+        return None
+    return states[SLEEP_TOPIC_BUNDLES]
+
+
 async def handle_get_context_info(
     args: dict[str, Any], user_id: str, workspace_id: UUID | None
 ) -> list[TextContent]:
@@ -322,6 +348,13 @@ async def handle_get_context_info(
                 turns_block = await store_turns_block(db, current_context)
                 if turns_block is not None:
                     context_data["store_turns"] = turns_block
+                # #3245: the topic bundle job's state, only while its switch
+                # is on, beside any other job's under search_config.sleep_jobs.
+                bundle_job = await _topic_bundle_job_state(db, current_context, search_config)
+                if bundle_job is not None:
+                    context_data["search_config"].setdefault("sleep_jobs", {})[
+                        "sleep_topic_bundles"
+                    ] = bundle_job
 
             workspace_data = None
             if workspace:
