@@ -2299,6 +2299,50 @@ async def test_a_stored_judgement_no_longer_pickable_takes_no_slot(
     assert (await _ledger(world, ctx))[stored] == "judged"
 
 
+async def test_a_stored_judgement_the_mark_delivers_takes_no_slot(world: TurnWorld) -> None:
+    """The lane reads marks, cap 3, one row a person typed ``fact``: a
+    stored judgement S (p 0.95) got a valid user-fact mark since, so the
+    lane delivers it already. As in the candidate fetch, S is not offered
+    (no retype for no gain, no slot taken): the fresh candidate C (p 0.9)
+    is picked in this pass."""
+    owner, ws, ctx = await _setup(world, rows=3)
+    await _row(world, ctx, "The user is a person-typed fact", type="fact")
+    stored = await _row(world, ctx, "Stored judgement row")
+    fresh = await _row(world, ctx, "Fresh candidate row")
+    async with world.maker() as db:
+        memory = await db.get(Memory, stored)
+        assert memory is not None
+        db.add(
+            SleepLaneDecision(
+                memory_id=stored,
+                workspace_id=ws,
+                context_id=ctx,
+                text_digest=memory.embedded_text_digest,
+                p=0.95,
+                reason="preference",
+                judged_at=_now(),
+                state="judged",
+            )
+        )
+        memory.user_fact = True
+        memory.user_fact_digest = memory.embedded_text_digest
+        await db.commit()
+
+    judge = FakeJudge({"Fresh candidate row": 0.9})
+    with (
+        patch("services.user_fact_mark.mark_enabled", return_value=True),
+        patch("services.user_fact_mark_policy.mark_gated", return_value=False),
+        _vector_store(),
+    ):
+        report = await _run(world, owner, ws, ctx, judge)
+    types = await _types(world, [stored, fresh])
+    assert types[fresh][0] == "fact"
+    assert types[stored][0] == "preference"
+    reasons = _blob(report)["details"].get("no_action_reasons") or {}
+    assert "cap_rows" not in reasons and "deferred" not in reasons
+    assert (await _ledger(world, ctx))[stored] == "judged"
+
+
 async def test_a_raising_preflight_leaves_the_rest_of_the_run(world: TurnWorld) -> None:
     """The lane phase's preflight fails on the database (an aborted
     statement): in its savepoint, so the lane phase is skipped with

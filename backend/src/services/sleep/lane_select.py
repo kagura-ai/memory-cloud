@@ -366,7 +366,9 @@ class LedgerRow:
     # retyping the pick away (``lane_picks.typed_by_person``): theirs.
     person_typed: bool = False
     # The memory row meets ``lane_picks.pickable`` now (and is in the
-    # context): a stored judgement is offered to the plan only then.
+    # context, and is not validly marked when the lane reads marks: the
+    # candidate fetch's conditions): a stored judgement is offered to the
+    # plan only then.
     pickable: bool = False
 
     @property
@@ -710,7 +712,7 @@ class LaneSelectPhase(LLMSpendTracker):
         now = utcnow()
 
         # A. Read.
-        ledger = await self._ledger_rows(user_id, ctx_id)
+        ledger = await self._ledger_rows(user_id, ctx_id, pf.mark_authors)
         if pf.lane_ready and not pf.owner:
             result.skipped, result.skip_reason = True, SKIP_NOT_OWNER
             return result
@@ -893,8 +895,15 @@ class LaneSelectPhase(LLMSpendTracker):
 
     # ------------------------------------------------------------------ reads
 
-    async def _ledger_rows(self, user_id: str, context_id: UUID) -> list[LedgerRow]:
+    async def _ledger_rows(
+        self, user_id: str, context_id: UUID, mark_authors: list[str] | None
+    ) -> list[LedgerRow]:
         d = SleepLaneDecision
+        offered = [Memory.context_id == context_id, *lane_picks.pickable(user_id)]
+        if mark_authors is not None:
+            # As in ``_candidate_conditions``: the lane delivers a validly
+            # marked row already.
+            offered.append(~_validly_marked())
         result = await self.db.execute(
             select(
                 d.id,
@@ -918,9 +927,7 @@ class LaneSelectPhase(LLMSpendTracker):
                     Memory.embedding_suppressed_at.is_(None),
                     ~lane_picks.hidden_by_supersedes(Memory),
                 ).label("lane_visible"),
-                and_(Memory.context_id == context_id, *lane_picks.pickable(user_id)).label(
-                    "pickable"
-                ),
+                and_(*offered).label("pickable"),
             )
             .join(Memory, Memory.id == d.memory_id)
             .where(d.context_id == context_id, Memory.user_id == user_id)
@@ -970,8 +977,9 @@ class LaneSelectPhase(LLMSpendTracker):
     def _stored_judgements(self, ledger: Sequence[LedgerRow]) -> list[Candidate]:
         """Stored ``judged`` rows whose text is the one judged and whose row
         Sleep may pick now (``lane_picks.pickable``, the condition of the
-        candidate fetch and of the guarded UPDATE): decided again, no model
-        call. A row that became pinned, superseded, a guardrail and so on
+        candidate fetch and of the guarded UPDATE, and not validly marked
+        while the lane reads marks, as the candidate fetch): decided again, no
+        model call. A row that became pinned, superseded, a guardrail and so on
         since its judgement is not offered, so it never takes a slot its
         guarded write would refuse, pass after pass."""
         return [
