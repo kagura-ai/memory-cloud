@@ -2948,6 +2948,14 @@ class AccountErasureService:
         counts["details_embedding_requeued"] = restore.embedding_requeued
         counts.update(await self._erase_session_provenance(user_id))
         counts.update(await self._erase_memory_revisions(user_id, details.strip))
+        # #3245: Sleep's lane picks of the subject's surviving rows go back to
+        # their old type (a server judgement about the author, like the
+        # user-fact mark), and the ledger rows and the lane_select actions
+        # about them go. Before the scrub: the ledger finds the subject's rows
+        # by their raw user_id.
+        from services.lane_picks import erase_subject
+
+        counts.update(await erase_subject(self.db, user_id, actor_user_id=self._pseudonym(user_id)))
         # #2363 / #2393: every survivor (a ``success`` row too) leaves the
         # embedding queue before the scrub, which takes the raw sub off them:
         # step 1 deleted the subject's points, and the sweep must not write

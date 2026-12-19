@@ -876,6 +876,12 @@ async def delete_user_rows(
     result.agent_api_keys = settled.agent_api_keys_deleted
     result.agents_suspended = settled.agents_suspended
     result.agents_reowned = settled.agents_reowned
+    # #3245: the lane picker's ledger rows of the user's memories, its answers
+    # and the lane_select actions under the user's reports (the memories
+    # themselves are deleted next).
+    from services.lane_picks import erase_subject
+
+    await erase_subject(db, user_id, actor_user_id=None)
     await db.execute(
         delete(Memory).where(Memory.id.in_(locked_ids(Memory, lambda m: (m.user_id == user_id,))))
     )

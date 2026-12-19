@@ -309,3 +309,70 @@ async def test_withdraw_reads_one_statement_when_nothing_is_picked(world: TurnWo
         await db.rollback()
     assert (result.reverted, result.kept, result.questions_withdrawn) == (0, 0, 0)
     assert len([s for s in statements if "sleep_lane_decisions" in s]) == 1
+
+
+async def test_erasure_returns_the_subjects_picks_and_drops_the_ledger(world: TurnWorld) -> None:
+    """``lane_picks.erase_subject`` as account erasure calls it (actor: the
+    pseudonym) and as user deletion calls it (no actor)."""
+    from models.sleep import SleepAction, SleepReport
+
+    owner, ws, ctx = await _setup(world)
+    other = await world.user("lane-other")
+    await world.member(ws, other)
+    picked = await _picked(world, ctx, summary="The user is vegetarian")
+    others_row = await _picked(world, ctx, summary="Another author's pick")
+    async with world.maker() as db:
+        report = SleepReport(user_id=owner, workspace_id=ws, context_id=ctx, status="completed")
+        db.add(report)
+        await db.flush()
+        db.add(SleepAction(report_id=report.id, phase="lane_select", action_type="lane_pick"))
+        db.add(SleepAction(report_id=report.id, phase="consolidation", action_type="promote"))
+        # The other row is another author's, answered by the subject.
+        await db.execute(
+            Memory.__table__.update().where(Memory.id == others_row).values(user_id=other)
+        )
+        await db.execute(
+            SleepLaneDecision.__table__.update()
+            .where(SleepLaneDecision.memory_id == others_row)
+            .values(answered_by=owner, answered_session_id="s1")
+        )
+        await db.commit()
+        report_id = report.id
+
+    async with world.maker() as db:
+        counts = await lane_picks.erase_subject(db, owner, actor_user_id="erased-pseudonym")
+        await db.commit()
+    assert counts == {
+        "lane_picks_reverted": 1,
+        "lane_decisions_deleted": 1,
+        "lane_answers_cleared": 1,
+        "lane_select_actions_deleted": 1,
+    }
+    async with world.maker() as db:
+        row = await db.get(Memory, picked)
+        assert row is not None and (row.type, row.version) == ("preference", 3)
+        erasure = (
+            await db.execute(
+                select(MemoryRevision).where(
+                    MemoryRevision.memory_id == picked, MemoryRevision.writer == "erasure"
+                )
+            )
+        ).scalar_one()
+        assert erasure.actor_user_id == "erased-pseudonym" and erasure.prior == {"type": "fact"}
+        assert (
+            await db.scalar(
+                select(func.count())
+                .select_from(SleepLaneDecision)
+                .where(SleepLaneDecision.memory_id == picked)
+            )
+        ) == 0
+        kept = await db.scalar(
+            select(SleepLaneDecision).where(SleepLaneDecision.memory_id == others_row)
+        )
+        assert kept is not None and kept.answered_by is None and kept.answered_session_id is None
+        phases = (
+            await db.execute(select(SleepAction.phase).where(SleepAction.report_id == report_id))
+        ).scalars()
+        assert list(phases) == ["consolidation"]
+        await db.execute(SleepReport.__table__.delete().where(SleepReport.id == report_id))
+        await db.commit()

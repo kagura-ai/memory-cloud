@@ -415,3 +415,91 @@ async def managed_prior_types(db: AsyncSession, memory_ids: Sequence[UUID]) -> d
         )
     )
     return {row.memory_id: row.prior_type for row in rows.all()}
+
+
+async def erase_subject(
+    db: AsyncSession, user_id: str, *, actor_user_id: str | None
+) -> dict[str, int]:
+    """What account erasure and user deletion remove of the lane picker (#3245).
+
+    Runs while the subject's memories still carry the raw ``user_id`` (the
+    ledger finds its rows through the memory row), with those memories
+    locked by the caller:
+
+    * with ``actor_user_id`` (account erasure, the pseudonym): the subject's
+      surviving rows that are Sleep-managed and still ``fact`` go back to
+      their old type, version + 1 and one revision with writer ``erasure``
+      under that actor. A pick is the server's judgement about the author,
+      the rule that already clears the ``user_fact`` mark. No payload step:
+      the erasure deleted the subject's points and takes the rows out of the
+      embedding queue;
+    * the ledger rows of the subject's memories are deleted;
+    * ``answered_by`` / ``answered_agent_id`` / ``answered_session_id`` are
+      cleared where ``answered_by`` names the subject;
+    * the ``sleep_actions`` of phase ``lane_select`` under the subject's
+      reports are deleted: their details hold a probability and a reason
+      code about the author's memories.
+
+    Returns:
+        ``lane_picks_reverted``, ``lane_decisions_deleted``,
+        ``lane_answers_cleared`` and ``lane_select_actions_deleted``.
+    """
+    from sqlalchemy import delete
+
+    from models.memory import REVISION_WRITER_ERASURE
+    from models.sleep import SleepAction, SleepReport
+
+    reverted = 0
+    if actor_user_id is not None:
+        rows = (
+            await db.execute(
+                select(SleepLaneDecision.memory_id, SleepLaneDecision.prior_type)
+                .join(Memory, Memory.id == SleepLaneDecision.memory_id)
+                .where(
+                    Memory.user_id == user_id,
+                    sleep_managed(),
+                    SleepLaneDecision.prior_type.is_not(None),
+                )
+                .order_by(Memory.id)
+            )
+        ).all()
+        for row in rows:
+            if await put_back(
+                db,
+                memory_id=row.memory_id,
+                prior_type=row.prior_type,
+                user_id=user_id,
+                writer=REVISION_WRITER_ERASURE,
+                actor_user_id=actor_user_id,
+            ):
+                reverted += 1
+    subject_memories = select(Memory.id).where(Memory.user_id == user_id)
+    deleted = await db.execute(
+        delete(SleepLaneDecision)
+        .where(SleepLaneDecision.memory_id.in_(subject_memories))
+        .execution_options(synchronize_session=False)
+    )
+    cleared = await db.execute(
+        update(SleepLaneDecision)
+        .where(SleepLaneDecision.answered_by == user_id)
+        .values(answered_by=None, answered_agent_id=None, answered_session_id=None)
+        .execution_options(synchronize_session=False)
+    )
+    actions = await db.execute(
+        delete(SleepAction)
+        .where(
+            SleepAction.phase == "lane_select",
+            SleepAction.report_id.in_(select(SleepReport.id).where(SleepReport.user_id == user_id)),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return {
+        "lane_picks_reverted": reverted,
+        "lane_decisions_deleted": _rowcount(deleted),
+        "lane_answers_cleared": _rowcount(cleared),
+        "lane_select_actions_deleted": _rowcount(actions),
+    }
+
+
+def _rowcount(result: Any) -> int:
+    return int(getattr(result, "rowcount", 0) or 0)

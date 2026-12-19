@@ -538,3 +538,26 @@ async def test_a_dry_run_strip_counts_and_writes_nothing() -> None:
     # counts only: no UPDATE, and no row lock (review: a preview blocks no edit)
     assert all(sql.startswith("SELECT count(") for sql in sqls)
     assert not any("FOR UPDATE" in sql for sql in sqls)
+
+
+def test_the_lane_picks_go_before_the_scrub() -> None:
+    """#3245: the lane picker's ledger finds the subject's rows by their raw
+    ``user_id``, and the lane_select actions by the reports' raw ``user_id``:
+    account erasure runs ``lane_picks.erase_subject`` (with its pseudonym as
+    the revision actor) before the memory scrub and the report pseudonymize,
+    and user deletion runs it before the user's memories are deleted."""
+    import inspect
+
+    from services import user_deletion_service
+
+    erasure = inspect.getsource(AccountErasureService._delete_postgres)
+    step = erasure.index("await erase_subject(self.db, user_id, actor_user_id=self._pseudonym(")
+    assert erasure.index("self._erase_memory_revisions(user_id") < step
+    assert step < erasure.index("self._scrub_surviving_memories(user_id)")
+    assert step < erasure.index('counts["sleep_reports_pseudonymized"]')
+
+    deletion = inspect.getsource(user_deletion_service.delete_user_rows)
+    step = deletion.index("await erase_subject(db, user_id, actor_user_id=None)")
+    assert step < deletion.index(
+        "delete(Memory).where(Memory.id.in_(locked_ids(Memory, lambda m: (m.user_id == user_id,))))"
+    )
