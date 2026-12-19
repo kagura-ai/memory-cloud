@@ -1867,6 +1867,7 @@ async def test_list_revisions_shows_the_sleep_writer(world: TurnWorld) -> None:
 async def test_get_context_info_counts_the_picks_and_names_the_job_state(
     world: TurnWorld,
 ) -> None:
+    from mcp_server.auth import set_mcp_notice_eligible
     from mcp_server.tools.context import _sleep_jobs_fields, _user_facts_lane_stats
     from models.auth import Context
     from models.config import ContextSearchConfig
@@ -1880,7 +1881,11 @@ async def test_get_context_info_counts_the_picks_and_names_the_job_state(
         config = await db.scalar(
             select(ContextSearchConfig).where(ContextSearchConfig.context_id == ctx)
         )
-        stats = await _user_facts_lane_stats(db, owner, context, config)
+        set_mcp_notice_eligible(True)
+        try:
+            stats = await _user_facts_lane_stats(db, owner, context, config)
+        finally:
+            set_mcp_notice_eligible(False)
         jobs = await _sleep_jobs_fields(db, context, config)
     # No cap is set: the picker being on is what lists the lane's size.
     assert stats is not None
@@ -1888,6 +1893,53 @@ async def test_get_context_info_counts_the_picks_and_names_the_job_state(
     assert "confirmed" not in stats and "max_chars" not in stats
     assert jobs == {"sleep_jobs": {"sleep_lane_picker": "on"}}
     assert mem
+
+
+@pytest.mark.parametrize("credential", ["own", "delegated", "connector", "agent"])
+async def test_get_context_info_counts_the_picks_for_the_persons_own_credential_only(
+    world: TurnWorld, credential: str
+) -> None:
+    """``picked`` / ``confirmed`` come from the picker's ledger: the person's
+    own credential only. A delegated or connector key still sees the lane's
+    size; an agent-bound key sees no lane stats at all."""
+    from auth.agent_scope import AgentScope, set_agent_scope
+    from auth.credential_delegation import set_credential_connector, set_credential_delegated
+    from mcp_server.auth import set_mcp_notice_eligible
+    from mcp_server.tools.context import _user_facts_lane_stats
+    from models.auth import Context
+    from models.config import ContextSearchConfig
+
+    owner, ws, ctx = await _setup(world)
+    await _row(world, ctx, "Counted for whom")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Counted for whom": 0.9}))
+    # As the MCP auth seam sets them for each credential.
+    set_mcp_notice_eligible(credential == "own")
+    set_credential_delegated(credential == "delegated")
+    set_credential_connector(credential == "connector")
+    if credential == "agent":
+        set_agent_scope(AgentScope(agent_id=uuid4(), enforcement_mode="enforce", workspace_id=ws))
+    try:
+        async with world.maker() as db:
+            context = await db.get(Context, ctx)
+            config = await db.scalar(
+                select(ContextSearchConfig).where(ContextSearchConfig.context_id == ctx)
+            )
+            stats = await _user_facts_lane_stats(db, owner, context, config)
+    finally:
+        set_mcp_notice_eligible(False)
+        set_credential_delegated(False)
+        set_credential_connector(False)
+        set_agent_scope(None)
+    if credential == "agent":
+        assert stats is None
+        return
+    assert stats is not None
+    assert (stats["rows"], stats["fact_rows"]) == (1, 1)
+    if credential == "own":
+        assert stats["picked"] == 1
+    else:
+        assert "picked" not in stats and "confirmed" not in stats
 
 
 async def test_a_pick_is_not_a_change_and_carries_no_admins_session(world: TurnWorld) -> None:

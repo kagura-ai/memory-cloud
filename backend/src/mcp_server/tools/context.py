@@ -91,7 +91,10 @@ async def _user_facts_lane_stats(
     only) and, only where the lane reads marks for this context, the caller's
     validly marked rows (``marked_rows``). ``max_rows`` is the row cap (two
     without one), ``max_chars`` the character cap when set, ``over_cap`` true
-    when either is passed. A failed read leaves the key out.
+    when either is passed. ``picked`` / ``confirmed`` (what Sleep's lane
+    picker wrote) only for the person's own credential
+    (``get_mcp_notice_eligible``), like every other read of the picker's
+    output. A failed read leaves the key out.
     """
     if getattr(search_config, "user_facts_lane", False) is not True:
         return None
@@ -104,9 +107,11 @@ async def _user_facts_lane_stats(
     if caps.rows is None and caps.chars is None and not picker:
         return None
     from auth.agent_scope import get_agent_scope
+    from mcp_server.auth import get_mcp_notice_eligible
 
     if get_agent_scope() is not None:
         return None
+    ledger_counts = picker and get_mcp_notice_eligible()
     from services.memory_counts import lane_size
     from services.search_service import own_author_ids
     from services.user_fact_mark_policy import MARK_SETTING_OFF, stored_mark_setting
@@ -131,7 +136,9 @@ async def _user_facts_lane_stats(
             size = await lane_size(
                 db, context.id, fact_authors=fact_authors, mark_authors=mark_authors
             )
-            sleep_typed = await _sleep_typed_counts(db, user_id, context.id) if picker else {}
+            sleep_typed = (
+                await _sleep_typed_counts(db, user_id, context.id) if ledger_counts else {}
+            )
     except Exception as exc:  # noqa: BLE001 — informational only
         logger.warning(
             "user_facts_lane_size_failed context_id=%s error_class=%s",
