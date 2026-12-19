@@ -376,7 +376,8 @@ async def is_private_target(db: AsyncSession, context: Context) -> bool:
     The rule for stored turns (#3091) and for the experimental Sleep lane jobs
     (#3245, ``services.sleep_jobs_policy``): what they write is delivered to
     every reader of the context, so they run only where the creator is the one
-    reader. One statement for the connector check.
+    reader. Both callers also refuse a context a live share key reads
+    (:func:`has_live_share_key`). One statement for the connector check.
     """
     from models.auth import CONTEXT_TRUST_TIER_TRUSTED
     from services.connector_contexts import connector_write_targets_among

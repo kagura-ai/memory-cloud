@@ -434,7 +434,8 @@ def _per_action() -> dict[str, dict[str, Kind]]:
             "plans": "id_list",
         },
         "mcp_notice.withdrawn": {"text_chars": "int"},
-        "sleep_run_trigger": dict(_SLEEP_RUN),
+        # ``phases`` (#3245): phase names, through the same list rule.
+        "sleep_run_trigger": {**_SLEEP_RUN, "phases": "id_list"},
         "sleep_merge_undo": {
             **_SLEEP_RUN,
             "action_id": "id",

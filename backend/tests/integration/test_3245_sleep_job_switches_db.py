@@ -19,9 +19,10 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -29,7 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from config.settings import get_settings
-from models.auth import Context, Workspace
+from models.auth import Context, ShareKey, Workspace
 from models.config import ContextSearchConfig
 from models.operation_history import OperationHistory
 from models.schemas import ContextSearchConfigUpdate
@@ -41,6 +42,7 @@ from tests.integration.test_session_rollback_db import (  # noqa: F401 — fixtu
     _stubs,
     world,
 )
+from utils.datetime import utcnow
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -172,6 +174,42 @@ async def test_a_shared_context_is_not_private_for_the_lane_jobs(turns, jobs_on)
     await _config(turns, ctx, **_ALL_ON)
 
     assert await _states(turns, ctx) == _expect("not_private")
+
+
+async def _share_key(turns: TurnWorld, ctx: UUID, user: str, **fields: Any) -> None:
+    async with turns.maker() as db:
+        db.add(
+            ShareKey(
+                key_hash=uuid4().hex + uuid4().hex,
+                key_prefix="sk_test",
+                name=f"k-{uuid4().hex[:6]}",
+                user_id=user,
+                context_id=ctx,
+                **{"expires_at": utcnow() + timedelta(days=7), **fields},
+            )
+        )
+        await db.commit()
+
+
+async def test_a_live_share_key_is_not_private_for_the_lane_jobs(turns, jobs_on):
+    owner = await turns.user("jobs")
+    ws = await turns.workspace(owner)
+    ctx = await turns.context(ws, owner, sleep_mode="full")
+    await _config(turns, ctx, **_ALL_ON)
+    await _share_key(turns, ctx, owner)
+
+    assert await _states(turns, ctx) == _expect("not_private")
+
+
+async def test_a_revoked_or_expired_share_key_leaves_the_lane_jobs_on(turns, jobs_on):
+    owner = await turns.user("jobs")
+    ws = await turns.workspace(owner)
+    ctx = await turns.context(ws, owner, sleep_mode="full")
+    await _config(turns, ctx, **_ALL_ON)
+    await _share_key(turns, ctx, owner, revoked_at=utcnow())
+    await _share_key(turns, ctx, owner, expires_at=utcnow() - timedelta(minutes=1))
+
+    assert await _states(turns, ctx) == _expect("on")
 
 
 async def test_the_lane_off_is_lane_off(turns, jobs_on):

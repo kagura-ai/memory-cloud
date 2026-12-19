@@ -1967,7 +1967,10 @@ LANE_SETTINGS_FIELDS: tuple[str, ...] = LANE_CAP_FIELDS + SLEEP_JOB_SWITCH_FIELD
 LANE_SETTINGS_OWNER_ONLY_MESSAGE = (
     "Only the context owner or a workspace owner/admin can change the user facts lane settings"
 )
-SLEEP_JOBS_AGENT_MESSAGE = "An agent credential cannot change the experimental Sleep job settings"
+SLEEP_JOBS_OWN_CREDENTIAL_MESSAGE = (
+    "Sign in with your own account or your own API key to change the experimental Sleep job "
+    "settings"
+)
 
 
 async def check_lane_settings_change(
@@ -2004,8 +2007,11 @@ async def gate_lane_settings_change(
     values are the defaults) is dropped, so the write never touches it. When a
     real change is left, the caller must be the context owner or a workspace
     owner/admin (:func:`check_lane_settings_change`), and a change of a Sleep
-    job switch is refused outright for an agent-bound credential: the switch
-    lets Sleep send the context's memory text to a model. An explicit
+    job switch also needs the person's own credential
+    (``sleep_jobs_policy.own_credential``, the rule of the reads of what the
+    jobs write): an agent-bound key, a delegated key and a connector's shared
+    key are refused, since the switch lets Sleep send the context's memory
+    text to a model. The two caps keep the owner rule alone. An explicit
     ``null`` on a set cap is a change (it clears the cap). No plan gate, no
     lock. :func:`lane_settings_changed` names what is left, for the trail.
 
@@ -2017,7 +2023,8 @@ async def gate_lane_settings_change(
         AuthorizationError: 403 (``AUTH-101``) when a field changes and the
             caller is not the context owner or a workspace owner/admin
             (reason ``lane_settings_owner_only``), or when a job switch changes
-            with an agent-bound credential (reason ``sleep_jobs_agent_credential``).
+            without the person's own credential (reason
+            ``own_credential_required``, checked first).
     """
     sent = lane_settings_changed(update)
     if not sent:
@@ -2031,10 +2038,12 @@ async def gate_lane_settings_change(
     if not changed:
         return update
     if set(changed) & set(SLEEP_JOB_SWITCH_FIELDS):
-        from auth.agent_scope import get_agent_scope
+        from services.sleep_jobs_policy import own_credential
 
-        if get_agent_scope() is not None:
-            raise AuthorizationError(SLEEP_JOBS_AGENT_MESSAGE, reason="sleep_jobs_agent_credential")
+        if not own_credential():
+            raise AuthorizationError(
+                SLEEP_JOBS_OWN_CREDENTIAL_MESSAGE, reason="own_credential_required"
+            )
     await check_lane_settings_change(perm_service, user_id, context_id)
     return update
 

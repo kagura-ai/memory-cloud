@@ -287,7 +287,9 @@ AUDIT_ACTIONS: dict[str, AuditActionSpec] = {
     ),
     "mcp_notice.created": _spec("admin", "text_chars", "starts_at", "expires_at", "plans"),
     "mcp_notice.withdrawn": _spec("admin", "text_chars"),
-    "sleep_run_trigger": _spec("admin", *_SLEEP_RUN_KEYS),
+    # ``phases`` (#3245): the requested phase names in run order, only on a
+    # run that named them; not on the undo, which shares the id keys.
+    "sleep_run_trigger": _spec("admin", *_SLEEP_RUN_KEYS, "phases"),
     "sleep_merge_undo": _spec(
         "admin", *_SLEEP_RUN_KEYS, "action_id", "restored_memory_id", "winner_id"
     ),
@@ -545,6 +547,7 @@ STRING_LIST_KEYS: frozenset[str] = frozenset(
         "reowned_agent_ids",
         "actions",
         "categories",
+        "phases",
     }
 )
 

@@ -138,7 +138,9 @@ async def job_states(
       slot-suspended workspace) or the context is sync-managed;
     * ``lane_off`` (lane jobs): the user facts lane is off;
     * ``not_private`` (lane jobs): the context is not private to its creator
-      (``turn_store.is_private_target``);
+      (``turn_store.is_private_target``) or a live share key reads it
+      (``turn_store.has_live_share_key``: unrevoked and unexpired, as for
+      stored turns);
     * ``not_writable`` (lane jobs): the context's creator cannot write there
       (``supersede_acceptance.can_write_edges``, judged as the run's own
       credential, not the caller's);
@@ -201,12 +203,14 @@ async def _sleep_reaches_the_phases(db: Any, context: Any, workspace: Any) -> bo
 async def _lane_job_state(db: Any, context: Any, search_config: object) -> str:
     """The state of a lane job in a context Sleep reaches."""
     from services.supersede_acceptance import can_write_edges
-    from services.turn_store import is_private_target
+    from services.turn_store import has_live_share_key, is_private_target
     from utils.exceptions import WorkspaceSlotSuspendedError
 
     if getattr(search_config, "user_facts_lane", None) is not True:
         return STATE_LANE_OFF
-    if not await is_private_target(db, context):
+    # A share key reads the context (``POST /api/v1/share/recall``), so its
+    # creator is not the one reader: the stored-turn rule pairs the two too.
+    if not await is_private_target(db, context) or await has_live_share_key(db, context.id):
         return STATE_NOT_PRIVATE
     with _as_the_run():
         try:
