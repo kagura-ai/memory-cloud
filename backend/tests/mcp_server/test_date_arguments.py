@@ -27,6 +27,7 @@ from mcp_server.tools._helpers import argument_example
 from mcp_server.tools.bootstrap import SINCE_FORMS, handle_bootstrap, parse_since_value
 from mcp_server.tools.listing import handle_changes_since, handle_list
 from mcp_server.tools.memory import handle_recall
+from mcp_server.tools.session_rollback import handle_rollback_session
 from services.memory_listing import compile_memory_filters
 from utils.datetime import DateArgumentError, parse_datetime_filter, utcnow
 from utils.event_dates import parse_event_bound
@@ -392,3 +393,68 @@ async def test_recall_date_filter_error_carries_argument_and_example(key):
 def test_argument_example_follows_context_id_required(tool, argument, value, expected):
     # context_id_required: f'{tool_name}(..., context_id="<uuid-from-list_contexts>")'
     assert argument_example(tool, argument, value) == expected
+
+
+# ------------------------------------------------- out of the datetime range
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "name"),
+    [
+        ({"since": "0001-01-01T00:00:00+01:00"}, "since"),
+        ({"since": "7d", "until": "9999-12-31T23:59:59-01:00"}, "until"),
+    ],
+)
+async def test_changes_since_refuses_a_value_out_of_range(args, name):
+    """A validation_error with an example, not a server failure."""
+    payload = await _err(handle_changes_since, {"context_id": CTX, **args})
+    assert payload["error"] == "validation_error"
+    assert payload["argument"] == name
+    assert "out of range" in payload["message"] and SINCE_FORMS in payload["message"]
+    assert "example" in payload
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_refuses_a_since_out_of_range():
+    payload = await _err(
+        handle_bootstrap, {"context_id": CTX, "since": "0001-01-01T00:00:00+01:00"}
+    )
+    assert payload["error"] == "validation_error"
+    assert payload["argument"] == "since"
+    assert payload["example"] == 'bootstrap(..., since="7d")'
+
+
+@pytest.mark.parametrize("key", DATETIME_FILTERS)
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"])
+def test_a_datetime_filter_out_of_range_is_a_date_argument_error(key, value):
+    with pytest.raises(DateArgumentError) as excinfo:
+        compile_memory_filters({key: value})
+    assert excinfo.value.argument == f"filters.{key}"
+    for build in (_build_date_filter_conditions, _build_date_clauses):
+        with pytest.raises(DateArgumentError):
+            build({key: value})
+
+
+# ------------------------------------------------- rollback_session (ISO 8601 only)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("args", "name"),
+    [
+        ({"since": _SECRET}, "since"),
+        ({"since": "7d"}, "since"),  # no durations on the destructive tool
+        ({"since": 5}, "since"),
+        ({"since": "2026-10-01T00:00:00Z", "until": _SECRET}, "until"),
+        ({"since": "2026-10-01T00:00:00Z", "until": 5}, "until"),
+        ({"since": "0001-01-01T00:00:00+05:00"}, "since"),
+        ({"since": "2026-10-01T00:00:00Z", "until": "9999-12-31T23:59:59-05:00"}, "until"),
+    ],
+)
+async def test_rollback_session_date_error_carries_argument_and_example(args, name):
+    payload = await _err(handle_rollback_session, {"context_id": CTX, **args})
+    assert payload["error"] == "validation_error"
+    assert "ISO 8601" in payload["message"] and "2024-03-07" in payload["message"]
+    assert payload["argument"] == name
+    assert payload["example"] == f'rollback_session(..., {name}="2024-03-07T10:00:00Z")'

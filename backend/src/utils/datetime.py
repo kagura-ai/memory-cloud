@@ -126,14 +126,22 @@ class DateArgumentError(ValueError):
         self.example = example
 
 
-def parse_datetime_filter(value: Any, name: str) -> datetime:
-    """A ``created_*`` / ``updated_*`` filter bound: ISO 8601 → aware (naive = UTC).
+def parse_iso_datetime_argument(value: Any, name: str, *, argument: str | None = None) -> datetime:
+    """A date argument that takes ISO 8601 only → aware (naive = UTC).
+
+    A value that leaves the datetime range once moved to UTC (a year-1 or
+    year-9999 value with an offset) is refused here too, so no caller meets
+    the ``OverflowError`` of a later ``astimezone(UTC)``.
+
+    Args:
+        value: The argument as sent.
+        name: The argument's name, for the message.
+        argument: The name the error carries (default ``name``).
 
     Raises:
-        DateArgumentError: not a string, or not ISO 8601; ``argument`` is
-            ``filters.<name>``.
+        DateArgumentError: not a string, not ISO 8601, or out of range.
     """
-    argument = f"filters.{name}"
+    argument = argument or name
     if not isinstance(value, str):
         raise DateArgumentError(
             f"{name} must be an ISO 8601 datetime string, not {type(value).__name__} — "
@@ -142,8 +150,27 @@ def parse_datetime_filter(value: Any, name: str) -> datetime:
             example=ISO_DATETIME_EXAMPLE,
         )
     try:
-        return parse_iso8601_to_aware(value, name)
+        dt = parse_iso8601_to_aware(value, name)
     except ValueError as e:
         raise DateArgumentError(
             f"{e} — pass {ISO_DATETIME_FORMS}", argument=argument, example=ISO_DATETIME_EXAMPLE
         ) from e
+    try:
+        dt.astimezone(UTC)
+    except OverflowError as e:
+        raise DateArgumentError(
+            f"{name} is out of range once moved to UTC — pass {ISO_DATETIME_FORMS}",
+            argument=argument,
+            example=ISO_DATETIME_EXAMPLE,
+        ) from e
+    return dt
+
+
+def parse_datetime_filter(value: Any, name: str) -> datetime:
+    """A ``created_*`` / ``updated_*`` filter bound: ISO 8601 → aware (naive = UTC).
+
+    Raises:
+        DateArgumentError: not a string, not ISO 8601, or out of range;
+            ``argument`` is ``filters.<name>``.
+    """
+    return parse_iso_datetime_argument(value, name, argument=f"filters.{name}")

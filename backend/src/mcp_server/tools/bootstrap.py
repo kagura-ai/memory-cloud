@@ -103,9 +103,19 @@ def parse_since_value(
             example=example,
         )
     try:
-        return to_naive_utc(parse_iso8601_to_aware(raw, name))
+        aware = parse_iso8601_to_aware(raw, name)
     except ValueError as e:
         raise DateArgumentError(f"{e} — pass {SINCE_FORMS}", argument=name, example=example) from e
+    try:
+        return to_naive_utc(aware)
+    except OverflowError as e:
+        # A year-1 / year-9999 value with an offset leaves the datetime range
+        # when it is moved to UTC.
+        raise DateArgumentError(
+            f"{name} is out of range once moved to UTC — pass {SINCE_FORMS}",
+            argument=name,
+            example=example,
+        ) from e
 
 
 def parse_since(raw: Any) -> datetime:
