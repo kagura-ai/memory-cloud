@@ -40,14 +40,17 @@ from sqlalchemy.orm import aliased
 
 from models.memory import (
     EDGE_TYPE_SUPERSEDES,
+    SOURCE_TYPE_CONNECTOR,
     Memory,
     NeuralMemoryEdge,
+    not_resource_owned_predicate,
+    not_tool_triggered_predicate,
     not_turn_row_predicate,
     supersedes_edge_hides,
     turn_row_predicate,
 )
 from utils.recall_projection import RECALL_CONTENT_CHARS
-from utils.user_facts_arm import USER_FACTS_TYPE
+from utils.user_facts_arm import MARK_SKIPPED_TYPES, USER_FACTS_TYPE
 
 
 def _live_total_stmt(workspace_id: UUID) -> Select[int]:
@@ -320,7 +323,16 @@ async def lane_size(
       it where the lane reads marks, ``user_facts_lane.marked_arm_authors``):
       rows of those authors, not typed ``fact``, whose mark is valid for the
       text they were last embedded with (the SQL form of
-      ``services.memory_listing``).
+      ``services.memory_listing``) and that the mark judges at all, as the
+      lane's row check reads it (``user_fact_mark.mark_counts``): not a
+      ``time`` row, a tool guardrail, a connector row or a resource-owned row.
+      A metadata edit that keeps the text keeps the digest, so a marked row
+      later made one of those is not counted, as the lane drops it.
+
+    Resource ownership is read with ``models.memory.resource_owned_predicate``
+    (plain SQL cannot check the uuid5 ``owns_resource_point`` does): a marked
+    indexer row whose ``details`` key was edited after indexing is in the lane
+    but not counted here. A row still being embedded is counted.
 
     Args:
         db: The session to read with.
@@ -349,6 +361,12 @@ async def lane_size(
             Memory.user_fact.is_(True),
             Memory.user_fact_digest == Memory.embedded_text_digest,
             Memory.user_id.in_(sorted(mark_authors)),
+            # ``user_fact_mark.mark_eligible``: the rows the lane's row check
+            # drops even with a valid mark.
+            func.lower(func.trim(Memory.type)).not_in(sorted(MARK_SKIPPED_TYPES)),
+            not_tool_triggered_predicate(),
+            Memory.source_type != SOURCE_TYPE_CONNECTOR,
+            not_resource_owned_predicate(),
         )
         if mark_authors is not None
         else false()

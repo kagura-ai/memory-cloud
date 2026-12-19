@@ -25,11 +25,19 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from models.config import ContextSearchConfig
-from models.memory import EDGE_ORIGIN_DECLARED, EDGE_TYPE_SUPERSEDES, Memory, NeuralMemoryEdge
+from models.memory import (
+    EDGE_ORIGIN_DECLARED,
+    EDGE_TYPE_SUPERSEDES,
+    SOURCE_TYPE_CONNECTOR,
+    Memory,
+    NeuralMemoryEdge,
+)
 from models.schemas import ContextSearchConfigUpdate
 from repositories.config_repository import ContextSearchConfigRepository
 from services.memory_counts import lane_size
-from services.user_facts_lane import USER_FACTS_POOL_MARGIN, USER_FACTS_ROWS
+from services.resource_indexer import resource_point_id
+from services.supersede_verify import embedded_text_digest
+from services.user_facts_lane import USER_FACTS_POOL_MARGIN, USER_FACTS_ROWS, row_in_lane
 from tests.integration.test_3014_user_facts_lane_db import (
     _delete_committed_rows,  # noqa: F401 — autouse fixture
     _remember,
@@ -294,6 +302,64 @@ async def test_lane_size_counts_the_marked_arm_only_when_asked(db_session):
     assert (both.fact_rows, both.marked_rows, both.rows) == (1, 1, 2)
     other = await lane_size(db_session, ctx.id, mark_authors=["someone-else"])
     assert (other.marked_rows, other.rows) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_lane_size_counts_only_marked_rows_the_lane_returns(db_session):
+    """A valid mark on a row the mark never judges is not counted.
+
+    A metadata edit that keeps the text keeps the digest, so a marked row later
+    retyped ``time``, made a guardrail, a connector row or an indexer row still
+    carries a valid mark; the lane's row check (``row_in_lane``) drops it, and
+    ``lane_size`` must agree with that check row by row.
+    """
+    owner, ws, ctx = await _scope(db_session)
+    await _remember(db_session, owner, ws, ctx, "A plain fact row", "f")
+    kept = await _remember(db_session, owner, ws, ctx, "Marked note kept", "k", "note")
+    retyped = await _remember(db_session, owner, ws, ctx, "Marked then time", "t", "note")
+    upper = await _remember(db_session, owner, ws, ctx, "Marked then Time", "u", "note")
+    guard = await _remember(db_session, owner, ws, ctx, "Marked then guardrail", "g", "note")
+    feed = await _remember(db_session, owner, ws, ctx, "Marked connector row", "c", "note")
+    indexed = await _remember(db_session, owner, ws, ctx, "Marked indexer row", "r", "note")
+    marked = [kept, retyped, upper, guard, feed, indexed]
+    for memory_id in marked:
+        row = await db_session.get(Memory, memory_id)
+        digest = embedded_text_digest(row.summary or "", row.content or "")
+        row.user_fact = True
+        row.user_fact_digest = digest
+        row.embedded_text_digest = digest
+    window = {"trigger": {"from": "2026-01-01T00:00:00", "until": "2026-01-02T00:00:00"}}
+    await db_session.execute(
+        update(Memory).where(Memory.id == retyped).values(type="time", details=window)
+    )
+    await db_session.execute(update(Memory).where(Memory.id == upper).values(type=" Time"))
+    await db_session.execute(
+        update(Memory)
+        .where(Memory.id == guard)
+        .values(details={"tool_trigger": {"tool": "Bash", "pattern": "rm"}})
+    )
+    await db_session.execute(
+        update(Memory).where(Memory.id == feed).values(source_type=SOURCE_TYPE_CONNECTOR)
+    )
+    await db_session.execute(
+        update(Memory)
+        .where(Memory.id == indexed)
+        .values(
+            details={"resource_id": "handbook", "doc_id": "doc-1", "version": 1},
+            summary_embedding_id=resource_point_id("handbook", "doc-1", 1),
+        )
+    )
+    await db_session.commit()
+    context_id = ctx.id
+    db_session.expire_all()
+
+    size = await lane_size(db_session, context_id, mark_authors=[owner])
+    assert (size.fact_rows, size.marked_rows, size.rows) == (1, 1, 2)
+    assert size.chars == len("A plain fact row") + 1 + len("Marked note kept") + 1
+
+    rows = (await db_session.execute(select(Memory).where(Memory.id.in_(marked)))).scalars()
+    in_lane = {row.id for row in rows if row_in_lane(row, mark_authors=[owner])}
+    assert in_lane == {kept}
 
 
 # -------------------------------------------------------- get_context_info

@@ -103,7 +103,7 @@ from services.sleep.prompts import INJECTION_RESISTANCE_DIRECTIVE, wrap_untruste
 from services.supersede_verify import CONTENT_HEAD_CHARS, SUMMARY_CHARS, embedded_text_digest
 from utils.datetime import utcnow
 from utils.logger import get_logger
-from utils.user_facts_arm import USER_FACT_PAYLOAD_KEY, USER_FACTS_TYPE
+from utils.user_facts_arm import MARK_SKIPPED_TYPES, USER_FACT_PAYLOAD_KEY
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -115,9 +115,8 @@ logger = get_logger(__name__)
 MARK_MODE_OFF = "off"
 MARK_MODE_LLM = "llm"
 
-# Types never judged: ``fact`` rows are in the lane by their type, ``time``
-# rows are scheduled reminders.
-SKIPPED_TYPES: frozenset[str] = frozenset({USER_FACTS_TYPE, "time"})
+# Types never judged (``utils.user_facts_arm.MARK_SKIPPED_TYPES``).
+SKIPPED_TYPES: frozenset[str] = MARK_SKIPPED_TYPES
 
 # At most this many judgements run at once per event loop; the rest wait.
 MAX_CONCURRENT_JUDGEMENTS = 2

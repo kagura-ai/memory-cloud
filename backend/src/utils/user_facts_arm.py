@@ -16,6 +16,10 @@ from typing import Any
 
 # The memory type the lane reads for every reader of the context.
 USER_FACTS_TYPE = "fact"
+# The types the server-side mark never judges (lowercased): ``fact`` rows are in
+# the lane by their type, ``time`` rows are scheduled reminders. Read by
+# ``services.user_fact_mark`` and by ``services.memory_counts.lane_size``.
+MARK_SKIPPED_TYPES: frozenset[str] = frozenset({USER_FACTS_TYPE, "time"})
 # Internal recall filter key, set only by ``user_facts_lane.lane_filters`` in
 # place of ``type``; recall strips a caller's.
 USER_FACTS_ARM_FILTER_KEY = "_user_facts_arm"
