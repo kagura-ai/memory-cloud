@@ -308,6 +308,57 @@ class TestEachErrorPathLogsOnce:
 
 
 # ----------------------------------------------------------------------------
+# #3246: the name of the argument that failed validation, never its value
+# ----------------------------------------------------------------------------
+
+
+class TestTheFailingArgument:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("tool", "arguments", "argument"),
+        [
+            ("changes_since", {"since": _SECRET_QUERY}, "since"),
+            ("changes_since", {"since": "7d", "until": _SECRET_QUERY}, "until"),
+            ("changes_since", {}, "since"),
+            ("list", {"filters": {"created_after": _SECRET_QUERY}}, "filters.created_after"),
+            ("list", {"filters": {"event_before": _SECRET_QUERY}}, "filters.event_before"),
+            ("bootstrap", {"since": _SECRET_QUERY}, "since"),
+        ],
+    )
+    async def test_a_date_argument_is_named(self, tool, arguments, argument) -> None:
+        with _view(b""), structlog.testing.capture_logs() as logs:
+            result = await _legacy_call(tool, {"context_id": str(uuid4()), **arguments})
+
+        assert result["isError"] is True
+        code = json.loads(result["content"][0]["text"])["error"]
+        _assert_one_line(
+            logs, tool=tool, error=code, argument=argument, profile="core", log_level="info"
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_error_of_two_arguments_names_none(self) -> None:
+        with _view(b""), structlog.testing.capture_logs() as logs:
+            await _legacy_call(
+                "changes_since", {"context_id": str(uuid4()), "since": "1d", "until": "7d"}
+            )
+
+        _assert_one_line(
+            logs, tool="changes_since", error="validation_error", profile="core", log_level="info"
+        )
+
+    @pytest.mark.parametrize(
+        "argument",
+        [_SECRET_QUERY, "Since", "since value", "a.b.c", "x" * 65, 7, None, ["since"]],
+    )
+    def test_a_value_that_is_not_an_argument_name_is_left_out(self, argument) -> None:
+        envelope = _error_response("validation_error", "x", argument=argument)
+        with structlog.testing.capture_logs() as logs:
+            log_tool_error("list", envelope, profile=None)
+
+        _assert_one_line(logs, tool="list", error="validation_error", log_level="info")
+
+
+# ----------------------------------------------------------------------------
 # The 2026-07-28 era sends through the same function
 # ----------------------------------------------------------------------------
 
