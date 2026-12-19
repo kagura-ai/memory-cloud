@@ -538,3 +538,8 @@ class TestPhases3245:
 
         assert orchestrator.run.await_args.kwargs == {"report": report, "only_phases": phases}
         assert orchestrator.run.await_args.args == ("user-1", "ws", "ctx")
+
+        # Without phases the orchestrator is called as before.
+        orchestrator.run.reset_mock()
+        await admin_sleep._run_sleep_job(uuid4(), "user-1", "ws", "ctx")
+        assert orchestrator.run.await_args.kwargs == {"report": report}

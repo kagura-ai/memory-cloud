@@ -226,12 +226,13 @@ async def _run_sleep_job(
             orchestrator = SleepOrchestrator(db)
             phases = await db.begin_nested()
             try:
+                # Without ``only_phases`` the call is the one of before.
                 await orchestrator.run(
                     user_id,
                     workspace_id,
                     context_id,
                     report=report,
-                    only_phases=only_phases,
+                    **({} if only_phases is None else {"only_phases": only_phases}),
                 )
             except Exception as e:
                 logger.error(
