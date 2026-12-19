@@ -97,7 +97,15 @@ import unicodedata
 from datetime import date, timedelta
 from typing import Any
 
-from utils.observed_at import DATE_RE, WEEKDAYS, ObservedAtValidationError, canonical_observed_at
+from utils.datetime import DateArgumentError
+from utils.observed_at import (
+    DATE_BOUND_EXAMPLE,
+    DATE_BOUND_FORMS,
+    DATE_RE,
+    WEEKDAYS,
+    ObservedAtValidationError,
+    canonical_observed_at,
+)
 
 # Regex literal of the generated columns ``memories.event_start`` /
 # ``event_end`` (models/memory.py); a parity test keeps them equal.
@@ -162,6 +170,13 @@ class EventDateValidationError(ValueError):
 
     Subclasses ``ValueError`` so the MCP ``validation_error`` / REST 422
     mappings apply as for ``ObservedAtValidationError``.
+    """
+
+
+class EventBoundError(EventDateValidationError, DateArgumentError):
+    """An ``event_after`` / ``event_before`` filter bound the server refuses.
+
+    Carries the filter's name and a valid example (#3246).
     """
 
 
@@ -625,19 +640,22 @@ def parse_event_bound(value: Any, name: str) -> str:
     that ends during it).
 
     Raises:
-        EventDateValidationError: not an ISO 8601 date or datetime string.
+        EventBoundError: not an ISO 8601 date or datetime string.
     """
+    refused = EventBoundError(
+        f"{name} must be {DATE_BOUND_FORMS}",
+        argument=f"filters.{name}",
+        example=DATE_BOUND_EXAMPLE,
+    )
     if isinstance(value, bool) or not isinstance(value, str):
-        raise EventDateValidationError(f"{name} must be an ISO 8601 date or datetime string")
+        raise refused
     try:
         canonical = canonical_observed_at(value)
         day = date.fromisoformat(canonical[:10])
         if name == "event_before" and len(canonical) > 10 and canonical[11:19] != "00:00:00":
             day += timedelta(days=1)
     except (ObservedAtValidationError, ValueError, OverflowError) as exc:
-        raise EventDateValidationError(
-            f"{name} must be an ISO 8601 date (2024-03-07) or datetime (2024-03-07T10:00:00Z)"
-        ) from exc
+        raise refused from exc
     return day.isoformat()
 
 

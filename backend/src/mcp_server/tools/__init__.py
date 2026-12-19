@@ -835,6 +835,7 @@ async def _execute_tool_call(
                 f"{tool_name} requires context_id argument.",
                 help=hint + (f" {manual}" if manual else ""),
                 example=f'{tool_name}(..., context_id="<uuid-from-list_contexts>")',
+                argument="context_id",  # #3246: logged on the mcp_tool_error line
             )
         if "context_id" in args:
             try:

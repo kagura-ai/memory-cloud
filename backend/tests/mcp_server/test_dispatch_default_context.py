@@ -587,8 +587,10 @@ async def test_no_or_ambiguous_bindings_are_context_id_required_naming_nothing(h
     payload = _payload(result)
     assert payload["error"] == "context_id_required"
     assert "remember" not in handlers
-    # No binding is enumerated or hinted at — the envelope is the no-default one.
-    assert set(payload) == {"status", "error", "message", "help", "example"}
+    # No binding is enumerated or hinted at — the envelope is the no-default one
+    # (``argument`` is the fixed name "context_id", #3246).
+    assert set(payload) == {"status", "error", "message", "help", "example", "argument"}
+    assert payload["argument"] == "context_id"
 
 
 @pytest.mark.asyncio

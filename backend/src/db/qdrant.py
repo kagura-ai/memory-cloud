@@ -535,9 +535,9 @@ def _build_date_filter_conditions(filters: dict[str, Any]) -> list[FieldConditio
         List of FieldConditions for date filtering (empty if no date filters)
 
     Raises:
-        ValueError: If a date value is not a valid ISO 8601 string
+        DateArgumentError: If a date value is not a valid ISO 8601 string
     """
-    from utils.datetime import parse_iso8601_to_aware
+    from utils.datetime import parse_datetime_filter
 
     date_filter_map = {
         "created_after": ("created_at", "gte"),
@@ -552,11 +552,7 @@ def _build_date_filter_conditions(filters: dict[str, Any]) -> list[FieldConditio
         value = filters.get(filter_key)
         if value is None:
             continue
-        if not isinstance(value, str):
-            raise ValueError(
-                f"{filter_key} must be an ISO 8601 datetime string, got {type(value).__name__}"
-            )
-        dt = parse_iso8601_to_aware(value, filter_key)
+        dt = parse_datetime_filter(value, filter_key)
         conditions.append(FieldCondition(key=field, range=DatetimeRange(**{operator: dt})))
 
     # WHEN axis (#2330): the event time. A date means the start of that day

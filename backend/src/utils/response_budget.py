@@ -34,12 +34,17 @@ RECALL_MIN_MAX_CHARS = 2_000
 
 
 class BudgetArgumentError(ValueError):
-    """A ``max_chars`` / ``limit`` / ``cursor`` argument that is not valid."""
+    """A ``max_chars`` / ``limit`` / ``cursor`` argument that is not valid.
 
-    def __init__(self, message: str, received: Any) -> None:
+    ``argument`` is the argument's name, for the envelope and the
+    ``mcp_tool_error`` line (#3246); ``None`` when the raiser names none.
+    """
+
+    def __init__(self, message: str, received: Any, *, argument: str | None = None) -> None:
         super().__init__(message)
         self.message = message
         self.received = received
+        self.argument = argument
 
 
 def json_chars(obj: Any) -> int:
@@ -70,6 +75,7 @@ def parse_max_chars(
             f"max_chars must be an integer between {minimum} and "
             f"{MAX_CHARS_LIMIT} (characters, not tokens).",
             raw,
+            argument="max_chars",
         )
     return raw
 
@@ -87,7 +93,7 @@ def parse_limit(raw: Any, *, default: int, maximum: int, name: str = "limit") ->
     if raw is None:
         return default
     if type(raw) is not int:
-        raise BudgetArgumentError(f"{name} must be an integer.", raw)
+        raise BudgetArgumentError(f"{name} must be an integer.", raw, argument=name)
     return max(1, min(raw, maximum))
 
 
@@ -104,6 +110,7 @@ def parse_offset_cursor(raw: Any, name: str = "cursor") -> int:
         raise BudgetArgumentError(
             f"{name} must be the next_cursor of a previous response.",
             raw,
+            argument=name,
         )
     return int(raw)
 

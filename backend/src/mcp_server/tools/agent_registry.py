@@ -20,7 +20,11 @@ from uuid import UUID
 
 from mcp.types import TextContent
 
-from mcp_server.tools._helpers import _error_response, _success_response
+from mcp_server.tools._helpers import (
+    _budget_error_response,
+    _error_response,
+    _success_response,
+)
 from utils.response_budget import (
     BudgetArgumentError,
     parse_limit,
@@ -167,7 +171,7 @@ async def handle_list_agents(
         )
         offset = parse_offset_cursor(args.get("cursor"))
     except BudgetArgumentError as e:
-        return _error_response("validation_error", e.message, received=e.received)
+        return _budget_error_response(e)
 
     from db.base import get_db
     from mcp_server.tools.resource import _check_owner_admin_role
