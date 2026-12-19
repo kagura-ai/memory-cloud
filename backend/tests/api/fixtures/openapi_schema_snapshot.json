@@ -49092,6 +49092,9 @@
       "name": "context-search-config"
     },
     {
+      "name": "context-topic-bundles"
+    },
+    {
       "name": "contexts"
     },
     {

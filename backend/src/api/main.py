@@ -495,6 +495,10 @@ openapi_tags = [
     {"name": "contexts", "description": "Context management"},
     {"name": "context-search-config", "description": "Per-context search settings"},
     {
+        "name": "context-topic-bundles",
+        "description": "Topic bundles Sleep built from the caller's memories (experimental)",
+    },
+    {
         "name": "memory-health",
         "description": "Per-context memory health report for the contexts the caller created",
     },
