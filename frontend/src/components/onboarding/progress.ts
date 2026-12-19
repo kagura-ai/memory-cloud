@@ -3,6 +3,8 @@ export interface PracticeProgress {
   step: PracticeStep;
   contextId?: string;
   dismissed?: boolean;
+  /** #3247: the connection screen for `contextId` is still due (survives a reload). */
+  connect?: boolean;
 }
 
 /**
@@ -37,6 +39,11 @@ export function endPracticeProgress(scope: string, contextId?: string): Promise<
   return updateProgress(scope, () => ({ step: "ended", contextId, dismissed: true }));
 }
 
+/** #3247: the connection screen was left; a reload no longer shows it. */
+export function leaveConnectProgress(scope: string): Promise<boolean> {
+  return updateProgress(scope, ({ connect, dismissed, ...rest }) => connect ? { ...rest, ...(dismissed ? { dismissed } : {}) } : null);
+}
+
 /** Internal name of the practice context; `crypto.randomUUID` needs a secure context. */
 export function practiceContextName(): string {
   if (typeof crypto.randomUUID === "function") return `my-first-context-${crypto.randomUUID()}`;
@@ -55,7 +62,7 @@ export function readProgress(scope: string): PracticeProgress {
   try {
     const value = JSON.parse(localStorage.getItem(scope + ":wizard") ?? "null");
     if (value && ["context", "creating", "memory", "saving", "recall", "ended"].includes(value.step)) {
-      return { step: value.step, contextId: typeof value.contextId === "string" ? value.contextId : undefined, dismissed: value.dismissed === true };
+      return { step: value.step, contextId: typeof value.contextId === "string" ? value.contextId : undefined, dismissed: value.dismissed === true, ...(value.connect === true ? { connect: true } : {}) };
     }
   } catch { /* Optional onboarding must not block the workspace. */ }
   return { step: "context" };

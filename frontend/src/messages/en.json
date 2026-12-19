@@ -126,7 +126,7 @@
       "guide": "Connection settings (tools, workspace)",
       "next": "Next: try it in the web app",
       "later": "Do this later",
-      "laterHint": "These steps stay on the Integrations page."
+      "laterHint": "These steps stay on the Integrations page. The URL there names no context, so tell your AI which context to use."
     },
     "context": {
       "title": "1. Create your first context",

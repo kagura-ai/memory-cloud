@@ -586,6 +586,28 @@ describe("OnboardingCard value-moment happy path", () => {
     }
   });
 
+  it("a reload before the connection screen is left shows it again; leaving it clears the mark (#3247)", async () => {
+    const wizard = () => JSON.parse(localStorage.getItem("onboarding:u1:ws-1:wizard")!);
+    mockCreateContext.mockResolvedValue({ id: "ctx-1", workspace_id: "ws-1", is_private: true, created_by: "u1" });
+    const first = render(<OnboardingCard />);
+    fireEvent.click(await screen.findByText("context.createButton"));
+    expect(await screen.findByText(/\/mcp\?context=ctx-1$/)).toBeInTheDocument();
+    expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1", connect: true });
+    first.unmount();
+
+    mockGetContexts.mockResolvedValue({ contexts: [{ id: "ctx-1", workspace_id: "ws-1", is_private: true, created_by: "u1" }] });
+    const second = render(<OnboardingCard />);
+    expect(await screen.findByText(/\/mcp\?context=ctx-1$/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "chat.later" }));
+    expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
+    await waitFor(() => expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1" }));
+    second.unmount();
+
+    render(<OnboardingCard />);
+    expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
+    expect(screen.queryByText("chat.title")).not.toBeInTheDocument();
+  });
+
   it("dismiss persists to localStorage and hides the card", async () => {
     render(<OnboardingCard />);
     await waitFor(() =>

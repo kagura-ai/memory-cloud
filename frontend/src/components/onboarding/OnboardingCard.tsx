@@ -39,7 +39,7 @@
 import Link from "next/link";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useAuth } from "@/contexts/AuthContext";
-import { advancePractice, claimPractice, endPracticeProgress, onboardingScope, practiceContextName, readIntro, readProgress, updateProgress, writeIntro, type IntroStage } from "./progress";
+import { advancePractice, claimPractice, endPracticeProgress, leaveConnectProgress, onboardingScope, practiceContextName, readIntro, readProgress, updateProgress, writeIntro, type IntroStage } from "./progress";
 import { ChatStep, MCP_CONNECTION_HREF, PreferencesStep } from "./IntroSteps";
 import { KaguraLogo } from "@/components/icons/KaguraLogo";
 import { ApiError } from "@/lib/api/base";
@@ -123,6 +123,7 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
   // A replay keeps the stored stage: its first screens were never shown.
   const leaveConnect = () => {
     setConnectContextId(null);
+    void leaveConnectProgress(scope);
     if (intro === "chat") advanceIntro("done");
   };
   // The sample copy follows the UI language until the user edits it (the
@@ -189,6 +190,8 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
         }
         if (sample) {
           setContextId(sample.id);
+          // #3247: a reload before the connection screen was left shows it again.
+          if (saved.connect) setConnectContextId(sample.id);
           setStep(saved.step === "recall" ? "recall" : "memory");
         }
         const status = byokEnabled ? await checkOpenAIKeyStatus(currentWorkspaceId).catch(() => null) : null;
@@ -241,7 +244,7 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
       if (ctx.workspace_id !== currentWorkspaceId || !ctx.is_private || ctx.is_public || ctx.created_by !== userId) {
         setStep("recovery"); return;
       }
-      if (!await advancePractice(scope, claimed, { step: "memory", contextId: ctx.id })) { setStep("recovery"); return; }
+      if (!await advancePractice(scope, claimed, { step: "memory", contextId: ctx.id, connect: true })) { setStep("recovery"); return; }
       onCreated?.(ctx);
       setContextId(ctx.id);
       setConnectContextId(ctx.id);
