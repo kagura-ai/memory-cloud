@@ -222,7 +222,7 @@ Claude Desktop can also read a server entry in the same format as Claude Code's 
 
 > A custom connector (claude.ai and Claude Desktop) requires a publicly accessible URL (not `localhost`). Use a production deployment or tunnel (e.g., ngrok, Cloudflare Tunnel).
 
-> If the deployment's connector is listed in Claude's connector directory, its operator can set `CLAUDE_DIRECTORY_URL` ([Deployment › ChatGPT app link](deployment.md#chatgpt-app-link-issue-2760)): the web UI's Claude tab (onboarding chat screen and MCP connection card) then leads to the listing, where the user adds the connector and signs in, instead of the custom-connector steps above. `CONNECT_HELP_URL` points the web UI's guide links at the deployment's own help page instead of this guide.
+> If the deployment's connector is listed in Claude's connector directory, its operator can set `CLAUDE_DIRECTORY_URL` ([Deployment › Client directory links](deployment.md#chatgpt-app-link-issue-2760)): the web UI's Claude tab (onboarding chat screen and MCP connection card) then leads to the listing, where the user adds the connector and signs in, instead of the custom-connector steps above. `CONNECT_HELP_URL` points the web UI's guide links at the deployment's own help page instead of this guide.
 
 Neither client runs tool hooks, so the server sends its `instructions` on `initialize` — the base text plus, with `?guardrails=<context_id>` on the URL (or an agent-bound key with a default binding), a digest of that context's tool guardrails; whether the client surfaces them to the model is the client's choice, and the `get_context_info.guardrails` block at session start does not depend on it ([MCP Tools › Server instructions](mcp-tools.md#server-instructions)).
 
@@ -236,7 +236,7 @@ For ChatGPT's custom MCP connection, follow the [official connection guide](http
 
 A local `http://localhost:8080/mcp` URL is not reachable from ChatGPT's servers. The official guide also describes Secure MCP Tunnel for private servers. For local server checks without a connector, use the [REST example](getting-started.md#quick-api-test).
 
-> If the deployment has an app listed in ChatGPT's app directory, its operator can set `CHATGPT_APP_URL` ([Deployment › ChatGPT app link](deployment.md#chatgpt-app-link-issue-2760)): the web UI's ChatGPT tab (onboarding chat screen and MCP connection card) then leads to the listing, where the user adds the app and signs in instead of pasting the URL. Without it, connect by the Server URL above. `CONNECT_HELP_URL` points the web UI's guide links at the deployment's own help page instead of this guide.
+> If the deployment has an app listed in ChatGPT's app directory, its operator can set `CHATGPT_APP_URL` ([Deployment › Client directory links](deployment.md#chatgpt-app-link-issue-2760)): the web UI's ChatGPT tab (onboarding chat screen and MCP connection card) then leads to the listing, where the user adds the app and signs in instead of pasting the URL. Without it, connect by the Server URL above. `CONNECT_HELP_URL` points the web UI's guide links at the deployment's own help page instead of this guide.
 
 ### ChatGPT web (developer mode)
 

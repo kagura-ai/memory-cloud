@@ -2614,7 +2614,9 @@ the entry stays hidden while either answer is pending, so a lower tier never
 sees a flash-then-hide. The pages themselves stay reachable by URL and carry
 the upsell state for new objects.
 
-## ChatGPT app link (Issue #2760)
+<a id="chatgpt-app-link-issue-2760"></a>
+
+## Client directory links and connection help (Issue #2760, #3256)
 
 A deployment whose app is listed in ChatGPT's app directory can show a direct
 link to that listing next to the plugin guide link: on the welcome onboarding's
