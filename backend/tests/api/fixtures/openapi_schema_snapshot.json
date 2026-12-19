@@ -3278,6 +3278,8 @@
           "reranker_provider": {},
           "routing_mode": {},
           "semantic_weight": {},
+          "sleep_jobs_state": {},
+          "sleep_lane_picker": {},
           "updated_at": {},
           "use_rerank": {},
           "user_fact_mark": {},
@@ -3355,6 +3357,10 @@
             "maximum": 1.0,
             "minimum": 0.0,
             "type": "number"
+          },
+          "sleep_lane_picker": {
+            "default": false,
+            "type": "boolean"
           },
           "use_rerank": {
             "type": "boolean"
@@ -7083,6 +7089,44 @@
         ],
         "type": "object"
       },
+      "LaneDecisionItem": {
+        "properties": {
+          "answered_via": {},
+          "applied_at": {},
+          "applied_report_id": {},
+          "decision_id": {},
+          "judge_model": {},
+          "judged_at": {},
+          "judged_report_id": {},
+          "memory_id": {},
+          "memory_type": {},
+          "p": {},
+          "prior_type": {},
+          "prompt_version": {},
+          "reason": {},
+          "state": {}
+        },
+        "required": [
+          "decision_id",
+          "judged_at",
+          "memory_id",
+          "memory_type",
+          "p",
+          "reason",
+          "state"
+        ],
+        "type": "object"
+      },
+      "LaneDecisionsResponse": {
+        "properties": {
+          "decisions": {},
+          "next_cursor": {}
+        },
+        "required": [
+          "decisions"
+        ],
+        "type": "object"
+      },
       "LaneProbeV1": {
         "properties": {
           "consecutive_failures": {},
@@ -7099,6 +7143,30 @@
           "last_outcome",
           "last_probe_at",
           "last_success_at"
+        ],
+        "type": "object"
+      },
+      "LaneRevertRequest": {
+        "properties": {
+          "include_relayed": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "LaneRevertResponse": {
+        "properties": {
+          "kept": {
+            "type": "integer"
+          },
+          "reverted": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kept",
+          "reverted"
         ],
         "type": "object"
       },
@@ -14135,6 +14203,7 @@
                     "measurement_retention",
                     "importance_reeval",
                     "consolidation",
+                    "lane_select",
                     "supersede_apply"
                   ],
                   "type": "string"
@@ -14179,6 +14248,7 @@
                     "measurement_retention",
                     "importance_reeval",
                     "consolidation",
+                    "lane_select",
                     "supersede_apply"
                   ],
                   "type": "string"
@@ -28551,6 +28621,196 @@
         },
         "tags": [
           "retrieval-feedback"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/lane-decisions": {
+      "get": {
+        "operationId": "list_lane_decisions_api_v1_contexts__context_id__lane_decisions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "judged",
+                    "picked",
+                    "asked",
+                    "confirmed",
+                    "declined",
+                    "expired",
+                    "withdrawn"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "report_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaneDecisionsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "contexts"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/lane-decisions/revert": {
+      "post": {
+        "operationId": "revert_lane_decisions_api_v1_contexts__context_id__lane_decisions_revert_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/LaneRevertRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaneRevertResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "contexts"
         ]
       }
     },

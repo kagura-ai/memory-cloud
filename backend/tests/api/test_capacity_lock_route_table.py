@@ -266,6 +266,9 @@ ROUTES: dict[tuple[str, str], str] = {
     # refused on a capacity-locked workspace like the search settings
     ("GET", "/api/v1/contexts/{context_id}/store-turns"): ALLOWED,
     ("PUT", "/api/v1/contexts/{context_id}/store-turns"): BLOCKED,
+    # #3245: the lane picker's ledger (no memory text) and its revert (a write)
+    ("GET", "/api/v1/contexts/{context_id}/lane-decisions"): ALLOWED,
+    ("POST", "/api/v1/contexts/{context_id}/lane-decisions/revert"): BLOCKED,
     # analyses — derive from memory content; cancelling only stops work
     ("POST", "/api/v1/contexts/{context_id}/analyses"): BLOCKED,
     ("POST", "/api/v1/contexts/{context_id}/analyses/preview"): BLOCKED,
@@ -415,6 +418,7 @@ CONTENT_ROUTERS = {
     "feedback",
     "context_search_config",
     "context_store_turns",
+    "context_lane",
     "analyses",
     "sleep_reports",
     "share_keys",

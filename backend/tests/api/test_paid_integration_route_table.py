@@ -98,6 +98,7 @@ PAID_INTEGRATION_ROUTERS: dict[str, str | Guarded] = {
     "connectors_slack": NONE,
     "context_search_config": NONE,
     "context_store_turns": NONE,
+    "context_lane": NONE,
     "contexts": NONE,
     "cost_aggregation": NONE,
     "email_signup": NONE,

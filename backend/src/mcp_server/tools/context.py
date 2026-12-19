@@ -95,10 +95,13 @@ async def _user_facts_lane_stats(
     """
     if getattr(search_config, "user_facts_lane", False) is not True:
         return None
+    from services.sleep_jobs_policy import SLEEP_LANE_PICKER, stored_switch
     from services.user_facts_lane import USER_FACTS_ROWS, stored_lane_caps
 
     caps = stored_lane_caps(search_config)
-    if caps.rows is None and caps.chars is None:
+    # #3245: also while the lane picker is on (its picks are counted below).
+    picker = stored_switch(search_config, SLEEP_LANE_PICKER) is True
+    if caps.rows is None and caps.chars is None and not picker:
         return None
     from auth.agent_scope import get_agent_scope
 
@@ -128,6 +131,7 @@ async def _user_facts_lane_stats(
             size = await lane_size(
                 db, context.id, fact_authors=fact_authors, mark_authors=mark_authors
             )
+            sleep_typed = await _sleep_typed_counts(db, user_id, context.id) if picker else {}
     except Exception as exc:  # noqa: BLE001 — informational only
         logger.warning(
             "user_facts_lane_size_failed context_id=%s error_class=%s",
@@ -144,7 +148,55 @@ async def _user_facts_lane_stats(
         out["max_chars"] = caps.chars
     if size.rows > max_rows or (caps.chars is not None and size.chars > caps.chars):
         out["over_cap"] = True
+    # #3245: the caller's rows Sleep's lane picker typed fact, when there are any.
+    out.update({key: count for key, count in sleep_typed.items() if count})
     return out
+
+
+async def _sleep_typed_counts(db: Any, user_id: str, context_id: Any) -> dict[str, int]:
+    """``picked`` / ``confirmed``: the caller's live ``fact`` rows of the
+    context that Sleep picked or that a yes confirmed (#3245). One indexed read."""
+    from sqlalchemy import func, select
+
+    from models.memory import Memory
+    from models.sleep import SleepLaneDecision
+
+    rows = await db.execute(
+        select(SleepLaneDecision.state, func.count())
+        .join(Memory, Memory.id == SleepLaneDecision.memory_id)
+        .where(
+            SleepLaneDecision.context_id == context_id,
+            SleepLaneDecision.state.in_(("picked", "confirmed")),
+            Memory.user_id == user_id,
+            Memory.deleted_at.is_(None),
+            Memory.type == "fact",
+        )
+        .group_by(SleepLaneDecision.state)
+    )
+    return {state: int(count) for state, count in rows.all()}
+
+
+async def _sleep_jobs_fields(db: Any, context: Any, search_config: Any) -> dict[str, Any]:
+    """``context.search_config.sleep_jobs`` (#3245): why each built job switch
+    does or does not take effect, only while one is on; nothing on a failed read."""
+    from services.sleep_jobs_policy import SLEEP_LANE_PICKER, job_states, stored_switch
+
+    if stored_switch(search_config, SLEEP_LANE_PICKER) is not True:
+        return {}
+    from models.auth import Workspace
+
+    try:
+        async with db.begin_nested():
+            workspace = await db.get(Workspace, context.workspace_id)
+            states = await job_states(db, context, workspace, search_config)
+    except Exception as exc:  # noqa: BLE001 — informational only
+        logger.warning(
+            "sleep_jobs_state_failed context_id=%s error_class=%s",
+            context.id,
+            type(exc).__name__,
+        )
+        return {}
+    return {"sleep_jobs": {SLEEP_LANE_PICKER: states[SLEEP_LANE_PICKER]}}
 
 
 async def handle_get_context_info(
@@ -278,6 +330,8 @@ async def handle_get_context_info(
                         **({"user_fact_mark_state": mark_state} if mark_state is not None else {}),
                         # #3245: the lane caps, only when set.
                         **_lane_cap_fields(search_config),
+                        # #3245: the job states, only while a switch is on.
+                        **await _sleep_jobs_fields(db, current_context, search_config),
                     },
                 }
                 # #3091: present only while the context stores turns.

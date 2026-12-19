@@ -493,3 +493,197 @@ async def test_rollback_reverses_an_over_cap_eviction_only_with_room(world: Turn
     assert data["rollback_summary"]["lane_evictions_reversed"] == 1
     assert (await _types(world, [picked]))[picked] == ("fact", 4)
     assert (await _ledger(world, ctx))[picked] == "picked"
+
+
+# ------------------------------------------------------------- REST routes
+
+
+async def _http(world: TurnWorld, user_id: str, method: str, path: str, **kw: Any):
+    import httpx
+
+    import api.routes.context_lane as lane_routes
+    from api.main import app
+    from db.base import get_db as orig_get_db
+
+    async def _db():
+        async with world.maker() as db:
+            try:
+                yield db
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
+
+    principal = {
+        "user_id": user_id,
+        "sub": user_id,
+        "email": f"{user_id}@x.example",
+        "role": "user",
+    }
+    for fn in {orig_get_db, lane_routes.get_db}:
+        app.dependency_overrides[fn] = _db
+    try:
+        with patch("auth.dependencies.get_current_user", AsyncMock(return_value=principal)):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://t"
+            ) as client:
+                return await client.request(method, path, **kw)
+    finally:
+        app.dependency_overrides.clear()
+
+
+async def test_the_ledger_lists_the_callers_rows_and_the_revert_takes_them_back(
+    world: TurnWorld,
+) -> None:
+    owner, ws, ctx = await _setup(world, rows=5)
+    rows = [await _row(world, ctx, f"Listed pick {i}") for i in range(3)]
+    low = await _row(world, ctx, "Listed no")
+    judge = FakeJudge({f"Listed pick {i}": 0.9 + i / 100 for i in range(3)})
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, judge)
+    # One pick became a relayed yes (as the question job will record it).
+    await world.execute(
+        update(SleepLaneDecision)
+        .where(SleepLaneDecision.memory_id == rows[2])
+        .values(state="confirmed", answer="yes", answered_via="mcp")
+    )
+
+    base = f"/api/v1/contexts/{ctx}/lane-decisions"
+    r = await _http(world, owner, "GET", base, params={"limit": 2})
+    assert r.status_code == 200, r.text
+    page = r.json()
+    assert len(page["decisions"]) == 2 and page["next_cursor"]
+    r2 = await _http(world, owner, "GET", base, params={"cursor": page["next_cursor"]})
+    listed = page["decisions"] + r2.json()["decisions"]
+    assert {d["memory_id"] for d in listed} == {str(m) for m in [*rows, low]}
+    assert all("summary" not in d and "content" not in d for d in listed)
+    picked = (await _http(world, owner, "GET", base, params={"state": "picked"})).json()
+    assert {d["memory_id"] for d in picked["decisions"]} == {str(rows[0]), str(rows[1])}
+    assert all(d["prior_type"] == "preference" for d in picked["decisions"])
+    by_report = await _http(world, owner, "GET", base, params={"report_id": str(report.id)})
+    assert len(by_report.json()["decisions"]) == 4
+
+    # Another member of the workspace sees none of the owner's rows.
+    member = await world.user("lanesel-member")
+    await world.member(ws, member)
+    other = await _http(world, member, "GET", base)
+    assert other.status_code in (403, 404) or other.json()["decisions"] == []
+
+    with _vector_store() as store:
+        r = await _http(world, owner, "POST", f"{base}/revert", json={})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"reverted": 2, "kept": 1}
+    assert {c.kwargs["payload_updates"]["type"] for c in store.await_args_list} == {"preference"}
+    types = await _types(world, rows)
+    assert [types[m][0] for m in rows] == ["preference", "preference", "fact"]
+    with _vector_store():
+        r = await _http(world, owner, "POST", f"{base}/revert", json={"include_relayed": True})
+    assert r.json() == {"reverted": 1, "kept": 0}
+    assert set((await _ledger(world, ctx)).values()) == {"withdrawn", "judged"}
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_the_routes_need_the_persons_own_credential(world: TurnWorld, method) -> None:
+    owner, _ws, ctx = await _setup(world)
+    path = f"/api/v1/contexts/{ctx}/lane-decisions" + ("/revert" if method == "POST" else "")
+    with patch("services.sleep_jobs_policy.own_credential", return_value=False):
+        r = await _http(world, owner, method, path, **({"json": {}} if method == "POST" else {}))
+    from services.sleep_jobs_policy import OWN_CREDENTIAL_MESSAGE
+
+    assert r.status_code == 403, r.text
+    assert r.json()["message"] == OWN_CREDENTIAL_MESSAGE
+
+
+async def test_list_revisions_shows_the_sleep_writer(world: TurnWorld) -> None:
+    import json
+
+    from auth.agent_scope import AgentScope, set_agent_scope
+    from mcp_server.tools.revisions import handle_list_revisions
+    from models.agent import Agent, AgentContextBinding
+    from services.memory_service import MemoryService
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Revision log pick")
+    async with world.maker() as db:
+        agent = Agent(
+            id=uuid4(),
+            workspace_id=ws,
+            name=f"agent-{uuid4().hex[:6]}",
+            owner_user_id=owner,
+            status="active",
+            enforcement_mode="enforce",
+        )
+        db.add(agent)
+        await db.flush()
+        # Both types allowed: the binding answers the same, so Sleep may pick.
+        db.add(
+            AgentContextBinding(
+                id=uuid4(),
+                agent_id=agent.id,
+                context_id=ctx,
+                created_by=owner,
+                allowed_memory_types=["preference", "fact"],
+            )
+        )
+        await db.commit()
+        agent_id = agent.id
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Revision log pick": 0.9}))
+
+    async with world.maker() as db:
+        page = await MemoryService(db).list_revisions(mem, user_id=owner, context_id=ctx)
+    latest = page.revisions[0]
+    assert (latest.version, latest.writer, latest.changed_fields, latest.by_you) == (
+        2,
+        "sleep",
+        ["type"],
+        False,
+    )
+
+    async with world.maker() as db:
+
+        async def _get_db():
+            yield db
+
+        set_agent_scope(AgentScope(agent_id=agent_id, enforcement_mode="enforce", workspace_id=ws))
+        try:
+            with (
+                patch("db.base.get_db", new=_get_db),
+                patch("mcp_server.tools.revisions._log_tool_usage", new=AsyncMock()),
+            ):
+                response = await handle_list_revisions(
+                    {"memory_id": str(mem), "context_id": str(ctx)}, owner, ws
+                )
+        finally:
+            set_agent_scope(None)
+    data = json.loads(response[0].text)
+    assert data["revisions"][0]["writer"] == "sleep", data
+    # Both historical types are readable for this agent: the event names the field.
+    assert data["revisions"][0]["changed_fields"] == ["type"]
+    assert "agent_id" not in data["revisions"][0]
+
+
+async def test_get_context_info_counts_the_picks_and_names_the_job_state(
+    world: TurnWorld,
+) -> None:
+    from mcp_server.tools.context import _sleep_jobs_fields, _user_facts_lane_stats
+    from models.auth import Context
+    from models.config import ContextSearchConfig
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Counted pick")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Counted pick": 0.9}))
+    async with world.maker() as db:
+        context = await db.get(Context, ctx)
+        config = await db.scalar(
+            select(ContextSearchConfig).where(ContextSearchConfig.context_id == ctx)
+        )
+        stats = await _user_facts_lane_stats(db, owner, context, config)
+        jobs = await _sleep_jobs_fields(db, context, config)
+    # No cap is set: the picker being on is what lists the lane's size.
+    assert stats is not None
+    assert (stats["rows"], stats["fact_rows"], stats["max_rows"], stats["picked"]) == (1, 1, 2, 1)
+    assert "confirmed" not in stats and "max_chars" not in stats
+    assert jobs == {"sleep_jobs": {"sleep_lane_picker": "on"}}
+    assert mem

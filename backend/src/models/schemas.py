@@ -2159,6 +2159,15 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "ships without content, or the list stops there. Null is no cap"
         ),
     )
+    # Issue #3245: experimental Sleep job 1.
+    sleep_lane_picker: bool = Field(
+        default=False,
+        description=(
+            "Experimental: Sleep selects memories for the user facts lane (retypes "
+            "them to 'fact', within the lane's caps). Off by default; whether it runs "
+            "is in sleep_jobs_state"
+        ),
+    )
     # Issue #2015: content chunk vectors opt-in.
     content_chunks_enabled: bool = Field(
         default=False, description="Embed long content as chunk vectors for dense retrieval"
@@ -2250,6 +2259,20 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "context's user_fact_mark is off: no memory text of this context is sent to "
             "the judge model for the mark and the lane returns 'fact' memories only); "
             "null when it could not be determined"
+        ),
+    )
+    # Issue #3245: computed by the server, one value per experimental job switch.
+    sleep_jobs_state: dict[str, str] | None = Field(
+        default=None,
+        description=(
+            "Why each experimental Sleep job switch does or does not take effect, "
+            "keyed by the switch: off (the switch is off), deployment_off "
+            "(SLEEP_EXPERIMENTAL_JOBS_ENABLED is off), sleep_off (a Sleep run would not "
+            "reach the job: sleep_mode is not full, Sleep is suspended by the plan or "
+            "the workspace, or the context is sync-managed), lane_off (user_facts_lane "
+            "is off), not_private (the context is not private to its creator), "
+            "not_writable (the creator cannot write there), on; null when it could "
+            "not be determined"
         ),
     )
     created_at: datetime
@@ -2356,6 +2379,17 @@ class ContextSearchConfigUpdate(BaseModel):
         "otherwise the list stops there. Omitted: unchanged; null: no cap. Changing it "
         "takes the context owner or a workspace owner/admin (403 for an editor); sending "
         "the stored value is a no-op; a reset keeps it",
+    )
+    # Issue #3245: optional (default-preserving via exclude_unset in the repo).
+    sleep_lane_picker: bool = Field(
+        default=False,
+        description="Experimental: Sleep selects memories for the user facts lane and "
+        "retypes them to 'fact' (text unchanged) within the lane's caps; to judge them, "
+        "the summary and the start of the content of this context's memories are sent "
+        "to the Sleep model. Runs only where the deployment enables the experimental "
+        "jobs, in a private context with the lane on (sleep_jobs_state says why not). "
+        "Changing it takes the context owner or a workspace owner/admin and the "
+        "person's own credential (403 for an editor or an agent key); a reset keeps it",
     )
     # Issue #2015: optional (default-preserving via exclude_unset in the repo).
     content_chunks_enabled: bool = Field(
