@@ -12,12 +12,15 @@ a one-phase pass writing bundles of 3-12 with ids-only actions and the
 embedding spend on the report; delivery in date order with ids and current
 summaries; delivery with the lane off; one pooled connection at a time;
 each cause that stops delivery (edit, forget, hard delete, supersession,
-creator transfer, erasure suppression) and a Sleep retype that does not; the
-author rule, a binding denial and every skipped request shape; the failure
+a member's change of author, erasure suppression), a Sleep retype that does
+not, and a real creator transfer (served to the new creator); the author
+rule, the caller's own bundle behind another member's higher-ranked one, a
+binding denial and every skipped request shape; the failure
 contract; the 2,000-character cut; the MCP fit and minimal verbosity; no
 count, access counter or delivery stamp moves; rollback per mode through
 ``rollback_sleep_run``'s handler table; the list route's own-credential
-rule; erasure; ``sleep_jobs_state`` on the search-config response.
+rule, its live members only and no character cap; erasure;
+``sleep_jobs_state`` on the search-config response.
 
 Not executed in the local unit run — needs the DB container.
 """
@@ -42,6 +45,7 @@ from models.sleep import SleepAction, SleepReport, SleepTopicBundle, SleepTopicB
 from services.memory_service import MemoryService
 from services.topic_bundles import TOPIC_BUNDLE_MAX_CHARS, current_bundle_ids
 from tests.integration.test_3014_user_facts_lane_db import (
+    _context,
     _created,
     _delete_committed_rows,  # noqa: F401 — autouse fixture
     _patched,
@@ -328,7 +332,9 @@ async def _stop_by(cause: str, db, owner, ws, ctx, rows: list[UUID]) -> None:
                 weight=1.0,
             )
         )
-    elif cause == "creator_transfer":
+    elif cause == "member_author_change":
+        # One member's author changes (not a creator transfer, which moves
+        # every row of the old creator: see the transfer test below).
         await db.execute(update(Memory).where(Memory.id == member).values(user_id="someone-else"))
     elif cause == "erasure_suppression":
         await db.execute(
@@ -345,7 +351,7 @@ async def _stop_by(cause: str, db, owner, ws, ctx, rows: list[UUID]) -> None:
         "forget",
         "hard_delete",
         "supersession",
-        "creator_transfer",
+        "member_author_change",
         "erasure_suppression",
     ],
 )
@@ -381,6 +387,50 @@ async def test_a_sleep_retype_of_a_member_does_not_stop_delivery(db_session, job
     assert [i.type for i in response.topic_bundles[0].items][1] == "fact"
 
 
+@pytest.mark.asyncio
+async def test_a_creator_transfer_moves_the_bundle_to_the_new_creator(db_session, jobs_on):
+    """cli/transfer_context_creator.py moves every row of the old creator,
+    the seed included: the bundle stays current and goes to the new one."""
+    from cli.transfer_context_creator import transfer_context_creator
+
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    successor = f"succ_{uuid4().hex[:8]}"
+    db_session.add(
+        User(email=f"{successor}@test.example", user_id=successor, name=successor, role="user")
+    )
+    await db_session.flush()
+    db_session.add(WorkspaceMember(workspace_id=ws.id, user_id=successor, role=WorkspaceRole.ADMIN))
+    await db_session.commit()
+    _created.append((successor, ws.id))
+    rows = await _three(db_session, owner, ws, ctx)
+    bundle_id = await _bundle(db_session, ws, ctx, rows[0], rows[1:])
+    await _bundles_on(db_session, ctx.id)
+
+    with (
+        patch(
+            "cli.transfer_context_creator.resolve_collection_name",
+            AsyncMock(return_value="test_collection"),
+        ),
+        patch("cli.transfer_context_creator.update_memory_payload_in_qdrant", AsyncMock()),
+    ):
+        await transfer_context_creator(
+            db_session, from_user_id=owner, to_user_id=successor, workspace_id=ws.id, dry_run=False
+        )
+
+    authors = (
+        (await db_session.execute(select(Memory.user_id).where(Memory.id.in_(rows))))
+        .scalars()
+        .all()
+    )
+    assert set(authors) == {successor}
+    assert await current_bundle_ids(db_session, [bundle_id]) == {bundle_id}
+    served = await _recall(db_session, successor, ws, ctx, _Search(main=[rows[0]], lane=[]))
+    assert served.topic_bundles is not None
+    assert served.topic_bundles[0].bundle_id == str(bundle_id)
+    former = await _recall(db_session, owner, ws, ctx, _Search(main=[rows[0]], lane=[]))
+    assert former.topic_bundles is None
+
+
 # ------------------------------------------------------ who, and when
 
 
@@ -400,6 +450,34 @@ async def test_another_member_of_a_shared_context_gets_no_bundle(db_session, job
     response = await _recall(db_session, other, ws, ctx, _Search(main=[rows[0]], lane=[]))
 
     assert response.results and response.topic_bundles is None
+
+
+@pytest.mark.asyncio
+async def test_another_members_higher_ranked_bundle_does_not_hide_the_callers(db_session, jobs_on):
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    other = f"other_{uuid4().hex[:8]}"
+    db_session.add(User(email=f"{other}@test.example", user_id=other, name=other, role="user"))
+    await db_session.flush()
+    db_session.add(WorkspaceMember(workspace_id=ws.id, user_id=other, role=WorkspaceRole.MEMBER))
+    await db_session.commit()
+    _created.append((other, ws.id))
+    # The other member's memories (written here, then attributed to them).
+    theirs = await _three(db_session, owner, ws, ctx)
+    await db_session.execute(update(Memory).where(Memory.id.in_(theirs)).values(user_id=other))
+    await db_session.commit()
+    await _bundle(db_session, ws, ctx, theirs[0], theirs[1:])
+    mine = await _three(db_session, owner, ws, ctx)
+    own_bundle = await _bundle(db_session, ws, ctx, mine[0], mine[1:])
+    await _bundles_on(db_session, ctx.id)
+
+    # The other member's row ranks first; the caller's own row second.
+    response = await _recall(
+        db_session, owner, ws, ctx, _Search(main=[theirs[0], mine[1]], lane=[])
+    )
+
+    (bundle,) = response.topic_bundles
+    assert bundle.bundle_id == str(own_bundle)
+    assert {item.memory_id for item in bundle.items} == {str(m) for m in mine}
 
 
 @pytest.mark.asyncio
@@ -523,9 +601,8 @@ def test_the_recall_description_is_not_edited():
     from mcp_server.tools._definitions import get_tool_definitions
 
     recall = next(t for t in get_tool_definitions() if t["name"] == "recall")
-    # The design names the sentence "decline only at confidence.level none/low";
-    # the released description words it as below, and it stays as it was.
-    assert "none/low suggests an external source" in recall["description"]
+    # The sentence the design names, byte for byte.
+    assert "decline only at `confidence.level` `none`/`low`." in recall["description"]
     assert "topic_bundle" not in recall["description"]
 
 
@@ -686,6 +763,111 @@ async def test_the_list_route_needs_the_persons_own_credential(db_session, jobs_
     finally:
         set_agent_scope(None)
     assert refused.value.reason == "own_credential_required"
+
+
+@pytest.mark.asyncio
+async def test_the_list_route_shows_only_live_members_of_a_stale_bundle(db_session, jobs_on):
+    from api.routes.context_topic_bundles import list_topic_bundles
+
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    rows = [
+        await _remember(db_session, owner, ws, ctx, f"Trip planning step {i}", "x", "note")
+        for i in range(4)
+    ]
+    kept = await _bundle(db_session, ws, ctx, rows[0], rows[1:])
+    gone_seed = await _three(db_session, owner, ws, ctx)
+    seedless = await _bundle(db_session, ws, ctx, gone_seed[0], gone_seed[1:])
+    # A member forgotten, one suppressed by an erasure, one moved out; and the
+    # second bundle's seed forgotten.
+    other_ctx = await _context(db_session, owner, ws)
+    await db_session.execute(
+        update(Memory).where(Memory.id == rows[1]).values(deleted_at=func.now())
+    )
+    await db_session.execute(
+        update(Memory).where(Memory.id == rows[2]).values(embedding_suppressed_at=func.now())
+    )
+    await db_session.execute(
+        update(Memory).where(Memory.id == rows[3]).values(context_id=other_ctx.id)
+    )
+    await db_session.execute(
+        update(Memory).where(Memory.id == gone_seed[0]).values(deleted_at=func.now())
+    )
+    await db_session.commit()
+
+    page = await list_topic_bundles(
+        ctx.id, {"user_id": owner}, db=db_session, limit=20, cursor=None
+    )
+
+    by_id = {item.bundle_id: item for item in page.bundles}
+    assert by_id[str(kept)].current is False
+    assert [i.memory_id for i in by_id[str(kept)].items] == [str(rows[0])]
+    assert by_id[str(kept)].total_items == 1 and by_id[str(kept)].member_count == 4
+    assert by_id[str(seedless)].items == [] and by_id[str(seedless)].total_items == 0
+    dumped = str(page.model_dump(mode="json"))
+    for hidden in (rows[1], rows[2], rows[3], *gone_seed):
+        assert str(hidden) not in dumped
+
+
+@pytest.mark.asyncio
+async def test_the_list_route_names_every_member_of_a_full_bundle(db_session, jobs_on):
+    from api.routes.context_topic_bundles import list_topic_bundles
+
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    rows = [
+        await _remember(db_session, owner, ws, ctx, f"{i:02d} " + "x" * 300, "body", "note")
+        for i in range(12)
+    ]
+    await _bundle(db_session, ws, ctx, rows[0], rows[1:])
+
+    page = await list_topic_bundles(
+        ctx.id, {"user_id": owner}, db=db_session, limit=20, cursor=None
+    )
+
+    (item,) = page.bundles
+    assert [i.memory_id for i in item.items] == [str(m) for m in rows]
+    assert item.total_items == 12
+    # Past the recall's 2,000 characters, which the listing does not apply.
+    assert json_chars(item.model_dump(mode="json")) > TOPIC_BUNDLE_MAX_CHARS
+
+
+@pytest.mark.asyncio
+async def test_get_context_info_reports_the_bundles_and_the_jobs_state(db_session, monkeypatch):
+    from mcp_server.auth import get_mcp_notice_eligible, set_mcp_notice_eligible
+    from tests.integration.test_3245_lane_caps_db import _context_info
+
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    rows = await _three(db_session, owner, ws, ctx)
+    await _bundle(db_session, ws, ctx, rows[0], rows[1:])
+    eligible = get_mcp_notice_eligible()
+    set_mcp_notice_eligible(True)
+    try:
+        monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+        off = await _context_info(db_session, owner, ws, ctx)
+        assert "topic_bundles" not in off["stats"]
+        assert "sleep_jobs" not in off["context"]["search_config"]
+
+        await _bundles_on(db_session, ctx.id)
+        on = await _context_info(db_session, owner, ws, ctx)
+        assert (on["stats"]["topic_bundles"], on["stats"]["topic_bundles_stale"]) == (1, 0)
+        # The scope's context keeps its default Sleep mode.
+        assert on["context"]["search_config"]["sleep_jobs"]["sleep_topic_bundles"] in (
+            "on",
+            "sleep_off",
+        )
+
+        monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", False)
+        env_off = await _context_info(db_session, owner, ws, ctx)
+        assert "topic_bundles" not in env_off["stats"]
+        assert env_off["context"]["search_config"]["sleep_jobs"] == {
+            "sleep_topic_bundles": "deployment_off"
+        }
+
+        monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+        set_mcp_notice_eligible(False)
+        agent = await _context_info(db_session, owner, ws, ctx)
+        assert "topic_bundles" not in agent["stats"]
+    finally:
+        set_mcp_notice_eligible(eligible)
 
 
 # ------------------------------------------------------------- erasure

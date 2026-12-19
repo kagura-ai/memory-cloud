@@ -49,11 +49,13 @@ class TopicBundleListItem(BaseModel):
     similarity_threshold: float = Field(description="The cosine threshold its members passed")
     report_id: str | None = Field(default=None, description="The Sleep report that wrote it")
     member_count: int = Field(description="Members when it was written, the seed included")
-    total_items: int = Field(description="Members found now")
-    truncated: bool | None = Field(
-        default=None, description="True when the oldest items were left out (2,000 characters)"
+    total_items: int = Field(
+        description="Members listed: those still live in the context and written by the "
+        "seed's author (a forgotten, erased or moved member is not listed)"
     )
-    items: list[TopicBundleItem] = Field(description="The members, oldest first")
+    items: list[TopicBundleItem] = Field(
+        description="Every listed member, oldest first, with no character cap"
+    )
 
 
 class TopicBundleListResponse(BaseModel):

@@ -12,9 +12,12 @@ what reads them:
   the text the bundle saw (``embedded_text_digest``), superseded or not as it
   was, and while no member row is missing. An edit (which sets the status to
   ``pending`` in its own transaction), a forget, a hard delete, a
-  supersession, a creator transfer, a dedup merge or an erasure therefore
-  stops delivery at once, with no hook in any write path; a Sleep retype (a
-  lane pick) does not. The next Sleep pass repairs the bundle.
+  supersession, a member whose author changed, a dedup merge or an erasure
+  therefore stops delivery at once, with no hook in any write path; a Sleep
+  retype (a lane pick) does not. The next Sleep pass repairs the bundle. A
+  creator transfer (``cli/transfer_context_creator.py``) moves every row of
+  the old creator, the seed included, so the bundle stays current and is
+  served to the new creator, whose memories it now lists.
 * :func:`render_bundle`: the bundle as a recall shows it, rendered from the
   live rows (never from stored text): items in date order with their memory
   id, type and the head of their current summary, at most
@@ -23,6 +26,9 @@ what reads them:
   ``sleep_topic_bundles`` switch and the deployment switch are on.
 * :func:`list_bundles` / :func:`bundle_stats`: the bundles of one author in
   a context, for ``GET /contexts/{id}/topic-bundles`` and get_context_info.
+  The listing shows every member that is still live there (no character
+  cap), and no member that was forgotten, suppressed by an erasure, moved
+  out or written by someone else since.
 * :func:`erase_subject_bundles`: the erasure and user-deletion step.
 
 A bundle is derived data: it is no ``memories`` row, so no count, quota,
@@ -33,6 +39,7 @@ delivery stamp.
 from __future__ import annotations
 
 import asyncio
+import sys
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -55,10 +62,9 @@ logger = get_logger(__name__)
 
 # The ``type`` a bundle carries in a reply: it is not a memory.
 TOPIC_BUNDLE_TYPE = "topic_bundle"
-# The Sleep phase that writes bundles, and the action types it records.
+# The Sleep phase that writes bundles (its action types are in
+# ``services.sleep.topic_bundle``).
 TOPIC_BUNDLE_PHASE = "topic_bundle"
-BUNDLE_WRITE = "bundle_write"
-BUNDLE_DROP = "bundle_drop"
 # Characters of one bundle in a reply (its JSON form); over it the oldest
 # items are dropped first and the bundle says ``truncated``.
 TOPIC_BUNDLE_MAX_CHARS = 2000
@@ -233,17 +239,43 @@ async def _superseders(db: Any, member_ids: Sequence[UUID]) -> dict[UUID, UUID]:
     return dict(rows)
 
 
-async def _members(db: Any, bundle_ids: Sequence[UUID]) -> dict[UUID, list[Memory]]:
-    """The member memory rows of ``bundle_ids`` (one statement)."""
+async def _members(
+    db: Any, bundle_ids: Sequence[UUID], *, live_only: bool = False
+) -> dict[UUID, list[Memory]]:
+    """The member memory rows of ``bundle_ids`` (one statement).
+
+    ``live_only`` (the listing, which shows bundles that are not current):
+    only the members that are live, not suppressed by an erasure, in the
+    bundle's context and written by the seed's author, and none at all while
+    the seed itself is not. A recall reads a bundle only once
+    :func:`current_bundle_ids` passed it, so it needs no filter.
+    """
     if not bundle_ids:
         return {}
-    rows = (
-        await db.execute(
-            select(SleepTopicBundleMember.bundle_id, Memory)
-            .join(Memory, Memory.id == SleepTopicBundleMember.memory_id)
-            .where(SleepTopicBundleMember.bundle_id.in_(list(bundle_ids)))
+    stmt = (
+        select(SleepTopicBundleMember.bundle_id, Memory)
+        .join(Memory, Memory.id == SleepTopicBundleMember.memory_id)
+        .where(SleepTopicBundleMember.bundle_id.in_(list(bundle_ids)))
+    )
+    if live_only:
+        seed = aliased(Memory)
+        stmt = (
+            stmt.join(SleepTopicBundle, SleepTopicBundle.id == SleepTopicBundleMember.bundle_id)
+            .join(seed, seed.id == SleepTopicBundle.seed_memory_id)
+            .where(
+                *(
+                    clause
+                    for row in (Memory, seed)
+                    for clause in (
+                        row.deleted_at.is_(None),
+                        row.embedding_suppressed_at.is_(None),
+                        row.context_id == SleepTopicBundle.context_id,
+                    )
+                ),
+                Memory.user_id == seed.user_id,
+            )
         )
-    ).all()
+    rows = (await db.execute(stmt)).all()
     grouped: dict[UUID, list[Memory]] = {}
     for bundle_id, memory in rows:
         grouped.setdefault(bundle_id, []).append(memory)
@@ -353,33 +385,52 @@ async def _find(
     context_id: UUID,
     workspace_id: UUID,
 ) -> dict[str, Any] | None:
-    """The bundle of the highest-ranked page row that has one, if it may be served."""
+    """The caller's bundle of the highest-ranked page row in one, if it may be served.
+
+    Only bundles of this context whose seed the caller or a linked account
+    wrote are looked at, so another member's bundle on a higher-ranked row
+    of a shared context does not hide the caller's own.
+    """
     from db.base import isolated_session
 
     async with isolated_session(service.db) as db:
         try:
+            seed_row = aliased(Memory)
             rows = (
                 await db.execute(
                     select(
-                        SleepTopicBundleMember.memory_id, SleepTopicBundleMember.bundle_id
-                    ).where(SleepTopicBundleMember.memory_id.in_(page))
+                        SleepTopicBundleMember.memory_id,
+                        SleepTopicBundleMember.bundle_id,
+                        seed_row.user_id,
+                    )
+                    .join(SleepTopicBundle, SleepTopicBundle.id == SleepTopicBundleMember.bundle_id)
+                    .join(seed_row, seed_row.id == SleepTopicBundle.seed_memory_id)
+                    .where(
+                        SleepTopicBundleMember.memory_id.in_(page),
+                        SleepTopicBundle.context_id == context_id,
+                    )
                 )
             ).all()
-            by_memory = dict(rows)
-            bundle_id = next((by_memory[m] for m in page if m in by_memory), None)
+            by_memory = {memory_id: (bundle_id, author) for memory_id, bundle_id, author in rows}
+            own = await _own_authors(
+                db,
+                {author for _, author in by_memory.values()},
+                user_id=user_id,
+                workspace_id=workspace_id,
+                context_id=context_id,
+            )
+            bundle_id = next(
+                (by_memory[m][0] for m in page if m in by_memory and by_memory[m][1] in own),
+                None,
+            )
             if bundle_id is None:
                 return None
             bundle = await db.get(SleepTopicBundle, bundle_id)
-            if bundle is None or bundle.context_id != context_id:
+            if bundle is None:
                 return None
             if bundle_id not in await current_bundle_ids(db, [bundle_id]):
                 return None
             members = (await _members(db, [bundle_id])).get(bundle_id, [])
-            seed = next((m for m in members if m.id == bundle.seed_memory_id), None)
-            if seed is None or not await _is_own_author(
-                db, seed.user_id, user_id=user_id, workspace_id=workspace_id, context_id=context_id
-            ):
-                return None
             from services.agent_binding_service import filter_memory_rows_by_binding
 
             _kept, denied = await filter_memory_rows_by_binding(
@@ -393,17 +444,20 @@ async def _find(
             await db.rollback()
 
 
-async def _is_own_author(
-    db: Any, author: str, *, user_id: str, workspace_id: UUID, context_id: UUID
-) -> bool:
-    """Whether ``author`` is the caller or an account linked to it."""
-    if author == user_id:
-        return True
+async def _own_authors(
+    db: Any, authors: set[str], *, user_id: str, workspace_id: UUID, context_id: UUID
+) -> set[str]:
+    """The ``authors`` that are the caller or an account linked to it.
+
+    Reads the linked accounts only when an author other than the caller is
+    among them.
+    """
+    if authors <= {user_id}:
+        return set(authors)
     from services.search_service import own_author_ids
 
-    return author in await own_author_ids(
-        db, user_id, workspace_id=workspace_id, context_ids=[context_id]
-    )
+    linked = await own_author_ids(db, user_id, workspace_id=workspace_id, context_ids=[context_id])
+    return {author for author in authors if author == user_id or author in linked}
 
 
 # --------------------------------------------------------------- listing
@@ -421,6 +475,10 @@ async def list_bundles(
 
     Each carries ``current`` (whether a recall may serve it now),
     ``similarity_threshold`` and ``report_id`` besides the rendered items.
+    Every member still live there is listed, with no character cap (the
+    recall's 2,000 characters do not apply), so the page names each source
+    id; a member forgotten, suppressed by an erasure, moved out or written by
+    someone else since is not, and ``total_items`` counts what is listed.
     """
     stmt = (
         select(SleepTopicBundle)
@@ -435,11 +493,13 @@ async def list_bundles(
     bundles = bundles[:limit]
     ids = [b.id for b in bundles]
     current = await current_bundle_ids(db, ids)
-    members = await _members(db, ids)
+    members = await _members(db, ids, live_only=True)
     superseded = await _superseded_members(db, ids, members)
     page = []
     for bundle in bundles:
-        rendered = render_bundle(bundle, members.get(bundle.id, []), superseded_by=superseded)
+        rendered = render_bundle(
+            bundle, members.get(bundle.id, []), superseded_by=superseded, max_chars=sys.maxsize
+        )
         page.append(
             {
                 **rendered,
