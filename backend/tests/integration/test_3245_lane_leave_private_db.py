@@ -478,3 +478,34 @@ async def test_erasure_returns_the_subjects_picks_and_drops_the_ledger(world: Tu
         assert list(phases) == ["consolidation"]
         await db.execute(SleepReport.__table__.delete().where(SleepReport.id == report_id))
         await db.commit()
+
+
+@pytest.mark.parametrize("deleted", ["memory", "context", "workspace"])
+async def test_the_ledger_rows_go_with_their_memory_context_or_workspace(
+    world: TurnWorld, deleted: str
+) -> None:
+    """The ledger has no foreign key on the workspace row (a ledger insert
+    would hold it until the Sleep run commits); its rows still go with the
+    memory, the context, and with a deleted workspace through those."""
+    from sqlalchemy import text
+
+    _owner, ws, ctx = await _setup(world)
+    mem = await _picked(world, ctx, summary="The user cycles to work")
+    async with world.maker() as db:
+        if deleted == "memory":
+            await db.execute(text("DELETE FROM memories WHERE id = :m"), {"m": mem})
+        elif deleted == "context":
+            await db.execute(
+                text("DELETE FROM context_search_configs WHERE context_id = :c"), {"c": ctx}
+            )
+            await db.execute(text("DELETE FROM contexts WHERE id = :c"), {"c": ctx})
+        else:
+            await db.execute(text("DELETE FROM workspaces WHERE id = :w"), {"w": ws})
+        await db.commit()
+    async with world.maker() as db:
+        left = await db.scalar(
+            select(func.count())
+            .select_from(SleepLaneDecision)
+            .where(SleepLaneDecision.memory_id == mem)
+        )
+    assert left == 0
