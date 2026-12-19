@@ -123,10 +123,10 @@
     "chat": {
       "title": "Connect your AI chat",
       "body": "Paste this URL into the connector (MCP) settings of Claude, ChatGPT, Gemini or another client, then sign in when asked. From then on, your AI saves and recalls memories in the context you just created while you chat.",
-      "copy": "Copy URL",
-      "copied": "Copied",
-      "guide": "Steps for each client",
-      "next": "Next: try it in the web app"
+      "guide": "Connection settings (tools, workspace)",
+      "next": "Next: try it in the web app",
+      "later": "Do this later",
+      "laterHint": "These steps stay on the Integrations page. The URL there names no context, so tell your AI which context to use."
     },
     "context": {
       "title": "1. Create your first context",
@@ -607,9 +607,6 @@
     "setupStep2_1": "Go to Workspace → Credentials",
     "setupStep2_2": "Click \"Create API Key\" and name it",
     "setupStep2_3": "Copy the key (visible for 10 minutes)",
-    "chatgptStep1": "Open ChatGPT → Settings → Custom Instructions",
-    "chatgptStep2": "Paste your context instructions with API key",
-    "chatgptStep3": "Start using Kagura memory tools",
     "replaceApiKey": "Replace YOUR_API_KEY with your API key from Step 1",
     "startSetupNow": "Start Setup Now",
     "hebbianLearning": "Hebbian Learning",
@@ -2258,6 +2255,28 @@
       "title": "MCP connection URL settings",
       "description": "Configure the AI client's endpoint, tools and workspace pinning.",
       "apiDescription": "Choose the endpoint and tools. The selected URL also updates the SDK examples and client configurations below."
+    },
+    "noSecret": "The URL holds no secret: you sign in inside the AI client.",
+    "clients": {
+      "label": "Steps for each client",
+      "guide": "{client} in the MCP client setup guide",
+      "newTab": " (opens in a new tab)",
+      "orUrl": "Or connect with the MCP URL:",
+      "claude": {
+        "step1": "In Claude.ai or Claude Desktop, open the connector settings and add a custom connector.",
+        "step2": "Enter the MCP URL as the MCP server address.",
+        "step3": "Connect and sign in with OAuth when asked. Claude registers itself, so no API key is needed."
+      },
+      "chatgpt": {
+        "step1": "In ChatGPT's settings, add a custom connector (MCP server).",
+        "step2": "Enter the MCP URL as the server URL and choose OAuth for authentication.",
+        "step3": "Sign in and approve access when prompted."
+      },
+      "muse": {
+        "step1": "In Muse, add a remote MCP server.",
+        "step2": "Enter the MCP URL as its address.",
+        "step3": "Sign in and approve access when prompted."
+      }
     }
   },
   "apiKeys": {
@@ -2795,7 +2814,7 @@
     "unsavedFieldUserFactMark": "user-fact mark",
     "userFactsLane": {
       "label": "User facts lane",
-      "description": "Each recall also returns up to two facts about the user that the search left out: memories of type fact and, where the deployment enables the user-fact mark, your own memories of any type that its judge model found to be about you. With the mark enabled, the text of this context's memories is sent to that model.",
+      "description": "Each recall also returns up to the context's row cap (two by default) of facts about the user that the search left out: memories of type fact and, where the deployment enables the user-fact mark, your own memories of any type that its judge model found to be about you. With the mark enabled, the text of this context's memories is sent to that model.",
       "markNotInPlan": "This workspace's current plan does not include the user-fact mark. The lane returns fact memories only, and no memory text is sent to the judge model.",
       "markLabel": "Judge this context's memories for the user-fact mark",
       "markDescription": "When checked, the text of this context's memories is sent to the deployment's judge model, and the lane also returns your own memories it found to be about you. When unchecked, no memory text is sent for the mark and the lane returns fact memories only. Marks already stored are kept.",

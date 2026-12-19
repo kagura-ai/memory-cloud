@@ -30,6 +30,7 @@ import { useTranslations } from "next-intl";
 import { ArrowRight, Check, ChevronDown, Copy } from "lucide-react";
 import { CopyIconButton } from "@/components/common/CopyIconButton";
 import { ChatGptAppLink } from "@/components/common/ChatGptAppLink";
+import { ClientConnectionSteps, MCP_CLIENTS_DOCS_URL } from "@/components/credentials/ClientConnectionSteps";
 import { PluginGuideLink } from "@/components/common/PluginGuideLink";
 import { Section } from "@/components/common/Section";
 import { Button } from "@/components/ui/button";
@@ -53,8 +54,6 @@ import {
 
 const TYPESCRIPT_SDK_URL = "https://github.com/kagura-ai/kagura-memory-typescript-sdk";
 const PYTHON_SDK_URL = "https://github.com/kagura-ai/kagura-memory-python-sdk";
-const MCP_CLIENTS_DOCS_URL =
-  "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md";
 
 export interface McpConnectionSettings {
   allTools: boolean;
@@ -159,6 +158,9 @@ export function McpConnectionCard({ variant = "full", title, description, settin
           </Button>
         </div>
 
+        {/* #3247: the same per-client steps the onboarding shows. */}
+        <ClientConnectionSteps className="mt-4" />
+
         <Collapsible className="mt-3">
           <CollapsibleTrigger asChild>
             <Button variant="ghost" className="group min-h-11 gap-2 px-0">
@@ -203,7 +205,7 @@ export function McpConnectionCard({ variant = "full", title, description, settin
             {t("links.mcpClients")}
             <ArrowRight aria-hidden="true" className="h-4 w-4" />
           </a>
-          <ChatGptAppLink />
+          {/* The ChatGPT app listing leads the steps' ChatGPT tab (#3247). */}
           <PluginGuideLink />
         </div>
       </section>

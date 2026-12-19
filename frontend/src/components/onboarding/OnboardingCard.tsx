@@ -30,12 +30,16 @@
  *    first.
  *  - MCP links (#2698) point at the connection card on the Integrations
  *    entry: clients register over OAuth, so a new user needs no API key.
+ *  - #3247: creating the context always ends on the connection screen for
+ *    that context (`?context=<id>` URL, per-client steps), a replay from
+ *    Getting started and a second workspace included; "do this later" moves
+ *    on, and the same steps stay on the Integrations connection card.
  */
 
 import Link from "next/link";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useAuth } from "@/contexts/AuthContext";
-import { advancePractice, claimPractice, endPracticeProgress, onboardingScope, practiceContextName, readIntro, readProgress, updateProgress, writeIntro, type IntroStage } from "./progress";
+import { advancePractice, claimPractice, endPracticeProgress, leaveConnectProgress, onboardingScope, practiceContextName, readIntro, readProgress, updateProgress, writeIntro, type IntroStage } from "./progress";
 import { ChatStep, MCP_CONNECTION_HREF, PreferencesStep } from "./IntroSteps";
 import { KaguraLogo } from "@/components/icons/KaguraLogo";
 import { ApiError } from "@/lib/api/base";
@@ -113,6 +117,18 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
     writeIntro(userId, next);
     setIntro(next);
   };
+  // #3247: the context this dialog just created; its connection screen comes
+  // next even when the chat screen was already seen (intro "done").
+  const [connectContextId, setConnectContextId] = useState<string | null>(null);
+  // Next and "do this later" leave the screen for good. The stored stage
+  // decides, not `intro`, which a replay forces to "done": a stored "chat" is
+  // this screen and is done now, while a stored "prefs" stays (a replay never
+  // showed the language screen).
+  const leaveConnect = () => {
+    setConnectContextId(null);
+    void leaveConnectProgress(scope);
+    if (readIntro(userId) === "chat") advanceIntro("done");
+  };
   // The sample copy follows the UI language until the user edits it (the
   // language can change on the first screen, #2701): state holds only the
   // edit, and the shown value falls back to the current translation. Never
@@ -177,6 +193,8 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
         }
         if (sample) {
           setContextId(sample.id);
+          // #3247: a reload before the connection screen was left shows it again.
+          if (saved.connect) setConnectContextId(sample.id);
           setStep(saved.step === "recall" ? "recall" : "memory");
         }
         const status = byokEnabled ? await checkOpenAIKeyStatus(currentWorkspaceId).catch(() => null) : null;
@@ -229,9 +247,10 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
       if (ctx.workspace_id !== currentWorkspaceId || !ctx.is_private || ctx.is_public || ctx.created_by !== userId) {
         setStep("recovery"); return;
       }
-      if (!await advancePractice(scope, claimed, { step: "memory", contextId: ctx.id })) { setStep("recovery"); return; }
+      if (!await advancePractice(scope, claimed, { step: "memory", contextId: ctx.id, connect: true })) { setStep("recovery"); return; }
       onCreated?.(ctx);
       setContextId(ctx.id);
+      setConnectContextId(ctx.id);
       setStep("memory");
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
@@ -331,6 +350,8 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
   if (!ready || !visible) return null;
 
   const stepIndex = step === "context" ? 1 : step === "memory" ? 2 : 3;
+  // A resumed first visit (intro "chat") shows it for the practice context.
+  const connectId = connectContextId ?? (intro === "chat" && step !== "context" ? contextId : null);
 
   return (
     <Dialog open={visible} onOpenChange={open => {
@@ -392,10 +413,12 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
               </Button>
             </AlertDescription>
           </Alert>
-        ) : intro === "chat" && step !== "context" ? (
+        ) : connectId ? (
           // Once the first context exists, which is where the AI saves, and
           // after the key notice: MCP writes need the same embedding key.
-          <ChatStep onNext={() => advanceIntro("done")} onGuide={() => advanceIntro("done")} />
+          // The link to the Integrations card leaves nothing done: its URL
+          // has no `?context=`, so this screen comes back on the next visit.
+          <ChatStep contextId={connectId} onNext={leaveConnect} onLater={leaveConnect} />
         ) : (
           <div className="space-y-4">
             {step !== "done" && (

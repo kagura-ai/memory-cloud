@@ -5870,6 +5870,25 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    the backfill again over every recorded issue, so a connector key another administrator
    rotated under the new code is marked then: rotate it again.
 
+### The user facts lane caps (#3245)
+
+1. **Migration** `f87_3245_lane_caps`: adds `context_search_configs.user_facts_lane_rows`
+   (`SMALLINT NULL`, CHECK `user_facts_lane_rows_range`, 1-20) and `user_facts_lane_chars`
+   (`INTEGER NULL`, CHECK `user_facts_lane_chars_range`, 500-20000). Nullable columns without a
+   default, no rewrite and no backfill: a brief `ACCESS EXCLUSIVE` lock on `context_search_configs`
+   only (the `ADD COLUMN`s and the `ADD CONSTRAINT ... NOT VALID`s), then each `VALIDATE` in its own
+   transaction under `SHARE UPDATE EXCLUSIVE`, which lets reads and writes go on. No other table is
+   locked.
+2. **Order.** Run the migration before starting the new code: every search-config read of the new
+   code selects the two columns and fails without them. The previous release never names them, so
+   it keeps working against the migrated schema.
+3. **No setting changes.** Every existing context reads both caps as unset, which is the lane as
+   before (two rows, no character cap), until its owner sets one with
+   `PUT /api/v1/contexts/{id}/search-config`.
+4. **Rollback.** The previous release ignores the columns: a context with a cap gets the lane of
+   two rows again. Keep the schema; `alembic downgrade f84_3166_audit_append_only` drops the CHECKs,
+   the columns and the stored caps with them.
+
 ## Audit trail retention — Issue #3166
 
 Retention of `audit_logs` and `workspace_operation_history`, a hold on their

@@ -831,3 +831,234 @@ def test_the_recall_passes_the_stored_setting(config, expected):
     assert (
         user_fact_mark_policy.stored_mark_setting(config) == user_fact_mark_policy.MARK_SETTING_OFF
     ) is expected
+
+
+# ------------------------------------------------- #3245: the lane's caps
+
+
+def _lane_row(summary: str, content: str | None = None) -> MemoryResponse:
+    return MemoryResponse(
+        memory_id=uuid4(),
+        summary=summary,
+        type="fact",
+        importance=0.5,
+        scope="working",
+        created_at=datetime(2026, 11, 1, tzinfo=UTC),
+        tags=[],
+        content=content,
+        content_truncated=True if content and len(content) >= 1_500 else None,
+        content_next_offset=1_500 if content and len(content) >= 1_500 else None,
+        context_summary=None,
+        client="test",
+        context=None,
+    )
+
+
+def test_without_a_character_cap_the_rows_are_returned_as_they_are():
+    from services.user_facts_lane import fit_lane_chars
+
+    rows = [_lane_row("a" * 300, "b" * 1_500) for _ in range(3)]
+    assert fit_lane_chars(rows, None) is rows
+
+
+def test_the_character_cap_takes_rows_in_rank_order_while_they_fit():
+    from services.user_facts_lane import fit_lane_chars
+
+    rows = [_lane_row("s" * 100, "c" * 200), _lane_row("s" * 100, "c" * 200)]
+    assert fit_lane_chars(rows, 600) == rows
+    assert fit_lane_chars(rows, 300) == rows[:1]
+    assert fit_lane_chars(rows, 400) == rows[:1] + [
+        rows[1].model_copy(
+            update={"content": None, "content_truncated": None, "content_next_offset": None}
+        )
+    ]
+
+
+def test_a_row_loses_its_content_before_a_row_is_dropped():
+    from services.user_facts_lane import fit_lane_chars
+
+    first = _lane_row("s" * 100, "c" * 1_500)
+    second = _lane_row("t" * 100, "d" * 300)
+    third = _lane_row("u" * 100)
+    out = fit_lane_chars([first, second, third], 500)
+    # first: 1,600 > 500, its summary fits (100); second: 400 fits (500);
+    # third: 100 more does not fit and it has no content to give up.
+    assert [r.memory_id for r in out] == [first.memory_id, second.memory_id]
+    assert out[0].content is None
+    assert out[0].content_truncated is None and out[0].content_next_offset is None
+    assert out[0].summary == first.summary
+    assert out[1] is second
+    assert sum(len(r.summary) + len(r.content or "") for r in out) <= 500
+
+
+def test_the_list_stops_at_a_summary_that_does_not_fit():
+    from services.user_facts_lane import fit_lane_chars
+
+    rows = [_lane_row("s" * 400), _lane_row("t" * 200), _lane_row("u" * 50)]
+    # The second row's summary passes the cap: the list stops there, the
+    # shorter third row is not taken past it.
+    assert fit_lane_chars(rows, 500) == rows[:1]
+
+
+def test_the_pool_follows_the_row_cap():
+    from services.user_facts_lane import USER_FACTS_POOL_MARGIN, pool_size
+
+    assert pool_size(main_facts=1, page_rows=3, mark_active=False) == (
+        USER_FACTS_ROWS + 1 + USER_FACTS_POOL_MARGIN
+    )
+    assert pool_size(main_facts=1, page_rows=3, mark_active=False, rows=5) == (
+        5 + 1 + USER_FACTS_POOL_MARGIN
+    )
+
+
+async def _capped_search(*, rows, chars, facts: int, content: str = "body", stamp=True, full=1):
+    """``_search`` over ``facts`` fact rows with the given caps; returns the
+    rows, the search kwargs and the stamped ids."""
+    memories = []
+    for i in range(facts):
+        memory = _lane_memory()
+        memory.summary = f"The user fact number {i}"
+        memory.content = content
+        memories.append(memory)
+    hits = [{"id": m.id, "score": 0.9 - 0.01 * i} for i, m in enumerate(memories)]
+    search = AsyncMock(return_value=hits)
+
+    class _Service:
+        search_service = SimpleNamespace(hybrid_search=search)
+
+        def __init__(self, db=None):
+            self.db = db
+
+        async def _recall_hydrate_memories(self, *args, **kwargs):
+            return {m.id: m for m in memories}
+
+        async def _apply_supersede_shadowing(self, *args, **kwargs):
+            return {}, {}
+
+        async def _apply_supersede_fold(self, *args, **kwargs):
+            return None
+
+        async def _recall_trusted_context_ids(self, ids):
+            return set(ids)
+
+    lane_db = MagicMock()
+    lane_db.commit = AsyncMock()
+    lane_db.rollback = AsyncMock()
+
+    class _Session:
+        async def __aenter__(self):
+            return lane_db
+
+        async def __aexit__(self, *exc):
+            return False
+
+    async def binding(_db, _hits, found, *, user_id):
+        return found
+
+    stamped: list = []
+
+    class _Repo:
+        def __init__(self, db):
+            pass
+
+        async def stamp_delivery(self, ids):
+            stamped.extend(ids)
+
+    with (
+        patch.object(user_facts_lane, "isolated_session", return_value=_Session()),
+        patch("services.user_fact_mark.mark_enabled", return_value=False),
+        patch.object(user_facts_lane, "_binding_filter", binding),
+        patch.object(user_facts_lane, "MemoryRepository", _Repo),
+    ):
+        out = await user_facts_lane._search(
+            _Service(MagicMock()),
+            exclude=set(),
+            main_facts=0,
+            page_rows=0,
+            request=RecallRequest(query="q", full=full, k=5),
+            user_id="u-1",
+            context_id=uuid4(),
+            workspace_id=uuid4(),
+            is_shared_context_read=False,
+            content_trusted_only=True,
+            stamp_delivery=stamp,
+            rows=rows,
+            chars=chars,
+        )
+    return out, search.await_args.kwargs, stamped
+
+
+@pytest.mark.asyncio
+async def test_without_caps_the_lane_returns_two_of_six():
+    out, kwargs, stamped = await _capped_search(rows=None, chars=None, facts=6)
+    assert len(out) == USER_FACTS_ROWS == 2
+    assert kwargs["k"] == 2 + 0 + 10
+    assert stamped == [r.memory_id for r in out]
+
+
+@pytest.mark.asyncio
+async def test_a_row_cap_of_five_returns_five_of_six():
+    out, kwargs, stamped = await _capped_search(rows=5, chars=None, facts=6)
+    assert [r.summary for r in out] == [f"The user fact number {i}" for i in range(5)]
+    assert kwargs["k"] == 5 + 0 + 10
+    assert len(stamped) == 5
+
+
+@pytest.mark.asyncio
+async def test_the_character_cap_and_the_stamp_follow_what_is_shipped():
+    # Each row: 23 characters of summary and 1,000 of content.
+    out, _kwargs, stamped = await _capped_search(rows=5, chars=1_100, facts=6, content="x" * 1_000)
+    assert [r.content is not None for r in out] == [True, False, False, False]
+    assert sum(len(r.summary) + len(r.content or "") for r in out) <= 1_100
+    # Only the row shipped with content is stamped.
+    assert stamped == [out[0].memory_id]
+
+
+def test_the_recall_passes_the_stored_caps():
+    """``MemoryService.recall`` hands the lane the caps of the search config it
+    loaded at its start: ``rows=caps.rows`` and ``chars=caps.chars`` with
+    ``caps = stored_lane_caps(search_config)``."""
+    source = (SRC / "services" / "memory_service.py").read_text()
+    tree = ast.parse(source)
+    closure = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "with_user_facts"
+    )
+    (call,) = [
+        node
+        for node in ast.walk(closure)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "attach_user_facts"
+    ]
+    keywords = {kw.arg: ast.unparse(kw.value) for kw in call.keywords}
+    assert keywords["rows"] == "caps.rows"
+    assert keywords["chars"] == "caps.chars"
+    (assign,) = [
+        node
+        for node in ast.walk(closure)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "caps" for t in node.targets)
+    ]
+    assert ast.unparse(assign.value) == "stored_lane_caps(search_config)"
+
+
+@pytest.mark.asyncio
+async def test_attach_passes_the_caps_through():
+    search = AsyncMock(return_value=[])
+    with patch.object(user_facts_lane, "_search", search):
+        await attach_user_facts(
+            _service(),
+            _response(),
+            request=RecallRequest(query="q"),
+            user_id="u-1",
+            context_id=uuid4(),
+            workspace_id=uuid4(),
+            is_shared_context_read=False,
+            content_trusted_only=True,
+            rows=7,
+            chars=3_000,
+        )
+    assert search.await_args.kwargs["rows"] == 7
+    assert search.await_args.kwargs["chars"] == 3_000

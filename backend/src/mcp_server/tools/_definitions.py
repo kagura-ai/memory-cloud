@@ -1247,7 +1247,7 @@ Returns: {status, message, context_id, config: {semantic_weight, bm25_weight, fe
                     },
                     "user_facts_lane": {
                         "type": "boolean",
-                        "description": "User facts lane (default false): recall also returns, under user_facts, up to two memories about the user not in results: 'fact' rows and, where the deployment enables the mark, the caller's own rows of any type its judge model found to be about the user (their text is sent to it; then context owner or workspace owner/admin only). Not with a type filter or order='date'.",
+                        "description": "User facts lane (default false): recall also returns, under user_facts, a few memories about the user not in results: 'fact' rows and, where the deployment enables the mark, the caller's own rows of any type its judge model found to be about the user (their text is sent to it; then context owner or workspace owner/admin only). Not with a type filter or order='date'.",
                     },
                     "user_fact_mark": {
                         "type": "string",

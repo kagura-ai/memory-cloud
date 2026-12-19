@@ -30,6 +30,7 @@ from services.permission_service import (
     check_content_chunks_change,
     check_user_facts_lane_change,
     gate_content_chunks_change,
+    gate_lane_settings_change,
     gate_user_fact_mark_change,
     gate_user_facts_lane_change,
     log_user_fact_mark_change,
@@ -295,7 +296,10 @@ async def update_context_search_config(
     rule (#3068): the lane switch then sends the context's memory text to the
     judge model. Changing ``user_fact_mark`` (#3095) takes the context owner
     or a workspace owner/admin in every deployment state (403 ``AUTH-101``
-    for an editor). Sending the stored value is not a change and is allowed.
+    for an editor). So does changing ``user_facts_lane_rows`` or
+    ``user_facts_lane_chars`` (#3245, reason ``lane_settings_owner_only``); an
+    explicit null clears a cap. Sending the stored value is not a change and
+    is allowed.
 
     Args:
         context_id: Context UUID
@@ -363,6 +367,11 @@ async def update_context_search_config(
             context_id,
             update_data,
             current=stored_mark_setting(current),
+        )
+        # #3245: changing a lane cap takes the context owner. Before the chunk
+        # gate for the same reason: it takes no lock.
+        update_data = await gate_lane_settings_change(
+            perm_service, user_id, context_id, update_data, current=current
         )
         # Fail closed: a missing row is the default (off), so the gate always
         # runs before any write path is reached.
@@ -436,6 +445,7 @@ async def reset_context_search_config(
       is on and the lane is on, that is a change and takes the context owner
       or a workspace owner/admin (#3068)
     - user_fact_mark: kept as stored (#3095)
+    - user_facts_lane_rows / user_facts_lane_chars: kept as stored (#3245)
 
     Args:
         context_id: Context UUID
