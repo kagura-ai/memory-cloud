@@ -128,6 +128,7 @@ from services.write_provenance import (
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import QuotaExceededError
 from utils.logger import get_logger
+from utils.user_facts_arm import USER_FACTS_TYPE
 
 logger = get_logger(__name__)
 
@@ -1506,12 +1507,13 @@ class _Executor:
             )
         text_changed = False
         changed: set[str] = set()
-        if item.values:
+        values = await self._lane_restored_values(item)
+        if values:
             before = versioned_snapshot(memory)
-            for name, value in item.values.items():
+            for name, value in values.items():
                 setattr(memory, name, value)
             memory.updated_at = now  # a restore of values is an edit
-            changed = {name for name in item.values if before[name] != getattr(memory, name)}
+            changed = {name for name in values if before[name] != getattr(memory, name)}
             text_changed = bool(changed & _TEXT_FIELDS)
             record_edit(
                 self.db,
@@ -1540,6 +1542,29 @@ class _Executor:
         elif changed:
             await self._queue_payload_sync(memory, changed)
         self.summary["updated_restored"] += 1
+
+    async def _lane_restored_values(self, item: PlanItem) -> dict[str, Any]:
+        """``item.values``, with the ledger kept consistent when they put
+        ``fact`` back (#3245, ``lane_picks.resume_declined_pick``): the
+        session's retype had declined a Sleep pick, so the row is that pick
+        again, or, where the context is no longer private, the type the pick
+        replaced. Only while the deployment switch is on: with it off no
+        statement is added and the row keeps the restored ``fact``."""
+        values = dict(item.values or {})
+        restored = values.get("type")
+        if not (isinstance(restored, str) and restored.strip().lower() == USER_FACTS_TYPE):
+            return values
+        from services import lane_picks
+        from services.sleep_jobs_policy import jobs_enabled
+
+        if not jobs_enabled():
+            return values
+        prior = await lane_picks.resume_declined_pick(
+            self.db, memory_id=item.memory_id, context_id=self.scope.context_id
+        )
+        if prior is not None:
+            values["type"] = prior
+        return values
 
     async def _queue_payload_sync(self, memory: Any, changed: set[str]) -> None:
         """Queue the restored fields' payload patch for ``finish`` (after the commit).

@@ -721,6 +721,66 @@ async def mark(
     return _rowcount(result)
 
 
+async def resume_declined_pick(
+    db: AsyncSession, *, memory_id: UUID, context_id: UUID
+) -> str | None:
+    """A session rollback is about to put ``fact`` back on ``memory_id``.
+
+    When the row's ledger says the person declined Sleep's pick by retyping
+    it (``declined`` via ``edit``, with a ``prior_type``), that retype is
+    what the rollback undoes, so the row goes back to what it was before
+    the session: Sleep's pick. In a context still private to its creator
+    (:func:`sleep_jobs_policy.lane_private`; the rollback holds the
+    workspace row, as every change that leaves private does) the ledger row
+    is ``picked`` again, Sleep-managed (evicted over the cap, withdrawn when
+    the context leaves private, reverted by the revert route); ``None``:
+    write ``fact``. Otherwise the pick would have been withdrawn when the
+    context left private: the ledger row becomes ``withdrawn`` and the
+    caller writes the returned ``prior_type`` instead of ``fact``.
+
+    For any other row (no ledger row, or one in another state) nothing is
+    written and ``None`` comes back. One locked read of the ledger row, and
+    the context read and one UPDATE only for such a row.
+    """
+    from models.auth import Context
+    from services.sleep_jobs_policy import lane_private
+
+    row = (
+        await db.execute(
+            select(SleepLaneDecision.id, SleepLaneDecision.prior_type)
+            .where(
+                SleepLaneDecision.memory_id == memory_id,
+                SleepLaneDecision.context_id == context_id,
+                SleepLaneDecision.state == STATE_DECLINED,
+                SleepLaneDecision.answered_via == "edit",
+                SleepLaneDecision.prior_type.is_not(None),
+            )
+            .with_for_update()
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    context = await db.get(Context, context_id)
+    if context is not None and context.deleted_at is None and await lane_private(db, context):
+        await db.execute(
+            update(SleepLaneDecision)
+            .where(SleepLaneDecision.id == row.id, SleepLaneDecision.state == STATE_DECLINED)
+            .values(
+                state=STATE_PICKED,
+                answered_via=None,
+                answered_at=None,
+                answered_by=None,
+                answered_agent_id=None,
+                answered_session_id=None,
+                updated_at=utcnow(),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        return None
+    await mark(db, [row.id], STATE_WITHDRAWN, only_from=(STATE_DECLINED,))
+    return str(row.prior_type)
+
+
 async def managed_prior_types(db: AsyncSession, memory_ids: Sequence[UUID]) -> dict[UUID, str]:
     """``memory_id -> prior_type`` for the Sleep-managed rows among ``memory_ids``.
 

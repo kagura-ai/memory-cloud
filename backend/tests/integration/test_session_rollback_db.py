@@ -2187,3 +2187,60 @@ async def test_a_running_lane_pass_does_not_hold_up_a_rollback_or_an_edit(
     finally:
         await run.rollback()
         await run.close()
+
+
+@pytest.mark.parametrize("private", [True, False])
+async def test_rolling_back_the_retype_that_declined_a_pick(
+    world: World, monkeypatch: pytest.MonkeyPatch, private: bool
+) -> None:
+    """Sleep picked the row (note -> fact); the session retyped it back to
+    note and the next pass recorded that as the person's no (``declined``
+    via ``edit``). Rolling the session back makes the row Sleep's pick
+    again: in a private context ``fact`` with the ledger ``picked`` (so the
+    cap, the revert route and a later share take it back); in a context
+    shared since, the pick would have been withdrawn, so the row keeps the
+    type the pick replaced and the ledger says ``withdrawn``."""
+    from config.settings import get_settings
+    from models.auth import Context
+    from models.sleep import SleepLaneDecision
+    from services import lane_picks
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="note", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    await w.session.commit()
+    await w.update(target, owner, "L6", type="note")
+    decision = await w.session.scalar(
+        select(SleepLaneDecision.id).where(SleepLaneDecision.memory_id == target)
+    )
+    assert decision is not None
+    await lane_picks.mark(
+        w.session,
+        [decision],
+        lane_picks.STATE_DECLINED,
+        answered_via="edit",
+        only_from=lane_picks.MANAGED_STATES,
+    )
+    if not private:
+        context = await w.session.get(Context, w.context_id)
+        assert context is not None
+        context.is_private = False
+    await w.session.commit()
+
+    result = await _rollback(w, "L6", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert result.summary["skipped_items"] == []
+    ledger = (
+        await w.session.execute(
+            select(SleepLaneDecision.state, SleepLaneDecision.answered_via).where(
+                SleepLaneDecision.id == decision
+            )
+        )
+    ).one()
+    if private:
+        assert (await w.row(target))["type"] == "fact"
+        assert tuple(ledger) == ("picked", None)
+    else:
+        assert (await w.row(target))["type"] == "note"
+        assert ledger.state == "withdrawn"
