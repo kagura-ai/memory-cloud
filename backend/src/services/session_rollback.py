@@ -1551,10 +1551,11 @@ class _Executor:
     async def _lane_restored_values(self, item: PlanItem) -> tuple[dict[str, Any], bool]:
         """``item.values``, with the ledger kept consistent when they put
         ``fact`` back (#3245, ``lane_picks.resume_declined_pick``), and
-        whether the restore made a declined pick Sleep's pick again (its
-        revision is marked then). Only when the session holds the very
-        retype that declined Sleep's pick: the row is that pick again, or,
-        where the context is no longer private, the type the pick replaced.
+        whether the ``fact`` restored is Sleep's pick (its revision is
+        marked then). Only when the session holds the very retype that
+        declined Sleep's pick, recorded as declined or not yet: the row is
+        that pick again, or, where the context is no longer private or a
+        binding's type filter crosses the pick, the type the pick replaced.
         A ``fact`` the person typed themself after declining is restored as
         ``fact`` with the ledger left alone. Only while the deployment
         switch is on: with it off no statement is added and the row keeps

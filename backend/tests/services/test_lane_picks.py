@@ -229,6 +229,30 @@ def _rev(rev_id: int, writer: str, prior: dict):
             "event",
             4,
         ),
+        # A rollback of a retype the ledger had not recorded yet (still
+        # ``picked``) restores Sleep's fact, marked: the later retype is the
+        # one that declines the pick ...
+        (
+            [
+                _rev(1, "sleep", {"type": "preference"}),
+                _rev(2, "api", {"type": "fact"}),
+                _rev(3, "rollback", {"type": "note", "lane_resume": True}),
+                _rev(4, "api", {"type": "fact"}),
+            ],
+            "note",
+            4,
+        ),
+        # ... unmarked, the earlier retype would still count as the decline.
+        (
+            [
+                _rev(1, "sleep", {"type": "preference"}),
+                _rev(2, "api", {"type": "fact"}),
+                _rev(3, "rollback", {"type": "note"}),
+                _rev(4, "api", {"type": "fact"}),
+            ],
+            "note",
+            2,
+        ),
         # Sleep's put-back is no pick; nothing declined the last pick.
         ([_rev(1, "sleep", {"type": "fact"})], "preference", None),
         ([_rev(1, "sleep", {"type": "preference"})], "fact", None),

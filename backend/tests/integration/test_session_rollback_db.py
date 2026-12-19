@@ -2363,3 +2363,60 @@ async def test_a_resumed_pick_declined_again_resumes_again(
     await w.session.commit()
     assert (await w.row(target))["type"] == "fact"
     assert await _ledger_state(w, decision) == ("picked", None)
+
+
+async def _last_revision_prior(world: World, memory_id: uuid.UUID) -> dict[str, Any]:
+    return (
+        await world.session.execute(
+            select(MemoryRevision.prior)
+            .where(MemoryRevision.memory_id == memory_id)
+            .order_by(MemoryRevision.version.desc())
+            .limit(1)
+        )
+    ).scalar_one()
+
+
+@pytest.mark.parametrize("private", [True, False])
+async def test_a_rollback_before_the_decline_was_recorded_keeps_the_pick_sleeps(
+    world: World, monkeypatch: pytest.MonkeyPatch, private: bool
+) -> None:
+    """Sleep picked the row (preference -> fact); the person retyped it to
+    note in S1 and rolled S1 back before any pass recorded the retype (the
+    ledger still ``picked``): the restored ``fact`` is Sleep's pick and its
+    revision says so. The person retypes it again in S3 (declined this time,
+    by the next pass or, in a context shared meanwhile, by the withdrawal);
+    rolling S3 back resumes the pick (private) or writes the old type with
+    the ledger ``withdrawn`` (shared). The unmarked restore used to hide the
+    S3 retype: the row stayed ``fact`` with the ledger ``declined``, a Sleep
+    judgement nothing managed any more."""
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    await w.session.commit()
+    await w.update(target, owner, "L9a", type="note")
+    await w.session.commit()
+
+    await _rollback(w, "L9a", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert (await w.row(target))["type"] == "fact"
+    assert (await _last_revision_prior(w, target)).get("lane_resume") is True
+
+    await w.update(target, owner, "L9b", type="note")
+    decision = await _decline(w, target)
+    if not private:
+        context = await w.session.get(Context, w.context_id)
+        assert context is not None
+        context.is_private = False
+    await w.session.commit()
+
+    await _rollback(w, "L9b", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    if private:
+        assert (await w.row(target))["type"] == "fact"
+        assert await _ledger_state(w, decision) == ("picked", None)
+    else:
+        assert (await w.row(target))["type"] == "preference"
+        assert (await _ledger_state(w, decision))[0] == "withdrawn"

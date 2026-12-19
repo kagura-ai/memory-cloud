@@ -884,21 +884,26 @@ async def resume_declined_pick(
 ) -> ResumedPick | None:
     """A session rollback is about to put ``fact`` back on ``memory_id``.
 
-    Only when the row's ledger says the person declined Sleep's pick by
-    retyping it (``declined`` via ``edit``, with a ``prior_type``) and the
-    retype that declined it (:func:`declining_retype`) is one of the
-    session's events (``session_event_ids``): the rollback undoes that very
-    retype, so the row goes back to what it was before the session, Sleep's
-    pick. In a context still private to its creator
-    (:func:`sleep_jobs_policy.lane_private`; the rollback holds the
-    workspace row, as every change that leaves private does) the ledger row
-    is ``picked`` again, Sleep-managed (evicted over the cap, withdrawn when
-    the context leaves private, reverted by the revert route), and the
-    caller writes ``fact`` and marks its restore revision
-    (:data:`PRIOR_LANE_RESUME_KEY`). Otherwise the pick would have been
-    withdrawn when the context left private: the ledger row becomes
-    ``withdrawn`` and the caller writes the pick's old type instead of
-    ``fact``.
+    Only when the row has a ledger row with a ``prior_type`` that is either
+    ``declined`` via ``edit`` (a pass, or a withdrawal, recorded the person's
+    retype as their no) or still Sleep-managed (:func:`sleep_managed`: the
+    retype has not been recorded yet), and the retype that declined Sleep's
+    latest pick (:func:`declining_retype`) is one of the session's events
+    (``session_event_ids``): the rollback undoes that very retype, so the
+    row goes back to what it was before the session, Sleep's pick. Where
+    that pick may stand (the context is still private to its creator,
+    :func:`sleep_jobs_policy.lane_private`, the rollback holding the
+    workspace row as every change that leaves private does; and no binding's
+    type filter answers differently for the pick's old type and ``fact``,
+    :func:`binding_conflict`), the ledger row is ``picked`` (a declined one
+    again; a managed one stays as it is), Sleep-managed (evicted over the
+    cap, withdrawn when the context leaves private or a binding crosses it,
+    reverted by the revert route), and the caller writes ``fact`` and marks
+    its restore revision (:data:`PRIOR_LANE_RESUME_KEY`), so a later retype
+    away from it declines that pick. Otherwise the pick would have been
+    withdrawn (when the context left private, or the binding was written):
+    the ledger row becomes ``withdrawn`` and the caller writes the pick's
+    old type instead of ``fact``.
 
     In every other case (no such ledger row; the ``fact`` the session
     replaced was one the person typed themself after declining, or the
@@ -906,8 +911,9 @@ async def resume_declined_pick(
     and ``None`` comes back: the rollback writes what the session's prior
     says. The caller holds the memory row (``lane_picks``' lock order). One
     locked read of the ledger row; for such a row the row's type revisions,
-    and when the session holds the declining retype the context read and
-    one UPDATE.
+    and when the session holds the declining retype the context, its share
+    keys and its bindings' type filters, and for a declined row or one
+    that may not stand one UPDATE.
     """
     from models.auth import Context
     from models.memory import MemoryRevision
@@ -915,13 +921,18 @@ async def resume_declined_pick(
 
     row = (
         await db.execute(
-            select(SleepLaneDecision.id, SleepLaneDecision.prior_type)
+            select(SleepLaneDecision.id, SleepLaneDecision.state, SleepLaneDecision.prior_type)
             .where(
                 SleepLaneDecision.memory_id == memory_id,
                 SleepLaneDecision.context_id == context_id,
-                SleepLaneDecision.state == STATE_DECLINED,
-                SleepLaneDecision.answered_via == "edit",
                 SleepLaneDecision.prior_type.is_not(None),
+                or_(
+                    and_(
+                        SleepLaneDecision.state == STATE_DECLINED,
+                        SleepLaneDecision.answered_via == "edit",
+                    ),
+                    sleep_managed(),
+                ),
             )
             .with_for_update()
         )
@@ -942,23 +953,33 @@ async def resume_declined_pick(
     if declining is None or declining not in set(session_event_ids):
         return None
     context = await db.get(Context, context_id)
-    if context is not None and context.deleted_at is None and await lane_private(db, context):
-        await db.execute(
-            update(SleepLaneDecision)
-            .where(SleepLaneDecision.id == row.id, SleepLaneDecision.state == STATE_DECLINED)
-            .values(
-                state=STATE_PICKED,
-                answered_via=None,
-                answered_at=None,
-                answered_by=None,
-                answered_agent_id=None,
-                answered_session_id=None,
-                updated_at=utcnow(),
+    may_stand = (
+        context is not None and context.deleted_at is None and await lane_private(db, context)
+    )
+    declined = row.state == STATE_DECLINED
+    if may_stand:
+        if declined:
+            await db.execute(
+                update(SleepLaneDecision)
+                .where(SleepLaneDecision.id == row.id, SleepLaneDecision.state == STATE_DECLINED)
+                .values(
+                    state=STATE_PICKED,
+                    answered_via=None,
+                    answered_at=None,
+                    answered_by=None,
+                    answered_agent_id=None,
+                    answered_session_id=None,
+                    updated_at=utcnow(),
+                )
+                .execution_options(synchronize_session=False)
             )
-            .execution_options(synchronize_session=False)
-        )
         return ResumedPick(None)
-    await mark(db, [row.id], STATE_WITHDRAWN, only_from=(STATE_DECLINED,))
+    await mark(
+        db,
+        [row.id],
+        STATE_WITHDRAWN,
+        only_from=(STATE_DECLINED,) if declined else MANAGED_STATES,
+    )
     return ResumedPick(str(row.prior_type))
 
 
