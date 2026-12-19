@@ -17,18 +17,24 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from alembic.script import ScriptDirectory
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from tests.integration.test_alembic_migrations import (
     _downgrade_to,
+    _get_alembic_config,
     _reset_alembic_state,
     _sync_engine,
     _upgrade_to,
 )
 
 REVISION = "f90_3245_topic_bundles"
-BEFORE = "f88_3245_sleep_job_switches"
+# The revision f90 sits on, read from the script: the test does not depend on
+# f90 coming straight after f88 (a sibling revision may go in between).
+_PARENT = ScriptDirectory.from_config(_get_alembic_config()).get_revision(REVISION)
+assert _PARENT is not None and isinstance(_PARENT.down_revision, str)
+BEFORE: str = _PARENT.down_revision
 ACTOR = "f90-migration-test"
 
 _TABLES = (
