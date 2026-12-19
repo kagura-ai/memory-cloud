@@ -8,7 +8,11 @@
  * renders `TurnstileWidget` only with a key, so a deployment without
  * Turnstile shows and sends exactly what it did before.
  *
- * Read only while `enabled`, once per page load (module-cached).
+ * Read only while `enabled`, once per page load (module-cached). A form that
+ * is refused for a missing token while it knows no key (the read failed, or
+ * had not answered when it was submitted) calls `refreshTurnstileSiteKey`:
+ * the config is read again and every mounted form gets the key, so the
+ * widget appears and the retry can work.
  */
 
 import { useEffect, useState } from "react";
@@ -16,6 +20,7 @@ import { getAuthConfig } from "@/lib/auth/auth";
 
 let cache: string | null | undefined;
 let inflight: Promise<string | null> | null = null;
+const listeners = new Set<(siteKey: string | null) => void>();
 
 function readSiteKey(): Promise<string | null> {
   if (!inflight) {
@@ -44,16 +49,29 @@ export function useTurnstileSiteKey(enabled = true): string | null {
     void readSiteKey().then((value) => {
       if (alive) setSiteKey(value);
     });
+    listeners.add(setSiteKey);
     return () => {
       alive = false;
+      listeners.delete(setSiteKey);
     };
   }, [enabled]);
 
   return siteKey;
 }
 
+/** Read `/auth/config` again and hand the key to every mounted form. */
+export function refreshTurnstileSiteKey(): Promise<string | null> {
+  cache = undefined;
+  inflight = null;
+  return readSiteKey().then((value) => {
+    listeners.forEach((listener) => listener(value));
+    return value;
+  });
+}
+
 /** Test hook: forget the cached read. */
 export function __resetTurnstileSiteKey(): void {
   cache = undefined;
   inflight = null;
+  listeners.clear();
 }

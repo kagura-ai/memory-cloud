@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { getAuthConfig } = vi.hoisted(() => ({ getAuthConfig: vi.fn() }));
@@ -6,6 +6,7 @@ vi.mock("@/lib/auth/auth", () => ({ getAuthConfig }));
 
 import {
   __resetTurnstileSiteKey,
+  refreshTurnstileSiteKey,
   useTurnstileSiteKey,
 } from "./useTurnstileSiteKey";
 
@@ -80,5 +81,57 @@ describe("useTurnstileSiteKey (#3243)", () => {
     });
     const third = renderHook(() => useTurnstileSiteKey());
     await waitFor(() => expect(third.result.current).toBe(SITE_KEY));
+  });
+
+  it("refresh reads again and gives the key to every mounted form", async () => {
+    getAuthConfig.mockRejectedValueOnce(new Error("down"));
+    const first = renderHook(() => useTurnstileSiteKey());
+    const second = renderHook(() => useTurnstileSiteKey());
+    const idle = renderHook(() => useTurnstileSiteKey(false));
+    await waitFor(() => expect(getAuthConfig).toHaveBeenCalledTimes(1));
+    expect(first.result.current).toBeNull();
+
+    getAuthConfig.mockResolvedValueOnce({
+      ...CONFIG,
+      turnstile_site_key: SITE_KEY,
+    });
+    await act(async () => {
+      expect(await refreshTurnstileSiteKey()).toBe(SITE_KEY);
+    });
+
+    expect(first.result.current).toBe(SITE_KEY);
+    expect(second.result.current).toBe(SITE_KEY);
+    // A form that is not reading (closed) is left alone.
+    expect(idle.result.current).toBeNull();
+    expect(getAuthConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it("refresh replaces a cached 'off' and survives a failed read", async () => {
+    getAuthConfig.mockResolvedValueOnce(CONFIG);
+    const form = renderHook(() => useTurnstileSiteKey());
+    await waitFor(() => expect(getAuthConfig).toHaveBeenCalledTimes(1));
+
+    getAuthConfig.mockRejectedValueOnce(new Error("down"));
+    await act(async () => {
+      expect(await refreshTurnstileSiteKey()).toBeNull();
+    });
+    expect(form.result.current).toBeNull();
+
+    getAuthConfig.mockResolvedValueOnce({
+      ...CONFIG,
+      turnstile_site_key: SITE_KEY,
+    });
+    await act(async () => {
+      await refreshTurnstileSiteKey();
+    });
+    expect(form.result.current).toBe(SITE_KEY);
+
+    form.unmount();
+    getAuthConfig.mockResolvedValueOnce(CONFIG);
+    await act(async () => {
+      await refreshTurnstileSiteKey();
+    });
+    // An unmounted form is no longer told.
+    expect(form.result.current).toBe(SITE_KEY);
   });
 });

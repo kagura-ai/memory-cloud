@@ -61,20 +61,26 @@ declare global {
 
 let scriptLoad: Promise<void> | null = null;
 
-/** Add the Turnstile script once; a failed load is retried by the next mount. */
+/**
+ * Add the Turnstile script once; a failed load is retried by the next mount.
+ * A script that loads without defining `window.turnstile` (a content blocker
+ * answering with an empty stub fires `onload`, not `onerror`) is a failed
+ * load too.
+ */
 function loadTurnstileScript(): Promise<void> {
   if (window.turnstile) return Promise.resolve();
   if (!scriptLoad) {
     scriptLoad = new Promise<void>((resolve, reject) => {
       const script = document.createElement("script");
-      script.src = TURNSTILE_SCRIPT_SRC;
-      script.async = true;
-      script.onload = () => resolve();
-      script.onerror = () => {
+      const failed = () => {
         scriptLoad = null;
         script.remove();
         reject(new Error("Turnstile script failed to load"));
       };
+      script.src = TURNSTILE_SCRIPT_SRC;
+      script.async = true;
+      script.onload = () => (window.turnstile ? resolve() : failed());
+      script.onerror = failed;
       document.head.appendChild(script);
     });
   }

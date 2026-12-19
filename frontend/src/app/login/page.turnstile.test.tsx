@@ -123,6 +123,43 @@ describe("/login without a site key", () => {
     fireEvent.click(signInButton());
 
     expect(await screen.findByText("invalidCredentials")).toBeTruthy();
+    expect(mockGetAuthConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads the config again when a sign-in is refused for a missing token", async () => {
+    // The first read fails: the fallback config has no site key.
+    mockGetAuthConfig.mockRejectedValueOnce(new Error("down"));
+    mockGetAuthConfig.mockResolvedValue({
+      ...CONFIG,
+      turnstile_site_key: SITE_KEY,
+    });
+    mockLogin.mockRejectedValueOnce(new FakeApiError(403, "AUTH-314"));
+    mockLogin.mockResolvedValue({ success: true, mfa_required: false });
+    await fillForm();
+    expect(screen.queryByTestId("turnstile-widget")).toBeNull();
+    fireEvent.click(signInButton());
+
+    expect(await screen.findByText("verificationFailed")).toBeTruthy();
+    // The widget appears, the button waits for it, and the retry has a token.
+    const widget = await screen.findByTestId("turnstile-widget");
+    expect(mockGetAuthConfig).toHaveBeenCalledTimes(2);
+    expect(signInButton()).toBeDisabled();
+    fireEvent.click(widget);
+    fireEvent.click(signInButton());
+    await waitFor(() => expect(mockLogin).toHaveBeenCalledTimes(2));
+    expect(mockLogin.mock.calls[1][4]).toBe("token-1");
+  });
+
+  it("stays as it is when that second read fails too", async () => {
+    mockGetAuthConfig.mockRejectedValue(new Error("down"));
+    mockLogin.mockRejectedValue(new FakeApiError(403, "AUTH-314"));
+    await fillForm();
+    fireEvent.click(signInButton());
+
+    expect(await screen.findByText("verificationFailed")).toBeTruthy();
+    await waitFor(() => expect(mockGetAuthConfig).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId("turnstile-widget")).toBeNull();
+    expect(signInButton()).toBeEnabled();
   });
 });
 
@@ -188,6 +225,8 @@ describe("/login with a site key", () => {
     expect(await screen.findByText("verificationFailed")).toBeTruthy();
     expect(screen.queryByText("invalidCredentials")).toBeNull();
     expect(turnstileSpy.resets).toBe(1);
+    // The key is known: the config is not read again.
+    expect(mockGetAuthConfig).toHaveBeenCalledTimes(1);
   });
 
   it("resets when the sign-in stops at the second step", async () => {

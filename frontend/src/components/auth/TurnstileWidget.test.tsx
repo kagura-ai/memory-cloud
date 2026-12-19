@@ -259,4 +259,31 @@ describe("TurnstileWidget", () => {
     );
     expect(added).toHaveLength(2);
   });
+
+  it("says so when the script loads without the API (a blocker's stub), and tries again", async () => {
+    const onToken = vi.fn();
+    const { unmount } = render(
+      <TurnstileWidget siteKey={SITE_KEY} action="login" onToken={onToken} />,
+    );
+    // `onload` fires, but nothing defined `window.turnstile`.
+    await act(async () => {
+      added[0].onload?.(new Event("load"));
+    });
+
+    expect(screen.getByRole("alert").textContent).toBe("loadFailed");
+    expect(api.render).not.toHaveBeenCalled();
+    expect(onToken).not.toHaveBeenCalledWith(expect.any(String));
+
+    unmount();
+    render(
+      <TurnstileWidget siteKey={SITE_KEY} action="login" onToken={onToken} />,
+    );
+    expect(added).toHaveLength(2);
+    await act(async () => {
+      window.turnstile = api;
+      added[1].onload?.(new Event("load"));
+    });
+    expect(api.render).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

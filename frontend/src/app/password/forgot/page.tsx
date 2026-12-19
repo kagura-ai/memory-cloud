@@ -34,7 +34,10 @@ import {
 } from "@/components/auth/TurnstileWidget";
 import { useToast } from "@/hooks/use-toast";
 import { usePasswordLoginOff } from "@/hooks/useSystemFeatures";
-import { useTurnstileSiteKey } from "@/hooks/useTurnstileSiteKey";
+import {
+  refreshTurnstileSiteKey,
+  useTurnstileSiteKey,
+} from "@/hooks/useTurnstileSiteKey";
 import { ApiError } from "@/lib/api/base";
 import { requestPasswordReset } from "@/lib/auth/auth";
 
@@ -66,6 +69,9 @@ export default function ForgotPasswordPage() {
       const status = err instanceof ApiError ? err.status : 0;
       const refused =
         err instanceof ApiError && err.error === TURNSTILE_ERROR_CODE;
+      // Refused without a widget on the page: the site key was not known.
+      // Read it again so the widget appears and the retry can work.
+      if (refused && !turnstileSiteKey) void refreshTurnstileSiteKey();
       toast({
         title: tCommon("error"),
         description: refused

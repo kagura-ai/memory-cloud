@@ -14,22 +14,25 @@ vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: mockToast }),
 }));
 
-const { mockRequestReset, mockSiteKey, FakeApiError } = vi.hoisted(() => {
-  class FakeApiError extends Error {
-    readonly status: number;
-    readonly error?: string;
-    constructor(status: number, error?: string) {
-      super("fake");
-      this.status = status;
-      this.error = error;
+const { mockRequestReset, mockSiteKey, mockRefresh, FakeApiError } = vi.hoisted(
+  () => {
+    class FakeApiError extends Error {
+      readonly status: number;
+      readonly error?: string;
+      constructor(status: number, error?: string) {
+        super("fake");
+        this.status = status;
+        this.error = error;
+      }
     }
-  }
-  return {
-    mockRequestReset: vi.fn(),
-    mockSiteKey: vi.fn<(enabled?: boolean) => string | null>(),
-    FakeApiError,
-  };
-});
+    return {
+      mockRequestReset: vi.fn(),
+      mockSiteKey: vi.fn<(enabled?: boolean) => string | null>(),
+      mockRefresh: vi.fn(),
+      FakeApiError,
+    };
+  },
+);
 vi.mock("@/lib/auth/auth", () => ({
   requestPasswordReset: (...a: unknown[]) => mockRequestReset(...a),
 }));
@@ -39,6 +42,7 @@ vi.mock("@/hooks/useSystemFeatures", () => ({
 }));
 vi.mock("@/hooks/useTurnstileSiteKey", () => ({
   useTurnstileSiteKey: (enabled?: boolean) => mockSiteKey(enabled),
+  refreshTurnstileSiteKey: () => mockRefresh(),
 }));
 vi.mock(
   "@/components/auth/TurnstileWidget",
@@ -65,6 +69,8 @@ beforeEach(() => {
   mockToast.mockReset();
   mockSiteKey.mockReset();
   mockSiteKey.mockReturnValue(null);
+  mockRefresh.mockReset();
+  mockRefresh.mockResolvedValue(null);
   resetTurnstileSpy();
 });
 
@@ -79,6 +85,43 @@ describe("ForgotPasswordPage without a site key", () => {
 
     await screen.findByText("forgot.sent");
     expect(mockRequestReset.mock.calls).toEqual([["person@example.com"]]);
+    expect(mockRefresh).not.toHaveBeenCalled();
+  });
+
+  it("reads the site key again when the request is refused for a missing token", async () => {
+    // The config read failed or had not answered: no widget, yet Turnstile is on.
+    mockRequestReset.mockRejectedValueOnce(new FakeApiError(403, "AUTH-314"));
+    // The re-read hands the key to the hook.
+    mockRefresh.mockImplementation(async () => {
+      mockSiteKey.mockReturnValue(SITE_KEY);
+      return SITE_KEY;
+    });
+    render(<ForgotPasswordPage />);
+    type("person@example.com");
+    fireEvent.click(submitButton());
+
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
+    expect(mockToast.mock.calls[0][0]).toMatchObject({
+      description: "verificationFailed",
+    });
+    // The widget is there now, and the retry carries its token.
+    fireEvent.click(await screen.findByTestId("turnstile-widget"));
+    fireEvent.click(submitButton());
+    await screen.findByText("forgot.sent");
+    expect(mockRequestReset.mock.calls[1]).toEqual([
+      "person@example.com",
+      "token-1",
+    ]);
+  });
+
+  it("does not read the site key again for another failure", async () => {
+    mockRequestReset.mockRejectedValueOnce(new FakeApiError(429));
+    render(<ForgotPasswordPage />);
+    type("person@example.com");
+    fireEvent.click(submitButton());
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+    expect(mockRefresh).not.toHaveBeenCalled();
   });
 });
 
@@ -128,6 +171,8 @@ describe("ForgotPasswordPage with a site key", () => {
     });
     expect(turnstileSpy.resets).toBe(1);
     expect(submitButton()).toBeDisabled();
+    // The key is known: nothing to read again.
+    expect(mockRefresh).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId("turnstile-widget"));
     fireEvent.click(submitButton());

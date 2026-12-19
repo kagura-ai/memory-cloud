@@ -332,11 +332,19 @@ function LoginContent() {
       }
     } catch (err) {
       setLoadingAction(null);
+      const refused =
+        err instanceof ApiError && err.error === TURNSTILE_ERROR_CODE;
       setError(
-        err instanceof ApiError && err.error === TURNSTILE_ERROR_CODE
-          ? tTurnstile("verificationFailed")
-          : t("invalidCredentials"),
+        refused ? tTurnstile("verificationFailed") : t("invalidCredentials"),
       );
+      // Refused without a widget on the form: the config read failed (the
+      // fallback above has no site key). Read it again so the widget appears
+      // and the retry can work; the form shown stays as it is.
+      if (refused && !turnstileSiteKey) {
+        getAuthConfig()
+          .then(setAuthConfig)
+          .catch(() => {});
+      }
     } finally {
       // A token is single-use, whatever the answer was.
       turnstileRef.current?.reset();

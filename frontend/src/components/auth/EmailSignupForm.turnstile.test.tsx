@@ -10,22 +10,25 @@ vi.mock("next-intl", () => ({
   useTranslations: () => (k: string) => k,
 }));
 
-const { mockRequest, mockSiteKey, FakeApiError } = vi.hoisted(() => {
-  class FakeApiError extends Error {
-    readonly status: number;
-    readonly error?: string;
-    constructor(status: number, error?: string) {
-      super("fake");
-      this.status = status;
-      this.error = error;
+const { mockRequest, mockSiteKey, mockRefresh, FakeApiError } = vi.hoisted(
+  () => {
+    class FakeApiError extends Error {
+      readonly status: number;
+      readonly error?: string;
+      constructor(status: number, error?: string) {
+        super("fake");
+        this.status = status;
+        this.error = error;
+      }
     }
-  }
-  return {
-    mockRequest: vi.fn(),
-    mockSiteKey: vi.fn<(enabled?: boolean) => string | null>(),
-    FakeApiError,
-  };
-});
+    return {
+      mockRequest: vi.fn(),
+      mockSiteKey: vi.fn<(enabled?: boolean) => string | null>(),
+      mockRefresh: vi.fn(),
+      FakeApiError,
+    };
+  },
+);
 vi.mock("@/lib/auth/emailSignup", () => ({
   requestEmailSignup: (...a: unknown[]) => mockRequest(...a),
   rememberSignupReturnTo: vi.fn(),
@@ -33,6 +36,7 @@ vi.mock("@/lib/auth/emailSignup", () => ({
 vi.mock("@/lib/api/base", () => ({ ApiError: FakeApiError }));
 vi.mock("@/hooks/useTurnstileSiteKey", () => ({
   useTurnstileSiteKey: (enabled?: boolean) => mockSiteKey(enabled),
+  refreshTurnstileSiteKey: () => mockRefresh(),
 }));
 vi.mock(
   "@/components/auth/TurnstileWidget",
@@ -58,6 +62,8 @@ beforeEach(() => {
   mockRequest.mockResolvedValue(undefined);
   mockSiteKey.mockReset();
   mockSiteKey.mockReturnValue(null);
+  mockRefresh.mockReset();
+  mockRefresh.mockResolvedValue(null);
   resetTurnstileSpy();
 });
 
@@ -78,6 +84,38 @@ describe("EmailSignupForm without a site key", () => {
     expect(Object.keys(mockRequest.mock.calls[0][0])).not.toContain(
       "turnstileToken",
     );
+  });
+
+  it("reads the site key again when the request is refused for a missing token", async () => {
+    // The config read failed or had not answered: no widget, yet Turnstile is on.
+    mockRequest.mockRejectedValueOnce(new FakeApiError(403, "AUTH-314"));
+    mockRefresh.mockImplementation(async () => {
+      mockSiteKey.mockReturnValue(SITE_KEY);
+      return SITE_KEY;
+    });
+    render(<EmailSignupForm defaultOpen />);
+    type("new@example.com");
+    fireEvent.click(submitButton());
+
+    expect(await screen.findByText("verificationFailed")).toBeTruthy();
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+    // The widget is there now, and the retry carries its token.
+    fireEvent.click(await screen.findByTestId("turnstile-widget"));
+    fireEvent.click(submitButton());
+    await screen.findByText("request.sentTitle");
+    expect(mockRequest.mock.calls[1][0]).toMatchObject({
+      turnstileToken: "token-1",
+    });
+  });
+
+  it("does not read the site key again for another failure", async () => {
+    mockRequest.mockRejectedValueOnce(new FakeApiError(429));
+    render(<EmailSignupForm defaultOpen />);
+    type("new@example.com");
+    fireEvent.click(submitButton());
+
+    expect(await screen.findByText("request.tooManyRequests")).toBeTruthy();
+    expect(mockRefresh).not.toHaveBeenCalled();
   });
 
   it("does not read the site key until the form is open", () => {

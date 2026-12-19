@@ -32,7 +32,10 @@ import {
   TurnstileWidget,
   type TurnstileHandle,
 } from "@/components/auth/TurnstileWidget";
-import { useTurnstileSiteKey } from "@/hooks/useTurnstileSiteKey";
+import {
+  refreshTurnstileSiteKey,
+  useTurnstileSiteKey,
+} from "@/hooks/useTurnstileSiteKey";
 import { ApiError } from "@/lib/api/base";
 import {
   rememberSignupReturnTo,
@@ -153,6 +156,9 @@ export function EmailSignupForm({
       const status = err instanceof ApiError ? err.status : 0;
       const refused =
         err instanceof ApiError && err.error === TURNSTILE_ERROR_CODE;
+      // Refused without a widget on the form: the site key was not known.
+      // Read it again so the widget appears and the retry can work.
+      if (refused && !turnstileSiteKey) void refreshTurnstileSiteKey();
       setProblem(
         refused
           ? "verificationFailed"
