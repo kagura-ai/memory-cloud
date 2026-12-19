@@ -1,0 +1,420 @@
+"""#3245: the ``lane_select`` phase on Postgres (one-phase Sleep runs).
+
+A private, trusted context created by the run's user, with the user facts
+lane and the lane picker on, the deployment switch on. The Sleep model is a
+fake (no network): it answers every label of a batch with ``p`` from a table
+keyed by the summary. The vector store is a recorder.
+
+1. A one-phase pass picks rows up to the caps; each pick is a ``lane_pick``
+   action with ``p``, a reason code and the old type; the row's version moves
+   by one with one ``sleep`` revision (system actor, no agent, no session),
+   ``updated_at`` stays NULL; ``changes_since`` does not list it; the next
+   recall returns it under ``user_facts``. Excluded rows are never fetched
+   and never written.
+2. Every judge call raising while the lane is over its cap: no action, no
+   ledger row, no type change; the report grades ``failed``.
+3. ``update_memory`` back to the old type is ``declined`` on the next pass
+   and never picked again; over the cap the least used pick leaves first.
+4. A binding whose type filter answers differently for the old type and for
+   ``fact``: nothing is picked (``binding_type_filter``) and an existing
+   pick is evicted (``binding_filter``).
+5. The listing: off (no switch, no ledger rows) the phase is not listed.
+
+Not executed in the local unit run — needs the DB container.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID, uuid4
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from models.memory import Memory, MemoryRevision
+from models.sleep import SleepAction, SleepLaneDecision, SleepReport
+from neural.config import NeuralMemoryConfig
+from repositories.config_repository import ContextSearchConfigRepository
+from services.llm_service import LLMResponse
+from services.sleep.orchestrator import SleepOrchestrator
+from services.supersede_verify import embedded_text_digest
+from tests.integration._turn_world import TurnWorld
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def world(async_engine):
+    w = TurnWorld(async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False))
+    try:
+        yield w
+    finally:
+        async with w.maker() as db:
+            for ws_id in w.workspaces:
+                await db.execute(
+                    text("DELETE FROM sleep_reports WHERE workspace_id = :ws"), {"ws": ws_id}
+                )
+                await db.execute(text("DELETE FROM agents WHERE workspace_id = :ws"), {"ws": ws_id})
+            await db.commit()
+        await w.cleanup()
+
+
+@pytest.fixture(autouse=True)
+def jobs_on(monkeypatch):
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+
+
+class FakeJudge:
+    """``LLMService.complete_json``: every label of the prompt answered from
+    ``table`` (summary -> p), reason ``preference``; ``raises`` fails every call."""
+
+    def __init__(self, table: dict[str, float], *, raises: bool = False) -> None:
+        self.table = table
+        self.raises = raises
+        self.prompts: list[str] = []
+
+    async def complete_json(self, *, prompt: str, system_prompt: str, **_kw: Any) -> LLMResponse:
+        self.prompts.append(prompt)
+        if self.raises:
+            raise RuntimeError("judge down")
+        judgements = []
+        for label, summary in re.findall(
+            r"^\[([A-Z])\]\n    summary:\n\[BEGIN UNTRUSTED MEMORY CONTENT\]\n(.*)$",
+            prompt,
+            flags=re.M,
+        ):
+            judgements.append(
+                {"label": label, "p": self.table.get(summary, 0.1), "reason": "preference"}
+            )
+        return LLMResponse(
+            parsed={"judgements": judgements},
+            total_tokens=10,
+            input_tokens=8,
+            output_tokens=2,
+            cached_input_tokens=0,
+            provider="openai",
+            model="gpt-5-nano",
+        )
+
+
+def _config(calls: int = 10) -> NeuralMemoryConfig:
+    return NeuralMemoryConfig(
+        sleep_llm_provider="openai",
+        sleep_llm_model="gpt-5-nano",
+        sleep_max_llm_calls_per_run=calls,
+        sleep_max_memories_per_run=200,
+    )
+
+
+@contextmanager
+def _vector_store() -> Iterator[AsyncMock]:
+    recorder = AsyncMock()
+    with patch("db.qdrant.update_memory_payload_in_qdrant", new=recorder):
+        yield recorder
+
+
+async def _setup(world: TurnWorld, *, rows: int | None = None, picker: bool = True):
+    owner = await world.user("lanesel")
+    ws = await world.workspace(owner)
+    ctx = await world.context(ws, owner, sleep_mode="full")
+    async with world.maker() as db:
+        config = await ContextSearchConfigRepository(db).create_or_get(ctx)
+        config.user_facts_lane = True
+        config.sleep_lane_picker = picker
+        config.user_facts_lane_rows = rows
+        await db.commit()
+    return owner, ws, ctx
+
+
+async def _row(world: TurnWorld, ctx: UUID, summary: str, **fields: Any) -> UUID:
+    content = fields.pop("content", f"{summary}. More detail.")
+    values: dict[str, Any] = {
+        "summary": summary,
+        "content": content,
+        "type": "preference",
+        "embedding_status": "success",
+        "embedded_text_digest": embedded_text_digest(summary, content),
+    }
+    values.update(fields)
+    return await world.memory(ctx, **values)
+
+
+async def _run(
+    world: TurnWorld, owner: str, ws: UUID, ctx: UUID, judge: FakeJudge, *, calls: int = 10
+) -> SleepReport:
+    async with world.maker() as db:
+        llm = MagicMock()
+        llm.complete_json = judge.complete_json
+        with patch("services.sleep.orchestrator.LLMService", return_value=llm):
+            orchestrator = SleepOrchestrator(db)
+            await orchestrator.run(
+                owner,
+                str(ws),
+                str(ctx),
+                config=_config(calls),
+                only_phases=frozenset({"lane_select"}),
+            )
+        await db.commit()
+        report = (
+            await db.execute(
+                select(SleepReport)
+                .where(SleepReport.context_id == ctx)
+                .order_by(SleepReport.started_at.desc())
+                .limit(1)
+            )
+        ).scalar_one()
+        return report
+
+
+async def _actions(world: TurnWorld, report_id: UUID) -> list[SleepAction]:
+    async with world.maker() as db:
+        return list(
+            (
+                await db.execute(
+                    select(SleepAction)
+                    .where(SleepAction.report_id == report_id)
+                    .order_by(SleepAction.id)
+                )
+            ).scalars()
+        )
+
+
+async def _types(world: TurnWorld, ids: list[UUID]) -> dict[UUID, tuple[str, int]]:
+    async with world.maker() as db:
+        rows = await db.execute(
+            select(Memory.id, Memory.type, Memory.version).where(Memory.id.in_(ids))
+        )
+        return {r.id: (r.type, r.version) for r in rows.all()}
+
+
+async def _ledger(world: TurnWorld, ctx: UUID) -> dict[UUID, str]:
+    async with world.maker() as db:
+        rows = await db.execute(
+            select(SleepLaneDecision.memory_id, SleepLaneDecision.state).where(
+                SleepLaneDecision.context_id == ctx
+            )
+        )
+        return {r.memory_id: r.state for r in rows.all()}
+
+
+def _blob(report: SleepReport) -> dict[str, Any]:
+    blob = (report.importance_result or {}).get("lane_select")
+    assert isinstance(blob, dict), report.importance_result
+    return blob
+
+
+async def test_a_one_phase_pass_picks_up_to_the_caps(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world, rows=3)
+    # Already in the lane: one row a person typed ``fact``.
+    await _row(world, ctx, "The user is left-handed", type="fact")
+    good = [await _row(world, ctx, f"The user cannot eat gluten {i}") for i in range(3)]
+    low = await _row(world, ctx, "Meeting notes from Tuesday")
+    other = await world.user("lanesel-other")
+    excluded = [
+        await _row(world, ctx, "Pinned preference", delivery_mode="always"),
+        await _row(
+            world,
+            ctx,
+            "A time row",
+            type="time",
+            details={"trigger": {"from": "2026-01-01T00:00:00", "until": "2026-01-02T00:00:00"}},
+        ),
+        await _row(world, ctx, "A connector row", source_type="connector"),
+        await _row(world, ctx, "A tool guardrail", details={"tool_trigger": {"tool": "Bash"}}),
+        await _row(world, ctx, "Another author's row", user_id=other),
+        await _row(world, ctx, "An erased author's row", embedding_suppressed_at=_now()),
+        await _row(world, ctx, "A forgotten row", deleted_at=_now()),
+        await _row(world, ctx, "Not embedded yet", embedding_status="pending"),
+    ]
+    table = {f"The user cannot eat gluten {i}": 0.95 - i * 0.01 for i in range(3)}
+    table.update(dict.fromkeys(("Pinned preference", "A time row", "A connector row"), 0.99))
+    judge = FakeJudge(table)
+
+    with _vector_store() as store:
+        report = await _run(world, owner, ws, ctx, judge)
+
+    assert report.status == "completed", report.error_message
+    blob = _blob(report)
+    assert blob["skipped"] is False and blob["llm_calls"] == 1
+    details = blob["details"]
+    assert details["picked"] == 2 and details["judged"] == 4
+    assert details["no_action_reasons"] == {"below_threshold": 1, "cap_rows": 1}
+    assert details["lane"]["max_rows"] == 3 and details["policy"]["pick_p"] == 0.8
+
+    actions = await _actions(world, report.id)
+    assert [a.action_type for a in actions] == ["lane_pick", "lane_pick"]
+    assert [a.memory_id for a in actions] == good[:2]
+    for action in actions:
+        assert action.phase == "lane_select"
+        assert action.details["old_type"] == "preference"
+        assert action.details["new_type"] == "fact"
+        assert action.details["reason"] == "preference" and action.details["p"] >= 0.9
+        assert (action.details["version_from"], action.details["version_to"]) == (1, 2)
+    assert {c.kwargs["memory_id"] for c in store.await_args_list} == set(good[:2])
+
+    types = await _types(world, [*good, low, *excluded])
+    assert [types[m] for m in good] == [("fact", 2), ("fact", 2), ("preference", 1)]
+    assert types[low] == ("preference", 1)
+    assert all(types[m][1] == 1 for m in excluded)
+    ledger = await _ledger(world, ctx)
+    assert ledger == {good[0]: "picked", good[1]: "picked", good[2]: "judged", low: "judged"}
+    # The excluded rows never reached the model.
+    assert not any(s in judge.prompts[0] for s in ("Pinned", "time row", "connector", "guardrail"))
+
+    async with world.maker() as db:
+        mem = await db.get(Memory, good[0])
+        assert mem is not None
+        assert mem.updated_at is None and mem.agent_id is None and mem.session_id is None
+        (rev,) = (
+            await db.execute(select(MemoryRevision).where(MemoryRevision.memory_id == good[0]))
+        ).scalars()
+        assert (rev.writer, rev.actor_user_id, rev.kind, rev.version) == (
+            "sleep",
+            "sleep_maintenance",
+            "updated",
+            2,
+        )
+        assert rev.agent_id is None and rev.session_id is None
+        assert rev.prior == {"type": "preference", "sleep_report_id": str(report.id)}
+
+    # The next recall returns a picked row under user_facts.
+    from models.auth import Context, Workspace
+    from tests.integration.test_3014_user_facts_lane_db import _run as recall
+    from tests.integration.test_3014_user_facts_lane_db import _Search
+
+    async with world.maker() as db:
+        context = await db.get(Context, ctx)
+        workspace = await db.get(Workspace, ws)
+        response = await recall(
+            db, owner, workspace, context, _Search(main=[], lane=[good[0]]), k=5
+        )
+    assert [r.memory_id for r in response.user_facts] == [good[0]]
+
+
+async def test_a_pass_with_every_judge_call_failing_writes_nothing(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world, rows=1)
+    picked = [await _row(world, ctx, f"Picked before {i}") for i in range(2)]
+    await _run(world, owner, ws, ctx, FakeJudge({f"Picked before {i}": 0.95 for i in range(2)}))
+    first = await _types(world, picked)
+    # A person typed a fact since: the lane is over its cap of one row.
+    await _row(world, ctx, "The user is a nurse", type="fact")
+    await _row(world, ctx, "The user rides a bike")
+    before = await _ledger(world, ctx)
+
+    with _vector_store() as store:
+        report = await _run(world, owner, ws, ctx, FakeJudge({}, raises=True))
+
+    assert report.status == "failed"
+    assert await _actions(world, report.id) == []
+    assert await _ledger(world, ctx) == before
+    assert await _types(world, picked) == first
+    assert store.await_count == 0
+    details = _blob(report)["details"]
+    assert details["run_failed"] is True
+
+
+async def test_a_person_retyping_a_pick_back_declines_it(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "The user hates loud places")
+    judge = FakeJudge({"The user hates loud places": 0.97})
+    with _vector_store():
+        await _run(world, owner, ws, ctx, judge)
+    assert (await _types(world, [mem]))[mem] == ("fact", 2)
+    # update_memory(type="preference"): a person's edit.
+    await world.execute(update(Memory).where(Memory.id == mem).values(type="preference", version=3))
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, judge)
+        again = await _run(world, owner, ws, ctx, judge)
+    assert (await _ledger(world, ctx))[mem] == "declined"
+    assert _blob(report)["details"]["declined_seen"] == 1
+    assert await _actions(world, again.id) == []
+    assert (await _types(world, [mem]))[mem] == ("preference", 3)
+
+
+async def test_over_the_cap_the_least_used_pick_leaves_first(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world, rows=2)
+    busy = await _row(world, ctx, "Busy pick", access_count=9)
+    idle = await _row(world, ctx, "Idle pick", access_count=0)
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Busy pick": 0.9, "Idle pick": 0.95}))
+    assert {m: t for m, (t, _v) in (await _types(world, [busy, idle])).items()} == {
+        busy: "fact",
+        idle: "fact",
+    }
+    await _row(world, ctx, "Typed by a person", type="fact")
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({}))
+    actions = await _actions(world, report.id)
+    assert [(a.action_type, a.memory_id, a.details["cause"]) for a in actions] == [
+        ("lane_evict", idle, "over_cap")
+    ]
+    assert (await _types(world, [idle]))[idle] == ("preference", 3)
+    assert (await _ledger(world, ctx))[idle] == "judged"
+
+
+async def test_a_binding_type_filter_blocks_and_evicts(world: TurnWorld) -> None:
+    from models.agent import Agent, AgentContextBinding
+
+    owner, ws, ctx = await _setup(world)
+    picked = await _row(world, ctx, "Picked before the binding")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Picked before the binding": 0.9}))
+    assert (await _types(world, [picked]))[picked][0] == "fact"
+    fresh = await _row(world, ctx, "A new preference row")
+    async with world.maker() as db:
+        agent = Agent(
+            id=uuid4(),
+            workspace_id=ws,
+            name=f"agent-{uuid4().hex[:6]}",
+            owner_user_id=owner,
+            status="active",
+            enforcement_mode="enforce",
+        )
+        db.add(agent)
+        await db.flush()
+        db.add(
+            AgentContextBinding(
+                id=uuid4(),
+                agent_id=agent.id,
+                context_id=ctx,
+                created_by=owner,
+                allowed_memory_types=["preference"],
+            )
+        )
+        await db.commit()
+
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({"A new preference row": 0.95}))
+    actions = await _actions(world, report.id)
+    assert [(a.action_type, a.memory_id, a.details.get("cause")) for a in actions] == [
+        ("lane_evict", picked, "binding_filter")
+    ]
+    details = _blob(report)["details"]
+    assert details["no_action_reasons"]["binding_type_filter"] == 1
+    types = await _types(world, [picked, fresh])
+    assert types[picked][0] == "preference" and types[fresh] == ("preference", 1)
+    assert (await _ledger(world, ctx))[picked] == "withdrawn"
+
+
+async def test_off_the_phase_is_not_listed(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world, picker=False)
+    await _row(world, ctx, "The user likes jazz")
+    judge = FakeJudge({"The user likes jazz": 0.99})
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, judge)
+    assert "lane_select" not in (report.importance_result or {})
+    assert judge.prompts == []
+
+
+def _now():
+    from utils.datetime import utcnow
+
+    return utcnow()

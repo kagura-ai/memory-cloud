@@ -688,8 +688,8 @@ class TestRunForTargetUserPhases3245:
 
     @pytest.mark.parametrize(
         "phases",
-        [["dedup"], ["reindex"], ["lane_select"], [], "dedup_merge", [None]],
-        ids=["unknown", "reindex", "not-yet", "empty", "not-a-list", "null-item"],
+        [["dedup"], ["reindex"], ["sleep_lane_picker"], [], "dedup_merge", [None]],
+        ids=["unknown", "reindex", "a-switch-name", "empty", "not-a-list", "null-item"],
     )
     def test_an_unknown_or_empty_phase_list_is_422_and_writes_nothing(
         self, client, events, scheduled, created, phases

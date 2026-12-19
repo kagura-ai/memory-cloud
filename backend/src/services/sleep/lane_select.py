@@ -1,0 +1,1115 @@
+"""Sleep phase ``lane_select``: the experimental lane picker (#3245, job 1).
+
+Sleep reads a context's memories, asks the Sleep model how likely each states
+a standing fact the user stated about themself, and retypes the likely ones
+to ``fact`` (text unchanged) while the user facts lane has room under its
+caps, so the lane delivers them. Off by default: the phase is listed only
+while the deployment runs the experimental jobs
+(``SLEEP_EXPERIMENTAL_JOBS_ENABLED``) and the context's ``sleep_lane_picker``
+is on, or the ledger still holds a pick of the context (the no-model checks
+keep running after the switch is turned off).
+
+The order inside the phase is read, plan, judge, then one write block:
+
+A. read (no lock): the ledger rows of the run user's memories in the context
+   with their memory rows, the lane's size, the bindings' type filters and the
+   candidates;
+B. plan (pure functions, :func:`plan_reconcile`, :func:`plan_over_cap`,
+   :func:`decide`): what the person did to a pick since (declined), what is
+   no longer allowed (text changed, a binding's type filter, the context
+   left private), what is over the caps (least used first), and the picks;
+C. judge: one model call per :data:`LANE_BATCH` candidates, the summary and
+   the head of the content each wrapped as untrusted, a number and a closed
+   reason code back per label;
+D. when every judge call of the run so far raised, nothing is written: the
+   run grades ``failed`` and ``rollback_sleep_run`` would not take it;
+E. write: each change in a savepoint of its own, with a guarded statement that
+   repeats what it was planned on (``services.lane_picks``).
+
+Runs for the creator of a private context only (``not_owner``): in a private
+context nobody else reads another author's rows. A pick never changes what a
+bound agent may read (``lane_picks.binding_conflict``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import random
+import string
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from models.memory import Memory
+from models.sleep import LANE_DECISION_REASONS, SleepLaneDecision
+from services import lane_picks
+from services.llm_service import LLMService, billed_usage
+from services.sleep.judge_lane import judge_platform_only
+from services.sleep.prompts import LANE_SELECT_SYSTEM, LANE_SELECT_USER, wrap_untrusted_content
+from services.sleep.reporter import (
+    LLMCallBreakdown,
+    LLMSpendTracker,
+    PhaseResult,
+    SleepBudget,
+    accumulate_llm_response,
+    phase_outcome,
+)
+from services.supersede_verify import CONTENT_HEAD_CHARS, SUMMARY_CHARS
+from utils.datetime import utcnow
+from utils.logger import get_logger
+from utils.recall_projection import RECALL_CONTENT_CHARS
+from utils.user_facts_arm import USER_FACTS_TYPE
+
+if TYPE_CHECKING:
+    from neural.config import NeuralMemoryConfig
+    from services.sleep.reporter import SleepReporter
+    from services.sleep_jobs_policy import SleepJobs
+
+logger = get_logger(__name__)
+
+PHASE = "lane_select"
+ACTION_PICK = "lane_pick"
+ACTION_EVICT = "lane_evict"
+
+# The policy, recorded in the phase's blob.
+LANE_PICK_P = 0.8
+LANE_ASK_P = 0.4
+LANE_BATCH = 10
+LANE_PROMPT_VERSION = 1
+
+# Why the phase did not run (no write).
+SKIP_NOT_OWNER = "not_owner"
+SKIP_NOT_WRITABLE = "not_writable"
+
+_REASONS = frozenset(LANE_DECISION_REASONS)
+
+
+def row_chars(summary_len: int, content_len: int) -> int:
+    """What a lane row counts against the character cap (``lane_size``'s rule)."""
+    return int(summary_len) + min(int(content_len), RECALL_CONTENT_CHARS)
+
+
+# ------------------------------------------------------------------ preflight
+
+
+@dataclass
+class Preflight:
+    """What the phase can do in this run, read before the budget plan (#3245).
+
+    ``needs_model`` decides whether the phase takes a share of the run's call
+    budget: only when a call can be made and can lead somewhere.
+    """
+
+    picker_on: bool = False
+    private: bool = False
+    lane_on: bool = False
+    owner: bool = False
+    writable: bool = False
+    has_llm: bool = False
+    requested: bool = False
+    rows: int = 0
+    chars: int = 0
+    fact_rows: int = 0
+    marked_rows: int | None = None
+    max_rows: int = 2
+    max_chars: int | None = None
+    mark_authors: list[str] | None = None
+    filters: list[frozenset[str]] = field(default_factory=list)
+    has_candidate: bool = False
+
+    @property
+    def lane_ready(self) -> bool:
+        """The context can carry picks: private to its creator, the lane on."""
+        return self.private and self.lane_on
+
+    @property
+    def room(self) -> bool:
+        """The lane has room for one more row under both caps."""
+        return self.rows < self.max_rows and (self.max_chars is None or self.chars < self.max_chars)
+
+    @property
+    def needs_model(self) -> bool:
+        """Whether a judge call can be made and can lead to a pick."""
+        return (
+            self.picker_on
+            and self.has_llm
+            and self.lane_ready
+            and self.owner
+            and self.writable
+            and (self.room or self.requested)
+            and self.has_candidate
+        )
+
+
+def _candidate_conditions(
+    user_id: str, workspace_id: UUID, context_id: UUID, mark_authors: list[str] | None
+) -> list[Any]:
+    """The rows that need a judgement: pickable, and no ledger row that holds."""
+    decided = exists().where(
+        SleepLaneDecision.memory_id == Memory.id,
+        or_(
+            SleepLaneDecision.state.not_in(
+                (lane_picks.STATE_JUDGED, lane_picks.STATE_EXPIRED, lane_picks.STATE_WITHDRAWN)
+            ),
+            SleepLaneDecision.text_digest == Memory.embedded_text_digest,
+        ),
+    )
+    conditions = [
+        Memory.workspace_id == workspace_id,
+        Memory.context_id == context_id,
+        *lane_picks.pickable(user_id),
+        ~decided,
+    ]
+    if mark_authors is not None:
+        # The lane reads marks here: a validly marked row is delivered already.
+        conditions.append(~_validly_marked())
+    return conditions
+
+
+def _validly_marked() -> Any:
+    return and_(
+        Memory.user_fact.is_(True),
+        Memory.user_fact_digest == Memory.embedded_text_digest,
+    )
+
+
+async def preflight(
+    db: AsyncSession,
+    *,
+    config: NeuralMemoryConfig,
+    user_id: str,
+    context_id: UUID,
+    jobs: SleepJobs,
+    search_config: Any,
+    requested: bool,
+) -> Preflight:
+    """Read what the phase needs to know before the run's budget plan.
+
+    The context row, the search config (both held by the orchestrator), then
+    at most: the private-target check, the bindings' type filters, the write
+    probe, the lane size and one ``EXISTS`` for a candidate; each only when
+    the earlier ones leave work to do.
+    """
+    from models.auth import Context
+    from services.turn_store import is_private_target
+    from services.user_facts_lane import USER_FACTS_ROWS, stored_lane_caps
+
+    pf = Preflight(
+        picker_on=jobs.lane_picker,
+        has_llm=config.sleep_llm_provider != "",
+        requested=requested,
+        lane_on=getattr(search_config, "user_facts_lane", None) is True,
+    )
+    caps = stored_lane_caps(search_config)
+    pf.max_rows = caps.rows if caps.rows is not None else USER_FACTS_ROWS
+    pf.max_chars = caps.chars
+    context = await db.get(Context, context_id)
+    if context is None:
+        return pf
+    pf.owner = context.created_by == user_id
+    if not pf.lane_on:
+        return pf
+    pf.private = await is_private_target(db, context)
+    if not pf.private or not pf.owner:
+        return pf
+    pf.filters = await lane_picks.binding_type_filters(db, context_id)
+    pf.writable = await _creator_can_write(db, context)
+    if not pf.writable:
+        return pf
+    await _read_lane_size(db, pf, context, search_config, user_id)
+    if pf.picker_on:
+        pf.has_candidate = (
+            await db.scalar(
+                select(
+                    exists().where(
+                        *_candidate_conditions(
+                            user_id, context.workspace_id, context_id, pf.mark_authors
+                        )
+                    )
+                )
+            )
+        ) is True
+    return pf
+
+
+async def _creator_can_write(db: AsyncSession, context: Any) -> bool:
+    from services.supersede_acceptance import can_write_edges
+    from utils.exceptions import WorkspaceSlotSuspendedError
+
+    try:
+        return await can_write_edges(
+            db,
+            user_id=context.created_by,
+            workspace_id=context.workspace_id,
+            context_id=context.id,
+        )
+    except WorkspaceSlotSuspendedError:
+        return False
+
+
+async def _read_lane_size(
+    db: AsyncSession, pf: Preflight, context: Any, search_config: Any, user_id: str
+) -> None:
+    from services.memory_counts import lane_size
+    from services.search_service import own_author_ids
+    from services.user_fact_mark_policy import MARK_SETTING_OFF, stored_mark_setting
+    from services.user_facts_lane import marked_arm_authors
+
+    fact_authors = await own_author_ids(
+        db, user_id, workspace_id=context.workspace_id, context_ids=[context.id]
+    )
+    pf.mark_authors = await marked_arm_authors(
+        db,
+        user_id=user_id,
+        workspace_id=context.workspace_id,
+        context_id=context.id,
+        context_mark_off=stored_mark_setting(search_config) == MARK_SETTING_OFF,
+    )
+    size = await lane_size(db, context.id, fact_authors=fact_authors, mark_authors=pf.mark_authors)
+    pf.rows, pf.chars = size.rows, size.chars
+    pf.fact_rows, pf.marked_rows = size.fact_rows, size.marked_rows
+
+
+# ----------------------------------------------------------------------- plan
+
+
+@dataclass(frozen=True)
+class LedgerRow:
+    """One ledger row of the run user's memories, with its memory row."""
+
+    decision_id: UUID
+    memory_id: UUID
+    state: str
+    p: float
+    reason: str
+    text_digest: str
+    prior_type: str | None
+    answered_via: str | None
+    expires_at: datetime | None
+    memory_type: str
+    memory_version: int
+    memory_digest: str | None
+    memory_live: bool
+    chars: int
+    used: int
+    last_delivered_at: datetime | None
+
+    @property
+    def managed(self) -> bool:
+        """Sleep-managed (``lane_picks.sleep_managed``)."""
+        return self.state == lane_picks.STATE_PICKED or (
+            self.state == lane_picks.STATE_CONFIRMED
+            and self.answered_via in lane_picks.RELAYED_CHANNELS
+        )
+
+    @property
+    def in_lane(self) -> bool:
+        """The row is live and typed ``fact``: the lane can return it."""
+        return self.memory_live and self.memory_type == USER_FACTS_TYPE
+
+
+@dataclass(frozen=True)
+class Eviction:
+    """A Sleep-managed row whose old type goes back."""
+
+    row: LedgerRow
+    cause: str
+    state: str
+
+
+@dataclass
+class Plan:
+    """What step B decided. ``ledger`` maps a decision id to its new state
+    and, for a person's edit, ``answered_via='edit'``."""
+
+    ledger: dict[UUID, tuple[str, str | None]] = field(default_factory=dict)
+    evictions: list[Eviction] = field(default_factory=list)
+    declined_seen: int = 0
+    expired: int = 0
+
+
+def plan_reconcile(
+    rows: Sequence[LedgerRow],
+    *,
+    lane_ready: bool,
+    filters: Sequence[frozenset[str]],
+    now: datetime,
+) -> Plan:
+    """Reconcile the ledger with the rows as they are now (no model call).
+
+    * the context left private, or the lane is off: every Sleep-managed row
+      in the lane is evicted (``not_private``, ``withdrawn``) and open
+      questions are withdrawn; nothing else;
+    * a pick or a yes whose live row is no longer ``fact``: the person
+      retyped it (``declined``, via ``edit``): never picked again;
+    * an open question whose row is now ``fact``: the person typed it
+      (``confirmed``, via ``edit``); one past ``expires_at``: ``expired``;
+    * a pick whose text changed: evicted (``text_changed``, back to
+      ``judged``: judged again once its text is read);
+    * a Sleep-managed row a binding's type filter now answers differently
+      for: evicted (``binding_filter``, ``withdrawn``).
+    """
+    plan = Plan()
+    for row in rows:
+        if not lane_ready:
+            if row.managed and row.in_lane:
+                plan.evictions.append(
+                    Eviction(row, lane_picks.CAUSE_NOT_PRIVATE, lane_picks.STATE_WITHDRAWN)
+                )
+            elif row.managed or row.state == lane_picks.STATE_ASKED:
+                plan.ledger[row.decision_id] = (lane_picks.STATE_WITHDRAWN, None)
+            continue
+        if row.state in (lane_picks.STATE_PICKED, lane_picks.STATE_CONFIRMED):
+            if not row.memory_live:
+                continue
+            if row.memory_type != USER_FACTS_TYPE:
+                plan.ledger[row.decision_id] = (lane_picks.STATE_DECLINED, "edit")
+                plan.declined_seen += 1
+                continue
+        if row.state == lane_picks.STATE_ASKED:
+            if row.in_lane:
+                plan.ledger[row.decision_id] = (lane_picks.STATE_CONFIRMED, "edit")
+            elif row.expires_at is not None and row.expires_at <= now:
+                plan.ledger[row.decision_id] = (lane_picks.STATE_EXPIRED, None)
+                plan.expired += 1
+            continue
+        if not (row.managed and row.in_lane):
+            continue
+        if row.state == lane_picks.STATE_PICKED and row.memory_digest != row.text_digest:
+            plan.evictions.append(
+                Eviction(row, lane_picks.CAUSE_TEXT_CHANGED, lane_picks.STATE_JUDGED)
+            )
+            continue
+        if lane_picks.binding_conflict(filters, row.prior_type):
+            plan.evictions.append(
+                Eviction(row, lane_picks.CAUSE_BINDING_FILTER, lane_picks.STATE_WITHDRAWN)
+            )
+    return plan
+
+
+def eviction_order(row: LedgerRow) -> tuple[Any, ...]:
+    """Least used first: use count, then last delivery (never first), then
+    lower ``p``, then id."""
+    delivered = row.last_delivered_at
+    return (
+        row.used,
+        delivered is not None,
+        delivered.isoformat() if delivered is not None else "",
+        row.p,
+        str(row.memory_id),
+    )
+
+
+def plan_over_cap(
+    rows: Sequence[LedgerRow],
+    *,
+    evicted: Iterable[UUID],
+    size_rows: int,
+    size_chars: int,
+    max_rows: int,
+    max_chars: int | None,
+) -> tuple[list[Eviction], int, int]:
+    """Evictions that bring the lane under its caps, and the size after them.
+
+    ``size_rows`` / ``size_chars`` are the lane's size after the evictions
+    already planned. Sleep's own picks leave first (back to ``judged``), then
+    relayed yes rows (``withdrawn``), least used first within each. Firm yes
+    rows and rows a person typed are never evicted: when they alone are over
+    the caps, nothing more is done.
+    """
+    gone = set(evicted)
+    out: list[Eviction] = []
+
+    def over() -> bool:
+        return size_rows > max_rows or (max_chars is not None and size_chars > max_chars)
+
+    picks = sorted(
+        (
+            r
+            for r in rows
+            if r.state == lane_picks.STATE_PICKED and r.in_lane and r.memory_id not in gone
+        ),
+        key=eviction_order,
+    )
+    relayed = sorted(
+        (
+            r
+            for r in rows
+            if r.state == lane_picks.STATE_CONFIRMED
+            and r.answered_via in lane_picks.RELAYED_CHANNELS
+            and r.in_lane
+            and r.memory_id not in gone
+        ),
+        key=eviction_order,
+    )
+    for group, state in ((picks, lane_picks.STATE_JUDGED), (relayed, lane_picks.STATE_WITHDRAWN)):
+        for row in group:
+            if not over():
+                return out, size_rows, size_chars
+            out.append(Eviction(row, lane_picks.CAUSE_OVER_CAP, state))
+            size_rows -= 1
+            size_chars -= row.chars
+    return out, size_rows, size_chars
+
+
+@dataclass
+class Candidate:
+    """A row up for a pick: a new judgement, or a stored one."""
+
+    memory_id: UUID
+    memory_type: str
+    version: int
+    digest: str
+    chars: int
+    p: float
+    reason: str
+    decision_id: UUID | None = None
+
+
+@dataclass
+class Room:
+    """The lane's size against its caps while picks are placed."""
+
+    rows: int
+    chars: int
+    max_rows: int
+    max_chars: int | None
+
+    def fits(self, chars: int) -> str | None:
+        """``None`` when a row of ``chars`` fits, else the cap it would pass."""
+        if self.rows + 1 > self.max_rows:
+            return "cap_rows"
+        if self.max_chars is not None and self.chars + chars > self.max_chars:
+            return "cap_chars"
+        return None
+
+    def take(self, chars: int) -> None:
+        self.rows += 1
+        self.chars += chars
+
+
+def decide(
+    candidate: Candidate,
+    *,
+    picker_on: bool,
+    filters: Sequence[frozenset[str]],
+    room: Room,
+) -> str:
+    """The decision for one judged row: ``pick`` or the reason it stays
+    ``judged`` (``below_threshold``, ``picker_off``, ``binding_type_filter``,
+    ``cap_rows``, ``cap_chars``). Questions are not asked by this job."""
+    if candidate.p < LANE_PICK_P:
+        return "below_threshold"
+    if not picker_on:
+        return "picker_off"
+    if lane_picks.binding_conflict(filters, candidate.memory_type):
+        return "binding_type_filter"
+    return room.fits(candidate.chars) or "pick"
+
+
+# ---------------------------------------------------------------------- phase
+
+
+class LaneSelectPhase(LLMSpendTracker):
+    """The ``lane_select`` phase (see the module docstring)."""
+
+    def __init__(
+        self,
+        db: AsyncSession,
+        llm_service: LLMService,
+        collection_name: str | None = None,
+        *,
+        jobs: SleepJobs,
+        search_config: Any,
+        preflight_result: Preflight | None,
+        prior_tally: tuple[int, int] = (0, 0),
+        requested: bool = False,
+    ) -> None:
+        self.db = db
+        self.llm_service = llm_service
+        self.collection_name = collection_name
+        self.jobs = jobs
+        self.search_config = search_config
+        self.preflight_result = preflight_result
+        self.prior_tally = prior_tally
+        self.requested = requested
+        self._llm_failures = 0
+        self._tokens_used = 0
+        self._llm_breakdown: LLMCallBreakdown | None = None
+
+    async def execute(
+        self,
+        config: NeuralMemoryConfig,
+        user_id: str,
+        workspace_id: str | None,
+        context_id: str | None,
+        budget: SleepBudget,
+        *,
+        reporter: SleepReporter | None = None,
+        report_id: UUID | None = None,
+    ) -> PhaseResult:
+        """Run the phase: read, plan, judge, check, write."""
+        result = PhaseResult(phase_name=PHASE, content_changed_memory_ids=set())
+        self._tokens_used = 0
+        self._llm_failures = 0
+        self._llm_breakdown = None
+        calls_before = budget.llm_calls_used
+        if not context_id or not workspace_id:
+            result.skipped, result.skip_reason = True, "no_context"
+            return result
+        ctx_id, ws_id = UUID(context_id), UUID(workspace_id)
+        pf = self.preflight_result
+        if pf is None:
+            pf = await preflight(
+                self.db,
+                config=config,
+                user_id=user_id,
+                context_id=ctx_id,
+                jobs=self.jobs,
+                search_config=self.search_config,
+                requested=self.requested,
+            )
+        reasons: dict[str, int] = {}
+        now = utcnow()
+
+        # A. Read.
+        ledger = await self._ledger_rows(user_id, ctx_id)
+        if pf.lane_ready and not pf.owner:
+            result.skipped, result.skip_reason = True, SKIP_NOT_OWNER
+            return result
+        if pf.lane_ready and not pf.writable:
+            result.skipped, result.skip_reason = True, SKIP_NOT_WRITABLE
+            return result
+
+        # B. Plan.
+        plan = plan_reconcile(ledger, lane_ready=pf.lane_ready, filters=pf.filters, now=now)
+        candidates: list[Candidate] = []
+        stored: list[Candidate] = []
+        over: list[Eviction] = []
+        room = Room(pf.rows, pf.chars, pf.max_rows, pf.max_chars)
+        already_marked = 0
+        more_due = False
+        if pf.lane_ready:
+            planned = {e.row.memory_id for e in plan.evictions}
+            rows_after = pf.rows - sum(1 for e in plan.evictions)
+            chars_after = pf.chars - sum(e.row.chars for e in plan.evictions)
+            over, rows_after, chars_after = plan_over_cap(
+                ledger,
+                evicted=planned,
+                size_rows=rows_after,
+                size_chars=chars_after,
+                max_rows=pf.max_rows,
+                max_chars=pf.max_chars,
+            )
+            room = Room(rows_after, chars_after, pf.max_rows, pf.max_chars)
+            stored = self._stored_judgements(ledger)
+            if pf.needs_model:
+                calls_left = max(0, budget.max_llm_calls - budget.llm_calls_used)
+                limit = max(0, min(budget.max_memories, calls_left * LANE_BATCH))
+                candidates = await self._candidates(
+                    user_id, ws_id, ctx_id, pf.mark_authors, limit=limit + 1
+                )
+                more_due = len(candidates) > limit
+                candidates = candidates[:limit]
+            if pf.mark_authors is not None and pf.picker_on:
+                already_marked = await self._marked_count(user_id, ws_id, ctx_id)
+
+        # C. Judge.
+        judged: list[Candidate] = []
+        for start in range(0, len(candidates), LANE_BATCH):
+            batch = candidates[start : start + LANE_BATCH]
+            if not budget.can_afford(llm_calls=1):
+                reasons["not_judged_budget"] = len(candidates) - start
+                break
+            failures_before = self._llm_failures
+            verdicts = await self._judge(batch, user_id, context_id, workspace_id, budget, config)
+            if self._llm_failures > failures_before:
+                reasons["judge_failed"] = reasons.get("judge_failed", 0) + len(batch)
+                continue
+            for cand in batch:
+                verdict = verdicts.get(cand.memory_id)
+                if verdict is None:
+                    reasons["no_answer"] = reasons.get("no_answer", 0) + 1
+                    continue
+                cand.p, cand.reason = verdict
+                judged.append(cand)
+
+        result.llm_calls_used = budget.llm_calls_used - calls_before
+        self.record_spend(result)
+
+        # D. A run that will grade failed writes nothing.
+        failures = self.prior_tally[0] + self._llm_failures
+        successes = self.prior_tally[1] + sum(b.calls for b in result.llm_breakdown)
+        if failures > 0 and successes == 0:
+            result.details = {
+                "run_failed": True,
+                "llm_call_failures": self._llm_failures,
+                **phase_outcome(len(candidates), reasons, budget_cut=more_due),
+            }
+            return result
+
+        # E. Write.
+        counts = dict.fromkeys(("judged", "picked", "asked", "evicted"), 0)
+        await self._write_ledger(plan)
+        for eviction in [*plan.evictions, *over]:
+            if await self._evict(eviction, user_id, ctx_id, reporter, report_id, result):
+                counts["evicted"] += 1
+        decision_ids = await self._upsert_judgements(judged, ws_id, ctx_id, config, report_id, now)
+        counts["judged"] = len(judged)
+        ordered = sorted(
+            [*stored, *judged], key=lambda c: (c.decision_id is None, -c.p, str(c.memory_id))
+        )
+        if pf.lane_ready:
+            for cand in ordered:
+                if cand.decision_id is None:
+                    cand.decision_id = decision_ids.get(cand.memory_id)
+                outcome = decide(cand, picker_on=pf.picker_on, filters=pf.filters, room=room)
+                if outcome != "pick":
+                    reasons[outcome] = reasons.get(outcome, 0) + 1
+                    continue
+                if await self._pick(cand, user_id, ctx_id, reporter, report_id, result, now):
+                    room.take(cand.chars)
+                    counts["picked"] += 1
+                else:
+                    reasons["changed_since_fetch"] = reasons.get("changed_since_fetch", 0) + 1
+        if already_marked:
+            reasons["already_marked"] = already_marked
+
+        result.memories_processed = counts["picked"] + counts["evicted"]
+        result.details = {
+            **phase_outcome(
+                len(candidates),
+                reasons,
+                budget_cut=more_due or reasons.get("not_judged_budget", 0) > 0,
+            ),
+            **counts,
+            "expired": plan.expired,
+            "declined_seen": plan.declined_seen,
+            "llm_call_failures": self._llm_failures,
+            "lane": {
+                "rows": room.rows,
+                "chars": room.chars,
+                "fact_rows": pf.fact_rows,
+                "marked_rows": pf.marked_rows,
+                "max_rows": pf.max_rows,
+                "max_chars": pf.max_chars,
+            },
+            "policy": {
+                "pick_p": LANE_PICK_P,
+                "ask_p": LANE_ASK_P,
+                "batch": LANE_BATCH,
+                "prompt_version": LANE_PROMPT_VERSION,
+            },
+        }
+        return result
+
+    # ------------------------------------------------------------------ reads
+
+    async def _ledger_rows(self, user_id: str, context_id: UUID) -> list[LedgerRow]:
+        d = SleepLaneDecision
+        rows = await self.db.execute(
+            select(
+                d.id,
+                d.memory_id,
+                d.state,
+                d.p,
+                d.reason,
+                d.text_digest,
+                d.prior_type,
+                d.answered_via,
+                d.expires_at,
+                Memory.type,
+                Memory.version,
+                Memory.embedded_text_digest,
+                Memory.deleted_at,
+                func.length(func.coalesce(Memory.summary, "")).label("summary_len"),
+                func.length(func.coalesce(Memory.content, "")).label("content_len"),
+                (Memory.access_count + Memory.reference_count).label("used"),
+                Memory.last_delivered_at,
+            )
+            .join(Memory, Memory.id == d.memory_id)
+            .where(d.context_id == context_id, Memory.user_id == user_id)
+            .order_by(Memory.id)
+        )
+        return [
+            LedgerRow(
+                decision_id=r.id,
+                memory_id=r.memory_id,
+                state=r.state,
+                p=float(r.p),
+                reason=r.reason,
+                text_digest=r.text_digest,
+                prior_type=r.prior_type,
+                answered_via=r.answered_via,
+                expires_at=r.expires_at,
+                memory_type=r.type,
+                memory_version=int(r.version),
+                memory_digest=r.embedded_text_digest,
+                memory_live=r.deleted_at is None,
+                chars=row_chars(r.summary_len, r.content_len),
+                used=int(r.used or 0),
+                last_delivered_at=r.last_delivered_at,
+            )
+            for r in rows.all()
+        ]
+
+    def _stored_judgements(self, ledger: Sequence[LedgerRow]) -> list[Candidate]:
+        """Stored ``judged`` rows whose text is the one judged: decided again,
+        no model call."""
+        return [
+            Candidate(
+                memory_id=r.memory_id,
+                memory_type=r.memory_type,
+                version=r.memory_version,
+                digest=r.text_digest,
+                chars=r.chars,
+                p=r.p,
+                reason=r.reason,
+                decision_id=r.decision_id,
+            )
+            for r in ledger
+            if r.state == lane_picks.STATE_JUDGED
+            and r.memory_live
+            and r.memory_type != USER_FACTS_TYPE
+            and r.memory_digest == r.text_digest
+            and r.p >= LANE_PICK_P
+        ]
+
+    async def _candidates(
+        self,
+        user_id: str,
+        workspace_id: UUID,
+        context_id: UUID,
+        mark_authors: list[str] | None,
+        *,
+        limit: int,
+    ) -> list[Candidate]:
+        if limit <= 0:
+            return []
+        rows = await self.db.execute(
+            select(
+                Memory.id,
+                Memory.type,
+                Memory.version,
+                Memory.embedded_text_digest,
+                func.length(func.coalesce(Memory.summary, "")).label("summary_len"),
+                func.length(func.coalesce(Memory.content, "")).label("content_len"),
+            )
+            .where(*_candidate_conditions(user_id, workspace_id, context_id, mark_authors))
+            .order_by(
+                (Memory.access_count + Memory.reference_count).desc(),
+                Memory.created_at.asc(),
+                Memory.id.asc(),
+            )
+            .limit(limit)
+        )
+        return [
+            Candidate(
+                memory_id=r.id,
+                memory_type=r.type,
+                version=int(r.version),
+                digest=r.embedded_text_digest,
+                chars=row_chars(r.summary_len, r.content_len),
+                p=0.0,
+                reason="unclear",
+            )
+            for r in rows.all()
+        ]
+
+    async def _marked_count(self, user_id: str, workspace_id: UUID, context_id: UUID) -> int:
+        conditions = _candidate_conditions(user_id, workspace_id, context_id, None)
+        return int(
+            await self.db.scalar(
+                select(func.count()).select_from(Memory).where(*conditions, _validly_marked())
+            )
+            or 0
+        )
+
+    # ------------------------------------------------------------------ judge
+
+    async def _judge(
+        self,
+        batch: list[Candidate],
+        user_id: str,
+        context_id: str,
+        workspace_id: str,
+        budget: SleepBudget,
+        config: NeuralMemoryConfig,
+    ) -> dict[UUID, tuple[float, str]]:
+        """One model call for ``batch``: ``memory_id -> (p, reason)``."""
+        texts = await self._texts([c.memory_id for c in batch])
+        prompt, label_to_id = build_prompt(batch, texts)
+        try:
+            resp = await self.llm_service.complete_json(
+                user_id=user_id,
+                prompt=prompt,
+                system_prompt=LANE_SELECT_SYSTEM,
+                context_id=context_id,
+                workspace_id=workspace_id,
+                model=config.sleep_llm_model,
+                provider=config.sleep_llm_provider,
+                platform_only=judge_platform_only(config),
+            )
+            budget.consume(llm_calls=1)
+            self._tokens_used += resp.total_tokens
+            self._llm_breakdown = accumulate_llm_response(self._llm_breakdown, resp)
+        except Exception as e:
+            self._llm_failures += 1
+            logger.warning("lane_select_llm_failed", error_type=type(e).__name__)
+            if (usage := billed_usage(e)) is not None:
+                budget.consume(llm_calls=1)
+                self._tokens_used += usage.total_tokens
+                self._llm_breakdown = accumulate_llm_response(
+                    self._llm_breakdown, usage, count_call=False
+                )
+            return {}
+        return parse_judgements(resp.parsed, label_to_id)
+
+    async def _texts(self, ids: list[UUID]) -> dict[UUID, tuple[str, str]]:
+        rows = await self.db.execute(
+            select(
+                Memory.id,
+                func.substr(Memory.summary, 1, SUMMARY_CHARS).label("summary"),
+                func.substr(Memory.content, 1, CONTENT_HEAD_CHARS).label("content"),
+            ).where(Memory.id.in_(ids))
+        )
+        return {r.id: (r.summary or "", r.content or "") for r in rows.all()}
+
+    # ------------------------------------------------------------------ write
+
+    async def _write_ledger(self, plan: Plan) -> None:
+        now = utcnow()
+        for decision_id, (state, via) in plan.ledger.items():
+            values: dict[str, Any] = {"state": state, "updated_at": now}
+            if via is not None:
+                values.update(answered_via=via, answered_at=now)
+            async with self.db.begin_nested():
+                await self.db.execute(
+                    update(SleepLaneDecision)
+                    .where(SleepLaneDecision.id == decision_id)
+                    .values(**values)
+                    .execution_options(synchronize_session=False)
+                )
+
+    async def _evict(
+        self,
+        eviction: Eviction,
+        user_id: str,
+        context_id: UUID,
+        reporter: SleepReporter | None,
+        report_id: UUID | None,
+        result: PhaseResult,
+    ) -> bool:
+        row = eviction.row
+        if not row.prior_type:
+            return False
+        async with self.db.begin_nested():
+            restored = await lane_picks.put_back(
+                self.db,
+                memory_id=row.memory_id,
+                prior_type=row.prior_type,
+                user_id=user_id,
+                version=row.memory_version,
+                report_id=report_id,
+            )
+            if restored is None:
+                return False
+            await lane_picks.mark(self.db, [row.decision_id], eviction.state)
+            if reporter is not None and report_id is not None:
+                await reporter.add_action(
+                    report_id=report_id,
+                    phase=PHASE,
+                    action_type=ACTION_EVICT,
+                    memory_id=row.memory_id,
+                    details={
+                        "decision_id": str(row.decision_id),
+                        "restored_type": row.prior_type,
+                        "cause": eviction.cause,
+                        "version_from": row.memory_version,
+                        "version_to": restored.version,
+                    },
+                )
+        await self._sync_type(row.memory_id, row.prior_type, context_id, result)
+        return True
+
+    async def _upsert_judgements(
+        self,
+        judged: Sequence[Candidate],
+        workspace_id: UUID,
+        context_id: UUID,
+        config: NeuralMemoryConfig,
+        report_id: UUID | None,
+        now: datetime,
+    ) -> dict[UUID, UUID]:
+        """One ledger row per judged memory, whatever the outcome."""
+        out: dict[UUID, UUID] = {}
+        for cand in judged:
+            values = {
+                "text_digest": cand.digest,
+                "p": cand.p,
+                "reason": cand.reason,
+                "judged_at": now,
+                "judged_report_id": report_id,
+                "judge_model": (config.sleep_llm_model or None),
+                "prompt_version": LANE_PROMPT_VERSION,
+                "state": lane_picks.STATE_JUDGED,
+                "prior_type": None,
+                "applied_at": None,
+                "applied_report_id": None,
+                "updated_at": now,
+            }
+            stmt = pg_insert(SleepLaneDecision).values(
+                memory_id=cand.memory_id,
+                workspace_id=workspace_id,
+                context_id=context_id,
+                **values,
+            )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[SleepLaneDecision.memory_id],
+                set_=values,
+                # A row decided since the fetch (picked, asked, declined) is kept.
+                where=SleepLaneDecision.state.in_(
+                    (lane_picks.STATE_JUDGED, lane_picks.STATE_EXPIRED, lane_picks.STATE_WITHDRAWN)
+                ),
+            ).returning(SleepLaneDecision.id)
+            async with self.db.begin_nested():
+                decision_id = (await self.db.execute(stmt)).scalar_one_or_none()
+            if decision_id is not None:
+                out[cand.memory_id] = decision_id
+        return out
+
+    async def _pick(
+        self,
+        cand: Candidate,
+        user_id: str,
+        context_id: UUID,
+        reporter: SleepReporter | None,
+        report_id: UUID | None,
+        result: PhaseResult,
+        now: datetime,
+    ) -> bool:
+        if cand.decision_id is None:
+            return False
+        async with self.db.begin_nested():
+            version = await lane_picks.pick(
+                self.db,
+                memory_id=cand.memory_id,
+                user_id=user_id,
+                version=cand.version,
+                old_type=cand.memory_type,
+                digest=cand.digest,
+                report_id=report_id,
+            )
+            if version is None:
+                return False
+            await self.db.execute(
+                update(SleepLaneDecision)
+                .where(SleepLaneDecision.id == cand.decision_id)
+                .values(
+                    state=lane_picks.STATE_PICKED,
+                    prior_type=cand.memory_type,
+                    applied_at=now,
+                    applied_report_id=report_id,
+                    updated_at=now,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            if reporter is not None and report_id is not None:
+                await reporter.add_action(
+                    report_id=report_id,
+                    phase=PHASE,
+                    action_type=ACTION_PICK,
+                    memory_id=cand.memory_id,
+                    details={
+                        "decision_id": str(cand.decision_id),
+                        "old_type": cand.memory_type,
+                        "new_type": USER_FACTS_TYPE,
+                        "p": cand.p,
+                        "reason": cand.reason,
+                        "chars": cand.chars,
+                        "version_from": cand.version,
+                        "version_to": version,
+                    },
+                )
+        await self._sync_type(cand.memory_id, USER_FACTS_TYPE, context_id, result)
+        return True
+
+    async def _sync_type(
+        self, memory_id: UUID, new_type: str, context_id: UUID, result: PhaseResult
+    ) -> None:
+        """Patch the vector payload's ``type``; on a failure the reindex
+        rewrites the payload from the row (``row_in_lane`` reads Postgres, so a
+        stale payload never delivers a row that is not ``fact``)."""
+        from db.qdrant import update_memory_payload_in_qdrant
+        from services.content_chunk_writer import chunk_cascade_needed
+
+        try:
+            await update_memory_payload_in_qdrant(
+                memory_id=memory_id,
+                payload_updates={"type": new_type},
+                collection_name=self.collection_name or "kagura_memories",
+                cascade_chunks=await chunk_cascade_needed(self.db, context_id),
+            )
+        except Exception as e:  # noqa: BLE001 — the reindex repairs it
+            logger.warning(
+                "lane_select_payload_failed", memory_id=str(memory_id), error_type=type(e).__name__
+            )
+            result.changed_memory_ids.add(memory_id)
+
+
+def _shuffle_seed(ids: Iterable[UUID]) -> int:
+    joined = ",".join(sorted(str(i) for i in ids))
+    return int.from_bytes(hashlib.sha256(joined.encode()).digest()[:8], "big")
+
+
+def build_prompt(
+    batch: Sequence[Candidate], texts: dict[UUID, tuple[str, str]]
+) -> tuple[str, dict[str, UUID]]:
+    """The user prompt for one batch and its label map.
+
+    Letter labels, shuffled with a seed from the sorted ids (the same batch
+    gives the same prompt); the summary and the head of the content, each
+    between the untrusted-content markers. Nothing else of the row is sent.
+    """
+    labels = list(string.ascii_uppercase[: len(batch)])
+    items = list(zip(labels, batch, strict=True))
+    # Positional-bias mitigation, deterministic per batch; not a security use.
+    random.Random(_shuffle_seed(c.memory_id for c in batch)).shuffle(items)  # noqa: S311
+    lines = []
+    for label, cand in items:
+        summary, content = texts.get(cand.memory_id, ("", ""))
+        lines.append(
+            f"[{label}]\n    summary:\n{wrap_untrusted_content(summary, max_chars=SUMMARY_CHARS)}\n"
+            f"    content:\n{wrap_untrusted_content(content, max_chars=CONTENT_HEAD_CHARS)}"
+        )
+    return LANE_SELECT_USER.format(memories="\n".join(lines)), {
+        label: cand.memory_id for label, cand in items
+    }
+
+
+def parse_judgements(parsed: Any, label_to_id: dict[str, UUID]) -> dict[UUID, tuple[float, str]]:
+    """``memory_id -> (p, reason)`` from the model's answer.
+
+    A label not in the batch, a repeated label or a ``p`` that is not a number
+    in [0, 1] is dropped; an unknown reason code is stored as ``unclear``.
+    """
+    out: dict[UUID, tuple[float, str]] = {}
+    items = parsed.get("judgements", []) if isinstance(parsed, dict) else []
+    if not isinstance(items, list):
+        return out
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        label, p, reason = item.get("label"), item.get("p"), item.get("reason")
+        if label not in label_to_id or label_to_id[label] in out:
+            continue
+        if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0.0 <= p <= 1.0:
+            continue
+        out[label_to_id[label]] = (float(p), reason if reason in _REASONS else "unclear")
+    return out

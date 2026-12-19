@@ -4,6 +4,7 @@ Issue #101/#103: Phase execution order, budget enforcement, error isolation.
 """
 
 import copy
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -1533,7 +1534,10 @@ class TestOnlyPhases3245:
     def test_the_requestable_names_are_the_run_order(self):
         from services.sleep.orchestrator import FULL_PHASES, SLEEP_PHASE_NAMES
 
-        assert SLEEP_PHASE_NAMES == tuple(self._CLASSES)
+        names = list(self._CLASSES)
+        # #3245: listed only while the experimental jobs run (TestLaneSelect3245).
+        names.insert(names.index("supersede_apply"), "lane_select")
+        assert SLEEP_PHASE_NAMES == tuple(names)
         assert set(SLEEP_PHASE_NAMES) == FULL_PHASES
 
     @pytest.mark.asyncio
@@ -1623,6 +1627,9 @@ class TestExperimentalJobsAllOff3245:
     async def _info(self, mock_db, row):
         result = MagicMock()
         result.scalar_one_or_none.return_value = row
+        # #3245 (PR 3): with the deployment switch on the row comes with the
+        # ledger's EXISTS.
+        result.one_or_none.return_value = (row, False)
         mock_db.execute = AsyncMock(return_value=result)
         orchestrator = SleepOrchestrator(mock_db)
         context_id = uuid4()
@@ -1643,19 +1650,43 @@ class TestExperimentalJobsAllOff3245:
         )
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("enabled", [False, True], ids=["switch-off", "switch-on"])
-    async def test_the_statement_is_todays(self, mock_db, monkeypatch, enabled):
+    async def test_the_statement_is_todays(self, mock_db, monkeypatch):
         from sqlalchemy.dialects import postgresql
 
         from config.settings import get_settings
 
-        monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", enabled)
+        monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", False)
         _, info, statement, context_id = await self._info(mock_db, self._row())
         dialect = postgresql.dialect()
         assert str(statement.compile(dialect=dialect)) == str(
             self._today(context_id).compile(dialect=dialect)
         )
         assert info[0] == "text-embedding-3-small"
+
+    @pytest.mark.asyncio
+    async def test_with_the_switch_on_the_statement_carries_the_ledger_exists(
+        self, mock_db, monkeypatch
+    ):
+        """#3245 (PR 3): one statement still: today's, plus one EXISTS over
+        the lane picker's ledger (a pick, a relayed yes or an open question)."""
+        from sqlalchemy.dialects import postgresql
+
+        from config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+        orchestrator, info, statement, context_id = await self._info(mock_db, self._row())
+        sql = str(statement.compile(dialect=postgresql.dialect()))
+        today = str(self._today(context_id).compile(dialect=postgresql.dialect()))
+        assert mock_db.execute.await_count == 1
+        assert "EXISTS (SELECT" in sql and "sleep_lane_decisions" in sql
+        # The same WHERE (only the bind name's number differs).
+
+        def where(statement: str) -> str:
+            return re.sub(r"_\d+\)s", ")s", statement.split("FROM context_search_configs")[1])
+
+        assert where(sql).strip() == where(today).strip()
+        assert info[0] == "text-embedding-3-small"
+        assert orchestrator.has_lane_rows is False
 
     @pytest.mark.asyncio
     async def test_the_jobs_read_off_with_the_switch_off(self, mock_db, monkeypatch):

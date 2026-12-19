@@ -142,6 +142,19 @@ def accumulate_llm_response(
     return breakdown
 
 
+def judge_tally(phase_results: Iterable[PhaseResult]) -> tuple[int, int]:
+    """The run's judge calls so far: ``(failures, successes)`` (#3245).
+
+    Failures are the calls that raised (``llm_call_failures``); successes the
+    calls counted in the breakdowns. ``judge_total_failure`` is built on it,
+    and the lane-select phase adds its own calls to it before it writes.
+    """
+    results = list(phase_results)
+    failures = sum(r.llm_call_failures for r in results)
+    successes = sum(b.calls for r in results for b in r.llm_breakdown)
+    return failures, successes
+
+
 def judge_total_failure(phase_results: Iterable[PhaseResult]) -> bool:
     """Judge calls were attempted in the run and every one of them raised (#1183).
 
@@ -150,9 +163,7 @@ def judge_total_failure(phase_results: Iterable[PhaseResult]) -> bool:
     orchestrator reads it before the supersede-apply phase (#3020): that phase
     makes no model call and runs last, so the grade is already decided.
     """
-    results = list(phase_results)
-    failures = sum(r.llm_call_failures for r in results)
-    successes = sum(b.calls for r in results for b in r.llm_breakdown)
+    failures, successes = judge_tally(phase_results)
     return failures > 0 and successes == 0
 
 
@@ -526,6 +537,9 @@ class SleepReporter:
         # #3020: the supersede-apply phase has no column either; its blob is
         # stored inside dedup_result, assigned after the loop for the same reason.
         supersede_apply_data: dict[str, Any] | None = None
+        # #3245: the lane-select phase has no column either; its blob is
+        # stored inside importance_result, assigned after the loop.
+        lane_select_data: dict[str, Any] | None = None
 
         for result in phase_results:
             for breakdown in result.llm_breakdown:
@@ -626,6 +640,8 @@ class SleepReporter:
                 }
             elif result.phase_name == "supersede_apply":
                 supersede_apply_data = phase_data
+            elif result.phase_name == "lane_select":
+                lane_select_data = phase_data
 
         if merge_retention_data is not None or nested_retention:
             report.merge_retention_result = {**(merge_retention_data or {}), **nested_retention}
@@ -633,6 +649,11 @@ class SleepReporter:
             report.dedup_result = {
                 **(report.dedup_result or {}),
                 "supersede_apply": supersede_apply_data,
+            }
+        if lane_select_data is not None:
+            report.importance_result = {
+                **(report.importance_result or {}),
+                "lane_select": lane_select_data,
             }
 
         report.embedding_tokens = embedding_tokens_total
