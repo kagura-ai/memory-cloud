@@ -2420,3 +2420,49 @@ async def test_a_rollback_before_the_decline_was_recorded_keeps_the_pick_sleeps(
     else:
         assert (await w.row(target))["type"] == "preference"
         assert (await _ledger_state(w, decision))[0] == "withdrawn"
+
+
+async def test_rolling_back_a_decline_under_a_crossing_binding_writes_the_old_type(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A binding whose type filter answers differently for the pick's old
+    type and for ``fact`` was created after the person declined the pick
+    (no Sleep-managed row then, nothing withdrawn): rolling back the retype
+    that declined it would make the row readable for that agent. The row
+    gets the old type instead and the ledger becomes ``withdrawn``."""
+    from config.settings import get_settings
+    from models.agent import Agent, AgentContextBinding
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    await w.session.commit()
+    await w.update(target, owner, "L10", type="note")
+    decision = await _decline(w, target)
+    agent = Agent(
+        id=uuid.uuid4(),
+        workspace_id=w.workspace_id,
+        name=f"agent-{uuid.uuid4().hex[:6]}",
+        owner_user_id=owner,
+        status="active",
+        enforcement_mode="enforce",
+    )
+    w.session.add(agent)
+    await w.session.flush()
+    w.session.add(
+        AgentContextBinding(
+            agent_id=agent.id,
+            context_id=w.context_id,
+            created_by=owner,
+            allowed_memory_types=["fact"],
+        )
+    )
+    await w.session.commit()
+
+    result = await _rollback(w, "L10", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert result.summary["skipped_items"] == []
+    assert (await w.row(target))["type"] == "preference"
+    assert (await _ledger_state(w, decision))[0] == "withdrawn"
+    assert "lane_resume" not in await _last_revision_prior(w, target)

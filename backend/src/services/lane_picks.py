@@ -954,7 +954,10 @@ async def resume_declined_pick(
         return None
     context = await db.get(Context, context_id)
     may_stand = (
-        context is not None and context.deleted_at is None and await lane_private(db, context)
+        context is not None
+        and context.deleted_at is None
+        and await lane_private(db, context)
+        and not binding_conflict(await binding_type_filters(db, context_id), row.prior_type)
     )
     declined = row.state == STATE_DECLINED
     if may_stand:
