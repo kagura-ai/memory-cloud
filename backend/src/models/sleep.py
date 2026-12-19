@@ -536,7 +536,8 @@ class SleepLaneDecision(Base):
     every read joins ``memories`` and takes the author and the context from
     the memory row, so a creator transfer needs no step here. ``text_digest``
     is the row's ``embedded_text_digest`` at judgement: a changed text is
-    judged again. Deleted with its memory (FK cascade).
+    judged again. Deleted with its memory or its context (FK cascade);
+    ``workspace_id`` has no foreign key (see the column).
 
     ``prior_type`` is the type a pick (state ``picked``) or a relayed yes
     replaced; ``services.lane_picks`` puts it back. The ``asked_*`` /
@@ -549,9 +550,12 @@ class SleepLaneDecision(Base):
     memory_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("memories.id", ondelete="CASCADE"), nullable=False
     )
-    workspace_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
-    )
+    # No foreign key on purpose: inserting a ledger row would take ``FOR KEY
+    # SHARE`` on the workspace row until the Sleep run commits, and every
+    # memory create takes that row ``FOR UPDATE`` (``check_memory_quota``).
+    # The row goes with its memory or its context (both cascade), and a
+    # workspace's deletion removes those.
+    workspace_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     context_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("contexts.id", ondelete="CASCADE"), nullable=False
     )

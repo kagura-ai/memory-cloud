@@ -2,7 +2,8 @@
 
 1. The upgrade creates ``sleep_lane_decisions`` (its CHECKs, its unique
    memory index, its foreign keys: a deleted memory takes its row with it, a
-   deleted report leaves it with a NULL ``judged_report_id``) and widens
+   deleted report leaves it with a NULL ``judged_report_id``; none on the
+   workspace row) and widens
    ``valid_revision_writer`` with ``'sleep'``, appended and validated.
 2. A rerun after an interrupted upgrade is a no-op.
 3. Downgrade with a ``sleep`` revision refuses before any change (the table
@@ -48,6 +49,18 @@ def _writer_check(conn: Any) -> tuple[str, bool]:
         )
     ).one()
     return row[0], row[1]
+
+
+def _foreign_tables(conn: Any) -> dict[str, str]:
+    """``column -> referenced table`` of the ledger's foreign keys."""
+    rows = conn.execute(
+        text(
+            "SELECT a.attname, c.confrelid::regclass::text FROM pg_constraint c "
+            "JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] "
+            "WHERE c.conrelid = 'sleep_lane_decisions'::regclass AND c.contype = 'f'"
+        )
+    ).all()
+    return {row[0]: row[1] for row in rows}
 
 
 def _table_exists(conn: Any) -> bool:
@@ -112,6 +125,14 @@ def test_f89_round_trip() -> None:
         _upgrade_to(REVISION)
         with engine.begin() as conn:
             assert _table_exists(conn)
+            # No key on the workspace row: a ledger insert would hold it
+            # ``FOR KEY SHARE`` until the Sleep run commits, and every memory
+            # create locks it ``FOR UPDATE`` (the quota check).
+            assert _foreign_tables(conn) == {
+                "memory_id": "memories",
+                "context_id": "contexts",
+                "judged_report_id": "sleep_reports",
+            }
             check, valid = _writer_check(conn)
             assert check.index("'erasure'") < check.index("'sleep'") and valid is True
             memory_id = _seed(conn, workspace_id, context_id)

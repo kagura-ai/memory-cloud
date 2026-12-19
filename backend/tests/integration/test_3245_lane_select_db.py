@@ -37,7 +37,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from models.memory import (
@@ -772,6 +772,40 @@ async def test_a_withdrawal_waits_for_a_run_that_picked_and_takes_its_picks(
                 await asyncio.wait_for(change, timeout=10)
     assert (await _types(world, [mem]))[mem] == ("preference", 3)
     assert (await _ledger(world, ctx))[mem] == "withdrawn"
+
+
+async def test_a_running_pass_leaves_the_workspace_row_free(world: TurnWorld) -> None:
+    """The run's ledger rows (judged and picked, uncommitted) hold no lock on
+    the workspace row: a memory create's quota check, which locks that row
+    ``FOR UPDATE``, does not wait for the run's commit."""
+    owner, ws, ctx = await _setup(world)
+    await _row(world, ctx, "Judged yes")
+    await _row(world, ctx, "Judged no")
+    judge = FakeJudge({"Judged yes": 0.95})
+    with _vector_store():
+        async with world.maker() as run_db:
+            llm = MagicMock()
+            llm.complete_json = judge.complete_json
+            with patch("services.sleep.orchestrator.LLMService", return_value=llm):
+                await SleepOrchestrator(run_db).run(
+                    owner,
+                    str(ws),
+                    str(ctx),
+                    config=_config(),
+                    only_phases=frozenset({"lane_select"}),
+                )
+            written = await run_db.scalar(
+                select(func.count())
+                .select_from(SleepLaneDecision)
+                .where(SleepLaneDecision.context_id == ctx)
+            )
+            assert written == 2
+            async with world.maker() as create_db:
+                await create_db.execute(
+                    text("SELECT id FROM workspaces WHERE id = :ws FOR UPDATE NOWAIT"), {"ws": ws}
+                )
+                await create_db.rollback()
+            await run_db.rollback()
 
 
 async def test_off_the_phase_is_not_listed(world: TurnWorld) -> None:

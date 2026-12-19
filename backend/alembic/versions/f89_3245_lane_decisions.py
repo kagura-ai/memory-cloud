@@ -3,9 +3,12 @@
 Creates ``sleep_lane_decisions``: one row per memory Sleep's ``lane_select``
 phase judged (the model's probability ``p``, a closed reason code, the state
 of the decision and, for a pick, the type it replaced). No memory text and no
-author column: every read joins ``memories``. Foreign keys: ``memories``,
-``workspaces`` and ``contexts`` ON DELETE CASCADE, ``sleep_reports`` ON DELETE
-SET NULL. Indexes: unique ``memory_id``, ``(context_id, state)``,
+author column: every read joins ``memories``. Foreign keys: ``memories`` and
+``contexts`` ON DELETE CASCADE, ``sleep_reports`` ON DELETE SET NULL.
+``workspace_id`` has none on purpose: a ledger insert would hold ``FOR KEY
+SHARE`` on the workspace row until the Sleep run commits, and every memory
+create locks that row ``FOR UPDATE`` (the quota check); a workspace's
+deletion removes the rows through its memories and contexts. Indexes: unique ``memory_id``, ``(context_id, state)``,
 ``judged_report_id`` and a partial one on ``last_asked_at``.
 
 Widens ``valid_revision_writer`` on ``memory_revisions`` with ``'sleep'``: a
@@ -18,8 +21,7 @@ zero-downtime pattern of ``f12_2244_rev_writer_erasure``: one
 ``DROP ..., ADD ... NOT VALID`` (a brief ``ACCESS EXCLUSIVE``, no scan), then
 the VALIDATE in a transaction of its own under ``SHARE UPDATE EXCLUSIVE``.
 The new table's foreign keys take a ``SHARE ROW EXCLUSIVE`` lock on
-``memories``, ``workspaces``, ``contexts`` and ``sleep_reports`` for the
-CREATE only.
+``memories``, ``contexts`` and ``sleep_reports`` for the CREATE only.
 
 Order: run this migration BEFORE starting the new code. The previous release
 never reads the table and never writes the ``sleep`` writer, so it keeps
@@ -96,12 +98,6 @@ def upgrade() -> None:
             ["memory_id"],
             ["memories.id"],
             name="fk_sleep_lane_decisions_memory_id",
-            ondelete="CASCADE",
-        ),
-        sa.ForeignKeyConstraint(
-            ["workspace_id"],
-            ["workspaces.id"],
-            name="fk_sleep_lane_decisions_workspace_id",
             ondelete="CASCADE",
         ),
         sa.ForeignKeyConstraint(
