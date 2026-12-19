@@ -103,6 +103,7 @@ from models.memory import (
 )
 from services.deferred_point_deletes import PointDelete
 from services.memory_versions import (
+    PRIOR_LANE_RESUME_KEY,
     PRIOR_RESTORED_FROM_KEY,
     _comparable,  # one "is this the same value" rule with the version bump
     lane_retype_revision,
@@ -1507,7 +1508,7 @@ class _Executor:
             )
         text_changed = False
         changed: set[str] = set()
-        values = await self._lane_restored_values(item)
+        values, lane_resumed = await self._lane_restored_values(item)
         if values:
             before = versioned_snapshot(memory)
             for name, value in values.items():
@@ -1523,7 +1524,11 @@ class _Executor:
                 writer=REVISION_WRITER_ROLLBACK,
                 provenance=self.provenance,
                 # #2266: the block it reverted, like an erasure row's
-                extra={PRIOR_RESTORED_FROM_KEY: item.from_version},
+                extra={
+                    PRIOR_RESTORED_FROM_KEY: item.from_version,
+                    # #3245: the ``fact`` written is Sleep's pick again
+                    PRIOR_LANE_RESUME_KEY: True if lane_resumed else None,
+                },
             )
         if item.unforget:
             # Embedded after the commit (finish), as restore_memory's row is:
@@ -1543,28 +1548,39 @@ class _Executor:
             await self._queue_payload_sync(memory, changed)
         self.summary["updated_restored"] += 1
 
-    async def _lane_restored_values(self, item: PlanItem) -> dict[str, Any]:
+    async def _lane_restored_values(self, item: PlanItem) -> tuple[dict[str, Any], bool]:
         """``item.values``, with the ledger kept consistent when they put
-        ``fact`` back (#3245, ``lane_picks.resume_declined_pick``): the
-        session's retype had declined a Sleep pick, so the row is that pick
-        again, or, where the context is no longer private, the type the pick
-        replaced. Only while the deployment switch is on: with it off no
-        statement is added and the row keeps the restored ``fact``."""
+        ``fact`` back (#3245, ``lane_picks.resume_declined_pick``), and
+        whether the restore made a declined pick Sleep's pick again (its
+        revision is marked then). Only when the session holds the very
+        retype that declined Sleep's pick: the row is that pick again, or,
+        where the context is no longer private, the type the pick replaced.
+        A ``fact`` the person typed themself after declining is restored as
+        ``fact`` with the ledger left alone. Only while the deployment
+        switch is on: with it off no statement is added and the row keeps
+        the restored ``fact``."""
         values = dict(item.values or {})
         restored = values.get("type")
         if not (isinstance(restored, str) and restored.strip().lower() == USER_FACTS_TYPE):
-            return values
+            return values, False
         from services import lane_picks
         from services.sleep_jobs_policy import jobs_enabled
 
         if not jobs_enabled():
-            return values
-        prior = await lane_picks.resume_declined_pick(
-            self.db, memory_id=item.memory_id, context_id=self.scope.context_id
+            return values, False
+        resumed = await lane_picks.resume_declined_pick(
+            self.db,
+            memory_id=item.memory_id,
+            context_id=self.scope.context_id,
+            current_type=self.memories[item.memory_id].type,
+            session_event_ids=item.event_ids,
         )
-        if prior is not None:
-            values["type"] = prior
-        return values
+        if resumed is None:
+            return values, False
+        if resumed.write_type is not None:
+            values["type"] = resumed.write_type
+            return values, False
+        return values, True
 
     async def _queue_payload_sync(self, memory: Any, changed: set[str]) -> None:
         """Queue the restored fields' payload patch for ``finish`` (after the commit).

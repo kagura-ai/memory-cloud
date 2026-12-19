@@ -2244,3 +2244,122 @@ async def test_rolling_back_the_retype_that_declined_a_pick(
     else:
         assert (await w.row(target))["type"] == "note"
         assert ledger.state == "withdrawn"
+
+
+async def _decline(world: World, memory_id: uuid.UUID) -> uuid.UUID:
+    """The next pass records the person's retype of a pick as their no."""
+    from models.sleep import SleepLaneDecision
+    from services import lane_picks
+
+    decision = await world.session.scalar(
+        select(SleepLaneDecision.id).where(SleepLaneDecision.memory_id == memory_id)
+    )
+    assert decision is not None
+    await lane_picks.mark(
+        world.session,
+        [decision],
+        lane_picks.STATE_DECLINED,
+        answered_via="edit",
+        only_from=lane_picks.MANAGED_STATES,
+    )
+    return decision
+
+
+async def _ledger_state(world: World, decision: uuid.UUID) -> tuple[str, str | None]:
+    from models.sleep import SleepLaneDecision
+
+    row = (
+        await world.session.execute(
+            select(SleepLaneDecision.state, SleepLaneDecision.answered_via).where(
+                SleepLaneDecision.id == decision
+            )
+        )
+    ).one()
+    return row[0], row[1]
+
+
+@pytest.mark.parametrize("private", [True, False])
+async def test_a_fact_the_person_typed_after_declining_stays_theirs(
+    world: World, monkeypatch: pytest.MonkeyPatch, private: bool
+) -> None:
+    """Sleep picked the row (preference -> fact); the person retyped it to
+    note (the ledger: ``declined`` via ``edit``); later the person typed it
+    ``fact`` themself, and in another session changed it to event. Rolling
+    that last session back restores the person's ``fact`` and leaves the
+    ledger alone: the retype that declined the pick is not the session's.
+    It used to turn the person's fact into Sleep's pick again (private) or
+    write Sleep's old type, preference, with the ledger ``withdrawn``."""
+    from config.settings import get_settings
+    from models.auth import Context
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    await w.session.commit()
+    await w.update(target, owner, "L7a", type="note")
+    decision = await _decline(w, target)
+    if not private:
+        context = await w.session.get(Context, w.context_id)
+        assert context is not None
+        context.is_private = False
+    await w.session.commit()
+    await w.update(target, owner, "L7b", type="fact")
+    await w.update(target, owner, "L7c", type="event")
+    await w.session.commit()
+
+    result = await _rollback(w, "L7c", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert result.summary["skipped_items"] == []
+    assert (await w.row(target))["type"] == "fact"
+    assert await _ledger_state(w, decision) == ("declined", "edit")
+    last = (
+        await w.session.execute(
+            select(MemoryRevision.prior)
+            .where(MemoryRevision.memory_id == target)
+            .order_by(MemoryRevision.version.desc())
+            .limit(1)
+        )
+    ).scalar_one()
+    assert "lane_resume" not in last
+
+
+async def test_a_resumed_pick_declined_again_resumes_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The legitimate resume, twice: the session that holds the retype which
+    declined the pick is rolled back, and the pick is Sleep's again (its
+    restore revision says so); the person declines it again in another
+    session, whose rollback resumes the pick again."""
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    await w.session.commit()
+    await w.update(target, owner, "L8a", type="note")
+    decision = await _decline(w, target)
+    await w.session.commit()
+
+    await _rollback(w, "L8a", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert (await w.row(target))["type"] == "fact"
+    assert await _ledger_state(w, decision) == ("picked", None)
+    restore = (
+        await w.session.execute(
+            select(MemoryRevision.writer, MemoryRevision.prior)
+            .where(MemoryRevision.memory_id == target)
+            .order_by(MemoryRevision.version.desc())
+            .limit(1)
+        )
+    ).one()
+    assert restore.writer == "rollback" and restore.prior.get("lane_resume") is True
+
+    await w.update(target, owner, "L8b", type="event")
+    await _decline(w, target)
+    await w.session.commit()
+    await _rollback(w, "L8b", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert (await w.row(target))["type"] == "fact"
+    assert await _ledger_state(w, decision) == ("picked", None)

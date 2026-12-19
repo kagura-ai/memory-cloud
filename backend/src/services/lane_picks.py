@@ -778,28 +778,90 @@ async def mark(
     return written
 
 
+@dataclass(frozen=True)
+class ResumedPick:
+    """What :func:`resume_declined_pick` did to a declined pick.
+
+    Attributes:
+        write_type: The type the rollback writes instead of ``fact`` (the
+            pick's old type, the context no longer private), or ``None``:
+            write ``fact``, the row is Sleep's pick again.
+    """
+
+    write_type: str | None
+
+
+def declining_retype(revisions: Sequence[Any], current_type: str | None) -> int | None:
+    """The id of the retype that declined the row's latest pick, or ``None``.
+
+    ``revisions`` are the row's revisions that changed its ``type`` (each
+    with ``id``, ``writer`` and ``prior``), in version order; the type a
+    revision left is the next one's ``prior`` type, the last one's is
+    ``current_type``. The latest pick is the last revision that left
+    ``fact`` and is Sleep's retype (writer ``sleep``) or a session
+    rollback's restore that made the pick Sleep's again
+    (:data:`PRIOR_LANE_RESUME_KEY`); the retype that declined it is the next
+    revision that changed the type.
+    """
+    from services.memory_versions import PRIOR_LANE_RESUME_KEY, PRIOR_SLEEP_REPORT_KEY
+
+    def left(index: int) -> str:
+        after = revisions[index + 1].prior["type"] if index + 1 < len(revisions) else current_type
+        return str(after or "").strip().lower()
+
+    def sleep_pick(revision: Any) -> bool:
+        prior = revision.prior or {}
+        if prior.get(PRIOR_LANE_RESUME_KEY):
+            return True
+        return revision.writer == REVISION_WRITER_SLEEP and set(prior) <= {
+            "type",
+            PRIOR_SLEEP_REPORT_KEY,
+        }
+
+    for index in range(len(revisions) - 1, -1, -1):
+        if left(index) == USER_FACTS_TYPE and sleep_pick(revisions[index]):
+            following = index + 1
+            return int(revisions[following].id) if following < len(revisions) else None
+    return None
+
+
 async def resume_declined_pick(
-    db: AsyncSession, *, memory_id: UUID, context_id: UUID
-) -> str | None:
+    db: AsyncSession,
+    *,
+    memory_id: UUID,
+    context_id: UUID,
+    current_type: str | None,
+    session_event_ids: Iterable[int],
+) -> ResumedPick | None:
     """A session rollback is about to put ``fact`` back on ``memory_id``.
 
-    When the row's ledger says the person declined Sleep's pick by retyping
-    it (``declined`` via ``edit``, with a ``prior_type``), that retype is
-    what the rollback undoes, so the row goes back to what it was before
-    the session: Sleep's pick. In a context still private to its creator
+    Only when the row's ledger says the person declined Sleep's pick by
+    retyping it (``declined`` via ``edit``, with a ``prior_type``) and the
+    retype that declined it (:func:`declining_retype`) is one of the
+    session's events (``session_event_ids``): the rollback undoes that very
+    retype, so the row goes back to what it was before the session, Sleep's
+    pick. In a context still private to its creator
     (:func:`sleep_jobs_policy.lane_private`; the rollback holds the
     workspace row, as every change that leaves private does) the ledger row
     is ``picked`` again, Sleep-managed (evicted over the cap, withdrawn when
-    the context leaves private, reverted by the revert route); ``None``:
-    write ``fact``. Otherwise the pick would have been withdrawn when the
-    context left private: the ledger row becomes ``withdrawn`` and the
-    caller writes the returned ``prior_type`` instead of ``fact``.
+    the context leaves private, reverted by the revert route), and the
+    caller writes ``fact`` and marks its restore revision
+    (:data:`PRIOR_LANE_RESUME_KEY`). Otherwise the pick would have been
+    withdrawn when the context left private: the ledger row becomes
+    ``withdrawn`` and the caller writes the pick's old type instead of
+    ``fact``.
 
-    For any other row (no ledger row, or one in another state) nothing is
-    written and ``None`` comes back. One locked read of the ledger row, and
-    the context read and one UPDATE only for such a row.
+    In every other case (no such ledger row; the ``fact`` the session
+    replaced was one the person typed themself after declining, or the
+    retype that declined the pick is not the session's) nothing is written
+    and ``None`` comes back: the rollback writes what the session's prior
+    says. The caller holds the memory row (``lane_picks``' lock order). One
+    locked read of the ledger row; for such a row the row's type revisions,
+    and when the session holds the declining retype the context read and
+    one UPDATE.
     """
     from models.auth import Context
+    from models.memory import MemoryRevision
     from services.sleep_jobs_policy import lane_private
 
     row = (
@@ -817,6 +879,19 @@ async def resume_declined_pick(
     ).one_or_none()
     if row is None:
         return None
+    revisions = (
+        await db.execute(
+            select(MemoryRevision.id, MemoryRevision.writer, MemoryRevision.prior)
+            .where(
+                MemoryRevision.memory_id == memory_id,
+                MemoryRevision.prior.has_key("type"),
+            )
+            .order_by(MemoryRevision.version, MemoryRevision.id)
+        )
+    ).all()
+    declining = declining_retype(revisions, current_type)
+    if declining is None or declining not in set(session_event_ids):
+        return None
     context = await db.get(Context, context_id)
     if context is not None and context.deleted_at is None and await lane_private(db, context):
         await db.execute(
@@ -833,9 +908,9 @@ async def resume_declined_pick(
             )
             .execution_options(synchronize_session=False)
         )
-        return None
+        return ResumedPick(None)
     await mark(db, [row.id], STATE_WITHDRAWN, only_from=(STATE_DECLINED,))
-    return str(row.prior_type)
+    return ResumedPick(str(row.prior_type))
 
 
 async def managed_prior_types(db: AsyncSession, context_id: UUID) -> dict[UUID, str]:

@@ -299,6 +299,11 @@ PRIOR_SLEEP_REPORT_KEY = "sleep_report_id"
 # revision is the person's, and it is still a lane retype
 # (:func:`lane_retype_revision`). Not a versioned field either.
 PRIOR_LANE_REVERT_KEY = "lane_revert"
+# The marker of a session rollback's restore that made a declined pick
+# Sleep's pick again (``lane_picks.resume_declined_pick``): the ``fact`` it
+# wrote is Sleep's, so the next retype away from it declines that pick
+# (``lane_picks.declining_retype``). Not a versioned field either.
+PRIOR_LANE_RESUME_KEY = "lane_resume"
 
 
 def lane_retype_revision(revision: Any = MemoryRevision) -> ColumnElement[bool]:

@@ -194,3 +194,47 @@ async def test_mark_names_at_most_one_chunk_of_ids_per_statement(monkeypatch) ->
         assert len(chunk) <= 3
         named.extend(chunk)
     assert len(db.statements) == 3 and sorted(named, key=str) == sorted(ids, key=str)
+
+
+def _rev(rev_id: int, writer: str, prior: dict):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(id=rev_id, writer=writer, prior=prior)
+
+
+@pytest.mark.parametrize(
+    ("revisions", "current", "declining"),
+    [
+        # Sleep's pick, then the person's retype: that retype declined it.
+        ([_rev(1, "sleep", {"type": "preference"}), _rev(2, "api", {"type": "fact"})], "note", 2),
+        # ... and a later fact the person typed, then changed again: still 2.
+        (
+            [
+                _rev(1, "sleep", {"type": "preference"}),
+                _rev(2, "api", {"type": "fact"}),
+                _rev(3, "api", {"type": "note"}),
+                _rev(4, "api", {"type": "fact"}),
+            ],
+            "event",
+            2,
+        ),
+        # A rollback restore that made the pick Sleep's again is the new pick.
+        (
+            [
+                _rev(1, "sleep", {"type": "preference"}),
+                _rev(2, "api", {"type": "fact"}),
+                _rev(3, "rollback", {"type": "note", "lane_resume": True}),
+                _rev(4, "api", {"type": "fact"}),
+            ],
+            "event",
+            4,
+        ),
+        # Sleep's put-back is no pick; nothing declined the last pick.
+        ([_rev(1, "sleep", {"type": "fact"})], "preference", None),
+        ([_rev(1, "sleep", {"type": "preference"})], "fact", None),
+        # No Sleep revision at all.
+        ([_rev(1, "api", {"type": "fact"})], "note", None),
+    ],
+)
+def test_declining_retype(revisions, current, declining) -> None:
+    assert lane_picks.declining_retype(revisions, current) == declining
