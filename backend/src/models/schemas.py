@@ -2388,8 +2388,9 @@ class ContextSearchConfigUpdate(BaseModel):
         "the summary and the start of the content of this context's memories are sent "
         "to the Sleep model. Runs only where the deployment enables the experimental "
         "jobs, in a private context with the lane on (sleep_jobs_state says why not). "
-        "Changing it takes the context owner or a workspace owner/admin and the "
-        "person's own credential (403 for an editor or an agent key); a reset keeps it",
+        "Changing it takes the context owner or a workspace owner/admin and is refused "
+        "for an agent-bound credential (403 for an editor or an agent key); a reset "
+        "keeps it",
     )
     # Issue #2015: optional (default-preserving via exclude_unset in the repo).
     content_chunks_enabled: bool = Field(
