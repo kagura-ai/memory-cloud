@@ -28,7 +28,8 @@ context are read from the memory row.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Sequence
+from collections.abc import AsyncIterator, Iterable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -77,6 +78,9 @@ STATE_DECLINED = "declined"
 STATE_EXPIRED = "expired"
 STATE_WITHDRAWN = "withdrawn"
 
+# The states a Sleep-managed row can be in (:func:`sleep_managed`).
+MANAGED_STATES: tuple[str, ...] = (STATE_PICKED, STATE_CONFIRMED)
+
 # A yes recorded over these channels is "relayed": a client or an API
 # credential said the person agreed. It stays revocable and Sleep may evict
 # it. A yes given in the web UI or by the person's own edit is "firm".
@@ -111,6 +115,12 @@ _EXCLUSIVE_SQL = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 # moment (0.05 + 0.1 + 0.2 + 0.4 s of sleep at most) before giving up.
 PICK_LOCK_TRIES = 5
 PICK_LOCK_BACKOFF_SECONDS = 0.05
+# How long a withdrawal waits on a Sleep run's locks (the pick lock, the rows
+# the run wrote) before it answers 409 with ``Retry-After``. A request that
+# withdraws holds the workspace row (``turn_store.refuse_if_turns``), and
+# every memory create of the workspace waits on that row: the wait is short.
+LANE_LOCK_TIMEOUT = "3s"
+LANE_LOCK_BUSY_MESSAGE = "Sleep is writing to this context; retry the operation"
 
 
 def _pick_lock_key(context_id: UUID) -> str:
@@ -138,22 +148,43 @@ async def hold_pick_writes(db: AsyncSession, context_id: UUID) -> bool:
     return False
 
 
-async def exclude_pick_writes(db: AsyncSession, context_id: UUID) -> None:
-    """Take the context's pick lock exclusively, waiting for a Sleep run that
-    holds it to commit (seconds: the rest of the run makes no model call).
+_LOCK_TIMEOUT_SQL = text("SELECT current_setting('lock_timeout')")
+_SET_LOCK_TIMEOUT_SQL = text("SELECT set_config('lock_timeout', :value, true)")
+
+
+@asynccontextmanager
+async def bounded_lock_wait(db: AsyncSession) -> AsyncIterator[None]:
+    """Run the body's lock waits under ``lock_timeout`` = :data:`LANE_LOCK_TIMEOUT`.
+
+    ``SET LOCAL`` (``set_config(..., true)``) on entry; the previous value
+    is put back when the body returns. A lock wait past the timeout, or a
+    deadlock Postgres broke on this side, raises :class:`LockBusyError` (409
+    with ``Retry-After``); the transaction is aborted then and ends with the
+    request, which also ends the ``SET LOCAL``.
 
     Raises:
-        LockBusyError: a ``lock_timeout`` of the session ran out (409).
+        LockBusyError: a lock was not granted in time.
     """
-    from utils.db_helpers import is_lock_not_available
+    from utils.db_helpers import is_deadlock, is_lock_not_available
     from utils.exceptions import LockBusyError
 
+    previous = await db.scalar(_LOCK_TIMEOUT_SQL)
+    await db.execute(_SET_LOCK_TIMEOUT_SQL, {"value": LANE_LOCK_TIMEOUT})
     try:
-        await db.execute(_EXCLUSIVE_SQL, {"key": _pick_lock_key(context_id)})
+        yield
     except DBAPIError as exc:
-        if is_lock_not_available(exc):
-            raise LockBusyError("Sleep is writing to this context; retry the operation") from exc
+        if is_lock_not_available(exc) or is_deadlock(exc):
+            raise LockBusyError(LANE_LOCK_BUSY_MESSAGE) from exc
         raise
+    await db.execute(_SET_LOCK_TIMEOUT_SQL, {"value": previous})
+
+
+async def exclude_pick_writes(db: AsyncSession, context_id: UUID) -> None:
+    """Take the context's pick lock exclusively, waiting for a Sleep run that
+    holds it to commit. Call it inside :func:`bounded_lock_wait`: the run
+    holds the lock until its commit, after its reindex's embedding calls.
+    """
+    await db.execute(_EXCLUSIVE_SQL, {"key": _pick_lock_key(context_id)})
 
 
 def sleep_managed(decision: Any = SleepLaneDecision) -> ColumnElement[bool]:
@@ -398,8 +429,14 @@ async def withdraw(
     reads the context, ``sleep_jobs_policy.lane_private``), and by the
     revert route (``user_id``: the caller's own
     memories only). Works without the deployment switch: picks made while it
-    was on must still be withdrawn. The pick lock and one indexed read of
-    the ledger when it holds nothing for the context.
+    was on must still be withdrawn.
+
+    While the deployment switch is off, one indexed read of the ledger comes
+    first, and when the context holds no Sleep-managed row and no open
+    question the call takes no lock and returns: with the switch off nothing
+    writes such a row (no ``lane_select`` phase runs, and a rollback does not
+    put an evicted pick back). With the switch on a run may be writing its
+    first picks, not visible yet, so the lock is always taken.
 
     The memory rows are locked in id order first, then each row still
     ``fact`` gets its ``prior_type`` back (:func:`put_back`, with
@@ -412,13 +449,28 @@ async def withdraw(
     ``actor_user_id`` name who the revisions are by (the revert route: the
     person, writer ``api``).
 
-    Takes the context's pick lock exclusively first
+    Then it takes the context's pick lock exclusively
     (:func:`exclude_pick_writes`): a Sleep run that picked in this context
-    and has not committed yet is waited for, so its picks are read here.
+    and has not committed yet is waited for, so its picks are read here. The
+    ledger rows and their memory rows are read ``FOR UPDATE`` (both tables,
+    in memory id order): a row a run wrote is read as the run committed it,
+    and a row that is no longer Sleep-managed (evicted meanwhile) drops out.
+    Both waits are bounded (:func:`bounded_lock_wait`).
+
+    Raises:
+        LockBusyError: a Sleep run held the lock or the rows past
+            :data:`LANE_LOCK_TIMEOUT` (409 with ``Retry-After``).
     """
-    await exclude_pick_writes(db, context_id)
-    managed = sleep_managed()
-    wanted = or_(managed, SleepLaneDecision.state == STATE_ASKED)
+    from services.sleep_jobs_policy import jobs_enabled
+
+    result = Withdrawal()
+    wanted = or_(sleep_managed(), SleepLaneDecision.state == STATE_ASKED)
+    if not jobs_enabled():
+        held = await db.scalar(
+            select(exists().where(SleepLaneDecision.context_id == context_id, wanted))
+        )
+        if not held:
+            return result
     stmt = (
         select(
             SleepLaneDecision.id,
@@ -431,12 +483,13 @@ async def withdraw(
         .join(Memory, Memory.id == SleepLaneDecision.memory_id)
         .where(SleepLaneDecision.context_id == context_id, wanted)
         .order_by(Memory.id)
-        .with_for_update(of=Memory)
+        .with_for_update(of=(Memory, SleepLaneDecision))
     )
     if user_id is not None:
         stmt = stmt.where(Memory.user_id == user_id)
-    rows = (await db.execute(stmt)).all()
-    result = Withdrawal()
+    async with bounded_lock_wait(db):
+        await exclude_pick_writes(db, context_id)
+        rows = (await db.execute(stmt)).all()
     if not rows:
         return result
     done: list[UUID] = []
@@ -471,8 +524,8 @@ async def withdraw(
                 result.reverted += 1
                 result.put_back.append(restored)
         done.append(row.id)
-    await mark(db, done, STATE_WITHDRAWN)
-    await mark(db, declined, STATE_DECLINED, answered_via="edit")
+    await mark(db, done, STATE_WITHDRAWN, only_from=(*MANAGED_STATES, STATE_ASKED))
+    await mark(db, declined, STATE_DECLINED, answered_via="edit", only_from=MANAGED_STATES)
     result.declined = len(declined)
     logger.info(
         "lane_picks_withdrawn",
@@ -492,21 +545,28 @@ async def mark(
     state: str,
     *,
     answered_via: str | None = None,
-) -> None:
+    only_from: Sequence[str],
+) -> int:
     """Set ``state`` on the given ledger rows (with ``answered_via`` and
-    ``answered_at`` for a person's answer)."""
+    ``answered_at`` for a person's answer), only where the row is still in
+    one of ``only_from``: a plan made on an older read never overwrites a
+    state written since. Returns the rows written."""
     if not decision_ids:
-        return
+        return 0
     now = utcnow()
     values: dict[str, Any] = {"state": state, "updated_at": now}
     if answered_via is not None:
         values.update(answered_via=answered_via, answered_at=now)
-    await db.execute(
+    result = await db.execute(
         update(SleepLaneDecision)
-        .where(SleepLaneDecision.id.in_(list(decision_ids)))
+        .where(
+            SleepLaneDecision.id.in_(list(decision_ids)),
+            SleepLaneDecision.state.in_(list(only_from)),
+        )
         .values(**values)
         .execution_options(synchronize_session=False)
     )
+    return _rowcount(result)
 
 
 async def managed_prior_types(db: AsyncSession, memory_ids: Sequence[UUID]) -> dict[UUID, str]:

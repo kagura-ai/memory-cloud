@@ -102,6 +102,11 @@ REASON_LOCK_BUSY = "lock_busy"
 _REASONS = frozenset(LANE_DECISION_REASONS)
 
 
+class _StaleLedgerError(Exception):
+    """A ledger row left the state a write was planned on: the write's
+    savepoint is rolled back and the change is not made."""
+
+
 def row_chars(summary_len: int, content_len: int) -> int:
     """What a lane row counts against the character cap (``lane_size``'s rule)."""
     return int(summary_len) + min(int(content_len), RECALL_CONTENT_CHARS)
@@ -725,7 +730,7 @@ class LaneSelectPhase(LLMSpendTracker):
 
         # E. Write.
         counts = dict.fromkeys(("judged", "picked", "asked", "evicted"), 0)
-        await self._write_ledger(plan)
+        await self._write_ledger(plan, {row.decision_id: row.state for row in ledger})
         evicted: list[Eviction] = []
         for eviction in [*plan.evictions, *over]:
             if await self._evict(eviction, user_id, ctx_id, reporter, report_id, result):
@@ -983,18 +988,18 @@ class LaneSelectPhase(LLMSpendTracker):
 
     # ------------------------------------------------------------------ write
 
-    async def _write_ledger(self, plan: Plan) -> None:
-        now = utcnow()
+    async def _write_ledger(self, plan: Plan, read_states: dict[UUID, str]) -> None:
+        """The ledger-only changes of the plan, each only while the row is
+        still in the state it was planned on (a withdrawal or an answer that
+        committed since the read stands)."""
         for decision_id, (state, via) in plan.ledger.items():
-            values: dict[str, Any] = {"state": state, "updated_at": now}
-            if via is not None:
-                values.update(answered_via=via, answered_at=now)
             async with self.db.begin_nested():
-                await self.db.execute(
-                    update(SleepLaneDecision)
-                    .where(SleepLaneDecision.id == decision_id)
-                    .values(**values)
-                    .execution_options(synchronize_session=False)
+                await lane_picks.mark(
+                    self.db,
+                    [decision_id],
+                    state,
+                    answered_via=via,
+                    only_from=(read_states[decision_id],),
                 )
 
     async def _evict(
@@ -1009,37 +1014,63 @@ class LaneSelectPhase(LLMSpendTracker):
         row = eviction.row
         if not row.prior_type:
             return False
-        async with self.db.begin_nested():
-            restored = await lane_picks.put_back(
-                self.db,
-                memory_id=row.memory_id,
-                prior_type=row.prior_type,
-                user_id=user_id,
-                version=row.memory_version,
-                report_id=report_id,
-                # Only ``not_private`` plans a forgotten row (no vector to patch).
-                include_deleted=not row.memory_live,
-            )
-            if restored is None:
-                return False
-            await lane_picks.mark(self.db, [row.decision_id], eviction.state)
-            if reporter is not None and report_id is not None:
-                await reporter.add_action(
-                    report_id=report_id,
-                    phase=PHASE,
-                    action_type=ACTION_EVICT,
-                    memory_id=row.memory_id,
-                    details={
-                        "decision_id": str(row.decision_id),
-                        "restored_type": row.prior_type,
-                        "cause": eviction.cause,
-                        "version_from": row.memory_version,
-                        "version_to": restored.version,
-                    },
-                )
+        try:
+            async with self.db.begin_nested():
+                restored = await self._evict_row(eviction, user_id, reporter, report_id)
+        except _StaleLedgerError:
+            return False
+        if restored is None:
+            return False
         if row.memory_live:
             await self._sync_type(row.memory_id, row.prior_type, context_id, result)
         return True
+
+    async def _evict_row(
+        self,
+        eviction: Eviction,
+        user_id: str,
+        reporter: SleepReporter | None,
+        report_id: UUID | None,
+    ) -> lane_picks.PutBack | None:
+        """The guarded writes of one eviction, inside its savepoint.
+
+        Raises:
+            _StaleLedgerError: the ledger row left the state it was planned on
+                (the savepoint takes the type change back).
+        """
+        row = eviction.row
+        assert row.prior_type is not None
+        restored = await lane_picks.put_back(
+            self.db,
+            memory_id=row.memory_id,
+            prior_type=row.prior_type,
+            user_id=user_id,
+            version=row.memory_version,
+            report_id=report_id,
+            # Only ``not_private`` plans a forgotten row (no vector to patch).
+            include_deleted=not row.memory_live,
+        )
+        if restored is None:
+            return None
+        if not await lane_picks.mark(
+            self.db, [row.decision_id], eviction.state, only_from=(row.state,)
+        ):
+            raise _StaleLedgerError
+        if reporter is not None and report_id is not None:
+            await reporter.add_action(
+                report_id=report_id,
+                phase=PHASE,
+                action_type=ACTION_EVICT,
+                memory_id=row.memory_id,
+                details={
+                    "decision_id": str(row.decision_id),
+                    "restored_type": row.prior_type,
+                    "cause": eviction.cause,
+                    "version_from": row.memory_version,
+                    "version_to": restored.version,
+                },
+            )
+        return restored
 
     async def _pick_gate(self, user_id: str, context_id: UUID) -> str:
         """``""`` when this pass may write picks, else the reason it may not.
@@ -1113,49 +1144,78 @@ class LaneSelectPhase(LLMSpendTracker):
     ) -> bool:
         if cand.decision_id is None:
             return False
-        async with self.db.begin_nested():
-            version = await lane_picks.pick(
-                self.db,
-                memory_id=cand.memory_id,
-                user_id=user_id,
-                version=cand.version,
-                old_type=cand.memory_type,
-                digest=cand.digest,
-                report_id=report_id,
-            )
-            if version is None:
-                return False
-            await self.db.execute(
-                update(SleepLaneDecision)
-                .where(SleepLaneDecision.id == cand.decision_id)
-                .values(
-                    state=lane_picks.STATE_PICKED,
-                    prior_type=cand.memory_type,
-                    applied_at=now,
-                    applied_report_id=report_id,
-                    updated_at=now,
-                )
-                .execution_options(synchronize_session=False)
-            )
-            if reporter is not None and report_id is not None:
-                await reporter.add_action(
-                    report_id=report_id,
-                    phase=PHASE,
-                    action_type=ACTION_PICK,
-                    memory_id=cand.memory_id,
-                    details={
-                        "decision_id": str(cand.decision_id),
-                        "old_type": cand.memory_type,
-                        "new_type": USER_FACTS_TYPE,
-                        "p": cand.p,
-                        "reason": cand.reason,
-                        "chars": cand.chars,
-                        "version_from": cand.version,
-                        "version_to": version,
-                    },
-                )
+        try:
+            async with self.db.begin_nested():
+                version = await self._pick_row(cand, user_id, reporter, report_id, now)
+        except _StaleLedgerError:
+            return False
+        if version is None:
+            return False
         await self._sync_type(cand.memory_id, USER_FACTS_TYPE, context_id, result)
         return True
+
+    async def _pick_row(
+        self,
+        cand: Candidate,
+        user_id: str,
+        reporter: SleepReporter | None,
+        report_id: UUID | None,
+        now: datetime,
+    ) -> int | None:
+        """The guarded writes of one pick, inside its savepoint.
+
+        Raises:
+            _StaleLedgerError: the ledger row is no longer ``judged`` (the
+                savepoint takes the retype back).
+        """
+        assert cand.decision_id is not None
+        version = await lane_picks.pick(
+            self.db,
+            memory_id=cand.memory_id,
+            user_id=user_id,
+            version=cand.version,
+            old_type=cand.memory_type,
+            digest=cand.digest,
+            report_id=report_id,
+        )
+        if version is None:
+            return None
+        written = await self.db.execute(
+            update(SleepLaneDecision)
+            .where(
+                SleepLaneDecision.id == cand.decision_id,
+                SleepLaneDecision.state == lane_picks.STATE_JUDGED,
+            )
+            .values(
+                state=lane_picks.STATE_PICKED,
+                prior_type=cand.memory_type,
+                applied_at=now,
+                applied_report_id=report_id,
+                updated_at=now,
+            )
+            .returning(SleepLaneDecision.id)
+            .execution_options(synchronize_session=False)
+        )
+        if written.scalar_one_or_none() is None:
+            raise _StaleLedgerError
+        if reporter is not None and report_id is not None:
+            await reporter.add_action(
+                report_id=report_id,
+                phase=PHASE,
+                action_type=ACTION_PICK,
+                memory_id=cand.memory_id,
+                details={
+                    "decision_id": str(cand.decision_id),
+                    "old_type": cand.memory_type,
+                    "new_type": USER_FACTS_TYPE,
+                    "p": cand.p,
+                    "reason": cand.reason,
+                    "chars": cand.chars,
+                    "version_from": cand.version,
+                    "version_to": version,
+                },
+            )
+        return version
 
     async def _sync_type(
         self, memory_id: UUID, new_type: str, context_id: UUID, result: PhaseResult

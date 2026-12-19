@@ -365,8 +365,11 @@ async def test_a_merge_copies_the_old_type(world: TurnWorld) -> None:
     assert (await _state(world, picked))[0] == "fact"
 
 
-async def test_withdraw_reads_one_statement_when_nothing_is_picked(world: TurnWorld) -> None:
-    _owner, _ws, ctx = await _setup(world)
+async def _withdraw_statements(world: TurnWorld, ctx: UUID) -> tuple[Any, list[str], str]:
+    """``withdraw`` with nothing picked: its result, its statements and the
+    session's ``lock_timeout`` afterwards."""
+    from sqlalchemy import text
+
     async with world.maker() as db:
         statements: list[str] = []
 
@@ -379,9 +382,35 @@ async def test_withdraw_reads_one_statement_when_nothing_is_picked(world: TurnWo
             result = await lane_picks.withdraw(db, ctx, cause=lane_picks.CAUSE_NOT_PRIVATE)
         finally:
             event.remove(sync_engine, "before_cursor_execute", _record)
+        timeout = await db.scalar(text("SELECT current_setting('lock_timeout')"))
         await db.rollback()
+    return result, statements, timeout
+
+
+async def test_withdraw_reads_one_statement_when_nothing_is_picked(world: TurnWorld) -> None:
+    """Deployment switch off (the off state of every deployment): one indexed
+    read of the ledger, no lock at all."""
+    _owner, _ws, ctx = await _setup(world)
+    result, statements, _timeout = await _withdraw_statements(world, ctx)
     assert (result.reverted, result.kept, result.questions_withdrawn) == (0, 0, 0)
-    assert len([s for s in statements if "sleep_lane_decisions" in s]) == 1
+    assert len(statements) == 1 and "sleep_lane_decisions" in statements[0]
+    assert "FOR UPDATE" not in statements[0] and "advisory" not in statements[0]
+
+
+async def test_withdraw_with_the_switch_on_bounds_its_lock_wait(
+    world: TurnWorld, monkeypatch
+) -> None:
+    """Deployment switch on: a run may be writing its first picks, so the pick
+    lock is taken, under a ``SET LOCAL lock_timeout`` that is put back."""
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+    _owner, _ws, ctx = await _setup(world)
+    result, statements, timeout = await _withdraw_statements(world, ctx)
+    assert (result.reverted, result.kept, result.questions_withdrawn) == (0, 0, 0)
+    joined = "\n".join(statements)
+    assert "pg_advisory_xact_lock" in joined and "set_config('lock_timeout'" in joined
+    assert timeout == "0"
 
 
 async def test_erasure_returns_the_subjects_picks_and_drops_the_ledger(world: TurnWorld) -> None:

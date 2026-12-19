@@ -896,6 +896,9 @@ async def _undo_lane_evict(
     ``picked``. Any other cause (the text changed, a binding, the context left
     private) is kept: putting the row back would deliver it where it must not
     be, or restore a judgement about other text. ``lane_evictions_kept``.
+    Kept as well while the deployment switch is off: with it off no Sleep
+    write makes a row ``fact``, which lets ``lane_picks.withdraw`` skip its
+    lock when the ledger holds no pick.
     """
     from types import SimpleNamespace
 
@@ -906,14 +909,15 @@ async def _undo_lane_evict(
     from models.sleep import SleepLaneDecision
     from services import lane_picks
     from services.sleep.lane_select import preflight, row_chars
-    from services.sleep_jobs_policy import ALL_OFF
+    from services.sleep_jobs_policy import ALL_OFF, jobs_enabled
 
     details = action.details or {}
     restored_type = details.get("restored_type")
     version_to = details.get("version_to")
     decision_id = details.get("decision_id")
     if (
-        details.get("cause") != lane_picks.CAUSE_OVER_CAP
+        not jobs_enabled()
+        or details.get("cause") != lane_picks.CAUSE_OVER_CAP
         or not (action.memory_id and isinstance(restored_type, str) and decision_id)
         or not isinstance(version_to, int)
         or not ctx.ctx_id_str

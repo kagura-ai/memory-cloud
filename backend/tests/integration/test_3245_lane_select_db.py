@@ -28,8 +28,10 @@ Not executed in the local unit run — needs the DB container.
 
 from __future__ import annotations
 
+import contextlib
 import re
-from collections.abc import Iterator
+import time
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -806,6 +808,174 @@ async def test_a_running_pass_leaves_the_workspace_row_free(world: TurnWorld) ->
                 )
                 await create_db.rollback()
             await run_db.rollback()
+
+
+@contextlib.asynccontextmanager
+async def _open_run(
+    world: TurnWorld, owner: str, ws: UUID, ctx: UUID, judge: FakeJudge
+) -> AsyncIterator[AsyncSession]:
+    """A one-phase pass that has written and not committed: yields its session."""
+    async with world.maker() as run_db:
+        llm = MagicMock()
+        llm.complete_json = judge.complete_json
+        with patch("services.sleep.orchestrator.LLMService", return_value=llm):
+            await SleepOrchestrator(run_db).run(
+                owner,
+                str(ws),
+                str(ctx),
+                config=_config(),
+                only_phases=frozenset({"lane_select"}),
+            )
+        yield run_db
+
+
+async def _withdraw_in(world: TurnWorld, ctx: UUID, **kw: Any) -> Any:
+    from services import lane_picks
+
+    async with world.maker() as db:
+        try:
+            result = await lane_picks.withdraw(db, ctx, cause=lane_picks.CAUSE_REVERT, **kw)
+        except Exception:
+            await db.rollback()
+            raise
+        await db.commit()
+        return result
+
+
+async def _evicting_pass_setup(world: TurnWorld) -> tuple[str, UUID, UUID, UUID]:
+    """A committed pick, then a row a person typed ``fact`` that puts the
+    lane over its one-row cap: the next pass evicts the pick (no pick lock)."""
+    owner, ws, ctx = await _setup(world, rows=1)
+    picked = await _row(world, ctx, "Evicted while reverting")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Evicted while reverting": 0.9}))
+    await _row(world, ctx, "A fact a person typed", type="fact")
+    return owner, ws, ctx, picked
+
+
+async def test_a_withdrawal_behind_a_picking_run_answers_busy(
+    world: TurnWorld, monkeypatch
+) -> None:
+    """A run that picked holds the pick lock until its commit: a withdrawal
+    waits at most ``LANE_LOCK_TIMEOUT`` and answers ``LockBusyError``; the
+    revert and share-key routes answer 409 with ``Retry-After``."""
+    from services import lane_picks
+    from utils.exceptions import LockBusyError
+
+    monkeypatch.setattr(lane_picks, "LANE_LOCK_TIMEOUT", "200ms")
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Picked and held")
+    with _vector_store():
+        async with _open_run(world, owner, ws, ctx, FakeJudge({"Picked and held": 0.95})) as run:
+            started = time.monotonic()
+            with pytest.raises(LockBusyError):
+                await _withdraw_in(world, ctx)
+            assert time.monotonic() - started < 3
+            revert = await _http(
+                world, owner, "POST", f"/api/v1/contexts/{ctx}/lane-decisions/revert"
+            )
+            assert revert.status_code == 409, revert.text
+            assert revert.headers.get("retry-after")
+            minted = await _http(
+                world,
+                owner,
+                "POST",
+                "/api/v1/config/share-keys",
+                json={"name": "busy", "context_id": str(ctx), "ttl_days": 1},
+            )
+            assert minted.status_code == 409, minted.text
+            assert minted.headers.get("retry-after")
+            await run.commit()
+    # Nothing was taken back, and no key was minted.
+    assert (await _types(world, [mem]))[mem][0] == "fact"
+    assert (await _ledger(world, ctx))[mem] == "picked"
+
+
+async def test_a_withdrawal_behind_an_evicting_run_answers_busy(
+    world: TurnWorld, monkeypatch
+) -> None:
+    """A run that only evicted holds no pick lock but holds the rows it
+    wrote: the withdrawal's row lock wait is bounded the same way."""
+    from services import lane_picks
+    from utils.exceptions import LockBusyError
+
+    monkeypatch.setattr(lane_picks, "LANE_LOCK_TIMEOUT", "200ms")
+    owner, ws, ctx, picked = await _evicting_pass_setup(world)
+    with _vector_store():
+        async with _open_run(world, owner, ws, ctx, FakeJudge({})) as run:
+            with pytest.raises(LockBusyError):
+                await _withdraw_in(world, ctx, user_id=owner)
+            await run.commit()
+    assert (await _ledger(world, ctx))[picked] == "judged"
+
+
+async def test_a_withdrawal_that_waited_on_an_eviction_reads_the_ledger_again(
+    world: TurnWorld,
+) -> None:
+    """The revert starts while a run's eviction is uncommitted: it waits on
+    the rows, then reads the ledger row as the run left it (``judged``, no
+    longer a pick) instead of taking the evicted row for a person's retype
+    (``declined``)."""
+    import asyncio
+
+    from tests.integration._turn_world import backend_pid, wait_blocked
+
+    owner, ws, ctx, picked = await _evicting_pass_setup(world)
+    with _vector_store():
+        async with _open_run(world, owner, ws, ctx, FakeJudge({})) as run:
+            async with world.maker() as revert_db:
+                from models.memory import REVISION_WRITER_API
+                from services import lane_picks
+
+                pid = await backend_pid(revert_db)
+
+                async def _revert() -> Any:
+                    result = await lane_picks.withdraw(
+                        revert_db,
+                        ctx,
+                        cause=lane_picks.CAUSE_REVERT,
+                        user_id=owner,
+                        include_relayed=False,
+                        requeue=False,
+                        writer=REVISION_WRITER_API,
+                        actor_user_id=owner,
+                    )
+                    await revert_db.commit()
+                    return result
+
+                task = asyncio.create_task(_revert())
+                await wait_blocked(world.maker, pid)
+                await run.commit()
+                result = await asyncio.wait_for(task, timeout=10)
+    assert (result.reverted, result.declined) == (0, 0)
+    assert (await _ledger(world, ctx))[picked] == "judged"
+    assert (await _types(world, [picked]))[picked][0] == "preference"
+
+
+async def test_a_stale_plan_never_overwrites_a_newer_ledger_state(world: TurnWorld) -> None:
+    """The pass planned on a read where the row was ``picked``; a withdrawal
+    committed ``withdrawn`` since: the plan's ``declined`` is not written."""
+    from services.sleep.lane_select import LaneSelectPhase, Plan
+    from services.sleep_jobs_policy import ALL_OFF
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Withdrawn under a stale plan")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Withdrawn under a stale plan": 0.95}))
+    async with world.maker() as db:
+        decision = await db.scalar(
+            select(SleepLaneDecision.id).where(SleepLaneDecision.memory_id == mem)
+        )
+        assert decision is not None
+    await _withdraw_in(world, ctx)
+    async with world.maker() as db:
+        phase = LaneSelectPhase(
+            db, MagicMock(), jobs=ALL_OFF, search_config=None, preflight_result=None
+        )
+        plan = Plan(ledger={decision: ("declined", "edit")})
+        await phase._write_ledger(plan, {decision: "picked"})
+        await db.commit()
+    assert (await _ledger(world, ctx))[mem] == "withdrawn"
 
 
 async def test_off_the_phase_is_not_listed(world: TurnWorld) -> None:

@@ -180,7 +180,9 @@ async def create_share_key(
     caller reaches it without owner rights. This prevents minting a share
     key for a context the user cannot administer. Sleep's lane picks in the
     context are taken back in the same transaction (#3245): a context a live
-    share key reads is not private to its creator for the lane jobs.
+    share key reads is not private to its creator for the lane jobs. A Sleep
+    run of the context that is writing picks is waited for at most a few
+    seconds; past that the answer is 409 with ``Retry-After``.
     """
     user_id = get_user_id(user)
 
