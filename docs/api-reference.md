@@ -3026,6 +3026,8 @@ Each report, in the list rows and in the detail's `report`, carries `budget_limi
 
 Each report, in the list rows and in the detail's `report`, carries `workspace_name` next to `workspace_id` (#2844): the workspace's name while it is live, `null` for a soft-deleted or missing workspace and for a report without a workspace id. One query resolves the names of a response; nothing else about the workspace (owner, members, plan) is answered. The workspace-scoped routes (`GET /api/v1/workspaces/{workspace_id}/sleep-reports` and its detail) share the model and fill it the same way.
 
+The workspace-scoped detail (`GET /api/v1/workspaces/{workspace_id}/sleep-reports/{report_id}`, workspace owner or admin) of another member's report leaves out Sleep's lane picker actions (phase `lane_select`) and `importance_result.lane_select` ([#3245](https://github.com/kagura-ai/memory-cloud/issues/3245)): they judge that person's memories, which only that person reads ([Lane picker decisions](#lane-picker-decisions-3245)); `action_count` counts what is returned.
+
 See [Sleep Maintenance](sleep-maintenance.md) for the full Sleep cycle design, `sleep_mode`, and rollback semantics.
 
 ### Memory Health (deprecated)

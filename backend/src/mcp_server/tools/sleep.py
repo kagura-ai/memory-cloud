@@ -68,6 +68,37 @@ _PARTIAL_ROLLBACK_HELP = (
 # it, so it records no Sleep actions: ``get_sleep_report`` says so and
 # ``rollback_sleep_run`` refuses it (the web UI's note on these rows is #2219).
 _SOURCE_ANALYSIS = "analysis"
+
+# #3245: the lane picker's actions (a probability and a reason code about the
+# person's memories, the type a pick replaced) and its report blob
+# (``importance_result.lane_select``) are for the person's own credential
+# only, as the REST lane routes (``sleep_jobs_policy.require_own_credential``):
+# for an agent-bound, delegated or connector credential ``get_sleep_report``
+# leaves them out and says how many, and ``rollback_sleep_run`` leaves them
+# as they are.
+_LANE_PHASE = "lane_select"
+_LANE_WITHHELD_REASON = "own_credential_required"
+_LANE_WITHHELD_HELP = (
+    "The lane picker's actions are shown and undone only with the person's own "
+    "credential (not an agent-bound, delegated or connector key)."
+)
+
+
+def _lane_details_allowed() -> bool:
+    """Whether this MCP request may see and undo the lane picker's actions:
+    the person's own credential (``get_mcp_notice_eligible``, the MCP twin of
+    ``sleep_jobs_policy.own_credential``)."""
+    from mcp_server.auth import get_mcp_notice_eligible
+
+    return get_mcp_notice_eligible()
+
+
+def _ran_lane_select(report: Any) -> bool:
+    """Whether the run's report carries the lane picker's blob (the phase ran)."""
+    result = report.importance_result
+    return isinstance(result, dict) and _LANE_PHASE in result
+
+
 _ANALYSIS_REPORT_NOTE = (
     "This is an analysis report (source 'analysis'): it records the LLM spend of a "
     "Memory Analysis run (cluster labeling). No Sleep phase ran and it has no Sleep "
@@ -437,9 +468,13 @@ async def handle_get_sleep_report(
             if not report or not await _authorize_report_read(db, user_id, report):
                 return _report_not_found(report_uuid)
 
+            # #3245: without the person's own credential the lane picker's
+            # actions and blob are left out (counted, never shown).
+            withhold = _ran_lane_select(report) and not _lane_details_allowed()
+            shown = [SleepAction.phase != _LANE_PHASE] if withhold else []
             actions_stmt = (
                 select(SleepAction)
-                .where(SleepAction.report_id == report_uuid, SleepAction.id > after_id)
+                .where(SleepAction.report_id == report_uuid, SleepAction.id > after_id, *shown)
                 .order_by(SleepAction.id)
                 # One extra row tells whether more exist past the page.
                 .limit(actions_limit + 1)
@@ -451,6 +486,27 @@ async def handle_get_sleep_report(
 
             detail = _report_to_detail(report)
             note = {"note": _ANALYSIS_REPORT_NOTE} if report.source == _SOURCE_ANALYSIS else {}
+            if withhold:
+                detail["importance_result"] = {
+                    key: value
+                    for key, value in report.importance_result.items()
+                    if key != _LANE_PHASE
+                }
+                withheld = (
+                    await db.execute(
+                        select(func.count())
+                        .select_from(SleepAction)
+                        .where(
+                            SleepAction.report_id == report_uuid,
+                            SleepAction.phase == _LANE_PHASE,
+                        )
+                    )
+                ).scalar_one()
+                note["withheld"] = {
+                    "lane_select_actions": withheld,
+                    "reason": _LANE_WITHHELD_REASON,
+                    "help": _LANE_WITHHELD_HELP,
+                }
             budget = (
                 max_chars
                 - json_chars({"status": "success", "report": detail, **note})
@@ -466,7 +522,7 @@ async def handle_get_sleep_report(
                     await db.execute(
                         select(func.count())
                         .select_from(SleepAction)
-                        .where(SleepAction.report_id == report_uuid)
+                        .where(SleepAction.report_id == report_uuid, *shown)
                     )
                 ).scalar_one()
 
@@ -1224,11 +1280,18 @@ async def handle_rollback_sleep_run(
                 lane_type_syncs=[],
             )
 
+            # #3245: the lane picker's actions are undone with the person's
+            # own credential only; otherwise they stay and are counted.
+            lane_allowed = _lane_details_allowed()
             # One id per run, shared by every failed action's log line (#1684).
             correlation_id: str | None = None
             for action in actions:
                 handler = _UNDO_HANDLERS.get(action.action_type)
                 if handler is None:
+                    continue
+                if action.phase == _LANE_PHASE and not lane_allowed:
+                    _bump(rollback_summary, "lane_actions_kept")
+                    rollback_summary["lane_actions_kept_reason"] = _LANE_WITHHELD_REASON
                     continue
                 # #3245: a handler that raises queued nothing that stands.
                 queued = len(ctx.lane_type_syncs or ())

@@ -1041,6 +1041,7 @@ async def test_a_rollback_patches_the_payload_after_its_commit(world: TurnWorld)
             patch("db.base.get_db", new=_get_db),
             patch("mcp_server.tools.sleep._log_tool_usage", new=AsyncMock()),
             patch("db.qdrant.update_memory_payload_in_qdrant", new=store),
+            _credential(True),
         ):
             response = await handle_rollback_sleep_run({"report_id": str(report.id)}, owner, None)
     assert json.loads(response[0].text)["rollback_summary"]["lane_picks_reversed"] == 1
@@ -1063,7 +1064,22 @@ def _now():
     return utcnow()
 
 
-async def _rollback(world: TurnWorld, owner: str, report_id: UUID) -> dict[str, Any]:
+@contextmanager
+def _credential(own: bool) -> Iterator[None]:
+    """The MCP request's credential: the person's own (``True``) or not."""
+    from mcp_server.auth import get_mcp_notice_eligible, set_mcp_notice_eligible
+
+    before = get_mcp_notice_eligible()
+    set_mcp_notice_eligible(own)
+    try:
+        yield
+    finally:
+        set_mcp_notice_eligible(before)
+
+
+async def _rollback(
+    world: TurnWorld, owner: str, report_id: UUID, *, own: bool = True
+) -> dict[str, Any]:
     import json
 
     from mcp_server.tools.sleep import handle_rollback_sleep_run
@@ -1077,9 +1093,63 @@ async def _rollback(world: TurnWorld, owner: str, report_id: UUID) -> dict[str, 
             patch("db.base.get_db", new=_get_db),
             patch("mcp_server.tools.sleep._log_tool_usage", new=AsyncMock()),
             _vector_store(),
+            _credential(own),
         ):
             response = await handle_rollback_sleep_run({"report_id": str(report_id)}, owner, None)
     return json.loads(response[0].text)
+
+
+async def _report(world: TurnWorld, owner: str, report_id: UUID, *, own: bool) -> dict[str, Any]:
+    import json
+
+    from mcp_server.tools.sleep import handle_get_sleep_report
+
+    async with world.maker() as db:
+
+        async def _get_db():
+            yield db
+
+        with (
+            patch("db.base.get_db", new=_get_db),
+            patch("mcp_server.tools.sleep._log_tool_usage", new=AsyncMock()),
+            _credential(own),
+        ):
+            response = await handle_get_sleep_report({"report_id": str(report_id)}, owner, None)
+    return json.loads(response[0].text)
+
+
+async def test_other_credentials_neither_see_nor_undo_the_lane_actions(world: TurnWorld) -> None:
+    """An agent-bound, delegated or connector credential gets the report
+    without the lane picker's actions and blob (only how many were left
+    out), and its rollback leaves the picks; the person's own credential
+    sees and undoes them."""
+    owner, ws, ctx = await _setup(world, rows=3)
+    rows = [await _row(world, ctx, f"Withheld pick {i}") for i in range(2)]
+    with _vector_store():
+        report = await _run(
+            world, owner, ws, ctx, FakeJudge({f"Withheld pick {i}": 0.9 for i in range(2)})
+        )
+
+    other = await _report(world, owner, report.id, own=False)
+    assert other["status"] == "success", other
+    assert all(a["phase"] != "lane_select" for a in other["actions"])
+    assert "lane_select" not in (other["report"]["importance_result"] or {})
+    assert other["withheld"]["lane_select_actions"] == 2
+    assert other["withheld"]["reason"] == "own_credential_required"
+    assert other["action_count"] == len(other["actions"])
+    mine = await _report(world, owner, report.id, own=True)
+    assert [a["action_type"] for a in mine["actions"]] == ["lane_pick", "lane_pick"]
+    assert "lane_select" in mine["report"]["importance_result"] and "withheld" not in mine
+
+    data = await _rollback(world, owner, report.id, own=False)
+    assert data["status"] == "rolled_back", data
+    summary = data["rollback_summary"]
+    assert summary["lane_actions_kept"] == 2
+    assert summary["lane_actions_kept_reason"] == "own_credential_required"
+    assert "lane_picks_reversed" not in summary
+    types = await _types(world, rows)
+    assert {types[m][0] for m in rows} == {"fact"}
+    assert set((await _ledger(world, ctx)).values()) == {"picked"}
 
 
 async def test_rollback_restores_the_picks_and_withdraws_them(world: TurnWorld) -> None:
