@@ -5928,9 +5928,26 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    previous phase CHECK. Usage rows of the two new phases are kept (a cost ledger): while any
    exists the restored CHECK stays `NOT VALID`, and the next upgrade validates it again.
 
+### The topic bundle tables (#3245)
+
+1. **Migration** `f90_3245_topic_bundles` (after `f88_3245_sleep_job_switches`): creates
+   `sleep_topic_bundles` and `sleep_topic_bundle_members` (memory ids, text digests, similarities
+   and a superseded flag; no memory text) and inserts the `neural_config` row
+   `sleep_topic_bundle_similarity` (0.60; `ON CONFLICT DO NOTHING` keeps an operator's value). The
+   new tables are empty; creating their foreign keys takes a brief `SHARE ROW EXCLUSIVE` lock on
+   `workspaces`, `contexts`, `memories` and `sleep_reports` (writes wait for the creation only).
+2. **Order.** Run the migration before starting the new code, which reads the tables on a recall of
+   a context with `sleep_topic_bundles` on and in the topic bundle phase. The previous release never
+   names them. `f89_3245_lane_decisions` (below) comes after it: `alembic upgrade head` runs `f90`,
+   then `f89`.
+3. **Rollback.** Roll back the runs whose bundles should go first: a release without the topic
+   bundle phase skips `bundle_write` actions. `alembic downgrade f88_3245_sleep_job_switches` drops
+   both tables (derived data; a later run rebuilds them) and the config row; it goes below `f89`
+   too, so the lane picker's ledger floor below applies first.
+
 ### The lane picker's ledger (#3245)
 
-1. **Migration** `f89_3245_lane_decisions` (after `f88_3245_sleep_job_switches`): creates
+1. **Migration** `f89_3245_lane_decisions` (after `f90_3245_topic_bundles`): creates
    `sleep_lane_decisions` (one row per memory Sleep's lane picker judged: a probability, a reason
    code, the state and the type a pick replaced; no memory text) and lets the `memory_revisions`
    writer CHECK accept `sleep`. The new table is empty; the writer CHECK is dropped and added
@@ -5968,7 +5985,7 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 
    Memory create, edit, forget and recall send no new statement.
 5. **Rollback.** Roll back the runs that picked rows first: a release without the lane picker
-   skips `lane_pick` actions. `alembic downgrade f88_3245_sleep_job_switches` refuses, before
+   skips `lane_pick` actions. `alembic downgrade f90_3245_topic_bundles` refuses, before
    changing anything, while a revision with writer `sleep` exists; otherwise it drops the table and
    restores the previous writer CHECK.
 

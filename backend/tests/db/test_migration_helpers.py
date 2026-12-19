@@ -347,6 +347,8 @@ def test_check_downgrade_floors(monkeypatch, destination, rows, refusal, probes)
 
 F88 = "f88_3245_sleep_job_switches"
 F89 = "f89_3245_lane_decisions"
+# f89 sits on f90 (the topic bundle tables): a downgrade to f90 goes below f89.
+F90 = "f90_3245_topic_bundles"
 
 
 @pytest.mark.parametrize(
@@ -354,6 +356,7 @@ F89 = "f89_3245_lane_decisions"
     [
         # Below f89: the 'sleep' writer probe first, and it refuses.
         (F88, [(1,)], "cannot go below f89_3245_lane_decisions", 1),
+        (F90, [(1,)], "cannot go below f89_3245_lane_decisions", 1),
         # No such revision, below f89 and above f72: nothing else is read.
         (F88, [None], None, 1),
         # Below f72 too: the sleep probe, then the epoch, then f70's two.

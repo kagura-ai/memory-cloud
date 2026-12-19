@@ -38,7 +38,7 @@ it changes anything. Otherwise the table is dropped and the three-value
 CHECK restored.
 
 Revision ID: f89_3245_lane_decisions
-Revises: f88_3245_sleep_job_switches
+Revises: f90_3245_topic_bundles
 """
 
 import sqlalchemy as sa
@@ -53,7 +53,7 @@ from db.migration_helpers import (
 )
 
 revision: str = "f89_3245_lane_decisions"
-down_revision: str | None = "f88_3245_sleep_job_switches"
+down_revision: str | None = "f90_3245_topic_bundles"
 branch_labels: str | None = None
 depends_on: str | None = None
 

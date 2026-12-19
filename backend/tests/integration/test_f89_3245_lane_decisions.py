@@ -30,7 +30,7 @@ from tests.integration.test_alembic_migrations import (
 )
 
 REVISION = "f89_3245_lane_decisions"
-BEFORE = "f88_3245_sleep_job_switches"
+BEFORE = "f90_3245_topic_bundles"
 ACTOR = "f89-migration-test"
 
 _DECISION = (
