@@ -120,11 +120,14 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
   // #3247: the context this dialog just created; its connection screen comes
   // next even when the chat screen was already seen (intro "done").
   const [connectContextId, setConnectContextId] = useState<string | null>(null);
-  // A replay keeps the stored stage: its first screens were never shown.
+  // Next and "do this later" leave the screen for good. The stored stage
+  // decides, not `intro`, which a replay forces to "done": a stored "chat" is
+  // this screen and is done now, while a stored "prefs" stays (a replay never
+  // showed the language screen).
   const leaveConnect = () => {
     setConnectContextId(null);
     void leaveConnectProgress(scope);
-    if (intro === "chat") advanceIntro("done");
+    if (readIntro(userId) === "chat") advanceIntro("done");
   };
   // The sample copy follows the UI language until the user edits it (the
   // language can change on the first screen, #2701): state holds only the
@@ -413,7 +416,9 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
         ) : connectId ? (
           // Once the first context exists, which is where the AI saves, and
           // after the key notice: MCP writes need the same embedding key.
-          <ChatStep contextId={connectId} onNext={leaveConnect} onLater={leaveConnect} onGuide={leaveConnect} />
+          // The link to the Integrations card leaves nothing done: its URL
+          // has no `?context=`, so this screen comes back on the next visit.
+          <ChatStep contextId={connectId} onNext={leaveConnect} onLater={leaveConnect} />
         ) : (
           <div className="space-y-4">
             {step !== "done" && (

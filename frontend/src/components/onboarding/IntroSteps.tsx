@@ -196,15 +196,12 @@ export function ChatStep({
   contextId,
   onNext,
   onLater,
-  onGuide,
 }: {
   /** The context onboarding just created: the URL names it (#3247). */
   contextId: string;
   onNext: () => void;
   /** "Do this later": the step counts as done; the steps stay on Integrations. */
   onLater: () => void;
-  /** The user leaves for the connection screen: count the screen as seen. */
-  onGuide: () => void;
 }) {
   const t = useTranslations("onboarding");
   const connection = useTranslations("mcpConnection");
@@ -263,21 +260,10 @@ export function ChatStep({
         <p className="text-xs text-muted-foreground">{connection("noSecret")}</p>
       </div>
       <ClientConnectionSteps />
+      {/* Following it leaves the screen due: the card's URL has no
+          `?context=`, so onboarding shows this one again on the next visit. */}
       <Link
         href={MCP_CONNECTION_HREF}
-        onClick={(event) => {
-          // Only a same-tab visit leaves this screen; a link opened in a new
-          // tab keeps the URL here to copy.
-          if (
-            event.button === 0 &&
-            !event.metaKey &&
-            !event.ctrlKey &&
-            !event.shiftKey &&
-            !event.altKey
-          ) {
-            onGuide();
-          }
-        }}
         className="inline-block text-sm text-primary underline"
       >
         {t("chat.guide")}

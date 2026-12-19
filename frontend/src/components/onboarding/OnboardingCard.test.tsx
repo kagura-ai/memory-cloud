@@ -608,6 +608,35 @@ describe("OnboardingCard value-moment happy path", () => {
     expect(screen.queryByText("chat.title")).not.toBeInTheDocument();
   });
 
+  it("following the link to the Integrations card keeps the connection screen for the next visit, until Next or Later (#3247)", async () => {
+    const wizard = () => JSON.parse(localStorage.getItem("onboarding:u1:ws-1:wizard")!);
+    mockCreateContext.mockResolvedValue({ id: "ctx-1", workspace_id: "ws-1", is_private: true, created_by: "u1" });
+    const first = render(<OnboardingCard />);
+    fireEvent.click(await screen.findByText("context.createButton"));
+    fireEvent.click(await screen.findByRole("link", { name: "chat.guide" }));
+    // The card's URL has no ?context=, so the context-scoped one stays due.
+    expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1", connect: true });
+    expect(localStorage.getItem("onboarding:u1:intro")).toBe("done");
+    first.unmount();
+
+    mockGetContexts.mockResolvedValue({ contexts: [{ id: "ctx-1", workspace_id: "ws-1", is_private: true, created_by: "u1" }] });
+    const second = render(<OnboardingCard />);
+    expect(await screen.findByText(/\/mcp\?context=ctx-1$/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "chat.guide" }));
+    expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1", connect: true });
+    second.unmount();
+
+    const third = render(<OnboardingCard />);
+    expect(await screen.findByText(/\/mcp\?context=ctx-1$/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "chat.next" }));
+    await waitFor(() => expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1" }));
+    third.unmount();
+
+    render(<OnboardingCard />);
+    expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
+    expect(screen.queryByText("chat.title")).not.toBeInTheDocument();
+  });
+
   it("dismiss persists to localStorage and hides the card", async () => {
     render(<OnboardingCard />);
     await waitFor(() =>
@@ -817,12 +846,24 @@ describe("OnboardingCard first screens (#2701)", () => {
     expect(screen.getByText("chat.title")).toBeInTheDocument();
   });
 
-  it("counts the chat screen as seen when the user leaves for the per-client steps", async () => {
+  it("shows the chat screen again after the user leaves for the per-client steps, until Next (#3247)", async () => {
     window.localStorage.setItem("onboarding:u1:intro", "chat");
     withPracticeContext();
-    render(<OnboardingCard />);
+    const first = render(<OnboardingCard />);
     fireEvent.click(await screen.findByRole("link", { name: "chat.guide" }));
+    expect(localStorage.getItem("onboarding:u1:intro")).toBe("chat");
+    first.unmount();
+
+    const second = render(<OnboardingCard />);
+    expect(await screen.findByText(/\/mcp\?context=c1$/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "chat.next" }));
+    expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
     expect(localStorage.getItem("onboarding:u1:intro")).toBe("done");
+    second.unmount();
+
+    render(<OnboardingCard />);
+    expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
+    expect(screen.queryByText("chat.title")).not.toBeInTheDocument();
   });
 
   it("shows the embedding-key notice before the chat screen", async () => {
@@ -861,6 +902,25 @@ describe("OnboardingCard first screens (#2701)", () => {
     expect(screen.queryByText("chat.title")).not.toBeInTheDocument();
     // The replay never showed the language screen, so it is still due.
     expect(localStorage.getItem("onboarding:u1:intro")).toBeNull();
+  });
+
+  it("a replay's \"do this later\" completes a stored chat stage, so the dashboard does not show the screen again (#3247)", async () => {
+    // First run: language saved (stored "chat"), dismissed at the context step.
+    window.localStorage.setItem("onboarding:u1:intro", "chat");
+    window.localStorage.setItem("onboarding:u1:ws-1:wizard", JSON.stringify({ step: "context", dismissed: true }));
+    mockCreateContext.mockResolvedValue({ id: "ctx-9", workspace_id: "ws-1", is_private: true, created_by: "u1" });
+    const replay = render(<OnboardingCard replay />);
+    fireEvent.click(await screen.findByText("context.createButton"));
+    expect(await screen.findByText(/\/mcp\?context=ctx-9$/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "chat.later" }));
+    expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
+    expect(localStorage.getItem("onboarding:u1:intro")).toBe("done");
+    replay.unmount();
+
+    mockGetContexts.mockResolvedValue({ contexts: [{ id: "ctx-9", workspace_id: "ws-1", is_private: true, created_by: "u1" }] });
+    render(<OnboardingCard />);
+    expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
+    expect(screen.queryByText("chat.title")).not.toBeInTheDocument();
   });
 
   it("\"do this later\" completes a resumed connection screen (#3247)", async () => {

@@ -44,7 +44,7 @@ const CONTEXT_ID = "0b6c7d1e-1111-4222-8333-444455556666";
 const URL = `https://memory.example.test/mcp?context=${CONTEXT_ID}`;
 
 function renderStep() {
-  const handlers = { onNext: vi.fn(), onLater: vi.fn(), onGuide: vi.fn() };
+  const handlers = { onNext: vi.fn(), onLater: vi.fn() };
   render(<ChatStep contextId={CONTEXT_ID} {...handlers} />);
   return handlers;
 }
@@ -142,7 +142,9 @@ describe("ChatStep — the connection screen after onboarding creates a context 
       "href",
       "/workspace/integrations#mcp-connection",
     );
+    // Following it neither moves on nor completes the screen (#3247).
     fireEvent.click(link);
-    expect(handlers.onGuide).toHaveBeenCalledOnce();
+    expect(handlers.onNext).not.toHaveBeenCalled();
+    expect(handlers.onLater).not.toHaveBeenCalled();
   });
 });
