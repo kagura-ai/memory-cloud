@@ -125,8 +125,40 @@ async def build_search_config_response(
             "user_fact_mark_state": await reported_mark_state(
                 repo.db, context_id, setting=stored_mark_setting(config)
             ),
+            # #3245: why each experimental Sleep job does or does not run.
+            "sleep_jobs_state": await reported_sleep_jobs_state(repo.db, context_id, config),
         }
     )
+
+
+async def reported_sleep_jobs_state(
+    db: AsyncSession, context_id: UUID, config: ContextSearchConfig
+) -> dict[str, str] | None:
+    """``sleep_jobs_policy.job_states`` for the response (#3245).
+
+    No statement while every stored switch is off (each reads ``off``);
+    otherwise the context and its workspace are read in a savepoint, and a
+    failed read answers null, as ``user_fact_mark_state`` does.
+    """
+    from models.auth import Context, Workspace
+    from services.sleep_jobs_policy import JOB_SWITCH_FIELDS, STATE_OFF, job_states, stored_switch
+
+    if all(stored_switch(config, name) in (False, "off") for name in JOB_SWITCH_FIELDS):
+        return dict.fromkeys(JOB_SWITCH_FIELDS, STATE_OFF)
+    try:
+        async with db.begin_nested():
+            context = await db.get(Context, context_id)
+            if context is None:
+                return None
+            workspace = await db.get(Workspace, context.workspace_id)
+            return await job_states(db, context, workspace, config)
+    except Exception as e:  # noqa: BLE001 — informational field only
+        logger.warning(
+            "sleep_jobs_state_load_failed",
+            context_id=str(context_id),
+            error_class=type(e).__name__,
+        )
+        return None
 
 
 @router.get("/{context_id}/search-config", response_model=ContextSearchConfigResponse)

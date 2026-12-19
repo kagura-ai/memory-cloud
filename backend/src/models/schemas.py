@@ -2226,6 +2226,15 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "ships without content, or the list stops there. Null is no cap"
         ),
     )
+    # Issue #3245: experimental Sleep job 3 (off by default).
+    sleep_topic_bundles: Literal["off", "timeline", "qa"] = Field(
+        default="off",
+        description=(
+            "Experimental: Sleep groups this context's memories into topic bundles "
+            "(timeline) that a recall returns beside a matching memory; off by default. "
+            "sleep_jobs_state says whether it takes effect"
+        ),
+    )
     # Issue #2015: content chunk vectors opt-in.
     content_chunks_enabled: bool = Field(
         default=False, description="Embed long content as chunk vectors for dense retrieval"
@@ -2317,6 +2326,17 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "context's user_fact_mark is off: no memory text of this context is sent to "
             "the judge model for the mark and the lane returns 'fact' memories only); "
             "null when it could not be determined"
+        ),
+    )
+    # Issue #3245: computed by the server from the inputs a Sleep run reads.
+    sleep_jobs_state: dict[str, str] | None = Field(
+        default=None,
+        description=(
+            "Per experimental Sleep job switch (sleep_topic_bundles, ...): off, "
+            "deployment_off (SLEEP_EXPERIMENTAL_JOBS_ENABLED is off), sleep_off (a Sleep "
+            "run of this context would not reach the job: its Sleep mode is not full, "
+            "Sleep is suspended, or the context is sync-managed), lane_off, not_private "
+            "or not_writable (lane jobs only), or on; null when it could not be determined"
         ),
     )
     created_at: datetime
@@ -2423,6 +2443,17 @@ class ContextSearchConfigUpdate(BaseModel):
         "otherwise the list stops there. Omitted: unchanged; null: no cap. Changing it "
         "takes the context owner or a workspace owner/admin (403 for an editor); sending "
         "the stored value is a no-op; a reset keeps it",
+    )
+    # Issue #3245: optional (default-preserving via exclude_unset in the repo).
+    sleep_topic_bundles: Literal["off", "timeline"] = Field(
+        default="off",
+        description="Experimental Sleep job: 'timeline' lets Sleep group this context's "
+        "memories into topic bundles by vector similarity (no model call) and lets a "
+        "recall return one beside a matching memory, to the memories' author only; "
+        "'off' (default) builds none. Runs only where the deployment sets "
+        "SLEEP_EXPERIMENTAL_JOBS_ENABLED. Omitted: unchanged. Changing it takes the "
+        "context owner or a workspace owner/admin (403 for an editor; refused for an "
+        "agent credential); sending the stored value is a no-op; a reset keeps it",
     )
     # Issue #2015: optional (default-preserving via exclude_unset in the repo).
     content_chunks_enabled: bool = Field(

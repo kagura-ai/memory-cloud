@@ -75,8 +75,11 @@ def test_the_gate_names_the_caps_and_the_switches():
 
 
 def test_the_released_update_model_has_no_switch_field_yet():
-    """Dormant: the REST field of a job arrives with the job's change."""
-    assert not set(SLEEP_JOB_SWITCH_FIELDS) & set(ContextSearchConfigUpdate.model_fields)
+    """Dormant: the REST field of a job arrives with the job's change; the
+    topic bundle job (#3245) brought ``sleep_topic_bundles``."""
+    shipped = set(SLEEP_JOB_SWITCH_FIELDS) & set(ContextSearchConfigUpdate.model_fields)
+    assert "sleep_topic_bundles" in shipped
+    assert "sleep_lane_questions" not in shipped
 
 
 @pytest.mark.asyncio
