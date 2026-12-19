@@ -668,6 +668,103 @@ async def test_the_routes_need_the_persons_own_credential(world: TurnWorld, meth
     assert r.json()["message"] == OWN_CREDENTIAL_MESSAGE
 
 
+async def _http_key(world: TurnWorld, key: str, method: str, path: str, **kw: Any):
+    """A request authenticated by a real API key (the key branch of the
+    dependency verifies it and sets the agent scope / delegation flags)."""
+    import httpx
+
+    import api.routes.context_lane as lane_routes
+    from api.main import app
+    from db.base import get_db as orig_get_db
+
+    async def _db():
+        async with world.maker() as db:
+            try:
+                yield db
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
+
+    for fn in {orig_get_db, lane_routes.get_db}:
+        app.dependency_overrides[fn] = _db
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://t"
+        ) as client:
+            return await client.request(
+                method, path, headers={"Authorization": f"Bearer {key}"}, **kw
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_an_agent_bound_or_delegated_key_is_refused(world: TurnWorld, method) -> None:
+    """Real keys: the owner's own workspace key reads and reverts; the
+    owner's key bound to an agent (bound to the context, where it may read
+    and write, so the binding does not decide) gets the own-credential
+    403; a key someone else issued for the owner is refused (it never
+    reaches the holder's private context). A refused call reverts nothing."""
+    from auth.api_keys import APIKeyManager
+    from models.agent import BINDING_WRITE_POLICY_DIRECT, Agent, AgentContextBinding
+    from services.sleep_jobs_policy import OWN_CREDENTIAL_MESSAGE
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Key-gated pick")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Key-gated pick": 0.95}))
+    assert (await _types(world, [mem]))[mem][0] == "fact"
+    issuer = await world.user("lanesel-issuer")
+    await world.member(ws, issuer, role="admin")
+    async with world.maker() as db:
+        agent = Agent(
+            id=uuid4(),
+            workspace_id=ws,
+            name=f"agent-{uuid4().hex[:6]}",
+            owner_user_id=owner,
+            status="active",
+            enforcement_mode="enforce",
+        )
+        db.add(agent)
+        await db.flush()
+        db.add(
+            AgentContextBinding(
+                id=uuid4(),
+                agent_id=agent.id,
+                context_id=ctx,
+                created_by=owner,
+                write_policy=BINDING_WRITE_POLICY_DIRECT,
+            )
+        )
+        manager = APIKeyManager(db)
+        own, _ = await manager.create_key(name="own", user_id=owner, workspace_id=ws)
+        bound, _ = await manager.create_key(
+            name="bound", user_id=owner, workspace_id=ws, agent_id=agent.id
+        )
+        delegated, _ = await manager.create_key(
+            name="delegated", user_id=owner, workspace_id=ws, issued_by_user_id=issuer
+        )
+        await db.commit()
+
+    path = f"/api/v1/contexts/{ctx}/lane-decisions" + ("/revert" if method == "POST" else "")
+    kw: dict[str, Any] = {"json": {}} if method == "POST" else {}
+    refused = await _http_key(world, bound, method, path, **kw)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["message"] == OWN_CREDENTIAL_MESSAGE
+    other = await _http_key(world, delegated, method, path, **kw)
+    assert other.status_code in (403, 404), other.text
+    assert (await _types(world, [mem]))[mem][0] == "fact"
+
+    with _vector_store():
+        allowed = await _http_key(world, own, method, path, **kw)
+    assert allowed.status_code == 200, allowed.text
+    if method == "GET":
+        assert [d["memory_id"] for d in allowed.json()["decisions"]] == [str(mem)]
+    else:
+        assert allowed.json() == {"reverted": 1, "kept": 0}
+
+
 async def test_list_revisions_shows_the_sleep_writer(world: TurnWorld) -> None:
     import json
 
