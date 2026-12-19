@@ -691,6 +691,11 @@ async def withdraw(
     return result
 
 
+# How many ledger ids one :func:`mark` statement names: far below the
+# driver's bind parameter limit (32,767).
+MARK_CHUNK = 1000
+
+
 async def mark(
     db: AsyncSession,
     decision_ids: Sequence[UUID],
@@ -702,23 +707,29 @@ async def mark(
     """Set ``state`` on the given ledger rows (with ``answered_via`` and
     ``answered_at`` for a person's answer), only where the row is still in
     one of ``only_from``: a plan made on an older read never overwrites a
-    state written since. Returns the rows written."""
+    state written since. Returns the rows written. One UPDATE per
+    :data:`MARK_CHUNK` ids: a withdrawal names every Sleep-managed row of a
+    context (forgotten picks included), which has no upper bound."""
     if not decision_ids:
         return 0
     now = utcnow()
     values: dict[str, Any] = {"state": state, "updated_at": now}
     if answered_via is not None:
         values.update(answered_via=answered_via, answered_at=now)
-    result = await db.execute(
-        update(SleepLaneDecision)
-        .where(
-            SleepLaneDecision.id.in_(list(decision_ids)),
-            SleepLaneDecision.state.in_(list(only_from)),
+    ids = list(decision_ids)
+    written = 0
+    for start in range(0, len(ids), MARK_CHUNK):
+        result = await db.execute(
+            update(SleepLaneDecision)
+            .where(
+                SleepLaneDecision.id.in_(ids[start : start + MARK_CHUNK]),
+                SleepLaneDecision.state.in_(list(only_from)),
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
         )
-        .values(**values)
-        .execution_options(synchronize_session=False)
-    )
-    return _rowcount(result)
+        written += _rowcount(result)
+    return written
 
 
 async def resume_declined_pick(
@@ -781,22 +792,22 @@ async def resume_declined_pick(
     return str(row.prior_type)
 
 
-async def managed_prior_types(db: AsyncSession, memory_ids: Sequence[UUID]) -> dict[UUID, str]:
-    """``memory_id -> prior_type`` for the Sleep-managed rows among ``memory_ids``.
+async def managed_prior_types(db: AsyncSession, context_id: UUID) -> dict[UUID, str]:
+    """``memory_id -> prior_type`` for the Sleep-managed rows of ``context_id``.
 
     For ``ContextService.merge_contexts``: a copy of such a row takes its old
     type (a server judgement is not carried; a firm yes is the person's own).
     Only a row still typed ``fact``: one the person retyped since (the ledger
     says ``picked`` until the next pass records ``declined``) keeps the
-    person's type. One indexed read (the unique ``memory_id`` index).
+    person's type. One read on the ``(context_id, state)`` index, whatever
+    the context's size: never a list of the source's memory ids, which past
+    32,767 rows the driver refuses as bind parameters.
     """
-    if not memory_ids:
-        return {}
     rows = await db.execute(
         select(SleepLaneDecision.memory_id, SleepLaneDecision.prior_type)
         .join(Memory, Memory.id == SleepLaneDecision.memory_id)
         .where(
-            SleepLaneDecision.memory_id.in_(list(memory_ids)),
+            SleepLaneDecision.context_id == context_id,
             sleep_managed(),
             SleepLaneDecision.prior_type.is_not(None),
             Memory.type == USER_FACTS_TYPE,

@@ -141,3 +141,56 @@ def test_every_privacy_exit_withdraws_the_picks() -> None:
     assert _NO_WITHDRAWAL <= found
     assert ("api/routes/share_keys.py", "create_share_key") in found - _NO_WITHDRAWAL
     assert len(found - _NO_WITHDRAWAL) == 6, sorted(found)
+
+
+class _RecordingDB:
+    """An ``AsyncSession`` stand-in: records each statement, returns no row."""
+
+    def __init__(self) -> None:
+        self.statements: list = []
+
+    async def execute(self, stmt, *_a, **_kw):
+        from unittest.mock import MagicMock
+
+        self.statements.append(stmt)
+        result = MagicMock()
+        result.all.return_value = []
+        result.rowcount = 0
+        return result
+
+
+async def test_merge_reads_the_ledger_by_context_never_by_an_id_list() -> None:
+    """``merge_contexts`` used to pass every live source id in one ``IN``
+    list, which past 32,767 rows the driver refuses: one read by context."""
+    from uuid import uuid4
+
+    db = _RecordingDB()
+    context_id = uuid4()
+    assert await lane_picks.managed_prior_types(db, context_id) == {}  # type: ignore[arg-type]
+    (stmt,) = db.statements
+    compiled = stmt.compile(dialect=postgresql.dialect())
+    sql = str(compiled)
+    assert "sleep_lane_decisions.context_id = " in sql
+    assert "memory_id IN" not in sql
+    # The only lists are the fixed state and channel names.
+    lists = [v for v in compiled.params.values() if isinstance(v, (list, tuple))]
+    assert all(isinstance(x, str) for value in lists for x in value)
+    assert context_id in compiled.params.values()
+
+
+async def test_mark_names_at_most_one_chunk_of_ids_per_statement(monkeypatch) -> None:
+    from uuid import uuid4
+
+    monkeypatch.setattr(lane_picks, "MARK_CHUNK", 3)
+    db = _RecordingDB()
+    ids = [uuid4() for _ in range(7)]
+    await lane_picks.mark(db, ids, lane_picks.STATE_WITHDRAWN, only_from=("picked",))  # type: ignore[arg-type]
+    named = []
+    for stmt in db.statements:
+        params = stmt.compile(dialect=postgresql.dialect()).params
+        chunk = [
+            v for value in params.values() if isinstance(value, list) for v in value if v in ids
+        ]
+        assert len(chunk) <= 3
+        named.extend(chunk)
+    assert len(db.statements) == 3 and sorted(named, key=str) == sorted(ids, key=str)

@@ -1457,10 +1457,11 @@ class ContextService:
         # #3245: a row Sleep's lane picker typed ``fact`` (a pick, or a yes
         # relayed by a client) is copied with the type it had before, as the
         # ``user_fact`` mark is not carried: a server judgement about the
-        # author does not travel. One indexed read; a firm yes keeps ``fact``.
+        # author does not travel. One indexed read by the source context (no
+        # id list, however large the context); a firm yes keeps ``fact``.
         from services.lane_picks import managed_prior_types
 
-        sleep_typed = await managed_prior_types(self.db, [m.id for m in source_memories])
+        sleep_typed = await managed_prior_types(self.db, source_context_id)
 
         # Build ID mapping and copy memories in PostgreSQL.
         #
