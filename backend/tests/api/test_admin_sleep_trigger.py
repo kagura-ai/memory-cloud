@@ -401,3 +401,140 @@ class TestBatchCleanupDeadline:
 
         assert calls == ["execute", "rollback", "invalidate", "execute"]
         assert took < 0.3 + 0.5, took
+
+
+class TestPhases3245:
+    """#3245: ``phases`` on the own-account trigger and through the batch.
+
+    The own-account trigger writes no audit row, with or without it; an
+    unknown or empty list is 422 before any statement; the batch helpers carry
+    the set to the orchestrator, and a trigger without it starts the batch
+    exactly as before."""
+
+    @staticmethod
+    def _record_start(monkeypatch) -> list[tuple]:
+        started: list[tuple] = []
+
+        def fake_start(jobs, user_id, **kwargs):
+            started.append((jobs, user_id, kwargs))
+
+        monkeypatch.setattr(admin_sleep, "_start_sleep_batch", fake_start)
+        return started
+
+    def _post(self, client, monkeypatch, body: dict):
+        context_id, workspace_id, report_id = uuid4(), uuid4(), uuid4()
+        target_result = MagicMock()
+        target_result.all.return_value = [(workspace_id, context_id)]
+        mock_db = AsyncMock()
+        mock_db.add = MagicMock()
+        mock_db.execute.side_effect = [_reports([]), _reports([]), target_result]
+        _install_overrides(mock_db)
+        _patch_create_report(monkeypatch, [report_id])
+        response = client.post(
+            "/api/v1/admin/sleep/run", json={"context_id": str(context_id), **body}
+        )
+        return response, mock_db, (report_id, str(workspace_id), str(context_id))
+
+    def test_phases_reach_the_batch_and_no_audit_row_is_written(self, client, monkeypatch):
+        started = self._record_start(monkeypatch)
+
+        response, mock_db, job = self._post(
+            client, monkeypatch, {"phases": ["consolidation", "edge_discovery"]}
+        )
+
+        assert response.status_code == 202, response.text
+        assert started == [
+            ([job], "admin_user_1", {"phases": frozenset({"consolidation", "edge_discovery"})})
+        ]
+        mock_db.add.assert_not_called()
+
+    def test_without_phases_the_batch_gets_none(self, client, monkeypatch):
+        started = self._record_start(monkeypatch)
+
+        response, mock_db, job = self._post(client, monkeypatch, {})
+
+        assert response.status_code == 202, response.text
+        assert started == [([job], "admin_user_1", {"phases": None})]
+        mock_db.add.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "phases",
+        [["not_a_phase"], ["reindex"], [], "dedup_merge"],
+        ids=["unknown", "reindex", "empty", "not-a-list"],
+    )
+    def test_an_unknown_or_empty_phase_list_is_422(self, client, monkeypatch, phases):
+        started = self._record_start(monkeypatch)
+        mock_db = AsyncMock()
+        _install_overrides(mock_db)
+
+        response = client.post(
+            "/api/v1/admin/sleep/run", json={"context_id": str(uuid4()), "phases": phases}
+        )
+
+        assert response.status_code == 422, response.text
+        mock_db.execute.assert_not_awaited()
+        mock_db.commit.assert_not_awaited()
+        assert started == []
+
+    @pytest.mark.asyncio
+    async def test_the_batch_is_started_as_before_without_phases(self, monkeypatch):
+        """A trigger without phases calls the batch with (jobs, user_id) only."""
+        import asyncio
+
+        calls: list[tuple] = []
+
+        async def fake_batch(*args, **kwargs):
+            calls.append((args, kwargs))
+
+        monkeypatch.setattr(admin_sleep, "_run_sleep_batch", fake_batch)
+        jobs = [(uuid4(), "ws", "ctx")]
+        admin_sleep._start_sleep_batch(jobs, "user-1")
+        admin_sleep._start_sleep_batch(jobs, "user-1", phases=frozenset({"dedup_merge"}))
+        tasks = [t for t in admin_sleep._IN_FLIGHT_BATCHES if not t.done()]
+        await asyncio.gather(*tasks)
+
+        assert calls == [
+            ((jobs, "user-1"), {}),
+            ((jobs, "user-1"), {"phases": frozenset({"dedup_merge"})}),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_each_job_of_the_batch_gets_the_phases(self, monkeypatch):
+        seen: list[tuple] = []
+
+        async def fake_job(report_id, user_id, workspace_id, context_id, **kwargs):
+            seen.append((report_id, kwargs["only_phases"]))
+
+        monkeypatch.setattr(admin_sleep, "_run_sleep_job", fake_job)
+        jobs = [(uuid4(), "ws", "ctx-1"), (uuid4(), "ws", "ctx-2")]
+        phases = frozenset({"forget_retention"})
+
+        await admin_sleep._run_sleep_batch(jobs, "user-1", phases=phases)
+        await admin_sleep._run_sleep_batch(jobs[:1], "user-1")
+
+        assert seen == [(jobs[0][0], phases), (jobs[1][0], phases), (jobs[0][0], None)]
+
+    @pytest.mark.asyncio
+    async def test_the_job_hands_the_phases_to_the_orchestrator(self, monkeypatch):
+        report = MagicMock()
+        report.status = "running"
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = report
+        session = AsyncMock()
+        session.execute = AsyncMock(return_value=result)
+        session.begin_nested = AsyncMock(return_value=AsyncMock())
+
+        async def fake_get_db():
+            yield session
+
+        orchestrator = MagicMock()
+        orchestrator.run = AsyncMock()
+        orchestrator.delete_committed_points = AsyncMock()
+        monkeypatch.setattr("db.base.get_db", fake_get_db)
+        monkeypatch.setattr(admin_sleep, "SleepOrchestrator", MagicMock(return_value=orchestrator))
+        phases = frozenset({"dedup_merge"})
+
+        await admin_sleep._run_sleep_job(uuid4(), "user-1", "ws", "ctx", only_phases=phases)
+
+        assert orchestrator.run.await_args.kwargs == {"report": report, "only_phases": phases}
+        assert orchestrator.run.await_args.args == ("user-1", "ws", "ctx")

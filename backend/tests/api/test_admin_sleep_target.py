@@ -635,3 +635,72 @@ class TestGate:
 
         assert response.status_code == 200, response.text
         stub.assert_awaited_once_with(mock_db, 9, acting_user_id=ADMIN_SESSION["user_id"])
+
+
+class TestRunForTargetUserPhases3245:
+    """#3245: ``phases`` on the target-user trigger: the batch runs only the
+    named phases, and the audit row records them in run order."""
+
+    def test_the_named_phases_reach_the_batch_and_the_audit_row(
+        self, client, events, scheduled, created
+    ):
+        mock_db, workspace_id, context_id = _run_db(events)
+        _install(mock_db, ADMIN_SESSION)
+
+        response = client.post(
+            RUN_URL,
+            json={
+                "context_id": str(context_id),
+                "phases": ["importance_reeval", "dedup_merge", "dedup_merge"],
+            },
+        )
+
+        assert response.status_code == 202, response.text
+        [report] = created
+        scheduled.assert_called_once_with(
+            [(report["id"], str(workspace_id), str(context_id))],
+            TARGET,
+            phases=frozenset({"dedup_merge", "importance_reeval"}),
+        )
+        [audit] = [e[1] for e in events if isinstance(e, tuple)]
+        assert audit.user_metadata == {
+            "target_user_id": TARGET,
+            "workspace_id": str(workspace_id),
+            "context_id": str(context_id),
+            "report_id": str(report["id"]),
+            # Once each, in run order.
+            "phases": ["dedup_merge", "importance_reeval"],
+        }
+
+    def test_null_phases_is_a_run_of_every_phase(self, client, events, scheduled, created):
+        mock_db, workspace_id, context_id = _run_db(events)
+        _install(mock_db, ADMIN_SESSION)
+
+        response = client.post(RUN_URL, json={"context_id": str(context_id), "phases": None})
+
+        assert response.status_code == 202, response.text
+        [report] = created
+        scheduled.assert_called_once_with(
+            [(report["id"], str(workspace_id), str(context_id))], TARGET
+        )
+        [audit] = [e[1] for e in events if isinstance(e, tuple)]
+        assert "phases" not in audit.user_metadata
+
+    @pytest.mark.parametrize(
+        "phases",
+        [["dedup"], ["reindex"], ["lane_select"], [], "dedup_merge", [None]],
+        ids=["unknown", "reindex", "not-yet", "empty", "not-a-list", "null-item"],
+    )
+    def test_an_unknown_or_empty_phase_list_is_422_and_writes_nothing(
+        self, client, events, scheduled, created, phases
+    ):
+        mock_db, _, context_id = _run_db(events)
+        _install(mock_db, ADMIN_SESSION)
+
+        response = client.post(RUN_URL, json={"context_id": str(context_id), "phases": phases})
+
+        assert response.status_code == 422, response.text
+        assert events == [] and created == []
+        mock_db.execute.assert_not_awaited()
+        mock_db.commit.assert_not_awaited()
+        scheduled.assert_not_called()

@@ -1028,3 +1028,103 @@ async def test_the_largest_action_id_is_looked_up_and_not_found(maker, world, no
     assert largest.status_code == 404, largest.text
     assert largest.json()["error"] == "SLEEP-UNDO-action_not_found"
     assert refused.status_code == 422, refused.text
+
+
+# ---------------------------------------------------- phases (#3245)
+
+
+@pytest.fixture
+def phased_jobs(monkeypatch) -> list[tuple[list, str, dict]]:
+    """The batches a run handler scheduled, with their keyword arguments."""
+    scheduled: list[tuple[list, str, dict]] = []
+
+    async def fake_batch(batch: list, user_id: str, **kwargs) -> None:
+        scheduled.append((batch, user_id, kwargs))
+
+    monkeypatch.setattr(admin_sleep, "_run_sleep_batch", fake_batch)
+    return scheduled
+
+
+@pytest.mark.parametrize("mode", ["service", "session"])
+async def test_a_target_run_with_phases_records_them_in_its_audit_row(
+    maker, world, phased_jobs, mode
+):
+    principal = _principal(world, mode)
+    context_id = world.contexts["ok"]
+    async with _client(maker, principal) as client:
+        response = await client.post(
+            _run_url(world.target),
+            json={"context_id": str(context_id), "phases": ["consolidation", "dedup_merge"]},
+        )
+
+    assert response.status_code == 202, response.text
+    report_id = UUID(response.json()["report_ids"][0])
+    async with maker() as second:
+        [audit] = await _audit_rows(second, "sleep_run_trigger")
+    assert audit.user_metadata == {
+        "target_user_id": world.target,
+        "workspace_id": str(world.ws),
+        "context_id": str(context_id),
+        "report_id": str(report_id),
+        "phases": ["dedup_merge", "consolidation"],
+    }
+    await asyncio.sleep(0)
+    assert phased_jobs == [
+        (
+            [(report_id, str(world.ws), str(context_id))],
+            world.target,
+            {"phases": frozenset({"dedup_merge", "consolidation"})},
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "path", ["target", "own"], ids=["target-user-trigger", "own-account-trigger"]
+)
+async def test_an_unknown_phase_is_422_and_writes_nothing(maker, world, phased_jobs, path):
+    url = _run_url(world.target) if path == "target" else "/api/v1/admin/sleep/run"
+    async with _client(maker, world.admin_principal) as client:
+        response = await client.post(
+            url, json={"context_id": str(world.contexts["ok"]), "phases": ["dedup"]}
+        )
+
+    assert response.status_code == 422, response.text
+    async with maker() as check:
+        assert await _reports_of(check, world.target) == []
+        assert await _reports_of(check, world.admin) == []
+        assert await _audit_rows(check, "sleep_run_trigger") == []
+    await asyncio.sleep(0)
+    assert phased_jobs == []
+
+
+async def test_an_own_account_run_with_phases_writes_no_audit_row(
+    maker, world, phased_jobs, db_session: AsyncSession
+):
+    own_context = Context(
+        id=uuid4(),
+        workspace_id=world.ws,
+        name=f"own-{uuid4().hex[:8]}",
+        created_by=world.admin,
+        sleep_mode="full",
+    )
+    db_session.add(own_context)
+    await db_session.commit()
+
+    async with _client(maker, world.admin_principal) as client:
+        response = await client.post(
+            "/api/v1/admin/sleep/run",
+            json={"context_id": str(own_context.id), "phases": ["forget_retention"]},
+        )
+
+    assert response.status_code == 202, response.text
+    async with maker() as check:
+        [report] = await _reports_of(check, world.admin)
+        assert await _audit_rows(check, "sleep_run_trigger") == []
+    await asyncio.sleep(0)
+    assert phased_jobs == [
+        (
+            [(report.id, str(world.ws), str(own_context.id))],
+            world.admin,
+            {"phases": frozenset({"forget_retention"})},
+        )
+    ]
