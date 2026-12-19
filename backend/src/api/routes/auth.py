@@ -82,6 +82,7 @@ from auth.sign_in_policy import (
     verdict_needed,
 )
 from auth.totp import verify_totp
+from auth.turnstile import require_turnstile, turnstile_site_key
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
 from config.settings import TERMS_VERSION_RE
 from db.base import get_db
@@ -3522,6 +3523,10 @@ class PasswordLoginRequest(BaseModel):
     # otherwise. Password login never creates an account, so a missing value
     # never blocks it.
     accepted_terms: str | None = Field(None, max_length=64)
+    # #3243: the Turnstile token of the sign-in form. Read only while
+    # Turnstile is on; its shape is checked by ``require_turnstile`` (403),
+    # not here, so a bad token answers like a missing one.
+    turnstile_token: str | None = None
 
 
 class PasswordLoginResponse(BaseModel):
@@ -3558,6 +3563,8 @@ class AuthConfigResponse(BaseModel):
     password_login_enabled: bool
     google_oauth_enabled: bool
     github_oauth_enabled: bool
+    # #3243: the Turnstile site key (public); null while Turnstile is off.
+    turnstile_site_key: str | None = None
 
 
 async def _create_password_session(
@@ -4330,12 +4337,16 @@ async def get_auth_config():
 
     ``password_login_enabled`` is ``PASSWORD_LOGIN_ENABLED`` (#3162): the web
     UI hides the password form and the forgot-password link when it is false.
+    ``turnstile_site_key`` (#3243) is set while Turnstile is on: the web UI
+    then renders the widget on the password sign-in, password reset request
+    and email sign-up forms and sends its token as ``turnstile_token``.
     """
     providers = configured_sign_in_providers()
     return AuthConfigResponse(
         password_login_enabled=password_login_enabled(),
         google_oauth_enabled="google" in providers,
         github_oauth_enabled="github" in providers,
+        turnstile_site_key=turnstile_site_key(),
     )
 
 
@@ -4358,6 +4369,11 @@ async def password_login(
     lookup, password check or attempt budget. The refusal is a
     ``sign_in_failed`` row with reason ``password_login_disabled`` (#3164),
     anonymous and keyed by the typed identifier's hash (no account is read).
+
+    With Turnstile on (#3243) the body needs a ``turnstile_token`` for the
+    action ``login``: 403 ``AUTH-314`` otherwise, after the attempt budget is
+    read (a locked identifier answers 429 without a siteverify call) and
+    before any password work. A refusal counts no attempt.
     """
     try:
         require_password_login()
@@ -4381,6 +4397,9 @@ async def password_login(
     # Brute-force protection: one budget per account (see _login_rate_key).
     rate_key = _login_rate_key(body.login_id, user)
     _check_login_rate_limit(rate_key)
+
+    # #3243: same answer whether or not the identifier resolved.
+    await require_turnstile(body.turnstile_token, "login", _login_client_ip(request))
 
     # bcrypt is CPU-bound for ~100 ms+: run it off the event loop.
     if not user or not user.password_hash:

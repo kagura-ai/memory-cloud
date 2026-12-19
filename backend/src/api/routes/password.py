@@ -43,6 +43,7 @@ from api.routes import auth as auth_module
 from auth.dependencies import SessionUser
 from auth.session import SESSION_COOKIE_NAME
 from auth.sign_in_policy import require_password_login
+from auth.turnstile import require_turnstile
 from db.base import get_db
 from db.redis import increment_counter
 from services.email_service import redact_recipient
@@ -89,6 +90,8 @@ class PasswordResetRequestBody(BaseModel):
     """Body for POST /auth/password/reset-request."""
 
     email: str = Field(..., min_length=3, max_length=320)
+    # #3243: the Turnstile token of the form; read only while Turnstile is on.
+    turnstile_token: str | None = None
 
 
 class PasswordEmailAcceptedResponse(BaseModel):
@@ -202,6 +205,11 @@ async def request_password_reset(
     after the response, on their own session, so neither the answer nor its
     timing reveals whether an account exists. Limited per client address
     (429) and per address (silently: no further emails).
+
+    With Turnstile on (#3243) the body needs a ``turnstile_token`` for the
+    action ``password_reset``: 403 ``AUTH-314`` otherwise, after the
+    per-client limit and before the per-address one, so the refusal depends
+    on the token alone and a request without one uses up nobody's emails.
     """
     ip = auth_module._login_client_ip(request)
     if await _over_limit(f"pw_reset_ip:{ip}", _RESET_REQUESTS_PER_IP):
@@ -209,6 +217,7 @@ async def request_password_reset(
             "Too many password reset requests. Please try again later.",
             retry_after=_RESET_WINDOW_SECONDS,
         )
+    await require_turnstile(body.turnstile_token, "password_reset", ip)
     email = normalize_email(body.email)
     # A keyed digest, not the address: ``increment_counter`` logs the key
     # when Redis fails, and the key would otherwise sit in Redis in clear.
