@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes import auth as auth_module
 from auth.sign_in_policy import email_signup_enabled, session_verdict
-from auth.turnstile import require_turnstile
+from auth.turnstile import TurnstileTokenField, require_turnstile
 from config.settings import get_settings
 from db.base import get_db
 from db.redis import increment_counter
@@ -112,8 +112,9 @@ class EmailSignupRequestBody(BaseModel):
     invite: str | None = Field(None, max_length=256)
     locale: str | None = Field(None, max_length=16)
     timezone: str | None = Field(None, max_length=64)
-    # #3243: the Turnstile token of the form; read only while Turnstile is on.
-    turnstile_token: str | None = None
+    # #3243: the Turnstile token of the form; read only while Turnstile is on
+    # (any JSON value is taken; ``auth.turnstile.verify`` checks its shape).
+    turnstile_token: TurnstileTokenField = None
 
     @field_validator("email")
     @classmethod

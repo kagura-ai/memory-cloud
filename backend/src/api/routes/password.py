@@ -43,7 +43,7 @@ from api.routes import auth as auth_module
 from auth.dependencies import SessionUser
 from auth.session import SESSION_COOKIE_NAME
 from auth.sign_in_policy import require_password_login
-from auth.turnstile import require_turnstile
+from auth.turnstile import TurnstileTokenField, require_turnstile
 from db.base import get_db
 from db.redis import increment_counter
 from services.email_service import redact_recipient
@@ -90,8 +90,9 @@ class PasswordResetRequestBody(BaseModel):
     """Body for POST /auth/password/reset-request."""
 
     email: str = Field(..., min_length=3, max_length=320)
-    # #3243: the Turnstile token of the form; read only while Turnstile is on.
-    turnstile_token: str | None = None
+    # #3243: the Turnstile token of the form; read only while Turnstile is on
+    # (any JSON value is taken; ``auth.turnstile.verify`` checks its shape).
+    turnstile_token: TurnstileTokenField = None
 
 
 class PasswordEmailAcceptedResponse(BaseModel):

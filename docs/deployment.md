@@ -1883,20 +1883,26 @@ siteverify and accepts it only when the call answers 2xx with `success: true`,
 the action of that form and a hostname listed in `TURNSTILE_HOSTNAMES`.
 Anything else answers `403 AUTH-314`:
 
-- no token, or one that is not a string of at most 2048 characters (no
-  siteverify call is made);
+- no token, or a value that is not a string of at most 2048 characters of
+  valid Unicode (no siteverify call is made);
 - a token siteverify rejects, including an expired one (5 minutes) or one
   already used (a token is single-use; the web UI asks for a new one after
   every attempt);
 - a token solved for another form or on a hostname that is not listed;
-- siteverify cannot be reached, times out (10 seconds) or answers something
-  else than a 2xx JSON object. The check fails closed: while siteverify is
+- siteverify cannot be reached, does not answer within 10 seconds in total
+  (the wait for a free place included: one API process runs at most 16
+  siteverify calls at once) or answers something else than a 2xx JSON object. The check fails closed: while siteverify is
   unreachable from the API, nobody signs in with a password, asks for a reset
   link or starts an email sign-up. Passkeys, Google and GitHub keep working.
 
 The check runs after each route's own rate limit (a limited caller causes no
 siteverify call) and before the route's work. A refused sign-in is not a
-failed password attempt and counts toward no lockout. The reset and sign-up
+failed password attempt and counts toward no account lockout. Sign-in has no
+per-client limit of its own, so with Turnstile on the refused sign-ins of one
+client address are counted: after 20 within 5 minutes that address answers
+`429` without a siteverify call until the window ends. A sign-in whose token
+is accepted is not counted, so this limit never builds up from ordinary use,
+also where a proxy forwards no client address and every request shares one. The reset and sign-up
 requests still answer the same `202` for every address; their `403` depends
 on the token alone.
 
@@ -1913,8 +1919,10 @@ authenticated with an API key or an OAuth token (REST and MCP).
 - **Log lines** (API): `turnstile_refused` (info, with a `reason` and the
   action), `turnstile_siteverify_unreachable`, `turnstile_siteverify_bad_status`
   and `turnstile_siteverify_bad_body` (warning), and `turnstile_secret_rejected`
-  (error: siteverify does not accept `TURNSTILE_SECRET_KEY`). None carries the
-  token or the secret.
+  (error: siteverify does not accept `TURNSTILE_SECRET_KEY`), and
+  `turnstile_login_limit_unavailable` (warning: Redis could not count the
+  refused sign-ins of an address; the check itself still runs). None carries
+  the token or the secret.
 - **Cloudflare's test keys.** The documented dummy keys render the widget
   without a real challenge, but their siteverify answer carries no action and
   the hostname `example.com`, so the API refuses their token. Use them to look

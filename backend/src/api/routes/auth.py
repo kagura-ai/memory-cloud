@@ -82,7 +82,7 @@ from auth.sign_in_policy import (
     verdict_needed,
 )
 from auth.totp import verify_totp
-from auth.turnstile import require_turnstile, turnstile_site_key
+from auth.turnstile import TurnstileTokenField, require_login_turnstile, turnstile_site_key
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
 from config.settings import TERMS_VERSION_RE
 from db.base import get_db
@@ -3524,9 +3524,10 @@ class PasswordLoginRequest(BaseModel):
     # never blocks it.
     accepted_terms: str | None = Field(None, max_length=64)
     # #3243: the Turnstile token of the sign-in form. Read only while
-    # Turnstile is on; its shape is checked by ``require_turnstile`` (403),
-    # not here, so a bad token answers like a missing one.
-    turnstile_token: str | None = None
+    # Turnstile is on; any JSON value is taken here and its shape is checked
+    # by ``auth.turnstile.verify`` (403), so a bad token answers like a
+    # missing one.
+    turnstile_token: TurnstileTokenField = None
 
 
 class PasswordLoginResponse(BaseModel):
@@ -4373,7 +4374,10 @@ async def password_login(
     With Turnstile on (#3243) the body needs a ``turnstile_token`` for the
     action ``login``: 403 ``AUTH-314`` otherwise, after the attempt budget is
     read (a locked identifier answers 429 without a siteverify call) and
-    before any password work. A refusal counts no attempt.
+    before any password work. A refusal counts no attempt against the
+    identifier; it counts against the client address instead, which answers
+    429 without a siteverify call once it has too many
+    (``require_login_turnstile``).
     """
     try:
         require_password_login()
@@ -4399,7 +4403,7 @@ async def password_login(
     _check_login_rate_limit(rate_key)
 
     # #3243: same answer whether or not the identifier resolved.
-    await require_turnstile(body.turnstile_token, "login", _login_client_ip(request))
+    await require_login_turnstile(body.turnstile_token, _login_client_ip(request))
 
     # bcrypt is CPU-bound for ~100 ms+: run it off the event loop.
     if not user or not user.password_hash:

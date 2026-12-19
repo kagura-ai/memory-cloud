@@ -10,7 +10,10 @@
   403 ``AUTH-314`` before the handler's own work, and a valid one lets the
   existing logic run;
 - the check sits after the route's own cheap limit, so a limited caller makes
-  no siteverify call;
+  no siteverify call; sign-in, which has no per-client limit of its own,
+  counts the refused attempts of a client address;
+- a ``turnstile_token`` that is not a string is never a 422: ignored while
+  off, 403 while on;
 - the reset and sign-up refusals depend on the token alone, never on the
   address.
 
@@ -31,6 +34,7 @@ from api.main import app
 from api.routes import auth as auth_routes
 from api.routes import email_signup as signup_routes
 from api.routes import password as password_routes
+from auth import turnstile
 from auth.password import hash_password
 from config.settings import get_settings
 from services.email_signup_service import process_signup_request
@@ -41,6 +45,7 @@ from tests.auth._turnstile import (
     SECRET_KEY,
     SITE_KEY,
     TOKEN,
+    LoginSlots,
     Siteverify,
     passing,
     turn_off,
@@ -62,6 +67,12 @@ def _request(ip: str = IP) -> SimpleNamespace:
     )
 
 
+@pytest.fixture(autouse=True)
+def login_slots(monkeypatch) -> LoginSlots:
+    """The sign-in route's per-client window, in memory (never Redis)."""
+    return LoginSlots().install(monkeypatch)
+
+
 @pytest.fixture
 def off(monkeypatch) -> Siteverify:
     turn_off(monkeypatch)
@@ -72,6 +83,10 @@ def off(monkeypatch) -> Siteverify:
 def on(monkeypatch) -> Siteverify:
     turn_on(monkeypatch)
     return Siteverify().install(monkeypatch)
+
+
+# JSON values a client may put under ``turnstile_token`` that are no token.
+NOT_A_STRING = [5, True, ["t"], {"t": 1}]
 
 
 def _scheduled(tasks: BackgroundTasks) -> list[tuple[object, dict]]:
@@ -148,11 +163,82 @@ class TestLogin:
         assert response.status_code == 200
         assert off.forms == []
 
-    async def test_off_a_wrong_password_is_the_same_401(self, off, redis, resolver) -> None:
+    async def test_off_a_wrong_password_is_the_same_401(
+        self, off, redis, resolver, login_slots
+    ) -> None:
         with pytest.raises(InvalidCredentialsError):
             await auth_routes.password_login(_login_body("wrong"), _request(), return_to=None)
 
         assert redis.store["login_attempts:user:u-email"] == 1
+        # Off: the per-client window is never touched.
+        assert login_slots.taken == 0
+
+    @pytest.mark.parametrize("token", NOT_A_STRING)
+    def test_off_a_token_that_is_not_a_string_is_ignored_over_http(
+        self, off, redis, resolver, token
+    ) -> None:
+        resp = TestClient(app).post(
+            "/api/v1/auth/login",
+            json={"login_id": "person@example.test", "password": "wrong", "turnstile_token": token},
+        )
+
+        # The wrong password's answer, as before the field existed: no 422.
+        assert resp.status_code == 401
+
+    @pytest.mark.parametrize("token", ["5", "true", '["t"]', '{"t": 1}', '"\\ud800"'])
+    def test_on_a_token_that_is_no_usable_string_is_403_over_http(
+        self, on, redis, resolver, token
+    ) -> None:
+        # Raw JSON: the escape "\\ud800" reaches the model as a lone surrogate.
+        resp = TestClient(app).post(
+            "/api/v1/auth/login",
+            content=(
+                '{"login_id": "person@example.test", "password": "'
+                + PASSWORD
+                + '", "turnstile_token": '
+                + token
+                + "}"
+            ),
+            headers={"content-type": "application/json"},
+        )
+
+        assert resp.status_code == 403
+        assert resp.json()["error"] == "AUTH-314"
+        assert on.forms == []
+
+    async def test_on_refusals_of_one_client_are_capped(
+        self, on, redis, resolver, monkeypatch, login_slots
+    ) -> None:
+        _no_password_work(monkeypatch)
+        budget = turnstile.LOGIN_REFUSALS_PER_CLIENT
+
+        answers = []
+        for _ in range(budget + 10):
+            try:
+                await auth_routes.password_login(
+                    _login_body(turnstile_token="x"), _request(), return_to=None
+                )
+            except (TurnstileVerificationError, RateLimitError) as error:
+                answers.append(error.status_code)
+
+        assert answers == [403] * budget + [429] * 10
+        assert len(on.forms) == budget
+        # Still no password attempt counted against the identifier.
+        assert redis.store == {}
+
+    async def test_on_accepted_sign_ins_never_use_the_client_budget_up(
+        self, on, redis, resolver, login_slots
+    ) -> None:
+        on.answers(passing("login"))
+        budget = turnstile.LOGIN_REFUSALS_PER_CLIENT
+
+        for _ in range(budget + 5):
+            response = await auth_routes.password_login(
+                _login_body(turnstile_token=TOKEN), _request(), return_to=None
+            )
+            assert response.status_code == 200
+
+        assert login_slots.returned == login_slots.taken == budget + 5
 
     @pytest.mark.parametrize("token", [None, ""])
     async def test_on_without_a_token_is_refused_before_the_password(
@@ -293,6 +379,20 @@ class TestPasswordResetRequest:
         assert len(tasks) == 1
         assert off.forms == []
 
+    @pytest.mark.parametrize("token", NOT_A_STRING)
+    async def test_a_token_that_is_not_a_string_is_never_a_422(
+        self, monkeypatch, reset_counters, token
+    ) -> None:
+        turn_off(monkeypatch)
+        _answer, tasks = await _ask_reset(turnstile_token=token)
+        assert len(tasks) == 1
+
+        turn_on(monkeypatch)
+        siteverify = Siteverify().install(monkeypatch)
+        with pytest.raises(TurnstileVerificationError):
+            await _ask_reset(turnstile_token=token)
+        assert siteverify.forms == []
+
     @pytest.mark.parametrize("email", ["somebody@example.test", "nobody@example.test"])
     async def test_on_without_a_token_is_refused_for_every_address(
         self, on, reset_counters, email
@@ -401,6 +501,20 @@ class TestEmailSignupRequest:
         assert answer.model_dump() == signup_routes.EmailSignupAcceptedResponse().model_dump()
         assert tasks == [_SIGNUP_TASK]
         assert off.forms == []
+
+    @pytest.mark.parametrize("token", NOT_A_STRING)
+    async def test_a_token_that_is_not_a_string_is_never_a_422(
+        self, monkeypatch, signup_counters, token
+    ) -> None:
+        turn_off(monkeypatch)
+        _answer, tasks = await _ask_signup(turnstile_token=token)
+        assert len(tasks) == 1
+
+        turn_on(monkeypatch)
+        siteverify = Siteverify().install(monkeypatch)
+        with pytest.raises(TurnstileVerificationError):
+            await _ask_signup(turnstile_token=token)
+        assert siteverify.forms == []
 
     async def test_off_ignores_a_token_in_the_body(self, off, signup_counters) -> None:
         _answer, tasks = await _ask_signup(turnstile_token=TOKEN)
