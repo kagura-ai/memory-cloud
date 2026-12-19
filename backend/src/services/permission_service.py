@@ -1952,13 +1952,22 @@ def log_user_fact_mark_change(
 
 
 # #3245: the per-context settings of the user facts lane that take the context
-# owner to change. The caps decide how much of the context's memory text every
-# recall returns; the experimental Sleep job switches join them later.
-LANE_SETTINGS_FIELDS: tuple[str, ...] = ("user_facts_lane_rows", "user_facts_lane_chars")
+# owner to change: the two caps decide how much of the context's memory text
+# every recall returns, and the three experimental Sleep job switches let
+# Sleep send it to a model and retype or bundle its rows. A switch has no REST
+# field until its job's own change adds one; the gate covers it from now on.
+LANE_CAP_FIELDS: tuple[str, ...] = ("user_facts_lane_rows", "user_facts_lane_chars")
+SLEEP_JOB_SWITCH_FIELDS: tuple[str, ...] = (
+    "sleep_lane_picker",
+    "sleep_lane_questions",
+    "sleep_topic_bundles",
+)
+LANE_SETTINGS_FIELDS: tuple[str, ...] = LANE_CAP_FIELDS + SLEEP_JOB_SWITCH_FIELDS
 
 LANE_SETTINGS_OWNER_ONLY_MESSAGE = (
     "Only the context owner or a workspace owner/admin can change the user facts lane settings"
 )
+SLEEP_JOBS_AGENT_MESSAGE = "An agent credential cannot change the experimental Sleep job settings"
 
 
 async def check_lane_settings_change(
@@ -1989,39 +1998,67 @@ async def gate_lane_settings_change(
 ) -> ContextSearchConfigUpdate:
     """Apply the #3245 owner rule to the lane settings of a search-config update.
 
-    For each of :data:`LANE_SETTINGS_FIELDS`: an omitted field is untouched; one
-    that sends the stored value (read from ``current``, the stored row, or
-    ``None`` for a context without one, whose values are all NULL) is dropped,
-    so the write never touches it. When a real change is left, the caller must
-    be the context owner or a workspace owner/admin
-    (:func:`check_lane_settings_change`). An explicit ``null`` on a set cap is a
-    change (it clears the cap). No plan gate, no lock.
+    For each of :data:`LANE_SETTINGS_FIELDS` the update carries: an omitted
+    field is untouched; one that sends the stored value (read from
+    ``current``, the stored row, or ``None`` for a context without one, whose
+    values are the defaults) is dropped, so the write never touches it. When a
+    real change is left, the caller must be the context owner or a workspace
+    owner/admin (:func:`check_lane_settings_change`), and a change of a Sleep
+    job switch is refused outright for an agent-bound credential: the switch
+    lets Sleep send the context's memory text to a model. An explicit
+    ``null`` on a set cap is a change (it clears the cap). No plan gate, no
+    lock. :func:`lane_settings_changed` names what is left, for the trail.
 
     Returns:
-        The update to apply (``update`` itself, or a copy without the fields
-        that were not changes).
+        The update to apply (``update`` itself, or a copy of the same class
+        without the fields that were not changes).
 
     Raises:
         AuthorizationError: 403 (``AUTH-101``) when a field changes and the
-            caller is not the context owner or a workspace owner/admin.
+            caller is not the context owner or a workspace owner/admin
+            (reason ``lane_settings_owner_only``), or when a job switch changes
+            with an agent-bound credential (reason ``sleep_jobs_agent_credential``).
     """
-    sent = [name for name in LANE_SETTINGS_FIELDS if name in update.model_fields_set]
+    sent = lane_settings_changed(update)
     if not sent:
         return update
     unchanged = {
         name for name in sent if getattr(update, name) == _stored_lane_setting(current, name)
     }
     if unchanged:
-        update = ContextSearchConfigUpdate(
-            **update.model_dump(exclude_unset=True, exclude=unchanged)
-        )
-    if len(unchanged) < len(sent):
-        await check_lane_settings_change(perm_service, user_id, context_id)
+        update = type(update)(**update.model_dump(exclude_unset=True, exclude=unchanged))
+    changed = [name for name in sent if name not in unchanged]
+    if not changed:
+        return update
+    if set(changed) & set(SLEEP_JOB_SWITCH_FIELDS):
+        from auth.agent_scope import get_agent_scope
+
+        if get_agent_scope() is not None:
+            raise AuthorizationError(SLEEP_JOBS_AGENT_MESSAGE, reason="sleep_jobs_agent_credential")
+    await check_lane_settings_change(perm_service, user_id, context_id)
     return update
 
 
-def _stored_lane_setting(current: object, name: str) -> int | None:
-    """The stored value of a lane cap: an int, or ``None`` (no row, NULL, or
-    anything that is not an int, such as a test double's attribute)."""
+def lane_settings_changed(update: ContextSearchConfigUpdate) -> list[str]:
+    """The :data:`LANE_SETTINGS_FIELDS` an update sets, in that order.
+
+    After :func:`gate_lane_settings_change` these are the real changes: the
+    names the route records in the operation history (#3245).
+    """
+    return [name for name in LANE_SETTINGS_FIELDS if name in update.model_fields_set]
+
+
+def _stored_lane_setting(current: object, name: str) -> int | bool | str | None:
+    """The stored value of a lane setting, read strictly.
+
+    A cap: an int, or ``None`` (no row, NULL, or anything that is not an int,
+    such as a test double's attribute). A job switch: its stored value, or
+    off (``False`` / ``'off'``) for anything else
+    (``sleep_jobs_policy.stored_switch``).
+    """
+    if name in SLEEP_JOB_SWITCH_FIELDS:
+        from services.sleep_jobs_policy import stored_switch
+
+        return stored_switch(current, name)
     value = getattr(current, name, None)
     return value if type(value) is int else None

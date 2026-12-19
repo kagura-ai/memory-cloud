@@ -6044,7 +6044,14 @@
       "event_end": "イベント終了",
       "delivery_mode": "配信モード",
       "redirect_uris": "リダイレクト URI",
-      "token_endpoint_auth_method": "トークン認証方式"
+      "token_endpoint_auth_method": "トークン認証方式",
+      "store_turns": "会話ターンの保存",
+      "turn_retention_days": "会話ターンの保存期間",
+      "user_facts_lane_rows": "ユーザー事実レーンの件数",
+      "user_facts_lane_chars": "ユーザー事実レーンの文字数",
+      "sleep_lane_picker": "Sleep: ユーザー事実レーンへの選定",
+      "sleep_lane_questions": "Sleep: 確信がないときの質問",
+      "sleep_topic_bundles": "Sleep: トピックのまとめ"
     },
     "accountAttribution": "認証に使われたアカウントです。共有認証情報では、実際に操作した個人は特定できません。"
   },

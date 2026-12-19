@@ -25,6 +25,7 @@ from services.content_chunk_policy import (
     content_chunks_gated,
     content_chunks_status,
 )
+from services.operation_history_writer import record_operation
 from services.permission_service import (
     PermissionService,
     check_content_chunks_change,
@@ -33,6 +34,7 @@ from services.permission_service import (
     gate_lane_settings_change,
     gate_user_fact_mark_change,
     gate_user_facts_lane_change,
+    lane_settings_changed,
     log_user_fact_mark_change,
     user_facts_lane_owner_only,
 )
@@ -299,7 +301,8 @@ async def update_context_search_config(
     for an editor). So does changing ``user_facts_lane_rows`` or
     ``user_facts_lane_chars`` (#3245, reason ``lane_settings_owner_only``); an
     explicit null clears a cap. Sending the stored value is not a change and
-    is allowed.
+    is allowed. A real change of a lane setting writes one ``context.updated``
+    operation-history event naming the fields, in the write's commit.
 
     Args:
         context_id: Context UUID
@@ -383,6 +386,18 @@ async def update_context_search_config(
             update_data,
             current_enabled=current_enabled,
         )
+        # #3245: a real change of a lane setting (the gate above dropped the
+        # stored values) is recorded with the write: repo.update commits it.
+        changed_lane_settings = lane_settings_changed(update_data)
+        if changed_lane_settings:
+            record_operation(
+                db,
+                operation="context.updated",
+                actor_user_id=user_id,
+                context_id=context_id,
+                target_id=context_id,
+                changed_fields=changed_lane_settings,
+            )
         config = await repo.update(context_id, update_data)
         # #3095: written and committed; nothing is logged when a gate above or
         # the write raised.

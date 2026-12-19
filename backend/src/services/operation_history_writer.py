@@ -179,6 +179,13 @@ SAFE_FIELDS = frozenset(
         # #3091: the stored-turn setting and its retention period (names only).
         "store_turns",
         "turn_retention_days",
+        # #3245: the user facts lane caps and the experimental Sleep job
+        # switches of a context (names only).
+        "user_facts_lane_rows",
+        "user_facts_lane_chars",
+        "sleep_lane_picker",
+        "sleep_lane_questions",
+        "sleep_topic_bundles",
     }
 )
 
