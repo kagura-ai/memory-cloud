@@ -314,6 +314,17 @@ describe("McpConnectionCard — the deployment's help page and directory (#3256)
     }));
     expect(screen.queryByText("copyFailedManualHint")).toBeNull();
   });
+
+  it("puts the card's chosen URL in the Muse request, tool settings included (#3256)", async () => {
+    render(<McpConnectionCard variant="summary" />);
+    fireEvent.click(screen.getByRole("button", { name: "quickStart.toolSettings" }));
+    fireEvent.click(await screen.findByRole("switch", { name: "quickStart.allTools" }));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Muse" }));
+    fireEvent.click(screen.getByRole("button", { name: "clients.muse.copyRequest" }));
+    await waitFor(() => expect(mockCopyToTarget).toHaveBeenCalled());
+    const [copied] = mockCopyToTarget.mock.calls.at(-1) ?? [];
+    expect(copied).toContain("https://memory.example.test/mcp?profile=full");
+  });
 });
 
 describe("MCP connection references", () => {

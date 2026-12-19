@@ -107,6 +107,7 @@ export function ClientConnectionSteps({
   className,
   showUrl = false,
   onCopyFailed,
+  url,
 }: {
   className?: string;
   /** Show the plain MCP URL in a tab whose steps need it (onboarding). */
@@ -116,6 +117,12 @@ export function ClientConnectionSteps({
    * copy-by-hand hint shows in the tab, as a dialog needs.
    */
   onCopyFailed?: () => void;
+  /**
+   * The MCP URL the steps name. The connection card passes the URL its own
+   * box shows (tool settings, workspace pin), so the Muse request carries the
+   * same one. Default: the deployment's plain MCP URL (onboarding).
+   */
+  url?: string;
 }) {
   const t = useTranslations("mcpConnection");
   const common = useTranslations("common");
@@ -127,7 +134,7 @@ export function ClientConnectionSteps({
   const claudeListing = httpsHref(info?.claude_directory_url);
   const hasChatGptApp = chatGptAppHref(info?.chatgpt_app_url) !== null;
   // The deployment's plain endpoint: never `?context=` or a workspace pin.
-  const mcpUrl = mcpEndpoints(API_BASE_URL, null).mcpUrl;
+  const mcpUrl = url ?? mcpEndpoints(API_BASE_URL, null).mcpUrl;
   const museRequest = t("clients.muse.request", {
     // Its own key, so rewording the logo's aria-label cannot rename it.
     name: common("productName"),

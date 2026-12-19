@@ -165,7 +165,7 @@ export function McpConnectionCard({ variant = "full", title, description, settin
         </div>
 
         {/* #3247: the same per-client steps the onboarding shows. */}
-        <ClientConnectionSteps className="mt-4" onCopyFailed={copyFailedToast} />
+        <ClientConnectionSteps className="mt-4" onCopyFailed={copyFailedToast} url={shownUrl} />
 
         <Collapsible className="mt-3">
           <CollapsibleTrigger asChild>
