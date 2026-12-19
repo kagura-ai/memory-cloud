@@ -1,0 +1,144 @@
+"""#3245: ``services.lane_picks`` without a database.
+
+The binding rule, the Sleep-managed predicate, the pick guard's conditions
+and the structural pairing: every place a context stops being a private
+target (a ``turn_store.refuse_if_turns`` call) withdraws Sleep's picks in the
+same function, except the allowlisted share-key and merge sites.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+from sqlalchemy.dialects import postgresql
+
+from services import lane_picks
+
+SRC = Path(__file__).resolve().parents[2] / "src"
+
+# The refuse_if_turns callers that need no withdrawal, with the reason.
+_NO_WITHDRAWAL = {
+    # Share-key creation: share-key recall does not run the lane and the
+    # context stays a private target, so withdrawn picks would be lost for
+    # nothing (withdrawn rows are not picked again).
+    ("api/routes/share_keys.py", "create_share_key"),
+    # The merge guard: ``ContextService.merge_contexts`` copies a
+    # Sleep-typed row with its old type (``lane_picks.managed_prior_types``).
+    ("services/turn_store.py", "refuse_merge_if_turns"),
+}
+
+
+@pytest.mark.parametrize(
+    ("filters", "old_type", "conflict"),
+    [
+        # No binding with a type filter.
+        ([], "preference", False),
+        # Both types allowed, or neither: the bound agent reads the same.
+        ([frozenset({"preference", "fact"})], "preference", False),
+        ([frozenset({"decision"})], "preference", False),
+        # One of them allowed: a pick changes what the agent may read.
+        ([frozenset({"preference"})], "preference", True),
+        ([frozenset({"fact"})], "preference", True),
+        # Any binding decides.
+        ([frozenset({"preference", "fact"}), frozenset({"fact"})], "preference", True),
+        # An empty filter allows nothing, for either type.
+        ([frozenset()], "preference", False),
+    ],
+)
+def test_binding_conflict(filters, old_type, conflict) -> None:
+    assert lane_picks.binding_conflict(filters, old_type) is conflict
+
+
+def _sql(clause) -> str:
+    return str(clause.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+
+
+def test_sleep_managed_is_a_pick_or_a_relayed_yes() -> None:
+    sql = _sql(lane_picks.sleep_managed())
+    assert "'picked'" in sql and "'confirmed'" in sql
+    assert "'mcp'" in sql and "'rest'" in sql
+    assert "'web'" not in sql and "'edit'" not in sql
+
+
+def test_the_pick_guard_names_every_exclusion() -> None:
+    sql = " ".join(_sql(c) for c in lane_picks.pickable("u1"))
+    for needle in (
+        "memories.user_id = 'u1'",
+        "memories.deleted_at IS NULL",
+        "memories.embedding_suppressed_at IS NULL",
+        "memories.embedding_status = 'success'",
+        "memories.embedded_text_digest IS NOT NULL",
+        "delivery_mode",  # pinned
+        "tool_trigger",  # tool guardrails
+        "memories.source_type != 'connector'",
+        "'fact'",
+        "'conversation'",
+        "'resource_data'",
+        "'time'",
+        "neural_memory_edges",  # hidden by a supersedes edge
+    ):
+        assert needle in sql, needle
+
+
+def _calls(node: ast.AST) -> list[ast.Call]:
+    return [n for n in ast.walk(node) if isinstance(n, ast.Call)]
+
+
+def _name(call: ast.Call) -> str | None:
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _is_withdraw(call: ast.Call) -> bool:
+    func = call.func
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "withdraw"
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "lane_picks"
+    )
+
+
+def test_every_privacy_exit_withdraws_the_picks() -> None:
+    """A function that calls ``refuse_if_turns`` (a context is about to stop
+    being private to its creator) also calls ``lane_picks.withdraw``."""
+    found: set[tuple[str, str]] = set()
+    missing: list[tuple[str, str]] = []
+    for path in sorted(SRC.rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if node.name == "refuse_if_turns":
+                continue
+            calls = _calls(node)
+            if not any(_name(c) == "refuse_if_turns" for c in calls):
+                continue
+            # The innermost function holds the call: skip an outer one whose
+            # nested function is checked on its own.
+            inner = [
+                n
+                for n in ast.walk(node)
+                if n is not node
+                and isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and any(_name(c) == "refuse_if_turns" for c in _calls(n))
+            ]
+            if inner:
+                continue
+            key = (rel, node.name)
+            found.add(key)
+            if key in _NO_WITHDRAWAL:
+                continue
+            if not any(_is_withdraw(c) for c in calls):
+                missing.append(key)
+    assert missing == []
+    # Five sites withdraw; the allowlist names real callers.
+    assert _NO_WITHDRAWAL <= found
+    assert len(found - _NO_WITHDRAWAL) == 5, sorted(found)

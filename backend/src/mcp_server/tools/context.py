@@ -1045,6 +1045,10 @@ async def handle_update_context(
                 args.get("resource_id") and args.get("resource_id") != context.resource_id
             ):
                 await turn_store.refuse_if_turns(db, context.id)
+                # #3245: Sleep's lane picks go back in this transaction.
+                from services import lane_picks
+
+                await lane_picks.withdraw(db, context.id, cause=lane_picks.CAUSE_NOT_PRIVATE)
             previous = {
                 name: getattr(context, name) for name in requested_fields if name != "store_turns"
             }

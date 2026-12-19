@@ -1,0 +1,417 @@
+"""Sleep's picks for the user facts lane: the guarded retype and its undo (#3245).
+
+The experimental lane picker (``services.sleep.lane_select``) retypes a row
+the user stated about themself to ``fact``, so the user facts lane delivers
+it. Everything that writes such a retype, or puts the old type back, goes
+through this module:
+
+* :func:`pick`: the guarded retype to ``fact`` (version + 1, one revision with
+  writer ``sleep``, ``updated_at`` left alone);
+* :func:`put_back`: the reverse, for an eviction, a rollback, the revert
+  route, a withdrawal and account erasure;
+* :func:`withdraw`: every Sleep-managed pick of a context goes back, in the
+  transaction that makes the context stop being private (shared, public, a
+  resource, a connector write target), and for the revert route;
+* :func:`sleep_managed`: the one SQL predicate for "Sleep put this row in the
+  lane": state ``picked``, or a yes relayed over MCP or an API credential;
+* :func:`binding_type_filters` / :func:`binding_conflict`: the binding rule
+  (a pick never makes a row readable or unreadable for a bound agent).
+
+The ledger (``sleep_lane_decisions``) holds no memory text; the author and the
+context are read from the memory row.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    case,
+    exists,
+    func,
+    or_,
+    select,
+    update,
+)
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+
+from models.memory import (
+    EDGE_TYPE_SUPERSEDES,
+    REVISION_WRITER_SLEEP,
+    SOURCE_TYPE_CONNECTOR,
+    Memory,
+    NeuralMemoryEdge,
+    not_pinned_predicate,
+    not_resource_owned_predicate,
+    not_tool_triggered_predicate,
+    not_turn_row_predicate,
+    supersedes_edge_hides,
+)
+from models.sleep import SleepLaneDecision
+from services.memory_versions import SLEEP_REVISION_ACTOR, record_sleep_retype
+from utils.datetime import utcnow
+from utils.logger import get_logger
+from utils.user_facts_arm import USER_FACTS_TYPE
+
+logger = get_logger(__name__)
+
+# Ledger states (``models.sleep.LANE_DECISION_STATES``).
+STATE_JUDGED = "judged"
+STATE_PICKED = "picked"
+STATE_ASKED = "asked"
+STATE_CONFIRMED = "confirmed"
+STATE_DECLINED = "declined"
+STATE_EXPIRED = "expired"
+STATE_WITHDRAWN = "withdrawn"
+
+# A yes recorded over these channels is "relayed": a client or an API
+# credential said the person agreed. It stays revocable and Sleep may evict
+# it. A yes given in the web UI or by the person's own edit is "firm".
+RELAYED_CHANNELS: tuple[str, ...] = ("mcp", "rest")
+
+# Types a pick never starts from: rows typed ``fact`` already, stored
+# conversation turns, resource rows and time rows (served by their window).
+NEVER_PICKED_TYPES: tuple[str, ...] = (USER_FACTS_TYPE, "conversation", "resource_data", "time")
+
+# Why a pick was withdrawn or evicted (``lane_evict`` action ``cause``).
+CAUSE_OVER_CAP = "over_cap"
+CAUSE_TEXT_CHANGED = "text_changed"
+CAUSE_BINDING_FILTER = "binding_filter"
+CAUSE_NOT_PRIVATE = "not_private"
+CAUSE_ROLLBACK = "rollback"
+CAUSE_REVERT = "revert"
+CAUSE_ERASURE = "erasure"
+
+
+def sleep_managed(decision: Any = SleepLaneDecision) -> ColumnElement[bool]:
+    """Whether a ledger row is Sleep-managed: Sleep may take it back.
+
+    State ``picked`` (Sleep retyped the row), or ``confirmed`` by a yes
+    relayed over MCP or an API credential (:data:`RELAYED_CHANNELS`). A firm
+    yes (web UI, the person's own edit) and a row a person typed are not.
+    """
+    return or_(
+        decision.state == STATE_PICKED,
+        and_(decision.state == STATE_CONFIRMED, decision.answered_via.in_(RELAYED_CHANNELS)),
+    )
+
+
+def hidden_by_supersedes(memory: Any = Memory) -> ColumnElement[bool]:
+    """Whether a live ``supersedes`` edge hides ``memory`` from recall."""
+    superseder = aliased(Memory)
+    edge = aliased(NeuralMemoryEdge)
+    return exists().where(
+        edge.edge_type == EDGE_TYPE_SUPERSEDES,
+        edge.dst_id == memory.id,
+        supersedes_edge_hides(edge),
+        superseder.id == edge.src_id,
+        superseder.deleted_at.is_(None),
+    )
+
+
+def pickable(user_id: str) -> list[ColumnElement[bool]]:
+    """The conditions on a ``memories`` row for Sleep to pick it.
+
+    The author's own live row, not erasure-suppressed, embedded (a digest to
+    judge against), not pinned, not a tool guardrail, not resource-owned,
+    not a stored turn, not a connector's row, not of a type in
+    :data:`NEVER_PICKED_TYPES` and not hidden by a ``supersedes`` edge. The
+    candidate fetch and the guarded UPDATE both use it, so a row that became
+    one of these since the fetch is never written.
+    """
+    return [
+        Memory.user_id == user_id,
+        Memory.deleted_at.is_(None),
+        Memory.embedding_suppressed_at.is_(None),
+        Memory.embedding_status == "success",
+        Memory.embedded_text_digest.is_not(None),
+        not_pinned_predicate(),
+        not_tool_triggered_predicate(),
+        not_resource_owned_predicate(),
+        not_turn_row_predicate(),
+        Memory.source_type != SOURCE_TYPE_CONNECTOR,
+        func.lower(func.trim(Memory.type)).not_in(NEVER_PICKED_TYPES),
+        ~hidden_by_supersedes(Memory),
+    ]
+
+
+async def binding_type_filters(db: AsyncSession, context_id: UUID) -> list[frozenset[str]]:
+    """The type filters of every agent binding of the context (any mode)."""
+    from models.agent import AgentContextBinding
+
+    rows = await db.execute(
+        select(AgentContextBinding.allowed_memory_types).where(
+            AgentContextBinding.context_id == context_id,
+            AgentContextBinding.allowed_memory_types.is_not(None),
+        )
+    )
+    return [frozenset(types or ()) for types in rows.scalars().all()]
+
+
+def binding_conflict(filters: Iterable[frozenset[str]], old_type: str | None) -> bool:
+    """Whether a binding's type filter answers differently for ``old_type``
+    and for ``fact``: a retype between them would change what that bound
+    agent may read, so Sleep does not make it (and takes back one it made)."""
+    return any((old_type in allowed) != (USER_FACTS_TYPE in allowed) for allowed in filters)
+
+
+async def pick(
+    db: AsyncSession,
+    *,
+    memory_id: UUID,
+    user_id: str,
+    version: int,
+    old_type: str,
+    digest: str,
+    report_id: UUID | None,
+) -> int | None:
+    """Retype one row to ``fact``, guarded, and log it. Returns the new version.
+
+    The UPDATE repeats what the row was planned on (author, version, type,
+    text digest) and :func:`pickable`; zero rows (``None``) means the row
+    changed since the fetch. ``updated_at`` is not stamped: a pick is not an
+    edit (``changes_since`` does not list it). The vector payload is the
+    caller's (``update_memory_payload_in_qdrant``, else the reindex).
+    """
+    row = (
+        await db.execute(
+            update(Memory)
+            .where(
+                Memory.id == memory_id,
+                Memory.version == version,
+                Memory.type == old_type,
+                Memory.embedded_text_digest == digest,
+                *pickable(user_id),
+            )
+            .values(type=USER_FACTS_TYPE, version=Memory.version + 1)
+            .returning(Memory.context_id, Memory.version)
+            .execution_options(synchronize_session=False)
+        )
+    ).one_or_none()
+    if row is None or row.context_id is None:
+        return None
+    record_sleep_retype(
+        db,
+        memory_id=memory_id,
+        context_id=row.context_id,
+        version=row.version,
+        prior_type=old_type,
+        report_id=report_id,
+    )
+    return int(row.version)
+
+
+@dataclass(frozen=True)
+class PutBack:
+    """A row whose old type :func:`put_back` restored."""
+
+    memory_id: UUID
+    context_id: UUID
+    version: int
+    prior_type: str
+
+
+async def put_back(
+    db: AsyncSession,
+    *,
+    memory_id: UUID,
+    prior_type: str,
+    user_id: str | None = None,
+    version: int | None = None,
+    requeue: bool = False,
+    report_id: UUID | None = None,
+    writer: str = REVISION_WRITER_SLEEP,
+    actor_user_id: str = SLEEP_REVISION_ACTOR,
+) -> PutBack | None:
+    """Give a Sleep-typed ``fact`` row its old type back, guarded, and log it.
+
+    Only a live row still typed ``fact`` (of ``user_id`` and at ``version``
+    when given) is written; ``None`` otherwise. Version + 1 and one revision
+    (``writer``, ``actor_user_id``); ``updated_at`` is not stamped. With
+    ``requeue`` an embedded row (not erasure-suppressed) goes back to the
+    embedding queue (``embedding_status = 'pending'``), whose upsert rewrites
+    its vector payload from the row: transactional with the change, unlike a
+    payload patch. Until then the payload still says ``fact`` and the lane's
+    Postgres check (``user_facts_lane.row_in_lane``) drops the row.
+    """
+    conditions = [
+        Memory.id == memory_id,
+        Memory.deleted_at.is_(None),
+        Memory.type == USER_FACTS_TYPE,
+    ]
+    if user_id is not None:
+        conditions.append(Memory.user_id == user_id)
+    if version is not None:
+        conditions.append(Memory.version == version)
+    values: dict[str, Any] = {"type": prior_type, "version": Memory.version + 1}
+    if requeue:
+        values["embedding_status"] = case(
+            (
+                and_(
+                    Memory.embedding_status == "success",
+                    Memory.embedding_suppressed_at.is_(None),
+                ),
+                "pending",
+            ),
+            else_=Memory.embedding_status,
+        )
+    row = (
+        await db.execute(
+            update(Memory)
+            .where(*conditions)
+            .values(**values)
+            .returning(Memory.context_id, Memory.version)
+            .execution_options(synchronize_session=False)
+        )
+    ).one_or_none()
+    if row is None or row.context_id is None:
+        return None
+    record_sleep_retype(
+        db,
+        memory_id=memory_id,
+        context_id=row.context_id,
+        version=row.version,
+        prior_type=USER_FACTS_TYPE,
+        report_id=report_id,
+        writer=writer,
+        actor_user_id=actor_user_id,
+    )
+    return PutBack(memory_id, row.context_id, int(row.version), prior_type)
+
+
+@dataclass
+class Withdrawal:
+    """What :func:`withdraw` did.
+
+    Attributes:
+        reverted: Rows whose old type was put back.
+        kept: Sleep-managed rows left as they are (relayed yes rows when
+            ``include_relayed`` is false).
+        questions_withdrawn: Open questions withdrawn.
+        put_back: The rows reverted, for a payload patch after the commit.
+    """
+
+    reverted: int = 0
+    kept: int = 0
+    questions_withdrawn: int = 0
+    put_back: list[PutBack] = field(default_factory=list)
+
+
+async def withdraw(
+    db: AsyncSession,
+    context_id: UUID,
+    *,
+    cause: str,
+    user_id: str | None = None,
+    include_relayed: bool = True,
+    requeue: bool = True,
+) -> Withdrawal:
+    """Take back every Sleep-managed pick (and open question) of a context.
+
+    Called right after ``turn_store.refuse_if_turns`` where a context stops
+    being private to its creator, in that transaction (``cause``
+    ``not_private``), and by the revert route (``user_id``: the caller's own
+    memories only). Works without the deployment switch: picks made while it
+    was on must still be withdrawn. One indexed read of the ledger when it
+    holds nothing for the context.
+
+    The memory rows are locked in id order first, then each row that is live
+    and still ``fact`` gets its ``prior_type`` back (:func:`put_back`, with
+    ``requeue``); the ledger row becomes ``withdrawn`` either way (a row the
+    person retyped since is theirs). Open questions become ``withdrawn``.
+    A relayed yes is left (and counted ``kept``) when ``include_relayed`` is
+    false.
+    """
+    managed = sleep_managed()
+    wanted = or_(managed, SleepLaneDecision.state == STATE_ASKED)
+    stmt = (
+        select(
+            SleepLaneDecision.id,
+            SleepLaneDecision.memory_id,
+            SleepLaneDecision.state,
+            SleepLaneDecision.prior_type,
+            SleepLaneDecision.answered_via,
+        )
+        .join(Memory, Memory.id == SleepLaneDecision.memory_id)
+        .where(SleepLaneDecision.context_id == context_id, wanted)
+        .order_by(Memory.id)
+        .with_for_update(of=Memory)
+    )
+    if user_id is not None:
+        stmt = stmt.where(Memory.user_id == user_id)
+    rows = (await db.execute(stmt)).all()
+    result = Withdrawal()
+    if not rows:
+        return result
+    done: list[UUID] = []
+    for row in rows:
+        if row.state == STATE_ASKED:
+            result.questions_withdrawn += 1
+            done.append(row.id)
+            continue
+        if (
+            not include_relayed
+            and row.state == STATE_CONFIRMED
+            and row.answered_via in RELAYED_CHANNELS
+        ):
+            result.kept += 1
+            continue
+        if row.prior_type:
+            restored = await put_back(
+                db,
+                memory_id=row.memory_id,
+                prior_type=row.prior_type,
+                user_id=user_id,
+                requeue=requeue,
+            )
+            if restored is not None:
+                result.reverted += 1
+                result.put_back.append(restored)
+        done.append(row.id)
+    await mark(db, done, STATE_WITHDRAWN)
+    logger.info(
+        "lane_picks_withdrawn",
+        context_id=str(context_id),
+        cause=cause,
+        reverted=result.reverted,
+        kept=result.kept,
+        questions=result.questions_withdrawn,
+    )
+    return result
+
+
+async def mark(db: AsyncSession, decision_ids: Sequence[UUID], state: str) -> None:
+    """Set ``state`` on the given ledger rows."""
+    if not decision_ids:
+        return
+    await db.execute(
+        update(SleepLaneDecision)
+        .where(SleepLaneDecision.id.in_(list(decision_ids)))
+        .values(state=state, updated_at=utcnow())
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def managed_prior_types(db: AsyncSession, memory_ids: Sequence[UUID]) -> dict[UUID, str]:
+    """``memory_id -> prior_type`` for the Sleep-managed rows among ``memory_ids``.
+
+    For ``ContextService.merge_contexts``: a copy of such a row takes its old
+    type (a server judgement is not carried; a firm yes is the person's own).
+    One indexed read (the unique ``memory_id`` index).
+    """
+    if not memory_ids:
+        return {}
+    rows = await db.execute(
+        select(SleepLaneDecision.memory_id, SleepLaneDecision.prior_type).where(
+            SleepLaneDecision.memory_id.in_(list(memory_ids)),
+            sleep_managed(),
+            SleepLaneDecision.prior_type.is_not(None),
+        )
+    )
+    return {row.memory_id: row.prior_type for row in rows.all()}

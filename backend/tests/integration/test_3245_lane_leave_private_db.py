@@ -1,0 +1,311 @@
+"""#3245: Sleep's lane picks when a context stops being private, on Postgres.
+
+1. ``PUT /api/v1/contexts/{id}`` making a context shared, public or giving it
+   a resource id puts every Sleep pick back to its old type in the same
+   transaction (version + 1, a ``sleep`` revision, the row re-queued for
+   embedding, the ledger row ``withdrawn``); a pick the person confirmed in
+   the web UI stays ``fact``. A context made a connector's write target does
+   the same. Creating a share key withdraws nothing.
+2. After the change, another member's recall has none of the withdrawn rows
+   under ``user_facts`` (the stale vector payload still says ``fact``; the
+   lane's Postgres check drops them).
+3. ``merge_contexts`` copies a Sleep-picked row with its old type, as
+   ``pending``; a row a person typed ``fact`` is copied as ``fact``.
+
+Not executed in the local unit run — needs the DB container.
+"""
+
+from __future__ import annotations
+
+import contextlib
+from collections.abc import AsyncIterator
+from typing import Any
+from unittest.mock import AsyncMock, patch
+from uuid import UUID
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import event, func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from models.auth import Context, Workspace
+from models.memory import Memory, MemoryRevision
+from models.sleep import SleepLaneDecision
+from services import lane_picks
+from services.supersede_verify import embedded_text_digest
+from tests.integration._turn_world import TurnWorld
+from utils.datetime import utcnow
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def world(async_engine):
+    w = TurnWorld(async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False))
+    try:
+        yield w
+    finally:
+        await w.cleanup()
+
+
+def _principal(user_id: str) -> dict:
+    return {"user_id": user_id, "sub": user_id, "email": f"{user_id}@example.com", "role": "user"}
+
+
+@contextlib.asynccontextmanager
+async def _client(world: TurnWorld, principal: dict):
+    import httpx
+
+    import api.routes.contexts as contexts_routes
+    import api.routes.share_keys as share_routes
+    from api.main import app
+    from db.base import get_db as orig_get_db
+
+    async def _db() -> AsyncIterator[AsyncSession]:
+        async with world.maker() as db:
+            try:
+                yield db
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
+
+    for fn in {orig_get_db, contexts_routes.get_db, share_routes.get_db}:
+        app.dependency_overrides[fn] = _db
+    try:
+        with patch("auth.dependencies.get_current_user", AsyncMock(return_value=principal)):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://t"
+            ) as client:
+                yield client
+    finally:
+        app.dependency_overrides.clear()
+
+
+async def _setup(world: TurnWorld) -> tuple[str, UUID, UUID]:
+    owner = await world.user("lane")
+    # The top plan: public contexts are allowed there.
+    ws = await world.workspace(owner, plan="promax")
+    ctx = await world.context(ws, owner)
+    return owner, ws, ctx
+
+
+async def _picked(
+    world: TurnWorld, ctx: UUID, *, summary: str, state: str = "picked", via: str | None = None
+) -> UUID:
+    """A ``preference`` row that Sleep picked (or that a yes confirmed)."""
+    content = f"{summary} (content)"
+    mem = await world.memory(
+        ctx,
+        summary=summary,
+        content=content,
+        type="preference",
+        embedding_status="success",
+        embedded_text_digest=embedded_text_digest(summary, content),
+    )
+    async with world.maker() as db:
+        row = await db.get(Memory, mem)
+        assert row is not None
+        version = await lane_picks.pick(
+            db,
+            memory_id=mem,
+            user_id=row.user_id,
+            version=row.version,
+            old_type="preference",
+            digest=row.embedded_text_digest or "",
+            report_id=None,
+        )
+        assert version == 2
+        db.add(
+            SleepLaneDecision(
+                memory_id=mem,
+                workspace_id=row.workspace_id,
+                context_id=ctx,
+                text_digest=row.embedded_text_digest,
+                p=0.93,
+                reason="preference",
+                judged_at=utcnow(),
+                state=state,
+                prior_type="preference",
+                applied_at=utcnow(),
+                answered_via=via,
+                answer="yes" if via else None,
+            )
+        )
+        await db.commit()
+    return mem
+
+
+async def _state(world: TurnWorld, mem: UUID) -> tuple[str, int, str, str]:
+    async with world.maker() as db:
+        row = (
+            await db.execute(
+                select(
+                    Memory.type, Memory.version, Memory.embedding_status, SleepLaneDecision.state
+                )
+                .join(SleepLaneDecision, SleepLaneDecision.memory_id == Memory.id)
+                .where(Memory.id == mem)
+            )
+        ).one()
+    return row[0], row[1], row[2], row[3]
+
+
+async def _sleep_revisions(world: TurnWorld, mem: UUID) -> list[dict[str, Any]]:
+    async with world.maker() as db:
+        rows = await db.execute(
+            select(MemoryRevision)
+            .where(MemoryRevision.memory_id == mem, MemoryRevision.writer == "sleep")
+            .order_by(MemoryRevision.version)
+        )
+        return [
+            {
+                "version": r.version,
+                "prior": r.prior,
+                "actor": r.actor_user_id,
+                "agent": r.agent_id,
+                "session": r.session_id,
+            }
+            for r in rows.scalars()
+        ]
+
+
+@pytest.mark.parametrize(
+    "change", [{"is_private": False}, {"is_public": True}, {"resource_id": "lane-slug-3245"}]
+)
+async def test_leaving_private_withdraws_the_picks(world: TurnWorld, change) -> None:
+    owner, _ws, ctx = await _setup(world)
+    picked = await _picked(world, ctx, summary="The user cannot climb stairs")
+    firm = await _picked(world, ctx, summary="The user lives alone", state="confirmed", via="web")
+    relayed = await _picked(
+        world, ctx, summary="The user takes the bus", state="confirmed", via="mcp"
+    )
+
+    async with _client(world, _principal(owner)) as c:
+        r = await c.put(f"/api/v1/contexts/{ctx}", json=change)
+    assert r.status_code == 200, r.text
+
+    for mem in (picked, relayed):
+        assert await _state(world, mem) == ("preference", 3, "pending", "withdrawn")
+        revisions = await _sleep_revisions(world, mem)
+        assert [rev["version"] for rev in revisions] == [2, 3]
+        assert revisions[1]["prior"] == {"type": "fact"}
+        assert {rev["actor"] for rev in revisions} == {"sleep_maintenance"}
+        assert all(rev["agent"] is None and rev["session"] is None for rev in revisions)
+    # A firm yes is the person's own: it stays.
+    assert await _state(world, firm) == ("fact", 2, "success", "confirmed")
+
+
+async def test_a_connector_target_withdraws_the_picks(world: TurnWorld) -> None:
+    from services.connector_provisioning import ConnectorProvisioningService
+
+    owner, ws, ctx = await _setup(world)
+    picked = await _picked(world, ctx, summary="The user is allergic to peanuts")
+    async with world.maker() as db:
+        workspace = await db.get(Workspace, ws)
+        assert workspace is not None
+        await ConnectorProvisioningService(db)._resolve_context(
+            workspace=workspace, user_id=owner, context_id=ctx, auto_create_context_name=None
+        )
+        await db.commit()
+    assert await _state(world, picked) == ("preference", 3, "pending", "withdrawn")
+
+
+async def test_a_share_key_withdraws_nothing(world: TurnWorld) -> None:
+    owner, _ws, ctx = await _setup(world)
+    picked = await _picked(world, ctx, summary="The user prefers tea")
+    async with _client(world, _principal(owner)) as c:
+        r = await c.post("/api/v1/config/share-keys", json={"name": "k", "context_id": str(ctx)})
+    assert r.status_code == 201, r.text
+    assert await _state(world, picked) == ("fact", 2, "success", "picked")
+
+
+async def test_another_member_recall_has_no_withdrawn_row(world: TurnWorld) -> None:
+    from repositories.config_repository import ContextSearchConfigRepository
+    from services.context_service import ContextService
+    from tests.integration.test_3014_user_facts_lane_db import _run, _Search
+
+    owner, ws, ctx = await _setup(world)
+    picked = await _picked(world, ctx, summary="The user works night shifts")
+    async with world.maker() as db:
+        config = await ContextSearchConfigRepository(db).create_or_get(ctx)
+        config.user_facts_lane = True
+        await db.commit()
+    member = await world.user("lane-member")
+    await world.member(ws, member)
+
+    async with world.maker() as db:
+        await ContextService(db).update_context(owner, ctx, is_private=False)
+        await db.commit()
+    assert (await _state(world, picked))[0] == "preference"
+
+    # The stale payload still says fact: the vector search returns the row.
+    search = _Search(main=[], lane=[picked])
+    async with world.maker() as db:
+        context = await db.get(Context, ctx)
+        workspace = await db.get(Workspace, ws)
+        response = await _run(db, member, workspace, context, search, k=5)
+    assert search.lane_calls, "the lane ran"
+    assert not response.user_facts
+
+
+async def test_a_merge_copies_the_old_type(world: TurnWorld) -> None:
+    from services.context_service import ContextService
+
+    owner, ws, source = await _setup(world)
+    target = await world.context(ws, owner, is_private=False)
+    picked = await _picked(world, source, summary="The user drives an old car")
+    person = await world.memory(
+        source,
+        summary="The user speaks French",
+        content="c",
+        type="fact",
+        embedding_status="success",
+    )
+
+    copied: dict[str, Any] = {}
+
+    async def _copy(**kwargs: Any) -> set[str]:
+        copied.update(kwargs["memory_id_mapping"])
+        return set(kwargs["memory_id_mapping"].values())
+
+    async with world.maker() as db:
+        with patch("db.qdrant.copy_context_points", new=_copy):
+            await ContextService(db).merge_contexts(owner, source, target)
+        await db.commit()
+    # The picked row's vector is not copied (its payload says fact).
+    assert str(picked) not in copied and str(person) in copied
+
+    async with world.maker() as db:
+        copies = {
+            row.summary: (row.type, row.embedding_status)
+            for row in (
+                await db.execute(select(Memory).where(Memory.context_id == target))
+            ).scalars()
+        }
+        source_rows = await db.scalar(
+            select(func.count()).select_from(Memory).where(Memory.context_id == source)
+        )
+    assert copies["The user drives an old car"] == ("preference", "pending")
+    assert copies["The user speaks French"][0] == "fact"
+    assert source_rows == 2
+    # The source rows themselves are untouched by the copy.
+    assert (await _state(world, picked))[0] == "fact"
+
+
+async def test_withdraw_reads_one_statement_when_nothing_is_picked(world: TurnWorld) -> None:
+    _owner, _ws, ctx = await _setup(world)
+    async with world.maker() as db:
+        statements: list[str] = []
+
+        def _record(_conn, _cursor, statement, *_args) -> None:
+            statements.append(statement)
+
+        sync_engine = db.bind.sync_engine  # type: ignore[union-attr]
+        event.listen(sync_engine, "before_cursor_execute", _record)
+        try:
+            result = await lane_picks.withdraw(db, ctx, cause=lane_picks.CAUSE_NOT_PRIVATE)
+        finally:
+            event.remove(sync_engine, "before_cursor_execute", _record)
+        await db.rollback()
+    assert (result.reverted, result.kept, result.questions_withdrawn) == (0, 0, 0)
+    assert len([s for s in statements if "sleep_lane_decisions" in s]) == 1

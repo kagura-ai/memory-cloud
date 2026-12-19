@@ -28,10 +28,12 @@ from models.memory import (
     REVISION_KIND_UPDATED,
     REVISION_WRITER_API,
     REVISION_WRITER_ROLLBACK,
+    REVISION_WRITER_SLEEP,
     VERSIONED_FIELDS,
     MemoryRevision,
 )
 from services.write_provenance import WriteProvenance, current_provenance
+from utils.datetime import utcnow
 from utils.exceptions import ValidationError, VersionConflictError
 
 # Account erasure drops the subject's overwritten ``details`` from ``prior``
@@ -278,6 +280,60 @@ def record_revision(
                 prior=prior,
                 writer=writer,
                 provenance=prov,
+            )
+        )
+    )
+
+
+# #3245: the actor of a revision Sleep writes (``record_sleep_retype``). A
+# system string, never a member's sub: ``changes_since(by_me=true)`` and a
+# session rollback match revisions by actor, and Sleep's retype is not the
+# person's write.
+SLEEP_REVISION_ACTOR = "sleep_maintenance"
+# The key of a Sleep revision's ``prior`` that names the run; not a versioned
+# field, so ``prior_values`` and every reader of the log ignore it.
+PRIOR_SLEEP_REPORT_KEY = "sleep_report_id"
+
+
+def record_sleep_retype(
+    db: AsyncSession,
+    *,
+    memory_id: UUID,
+    context_id: UUID,
+    version: int,
+    prior_type: str,
+    report_id: UUID | None = None,
+    writer: str = REVISION_WRITER_SLEEP,
+    actor_user_id: str = SLEEP_REVISION_ACTOR,
+) -> None:
+    """One ``updated`` revision for a retype Sleep's lane picker wrote (#3245).
+
+    ``version`` is the row's version after the guarded UPDATE that changed its
+    type; ``prior`` is ``{"type": prior_type}`` (plus the run's report id), so
+    ``types_at_versions`` reads the type every older version had and the read
+    gate of a bound agent answers per historical type. The provenance is
+    explicitly empty: an admin-triggered run's background task inherits the
+    request's correlation, and the default would stamp the admin's session.
+    Unlike ``record_revision`` it does not stamp the memory's last writer and
+    writes no operation-history row: the retype is not an edit by anyone.
+    Account erasure writes the same event with ``writer='erasure'`` and its
+    pseudonym as the actor.
+    """
+    prior: dict[str, Any] = {"type": prior_type}
+    if report_id is not None:
+        prior[PRIOR_SLEEP_REPORT_KEY] = str(report_id)
+    db.add(
+        MemoryRevision(
+            **revision_values(
+                memory_id=memory_id,
+                context_id=context_id,
+                version=version,
+                kind=REVISION_KIND_UPDATED,
+                actor_user_id=actor_user_id,
+                at=utcnow(),
+                prior=prior,
+                writer=writer,
+                provenance=WriteProvenance(None, None),
             )
         )
     )

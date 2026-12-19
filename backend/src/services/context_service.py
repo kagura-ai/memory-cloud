@@ -1244,6 +1244,11 @@ class ContextService:
             from services.turn_store import refuse_if_turns
 
             await refuse_if_turns(self.db, context.id)
+            # #3245: Sleep's lane picks go back in this transaction: a shared
+            # context delivers a ``fact`` row to every reader.
+            from services import lane_picks
+
+            await lane_picks.withdraw(self.db, context.id, cause=lane_picks.CAUSE_NOT_PRIVATE)
 
         # Shared → Private: Remove non-owner members
         if not old_is_private and new_is_private:
@@ -1449,6 +1454,13 @@ class ContextService:
         from services.memory_versions import text_edit_times_of
 
         text_written = await text_edit_times_of(self.db, source_memories)
+        # #3245: a row Sleep's lane picker typed ``fact`` (a pick, or a yes
+        # relayed by a client) is copied with the type it had before, as the
+        # ``user_fact`` mark is not carried: a server judgement about the
+        # author does not travel. One indexed read; a firm yes keeps ``fact``.
+        from services.lane_picks import managed_prior_types
+
+        sleep_typed = await managed_prior_types(self.db, [m.id for m in source_memories])
 
         # Build ID mapping and copy memories in PostgreSQL.
         #
@@ -1465,7 +1477,14 @@ class ContextService:
             # marker, no retry budget), as the erasure left it; only an
             # explicit admin retry with include_erased=true brings it back.
             erased_author = mem.embedding_suppressed_at is not None
-            embedded = mem.embedding_status == "success" and not erased_author
+            # #3245: a Sleep-typed row's copy takes its old type and is
+            # embedded anew (``pending``), so its payload carries that type.
+            copy_type = sleep_typed.get(mem.id, mem.type)
+            embedded = (
+                mem.embedding_status == "success"
+                and not erased_author
+                and mem.id not in sleep_typed
+            )
             if embedded:
                 memory_id_mapping[str(mem.id)] = str(new_id)
             written = text_written.get(mem.id)
@@ -1495,7 +1514,7 @@ class ContextService:
                 content=mem.content,
                 context=ctx_json,
                 details=mem.details,
-                type=mem.type,
+                type=copy_type,
                 importance=mem.importance,
                 confidence=mem.confidence,
                 tags=mem.tags,

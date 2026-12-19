@@ -1075,6 +1075,11 @@ async def update_context(
             from services.turn_store import refuse_if_turns
 
             await refuse_if_turns(db, context_id)
+            # #3245: Sleep's lane picks go back in this transaction (a public
+            # or resource context, or a shared one, is read by others).
+            from services import lane_picks
+
+            await lane_picks.withdraw(db, context_id, cause=lane_picks.CAUSE_NOT_PRIVATE)
 
         # #1583: the privacy rules fire on a real transition only. A request
         # that re-submits the stored value changes nothing, so it must not
