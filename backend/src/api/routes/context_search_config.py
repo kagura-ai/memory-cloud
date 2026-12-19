@@ -388,6 +388,9 @@ async def update_context_search_config(
         )
         # #3245: a real change of a lane setting (the gate above dropped the
         # stored values) is recorded with the write: repo.update commits it.
+        # ``current`` is read without a row lock (as for user_fact_mark), so
+        # two concurrent PUTs of the same change may each record one event;
+        # the second write changes nothing.
         changed_lane_settings = lane_settings_changed(update_data)
         if changed_lane_settings:
             record_operation(
