@@ -2391,6 +2391,66 @@ async def test_a_merge_and_an_erasure_keep_a_fact_the_person_typed_again(
     assert types[sleeps][0] == "preference" and types[persons] == ("fact", 4)
 
 
+async def test_an_erasure_in_its_real_order_keeps_a_fact_the_person_typed_again(
+    world: TurnWorld,
+) -> None:
+    """Round 7 P3: account erasure runs ``erase_subject_details`` first, which
+    adds ``{"scrubbed": ["details"]}`` to every ``updated`` revision of the
+    subject's memories, Sleep's retypes included. ``erase_subject`` still
+    recognises Sleep's pick: it puts Sleep's pick back and leaves the
+    ``fact`` the person typed themself after retyping the pick away."""
+    from services import lane_picks
+    from services.erasure_details import erase_subject_details
+    from services.memory_versions import PRIOR_SCRUBBED_KEY, lane_retype_revision
+
+    owner, ws, ctx = await _setup(world, rows=3)
+    sleeps = await _row(world, ctx, "Sleep's pick before the erasure")
+    persons = await _row(world, ctx, "The person's fact before the erasure")
+    with _vector_store():
+        await _run(
+            world,
+            owner,
+            ws,
+            ctx,
+            FakeJudge(
+                {
+                    "Sleep's pick before the erasure": 0.9,
+                    "The person's fact before the erasure": 0.9,
+                }
+            ),
+        )
+    await _person_retypes(world, persons, owner, "note", "fact")
+
+    async with world.maker() as db:
+        await erase_subject_details(db, owner, actor="erased-pseudonym", erased_actors=[])
+        scrubbed = (
+            await db.execute(
+                select(func.count())
+                .select_from(MemoryRevision)
+                .where(
+                    MemoryRevision.memory_id == persons,
+                    MemoryRevision.writer == "sleep",
+                    MemoryRevision.prior.has_key(PRIOR_SCRUBBED_KEY),
+                )
+            )
+        ).scalar_one()
+        assert scrubbed == 1
+        # The SQL twin (``rollback_session``'s) reads it as a lane retype too.
+        lane_retypes = (
+            await db.execute(
+                select(func.count())
+                .select_from(MemoryRevision)
+                .where(MemoryRevision.memory_id == persons, lane_retype_revision())
+            )
+        ).scalar_one()
+        assert lane_retypes == 1
+        counts = await lane_picks.erase_subject(db, owner, actor_user_id="erased-pseudonym")
+        await db.commit()
+    assert counts["lane_picks_reverted"] == 1, counts
+    types = await _types(world, [sleeps, persons])
+    assert types[sleeps][0] == "preference" and types[persons] == ("fact", 4)
+
+
 @pytest.mark.parametrize("why", ["pinned", "superseded"])
 async def test_a_stored_judgement_no_longer_pickable_takes_no_slot(
     world: TurnWorld, why: str

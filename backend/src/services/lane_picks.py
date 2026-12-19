@@ -996,14 +996,15 @@ async def mark(
 
 
 def _sleep_retype(revision: Any) -> bool:
-    """Whether a type revision is Sleep's lane retype: writer ``sleep`` and a
-    ``prior`` of the type and at most the run's report id."""
-    from services.memory_versions import PRIOR_SLEEP_REPORT_KEY
+    """Whether a type revision is Sleep's lane retype: writer ``sleep`` and
+    ``type`` the only versioned field of its ``prior`` (``prior_values``: the
+    run's report id and the markers account erasure adds, such as
+    ``PRIOR_SCRUBBED_KEY``, are not compared; the SQL twin is
+    ``memory_versions.lane_retype_revision``)."""
+    from services.memory_versions import prior_values
 
-    prior = revision.prior or {}
-    return revision.writer == REVISION_WRITER_SLEEP and set(prior) <= {
-        "type",
-        PRIOR_SLEEP_REPORT_KEY,
+    return revision.writer == REVISION_WRITER_SLEEP and set(prior_values(revision.prior)) <= {
+        "type"
     }
 
 

@@ -21,7 +21,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, Select, Text, and_, cast, literal, or_, select, tuple_
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.util import AliasedClass
 
@@ -303,9 +303,14 @@ PRIOR_LANE_REVERT_KEY = "lane_revert"
 
 def lane_retype_revision(revision: Any = MemoryRevision) -> ColumnElement[bool]:
     """Whether a revision is a lane retype (#3245): Sleep's pick, eviction or
-    withdrawal (writer ``sleep``, a ``prior`` of ``type`` and at most the
-    run's report id), or the person's revert of those picks (writer ``api``
-    with :data:`PRIOR_LANE_REVERT_KEY`).
+    withdrawal (writer ``sleep``, ``type`` the only versioned field of its
+    ``prior``), or the person's revert of those picks (writer ``api`` with
+    :data:`PRIOR_LANE_REVERT_KEY`).
+
+    Only the versioned keys are compared (``prior_values``): the run's
+    report id and the markers account erasure adds to every ``updated``
+    revision of the subject's memories (:data:`PRIOR_SCRUBBED_KEY`) do not
+    make it another kind of revision.
 
     ``rollback_session`` neither reverses such a revision nor counts it as
     another writer's change: it moves the row's type into or out of the user
@@ -313,10 +318,9 @@ def lane_retype_revision(revision: Any = MemoryRevision) -> ColumnElement[bool]:
     """
     only_type = and_(
         revision.prior.has_key("type"),
-        revision.prior.op("-", return_type=JSONB)(
-            cast(literal(["type", PRIOR_SLEEP_REPORT_KEY], ARRAY(Text)), ARRAY(Text))
-        )
-        == cast(literal("{}"), JSONB),
+        ~revision.prior.has_any(
+            cast(literal([f for f in VERSIONED_FIELDS if f != "type"], ARRAY(Text)), ARRAY(Text))
+        ),
     )
     return or_(
         and_(revision.writer == REVISION_WRITER_SLEEP, only_type),
