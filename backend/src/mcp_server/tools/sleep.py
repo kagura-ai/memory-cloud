@@ -817,10 +817,10 @@ _UNDO_HANDLERS = {
     "bundle_write": undo_bundle_write,
 }
 
-# Action types a rollback leaves as they are, by design: ``purge`` (a
-# retention hard delete), ``undo_merge`` (written by the per-merge undo onto
-# the same report) and (#3245) ``bundle_drop`` (the bundle was not being
-# served, so deleting it changed nothing a reader saw).
+# #3245: the action types a rollback leaves as they are, by design: a purge
+# deleted a tombstone past its retention window (nothing to restore),
+# ``undo_merge`` records a per-merge undo already done, and ``bundle_drop``
+# deleted a topic bundle that was not being served.
 NOT_UNDONE_ACTION_TYPES: frozenset[str] = frozenset({"purge", "undo_merge", "bundle_drop"})
 
 

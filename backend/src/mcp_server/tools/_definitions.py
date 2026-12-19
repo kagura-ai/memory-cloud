@@ -1335,7 +1335,7 @@ Returns: {status, report: {report_id, context_id, status, source, started_at, co
         },
         {
             "name": "rollback_sleep_run",
-            "description": """Reverse every recorded action of a finished Sleep Maintenance run. DESTRUCTIVE — use with care. create_edge → edge deleted; merge / archive → memory restored and re-embedded; update_importance → previous value restored; promote → scope back to 'working'; apply_supersede → the applied link removed, its suggestion restored; bundle_write → its topic bundle members removed.
+            "description": """Reverse every recorded action of a finished Sleep Maintenance run. DESTRUCTIVE — use with care. create_edge → edge deleted; merge / archive → memory restored and re-embedded; update_importance → previous value restored; promote → scope back to 'working'; apply_supersede → the applied link removed, its suggestion restored; bundle_write → the topic bundle it wrote deleted, or the members it added removed.
 
 Only for reports with status 'completed' or 'degraded' (a degraded run still executed real merges); the report is then marked 'rolled_back', so it cannot be rolled back twice. An analysis report (source 'analysis') has no Sleep actions and is refused with analysis_report. Editor role on the report's context.
 

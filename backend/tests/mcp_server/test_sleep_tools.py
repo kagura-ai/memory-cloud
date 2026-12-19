@@ -1605,14 +1605,65 @@ def test_bundle_write_reaches_its_undoer_and_bundle_drop_is_not_undone():
     assert not NOT_UNDONE_ACTION_TYPES & set(_UNDO_HANDLERS)
 
 
-def test_every_topic_bundle_action_type_is_undone_or_exempt():
-    """#3245: each action type the topic bundle phase records has an undo or
-    is in NOT_UNDONE_ACTION_TYPES (the phase passes module constants)."""
-    from mcp_server.tools.sleep import _UNDO_HANDLERS, NOT_UNDONE_ACTION_TYPES
-    from services.topic_bundles import BUNDLE_DROP, BUNDLE_WRITE
+def _topic_bundle_action_types(source: str) -> list[str | None]:
+    """The ``action_type`` of every ``add_action`` call in ``source``, resolved
+    as the undo-coverage guard resolves it: a string literal, or a
+    module-level constant of the same file assigned one; ``None`` otherwise."""
+    import ast
 
-    for action_type in (BUNDLE_WRITE, BUNDLE_DROP):
+    tree = ast.parse(source)
+    constants = {
+        target.id: node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    found: list[str | None] = []
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_action"
+        ):
+            continue
+        expr = next((k.value for k in node.keywords if k.arg == "action_type"), None)
+        if expr is None and len(node.args) > 2:
+            expr = node.args[2]
+        if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+            found.append(expr.value)
+        elif isinstance(expr, ast.Name):
+            found.append(constants.get(expr.id))
+        else:
+            found.append(None)
+    return found
+
+
+def test_every_topic_bundle_action_type_is_undone_or_exempt():
+    """#3245: every ``add_action`` call of the topic bundle phase names its
+    action type as a literal or a module constant of that file (what the
+    undo-coverage guard over services/sleep/*.py can resolve), and each one
+    has an undo or is in NOT_UNDONE_ACTION_TYPES."""
+    from pathlib import Path
+
+    import services.sleep.topic_bundle as phase
+    from mcp_server.tools.sleep import _UNDO_HANDLERS, NOT_UNDONE_ACTION_TYPES
+
+    found = _topic_bundle_action_types(Path(phase.__file__).read_text(encoding="utf-8"))
+    assert None not in found
+    assert set(found) == {phase.BUNDLE_WRITE, phase.BUNDLE_DROP} == {"bundle_write", "bundle_drop"}
+    for action_type in found:
         assert action_type in _UNDO_HANDLERS or action_type in NOT_UNDONE_ACTION_TYPES
+
+
+def test_an_action_type_passed_through_a_parameter_is_not_resolved():
+    source = (
+        "async def _action(self, action_type):\n"
+        "    await self._reporter.add_action(report_id=1, phase='p', action_type=action_type)\n"
+    )
+    assert _topic_bundle_action_types(source) == [None]
 
 
 def test_the_two_descriptions_name_the_bundle_actions():

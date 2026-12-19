@@ -53,7 +53,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from db.qdrant import search_memories_qdrant
 from models.memory import SOURCE_TYPE_CONNECTOR, Memory
-from models.sleep import SleepTopicBundle, SleepTopicBundleMember
+from models.sleep import SleepReport, SleepTopicBundle, SleepTopicBundleMember
 from services.embedding_service import EmbeddingService
 from services.sleep.coverage import (
     FAILURE,
@@ -72,8 +72,6 @@ from services.sleep.reporter import (
     phase_outcome,
 )
 from services.topic_bundles import (
-    BUNDLE_DROP,
-    BUNDLE_WRITE,
     TOPIC_BUNDLE_PHASE,
     built_at_now,
     bundle_author_clause,
@@ -85,6 +83,10 @@ from utils.logger import get_logger
 logger = get_logger(__name__)
 
 PHASE_NAME = TOPIC_BUNDLE_PHASE
+# The action types the phase records. Literals in this module, passed to
+# ``add_action`` as they are, so the undo-coverage test resolves them.
+BUNDLE_WRITE = "bundle_write"
+BUNDLE_DROP = "bundle_drop"
 # Members of a bundle, the seed included.
 TOPIC_MIN_MEMBERS = 3
 TOPIC_MAX_MEMBERS = 12
@@ -275,15 +277,18 @@ class TopicBundlePhase(EmbeddingSpendTracker):
                     )
                 )
                 added = [memory_id for memory_id, _ in members if memory_id not in before]
-                await self._action(
-                    BUNDLE_WRITE,
-                    seed.id,
-                    {
+                await self._reporter.add_action(
+                    report_id=self._report_id,
+                    phase=PHASE_NAME,
+                    action_type=BUNDLE_WRITE,
+                    memory_id=seed.id,
+                    details={
                         "bundle_id": str(bundle_id),
                         "mode": MODE_REPAIR,
                         "added_member_ids": [str(m) for m in added],
                     },
                 )
+                await self.db.flush()
         except Exception as exc:  # noqa: BLE001 — one bundle never stops the phase
             self._write_failed("repair", bundle_id, exc)
             return
@@ -296,11 +301,14 @@ class TopicBundlePhase(EmbeddingSpendTracker):
                 await self.db.execute(
                     delete(SleepTopicBundle).where(SleepTopicBundle.id == bundle.id)
                 )
-                await self._action(
-                    BUNDLE_DROP,
-                    bundle.seed_memory_id,
-                    {"bundle_id": str(bundle.id), "cause": cause},
+                await self._reporter.add_action(
+                    report_id=self._report_id,
+                    phase=PHASE_NAME,
+                    action_type=BUNDLE_DROP,
+                    memory_id=bundle.seed_memory_id,
+                    details={"bundle_id": str(bundle.id), "cause": cause},
                 )
+                await self.db.flush()
         except Exception as exc:  # noqa: BLE001 — one bundle never stops the phase
             self._write_failed("drop", bundle.id, exc)
             return
@@ -393,6 +401,11 @@ class TopicBundlePhase(EmbeddingSpendTracker):
     async def _join(self, bundle_id: UUID, seed_id: UUID, row_id: UUID, score: float) -> bool:
         try:
             async with self.db.begin_nested():
+                # The report that wrote the bundle before this run: an undo of
+                # this join gives it back, so that run can still be rolled back.
+                previous = await self.db.scalar(
+                    select(SleepTopicBundle.report_id).where(SleepTopicBundle.id == bundle_id)
+                )
                 await self._insert_members(bundle_id, [(row_id, score)])
                 await self.db.execute(
                     update(SleepTopicBundle)
@@ -403,15 +416,19 @@ class TopicBundlePhase(EmbeddingSpendTracker):
                         built_at=built_at_now(),
                     )
                 )
-                await self._action(
-                    BUNDLE_WRITE,
-                    seed_id,
-                    {
+                await self._reporter.add_action(
+                    report_id=self._report_id,
+                    phase=PHASE_NAME,
+                    action_type=BUNDLE_WRITE,
+                    memory_id=seed_id,
+                    details={
                         "bundle_id": str(bundle_id),
                         "mode": MODE_JOIN,
                         "added_member_ids": [str(row_id)],
+                        "previous_report_id": str(previous) if previous else None,
                     },
                 )
+                await self.db.flush()
         except Exception as exc:  # noqa: BLE001 — one bundle never stops the phase
             self._write_failed("join", bundle_id, exc)
             return False
@@ -435,15 +452,18 @@ class TopicBundlePhase(EmbeddingSpendTracker):
                 self.db.add(bundle)
                 await self.db.flush()
                 await self._insert_members(bundle.id, members)
-                await self._action(
-                    BUNDLE_WRITE,
-                    seed_id,
-                    {
+                await self._reporter.add_action(
+                    report_id=self._report_id,
+                    phase=PHASE_NAME,
+                    action_type=BUNDLE_WRITE,
+                    memory_id=seed_id,
+                    details={
                         "bundle_id": str(bundle.id),
                         "mode": MODE_NEW,
                         "added_member_ids": [str(m) for m, _ in members],
                     },
                 )
+                await self.db.flush()
         except Exception as exc:  # noqa: BLE001 — one bundle never stops the phase
             self._write_failed("new", None, exc)
             return False
@@ -549,16 +569,6 @@ class TopicBundlePhase(EmbeddingSpendTracker):
             )
         await self.db.flush()
 
-    async def _action(self, action_type: str, memory_id: UUID, details: dict[str, Any]) -> None:
-        await self._reporter.add_action(
-            report_id=self._report_id,
-            phase=PHASE_NAME,
-            action_type=action_type,
-            memory_id=memory_id,
-            details=details,
-        )
-        await self.db.flush()
-
     def _count(self, reason: str) -> None:
         self._reasons[reason] = self._reasons.get(reason, 0) + 1
 
@@ -584,12 +594,16 @@ async def undo_bundle_write(
     before the run). Mode ``join``: the members the action added are removed
     and ``member_count`` goes down by as many rows as were removed; with
     fewer than :data:`TOPIC_MIN_MEMBERS` member rows left the bundle is
-    deleted. ``report_id`` is left as it is: the run's other actions on the
-    same bundle (an earlier join, the ``new`` that wrote it) are undone after
-    this one and match on it; the report is ``rolled_back`` afterwards, so it
-    names no live run. No stored member list is restored, so no undo fails on
-    a member hard-deleted since. Counters (``bundles_reverted``,
-    ``bundles_kept``) are added only when used.
+    deleted. A bundle a join undo leaves standing gets back the
+    ``report_id`` it had before the join (``previous_report_id``), so the
+    run that wrote it before can still be rolled back after this one; it is
+    cleared (NULL) when that report is gone or already rolled back. The
+    run's own earlier actions on the bundle are undone after this one (the
+    actions go newest first) and match on the restored id, since the join
+    recorded this run's id when it followed one of them. No stored member
+    list is restored, so no undo fails on a member hard-deleted since.
+    Counters (``bundles_reverted``, ``bundles_kept``) are added only when
+    used.
     """
     details = action.details or {}
     try:
@@ -636,12 +650,30 @@ async def undo_bundle_write(
             )
         ).scalar_one()
         if left >= TOPIC_MIN_MEMBERS:
+            values: dict[str, Any] = {"member_count": max(0, bundle.member_count - removed)}
+            if "previous_report_id" in details:
+                values["report_id"] = await _restorable_report(
+                    db, details.get("previous_report_id")
+                )
             await db.execute(
-                update(SleepTopicBundle)
-                .where(SleepTopicBundle.id == bundle_id)
-                .values(member_count=max(0, bundle.member_count - removed))
+                update(SleepTopicBundle).where(SleepTopicBundle.id == bundle_id).values(**values)
             )
             summary["bundles_reverted"] = summary.get("bundles_reverted", 0) + 1
             return
     await db.execute(delete(SleepTopicBundle).where(SleepTopicBundle.id == bundle_id))
     summary["bundles_reverted"] = summary.get("bundles_reverted", 0) + 1
+
+
+async def _restorable_report(db: AsyncSession, raw: Any) -> UUID | None:
+    """``raw`` as a report id when that report exists and is not rolled back."""
+    try:
+        report_id = UUID(str(raw)) if raw else None
+    except ValueError:
+        return None
+    if report_id is None:
+        return None
+    return await db.scalar(
+        select(SleepReport.id).where(
+            SleepReport.id == report_id, SleepReport.status != "rolled_back"
+        )
+    )

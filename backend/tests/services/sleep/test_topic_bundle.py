@@ -365,6 +365,91 @@ async def test_undo_per_mode_and_a_later_run_left_alone(world):
     assert bundle.member_count == 3
 
 
+async def _bundle_row(world: _World) -> SleepTopicBundle:
+    bundle = (
+        await world.db.execute(
+            select(SleepTopicBundle).where(SleepTopicBundle.context_id == world.ctx)
+        )
+    ).scalar_one()
+    await world.db.refresh(bundle)
+    return bundle
+
+
+async def _roll_back(world: _World, report: SleepReport, summary: dict[str, Any]) -> None:
+    """What rollback_sleep_run does with the run's bundle actions: newest
+    first, then the report is marked rolled back."""
+    for action in reversed(await world.actions(report)):
+        await undo_bundle_write(world.db, action, _ctx(world), summary)
+    report.status = "rolled_back"
+    await world.db.flush()
+
+
+async def test_rolling_back_newest_first_removes_the_bundle(world):
+    """A join's undo gives the bundle back to the run that wrote it, so that
+    run's rollback still deletes it."""
+    a, b, c = [await world.row() for _ in range(3)]
+    world.link(a, b, c)
+    first = await world.report()
+    await world.run(first)
+    late = await world.row()
+    world.link(late, a)
+    second = await world.report()
+    await world.run(second)
+    (join_action,) = await world.actions(second)
+    assert join_action.details["previous_report_id"] == str(first.id)
+    summary: dict[str, Any] = {}
+
+    await _roll_back(world, second, summary)
+
+    assert await world.bundles() == {a: {a, b, c}}
+    assert (await _bundle_row(world)).report_id == first.id
+
+    await _roll_back(world, first, summary)
+
+    assert await world.bundles() == {}
+    assert summary == {"bundles_reverted": 2}
+
+
+async def test_a_run_that_wrote_and_joined_a_bundle_rolls_back_whole(world):
+    a, b, c = [await world.row() for _ in range(3)]
+    world.link(a, b, c)
+    late = await world.row()
+    # One way: late finds the seed a, a does not find late, so a's new bundle
+    # is written first and late then joins it in the same run.
+    world.neighbours.setdefault(late, {})[a] = 0.8
+    report = await world.report()
+    await world.run(report)
+    actions = await world.actions(report)
+    assert [x.details["mode"] for x in actions] == ["new", "join"]
+    assert actions[1].details["previous_report_id"] == str(report.id)
+    summary: dict[str, Any] = {}
+
+    await _roll_back(world, report, summary)
+
+    assert await world.bundles() == {}
+    assert summary == {"bundles_reverted": 2}
+
+
+async def test_a_join_undo_clears_the_report_of_a_run_already_rolled_back(world):
+    a, b, c = [await world.row() for _ in range(3)]
+    world.link(a, b, c)
+    first = await world.report()
+    await world.run(first)
+    late = await world.row()
+    world.link(late, a)
+    second = await world.report()
+    await world.run(second)
+    summary: dict[str, Any] = {}
+    # Oldest first: the bundle carries the second run's report, so it stays.
+    await _roll_back(world, first, summary)
+    assert summary == {"bundles_kept": 1}
+
+    await _roll_back(world, second, summary)
+
+    assert await world.bundles() == {a: {a, b, c}}
+    assert (await _bundle_row(world)).report_id is None
+
+
 async def test_undo_of_a_new_bundle_after_a_members_hard_delete(world):
     a, b, c = [await world.row() for _ in range(3)]
     world.link(a, b, c)
