@@ -2258,6 +2258,27 @@
       "title": "MCP接続URL設定",
       "description": "AIクライアントの接続先URL、ツール、ワークスペース固定を設定します。",
       "apiDescription": "接続先と使うツールを選びます。選んだURLは、下のSDK例とクライアント設定にも反映されます。"
+    },
+    "clients": {
+      "label": "クライアント別の手順",
+      "guide": "MCP クライアント設定ガイド（{client}）",
+      "newTab": "（新しいタブで開く）",
+      "orUrl": "またはMCP URLで接続します:",
+      "claude": {
+        "step1": "Claude.ai または Claude Desktop のコネクタ設定を開き、カスタムコネクタを追加します。",
+        "step2": "MCPサーバーのアドレスにMCP URLを貼り付けます。",
+        "step3": "接続し、案内に沿ってOAuthでサインインします。Claudeは自動で登録されるため、APIキーは不要です。"
+      },
+      "chatgpt": {
+        "step1": "ChatGPTの設定で、カスタムコネクタ（MCPサーバー）を追加します。",
+        "step2": "サーバーURLにMCP URLを貼り付け、認証方式にOAuthを選びます。",
+        "step3": "案内に沿ってサインインし、アクセスを許可します。"
+      },
+      "muse": {
+        "step1": "Museで、リモートMCPサーバーを追加します。",
+        "step2": "そのアドレスにMCP URLを貼り付けます。",
+        "step3": "案内に沿ってサインインし、アクセスを許可します。"
+      }
     }
   },
   "apiKeys": {

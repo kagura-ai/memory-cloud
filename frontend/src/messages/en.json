@@ -2258,6 +2258,27 @@
       "title": "MCP connection URL settings",
       "description": "Configure the AI client's endpoint, tools and workspace pinning.",
       "apiDescription": "Choose the endpoint and tools. The selected URL also updates the SDK examples and client configurations below."
+    },
+    "clients": {
+      "label": "Steps for each client",
+      "guide": "{client} in the MCP client setup guide",
+      "newTab": " (opens in a new tab)",
+      "orUrl": "Or connect with the MCP URL:",
+      "claude": {
+        "step1": "In Claude.ai or Claude Desktop, open the connector settings and add a custom connector.",
+        "step2": "Enter the MCP URL as the MCP server address.",
+        "step3": "Connect and sign in with OAuth when asked. Claude registers itself, so no API key is needed."
+      },
+      "chatgpt": {
+        "step1": "In ChatGPT's settings, add a custom connector (MCP server).",
+        "step2": "Enter the MCP URL as the server URL and choose OAuth for authentication.",
+        "step3": "Sign in and approve access when prompted."
+      },
+      "muse": {
+        "step1": "In Muse, add a remote MCP server.",
+        "step2": "Enter the MCP URL as its address.",
+        "step3": "Sign in and approve access when prompted."
+      }
     }
   },
   "apiKeys": {

@@ -68,7 +68,13 @@ describe("first click from Integrations", () => {
       const tasksHeading = screen.getByRole("heading", { name: messages.integrationEntry.start });
       expect(mcpHeading.compareDocumentPosition(tasksHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(screen.getByRole("button", { name: messages.mcpConnection.copyUrl })).toBeInTheDocument();
-      expect(screen.getByRole("link", { name: connect })).toHaveAttribute("href", "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md");
+      expect(screen.getAllByRole("link", { name: connect }).map(link => link.getAttribute("href"))).toEqual([
+        // #3247: the selected client's section, from the per-client steps, then the whole guide.
+        "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md#claude-desktop--claude-chat-web",
+        "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md",
+      ]);
+      expect(screen.getByRole("link", { name: messages.mcpConnection.links.mcpClients })).toHaveAttribute("href", "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md");
+      expect(screen.getByRole("tablist", { name: messages.mcpConnection.clients.label })).toBeInTheDocument();
       expect(screen.getByRole("link", { name: script })).toHaveAttribute("href", "/workspace/integrations/credentials?tab=api-keys#credential-tools");
       expect(screen.getByRole("link", { name: ingest })).toHaveAttribute("href", "/workspace/resources");
       expect(screen.getByText(/Gemini.*Muse/)).toBeInTheDocument();
@@ -89,7 +95,7 @@ describe("first click from Integrations", () => {
       expect(tasks[1]).toContainElement(screen.getByText(messages.integrationEntry.tasks.script.description));
       expect(tasks[1]).toHaveClass("focus-visible:ring-2", "hover:shadow-sm");
       expect(screen.getByRole("link", { name: `${messages.pluginGuide.label} ${messages.pluginGuide.newTab.trim()}` })).toHaveAttribute("href", `https://www.kagura-ai.com${locale === "ja" ? "/ja" : ""}/help/guide/#plugins`);
-      expect(screen.getAllByRole("link")).toHaveLength(9);
+      expect(screen.getAllByRole("link")).toHaveLength(10);
     },
   );
   it.each([["en", en], ["ja", ja]] as const)("links the deployment's ChatGPT app next to the plugin guide in %s (#2760)", (locale, messages) => {
@@ -101,6 +107,6 @@ describe("first click from Integrations", () => {
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
     expect(screen.getByText(messages.chatgptApp.description)).toBeInTheDocument();
-    expect(screen.getAllByRole("link")).toHaveLength(10);
+    expect(screen.getAllByRole("link")).toHaveLength(11);
   });
 });

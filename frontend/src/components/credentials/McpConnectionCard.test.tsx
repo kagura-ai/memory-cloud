@@ -237,6 +237,14 @@ describe("McpConnectionCard — overview summary", () => {
     expect(screen.getByText("followsWorkspace")).toBeInTheDocument();
   });
 
+  it("keeps the onboarding's per-client steps on the summary card only (#3247)", () => {
+    const summary = render(<McpConnectionCard variant="summary" />);
+    expect(screen.getByRole("tablist", { name: "clients.label" })).toBeInTheDocument();
+    summary.unmount();
+    render(<McpConnectionCard />);
+    expect(screen.queryByRole("tablist")).toBeNull();
+  });
+
   it("offers manual copy guidance when clipboard access fails", async () => {
     mockCopyToTarget.mockRejectedValueOnce(new Error("clipboard unavailable"));
     render(<McpConnectionCard variant="summary" />);
