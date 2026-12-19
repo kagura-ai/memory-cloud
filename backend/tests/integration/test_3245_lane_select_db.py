@@ -589,6 +589,26 @@ async def test_the_ledger_lists_the_callers_rows_and_the_revert_takes_them_back(
         .where(SleepLaneDecision.memory_id == rows[2])
         .values(state="confirmed", answer="yes", answered_via="mcp")
     )
+    # Another author's pick in the same context (a ledger row the owner's
+    # calls must neither list nor take back).
+    member = await world.user("lanesel-member")
+    await world.member(ws, member)
+    theirs = await _row(world, ctx, "Another author's pick", user_id=member, type="fact")
+    async with world.maker() as db:
+        db.add(
+            SleepLaneDecision(
+                memory_id=theirs,
+                workspace_id=ws,
+                context_id=ctx,
+                text_digest="d",
+                p=0.9,
+                reason="preference",
+                judged_at=_now(),
+                state="picked",
+                prior_type="preference",
+            )
+        )
+        await db.commit()
 
     base = f"/api/v1/contexts/{ctx}/lane-decisions"
     r = await _http(world, owner, "GET", base, params={"limit": 2})
@@ -606,8 +626,6 @@ async def test_the_ledger_lists_the_callers_rows_and_the_revert_takes_them_back(
     assert len(by_report.json()["decisions"]) == 4
 
     # Another member of the workspace sees none of the owner's rows.
-    member = await world.user("lanesel-member")
-    await world.member(ws, member)
     other = await _http(world, member, "GET", base)
     assert other.status_code in (403, 404) or other.json()["decisions"] == []
 
@@ -618,10 +636,24 @@ async def test_the_ledger_lists_the_callers_rows_and_the_revert_takes_them_back(
     assert {c.kwargs["payload_updates"]["type"] for c in store.await_args_list} == {"preference"}
     types = await _types(world, rows)
     assert [types[m][0] for m in rows] == ["preference", "preference", "fact"]
+    # The revert is the person's own change, not a Sleep event.
+    async with world.maker() as db:
+        rev = (
+            await db.execute(
+                select(MemoryRevision)
+                .where(MemoryRevision.memory_id == rows[0])
+                .order_by(MemoryRevision.version.desc())
+                .limit(1)
+            )
+        ).scalar_one()
+    assert (rev.writer, rev.actor_user_id, rev.prior) == ("api", owner, {"type": "fact"})
     with _vector_store():
         r = await _http(world, owner, "POST", f"{base}/revert", json={"include_relayed": True})
     assert r.json() == {"reverted": 1, "kept": 0}
-    assert set((await _ledger(world, ctx)).values()) == {"withdrawn", "judged"}
+    ledger = await _ledger(world, ctx)
+    assert ledger.pop(theirs) == "picked"
+    assert set(ledger.values()) == {"withdrawn", "judged"}
+    assert (await _types(world, [theirs]))[theirs] == ("fact", 1)
 
 
 @pytest.mark.parametrize("method", ["GET", "POST"])

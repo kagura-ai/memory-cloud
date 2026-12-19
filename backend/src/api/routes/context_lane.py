@@ -33,7 +33,7 @@ from auth.dependencies import APIKeyOrSessionUser
 from auth.workspace_roles import ContextRole
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
-from models.memory import Memory
+from models.memory import REVISION_WRITER_API, Memory
 from models.sleep import SleepLaneDecision
 from services import lane_picks
 from services.capacity_lock import CapacityPolicy
@@ -213,6 +213,8 @@ async def revert_lane_decisions(
         key_workspace_id=user.get("api_key_workspace_id"),
     )
     require_own_credential()
+    # The person's own revert: each revision is theirs (writer ``api``,
+    # ``by_you`` in ``list_revisions``), not a Sleep event.
     result = await lane_picks.withdraw(
         db,
         context_id,
@@ -220,6 +222,8 @@ async def revert_lane_decisions(
         user_id=user["user_id"],
         include_relayed=request.include_relayed,
         requeue=False,
+        writer=REVISION_WRITER_API,
+        actor_user_id=user["user_id"],
     )
     await db.commit()
     await _sync_payloads(db, context_id, result.put_back)
