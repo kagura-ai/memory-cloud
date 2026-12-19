@@ -43,4 +43,21 @@ describe("KaguraLogo image variant", () => {
     expect(wordmarks[0].getAttribute("href")).toContain("kagura-wordmark.png");
     expect(wordmarks[0].getAttribute("href")).not.toContain("wordmark-light");
   });
+  it.each(["mark", "full"] as const)(
+    "cuts the notches out of the %s mark instead of painting them (#3254)",
+    (variant) => {
+      const { container } = render(<KaguraLogo variant={variant} />);
+      const mask = container.querySelector("mask#kg-notches");
+      expect(mask).not.toBeNull();
+      // The petals are the masked group; the notch shapes live in the mask only.
+      const petals = container.querySelector('g[mask="url(#kg-notches)"]');
+      expect(petals?.querySelectorAll("circle")).toHaveLength(5);
+      expect(mask?.querySelectorAll("line")).toHaveLength(5);
+      const painted = Array.from(
+        container.querySelectorAll("svg line, svg > g > g > line"),
+      ).filter((el) => !mask?.contains(el));
+      expect(painted).toHaveLength(0);
+      expect(container.innerHTML.toLowerCase()).not.toContain("#fffffb");
+    },
+  );
 });
