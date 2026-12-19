@@ -10,7 +10,7 @@
  */
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { KeyRound, MailCheck } from "lucide-react";
 
@@ -27,35 +27,58 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { InlineSpinner } from "@/components/common/LoadingState";
 import { PasswordLoginOffCard } from "@/components/auth/PasswordLoginOffCard";
+import {
+  TURNSTILE_ERROR_CODE,
+  TurnstileWidget,
+  type TurnstileHandle,
+} from "@/components/auth/TurnstileWidget";
 import { useToast } from "@/hooks/use-toast";
 import { usePasswordLoginOff } from "@/hooks/useSystemFeatures";
+import { useTurnstileSiteKey } from "@/hooks/useTurnstileSiteKey";
 import { ApiError } from "@/lib/api/base";
 import { requestPasswordReset } from "@/lib/auth/auth";
 
 export default function ForgotPasswordPage() {
   const t = useTranslations("passwordRecovery");
   const tCommon = useTranslations("common");
+  const tTurnstile = useTranslations("turnstile");
   const { toast } = useToast();
   const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [sent, setSent] = useState(false);
   const passwordLoginOff = usePasswordLoginOff();
+  // #3243: with a site key the request needs the widget's token.
+  const turnstileSiteKey = useTurnstileSiteKey(!passwordLoginOff);
+  const turnstileRef = useRef<TurnstileHandle>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     try {
-      await requestPasswordReset(email.trim());
+      if (turnstileToken) {
+        await requestPasswordReset(email.trim(), turnstileToken);
+      } else {
+        await requestPasswordReset(email.trim());
+      }
       setSent(true);
     } catch (err) {
       const status = err instanceof ApiError ? err.status : 0;
+      const refused =
+        err instanceof ApiError && err.error === TURNSTILE_ERROR_CODE;
       toast({
         title: tCommon("error"),
-        description: status === 429 ? t("tooManyRequests") : t("genericError"),
+        description: refused
+          ? tTurnstile("verificationFailed")
+          : status === 429
+            ? t("tooManyRequests")
+            : t("genericError"),
         variant: "destructive",
       });
     } finally {
       setSubmitting(false);
+      // A token is single-use, whatever the answer was.
+      turnstileRef.current?.reset();
     }
   };
 
@@ -92,10 +115,22 @@ export default function ForgotPasswordPage() {
                   required
                 />
               </div>
+              {turnstileSiteKey && (
+                <TurnstileWidget
+                  ref={turnstileRef}
+                  siteKey={turnstileSiteKey}
+                  action="password_reset"
+                  onToken={setTurnstileToken}
+                />
+              )}
               <Button
                 type="submit"
                 className="w-full"
-                disabled={submitting || !email.trim()}
+                disabled={
+                  submitting ||
+                  !email.trim() ||
+                  (turnstileSiteKey !== null && !turnstileToken)
+                }
               >
                 {submitting && <InlineSpinner className="mr-2" />}
                 {submitting ? t("forgot.submitting") : t("forgot.submit")}

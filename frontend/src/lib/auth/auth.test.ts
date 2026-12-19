@@ -311,3 +311,36 @@ describe("removePassword (#1678)", () => {
     });
   });
 });
+
+describe("Turnstile token (#3243)", () => {
+  it("is left out of the sign-in and reset requests when there is none", async () => {
+    const { requestPasswordReset } = await import("./auth");
+    await loginWithPassword("user", "pass", undefined, undefined, undefined);
+    await requestPasswordReset("a@example.com");
+    expect(mockApiClientPost.mock.calls).toEqual([
+      ["/api/v1/auth/login", { login_id: "user", password: "pass" }],
+      ["/api/v1/auth/password/reset-request", { email: "a@example.com" }],
+    ]);
+  });
+
+  it("rides the sign-in and reset request bodies when there is one", async () => {
+    const { requestPasswordReset } = await import("./auth");
+    await loginWithPassword("user", "pass", "/dashboard", "2026-09", "tok-1");
+    await requestPasswordReset("a@example.com", "tok-2");
+    expect(mockApiClientPost.mock.calls).toEqual([
+      [
+        "/api/v1/auth/login?return_to=%2Fdashboard",
+        {
+          login_id: "user",
+          password: "pass",
+          accepted_terms: "2026-09",
+          turnstile_token: "tok-1",
+        },
+      ],
+      [
+        "/api/v1/auth/password/reset-request",
+        { email: "a@example.com", turnstile_token: "tok-2" },
+      ],
+    ]);
+  });
+});

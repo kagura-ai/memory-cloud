@@ -6196,5 +6196,9 @@
     "setUpSignInAgain": "Your second step is set up. Sign in again to continue.",
     "signInAgain": "Sign in again",
     "heldAccountSignedOut": "The previous account had to sign in again with its second step, so it was signed out of this browser."
+  },
+  "turnstile": {
+    "verificationFailed": "We could not confirm the verification. Please try again.",
+    "loadFailed": "The verification could not be loaded. Check your connection or any content blocker, then reload the page."
   }
 }
