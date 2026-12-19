@@ -601,14 +601,17 @@ async def test_spend_is_carried_and_nothing_written_when_every_call_raises() -> 
     cands = [_cand(0.0) for _ in range(12)]
     phase._ledger_rows = AsyncMock(return_value=[_row(used=0)])  # type: ignore[method-assign]
     phase._candidates = AsyncMock(return_value=cands)  # type: ignore[method-assign]
-    phase._texts = AsyncMock(return_value={})  # type: ignore[method-assign]
+    phase._texts = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda batch, *_a: {c.memory_id: ("s", "c") for c in batch}
+    )
     phase._write_ledger = AsyncMock()  # type: ignore[method-assign]
     phase._evict = AsyncMock()  # type: ignore[method-assign]
     phase._upsert_judgements = AsyncMock()  # type: ignore[method-assign]
     phase._pick = AsyncMock()  # type: ignore[method-assign]
-    result = await phase.execute(
-        _config(), "u1", str(uuid4()), str(uuid4()), SleepBudget(max_llm_calls=5)
-    )
+    with patch.object(ls, "pick_gate_reason", AsyncMock(return_value="")):
+        result = await phase.execute(
+            _config(), "u1", str(uuid4()), str(uuid4()), SleepBudget(max_llm_calls=5)
+        )
     assert result.llm_call_failures == 2 and result.details["run_failed"] is True
     for name in ("_write_ledger", "_evict", "_upsert_judgements", "_pick"):
         getattr(phase, name).assert_not_awaited()

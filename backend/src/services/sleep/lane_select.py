@@ -20,7 +20,11 @@ B. plan (pure functions, :func:`plan_reconcile`, :func:`plan_over_cap`,
    left private), what is over the caps (least used first), and the picks;
 C. judge: one model call per :data:`LANE_BATCH` candidates, the summary and
    the head of the content each wrapped as untrusted, a number and a closed
-   reason code back per label;
+   reason code back per label. Before each batch the context's state is
+   read again (:func:`pick_gate_reason`, no lock): a switch turned off, a
+   share key or a lost write access since the preflight sends no further
+   batch; and only rows still pickable in the context are sent (a row
+   forgotten since the fetch is left out, ``memory_gone``);
 D. when every judge call of the run so far raised, nothing is written: the
    run grades ``failed`` and ``rollback_sleep_run`` would not take it;
 E. write: first the memory rows of the write set (the evictions and the
@@ -833,8 +837,28 @@ class LaneSelectPhase(LLMSpendTracker):
             if not budget.can_afford(llm_calls=1):
                 reasons["not_judged_budget"] = len(candidates) - start
                 break
+            # The context as committed now, before any text leaves: the
+            # preflight is minutes old by the later batches, and a switch
+            # turned off, a share key or a lost write access since then
+            # stops the judging (no model call, no judged row).
+            refused = await pick_gate_reason(self.db, user_id=user_id, context_id=ctx_id)
+            if refused:
+                reasons[refused] = reasons.get(refused, 0) + len(candidates) - start
+                break
+            # Only the rows still pickable here (a row forgotten, moved or
+            # pinned since the fetch is never sent).
+            texts = await self._texts(batch, user_id, ws_id, ctx_id)
+            if len(texts) < len(batch):
+                reasons[REASON_MEMORY_GONE] = (
+                    reasons.get(REASON_MEMORY_GONE, 0) + len(batch) - len(texts)
+                )
+                batch = [c for c in batch if c.memory_id in texts]
+                if not batch:
+                    continue
             failures_before = self._llm_failures
-            verdicts = await self._judge(batch, user_id, context_id, workspace_id, budget, config)
+            verdicts = await self._judge(
+                batch, texts, user_id, context_id, workspace_id, budget, config
+            )
             if self._llm_failures > failures_before:
                 reasons["judge_failed"] = reasons.get("judge_failed", 0) + len(batch)
                 unanswered.extend(batch)
@@ -1170,14 +1194,15 @@ class LaneSelectPhase(LLMSpendTracker):
     async def _judge(
         self,
         batch: list[Candidate],
+        texts: dict[UUID, tuple[str, str]],
         user_id: str,
         context_id: str,
         workspace_id: str,
         budget: SleepBudget,
         config: NeuralMemoryConfig,
     ) -> dict[UUID, tuple[float, str]]:
-        """One model call for ``batch``: ``memory_id -> (p, reason)``."""
-        texts = await self._texts([c.memory_id for c in batch])
+        """One model call for ``batch`` (its ``texts``, :meth:`_texts`):
+        ``memory_id -> (p, reason)``."""
         prompt, label_to_id = build_prompt(batch, texts)
         try:
             resp = await self.llm_service.complete_json(
@@ -1205,13 +1230,23 @@ class LaneSelectPhase(LLMSpendTracker):
             return {}
         return parse_judgements(resp.parsed, label_to_id)
 
-    async def _texts(self, ids: list[UUID]) -> dict[UUID, tuple[str, str]]:
+    async def _texts(
+        self, batch: Sequence[Candidate], user_id: str, workspace_id: UUID, context_id: UUID
+    ) -> dict[UUID, tuple[str, str]]:
+        """The text the model is sent for each row of ``batch`` that is still
+        in the context and pickable now (``lane_picks.pickable``): a row
+        forgotten, moved or pinned since the candidate fetch is left out."""
         rows = await self.db.execute(
             select(
                 Memory.id,
                 func.substr(Memory.summary, 1, SUMMARY_CHARS).label("summary"),
                 func.substr(Memory.content, 1, CONTENT_HEAD_CHARS).label("content"),
-            ).where(Memory.id.in_(ids))
+            ).where(
+                Memory.id.in_([c.memory_id for c in batch]),
+                Memory.workspace_id == workspace_id,
+                Memory.context_id == context_id,
+                *lane_picks.pickable(user_id),
+            )
         )
         return {r.id: (r.summary or "", r.content or "") for r in rows.all()}
 

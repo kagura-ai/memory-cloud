@@ -702,6 +702,105 @@ async def test_a_share_key_minted_while_the_judge_ran_gets_no_pick(world: TurnWo
     assert store.await_count == 0
 
 
+@contextmanager
+def _after_the_fetch(change: Any) -> Iterator[None]:
+    """``change()`` runs (and commits) right after the candidate fetch: after
+    the preflight read, before the first judge call."""
+    from services.sleep.lane_select import LaneSelectPhase
+
+    fetch = LaneSelectPhase._candidates
+
+    async def _fetch_then_change(self: Any, *args: Any, **kwargs: Any) -> Any:
+        found = await fetch(self, *args, **kwargs)
+        await change()
+        return found
+
+    with patch.object(LaneSelectPhase, "_candidates", _fetch_then_change):
+        yield
+
+
+async def _picker_off(world: TurnWorld, ctx: UUID) -> None:
+    from models.config import ContextSearchConfig
+
+    await world.execute(
+        update(ContextSearchConfig)
+        .where(ContextSearchConfig.context_id == ctx)
+        .values(sleep_lane_picker=False)
+    )
+
+
+async def test_the_picker_turned_off_after_the_preflight_sends_no_text(
+    world: TurnWorld,
+) -> None:
+    """The owner turns ``sleep_lane_picker`` off after the run's preflight
+    read: no batch is sent to the model and no row is judged."""
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "The user prefers tea")
+    judge = FakeJudge({"The user prefers tea": 0.95})
+    with _vector_store(), _after_the_fetch(lambda: _picker_off(world, ctx)):
+        report = await _run(world, owner, ws, ctx, judge)
+    assert judge.prompts == []
+    assert await _ledger(world, ctx) == {}
+    assert (await _types(world, [mem]))[mem] == ("preference", 1)
+    assert _blob(report)["details"]["no_action_reasons"] == {"picker_off": 1}
+
+
+async def test_a_share_key_minted_after_the_preflight_sends_no_text(world: TurnWorld) -> None:
+    """A share key minted after the preflight read: no batch is sent."""
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "The user rides a bike to work")
+    judge = FakeJudge({"The user rides a bike to work": 0.95})
+    with _vector_store(), _after_the_fetch(lambda: _share_key(world, ctx, owner)):
+        report = await _run(world, owner, ws, ctx, judge)
+    assert judge.prompts == []
+    assert await _ledger(world, ctx) == {}
+    assert (await _types(world, [mem]))[mem] == ("preference", 1)
+    assert _blob(report)["details"]["no_action_reasons"] == {"not_private": 1}
+
+
+async def test_a_candidate_forgotten_after_the_fetch_is_never_sent(world: TurnWorld) -> None:
+    """A row forgotten between the candidate fetch and its batch is left out
+    of the prompt (the rest of the batch is judged)."""
+    owner, ws, ctx = await _setup(world)
+    kept = await _row(world, ctx, "The user speaks Portuguese")
+    gone = await _row(world, ctx, "The user forgot this one")
+    judge = FakeJudge({"The user speaks Portuguese": 0.95, "The user forgot this one": 0.95})
+
+    async def _forget() -> None:
+        await world.execute(update(Memory).where(Memory.id == gone).values(deleted_at=_now()))
+
+    with _vector_store(), _after_the_fetch(_forget):
+        report = await _run(world, owner, ws, ctx, judge)
+    assert len(judge.prompts) == 1
+    assert "The user speaks Portuguese" in judge.prompts[0]
+    assert all("forgot this one" not in prompt for prompt in judge.prompts)
+    assert await _ledger(world, ctx) == {kept: "picked"}
+    assert _blob(report)["details"]["no_action_reasons"] == {"memory_gone": 1}
+
+
+async def test_the_picker_turned_off_during_a_batch_stops_the_next_batches(
+    world: TurnWorld,
+) -> None:
+    """The switch turned off while the first batch is judged: the batches
+    after it are not sent."""
+    from services.sleep.lane_select import LANE_BATCH
+
+    owner, ws, ctx = await _setup(world)
+    for i in range(LANE_BATCH + 2):
+        await _row(world, ctx, f"The user owns plant {i}")
+
+    class _SwitchingJudge(FakeJudge):
+        async def complete_json(self, **kw: Any) -> LLMResponse:
+            await _picker_off(world, ctx)
+            return await super().complete_json(**kw)
+
+    judge = _SwitchingJudge({})
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, judge)
+    assert len(judge.prompts) == 1
+    assert _blob(report)["details"]["no_action_reasons"]["picker_off"] >= 2
+
+
 async def test_a_revoked_or_expired_share_key_does_not_block_a_pick(world: TurnWorld) -> None:
     from datetime import timedelta
 

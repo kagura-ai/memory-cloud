@@ -293,10 +293,8 @@ async def test_lane_select_isolates_hostile_summary_and_content():
         preflight_result=None,
     )
     cand = Candidate(uuid4(), "note", 1, "d", 10, 0.0, "unclear")
-    phase._texts = AsyncMock(  # type: ignore[method-assign]
-        return_value={cand.memory_id: (HOSTILE_SUMMARY, HOSTILE_SUMMARY)}
-    )
-    result = await phase._judge([cand], "u", "c", "w", SleepBudget(), _config())
+    texts = {cand.memory_id: (HOSTILE_SUMMARY, HOSTILE_SUMMARY)}
+    result = await phase._judge([cand], texts, "u", "c", "w", SleepBudget(), _config())
     assert result == {}
     _assert_isolated(holder, LANE_SELECT_SYSTEM)
     # Two blocks: the summary and the content head.
