@@ -27,7 +27,7 @@ from sqlalchemy import delete, func, select, update
 from models.auth import Context, Workspace
 from models.memory import Memory
 from models.sleep import SleepAction, SleepReport, SleepTopicBundle, SleepTopicBundleMember
-from services.sleep.coverage import LaneEntry
+from services.sleep.coverage import LaneEntry, advance_bundle
 from services.sleep.reporter import SleepBudget, SleepReporter
 from services.sleep.topic_bundle import (
     TOPIC_MAX_MEMBERS,
@@ -38,6 +38,7 @@ from services.sleep.topic_bundle import (
 )
 from services.topic_bundles import current_bundle_ids
 from utils.datetime import utcnow
+from utils.exceptions import EmbeddingSpendCapExceeded, OpenAIError
 
 pytestmark = pytest.mark.asyncio
 
@@ -57,6 +58,9 @@ class _World:
         # The row the last search was for: the stored-vector read scores
         # against it (the phase reads the vectors after the search).
         self._searched: UUID | None = None
+        # Row number -> the error its embedding (or search) raises.
+        self.embed_errors: dict[int, Exception] = {}
+        self.search_errors: dict[int, Exception] = {}
 
     async def setup(self) -> None:
         self.db.add(Workspace(id=self.ws, name="tb", owner_user_id=self.user))
@@ -107,6 +111,9 @@ class _World:
         summaries: dict[str, UUID] = {}
 
         async def embed(summary: str, **kwargs: Any):
+            error = self.embed_errors.get(int(summaries_lookup(summary)))
+            if error is not None:
+                raise error
             return [summaries_lookup(summary), 0.0], 7
 
         def summaries_lookup(summary: str) -> float:
@@ -121,6 +128,8 @@ class _World:
 
     async def search(self, **kwargs: Any) -> list[dict[str, Any]]:
         number = int(kwargs["query_vector"][0])
+        if number in self.search_errors:
+            raise self.search_errors[number]
         rows = (
             (
                 await self.db.execute(
@@ -589,6 +598,68 @@ async def test_the_sweep_starts_after_the_stored_position_and_stops_at_the_budge
     assert [key[1] for key in outcome.keys] == rows[2:4]
     assert outcome.exhausted is False
     assert result.details["budget_cut"] is True
+
+
+@pytest.mark.parametrize(
+    ("step", "make_error"),
+    [
+        ("embed", lambda: OpenAIError("provider down")),
+        (
+            "refused",
+            lambda: EmbeddingSpendCapExceeded(period="daily", cap_usd=1.0, current_usd=1.0),
+        ),
+        ("search", lambda: ConnectionError("vector store down")),
+    ],
+)
+async def test_an_outage_part_way_through_stops_the_sweep_at_the_last_row_examined(
+    world, step, make_error
+):
+    """N1: an embedding or vector read that fails from row 2 on stops the
+    assign loop at once (no call per remaining row while the run's
+    transaction is open), the position stays at the last row examined, and
+    the next run resumes at the failed row."""
+    rows = [await world.row() for _ in range(5)]
+    errors = world.search_errors if step == "search" else world.embed_errors
+    for number in range(2, 6):
+        errors[number] = make_error()
+    report = await world.report()
+
+    result, phase = await world.run(report)
+
+    # Row 1 searched, row 2 failed, nothing after it called.
+    assert phase.embedding_service.embed_with_usage.await_count == 2
+    assert result.details["stopped"] == step
+    assert result.details["no_action_reasons"]["search_failed"] == 1
+    assert result.operation_failures == 1
+    entry, _ = advance_bundle(LaneEntry(), phase.coverage_outcome, returned=True)
+    assert entry.id == rows[0]
+    # The provider is back: the next run starts at row 2.
+    errors.clear()
+    resumed, again = await world.run(await world.report(), coverage=entry)
+    assert [key[1] for key in again.coverage_outcome.keys] == rows[1:]
+    assert "stopped" not in resumed.details
+
+
+async def test_an_outage_in_the_repair_searches_nothing_more(world):
+    """N1: a failure while repairing stops the repair and the assign step;
+    the sweep position does not move."""
+    a, b, c, d = [await world.row() for _ in range(4)]
+    world.link(a, b, c, d)
+    await world.run(await world.report())
+    await world.db.execute(
+        update(Memory).where(Memory.id == d).values(embedded_text_digest="v" * 32)
+    )
+    await world.row()
+    world.embed_errors[1] = OpenAIError("provider down")
+    report = await world.report()
+
+    result, phase = await world.run(report)
+
+    assert phase.embedding_service.embed_with_usage.await_count == 1
+    assert phase.coverage_outcome is None
+    assert result.details["stopped"] == "embed"
+    assert result.operation_failures == 1
+    assert await world.actions(report) == []
 
 
 async def test_undo_per_mode_and_a_later_run_left_alone(world):

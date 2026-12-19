@@ -54,6 +54,18 @@ Two steps, every write in the bundle tables, each bundle in a savepoint:
    chain. Otherwise, with at least two hits in no bundle, a new bundle is
    written with this row as seed (mode ``new``). Otherwise nothing.
 
+An embedding or a vector read that fails stops the phase where it is: no
+further bundle is repaired and no further row is searched this run, so an
+outage (the spend cap, a provider or the vector store down, a timeout) costs
+one failed call, not one per remaining row, while the run's transaction is
+open. The failed row and the rows after it keep outcome ``failure``, so the
+sweep position stays at the last row examined and the next run resumes there
+(the stall rule passes a row that fails on its own after ``STALL_LIMIT``
+runs; a provider error does not say whether the text or the provider was at
+fault). ``details.stopped`` names the step as dedup does (``refused`` for a
+refusal never one row's own, else ``embed`` or ``search``) and the stop counts
+as one operation failure.
+
 Each member stores the memory's ``embedded_text_digest``, its similarity to
 the seed and whether a live memory superseded it, which is what
 ``services.topic_bundles.bundle_is_current`` checks when a bundle is read.
@@ -88,7 +100,7 @@ from services.sleep.coverage import (
     LaneEntry,
     after_sweep_position,
 )
-from services.sleep.dedup_merge import dedup_eligible
+from services.sleep.dedup_merge import _REFUSALS_NOT_ROW_SPECIFIC, dedup_eligible
 from services.sleep.reporter import (
     EmbeddingSpendTracker,
     PhaseResult,
@@ -281,13 +293,16 @@ class TopicBundlePhase(EmbeddingSpendTracker):
         self._reasons: dict[str, int] = {}
         self._written = self._dropped = self._added = 0
         self._failed_writes = 0
+        # The step an embedding or vector read failed at; once set, nothing
+        # more is searched this run.
+        self._stopped: str | None = None
         try:
             considered, budget_cut = await self._repair(budget)
             assigned, more = await self._assign(budget)
         finally:
             self.record_spend(result)
         result.memories_processed = considered + assigned
-        result.operation_failures = self._failed_writes
+        result.operation_failures = self._failed_writes + (1 if self._stopped else 0)
         result.details = {
             **phase_outcome(considered + assigned, self._reasons, budget_cut=budget_cut or more),
             "similarity_threshold": self._threshold,
@@ -295,6 +310,8 @@ class TopicBundlePhase(EmbeddingSpendTracker):
             "bundles_dropped": self._dropped,
             "members_added": self._added,
         }
+        if self._stopped:
+            result.details["stopped"] = self._stopped
         return result
 
     # ------------------------------------------------------------- repair
@@ -324,6 +341,8 @@ class TopicBundlePhase(EmbeddingSpendTracker):
                 stale.append(bundle_id)
         considered = 0
         for index, bundle_id in enumerate(stale):
+            if self._stopped:
+                return considered, False
             if not budget.can_afford(memories=1):
                 return considered, index < len(stale)
             budget.consume(memories=1)
@@ -460,6 +479,10 @@ class TopicBundlePhase(EmbeddingSpendTracker):
     async def _assign(self, budget: SleepBudget) -> tuple[int, bool]:
         """Bundle the unassigned rows from the stored sweep position."""
         allowance = budget.max_memories - budget.memories_used
+        if self._stopped:
+            # The repair hit an outage: the position stays where it is.
+            self.coverage_outcome = None
+            return 0, False
         if allowance <= 0:
             self.coverage_outcome = None
             return 0, True
@@ -491,16 +514,17 @@ class TopicBundlePhase(EmbeddingSpendTracker):
                 continue
             searched = await self._neighbours(row.id, row.summary)
             if searched is None:
+                # This row and the ones after it stay ``failure``: the
+                # position holds before it and nothing more is searched.
                 self._count(REASON_SEARCH_FAILED)
-                failed.append(row.id)
-                continue
+                break
             ok = await self._place(row.id, searched[1], assigned)
             if ok:
                 decided += 1
                 outcomes[row.id] = SETTLED
             else:
                 failed.append(row.id)
-        # A failure of its own while the same kind of work succeeded moves on.
+        # A write that failed while another was decided moves on.
         for row_id in failed:
             outcomes[row_id] = PASSED if decided else FAILURE
         return len(rows), more
@@ -619,8 +643,10 @@ class TopicBundlePhase(EmbeddingSpendTracker):
     ) -> tuple[list[float], list[tuple[UUID, float]]] | None:
         """The row's query vector and its neighbours above the threshold, best first.
 
-        None: the embedding or the search failed.
+        None: the embedding or the search failed; the phase stops
+        (:meth:`_stop`).
         """
+        step = "embed"
         try:
             vector, tokens = await self.embedding_service.embed_with_usage(
                 summary,
@@ -630,6 +656,7 @@ class TopicBundlePhase(EmbeddingSpendTracker):
             )
             self._embedding_calls_used += 1
             self._embedding_tokens_used += tokens
+            step = "search"
             results = await search_memories_qdrant(
                 user_id=self._user_id,
                 query_vector=vector,
@@ -645,6 +672,7 @@ class TopicBundlePhase(EmbeddingSpendTracker):
                 memory_id=str(memory_id),
                 error_type=type(exc).__name__,
             )
+            self._stop(step, exc)
             return None
         hits: list[tuple[UUID, float]] = []
         seen: set[UUID] = {memory_id}
@@ -686,6 +714,7 @@ class TopicBundlePhase(EmbeddingSpendTracker):
                 count=len(points),
                 error_type=type(exc).__name__,
             )
+            self._stop("search", exc)
             return None
         scores: dict[UUID, float] = {}
         for memory_id, point_id in points.items():
@@ -760,6 +789,17 @@ class TopicBundlePhase(EmbeddingSpendTracker):
                 )
             )
         await self.db.flush()
+
+    def _stop(self, step: str, exc: Exception) -> None:
+        """Stop searching for this run, naming the step as dedup does.
+
+        ``refused``: a refusal never one row's own (the spend cap, a missing
+        key or plan, ``_REFUSALS_NOT_ROW_SPECIFIC``). Otherwise the step that
+        raised, ``embed`` or ``search``: a provider error does not say whether
+        the row's text or the provider was at fault, so it stops too.
+        """
+        if self._stopped is None:
+            self._stopped = "refused" if isinstance(exc, _REFUSALS_NOT_ROW_SPECIFIC) else step
 
     def _count(self, reason: str) -> None:
         self._reasons[reason] = self._reasons.get(reason, 0) + 1
