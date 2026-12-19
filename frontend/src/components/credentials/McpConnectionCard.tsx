@@ -30,7 +30,7 @@ import { useTranslations } from "next-intl";
 import { ArrowRight, Check, ChevronDown, Copy } from "lucide-react";
 import { CopyIconButton } from "@/components/common/CopyIconButton";
 import { ChatGptAppLink } from "@/components/common/ChatGptAppLink";
-import { ClientConnectionSteps, MCP_CLIENTS_DOCS_URL, connectGuideHref } from "@/components/credentials/ClientConnectionSteps";
+import { ClientConnectionSteps, connectGuideHref } from "@/components/credentials/ClientConnectionSteps";
 import { PluginGuideLink } from "@/components/common/PluginGuideLink";
 import { Section } from "@/components/common/Section";
 import { Button } from "@/components/ui/button";
@@ -354,8 +354,10 @@ export function McpConnectionCard({ variant = "full", title, description, settin
 export function McpReferenceLinks() {
   const t = useTranslations("mcpConnection");
   const { baseUrl } = mcpEndpoints(process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080", null);
+  // #3256: the same guide as the card's link above it (CONNECT_HELP_URL).
+  const guideHref = connectGuideHref(useSystemInfo());
   const links = [
-    { href: MCP_CLIENTS_DOCS_URL, label: "mcpClients" },
+    { href: guideHref, label: "mcpClients" },
     { href: TYPESCRIPT_SDK_URL, label: "typescriptSdk" },
     { href: PYTHON_SDK_URL, label: "pythonSdk" },
     { href: baseUrl + "/redoc", label: "restApi" },

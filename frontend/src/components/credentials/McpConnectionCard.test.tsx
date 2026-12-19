@@ -324,4 +324,27 @@ describe("MCP connection references", () => {
     expect(screen.getByRole("link", { name: "links.pythonSdk" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "links.restApi" })).toHaveAttribute("href", "https://memory.example.test/redoc");
   });
+
+  it("sends the client setup guide to the docs without CONNECT_HELP_URL (#3256)", () => {
+    render(<McpReferenceLinks />);
+    expect(screen.getByRole("link", { name: "links.mcpClients" })).toHaveAttribute(
+      "href", "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md",
+    );
+  });
+
+  it("sends the client setup guide where the card's link goes with CONNECT_HELP_URL (#3256)", () => {
+    mockSystemInfo = { connect_help_url: "https://example.com/help/connect" };
+    render(<><McpConnectionCard variant="summary" /><McpReferenceLinks /></>);
+    const links = screen.getAllByRole("link", { name: "links.mcpClients" });
+    expect(links).toHaveLength(2);
+    for (const link of links) expect(link).toHaveAttribute("href", "https://example.com/help/connect");
+  });
+
+  it("keeps the docs for a non-https CONNECT_HELP_URL (#3256)", () => {
+    mockSystemInfo = { connect_help_url: "http://example.com/help/connect" };
+    render(<McpReferenceLinks />);
+    expect(screen.getByRole("link", { name: "links.mcpClients" })).toHaveAttribute(
+      "href", "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md",
+    );
+  });
 });
