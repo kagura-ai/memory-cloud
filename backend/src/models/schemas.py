@@ -2270,7 +2270,8 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "(SLEEP_EXPERIMENTAL_JOBS_ENABLED is off), sleep_off (a Sleep run would not "
             "reach the job: sleep_mode is not full, Sleep is suspended by the plan or "
             "the workspace, or the context is sync-managed), lane_off (user_facts_lane "
-            "is off), not_private (the context is not private to its creator), "
+            "is off), not_private (the context is not private to its creator, or a "
+            "live share key reads it), "
             "not_writable (the creator cannot write there), on; null when it could "
             "not be determined"
         ),
@@ -2387,10 +2388,10 @@ class ContextSearchConfigUpdate(BaseModel):
         "retypes them to 'fact' (text unchanged) within the lane's caps; to judge them, "
         "the summary and the start of the content of this context's memories are sent "
         "to the Sleep model. Runs only where the deployment enables the experimental "
-        "jobs, in a private context with the lane on (sleep_jobs_state says why not). "
-        "Changing it takes the context owner or a workspace owner/admin and is refused "
-        "for an agent-bound credential (403 for an editor or an agent key); a reset "
-        "keeps it",
+        "jobs, in a private context with no live share key and the lane on "
+        "(sleep_jobs_state says why not). Changing it takes the context owner or a "
+        "workspace owner/admin with the person's own credential (403 for an editor, or "
+        "for an agent-bound, delegated or connector key); a reset keeps it",
     )
     # Issue #2015: optional (default-preserving via exclude_unset in the repo).
     content_chunks_enabled: bool = Field(
