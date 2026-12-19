@@ -10,7 +10,11 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import en from "@/messages/en.json";
 
 import {
   ClientConnectionSteps,
@@ -135,5 +139,42 @@ describe("ClientConnectionSteps", () => {
     expect(
       orUrl.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+});
+
+describe("ClientConnectionSteps and the full guide agree (#3247)", () => {
+  // Vitest runs from frontend/; the guide is the repo's docs/mcp-clients.md.
+  const guide = readFileSync(join(process.cwd(), "../docs/mcp-clients.md"), "utf8");
+  /** GitHub's heading anchor: lower-case, punctuation dropped, spaces to "-". */
+  const slug = (heading: string) =>
+    "#" + heading.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-");
+  const section = (anchor: string) => {
+    const lines = guide.split("\n");
+    const start = lines.findIndex((line) => /^#{2,3} /.test(line) && slug(line.replace(/^#+ /, "")) === anchor);
+    if (start === -1) return null;
+    const end = lines.findIndex((line, i) => i > start && /^## /.test(line));
+    return lines.slice(start, end === -1 ? undefined : end).join("\n");
+  };
+
+  it.each([
+    ["Claude", "#claude-desktop--claude-chat-web"],
+    ["ChatGPT", "#chatgpt-desktop"],
+    ["Muse", "#muse"],
+  ])("links %s to a heading the guide has", (name, anchor) => {
+    render(<ClientConnectionSteps />);
+    fireEvent.mouseDown(screen.getByRole("tab", { name }));
+    const href = within(activePanel())
+      .getByRole("link", { name: "clients.guide clients.newTab" })
+      .getAttribute("href")!;
+    expect(href.slice(MCP_CLIENTS_DOCS_URL.length)).toBe(anchor);
+    expect(section(anchor)).not.toBeNull();
+  });
+
+  it("the Claude section gives the same custom-connector way as the tab's steps", () => {
+    expect(en.mcpConnection.clients.claude.step1).toMatch(/custom connector/i);
+    const claude = section("#claude-desktop--claude-chat-web")!;
+    expect(claude).toMatch(/Claude Desktop/);
+    expect(claude).toMatch(/add a custom connector/i);
+    expect(claude).not.toMatch(/Settings > Integrations|Add Integration/);
   });
 });

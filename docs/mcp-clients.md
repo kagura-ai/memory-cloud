@@ -210,16 +210,17 @@ An MCP entry that worked can lose its sign-in: the token expired or was revoked,
 
 ## Claude Desktop / Claude Chat (Web)
 
-**Claude Desktop**: Same `.mcp.json` format as Claude Code — place in your project root or `~/.claude/.mcp.json`.
-
-**Claude Chat (claude.ai)**: Add as a remote MCP server in Settings > Integrations:
-1. Click "Add Integration" → "Custom MCP Server"
+**Claude Chat (claude.ai) and Claude Desktop**: add a custom connector in the connector settings:
+1. Open the connector settings and add a custom connector.
 2. Enter the MCP endpoint URL ([which one?](#which-url)):
-   - **All tools (default):** `https://your-domain.com/mcp`
+   - **Core tools (default):** `https://your-domain.com/mcp`
    - **All tools:** `https://your-domain.com/mcp?profile=full`
+   - **One context by default:** `https://your-domain.com/mcp?context=<context_id>` (the onboarding's connection screen shows this URL for the context it created)
 3. Connect — Claude registers itself (Dynamic Client Registration) and opens the Kagura sign-in; no OAuth app to create. To use an API key instead, add the `Authorization: Bearer kagura_{your_api_key}` header.
 
-> Claude Chat requires a publicly accessible URL (not `localhost`). Use a production deployment or tunnel (e.g., ngrok, Cloudflare Tunnel).
+Claude Desktop can also read a server entry in the same format as Claude Code's `.mcp.json`; the custom connector above needs no file and no key.
+
+> A custom connector (claude.ai and Claude Desktop) requires a publicly accessible URL (not `localhost`). Use a production deployment or tunnel (e.g., ngrok, Cloudflare Tunnel).
 
 Neither client runs tool hooks, so the server sends its `instructions` on `initialize` — the base text plus, with `?guardrails=<context_id>` on the URL (or an agent-bound key with a default binding), a digest of that context's tool guardrails; whether the client surfaces them to the model is the client's choice, and the `get_context_info.guardrails` block at session start does not depend on it ([MCP Tools › Server instructions](mcp-tools.md#server-instructions)).
 
