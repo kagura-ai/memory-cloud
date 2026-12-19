@@ -2040,3 +2040,77 @@ async def test_a_retype_undone_while_the_judge_ran_is_not_recorded_as_a_no(
     assert (await _types(world, [picked]))[picked] == ("fact", 4)
     assert (await _ledger(world, ctx))[picked] == "picked"
     assert _blob(report)["details"]["declined_seen"] == 1  # planned, not written
+
+
+async def test_a_pass_locks_its_write_set_before_any_ledger_row(world: TurnWorld) -> None:
+    """The write block locks the memory rows it may write (its evictions and
+    planned picks) in id order before it writes a ledger row: it used to
+    upsert a candidate's ledger row and only then lock its memory row with
+    the pick, the other way round from every other lane writer."""
+    owner, ws, ctx = await _setup(world, rows=3)
+    rows = [await _row(world, ctx, f"Write set {i}") for i in range(2)]
+    async with world.maker() as db:
+        llm = MagicMock()
+        llm.complete_json = FakeJudge({f"Write set {i}": 0.9 for i in range(2)}).complete_json
+        with (
+            patch("services.sleep.orchestrator.LLMService", return_value=llm),
+            _vector_store(),
+            _statements(db) as sent,
+        ):
+            await SleepOrchestrator(db).run(
+                owner,
+                str(ws),
+                str(ctx),
+                config=_config(),
+                only_phases=frozenset({"lane_select"}),
+            )
+        await db.commit()
+    assert {t for t, _v in (await _types(world, rows)).values()} == {"fact"}
+    prelock = next(
+        i
+        for i, s in enumerate(sent)
+        if s.startswith("SELECT memories.id FROM memories WHERE memories.id IN")
+        and "ORDER BY memories.id FOR NO KEY UPDATE" in s
+    )
+    first_ledger = next(i for i, s in enumerate(sent) if "INTO sleep_lane_decisions" in s)
+    first_pick = next(i for i, s in enumerate(sent) if s.startswith("UPDATE memories"))
+    assert prelock < first_ledger < first_pick, sent
+
+
+async def test_a_rollback_locks_the_lane_rows_in_id_order_before_undoing(
+    world: TurnWorld,
+) -> None:
+    """``rollback_sleep_run`` locks the memory rows of the run's lane actions
+    in id order, in one statement, before the first undo: undone one by one
+    in reverse action order they used to be locked in an order a pass
+    writing them in plan order could cross."""
+    import json
+
+    from mcp_server.tools.sleep import handle_rollback_sleep_run
+
+    owner, ws, ctx = await _setup(world, rows=3)
+    rows = [await _row(world, ctx, f"Undo order {i}") for i in range(2)]
+    with _vector_store():
+        report = await _run(
+            world, owner, ws, ctx, FakeJudge({f"Undo order {i}": 0.9 for i in range(2)})
+        )
+    async with world.maker() as db:
+
+        async def _get_db():
+            yield db
+
+        with (
+            patch("db.base.get_db", new=_get_db),
+            patch("mcp_server.tools.sleep._log_tool_usage", new=AsyncMock()),
+            _vector_store(),
+            _credential(True),
+            _statements(db) as sent,
+        ):
+            response = await handle_rollback_sleep_run({"report_id": str(report.id)}, owner, None)
+    data = json.loads(response[0].text)
+    assert data["rollback_summary"]["lane_picks_reversed"] == 2, data
+    prelock = _first(sent, "memories", "FOR NO KEY UPDATE")
+    assert "memories.id IN" in sent[prelock] and "ORDER BY memories.id" in sent[prelock]
+    first_ledger = next(i for i, s in enumerate(sent) if "sleep_lane_decisions" in s)
+    assert prelock < first_ledger, sent
+    assert {t for t, _v in (await _types(world, rows)).values()} == {"preference"}

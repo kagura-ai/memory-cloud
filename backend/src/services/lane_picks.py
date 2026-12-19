@@ -25,19 +25,24 @@ The ledger (``sleep_lane_decisions``) holds no memory text; the author and the
 context are read from the memory row.
 
 Lock order, everywhere a lane write holds both rows of one memory: the
-``memories`` row first, then its ``sleep_lane_decisions`` row. The lane
-phase writes the memory row and then the ledger row (a pick, an eviction);
-the rollback's undo of a pick or an eviction locks the memory row before it
-reads or writes the ledger row; :func:`withdraw` (the privacy exits and the
-revert route) locks the memory rows, then the ledger rows; a session
-rollback holds its memory rows before :func:`resume_declined_pick` locks the
-ledger row; account erasure locks the subject's memories before
-:func:`erase_subject`, and user deletion deletes them (their ledger rows
-cascade) before it; a context merge reads the ledger without a lock after
-it locked the source rows. Taken the other way round by one writer, a
-second one holding the memory row and waiting on the ledger row deadlocks
-with it. The phase's ledger-only writes (a person's retype recorded as
-``declined``, a judgement upserted) touch no memory row of theirs after it.
+``memories`` rows first, in id order, then their ``sleep_lane_decisions``
+rows. The lane phase locks the memory rows it may write (its evictions and
+the picks it planned, :func:`lock_memories`) at the start of its write
+block, before any ledger row, and picks no other row in that pass;
+``rollback_sleep_run`` locks the memory rows of the run's lane actions the
+same way before it undoes them, and each undo then reads or writes the
+ledger row; :func:`withdraw` (the privacy exits, the revert route and the
+binding writers) locks the memory rows, then the ledger rows; a session
+rollback holds its memory rows (in id order) before
+:func:`resume_declined_pick` locks the ledger row; account erasure locks
+the subject's memories before :func:`erase_subject`, and user deletion
+deletes them (their ledger rows cascade) before it; a context merge reads
+the ledger without a lock after it locked the source rows. Taken the other
+way round by one writer, a second one holding the memory row and waiting on
+the ledger row deadlocks with it. The phase's ledger-only writes (a
+person's retype recorded as ``declined``, a judgement upserted for a row it
+does not pick) lock no memory row after the ledger row: their memory rows
+are not in the write set, and the write set is locked before them.
 """
 
 from __future__ import annotations
@@ -789,6 +794,28 @@ async def withdraw_binding_conflicts(
     return await withdraw(
         db, context_id, cause=CAUSE_BINDING_FILTER, wait=True, conflicting_with=allowed
     )
+
+
+async def lock_memories(
+    db: AsyncSession, memory_ids: Iterable[UUID], *, user_id: str | None = None
+) -> None:
+    """Lock the given memory rows ``FOR NO KEY UPDATE``, in id order, until
+    the transaction ends: a lane writer's whole write set taken up front, in
+    the order every other lane writer takes it, before any of its ledger
+    rows (the module's lock order). The lane phase calls it at the start of
+    its write block, ``rollback_sleep_run`` before it undoes the run's lane
+    actions; without it the phase locks a re-judged candidate's ledger row
+    (the upsert) before its memory row (the pick), and a rollback undoes in
+    reverse action order while a pass writes in plan order. Waits like the
+    writes it comes before would. One statement per :data:`MARK_CHUNK` ids
+    (the chunks in id order too); none without ids. ``user_id`` limits it to
+    that author's rows."""
+    ids = sorted(set(memory_ids))
+    for start in range(0, len(ids), MARK_CHUNK):
+        stmt = select(Memory.id).where(Memory.id.in_(ids[start : start + MARK_CHUNK]))
+        if user_id is not None:
+            stmt = stmt.where(Memory.user_id == user_id)
+        await db.execute(stmt.order_by(Memory.id).with_for_update(key_share=True))
 
 
 async def mark(

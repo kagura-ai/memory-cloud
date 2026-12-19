@@ -1306,6 +1306,18 @@ async def handle_rollback_sleep_run(
             # #3245: the lane picker's actions are undone with the person's
             # own credential only; otherwise they stay and are counted.
             lane_allowed = _lane_details_allowed()
+            if lane_allowed:
+                # The memory rows of the lane actions first, in id order
+                # (``lane_picks``' lock order, a pass's own): undone one by
+                # one in reverse action order they could cross a pass that
+                # writes them in plan order. No lane action: no statement.
+                from services import lane_picks
+
+                await lane_picks.lock_memories(
+                    db,
+                    [a.memory_id for a in actions if a.phase == _LANE_PHASE and a.memory_id],
+                    user_id=user_id,
+                )
             # One id per run, shared by every failed action's log line (#1684).
             correlation_id: str | None = None
             for action in actions:

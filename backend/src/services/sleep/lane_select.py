@@ -23,7 +23,10 @@ C. judge: one model call per :data:`LANE_BATCH` candidates, the summary and
    reason code back per label;
 D. when every judge call of the run so far raised, nothing is written: the
    run grades ``failed`` and ``rollback_sleep_run`` would not take it;
-E. write: each change in a savepoint of its own, with a guarded statement that
+E. write: first the memory rows of the write set (the evictions and the
+   picks the caps leave room for, :func:`plan_picks`) are locked in id
+   order, before any ledger row (``lane_picks``' lock order); then each
+   change in a savepoint of its own, with a guarded statement that
    repeats what it was planned on (``services.lane_picks``). Before the first
    pick the run holds the context's pick lock (``lane_picks.hold_pick_writes``)
    and reads again that the context is still private to the run's user, with
@@ -100,6 +103,9 @@ SKIP_NOT_WRITABLE = "not_writable"
 # Why the picks of a pass were not written (``no_action_reasons``).
 REASON_NOT_PRIVATE = "not_private"
 REASON_LOCK_BUSY = "lock_busy"
+# A pick that fits only because an earlier planned pick was not written:
+# its memory row is not in the write set locked up front, the next pass.
+REASON_DEFERRED = "deferred"
 
 _REASONS = frozenset(LANE_DECISION_REASONS)
 
@@ -592,6 +598,29 @@ def decide(
     return room.fits(candidate.chars) or "pick"
 
 
+def plan_picks(
+    ordered: Sequence[Candidate],
+    *,
+    picker_on: bool,
+    filters: Sequence[frozenset[str]],
+    room: Room,
+) -> set[UUID]:
+    """The rows the write block may pick, decided as it will (:func:`decide`,
+    in ``ordered`` order) against ``room``, the lane's size once every
+    planned eviction is written. Its memory rows are locked before the
+    first write (``lane_picks.lock_memories``). The block picks no other
+    row: an eviction not written, a gate that refuses or a binding read
+    again only remove picks, and the room a pick that was not written left
+    is filled by the next pass (``deferred``)."""
+    sim = Room(room.rows, room.chars, room.max_rows, room.max_chars)
+    out: set[UUID] = set()
+    for cand in ordered:
+        if decide(cand, picker_on=picker_on, filters=filters, room=sim) == "pick":
+            sim.take(cand.chars)
+            out.add(cand.memory_id)
+    return out
+
+
 # ---------------------------------------------------------------------- phase
 
 
@@ -735,6 +764,27 @@ class LaneSelectPhase(LLMSpendTracker):
 
         # E. Write.
         counts = dict.fromkeys(("judged", "picked", "asked", "evicted"), 0)
+        ordered = sorted(
+            [*stored, *judged], key=lambda c: (c.decision_id is None, -c.p, str(c.memory_id))
+        )
+        # The write set's memory rows first, in id order, before any ledger
+        # row (``lane_picks``' lock order): the evictions and the picks the
+        # caps leave room for. A row outside it is not picked this pass.
+        planned_picks: set[UUID] = set()
+        if pf.lane_ready:
+            planned_picks = plan_picks(
+                ordered,
+                picker_on=pf.picker_on,
+                filters=pf.filters,
+                room=Room(
+                    *size_after(pf.rows, pf.chars, [*plan.evictions, *over]),
+                    pf.max_rows,
+                    pf.max_chars,
+                ),
+            )
+        await lane_picks.lock_memories(
+            self.db, [*(e.row.memory_id for e in [*plan.evictions, *over]), *planned_picks]
+        )
         await self._write_ledger(plan, {row.decision_id: row.state for row in ledger})
         evicted: list[Eviction] = []
         for eviction in [*plan.evictions, *over]:
@@ -746,9 +796,6 @@ class LaneSelectPhase(LLMSpendTracker):
         room = Room(*size_after(pf.rows, pf.chars, evicted), pf.max_rows, pf.max_chars)
         decision_ids = await self._upsert_judgements(judged, ws_id, ctx_id, config, report_id, now)
         counts["judged"] = len(judged)
-        ordered = sorted(
-            [*stored, *judged], key=lambda c: (c.decision_id is None, -c.p, str(c.memory_id))
-        )
         if pf.lane_ready:
             # Checked once, before the first pick ("" = the picks may be written).
             gate: str | None = None
@@ -768,6 +815,11 @@ class LaneSelectPhase(LLMSpendTracker):
                     continue
                 if gate:
                     reasons[gate] = reasons.get(gate, 0) + 1
+                    continue
+                if cand.memory_id not in planned_picks:
+                    # Room an earlier pick left (its row changed since the
+                    # fetch): its memory row is not locked, the next pass.
+                    reasons[REASON_DEFERRED] = reasons.get(REASON_DEFERRED, 0) + 1
                     continue
                 if await self._pick(cand, user_id, ctx_id, reporter, report_id, now):
                     room.take(cand.chars)

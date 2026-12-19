@@ -211,6 +211,24 @@ def test_decide(p, picker_on, filters, room, outcome) -> None:
     assert ls.decide(_cand(p), picker_on=picker_on, filters=filters, room=room) == outcome
 
 
+def test_plan_picks_decides_as_the_write_block_and_leaves_the_room_unchanged() -> None:
+    """The rows whose memory rows the write block locks up front: what
+    :func:`decide` picks in order while the planned room lasts, never one
+    below the threshold or crossing a binding; the room given is not used up."""
+    first, second, third = _cand(0.95), _cand(0.9), _cand(0.85)
+    low, crossing = _cand(0.5), _cand(0.99, memory_type="note")
+    room = ls.Room(0, 0, 2, None)
+    planned = ls.plan_picks(
+        [crossing, first, low, second, third],
+        picker_on=True,
+        filters=[frozenset({"note"})],
+        room=room,
+    )
+    assert planned == {first.memory_id, second.memory_id}
+    assert (room.rows, room.chars) == (0, 0)
+    assert ls.plan_picks([first], picker_on=False, filters=[], room=room) == set()
+
+
 # ---------------------------------------------------------------- prompt
 
 
