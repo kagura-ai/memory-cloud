@@ -59,6 +59,26 @@ export function mcpEndpoints(
 }
 
 /**
+ * Put `context=<contextId>` on an MCP endpoint URL (#2125, #3247): the
+ * connection's default context, so tools called without `context_id` run in
+ * it, and (#3000) the context's workspace becomes the connection's. Same
+ * string handling as `withAdditionalTools`: other query options and a
+ * fragment are kept, an existing `context` is replaced, the id is encoded.
+ */
+export function withDefaultContext(mcpUrl: string, contextId: string): string {
+  const hashAt = mcpUrl.indexOf("#");
+  const beforeHash = hashAt === -1 ? mcpUrl : mcpUrl.slice(0, hashAt);
+  const hash = hashAt === -1 ? "" : mcpUrl.slice(hashAt);
+  const queryAt = beforeHash.indexOf("?");
+  const base = queryAt === -1 ? beforeHash : beforeHash.slice(0, queryAt);
+  const params = (queryAt === -1 ? "" : beforeHash.slice(queryAt + 1))
+    .split("&")
+    .filter(param => param && param !== "context" && !param.startsWith("context="));
+  params.push("context=" + encodeURIComponent(contextId));
+  return `${base}?${params.join("&")}${hash}`;
+}
+
+/**
  * Strip the workspace-pinned `/w/<workspaceId>` suffix from an MCP URL,
  * yielding the bare `…/mcp` endpoint (#988). Idempotent.
  */

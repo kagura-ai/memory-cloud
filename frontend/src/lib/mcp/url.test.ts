@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { apiOrigin, mcpEndpoints, withAdditionalTools } from "./url";
+import { apiOrigin, mcpEndpoints, withAdditionalTools, withDefaultContext } from "./url";
 
 describe("apiOrigin", () => {
   it.each([
@@ -49,5 +49,20 @@ describe("withAdditionalTools", () => {
   it("encodes names so typed text cannot inject query parameters", () => {
     expect(withAdditionalTools("https://host/mcp", "explore&tools=other"))
       .toBe("https://host/mcp?add_tools=explore%26tools%3Dother");
+  });
+});
+
+describe("withDefaultContext (#3247)", () => {
+  it("names the connection's default context on the bare endpoint", () => {
+    expect(withDefaultContext("https://host/mcp", "c1d2e3f4-0000-4000-8000-000000000001"))
+      .toBe("https://host/mcp?context=c1d2e3f4-0000-4000-8000-000000000001");
+  });
+  it("replaces an existing context and keeps other query options and a fragment", () => {
+    expect(withDefaultContext("https://host/mcp?profile=full&context=old#help", "new"))
+      .toBe("https://host/mcp?profile=full&context=new#help");
+  });
+  it("encodes the id so it cannot add query parameters", () => {
+    expect(withDefaultContext("https://host/mcp", "a&profile=full"))
+      .toBe("https://host/mcp?context=a%26profile%3Dfull");
   });
 });
