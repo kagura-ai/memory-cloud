@@ -322,6 +322,19 @@ class TestOff:
         assert turnstile.turnstile_enabled() is False
         assert turnstile.turnstile_site_key() is None
 
+    async def test_the_switch_turns_it_off_with_the_keys_set(self, monkeypatch) -> None:
+        turn_on(monkeypatch)
+        monkeypatch.setattr(turnstile._settings(), "turnstile_enabled", False)
+        siteverify = Siteverify().install(monkeypatch)
+
+        assert await turnstile.verify(None, "login", IP) is True
+        await turnstile.require_turnstile(None, "login", IP)
+        await turnstile.require_login_turnstile(None, IP)
+
+        assert siteverify.forms == []
+        assert turnstile.turnstile_enabled() is False
+        assert turnstile.turnstile_site_key() is None
+
     def test_the_site_key_is_published_only_while_on(self, monkeypatch) -> None:
         turn_on(monkeypatch)
         assert turnstile.turnstile_enabled() is True

@@ -82,13 +82,13 @@ def _settings() -> _config_settings.Settings:
 
 def turnstile_enabled() -> bool:
     """Whether Turnstile verification is on (settings only, no I/O)."""
-    return _settings().turnstile_enabled
+    return _settings().turnstile_active
 
 
 def turnstile_site_key() -> str | None:
     """The public site key for the web UI; ``None`` while Turnstile is off."""
     settings = _settings()
-    return settings.turnstile_site_key if settings.turnstile_enabled else None
+    return settings.turnstile_site_key if settings.turnstile_active else None
 
 
 def _remote_ip(client_ip: str | None) -> str | None:
@@ -127,7 +127,7 @@ async def verify(token: object, expected_action: TurnstileAction, client_ip: str
     ``TURNSTILE_HOSTNAMES``.
     """
     settings = _settings()
-    if not settings.turnstile_enabled:
+    if not settings.turnstile_active:
         return True
     if not isinstance(token, str) or not token:
         return _refused("missing_token", expected_action)

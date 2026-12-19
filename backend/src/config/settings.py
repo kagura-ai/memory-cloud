@@ -2699,6 +2699,14 @@ class Settings(BaseSettings):
     # request, email sign-up request). On when both keys are set; a
     # half-configured setup refuses startup (``_validate_turnstile``). See
     # docs/deployment.md, "Turnstile on the sign-in forms".
+    turnstile_enabled: bool = Field(
+        default=True,
+        description=(
+            "Switch for Cloudflare Turnstile. true (default): Turnstile is on once "
+            "TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are set. false: off even with "
+            "the keys set, so a long siteverify outage can be bridged without removing them."
+        ),
+    )
     turnstile_site_key: str = Field(
         default="",
         description=(
@@ -2753,9 +2761,14 @@ class Settings(BaseSettings):
         return ",".join(entries)
 
     @property
-    def turnstile_enabled(self) -> bool:
-        """Whether Turnstile verification is on: both keys are set (#3243)."""
-        return bool(self.turnstile_site_key and self.turnstile_secret_key)
+    def turnstile_active(self) -> bool:
+        """Whether Turnstile verification is on (#3243).
+
+        Both keys are set and ``TURNSTILE_ENABLED`` is not false.
+        """
+        return bool(
+            self.turnstile_enabled and self.turnstile_site_key and self.turnstile_secret_key
+        )
 
     @property
     def turnstile_hostname_set(self) -> frozenset[str]:
@@ -2775,7 +2788,7 @@ class Settings(BaseSettings):
                 "TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY must be set together "
                 "(set both to turn Turnstile on, neither to leave it off)"
             )
-        if self.turnstile_enabled and not self.turnstile_hostname_set:
+        if self.turnstile_site_key and not self.turnstile_hostname_set:
             raise ValueError(
                 "TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are set but "
                 "TURNSTILE_HOSTNAMES is empty: list the hostnames of the web UI"

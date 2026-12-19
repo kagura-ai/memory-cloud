@@ -1850,7 +1850,7 @@ password.
 
 Optional [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/)
 verification for the three public forms that take an email address or a
-password. Off by default: a deployment that sets none of the three settings
+password. Off by default: a deployment that sets none of the settings
 behaves as before.
 
 | Setting | Value |
@@ -1858,9 +1858,12 @@ behaves as before.
 | `TURNSTILE_SITE_KEY` | The widget's site key. Public: `GET /api/v1/auth/config` returns it to the web UI |
 | `TURNSTILE_SECRET_KEY` | The widget's secret key. A secret: it is sent only to siteverify and never logged |
 | `TURNSTILE_HOSTNAMES` | The hostnames of the web UI, comma-separated, without scheme or port (`app.example.com,www.example.com`) |
+| `TURNSTILE_ENABLED` | Switch, default `true`. `false` turns Turnstile off even with the keys set |
 
-Turnstile is on when both keys are set. `TURNSTILE_HOSTNAMES` is then
-required. One key without the other, both keys without a hostname, or an
+Turnstile is on when both keys are set and `TURNSTILE_ENABLED` is not
+`false`. `TURNSTILE_HOSTNAMES` is required with the keys. `TURNSTILE_ENABLED=false`
+keeps the keys in place and turns the check off, for example to bridge a long
+siteverify outage; the half-configured checks below still apply. One key without the other, both keys without a hostname, or an
 entry that is not a bare hostname refuses startup. The settings are read per
 API process (not in the Environment console): set the same values on every
 API process and restart them all. The frontend needs no build argument; it

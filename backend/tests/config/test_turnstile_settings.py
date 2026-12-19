@@ -9,7 +9,12 @@ from pydantic import ValidationError
 
 from config.settings import Settings
 
-_ENVS = ("TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY", "TURNSTILE_HOSTNAMES")
+_ENVS = (
+    "TURNSTILE_SITE_KEY",
+    "TURNSTILE_SECRET_KEY",
+    "TURNSTILE_HOSTNAMES",
+    "TURNSTILE_ENABLED",
+)
 SITE_KEY = "1x00000000000000000000AA"
 SECRET_KEY = "1x0000000000000000000000000000000AA"
 
@@ -22,7 +27,7 @@ def clean_env(monkeypatch):
 
 
 def _set(monkeypatch, site_key=None, secret_key=None, hostnames=None) -> None:
-    for env, value in zip(_ENVS, (site_key, secret_key, hostnames), strict=True):
+    for env, value in zip(_ENVS[:3], (site_key, secret_key, hostnames), strict=True):
         if value is not None:
             monkeypatch.setenv(env, value)
 
@@ -32,14 +37,14 @@ def test_off_by_default(clean_env):
     assert settings.turnstile_site_key == ""
     assert settings.turnstile_secret_key == ""
     assert settings.turnstile_hostnames == ""
-    assert settings.turnstile_enabled is False
+    assert settings.turnstile_active is False
     assert settings.turnstile_hostname_set == frozenset()
 
 
 def test_on_with_both_keys_and_a_hostname(clean_env):
     _set(clean_env, SITE_KEY, SECRET_KEY, "app.example.test")
     settings = Settings(_env_file=None)
-    assert settings.turnstile_enabled is True
+    assert settings.turnstile_active is True
     assert settings.turnstile_site_key == SITE_KEY
     assert settings.turnstile_secret_key == SECRET_KEY
     assert settings.turnstile_hostname_set == frozenset({"app.example.test"})
@@ -99,4 +104,38 @@ def test_an_entry_that_is_not_a_bare_hostname_refuses_to_start(clean_env, hostna
 
 def test_hostnames_alone_leave_it_off(clean_env):
     _set(clean_env, hostnames="app.example.test")
-    assert Settings(_env_file=None).turnstile_enabled is False
+    assert Settings(_env_file=None).turnstile_active is False
+
+
+def test_the_switch_turns_it_off_with_the_keys_set(clean_env):
+    _set(clean_env, SITE_KEY, SECRET_KEY, "app.example.test")
+    clean_env.setenv("TURNSTILE_ENABLED", "false")
+    settings = Settings(_env_file=None)
+    assert settings.turnstile_active is False
+    assert settings.turnstile_site_key == SITE_KEY
+
+
+def test_the_switch_defaults_to_on(clean_env):
+    assert Settings(_env_file=None).turnstile_enabled is True
+
+
+def test_the_switch_alone_does_not_turn_it_on(clean_env):
+    clean_env.setenv("TURNSTILE_ENABLED", "true")
+    assert Settings(_env_file=None).turnstile_active is False
+
+
+@pytest.mark.parametrize(
+    ("site_key", "secret_key", "hostnames"),
+    [
+        (SITE_KEY, None, "app.example.test"),
+        (None, SECRET_KEY, "app.example.test"),
+        (SITE_KEY, SECRET_KEY, None),
+    ],
+)
+def test_a_half_configured_setup_is_refused_with_the_switch_off(
+    clean_env, site_key, secret_key, hostnames
+):
+    _set(clean_env, site_key, secret_key, hostnames)
+    clean_env.setenv("TURNSTILE_ENABLED", "false")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
