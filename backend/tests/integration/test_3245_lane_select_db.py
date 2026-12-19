@@ -2881,3 +2881,37 @@ async def test_switching_the_picker_off_while_the_judge_ran_stops_the_picks(
     assert (await _ledger(world, ctx))[mem] == "judged"
     assert _blob(report)["details"]["no_action_reasons"] == {"picker_off": 1}
     assert store.await_count == 0
+
+
+async def test_a_fact_forgotten_after_the_preflight_frees_its_room(world: TurnWorld) -> None:
+    """Round 7 P1: the preflight reads 3 rows against cap 2 (two picks and a
+    person's ``fact``); the person forgets their fact before the phase runs
+    (an earlier phase's merge does the same). The phase plans from the size
+    read now: no eviction, the lane stays at 2."""
+    from services.sleep import orchestrator as orchestrator_module
+
+    owner, ws, ctx = await _setup(world, rows=2)
+    picks = [await _row(world, ctx, f"The user plays chess {i}") for i in range(2)]
+    with _vector_store():
+        await _run(
+            world, owner, ws, ctx, FakeJudge({f"The user plays chess {i}": 0.95 for i in range(2)})
+        )
+    assert [t for t, _v in (await _types(world, picks)).values()] == ["fact", "fact"]
+    typed = await _row(world, ctx, "The user is a teacher", type="fact")
+    real_preflight = orchestrator_module.lane_select_preflight
+
+    async def _preflight_then_forget(*args: Any, **kwargs: Any) -> Any:
+        pf = await real_preflight(*args, **kwargs)
+        assert pf.rows == 3
+        await world.execute(update(Memory).where(Memory.id == typed).values(deleted_at=_now()))
+        return pf
+
+    with (
+        _vector_store(),
+        patch.object(orchestrator_module, "lane_select_preflight", _preflight_then_forget),
+    ):
+        report = await _run(world, owner, ws, ctx, FakeJudge({}))
+    assert await _actions(world, report.id) == []
+    assert [t for t, _v in (await _types(world, picks)).values()] == ["fact", "fact"]
+    lane = _blob(report)["details"]["lane"]
+    assert (lane["rows_before"], lane["rows"]) == (2, 2), lane

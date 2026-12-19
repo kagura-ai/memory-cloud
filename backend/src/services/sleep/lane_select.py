@@ -796,6 +796,23 @@ class LaneSelectPhase(LLMSpendTracker):
             result.skipped, result.skip_reason = True, SKIP_NOT_WRITABLE
             return result
 
+        # The lane's size as committed now, next to the ledger read: the
+        # preflight's is from before the run's earlier phases (a dedup merge
+        # or a forget since then frees room, a fact stored since takes it).
+        # The evictions, the picks' room and the report's ``*_before`` numbers
+        # are planned from it; the pick gate reads it again under its lock.
+        before: LaneSize | None = None
+        if pf.lane_ready and pf.measured:
+            before = await _lane_size_now(
+                self.db,
+                user_id=user_id,
+                workspace_id=ws_id,
+                context_id=ctx_id,
+                mark_authors=pf.mark_authors,
+            )
+        base_rows = before.rows if before is not None else pf.rows
+        base_chars = before.chars if before is not None else pf.chars
+
         # B. Plan.
         plan = plan_reconcile(ledger, lane_ready=pf.lane_ready, filters=pf.filters, now=now)
         candidates: list[Candidate] = []
@@ -805,7 +822,7 @@ class LaneSelectPhase(LLMSpendTracker):
         more_due = False
         if pf.lane_ready:
             planned = {e.row.memory_id for e in plan.evictions}
-            rows_after, chars_after = size_after(pf.rows, pf.chars, plan.evictions)
+            rows_after, chars_after = size_after(base_rows, base_chars, plan.evictions)
             over, _rows, _chars = plan_over_cap(
                 ledger,
                 evicted=planned,
@@ -901,7 +918,7 @@ class LaneSelectPhase(LLMSpendTracker):
                 picker_on=pf.picker_on,
                 filters=pf.filters,
                 room=Room(
-                    *size_after(pf.rows, pf.chars, [*plan.evictions, *over]),
+                    *size_after(base_rows, base_chars, [*plan.evictions, *over]),
                     pf.max_rows,
                     pf.max_chars,
                 ),
@@ -917,7 +934,7 @@ class LaneSelectPhase(LLMSpendTracker):
         counts["evicted"] = len(evicted)
         # The room the picks fill: what the evictions written freed (one whose
         # guarded write found the row changed freed nothing).
-        room = Room(*size_after(pf.rows, pf.chars, evicted), pf.max_rows, pf.max_chars)
+        room = Room(*size_after(base_rows, base_chars, evicted), pf.max_rows, pf.max_chars)
         gone: set[UUID] = set()
         decision_ids = await self._upsert_judgements(
             judged, ws_id, ctx_id, config, report_id, now, reasons, gone
@@ -982,7 +999,7 @@ class LaneSelectPhase(LLMSpendTracker):
             "expired": plan.expired,
             "declined_seen": plan.declined_seen,
             "llm_call_failures": self._llm_failures,
-            "lane": self._lane_blob(pf, room, evicted, counts["picked"]),
+            "lane": self._lane_blob(pf, before, room, evicted, counts["picked"]),
             "policy": {
                 "pick_p": LANE_PICK_P,
                 "ask_p": LANE_ASK_P,
@@ -994,25 +1011,32 @@ class LaneSelectPhase(LLMSpendTracker):
 
     @staticmethod
     def _lane_blob(
-        pf: Preflight, room: Room, evicted: Sequence[Eviction], picked: int
+        pf: Preflight,
+        before: LaneSize | None,
+        room: Room,
+        evicted: Sequence[Eviction],
+        picked: int,
     ) -> dict[str, Any] | None:
-        """The lane's size after the pass and before it (``*_before``), or
-        ``None`` when the pass did not measure it (the lane is not ready).
-        The numbers ``memory_counts.lane_size`` would read after the pass: an
-        evicted row that stays validly marked moves from the fact arm to the
-        marked arm (``rows`` and ``chars`` unchanged)."""
-        if not pf.measured:
+        """The lane's size after the pass and before it (``*_before``, read
+        at the start of the phase), or ``None`` when the pass did not measure
+        it (the lane is not ready). The numbers ``memory_counts.lane_size``
+        would read after the pass: an evicted row that stays validly marked
+        moves from the fact arm to the marked arm (``rows`` and ``chars``
+        unchanged)."""
+        if not pf.measured or before is None:
             return None
         left_fact = sum(1 for e in evicted if e.row.counted)
         to_marked = sum(1 for e in evicted if e.row.counted and e.row.stays_marked)
         return {
             "rows": room.rows,
             "chars": room.chars,
-            "fact_rows": pf.fact_rows - left_fact + picked,
-            "rows_before": pf.rows,
-            "chars_before": pf.chars,
-            "fact_rows_before": pf.fact_rows,
-            "marked_rows": (pf.marked_rows + to_marked if pf.marked_rows is not None else None),
+            "fact_rows": before.fact_rows - left_fact + picked,
+            "rows_before": before.rows,
+            "chars_before": before.chars,
+            "fact_rows_before": before.fact_rows,
+            "marked_rows": (
+                before.marked_rows + to_marked if before.marked_rows is not None else None
+            ),
             "max_rows": pf.max_rows,
             "max_chars": pf.max_chars,
         }
