@@ -99,9 +99,10 @@ def test_the_gate_names_the_caps_and_the_switches():
 
 def test_the_released_update_model_has_the_switch_fields_of_built_jobs():
     """The REST field of a job arrives with the job's change: the lane picker's
-    with its phase (#3245 PR 3)."""
+    with its phase (#3245 PR 3), ``sleep_topic_bundles`` with the topic bundle
+    job (#3245 PR 4)."""
     exposed = set(SLEEP_JOB_SWITCH_FIELDS) & set(ContextSearchConfigUpdate.model_fields)
-    assert "sleep_lane_picker" in exposed
+    assert exposed == {"sleep_lane_picker", "sleep_topic_bundles"}
     assert "sleep_lane_questions" not in exposed
 
 
@@ -244,6 +245,64 @@ async def test_rest_a_switch_change_writes_one_history_event_naming_it():
     assert repo.update.await_args.args[1].sleep_topic_bundles == "timeline"
 
 
+def _agent_key(_monkeypatch) -> None:
+    """An agent-bound key."""
+    from auth.agent_scope import AgentScope, set_agent_scope
+
+    set_agent_scope(AgentScope(agent_id=uuid4(), enforcement_mode="enforce"))
+
+
+_NOT_OWN_REST = {**_NOT_OWN, "agent": _agent_key}
+
+
+def _stored_switches(bundles: str) -> SimpleNamespace:
+    stored = _stored()
+    for name, value in vars(_switches(bundles=bundles)).items():
+        setattr(stored, name, value)
+    return stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", sorted(_NOT_OWN_REST))
+async def test_rest_the_bundle_field_needs_the_persons_own_credential(monkeypatch, credential):
+    """The released ``sleep_topic_bundles`` field (#3245), not a test subclass:
+    an owner on an agent-bound, delegated or connector key changes nothing."""
+    _NOT_OWN_REST[credential](monkeypatch)
+    order: list[str] = []
+    with patch("api.routes.context_search_config.record_operation") as record:
+        with pytest.raises(AuthorizationError) as exc:
+            await _put(
+                ContextSearchConfigUpdate(**_BASE, sleep_topic_bundles="timeline"),
+                stored=_stored_switches("off"),
+                owner=True,
+                order=order,
+            )
+    assert exc.value.status_code == 403
+    assert exc.value.error_code == "AUTH-101"
+    assert exc.value.reason == "own_credential_required"
+    assert "update" not in order
+    record.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", sorted(_NOT_OWN_REST))
+async def test_rest_the_stored_bundle_value_on_a_key_not_their_own_is_a_no_op(
+    monkeypatch, credential
+):
+    """Sending the stored value is no change, so the credential rule is not reached."""
+    _NOT_OWN_REST[credential](monkeypatch)
+    with patch("api.routes.context_search_config.record_operation") as record:
+        perms, repo, _ = await _put(
+            ContextSearchConfigUpdate(**_BASE, sleep_topic_bundles="timeline"),
+            stored=_stored_switches("timeline"),
+            owner=False,
+        )
+    perms.check_context_owner.assert_not_awaited()
+    written = repo.update.await_args.args[1]
+    assert "sleep_topic_bundles" not in written.model_fields_set
+    record.assert_not_called()
+
+
 # ------------------------------------------------------ history vocabulary
 
 
@@ -270,11 +329,11 @@ def test_every_history_field_has_a_label(lang):
 
 @pytest.mark.asyncio
 async def test_sleep_jobs_state_reads_nothing_while_the_switch_is_off():
-    from api.routes.context_search_config import _sleep_jobs_state
+    from api.routes.context_search_config import reported_sleep_jobs_state
 
     db = MagicMock()
-    state = await _sleep_jobs_state(db, uuid4(), _switches())
-    assert state == {"sleep_lane_picker": "off"}
+    state = await reported_sleep_jobs_state(db, uuid4(), _switches())
+    assert state == {"sleep_lane_picker": "off", "sleep_topic_bundles": "off"}
     db.get.assert_not_called()
 
 
@@ -282,7 +341,7 @@ async def test_sleep_jobs_state_reads_nothing_while_the_switch_is_off():
 async def test_sleep_jobs_state_is_the_runs_answer_for_the_exposed_switches():
     from unittest.mock import AsyncMock
 
-    from api.routes.context_search_config import _sleep_jobs_state
+    from api.routes.context_search_config import reported_sleep_jobs_state
 
     class _Nested:
         async def __aenter__(self):
@@ -295,12 +354,16 @@ async def test_sleep_jobs_state_is_the_runs_answer_for_the_exposed_switches():
     db = MagicMock()
     db.begin_nested = MagicMock(return_value=_Nested())
     db.get = AsyncMock(side_effect=[context, None])
-    states = {"sleep_lane_picker": "not_private", "sleep_lane_questions": "off"}
+    states = {
+        "sleep_lane_picker": "not_private",
+        "sleep_lane_questions": "off",
+        "sleep_topic_bundles": "on",
+    }
     with patch(
         "api.routes.context_search_config.job_states", new=AsyncMock(return_value=states)
     ) as computed:
-        state = await _sleep_jobs_state(db, context.id, _switches(picker=True))
-    assert state == {"sleep_lane_picker": "not_private"}
+        state = await reported_sleep_jobs_state(db, context.id, _switches(picker=True))
+    assert state == {"sleep_lane_picker": "not_private", "sleep_topic_bundles": "on"}
     assert computed.await_args.args[1] is context
 
 
@@ -308,7 +371,7 @@ async def test_sleep_jobs_state_is_the_runs_answer_for_the_exposed_switches():
 async def test_sleep_jobs_state_is_null_when_a_read_fails():
     from unittest.mock import AsyncMock
 
-    from api.routes.context_search_config import _sleep_jobs_state
+    from api.routes.context_search_config import reported_sleep_jobs_state
 
     class _Nested:
         async def __aenter__(self):
@@ -320,4 +383,4 @@ async def test_sleep_jobs_state_is_null_when_a_read_fails():
     db = MagicMock()
     db.begin_nested = MagicMock(return_value=_Nested())
     db.get = AsyncMock(side_effect=RuntimeError("down"))
-    assert await _sleep_jobs_state(db, uuid4(), _switches(picker=True)) is None
+    assert await reported_sleep_jobs_state(db, uuid4(), _switches(picker=True)) is None

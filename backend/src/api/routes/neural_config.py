@@ -131,6 +131,8 @@ DEFAULT_VALUES: dict[str, str] = {
     "sleep_consolidation_judge_enabled": "false",
     # #3020: Sleep applies verified supersede suggestions only when switched on.
     "sleep_supersede_apply_enabled": "false",
+    # #3245: the experimental topic bundle phase's similarity threshold.
+    "sleep_topic_bundle_similarity": "0.60",
 }
 
 

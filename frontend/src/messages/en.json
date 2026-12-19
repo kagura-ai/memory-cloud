@@ -122,11 +122,11 @@
     },
     "chat": {
       "title": "Connect your AI chat",
-      "body": "Paste this URL into the connector (MCP) settings of Claude, ChatGPT, Gemini or another client, then sign in when asked. From then on, your AI saves and recalls memories in the context you just created while you chat.",
+      "body": "Connect Claude, ChatGPT or Muse with the steps below and sign in when asked. From then on, your AI saves and recalls memories while you chat; tell it to use the context you just created.",
       "guide": "Connection settings (tools, workspace)",
       "next": "Next: try it in the web app",
       "later": "Do this later",
-      "laterHint": "These steps stay on the Integrations page. The URL there names no context, so tell your AI which context to use."
+      "laterHint": "These steps stay on the Integrations page."
     },
     "context": {
       "title": "1. Create your first context",
@@ -266,6 +266,7 @@
     "error": "Error",
     "success": "Success",
     "copyFailedManualHint": "Couldn't copy automatically. The value stays visible — select it and copy manually.",
+    "productName": "Kagura Memory Cloud",
     "confirm": "Confirm",
     "back": "Back",
     "next": "Next",
@@ -2259,23 +2260,37 @@
     "noSecret": "The URL holds no secret: you sign in inside the AI client.",
     "clients": {
       "label": "Steps for each client",
-      "guide": "{client} in the MCP client setup guide",
+      "guide": "Full guide for {client}",
       "newTab": " (opens in a new tab)",
-      "orUrl": "Or connect with the MCP URL:",
       "claude": {
         "step1": "In Claude.ai or Claude Desktop, open the connector settings and add a custom connector.",
         "step2": "Enter the MCP URL as the MCP server address.",
-        "step3": "Connect and sign in with OAuth when asked. Claude registers itself, so no API key is needed."
+        "step3": "Connect and sign in with OAuth when asked. Claude registers itself, so no API key is needed.",
+        "listed": {
+          "button": "Add from the Claude directory",
+          "step1": "Sign in to Claude if asked, and add the connector.",
+          "step2": "Sign in to this service and allow access when asked.",
+          "step3": "In a chat, ask Claude to use it, for example to save or recall a memory."
+        }
       },
       "chatgpt": {
         "step1": "In ChatGPT's settings, add a custom connector (MCP server).",
         "step2": "Enter the MCP URL as the server URL and choose OAuth for authentication.",
-        "step3": "Sign in and approve access when prompted."
+        "step3": "Sign in and approve access when prompted.",
+        "listed": {
+          "step1": "Open the listing and install the app.",
+          "step2": "Sign in to this service and allow access when asked.",
+          "step3": "In a chat, ask ChatGPT to use it, for example to save or recall a memory."
+        }
       },
       "muse": {
-        "step1": "In Muse, add a remote MCP server.",
-        "step2": "Enter the MCP URL as its address.",
-        "step3": "Sign in and approve access when prompted."
+        "intro": "Muse connects from its provider's cloud, so it cannot reach a server on your own computer. Asking in Muse's chat is the reliable way to connect.",
+        "requestLabel": "The request to paste into Muse's chat:",
+        "request": "Create a custom connector for a new remote MCP server and connect to it.\nName: {name}\nURL: {url}\nTransport: remote streamable HTTP\nAuthentication: OAuth\nDo not use an API key.",
+        "copyRequest": "Copy the request",
+        "step1": "Paste the request into Muse's chat and send it.",
+        "step2": "When the sign-in screen opens, sign in and choose to allow access. There is no OAuth app to create: Muse is registered when you sign in.",
+        "step3": "If Muse asks for an API key, do not enter one; choose OAuth. With an API key, the key itself is stored in Muse's cloud; an OAuth connection can be revoked on its own from this app."
       }
     }
   },
@@ -3510,7 +3525,8 @@
         "sleep_edge_discovery_sample_size": "Number of memories to sample per edge discovery run",
         "sleep_importance_reeval_enabled": "Enable importance re-evaluation phase (off by default)",
         "sleep_consolidation_judge_enabled": "Let the LLM judge promote the working memories the consolidation rules leave borderline (off by default; rule promotion always runs)",
-        "sleep_supersede_apply_enabled": "Let Sleep turn judge-verified supersede suggestions into supersedes links (off by default; rollback_sleep_run removes them)"
+        "sleep_supersede_apply_enabled": "Let Sleep turn judge-verified supersede suggestions into supersedes links (off by default; rollback_sleep_run removes them)",
+        "sleep_topic_bundle_similarity": "Cosine similarity a memory needs to the seed of a Sleep topic bundle (experimental; used only where a context turns topic bundles on)"
       }
     },
     "cost": {

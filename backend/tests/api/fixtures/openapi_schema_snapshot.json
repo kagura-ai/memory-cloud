@@ -3280,6 +3280,7 @@
           "semantic_weight": {},
           "sleep_jobs_state": {},
           "sleep_lane_picker": {},
+          "sleep_topic_bundles": {},
           "updated_at": {},
           "use_rerank": {},
           "user_fact_mark": {},
@@ -3361,6 +3362,14 @@
           "sleep_lane_picker": {
             "default": false,
             "type": "boolean"
+          },
+          "sleep_topic_bundles": {
+            "default": "off",
+            "enum": [
+              "off",
+              "timeline"
+            ],
+            "type": "string"
           },
           "use_rerank": {
             "type": "boolean"
@@ -11944,6 +11953,19 @@
               }
             ]
           },
+          "topic_bundles": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TopicBundle"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "user_facts": {
             "anyOf": [
               {
@@ -14224,7 +14246,8 @@
                     "importance_reeval",
                     "consolidation",
                     "lane_select",
-                    "supersede_apply"
+                    "supersede_apply",
+                    "topic_bundle"
                   ],
                   "type": "string"
                 },
@@ -14269,7 +14292,8 @@
                     "importance_reeval",
                     "consolidation",
                     "lane_select",
-                    "supersede_apply"
+                    "supersede_apply",
+                    "topic_bundle"
                   ],
                   "type": "string"
                 },
@@ -15627,6 +15651,203 @@
         },
         "required": [
           "active"
+        ],
+        "type": "object"
+      },
+      "TopicBundle": {
+        "properties": {
+          "built_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bundle_id": {
+            "type": "string"
+          },
+          "derived": {
+            "type": "boolean"
+          },
+          "form": {
+            "enum": [
+              "timeline",
+              "qa"
+            ],
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TopicBundleItem"
+            },
+            "type": "array"
+          },
+          "total_items": {
+            "type": "integer"
+          },
+          "truncated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": {
+            "const": "topic_bundle",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bundle_id",
+          "derived",
+          "form",
+          "items",
+          "total_items",
+          "type"
+        ],
+        "type": "object"
+      },
+      "TopicBundleItem": {
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "memory_id": {
+            "type": "string"
+          },
+          "on_page": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "superseded_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "memory_id",
+          "summary",
+          "type"
+        ],
+        "type": "object"
+      },
+      "TopicBundleListItem": {
+        "properties": {
+          "built_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "bundle_id": {
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "derived": {
+            "type": "boolean"
+          },
+          "form": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TopicBundleItem"
+            },
+            "type": "array"
+          },
+          "member_count": {
+            "type": "integer"
+          },
+          "report_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "similarity_threshold": {
+            "type": "number"
+          },
+          "total_items": {
+            "type": "integer"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bundle_id",
+          "current",
+          "derived",
+          "form",
+          "items",
+          "member_count",
+          "similarity_threshold",
+          "total_items",
+          "type"
+        ],
+        "type": "object"
+      },
+      "TopicBundleListResponse": {
+        "properties": {
+          "bundles": {
+            "items": {
+              "$ref": "#/components/schemas/TopicBundleListItem"
+            },
+            "type": "array"
+          },
+          "context_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "bundles",
+          "context_id"
         ],
         "type": "object"
       },
@@ -29936,6 +30157,87 @@
         },
         "tags": [
           "contexts"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/topic-bundles": {
+      "get": {
+        "operationId": "list_topic_bundles_api_v1_contexts__context_id__topic_bundles_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopicBundleListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "context-topic-bundles"
         ]
       }
     },
@@ -49057,6 +49359,9 @@
     },
     {
       "name": "context-search-config"
+    },
+    {
+      "name": "context-topic-bundles"
     },
     {
       "name": "contexts"

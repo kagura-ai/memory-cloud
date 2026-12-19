@@ -160,8 +160,9 @@ def judge_total_failure(phase_results: Iterable[PhaseResult]) -> bool:
 
     The condition that grades a run ``failed`` (``complete_report``), which
     ``rollback_sleep_run`` does not take. The tallies are run-wide. The
-    orchestrator reads it before the supersede-apply phase (#3020): that phase
-    makes no model call and runs last, so the grade is already decided.
+    orchestrator reads it before the supersede-apply phase (#3020) and the
+    topic bundle phase (#3245): both make no LLM call and run after every
+    phase that does, so the grade is already decided.
     """
     failures, successes = judge_tally(phase_results)
     return failures > 0 and successes == 0
@@ -540,6 +541,9 @@ class SleepReporter:
         # #3245: the lane-select phase has no column either; its blob is
         # stored inside importance_result, assigned after the loop.
         lane_select_data: dict[str, Any] | None = None
+        # #3245: the topic bundle phase has no column; its blob is stored
+        # inside consolidation_result, assigned after the loop likewise.
+        topic_bundle_data: dict[str, Any] | None = None
 
         for result in phase_results:
             for breakdown in result.llm_breakdown:
@@ -642,6 +646,8 @@ class SleepReporter:
                 supersede_apply_data = phase_data
             elif result.phase_name == "lane_select":
                 lane_select_data = phase_data
+            elif result.phase_name == "topic_bundle":
+                topic_bundle_data = phase_data
 
         if merge_retention_data is not None or nested_retention:
             report.merge_retention_result = {**(merge_retention_data or {}), **nested_retention}
@@ -654,6 +660,11 @@ class SleepReporter:
             report.importance_result = {
                 **(report.importance_result or {}),
                 "lane_select": lane_select_data,
+            }
+        if topic_bundle_data is not None:
+            report.consolidation_result = {
+                **(report.consolidation_result or {}),
+                "topic_bundle": topic_bundle_data,
             }
 
         report.embedding_tokens = embedding_tokens_total

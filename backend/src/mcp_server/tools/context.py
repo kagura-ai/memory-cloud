@@ -206,6 +206,76 @@ async def _sleep_jobs_fields(db: Any, context: Any, search_config: Any) -> dict[
     return {"sleep_jobs": {SLEEP_LANE_PICKER: states[SLEEP_LANE_PICKER]}}
 
 
+async def _topic_bundle_stats(
+    db: Any, user_id: str, context: Any, search_config: Any
+) -> dict[str, int] | None:
+    """``stats.topic_bundles`` / ``stats.topic_bundles_stale`` (#3245), or ``None``.
+
+    Present only while the deployment runs the experimental jobs and the
+    context's ``sleep_topic_bundles`` is on, and only for the person's own
+    credential: ``get_mcp_notice_eligible`` and ``own_credential``, the
+    second also refusing a key that carries only the reserved ``connector:``
+    name (``connector_scoped`` without a connector link), as recall's
+    ``bundle_applies`` does. Counts the bundles whose seed the caller or a
+    linked account wrote; a failed read leaves the keys out.
+    """
+    from services.sleep_jobs_policy import (
+        SLEEP_TOPIC_BUNDLES,
+        jobs_enabled,
+        own_credential,
+        stored_switch,
+    )
+
+    if not jobs_enabled() or stored_switch(search_config, SLEEP_TOPIC_BUNDLES) == "off":
+        return None
+    from mcp_server.auth import get_mcp_notice_eligible
+
+    if not get_mcp_notice_eligible() or not own_credential():
+        return None
+    from services.search_service import own_author_ids
+    from services.topic_bundles import bundle_stats
+
+    try:
+        async with db.begin_nested():
+            authors = await own_author_ids(
+                db, user_id, workspace_id=context.workspace_id, context_ids=[context.id]
+            )
+            return await bundle_stats(db, authors=authors, context_id=context.id)
+    except Exception as exc:  # noqa: BLE001 — informational only
+        logger.warning(
+            "topic_bundle_stats_failed context_id=%s error_class=%s",
+            context.id,
+            type(exc).__name__,
+        )
+        return None
+
+
+async def _topic_bundle_job_state(db: Any, context: Any, search_config: Any) -> str | None:
+    """``context.search_config.sleep_jobs.sleep_topic_bundles`` (#3245), or ``None``.
+
+    Why the topic bundle job does or does not run (``sleep_jobs_policy.job_states``),
+    only while its stored switch is on; a failed read leaves it out.
+    """
+    from services.sleep_jobs_policy import SLEEP_TOPIC_BUNDLES, job_states, stored_switch
+
+    if stored_switch(search_config, SLEEP_TOPIC_BUNDLES) == "off":
+        return None
+    from models.auth import Workspace
+
+    try:
+        async with db.begin_nested():
+            workspace = await db.get(Workspace, context.workspace_id)
+            states = await job_states(db, context, workspace, search_config)
+    except Exception as exc:  # noqa: BLE001 — informational only
+        logger.warning(
+            "topic_bundle_job_state_failed context_id=%s error_class=%s",
+            context.id,
+            type(exc).__name__,
+        )
+        return None
+    return states[SLEEP_TOPIC_BUNDLES]
+
+
 async def handle_get_context_info(
     args: dict[str, Any], user_id: str, workspace_id: UUID | None
 ) -> list[TextContent]:
@@ -347,6 +417,13 @@ async def handle_get_context_info(
                 turns_block = await store_turns_block(db, current_context)
                 if turns_block is not None:
                     context_data["store_turns"] = turns_block
+                # #3245: the topic bundle job's state, only while its switch
+                # is on, beside any other job's under search_config.sleep_jobs.
+                bundle_job = await _topic_bundle_job_state(db, current_context, search_config)
+                if bundle_job is not None:
+                    context_data["search_config"].setdefault("sleep_jobs", {})[
+                        "sleep_topic_bundles"
+                    ] = bundle_job
 
             workspace_data = None
             if workspace:
@@ -380,6 +457,12 @@ async def handle_get_context_info(
                 )
                 if lane_stats is not None:
                     stats_data["user_facts_lane"] = lane_stats
+                # #3245: the topic bundles, only while the job is on.
+                bundle_stats = await _topic_bundle_stats(
+                    db, user_id, current_context, search_config
+                )
+                if bundle_stats is not None:
+                    stats_data.update(bundle_stats)
             if include_details:
                 by_type, by_type_truncated, total_types = _cap_by_type(result.by_type)
                 details: dict[str, Any] = {

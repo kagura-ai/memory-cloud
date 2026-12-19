@@ -50,6 +50,7 @@ from services.memory_listing import listing_scope
 from services.memory_service import MemoryService
 from services.never_delivered import never_delivered_predicates
 from services.permission_service import PermissionService, reachable_memory_filter
+from services.sleep_jobs_policy import own_credential
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import (
     MemoryCloudException,
@@ -356,6 +357,10 @@ async def recall(
             context_workspace_id=context_workspace_id,
             related_index=True,  # #2728: opt-in Sleep related index
             user_facts_lane=True,  # #3014: the context's user facts lane, where on
+            # #3245: one Sleep topic bundle, where on, and only for the
+            # person's own credential: a bundle shows its author's memories
+            # beyond the page (not an agent-bound, delegated or connector key).
+            topic_bundles=own_credential(),
         )
     except ValueError as e:
         # Mirror /remember: MemoryService.recall raises ValueError for bad

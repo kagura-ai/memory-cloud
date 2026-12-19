@@ -29,6 +29,7 @@ from models.sleep import budget_limited_phases
 from services.sleep.merge_retention import restore_sleep_tombstone_stmt
 from services.sleep.related_index import undo_related_index
 from services.sleep.supersede_apply import undo_apply_supersede
+from services.sleep.topic_bundle import undo_bundle_write
 from services.sleep_reporter_service import LANE_PHASE, SleepReporterService, lane_view
 from utils.logger import get_logger
 from utils.response_budget import (
@@ -958,18 +959,25 @@ _UNDO_HANDLERS = {
     "apply_supersede": undo_apply_supersede,
     # #3245: the lane picker's picks.
     "lane_pick": _undo_lane_pick,
+    # #3245: the topic bundles the experimental phase wrote or repaired.
+    "bundle_write": undo_bundle_write,
 }
 
 # #3245: the action types a rollback leaves as they are, by design: a purge
 # deleted a tombstone past its retention window (nothing to restore),
-# ``undo_merge`` records a per-merge undo already done, and a ``lane_evict``
+# ``undo_merge`` records a per-merge undo already done, a ``lane_evict``
 # is left in place: the row keeps its old type and the ledger stays as the
 # later passes left it (putting the pick back would need the ledger row as
 # it is now, the context's privacy, the bindings and the caps checked again;
-# the next pass may pick the row again on its own judgement).
-NOT_UNDONE_ACTION_TYPES: frozenset[str] = frozenset({"purge", "undo_merge", "lane_evict"})
+# the next pass may pick the row again on its own judgement), and
+# ``bundle_drop`` deleted a topic bundle that was not current when its run
+# began.
+NOT_UNDONE_ACTION_TYPES: frozenset[str] = frozenset(
+    {"purge", "undo_merge", "lane_evict", "bundle_drop"}
+)
 # The summary counter an action type left in place is reported under (only
-# for the types a person would expect undone).
+# for the types a person would expect undone; a dropped bundle was not being
+# served, so it has none).
 _NOT_UNDONE_COUNTERS: dict[str, str] = {"lane_evict": "lane_evictions_kept"}
 
 

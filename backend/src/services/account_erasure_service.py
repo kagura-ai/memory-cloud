@@ -2956,6 +2956,12 @@ class AccountErasureService:
         from services.lane_picks import erase_subject
 
         counts.update(await erase_subject(self.db, user_id, actor_user_id=self._pseudonym(user_id)))
+        # #3245: the topic bundles whose seed the subject wrote and the topic
+        # bundle actions under its Sleep reports, before the scrub below
+        # replaces the surviving rows' user_id (a bundle's author is its seed's).
+        from services.topic_bundles import erase_subject_bundles
+
+        counts.update(await erase_subject_bundles(self.db, user_id))
         # #2363 / #2393: every survivor (a ``success`` row too) leaves the
         # embedding queue before the scrub, which takes the raw sub off them:
         # step 1 deleted the subject's points, and the sweep must not write

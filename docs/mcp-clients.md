@@ -215,12 +215,14 @@ An MCP entry that worked can lose its sign-in: the token expired or was revoked,
 2. Enter the MCP endpoint URL ([which one?](#which-url)):
    - **Core tools (default):** `https://your-domain.com/mcp`
    - **All tools:** `https://your-domain.com/mcp?profile=full`
-   - **One context by default:** `https://your-domain.com/mcp?context=<context_id>` (the onboarding's connection screen shows this URL for the context it created)
+   - **One context by default:** `https://your-domain.com/mcp?context=<context_id>`
 3. Connect — Claude registers itself (Dynamic Client Registration) and opens the Kagura sign-in; no OAuth app to create. To use an API key instead, add the `Authorization: Bearer kagura_{your_api_key}` header.
 
 Claude Desktop can also read a server entry in the same format as Claude Code's `.mcp.json`; the custom connector above needs no file and no key.
 
 > A custom connector (claude.ai and Claude Desktop) requires a publicly accessible URL (not `localhost`). Use a production deployment or tunnel (e.g., ngrok, Cloudflare Tunnel).
+
+> If the deployment's connector is listed in Claude's connector directory, its operator can set `CLAUDE_DIRECTORY_URL` ([Deployment › Client directory links](deployment.md#chatgpt-app-link-issue-2760)): the web UI's Claude tab (onboarding chat screen and MCP connection card) then leads to the listing, where the user adds the connector and signs in, instead of the custom-connector steps above. `CONNECT_HELP_URL` points the web UI's guide links at the deployment's own help page instead of this guide.
 
 Neither client runs tool hooks, so the server sends its `instructions` on `initialize` — the base text plus, with `?guardrails=<context_id>` on the URL (or an agent-bound key with a default binding), a digest of that context's tool guardrails; whether the client surfaces them to the model is the client's choice, and the `get_context_info.guardrails` block at session start does not depend on it ([MCP Tools › Server instructions](mcp-tools.md#server-instructions)).
 
@@ -234,7 +236,7 @@ For ChatGPT's custom MCP connection, follow the [official connection guide](http
 
 A local `http://localhost:8080/mcp` URL is not reachable from ChatGPT's servers. The official guide also describes Secure MCP Tunnel for private servers. For local server checks without a connector, use the [REST example](getting-started.md#quick-api-test).
 
-> If the deployment has an app listed in ChatGPT's app directory, its operator can set `CHATGPT_APP_URL` ([Deployment › ChatGPT app link](deployment.md#chatgpt-app-link-issue-2760)): the web UI then shows a link to the listing on the onboarding chat screen and the MCP connection card, where the user adds the app and signs in instead of pasting the URL. Without it, connect by the Server URL above.
+> If the deployment has an app listed in ChatGPT's app directory, its operator can set `CHATGPT_APP_URL` ([Deployment › Client directory links](deployment.md#chatgpt-app-link-issue-2760)): the web UI's ChatGPT tab (onboarding chat screen and MCP connection card) then leads to the listing, where the user adds the app and signs in instead of pasting the URL. Without it, connect by the Server URL above. `CONNECT_HELP_URL` points the web UI's guide links at the deployment's own help page instead of this guide.
 
 ### ChatGPT web (developer mode)
 
@@ -273,9 +275,22 @@ Gemini registers redirect URIs on Google's three OAuth redirector hosts (`oauth-
 
 ## Muse
 
-1. Copy the public HTTPS MCP URL from the **Integrations** connection card.
-2. Add that URL as a remote MCP server in Muse.
-3. Sign in to Kagura and approve access when prompted. KMC handles OAuth client registration automatically for Muse’s supported callbacks.
+Muse connects from its provider's cloud, so it cannot reach a server on your own computer (`localhost`): use the public HTTPS MCP URL ([which one?](#which-url)). Asking in Muse's chat is the reliable way to add the connection. Paste this request into Muse's chat, with your deployment's URL in place of `https://<your-host>/mcp` (the web UI's Muse tab, on the onboarding chat screen and the **Integrations** connection card, shows it filled in, with a copy button):
+
+```text
+Create a custom connector for a new remote MCP server and connect to it.
+Name: Kagura Memory Cloud
+URL: https://<your-host>/mcp
+Transport: remote streamable HTTP
+Authentication: OAuth
+Do not use an API key.
+```
+
+1. When the sign-in screen opens, sign in to Kagura and choose to allow access. There is no OAuth app to create: KMC registers Muse at sign-in for its supported callbacks.
+2. If Muse asks for an API key, do not enter one; choose OAuth. With an API key, the key itself is stored in Muse's cloud; an OAuth connection can be revoked on its own from the web UI.
+3. To check the connection, ask Muse to find your recent memories.
+
+Some Muse accounts can also add a connector from Muse's settings: add a remote MCP server with the same URL and choose OAuth.
 
 ## Grok / Grok Bot
 

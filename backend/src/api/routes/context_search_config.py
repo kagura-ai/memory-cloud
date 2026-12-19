@@ -40,7 +40,13 @@ from services.permission_service import (
 )
 from services.search_diagnosis import diagnose_context, is_query_cancel
 from services.search_service import resolve_fusion
-from services.sleep_jobs_policy import SLEEP_LANE_PICKER, STATE_OFF, job_states, stored_switch
+from services.sleep_jobs_policy import (
+    SLEEP_LANE_PICKER,
+    SLEEP_TOPIC_BUNDLES,
+    STATE_OFF,
+    job_states,
+    stored_switch,
+)
 from services.user_fact_mark_policy import reported_mark_state, stored_mark_setting
 from utils.exceptions import (
     AuthorizationError,
@@ -126,23 +132,27 @@ async def build_search_config_response(
             "user_fact_mark_state": await reported_mark_state(
                 repo.db, context_id, setting=stored_mark_setting(config)
             ),
-            # #3245: why each experimental job switch does or does not apply.
-            "sleep_jobs_state": await _sleep_jobs_state(repo.db, context_id, config),
+            # #3245: why each experimental Sleep job does or does not run.
+            "sleep_jobs_state": await reported_sleep_jobs_state(repo.db, context_id, config),
         }
     )
 
 
 # #3245: the job switches this API exposes, in the order of the jobs.
-_REST_JOB_SWITCHES: tuple[str, ...] = (SLEEP_LANE_PICKER,)
+_REST_JOB_SWITCHES: tuple[str, ...] = (SLEEP_LANE_PICKER, SLEEP_TOPIC_BUNDLES)
 
 
-async def _sleep_jobs_state(
+async def reported_sleep_jobs_state(
     db: AsyncSession, context_id: UUID, config: ContextSearchConfig
 ) -> dict[str, str] | None:
     """``sleep_jobs_state`` (#3245): ``sleep_jobs_policy.job_states`` for the
-    switches this API exposes. Reads nothing while they are all off; in a
-    savepoint, a failed read answers null."""
-    if not any(stored_switch(config, name) not in (False, "off") for name in _REST_JOB_SWITCHES):
+    switches this API exposes.
+
+    No statement while each of them is off (each reads ``off``); otherwise the
+    context and its workspace are read in a savepoint, and a failed read
+    answers null, as ``user_fact_mark_state`` does.
+    """
+    if all(stored_switch(config, name) in (False, "off") for name in _REST_JOB_SWITCHES):
         return dict.fromkeys(_REST_JOB_SWITCHES, STATE_OFF)
     from models.auth import Context, Workspace
 

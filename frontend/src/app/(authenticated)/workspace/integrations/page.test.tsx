@@ -14,16 +14,18 @@ vi.mock("@/lib/api/external-keys", () => ({ listExternalAPIKeys: () => listKeys(
 let currentLocale = "en";
 vi.mock("@/i18n", () => ({ useLocale: () => ({ locale: currentLocale }) }));
 let chatgptAppUrl: string | null = null;
+let claudeDirectoryUrl: string | null = null;
+let connectHelpUrl: string | null = null;
 vi.mock("@/hooks/useSystemFeatures", () => ({
   useSystemFeatures: () => ({ byok }),
-  useSystemInfo: () => ({ chatgpt_app_url: chatgptAppUrl }),
+  useSystemInfo: () => ({ chatgpt_app_url: chatgptAppUrl, claude_directory_url: claudeDirectoryUrl, connect_help_url: connectHelpUrl }),
 }));
 vi.mock("@/contexts/WorkspaceContext", () => ({
   useWorkspace: () => ({ currentWorkspace: { id: workspaceId, name: "Studio", current_user_role: role }, currentWorkspaceId: workspaceId, workspaces: [{ id: workspaceId }] }),
 }));
 afterEach(cleanup);
 beforeEach(() => {
-  byok = true; role = "viewer"; currentLocale = "en"; chatgptAppUrl = null;
+  byok = true; role = "viewer"; currentLocale = "en"; chatgptAppUrl = null; claudeDirectoryUrl = null; connectHelpUrl = null;
   // The stored-key probe is cached per workspace for the session: a fresh id per test.
   workspaceSeq += 1; workspaceId = `studio-${workspaceSeq}`;
   listKeys.mockReset().mockResolvedValue([{ key_name: "OPENAI_API_KEY" }]);
@@ -69,10 +71,11 @@ describe("first click from Integrations", () => {
       expect(mcpHeading.compareDocumentPosition(tasksHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(screen.getByRole("button", { name: messages.mcpConnection.copyUrl })).toBeInTheDocument();
       expect(screen.getAllByRole("link", { name: connect }).map(link => link.getAttribute("href"))).toEqual([
-        // #3247: the selected client's section, from the per-client steps, then the whole guide.
-        "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md#claude-desktop--claude-chat-web",
         "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md",
       ]);
+      // #3247: the selected client's section, from the per-client steps.
+      expect(within(screen.getByRole("tabpanel")).getByRole("link", { name: new RegExp(messages.mcpConnection.clients.guide.replace("{client}", "Claude")) })).toHaveAttribute(
+        "href", "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md#claude-desktop--claude-chat-web");
       expect(screen.getByRole("link", { name: messages.mcpConnection.links.mcpClients })).toHaveAttribute("href", "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md");
       expect(screen.getByRole("tablist", { name: messages.mcpConnection.clients.label })).toBeInTheDocument();
       expect(screen.getByRole("link", { name: script })).toHaveAttribute("href", "/workspace/integrations/credentials?tab=api-keys#credential-tools");
@@ -98,6 +101,17 @@ describe("first click from Integrations", () => {
       expect(screen.getAllByRole("link")).toHaveLength(10);
     },
   );
+  it.each([["en", en], ["ja", ja]] as const)("leads the Claude tab to the directory and the guide links to the help page when the deployment sets them, in %s (#3256)", (locale, messages) => {
+    currentLocale = locale;
+    claudeDirectoryUrl = "https://example.com/claude-directory";
+    connectHelpUrl = "https://example.com/help/connect";
+    render(<NextIntlClientProvider locale={locale} messages={messages}><IntegrationsPage /></NextIntlClientProvider>);
+    const panel = screen.getByRole("tabpanel");
+    expect(within(panel).getByRole("link", { name: `${messages.mcpConnection.clients.claude.listed.button} ${messages.mcpConnection.clients.newTab.trim()}` })).toHaveAttribute("href", "https://example.com/claude-directory");
+    expect(panel).not.toHaveTextContent(messages.mcpConnection.clients.claude.step1);
+    expect(within(panel).getByRole("link", { name: new RegExp(messages.mcpConnection.clients.guide.replace("{client}", "Claude")) })).toHaveAttribute("href", "https://example.com/help/connect#claude");
+    expect(screen.getByRole("link", { name: messages.mcpConnection.links.mcpClients })).toHaveAttribute("href", "https://example.com/help/connect");
+  });
   it.each([["en", en], ["ja", ja]] as const)("links the deployment's ChatGPT app once, at the top of the ChatGPT tab, in %s (#2760, #3247)", (locale, messages) => {
     currentLocale = locale;
     chatgptAppUrl = "https://example.com/chatgpt-app";

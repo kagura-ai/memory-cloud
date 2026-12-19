@@ -262,6 +262,8 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/contexts/{context_id}/search-config/diagnosis"): ALLOWED,
     ("PUT", "/api/v1/contexts/{context_id}/search-config"): BLOCKED,
     ("POST", "/api/v1/contexts/{context_id}/search-config/reset"): BLOCKED,
+    # #3245: shows memory text (the caller's topic bundles).
+    ("GET", "/api/v1/contexts/{context_id}/topic-bundles"): BLOCKED,
     # #3091: the store_turns setting — reading it is metadata; changing it is
     # refused on a capacity-locked workspace like the search settings
     ("GET", "/api/v1/contexts/{context_id}/store-turns"): ALLOWED,
@@ -419,6 +421,7 @@ CONTENT_ROUTERS = {
     "context_search_config",
     "context_store_turns",
     "context_lane",
+    "context_topic_bundles",  # #3245
     "analyses",
     "sleep_reports",
     "share_keys",

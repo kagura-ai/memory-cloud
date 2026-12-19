@@ -224,6 +224,9 @@ class NeuralMemoryConfig:
         sleep_supersede_apply_enabled: Let Sleep turn judge-verified
             supersede suggestions into supersedes links (off by default,
             #3020; rollback_sleep_run removes them)
+        sleep_topic_bundle_similarity: Cosine similarity a memory needs to
+            the seed of a topic bundle (#3245, experimental job 3; read only
+            where a context turns topic bundles on), 0.30-0.95
         sleep_archive_exempt_tags: Tags (exact match) that keep a memory off
             the losing side of a near-duplicate merge (env-only, #2584)
 
@@ -445,6 +448,10 @@ class NeuralMemoryConfig:
     # #3020: the supersede-apply phase. Off by default; a deployment key (a
     # stored neural_config row wins), not per context.
     sleep_supersede_apply_enabled: bool = False
+    # #3245: the threshold of the experimental topic bundle phase (a member's
+    # cosine similarity to its bundle's seed). Read only where a context
+    # turns topic bundles on.
+    sleep_topic_bundle_similarity: float = 0.60
     # #2584: a memory carrying one of these tags is never the retired side of a
     # near-duplicate merge; removing the tag returns it to the normal
     # lifecycle. Empty = no exemption. Env-only (SLEEP_ARCHIVE_EXEMPT_TAGS, see
@@ -695,6 +702,11 @@ class NeuralMemoryConfig:
                 f"sleep_dedup_similarity_threshold must be in [0.5, 1.0], "
                 f"got {self.sleep_dedup_similarity_threshold}"
             )
+        if not (0.30 <= self.sleep_topic_bundle_similarity <= 0.95):
+            raise ValueError(
+                f"sleep_topic_bundle_similarity must be in [0.30, 0.95], "
+                f"got {self.sleep_topic_bundle_similarity}"
+            )
         if self.sleep_merge_retention_days < 0:
             raise ValueError(
                 f"sleep_merge_retention_days must be >= 0 (0 = no additional Sleep purge), "
@@ -865,6 +877,7 @@ class NeuralMemoryConfig:
             sleep_importance_reeval_enabled=get_bool("SLEEP_IMPORTANCE_REEVAL_ENABLED", False),
             sleep_consolidation_judge_enabled=get_bool("SLEEP_CONSOLIDATION_JUDGE_ENABLED", False),
             sleep_supersede_apply_enabled=get_bool("SLEEP_SUPERSEDE_APPLY_ENABLED", False),
+            sleep_topic_bundle_similarity=get_float("SLEEP_TOPIC_BUNDLE_SIMILARITY", 0.60),
             sleep_archive_exempt_tags=sleep_archive_exempt_tags_from_env(),
         )
 
@@ -1177,6 +1190,10 @@ class NeuralMemoryConfig:
             sleep_supersede_apply_enabled=configs.get(
                 "sleep_supersede_apply_enabled",
                 base_config.sleep_supersede_apply_enabled,
+            ),
+            sleep_topic_bundle_similarity=configs.get(
+                "sleep_topic_bundle_similarity",
+                base_config.sleep_topic_bundle_similarity,
             ),
             sleep_archive_exempt_tags=base_config.sleep_archive_exempt_tags,  # env-only (#2584)
         )

@@ -15,7 +15,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { McpConnectionCard, McpReferenceLinks } from "./McpConnectionCard";
 
 vi.mock("next-intl", () => ({
-  useTranslations: () => Object.assign((key: string) => key, { has: () => false }),
+  // A `url` value is appended, so a test can see which URL a message was built
+  // from (the Muse request); every other message stays its bare key.
+  useTranslations: () =>
+    Object.assign(
+      (key: string, values?: { url?: string }) =>
+        values?.url ? `${key} ${values.url}` : key,
+      { has: () => false },
+    ),
 }));
 
 const mockWorkspace = {
@@ -27,6 +34,7 @@ vi.mock("@/contexts/WorkspaceContext", () => ({
 }));
 
 vi.mock("@/lib/api/base", () => ({
+  API_BASE_URL: "https://memory.example.test/api/v1",
   apiClient: { get: vi.fn().mockResolvedValue({ tools: [
     { name: "explore", description: "Explore related memories" },
     { name: "setup_resource", description: "Create a resource" },
@@ -47,7 +55,11 @@ vi.mock("@/hooks/use-toast", () => ({
 }));
 
 // #2760: the ChatGPT app link reads the deployment's listing from /system/info.
-let mockSystemInfo: { chatgpt_app_url?: string | null } | null = null;
+let mockSystemInfo: {
+  chatgpt_app_url?: string | null;
+  claude_directory_url?: string | null;
+  connect_help_url?: string | null;
+} | null = null;
 vi.mock("@/hooks/useSystemFeatures", () => ({ useSystemInfo: () => mockSystemInfo }));
 
 beforeEach(() => {
@@ -270,6 +282,58 @@ describe("McpConnectionCard — overview summary", () => {
   });
 });
 
+describe("McpConnectionCard — the deployment's help page and directory (#3256)", () => {
+  const DOCS = "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md";
+  const HELP = "https://example.com/help/connect";
+
+  it.each(["summary", "full"] as const)("points the %s card's guide link at CONNECT_HELP_URL, without an anchor", (variant) => {
+    mockSystemInfo = { connect_help_url: HELP };
+    render(<McpConnectionCard variant={variant} />);
+    expect(screen.getByRole("link", { name: "links.mcpClients" })).toHaveAttribute("href", HELP);
+  });
+
+  it.each(["summary", "full"] as const)("keeps the docs link on the %s card for a non-https help URL", (variant) => {
+    mockSystemInfo = { connect_help_url: "http://example.com/help/connect" };
+    render(<McpConnectionCard variant={variant} />);
+    expect(screen.getByRole("link", { name: "links.mcpClients" })).toHaveAttribute("href", DOCS);
+  });
+
+  it("keeps its own URL box when the Claude tab leads to the directory", () => {
+    mockSystemInfo = { claude_directory_url: "https://example.com/claude-directory" };
+    render(<McpConnectionCard variant="summary" />);
+    expect(screen.getByText("https://memory.example.test/mcp")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "clients.claude.listed.button clients.newTab" })).toHaveAttribute(
+      "href", "https://example.com/claude-directory",
+    );
+    // One URL box on the card: the tabs do not repeat it.
+    expect(screen.getAllByText("https://memory.example.test/mcp")).toHaveLength(1);
+  });
+
+  it("reports a failed copy of the Muse request with the card's toast", async () => {
+    mockCopyToTarget.mockRejectedValueOnce(new Error("clipboard unavailable"));
+    render(<McpConnectionCard variant="summary" />);
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Muse" }));
+    fireEvent.click(screen.getByRole("button", { name: "clients.muse.copyRequest" }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith({
+      title: "error",
+      description: "copyFailedManualHint",
+      variant: "destructive",
+    }));
+    expect(screen.queryByText("copyFailedManualHint")).toBeNull();
+  });
+
+  it("puts the card's chosen URL in the Muse request, tool settings included (#3256)", async () => {
+    render(<McpConnectionCard variant="summary" />);
+    fireEvent.click(screen.getByRole("button", { name: "quickStart.toolSettings" }));
+    fireEvent.click(await screen.findByRole("switch", { name: "quickStart.allTools" }));
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Muse" }));
+    fireEvent.click(screen.getByRole("button", { name: "clients.muse.copyRequest" }));
+    await waitFor(() => expect(mockCopyToTarget).toHaveBeenCalled());
+    const [copied] = mockCopyToTarget.mock.calls.at(-1) ?? [];
+    expect(copied).toContain("https://memory.example.test/mcp?profile=full");
+  });
+});
+
 describe("MCP connection references", () => {
   it("includes client setup, both SDKs and REST API documentation", () => {
     render(<McpReferenceLinks />);
@@ -277,5 +341,28 @@ describe("MCP connection references", () => {
     expect(screen.getByRole("link", { name: "links.typescriptSdk" })).toHaveAttribute("href", "https://github.com/kagura-ai/kagura-memory-typescript-sdk");
     expect(screen.getByRole("link", { name: "links.pythonSdk" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "links.restApi" })).toHaveAttribute("href", "https://memory.example.test/redoc");
+  });
+
+  it("sends the client setup guide to the docs without CONNECT_HELP_URL (#3256)", () => {
+    render(<McpReferenceLinks />);
+    expect(screen.getByRole("link", { name: "links.mcpClients" })).toHaveAttribute(
+      "href", "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md",
+    );
+  });
+
+  it("sends the client setup guide where the card's link goes with CONNECT_HELP_URL (#3256)", () => {
+    mockSystemInfo = { connect_help_url: "https://example.com/help/connect" };
+    render(<><McpConnectionCard variant="summary" /><McpReferenceLinks /></>);
+    const links = screen.getAllByRole("link", { name: "links.mcpClients" });
+    expect(links).toHaveLength(2);
+    for (const link of links) expect(link).toHaveAttribute("href", "https://example.com/help/connect");
+  });
+
+  it("keeps the docs for a non-https CONNECT_HELP_URL (#3256)", () => {
+    mockSystemInfo = { connect_help_url: "http://example.com/help/connect" };
+    render(<McpReferenceLinks />);
+    expect(screen.getByRole("link", { name: "links.mcpClients" })).toHaveAttribute(
+      "href", "https://github.com/kagura-ai/memory-cloud/blob/main/docs/mcp-clients.md",
+    );
   });
 });

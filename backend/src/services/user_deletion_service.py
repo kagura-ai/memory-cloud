@@ -876,6 +876,12 @@ async def delete_user_rows(
     result.agent_api_keys = settled.agent_api_keys_deleted
     result.agents_suspended = settled.agents_suspended
     result.agents_reowned = settled.agents_reowned
+    # #3245: the topic bundles whose seed the user wrote (the memory delete
+    # below would cascade them) and the topic bundle actions under its Sleep
+    # reports, which name its memories.
+    from services.topic_bundles import erase_subject_bundles
+
+    await erase_subject_bundles(db, user_id)
     await db.execute(
         delete(Memory).where(Memory.id.in_(locked_ids(Memory, lambda m: (m.user_id == user_id,))))
     )
