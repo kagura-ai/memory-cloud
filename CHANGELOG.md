@@ -4,6 +4,27 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.212.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.212.0) — 2026-12-19
+
+Optional Turnstile on the sign-in forms, a connection guide after onboarding, duration windows for `changes_since`, and caps for the user facts lane.
+
+### Added
+- **Turnstile on the sign-in forms** ([#3243](https://github.com/kagura-ai/memory-cloud/issues/3243)). Optional Cloudflare Turnstile on password sign-in, the password reset request and the email sign-up request. Off by default: it turns on when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are set (with `TURNSTILE_HOSTNAMES`), and `TURNSTILE_ENABLED=false` turns it off with the keys kept. A request without a token siteverify accepts answers 403 `AUTH-314`, also when siteverify cannot be reached. `GET /api/v1/auth/config` returns `turnstile_site_key`.
+- **Connection guide after onboarding** ([#3247](https://github.com/kagura-ai/memory-cloud/issues/3247)). After onboarding creates a context, the next screen shows the MCP URL scoped to that context with a copy button and short steps for Claude, ChatGPT and Muse. The same steps are on the Integrations connection card.
+- **`changes_since` takes a duration** ([#3246](https://github.com/kagura-ai/memory-cloud/issues/3246)). `since` and `until` accept `'<N>d'` (N days before now) in addition to ISO 8601, as `bootstrap` does. A duration window is kept across pages through `next_cursor`.
+- **Caps for the user facts lane** ([#3245](https://github.com/kagura-ai/memory-cloud/issues/3245)). Two per-context settings, `user_facts_lane_rows` (1 to 20, unset = 2) and `user_facts_lane_chars` (500 to 20000, unset = no cap), set by the context owner through `PUT /contexts/{id}/search-config`. On MCP a cap never yields fewer lane rows than no cap, and `user_facts_truncated` marks dropped lane rows. `get_context_info` reports `stats.user_facts_lane` while a cap is set.
+- **Switches for experimental Sleep jobs** ([#3245](https://github.com/kagura-ai/memory-cloud/issues/3245)). `SLEEP_EXPERIMENTAL_JOBS_ENABLED` (default false, published as `features.sleep_experimental_jobs` in `/system/info`) and three per-context switches, all off. No job is behind them in this release. Both admin Sleep triggers accept `phases` to run only the named phases; the `sleep_run_trigger` audit row records the list.
+
+### Changed
+- **Date errors say what to send** ([#3246](https://github.com/kagura-ai/memory-cloud/issues/3246)). A refused date argument (`changes_since`, `bootstrap`, `rollback_session`, and the date filters of `list` and `recall`) names the accepted forms and carries `argument` and an `example`. The `mcp_tool_error` log line records the name of the failing argument, never its value. A date that leaves the valid range answers `validation_error`.
+- **Recall confidence rationale** ([#3240](https://github.com/kagura-ai/memory-cloud/issues/3240)). The `confidence.rationale` notes for `high`, `moderate` and a single close candidate describe closeness and say to read the row to check that it answers. No threshold or score changed.
+- **Referrer policy on two pages** ([#3243](https://github.com/kagura-ai/memory-cloud/issues/3243)). `/join/{token}` and `/password/forgot` send `Referrer-Policy: strict-origin` instead of `no-referrer`, because the Turnstile widget needs the page origin. Only the origin is sent, never the path or the query.
+
+### Notes
+- Migrations `f87_3245_lane_caps` and `f88_3245_sleep_job_switches` add nullable or defaulted columns to `context_search_configs` and extend one CHECK. Run them before starting the new code: the search-config reads select the new columns.
+- New settings, all optional: `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`, `TURNSTILE_HOSTNAMES`, `TURNSTILE_ENABLED`, `SLEEP_EXPERIMENTAL_JOBS_ENABLED`. With none of them set, behaviour is as before.
+- `'<N>h'` is not accepted by `changes_since`: the grammar is days only (`'1d'` for the last day).
+
 ## [v0.211.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.211.0) — 2026-12-18
 
 By-id writes name the memory's own context, and the recall guide says when a mark is left out.
