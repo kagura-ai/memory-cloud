@@ -495,9 +495,10 @@ async def workspace_get_sleep_report_detail(
 
     Returns 404 (not 403) when the report exists but belongs to a
     different workspace — uniform disclosure policy per #389 / CWE-639.
-    Another member's report comes without Sleep's lane picker actions and
-    its ``importance_result.lane_select`` (#3245): those judge that
-    person's memories and are theirs alone.
+    Another member's report, and any report read with a credential that is
+    not the person's own, comes without Sleep's lane picker actions and its
+    ``importance_result.lane_select`` (#3245): those judge that person's
+    memories and are theirs alone.
     """
     perm_service = PermissionService(db)
     await perm_service.check_workspace_admin(user["user_id"], workspace_id)
@@ -528,11 +529,15 @@ async def workspace_get_sleep_report_detail(
     uid_map = await service.resolve_user_labels({report.user_id}, member_of=workspace_id)
     report.user_email = uid_map.get(report.user_id)  # type: ignore[attr-defined]
     report_detail = SleepReportDetail.model_validate(report, from_attributes=True)
-    if report.user_id != user["user_id"]:
+    from services.sleep_jobs_policy import own_credential
+
+    if report.user_id != user["user_id"] or not own_credential():
         # #3245: what Sleep's lane picker judged about a member's memories
         # (a probability and a reason code per memory) is that person's
-        # alone, as the lane routes are: another member's report comes
-        # without the lane_select actions and blob.
+        # alone, as the lane routes are: another member's report, or any
+        # report read with a credential that is not the person's own (an
+        # agent-bound, delegated or connector key), comes without the
+        # lane_select actions and blob.
         actions = [a for a in actions if a.phase != _LANE_PHASE]
         if isinstance(report_detail.importance_result, dict):
             report_detail = report_detail.model_copy(

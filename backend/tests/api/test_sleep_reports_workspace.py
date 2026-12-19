@@ -10,7 +10,7 @@ Uses dependency_overrides to mock auth and DB — no real Docker/Postgres requir
 from __future__ import annotations
 
 from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -385,11 +385,21 @@ class TestWorkspaceGetSleepReportDetail:
         assert data["action_count"] == 1
         assert data["report"]["memories_processed"] == 7
 
-    @pytest.mark.parametrize(("caller", "shown"), [("local:owner", True), ("owner_1", False)])
-    def test_another_members_lane_actions_are_left_out(self, client, caller, shown):
+    @pytest.mark.parametrize(
+        ("caller", "own", "shown"),
+        [
+            ("local:owner", True, True),
+            ("owner_1", True, False),
+            # The report's own user, with a credential that is not their own
+            # (an agent-bound, delegated or connector key).
+            ("local:owner", False, False),
+        ],
+    )
+    def test_another_members_lane_actions_are_left_out(self, client, caller, own, shown):
         """#3245: the lane picker's actions and blob are the report's own
-        user's: a workspace owner reading another member's report gets the
-        rest of it."""
+        user's, read with their own credential: a workspace owner reading
+        another member's report, or any other credential, gets the rest of
+        it."""
         report = _make_mock_report()  # user_id = "local:owner"
         report.importance_result = {"rule_promoted": 1, "lane_select": {"picked": 1}}
         lane = _make_mock_action()
@@ -408,7 +418,8 @@ class TestWorkspaceGetSleepReportDetail:
             client, user={**_owner_user(), "user_id": caller}, db_mock=mock_db
         )
 
-        response = client.get(f"/api/v1/workspaces/{_WORKSPACE_ID}/sleep-reports/{report.id}")
+        with patch("services.sleep_jobs_policy.own_credential", return_value=own):
+            response = client.get(f"/api/v1/workspaces/{_WORKSPACE_ID}/sleep-reports/{report.id}")
         assert response.status_code == 200
         data = response.json()
         phases = [a["phase"] for a in data["actions"]]

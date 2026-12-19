@@ -1263,6 +1263,28 @@ async def test_other_credentials_neither_see_nor_undo_the_lane_actions(world: Tu
     assert set((await _ledger(world, ctx)).values()) == {"picked"}
 
 
+async def test_another_member_with_their_own_credential_gets_report_not_found(
+    world: TurnWorld,
+) -> None:
+    """The report is loaded for its own user only: another member of the
+    workspace, with their own credential (which would show lane details),
+    gets ``report_not_found`` for the report and for its rollback, and the
+    picks stay."""
+    owner, ws, ctx = await _setup(world, rows=3)
+    mem = await _row(world, ctx, "Another member's view")
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({"Another member's view": 0.9}))
+    member = await world.user("lanemember")
+    await world.member(ws, member, role="admin")
+
+    other = await _report(world, member, report.id, own=True)
+    assert (other["status"], other["error"]) == ("error", "report_not_found"), other
+    assert "actions" not in other and "report" not in other
+    undo = await _rollback(world, member, report.id, own=True)
+    assert (undo["status"], undo["error"]) == ("error", "report_not_found"), undo
+    assert (await _types(world, [mem]))[mem][0] == "fact"
+
+
 async def test_lane_actions_under_a_report_without_the_blob_stay_withheld(
     world: TurnWorld,
 ) -> None:
