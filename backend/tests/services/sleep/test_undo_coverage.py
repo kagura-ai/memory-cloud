@@ -132,11 +132,13 @@ def test_the_scan_sees_the_known_writers() -> None:
         "undo_merge",
         "lane_pick",
         "lane_evict",
+        "bundle_write",
+        "bundle_drop",
     } <= written
 
 
 def test_the_exempt_set_is_not_also_undone() -> None:
-    assert NOT_UNDONE_ACTION_TYPES == {"purge", "undo_merge", "lane_evict"}
+    assert NOT_UNDONE_ACTION_TYPES == {"purge", "undo_merge", "lane_evict", "bundle_drop"}
     assert not NOT_UNDONE_ACTION_TYPES & set(_UNDO_HANDLERS)
 
 
