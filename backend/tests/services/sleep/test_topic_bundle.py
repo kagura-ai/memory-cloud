@@ -24,6 +24,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import delete, func, select, update
 
+from config.constants import MAX_EMBEDDING_RETRIES
 from models.auth import Context, Workspace
 from models.memory import Memory
 from models.sleep import SleepAction, SleepReport, SleepTopicBundle, SleepTopicBundleMember
@@ -400,6 +401,61 @@ async def test_a_bundle_waiting_for_an_embedding_is_left_and_current_again_after
     assert await current_bundle_ids(world.db, [bundle_id]) == {bundle_id}
     after = await _only_bundle(world)
     assert (after.report_id, after.built_at) == (first.id, built_at)
+
+
+@pytest.mark.parametrize("retries", [MAX_EMBEDDING_RETRIES - 1, MAX_EMBEDDING_RETRIES])
+async def test_a_member_failed_for_good_falls_out_and_one_with_retries_left_waits(world, retries):
+    """N2: a member whose embedding failed with retries left keeps the bundle
+    waiting (``embedding_pending``); one whose retries are used up is not
+    waited for: the repair leaves it out and the bundle is current again."""
+    a, b, c, d = [await world.row() for _ in range(4)]
+    world.link(a, b, c, d)
+    await world.run(await world.report())
+    bundle_id = (await _only_bundle(world)).id
+    await world.db.execute(
+        update(Memory)
+        .where(Memory.id == d)
+        .values(embedding_status="failed", embedding_retry_count=retries)
+    )
+    snapshot = await stale_bundle_ids(world.db, world.user, str(world.ctx))
+    report = await world.report()
+
+    result, _ = await world.run(report, stale_at_start=snapshot)
+
+    if retries < MAX_EMBEDDING_RETRIES:
+        assert snapshot == set()
+        assert await world.actions(report) == []
+        assert await world.bundles() == {a: {a, b, c, d}}
+        assert result.details["no_action_reasons"] == {"embedding_pending": 1}
+        assert await current_bundle_ids(world.db, [bundle_id]) == set()
+    else:
+        assert snapshot == {bundle_id}
+        (action,) = await world.actions(report)
+        assert (action.action_type, action.details["mode"]) == ("bundle_write", "repair")
+        assert await world.bundles() == {a: {a, b, c}}
+        assert "embedding_pending" not in result.details["no_action_reasons"]
+        assert await current_bundle_ids(world.db, [bundle_id]) == {bundle_id}
+
+
+async def test_a_seed_failed_for_good_drops_the_bundle_while_members_wait(world):
+    """N2: a seed whose embedding failed for good is gone for good: the
+    bundle is dropped even while another member waits."""
+    a, b, c, d = [await world.row() for _ in range(4)]
+    world.link(a, b, c, d)
+    await world.run(await world.report())
+    await world.db.execute(update(Memory).where(Memory.id == d).values(embedding_status="pending"))
+    await world.db.execute(
+        update(Memory)
+        .where(Memory.id == a)
+        .values(embedding_status="failed", embedding_retry_count=MAX_EMBEDDING_RETRIES)
+    )
+    report = await world.report()
+
+    await world.run(report)
+
+    assert await world.bundles() == {}
+    (drop,) = await world.actions(report)
+    assert (drop.action_type, drop.details["cause"]) == ("bundle_drop", "seed_gone")
 
 
 async def test_a_seed_gone_for_good_drops_the_bundle_while_members_wait(world):

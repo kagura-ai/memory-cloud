@@ -21,18 +21,21 @@ Two steps, every write in the bundle tables, each bundle in a savepoint:
    longer current are rebuilt from their seed: the bundle's members that
    still pass the rule are scored against the seed from their stored vectors
    and kept while at or above the threshold, then free places go to the
-   seed's passing neighbour hits that are in no other bundle. The
-   bundle is deleted when its seed no longer passes the rule (deleted, moved
-   to another context, written by someone else, pinned, suppressed by an
-   erasure, ...), or when, every member embedded, fewer than
-   :data:`TOPIC_MIN_MEMBERS` members are left. Actions ``bundle_write`` (mode
+   seed's passing neighbour hits that are in no other bundle. The bundle is
+   deleted when its seed no longer passes the rule (deleted, moved to
+   another context, written by someone else, pinned, suppressed by an
+   erasure, its embedding failed for good, ...), or when, no member waiting
+   for an embedding, fewer than :data:`TOPIC_MIN_MEMBERS` members are left. Actions ``bundle_write`` (mode
    ``repair``) or ``bundle_drop``. Two kinds of stale bundle are left as they
    are this pass, stored and not served, and counted under a reason:
 
-   * ``embedding_pending``: the seed or a live member is not embedded
-     (``pending``, ``processing`` or ``failed``), as during a re-embed of the
-     context. The bundle is current again once the embedding ends with the
-     same text, with no rewrite; otherwise a later pass repairs it.
+   * ``embedding_pending``: the seed or a live member is not embedded yet
+     (``pending``, ``processing`` or ``failed`` with retries left), as during
+     a re-embed of the context. The bundle is current again once the
+     embedding ends with the same text, with no rewrite; otherwise a later
+     pass repairs it. A row whose embedding failed for good (``failed`` with
+     its retries used, :func:`embedding_failed_for_good`) is not waited for:
+     a member falls out of the bundle at the repair, a seed drops it.
    * ``changed_during_run``: the bundle was current when the run began
      (:func:`stale_bundle_ids`, read by the orchestrator before the first
      phase), so what made it stale is a write of this run's earlier phases (a
@@ -88,6 +91,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
+from config.constants import MAX_EMBEDDING_RETRIES
 from db.qdrant import retrieve_dense_vectors, search_memories_qdrant
 from models.memory import SOURCE_TYPE_CONNECTOR, Memory
 from models.sleep import SleepReport, SleepTopicBundle, SleepTopicBundleMember
@@ -170,16 +174,31 @@ def bundle_eligible(user_id: str, workspace_id: str, context_id: str) -> ColumnE
     )
 
 
-def waiting_for_embedding() -> ColumnElement[bool]:
-    """The enclosing query's ``SleepTopicBundle`` has a seed or member not embedded now.
+def embedding_failed_for_good(row: Any = Memory) -> ColumnElement[bool]:
+    """``row``'s embedding failed and nothing retries it on its own.
 
-    Its seed is live in the bundle's context and not suppressed (a seed gone
-    for good drops the bundle at once), and a live, unsuppressed row of the
-    bundle in that context has an ``embedding_status`` other than
-    ``success`` (``pending``, ``processing`` or ``failed``). Such a bundle is
-    not repaired or dropped: a re-embed of the whole context (content chunks
-    turned on, a model migration) would otherwise take every bundle apart.
-    It waits until the embedding ends.
+    ``failed`` with its retry budget used (``MAX_EMBEDDING_RETRIES``), the
+    embedding sweep's own rule (``embedding_index_state`` calls it
+    ``failed``; an erasure-suppressed row is excluded by the callers).
+    """
+    return and_(
+        row.embedding_status == "failed",
+        row.embedding_retry_count >= MAX_EMBEDDING_RETRIES,
+    )
+
+
+def waiting_for_embedding() -> ColumnElement[bool]:
+    """The enclosing query's ``SleepTopicBundle`` has a seed or member not embedded yet.
+
+    Its seed is live in the bundle's context, not suppressed and not failed
+    for good (such a seed drops the bundle at once), and a live, unsuppressed
+    row of the bundle in that context is not embedded but still may be
+    (``pending``, ``processing``, or ``failed`` with retries left). Such a
+    bundle is not repaired or dropped: a re-embed of the whole context
+    (content chunks turned on, a model migration) would otherwise take every
+    bundle apart. It waits until the embedding ends. A member whose embedding
+    failed for good is not waited for: the repair leaves it out, as it does
+    any member that no longer passes the rule.
     """
     seed = aliased(Memory)
     seed_live = (
@@ -189,6 +208,7 @@ def waiting_for_embedding() -> ColumnElement[bool]:
             seed.deleted_at.is_(None),
             seed.context_id == SleepTopicBundle.context_id,
             seed.embedding_suppressed_at.is_(None),
+            not_(embedding_failed_for_good(seed)),
         )
         .correlate(SleepTopicBundle)
     )
@@ -204,6 +224,7 @@ def waiting_for_embedding() -> ColumnElement[bool]:
             Memory.context_id == SleepTopicBundle.context_id,
             Memory.embedding_suppressed_at.is_(None),
             Memory.embedding_status != "success",
+            not_(embedding_failed_for_good()),
         )
         .correlate(SleepTopicBundle)
         .exists()
@@ -357,7 +378,9 @@ class TopicBundlePhase(EmbeddingSpendTracker):
         seed = (
             await self.db.execute(
                 select(Memory.id, Memory.summary).where(
-                    Memory.id == bundle.seed_memory_id, self._member_rule
+                    Memory.id == bundle.seed_memory_id,
+                    self._member_rule,
+                    not_(embedding_failed_for_good()),
                 )
             )
         ).one_or_none()
@@ -742,8 +765,8 @@ class TopicBundlePhase(EmbeddingSpendTracker):
 
         Only bundles current now (:func:`bundle_is_current`): a stale one,
         left this pass (``embedding_pending``, ``changed_during_run``) or
-        stuck (a member whose embedding stays failed), takes no row, since a
-        memory sits in one bundle only and would never reach a served one.
+        waiting for the next repair, takes no row, since a memory sits in one
+        bundle only and would never reach a served one.
         """
         if not memory_ids:
             return {}
