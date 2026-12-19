@@ -446,6 +446,87 @@ async def test_the_safety_net_puts_back_a_forgotten_pick_and_keeps_a_persons_no(
     assert {c.kwargs["memory_id"] for c in store.await_args_list} == {live}
 
 
+async def _make_shared(world: TurnWorld, ctx: UUID) -> None:
+    """The privacy transition as the five sites run it: the context leaves
+    private and ``lane_picks.withdraw`` runs in that transaction."""
+    from models.auth import Context
+    from services import lane_picks
+
+    async with world.maker() as db:
+        await db.execute(update(Context).where(Context.id == ctx).values(is_private=False))
+        await lane_picks.withdraw(db, ctx, cause=lane_picks.CAUSE_NOT_PRIVATE)
+        await db.commit()
+
+
+async def test_a_context_made_shared_while_the_judge_ran_gets_no_pick(world: TurnWorld) -> None:
+    """The transition commits during the judge call (before the pick): the
+    run reads the state again under the pick lock and writes no pick."""
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Judged during the change")
+
+    class _ChangingJudge(FakeJudge):
+        async def complete_json(self, **kw: Any) -> LLMResponse:
+            await _make_shared(world, ctx)
+            return await super().complete_json(**kw)
+
+    with _vector_store() as store:
+        report = await _run(
+            world, owner, ws, ctx, _ChangingJudge({"Judged during the change": 0.95})
+        )
+    assert await _actions(world, report.id) == []
+    assert (await _types(world, [mem]))[mem] == ("preference", 1)
+    assert (await _ledger(world, ctx))[mem] == "judged"
+    assert _blob(report)["details"]["no_action_reasons"] == {"not_private": 1}
+    assert store.await_count == 0
+
+
+async def test_a_withdrawal_waits_for_a_run_that_picked_and_takes_its_picks(
+    world: TurnWorld,
+) -> None:
+    """The transition starts after the run wrote its pick but before the run
+    committed: ``withdraw`` waits on the pick lock, then reads and takes
+    back the committed pick in its own transaction."""
+    import asyncio
+
+    from tests.integration._turn_world import backend_pid, wait_blocked
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Picked before the change")
+    judge = FakeJudge({"Picked before the change": 0.95})
+    with _vector_store():
+        async with world.maker() as run_db:
+            llm = MagicMock()
+            llm.complete_json = judge.complete_json
+            with patch("services.sleep.orchestrator.LLMService", return_value=llm):
+                await SleepOrchestrator(run_db).run(
+                    owner,
+                    str(ws),
+                    str(ctx),
+                    config=_config(),
+                    only_phases=frozenset({"lane_select"}),
+                )
+            # The run has written the pick and holds the lock, uncommitted.
+            async with world.maker() as change_db:
+                pid = await backend_pid(change_db)
+
+                async def _change() -> None:
+                    from models.auth import Context
+                    from services import lane_picks
+
+                    await change_db.execute(
+                        update(Context).where(Context.id == ctx).values(is_private=False)
+                    )
+                    await lane_picks.withdraw(change_db, ctx, cause=lane_picks.CAUSE_NOT_PRIVATE)
+                    await change_db.commit()
+
+                change = asyncio.create_task(_change())
+                await wait_blocked(world.maker, pid)
+                await run_db.commit()
+                await asyncio.wait_for(change, timeout=10)
+    assert (await _types(world, [mem]))[mem] == ("preference", 3)
+    assert (await _ledger(world, ctx))[mem] == "withdrawn"
+
+
 async def test_off_the_phase_is_not_listed(world: TurnWorld) -> None:
     owner, ws, ctx = await _setup(world, picker=False)
     await _row(world, ctx, "The user likes jazz")

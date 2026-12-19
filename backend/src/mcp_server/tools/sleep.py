@@ -921,8 +921,16 @@ async def _undo_lane_evict(
         _bump(summary, "lane_evictions_kept")
         return
     context_id = UUID(ctx.ctx_id_str)
+    # The pick lock first, so the checks below see a privacy change that
+    # committed, and one that starts later waits for this rollback's commit
+    # and withdraws the row again (``lane_picks.hold_pick_writes``).
+    if not await lane_picks.hold_pick_writes(db, context_id):
+        _bump(summary, "lane_evictions_kept")
+        return
     search_config = await db.scalar(
-        select(ContextSearchConfig).where(ContextSearchConfig.context_id == context_id)
+        select(ContextSearchConfig)
+        .where(ContextSearchConfig.context_id == context_id)
+        .execution_options(populate_existing=True)
     )
     pf = await preflight(
         db,

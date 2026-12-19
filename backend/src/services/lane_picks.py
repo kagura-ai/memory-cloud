@@ -12,6 +12,10 @@ through this module:
 * :func:`withdraw`: every Sleep-managed pick of a context goes back, in the
   transaction that makes the context stop being private (shared, public, a
   resource, a connector write target), and for the revert route;
+* :func:`hold_pick_writes` / :func:`exclude_pick_writes`: the per-context
+  lock between a write that makes a row ``fact`` (a pick, the undo of an
+  eviction) and :func:`withdraw`, so no pick commits into a context that
+  stopped being private while the Sleep run judged;
 * :func:`sleep_managed`: the one SQL predicate for "Sleep put this row in the
   lane": state ``picked``, or a yes relayed over MCP or an API credential;
 * :func:`binding_type_filters` / :func:`binding_conflict`: the binding rule
@@ -23,6 +27,7 @@ context are read from the memory row.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -36,8 +41,10 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    text,
     update,
 )
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -87,6 +94,66 @@ CAUSE_NOT_PRIVATE = "not_private"
 CAUSE_ROLLBACK = "rollback"
 CAUSE_REVERT = "revert"
 CAUSE_ERASURE = "erasure"
+
+
+# The per-context lock between a pick and a withdrawal (a transaction-level
+# advisory lock on ``lane_picks:<context id>``). A write that makes a row
+# ``fact`` holds it shared, without waiting, and then checks that the context
+# is still private with the lane on; :func:`withdraw` takes it exclusively
+# before it reads the ledger. Either the withdrawal waits for the Sleep run's
+# commit and then sees (and takes back) its picks, or the run sees the new
+# state and picks nothing. A dedicated key: the workspace row would also hold
+# every memory create of the workspace for the rest of the run.
+_PICK_LOCK_PREFIX = "lane_picks:"
+_TRY_SHARED_SQL = text("SELECT pg_try_advisory_xact_lock_shared(hashtextextended(:key, 0))")
+_EXCLUSIVE_SQL = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+# A held exclusive lock is a withdrawal about to commit: try again for a
+# moment (0.05 + 0.1 + 0.2 + 0.4 s of sleep at most) before giving up.
+PICK_LOCK_TRIES = 5
+PICK_LOCK_BACKOFF_SECONDS = 0.05
+
+
+def _pick_lock_key(context_id: UUID) -> str:
+    return f"{_PICK_LOCK_PREFIX}{context_id}"
+
+
+async def hold_pick_writes(db: AsyncSession, context_id: UUID) -> bool:
+    """Hold the context's pick lock shared until the transaction ends.
+
+    Never waits on the lock (the Sleep run holds row locks of its earlier
+    phases): it asks :data:`PICK_LOCK_TRIES` times with a short sleep in
+    between. ``False`` when a withdrawal still holds or awaits it; the caller
+    then writes no pick. After ``True`` the caller re-reads whether the
+    context is still private with the lane on (a withdrawal that committed
+    before is visible to the next statement).
+    """
+    key = _pick_lock_key(context_id)
+    delay = PICK_LOCK_BACKOFF_SECONDS
+    for attempt in range(PICK_LOCK_TRIES):
+        if (await db.execute(_TRY_SHARED_SQL, {"key": key})).scalar():
+            return True
+        if attempt + 1 < PICK_LOCK_TRIES:
+            await asyncio.sleep(delay)
+            delay *= 2
+    return False
+
+
+async def exclude_pick_writes(db: AsyncSession, context_id: UUID) -> None:
+    """Take the context's pick lock exclusively, waiting for a Sleep run that
+    holds it to commit (seconds: the rest of the run makes no model call).
+
+    Raises:
+        LockBusyError: a ``lock_timeout`` of the session ran out (409).
+    """
+    from utils.db_helpers import is_lock_not_available
+    from utils.exceptions import LockBusyError
+
+    try:
+        await db.execute(_EXCLUSIVE_SQL, {"key": _pick_lock_key(context_id)})
+    except DBAPIError as exc:
+        if is_lock_not_available(exc):
+            raise LockBusyError("Sleep is writing to this context; retry the operation") from exc
+        raise
 
 
 def sleep_managed(decision: Any = SleepLaneDecision) -> ColumnElement[bool]:
@@ -329,8 +396,8 @@ async def withdraw(
     being private to its creator, in that transaction (``cause``
     ``not_private``), and by the revert route (``user_id``: the caller's own
     memories only). Works without the deployment switch: picks made while it
-    was on must still be withdrawn. One indexed read of the ledger when it
-    holds nothing for the context.
+    was on must still be withdrawn. The pick lock and one indexed read of
+    the ledger when it holds nothing for the context.
 
     The memory rows are locked in id order first, then each row still
     ``fact`` gets its ``prior_type`` back (:func:`put_back`, with
@@ -342,7 +409,12 @@ async def withdraw(
     ``kept``) when ``include_relayed`` is false. ``writer`` /
     ``actor_user_id`` name who the revisions are by (the revert route: the
     person, writer ``api``).
+
+    Takes the context's pick lock exclusively first
+    (:func:`exclude_pick_writes`): a Sleep run that picked in this context
+    and has not committed yet is waited for, so its picks are read here.
     """
+    await exclude_pick_writes(db, context_id)
     managed = sleep_managed()
     wanted = or_(managed, SleepLaneDecision.state == STATE_ASKED)
     stmt = (

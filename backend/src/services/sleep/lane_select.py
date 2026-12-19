@@ -24,7 +24,13 @@ C. judge: one model call per :data:`LANE_BATCH` candidates, the summary and
 D. when every judge call of the run so far raised, nothing is written: the
    run grades ``failed`` and ``rollback_sleep_run`` would not take it;
 E. write: each change in a savepoint of its own, with a guarded statement that
-   repeats what it was planned on (``services.lane_picks``).
+   repeats what it was planned on (``services.lane_picks``). Before the first
+   pick the run holds the context's pick lock (``lane_picks.hold_pick_writes``)
+   and reads again that the context is still private to the run's user with
+   the lane on (:func:`still_lane_ready`): a context made shared while the
+   judge calls ran gets no pick (``not_private``), and a withdrawal that
+   starts after the lock waits for this run's commit and takes the picks
+   back (``lock_busy`` when a withdrawal holds the lock).
 
 Runs for the creator of a private context only (``not_owner``): in a private
 context nobody else reads another author's rows. A pick never changes what a
@@ -86,6 +92,9 @@ LANE_PROMPT_VERSION = 1
 # Why the phase did not run (no write).
 SKIP_NOT_OWNER = "not_owner"
 SKIP_NOT_WRITABLE = "not_writable"
+# Why the picks of a pass were not written (``no_action_reasons``).
+REASON_NOT_PRIVATE = "not_private"
+REASON_LOCK_BUSY = "lock_busy"
 
 _REASONS = frozenset(LANE_DECISION_REASONS)
 
@@ -209,7 +218,7 @@ async def preflight(
     caps = stored_lane_caps(search_config)
     pf.max_rows = caps.rows if caps.rows is not None else USER_FACTS_ROWS
     pf.max_chars = caps.chars
-    context = await db.get(Context, context_id)
+    context = await db.get(Context, context_id, populate_existing=True)
     if context is None:
         return pf
     pf.owner = context.created_by == user_id
@@ -236,6 +245,35 @@ async def preflight(
             )
         ) is True
     return pf
+
+
+async def still_lane_ready(db: AsyncSession, *, user_id: str, context_id: UUID) -> bool:
+    """Whether the context is, as committed now, live, created by ``user_id``,
+    private to them (``turn_store.is_private_target``) with the lane on.
+
+    Read again under the pick lock right before a write that makes a row
+    ``fact`` (the preflight read is minutes old by then): fresh statements,
+    and the context row overwrites any copy the session holds.
+    """
+    from models.auth import Context
+    from models.config import ContextSearchConfig
+    from services.turn_store import is_private_target
+
+    context = (
+        await db.execute(
+            select(Context)
+            .where(Context.id == context_id, Context.deleted_at.is_(None))
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if context is None or context.created_by != user_id:
+        return False
+    lane_on = await db.scalar(
+        select(ContextSearchConfig.user_facts_lane).where(
+            ContextSearchConfig.context_id == context_id
+        )
+    )
+    return lane_on is True and await is_private_target(db, context)
 
 
 async def _creator_can_write(db: AsyncSession, context: Any) -> bool:
@@ -672,12 +710,19 @@ class LaneSelectPhase(LLMSpendTracker):
             [*stored, *judged], key=lambda c: (c.decision_id is None, -c.p, str(c.memory_id))
         )
         if pf.lane_ready:
+            # Checked once, before the first pick ("" = the picks may be written).
+            gate: str | None = None
             for cand in ordered:
                 if cand.decision_id is None:
                     cand.decision_id = decision_ids.get(cand.memory_id)
                 outcome = decide(cand, picker_on=pf.picker_on, filters=pf.filters, room=room)
                 if outcome != "pick":
                     reasons[outcome] = reasons.get(outcome, 0) + 1
+                    continue
+                if gate is None:
+                    gate = await self._pick_gate(user_id, ctx_id)
+                if gate:
+                    reasons[gate] = reasons.get(gate, 0) + 1
                     continue
                 if await self._pick(cand, user_id, ctx_id, reporter, report_id, result, now):
                     room.take(cand.chars)
@@ -946,6 +991,20 @@ class LaneSelectPhase(LLMSpendTracker):
         if row.memory_live:
             await self._sync_type(row.memory_id, row.prior_type, context_id, result)
         return True
+
+    async def _pick_gate(self, user_id: str, context_id: UUID) -> str:
+        """``""`` when this pass may write picks, else the reason it may not.
+
+        Holds the context's pick lock (until the run commits), then reads the
+        context's state again: a privacy change that committed while the
+        judge calls ran is seen here, and one that starts later waits for
+        this run's commit and withdraws its picks.
+        """
+        if not await lane_picks.hold_pick_writes(self.db, context_id):
+            return REASON_LOCK_BUSY
+        if not await still_lane_ready(self.db, user_id=user_id, context_id=context_id):
+            return REASON_NOT_PRIVATE
+        return ""
 
     async def _upsert_judgements(
         self,
