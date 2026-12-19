@@ -77,7 +77,12 @@ class LaneDecisionItem(TZAwareBaseModel):
     judged_at: datetime
     judged_report_id: UUID | None = None
     judge_model: str | None = None
-    prompt_version: int | None = None
+    prompt_version: int | None = Field(
+        default=None,
+        description="The judge prompt's version; null on a judged row means the judge "
+        "call failed or gave no answer for it (p and reason carry no verdict; "
+        "judged again on a later pass)",
+    )
     applied_at: datetime | None = None
     applied_report_id: UUID | None = None
     answered_via: str | None = None

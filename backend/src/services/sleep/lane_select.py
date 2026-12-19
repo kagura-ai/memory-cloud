@@ -56,9 +56,10 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import and_, exists, false, func, or_, select, update
+from sqlalchemy import and_, case, exists, false, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from models.memory import Memory
 from models.sleep import LANE_DECISION_REASONS, SleepLaneDecision
@@ -178,17 +179,30 @@ class Preflight:
         )
 
 
+def _no_verdict(d: Any = SleepLaneDecision) -> Any:
+    """A ``judged`` ledger row with no verdict: its judge call raised or the
+    model gave no valid answer for it (``prompt_version`` NULL; a verdict
+    always stores :data:`LANE_PROMPT_VERSION`). ``p`` 0 and ``unclear`` are
+    placeholders: never picked (:func:`decide`), and fetched again after
+    every row that was never tried (:meth:`LaneSelectPhase._candidates`)."""
+    return and_(d.state == lane_picks.STATE_JUDGED, d.prompt_version.is_(None))
+
+
 def _candidate_conditions(
     user_id: str, workspace_id: UUID, context_id: UUID, mark_authors: list[str] | None
 ) -> list[Any]:
-    """The rows that need a judgement: pickable, and no ledger row that holds."""
+    """The rows that need a judgement: pickable, and no ledger row that holds
+    (a row with no verdict, :func:`_no_verdict`, does not hold)."""
     decided = exists().where(
         SleepLaneDecision.memory_id == Memory.id,
         or_(
             SleepLaneDecision.state.not_in(
                 (lane_picks.STATE_JUDGED, lane_picks.STATE_EXPIRED, lane_picks.STATE_WITHDRAWN)
             ),
-            SleepLaneDecision.text_digest == Memory.embedded_text_digest,
+            and_(
+                SleepLaneDecision.text_digest == Memory.embedded_text_digest,
+                ~_no_verdict(),
+            ),
         ),
     )
     conditions = [
@@ -768,6 +782,10 @@ class LaneSelectPhase(LLMSpendTracker):
 
         # C. Judge.
         judged: list[Candidate] = []
+        # Tried with no verdict (the call raised, or no valid answer for the
+        # row): stored as such, so the next pass fetches the untried rows
+        # first and a batch that always fails cannot starve them.
+        unanswered: list[Candidate] = []
         for start in range(0, len(candidates), LANE_BATCH):
             batch = candidates[start : start + LANE_BATCH]
             if not budget.can_afford(llm_calls=1):
@@ -777,11 +795,13 @@ class LaneSelectPhase(LLMSpendTracker):
             verdicts = await self._judge(batch, user_id, context_id, workspace_id, budget, config)
             if self._llm_failures > failures_before:
                 reasons["judge_failed"] = reasons.get("judge_failed", 0) + len(batch)
+                unanswered.extend(batch)
                 continue
             for cand in batch:
                 verdict = verdicts.get(cand.memory_id)
                 if verdict is None:
                     reasons["no_answer"] = reasons.get("no_answer", 0) + 1
+                    unanswered.append(cand)
                     continue
                 cand.p, cand.reason = verdict
                 judged.append(cand)
@@ -835,6 +855,11 @@ class LaneSelectPhase(LLMSpendTracker):
         gone: set[UUID] = set()
         decision_ids = await self._upsert_judgements(
             judged, ws_id, ctx_id, config, report_id, now, reasons, gone
+        )
+        # Counted once already (``judge_failed`` / ``no_answer``): a row gone
+        # since is not counted again.
+        await self._upsert_judgements(
+            unanswered, ws_id, ctx_id, config, report_id, now, {}, set(), verdict=False
         )
         counts["judged"] = len(judged)
         if pf.lane_ready:
@@ -1043,6 +1068,12 @@ class LaneSelectPhase(LLMSpendTracker):
     ) -> list[Candidate]:
         if limit <= 0:
             return []
+        # A row tried before with no verdict (same text) comes after every
+        # untried one, the longest-untried first: a batch whose judge call
+        # always fails cannot keep the head of the queue run after run.
+        # Aliased: the candidate conditions' EXISTS reads the ledger too.
+        tried_row = aliased(SleepLaneDecision)
+        tried = and_(_no_verdict(tried_row), tried_row.text_digest == Memory.embedded_text_digest)
         rows = await self.db.execute(
             select(
                 Memory.id,
@@ -1052,8 +1083,11 @@ class LaneSelectPhase(LLMSpendTracker):
                 func.length(func.coalesce(Memory.summary, "")).label("summary_len"),
                 func.length(func.coalesce(Memory.content, "")).label("content_len"),
             )
+            .outerjoin(tried_row, tried_row.memory_id == Memory.id)
             .where(*_candidate_conditions(user_id, workspace_id, context_id, mark_authors))
             .order_by(
+                case((tried, 1), else_=0),
+                case((tried, tried_row.judged_at)).asc().nulls_first(),
                 (Memory.access_count + Memory.reference_count).desc(),
                 Memory.created_at.asc(),
                 Memory.id.asc(),
@@ -1254,8 +1288,14 @@ class LaneSelectPhase(LLMSpendTracker):
         now: datetime,
         reasons: dict[str, int],
         gone: set[UUID],
+        *,
+        verdict: bool = True,
     ) -> dict[UUID, UUID]:
         """One ledger row per judged memory, whatever the outcome.
+
+        ``verdict=False``: the rows were tried with no verdict (the call
+        raised or gave no valid answer for them): ``judged`` with ``p`` 0,
+        ``unclear`` and no model or prompt version (:func:`_no_verdict`).
 
         A memory (or the context) hard-deleted while the judge calls ran
         makes its INSERT fail on the foreign key: that savepoint is rolled
@@ -1271,12 +1311,12 @@ class LaneSelectPhase(LLMSpendTracker):
         for cand in judged:
             values = {
                 "text_digest": cand.digest,
-                "p": cand.p,
-                "reason": cand.reason,
+                "p": cand.p if verdict else 0.0,
+                "reason": cand.reason if verdict else "unclear",
                 "judged_at": now,
                 "judged_report_id": report_id,
-                "judge_model": (config.sleep_llm_model or None),
-                "prompt_version": LANE_PROMPT_VERSION,
+                "judge_model": (config.sleep_llm_model or None) if verdict else None,
+                "prompt_version": LANE_PROMPT_VERSION if verdict else None,
                 "state": lane_picks.STATE_JUDGED,
                 "prior_type": None,
                 "applied_at": None,

@@ -2630,3 +2630,45 @@ async def test_a_pick_drops_its_related_index_rows_for_a_later_rebuild(
         source, target = await db.get(Memory, picked), await db.get(Memory, other)
         assert source is not None and target is not None
         assert current(row, source, target)
+
+
+async def test_a_batch_whose_judge_call_fails_does_not_block_the_next_batch(
+    world: TurnWorld,
+) -> None:
+    """Round 5 L2: the most used rows' batch always fails. Its rows are
+    stored as tried without a verdict, so the next pass (one call) judges the
+    untried rows instead of the same failing batch."""
+    owner, ws, ctx = await _setup(world)
+    poison = [await _row(world, ctx, f"Poison row {i}", access_count=50) for i in range(10)]
+    first = [await _row(world, ctx, f"First plain row {i}", access_count=20) for i in range(10)]
+    later = [await _row(world, ctx, f"Later plain row {i}", access_count=0) for i in range(10)]
+
+    class _PoisonJudge(FakeJudge):
+        async def complete_json(self, *, prompt: str, system_prompt: str, **kw: Any) -> Any:
+            if "Poison row" in prompt:
+                self.prompts.append(prompt)
+                raise RuntimeError("this batch always fails")
+            return await super().complete_json(prompt=prompt, system_prompt=system_prompt, **kw)
+
+    with _vector_store():
+        await _run(world, owner, ws, ctx, _PoisonJudge({}), calls=2)
+    async with world.maker() as db:
+        rows = {
+            r.memory_id: (r.state, r.prompt_version, r.judge_model)
+            for r in (
+                await db.execute(
+                    select(SleepLaneDecision).where(SleepLaneDecision.context_id == ctx)
+                )
+            ).scalars()
+        }
+    assert {rows[m] for m in poison} == {("judged", None, None)}
+    assert {rows[m][:2] for m in first} == {("judged", 1)}
+    assert not set(later) & set(rows)
+
+    judge = _PoisonJudge({})
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, judge, calls=1)
+    assert report.status == "completed", report.error_message
+    assert len(judge.prompts) == 1 and "Poison row" not in judge.prompts[0]
+    ledger = await _ledger(world, ctx)
+    assert all(ledger.get(m) == "judged" for m in later)
