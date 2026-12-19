@@ -2068,6 +2068,25 @@ class PasswordLoginDisabledError(MemoryCloudException):
         super().__init__(message, status_code=403, error_code="AUTH-312")
 
 
+class TurnstileVerificationError(MemoryCloudException):
+    """The request carried no Turnstile token siteverify accepts (403, #3243).
+
+    Only with ``TURNSTILE_SITE_KEY`` and ``TURNSTILE_SECRET_KEY`` set: password
+    sign-in, the password reset request and the email sign-up request answer
+    this for a missing, rejected, expired or already used token, a token solved
+    for another form or hostname, and when siteverify cannot be reached. The
+    form shows the widget again; a token is single-use.
+    """
+
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "info"
+
+    def __init__(
+        self,
+        message: str = "The verification could not be confirmed. Please try again",
+    ) -> None:
+        super().__init__(message, status_code=403, error_code="AUTH-314")
+
+
 class SignInAgainRequiredError(MemoryCloudException):
     """The session must be opened again with the second step (401, #3162).
 
