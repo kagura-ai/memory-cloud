@@ -118,6 +118,11 @@ def parse_since_value(
         ) from e
 
 
+def is_duration(raw: Any) -> bool:
+    """Whether ``raw`` is the ``"<N>d"`` form :func:`parse_since_value` accepts."""
+    return isinstance(raw, str) and _RELATIVE.match(raw.strip()) is not None
+
+
 def parse_since(raw: Any) -> datetime:
     """``since``: ISO 8601 (naive = UTC), ``"<N>d"`` (0-999 days back), or absent → 7 days back.
 

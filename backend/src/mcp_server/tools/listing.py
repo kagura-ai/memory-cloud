@@ -8,6 +8,7 @@ or writes (no Hebbian side effect). The SQL lives in ``services.memory_listing``
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -27,7 +28,7 @@ from mcp_server.tools._helpers import (
     execute_with_timeout,
     lane_row,
 )
-from mcp_server.tools.bootstrap import SINCE_FORMS, parse_since_value
+from mcp_server.tools.bootstrap import SINCE_FORMS, is_duration, parse_since_value
 from services.memory_access_event_writer import emit_read_success
 from services.memory_listing import (
     CHANGE_CURSOR_RESERVE,
@@ -41,6 +42,7 @@ from services.memory_listing import (
     changes_in_session,
     changes_since,
     compile_memory_filters,
+    decode_change_cursor,
     encode_change_cursor,
     list_memories,
     names_turn_type,
@@ -82,9 +84,11 @@ def _memory_item(m: Any, *, include_details: bool) -> dict[str, Any]:
     return item
 
 
-# #3246: the valid values a since / until error shows in its example.
+# #3246: the valid values a since / until error shows in its example. "0d"
+# (now) is later than every accepted since but "0d", so the until example still
+# works when it is pasted back beside the caller's since.
 _SINCE_EXAMPLE = "7d"
-_UNTIL_EXAMPLE = "1d"
+_UNTIL_EXAMPLE = "0d"
 
 # list's offset cursor is shorter than the change log's keyset token; one reserve serves both.
 CURSOR_RESERVE = CHANGE_CURSOR_RESERVE
@@ -252,6 +256,26 @@ def _parse_kinds(kinds_arg: Any, *, session: bool) -> tuple[str, ...] | list[Tex
     return picked
 
 
+def _keep_first_page_since(since: datetime, cursor: str) -> datetime:
+    """A duration ``since`` on a follow-up page, no later than the cursor (#3246).
+
+    ``since="7d"`` is resolved again on every call, so on page 2 it is later
+    than on page 1; the cursor holds the position only (``at``, kind, id), not
+    the window. Rows after the cursor but before the new ``since`` would be on
+    no page. The lower bound is therefore the earlier of the two: the keyset
+    predicate already excludes every row up to the cursor, so this returns
+    what page 1's window still held. A malformed cursor is left to the lane,
+    which refuses it as before. ISO ``since`` values never come here.
+    """
+    try:
+        at, _kind, _id = decode_change_cursor(cursor)
+    except ValueError:
+        return since
+    if at.tzinfo is not None:  # a forged token; stored change times are naive UTC
+        return since
+    return min(since, at)
+
+
 async def handle_changes_since(
     args: dict[str, Any], user_id: str, workspace_id: UUID | None
 ) -> list[TextContent]:
@@ -323,6 +347,8 @@ async def handle_changes_since(
         max_chars = parse_max_chars(args.get("max_chars"))
     except BudgetArgumentError as e:
         return _error_response("validation_error", e.message, received=e.received)
+    if cursor and is_duration(args["since"]):
+        since_naive = _keep_first_page_since(since_naive, cursor)
     start = time.time()
     async for db in get_db():
         context_id: UUID | None = None

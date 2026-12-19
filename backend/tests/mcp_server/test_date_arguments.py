@@ -28,7 +28,7 @@ from mcp_server.tools.bootstrap import SINCE_FORMS, handle_bootstrap, parse_sinc
 from mcp_server.tools.listing import handle_changes_since, handle_list
 from mcp_server.tools.memory import handle_recall
 from mcp_server.tools.session_rollback import handle_rollback_session
-from services.memory_listing import compile_memory_filters
+from services.memory_listing import Change, compile_memory_filters, encode_change_cursor
 from utils.datetime import DateArgumentError, parse_datetime_filter, utcnow
 from utils.event_dates import parse_event_bound
 from utils.observed_at import parse_observed_bound
@@ -47,8 +47,11 @@ async def _err(handler, args: dict) -> dict:
     return json.loads(block.text)
 
 
-async def _changes_call(args: dict) -> tuple[dict, AsyncMock]:
-    """``changes_since`` with the database mocked; returns the reply and the lane."""
+async def _changes_call(args: dict, now: datetime | None = None) -> tuple[dict, AsyncMock]:
+    """``changes_since`` with the database mocked; returns the reply and the lane.
+
+    ``now``: the handler's clock reading (default: the real clock).
+    """
     from mcp_server.tools import listing
     from services.memory_listing import ChangePage
 
@@ -65,6 +68,7 @@ async def _changes_call(args: dict) -> tuple[dict, AsyncMock]:
         patch.object(listing, "_context_response_fields", lambda _c: {}),
         patch.object(listing, "_log_tool_usage", AsyncMock()),
         patch.object(listing, "changes_since", lane),
+        patch.object(listing, "utcnow", (lambda: now) if now is not None else utcnow),
     ):
         (block,) = await handle_changes_since({"context_id": CTX, **args}, "caller", None)
     return json.loads(block.text), lane
@@ -169,7 +173,7 @@ async def test_changes_since_refuses_other_forms_with_an_example(name, value):
     assert SINCE_FORMS in payload["message"]
     assert payload["argument"] == name
     # A fixed valid call: the refused value is never echoed into it.
-    valid = "7d" if name == "since" else "1d"
+    valid = "7d" if name == "since" else "0d"
     assert payload["example"] == f'changes_since(..., {name}="{valid}")'
 
 
@@ -189,7 +193,7 @@ async def test_changes_since_refuses_a_non_string_until(value):
     assert payload["error"] == "validation_error"
     assert SINCE_FORMS in payload["message"]
     assert payload["argument"] == "until"
-    assert payload["example"] == 'changes_since(..., until="1d")'
+    assert payload["example"] == 'changes_since(..., until="0d")'
 
 
 @pytest.mark.asyncio
@@ -393,6 +397,57 @@ async def test_recall_date_filter_error_carries_argument_and_example(key):
 def test_argument_example_follows_context_id_required(tool, argument, value, expected):
     # context_id_required: f'{tool_name}(..., context_id="<uuid-from-list_contexts>")'
     assert argument_example(tool, argument, value) == expected
+
+
+# ------------------------------------------------- paging with a duration
+
+
+T0 = datetime(2026, 10, 10, 12, 0, 0)
+
+
+def _cursor_at(at: datetime) -> str:
+    return encode_change_cursor(
+        Change(memory_id=uuid.uuid4(), kind="updated", at=at, summary="s", superseded_by=None)
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_duration_since_never_moves_past_the_cursor():
+    """Page 2 of since="7d", sent later, still returns the rows page 1's window held.
+
+    Page 1 at T0 covers [T0-7d, …) and stops at a row one minute after T0-7d.
+    Page 2, ten minutes later, re-resolves "7d" to T0-7d+10min; without the
+    floor the rows between the cursor and that instant would be on no page.
+    """
+    cursor_at = T0 - timedelta(days=7) + timedelta(minutes=1)
+    later = T0 + timedelta(minutes=10)
+    payload, lane = await _changes_call({"since": "7d", "cursor": _cursor_at(cursor_at)}, now=later)
+    assert payload["status"] == "success"
+    assert lane.await_args.kwargs["since"] == cursor_at
+    assert lane.await_args.kwargs["cursor"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_later_than_a_duration_since_leaves_it():
+    cursor_at = T0 - timedelta(days=1)
+    _payload, lane = await _changes_call({"since": "7d", "cursor": _cursor_at(cursor_at)}, now=T0)
+    assert lane.await_args.kwargs["since"] == T0 - timedelta(days=7)
+
+
+@pytest.mark.asyncio
+async def test_an_iso_since_is_never_lowered_by_a_cursor():
+    """ISO behaviour is unchanged, even for a cursor older than the window."""
+    _payload, lane = await _changes_call(
+        {"since": "2026-10-01T00:00:00Z", "cursor": _cursor_at(datetime(2020, 1, 1))}, now=T0
+    )
+    assert lane.await_args.kwargs["since"] == datetime(2026, 10, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_cursor_reaches_the_lane_unchanged():
+    _payload, lane = await _changes_call({"since": "7d", "cursor": "not-a-cursor"}, now=T0)
+    assert lane.await_args.kwargs["since"] == T0 - timedelta(days=7)
+    assert lane.await_args.kwargs["cursor"] == "not-a-cursor"
 
 
 # ------------------------------------------------- out of the datetime range
