@@ -8056,7 +8056,10 @@ class MemoryService:
                 Sleep built (``topic_bundles``) when the deployment and the
                 context turn the experimental job on
                 (:mod:`services.topic_bundles`). Only the MCP recall tool and
-                the REST recall route pass True, the two callers of the lane.
+                the REST recall route pass True, the two callers of the lane,
+                and each only for the person's own credential (never an
+                agent-bound, delegated or connector key, which
+                ``bundle_applies`` refuses as well).
 
         Returns:
             RecallResponse with search results

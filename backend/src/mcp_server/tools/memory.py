@@ -13,6 +13,7 @@ from uuid import UUID
 
 from mcp.types import TextContent
 
+from mcp_server.auth import get_mcp_notice_eligible
 from mcp_server.tools._constants import (
     REFERENCE_DEFAULT_MAX_CHARS,
     REFERENCE_MAX_CHARS_LIMIT,
@@ -1999,8 +2000,11 @@ async def handle_recall(
                     learning=learning,
                     # #3014: the context's user facts lane, where it is on.
                     user_facts_lane=True,
-                    # #3245: one Sleep topic bundle, where it is on.
-                    topic_bundles=True,
+                    # #3245: one Sleep topic bundle, where it is on, and only
+                    # for the person's own credential (not an agent-bound,
+                    # delegated or connector key): it shows their memories
+                    # beyond the page.
+                    topic_bundles=get_mcp_notice_eligible(),
                     # #3022: the reply below is fitted to max_chars; the
                     # delivery stamp follows what it carries, not the page.
                     stamp_delivery=False,

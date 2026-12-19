@@ -14,8 +14,9 @@ summaries; delivery with the lane off; one pooled connection at a time;
 each cause that stops delivery (edit, forget, hard delete, supersession,
 a member's change of author, erasure suppression), a Sleep retype that does
 not, and a real creator transfer (served to the new creator); the author
-rule, the caller's own bundle behind another member's higher-ranked one, a
-binding denial and every skipped request shape; the failure
+rule, the person's own credential on the REST route, the MCP tool and the
+service (agent-bound, delegated and connector keys get none), the caller's
+own bundle behind another member's higher-ranked one, a binding denial and every skipped request shape; the failure
 contract; the 2,000-character cut; the MCP fit and minimal verbosity; no
 count, access counter or delivery stamp moves; rollback per mode through
 ``rollback_sleep_run``'s handler table; the list route's own-credential
@@ -28,7 +29,8 @@ Not executed in the local unit run — needs the DB container.
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack
+import json
+from contextlib import ExitStack, contextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
@@ -159,6 +161,66 @@ async def _recall(
             user_facts_lane=True,
             topic_bundles=opt_in,
         )
+
+
+@contextmanager
+def _credential(kind: str, scope: Any = None):
+    """The request's credential flags as the REST and MCP auth seams set them.
+
+    ``own``: a session, an OAuth token or the person's own key (MCP notice
+    eligible); ``agent``: an agent-bound key; ``delegated``: a key someone
+    else issued for the holder; ``connector``: a connector's shared key.
+    """
+    from auth.agent_scope import set_agent_scope
+    from auth.credential_delegation import set_credential_connector, set_credential_delegated
+    from mcp_server.auth import get_mcp_notice_eligible, set_mcp_notice_eligible
+
+    eligible = get_mcp_notice_eligible()
+    set_agent_scope(scope if kind == "agent" else None)
+    set_credential_delegated(kind == "delegated")
+    set_credential_connector(kind == "connector")
+    set_mcp_notice_eligible(kind == "own")
+    try:
+        yield
+    finally:
+        set_agent_scope(None)
+        set_mcp_notice_eligible(eligible)
+
+
+async def _bound_agent(db, owner: str, ws, ctx) -> Any:
+    """An agent of the owner's, bound to read ``ctx``, as its key's scope."""
+    from auth.agent_scope import AgentScope
+    from models.agent import Agent, AgentContextBinding
+
+    agent = Agent(
+        id=uuid4(),
+        workspace_id=ws.id,
+        name=f"agent-{uuid4().hex[:6]}",
+        owner_user_id=owner,
+        status="active",
+        enforcement_mode="enforce",
+    )
+    db.add(agent)
+    await db.flush()
+    db.add(
+        AgentContextBinding(
+            id=uuid4(),
+            agent_id=agent.id,
+            context_id=ctx.id,
+            created_by=owner,
+            can_read=True,
+            write_policy="deny",
+        )
+    )
+    await db.commit()
+    return AgentScope(agent_id=agent.id, enforcement_mode="enforce", workspace_id=ws.id)
+
+
+def _get_db(db):
+    async def get_db():
+        yield db
+
+    return get_db
 
 
 # ------------------------------------------------------------- all off
@@ -478,6 +540,93 @@ async def test_another_members_higher_ranked_bundle_does_not_hide_the_callers(db
     (bundle,) = response.topic_bundles
     assert bundle.bundle_id == str(own_bundle)
     assert {item.memory_id for item in bundle.items} == {str(m) for m in mine}
+
+
+_CREDENTIALS = ["own", "agent", "delegated", "connector"]
+
+
+async def _bundled_scope(db) -> tuple[str, Any, Any, list[UUID]]:
+    owner, ws, ctx = await _scope(db, lane=False)
+    rows = await _three(db, owner, ws, ctx)
+    await _bundle(db, ws, ctx, rows[0], rows[1:])
+    await _bundles_on(db, ctx.id)
+    return owner, ws, ctx, rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", _CREDENTIALS)
+async def test_the_rest_recall_serves_a_bundle_to_the_persons_own_credential_only(
+    db_session, jobs_on, kind
+):
+    """The REST route opts in with ``own_credential()``: an agent-bound,
+    delegated or connector key gets the page without ``topic_bundles``, as
+    ``GET /contexts/{id}/topic-bundles`` refuses it."""
+    from api.routes.memory import recall as recall_route
+
+    owner, ws, ctx, rows = await _bundled_scope(db_session)
+    scope = await _bound_agent(db_session, owner, ws, ctx) if kind == "agent" else None
+
+    with _credential(kind, scope), _patched(_Search(main=[rows[0]], lane=[])):
+        response = await recall_route(
+            request=RecallRequest(
+                query="what is the trip plan", filters={"context_id": str(ctx.id)}
+            ),
+            user={"user_id": owner, "current_workspace_id": ws.id},
+            memory_service=MemoryService(db_session),
+            db=db_session,
+        )
+
+    assert [r.memory_id for r in response.results] == [rows[0]]
+    if kind == "own":
+        assert response.topic_bundles is not None
+    else:
+        assert response.topic_bundles is None
+        assert "topic_bundles" not in response.model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", _CREDENTIALS)
+async def test_the_mcp_recall_serves_a_bundle_to_the_persons_own_credential_only(
+    db_session, jobs_on, kind
+):
+    """The MCP tool opts in with ``get_mcp_notice_eligible()``: the reply to
+    an agent-bound, delegated or connector key carries no ``topic_bundles``."""
+    from mcp_server.tools.memory import handle_recall
+
+    owner, ws, ctx, rows = await _bundled_scope(db_session)
+    scope = await _bound_agent(db_session, owner, ws, ctx) if kind == "agent" else None
+
+    with (
+        _credential(kind, scope),
+        _patched(_Search(main=[rows[0]], lane=[])),
+        patch("db.base.get_db", _get_db(db_session)),
+        patch("mcp_server.tools.memory._log_tool_usage", AsyncMock()),
+    ):
+        (block,) = await handle_recall(
+            {"query": "what is the trip plan", "context_id": str(ctx.id), "k": 5}, owner, ws.id
+        )
+    reply = json.loads(block.text)
+
+    assert [r["memory_id"] for r in reply["results"]] == [str(rows[0])]
+    assert ("topic_bundles" in reply) is (kind == "own")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["agent", "delegated", "connector"])
+async def test_a_caller_that_opts_in_for_another_credential_still_gets_none(
+    db_session, jobs_on, kind
+):
+    """``bundle_applies`` checks the credential itself, so a caller that opts
+    in under an agent-bound, delegated or connector key reads no bundle."""
+    owner, ws, ctx, rows = await _bundled_scope(db_session)
+    scope = await _bound_agent(db_session, owner, ws, ctx) if kind == "agent" else None
+
+    with _credential(kind, scope), patch("services.topic_bundles._find", AsyncMock()) as find:
+        response = await _recall(db_session, owner, ws, ctx, _Search(main=[rows[0]], lane=[]))
+
+    assert [r.memory_id for r in response.results] == [rows[0]]
+    find.assert_not_awaited()
+    assert response.topic_bundles is None
 
 
 @pytest.mark.asyncio

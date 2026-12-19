@@ -3,7 +3,7 @@
 ``_recall_reply`` holds a long lane's tail to a quarter of ``max_chars``
 whatever the bundle does, so the bundle is left out only when the reply with
 that lane does not fit, and before any results row gives up its content.
-No database.
+The tool asks for a bundle only for the person's own credential. No database.
 """
 
 from __future__ import annotations
@@ -11,6 +11,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
+
+import pytest
 
 from mcp_server.tools.memory import _recall_reply
 from models.schemas import MemoryResponse, RecallResponse, TopicBundle
@@ -94,3 +96,21 @@ def test_the_bundle_still_goes_before_a_result_gives_up_content():
 
     assert "topic_bundles" not in tight
     assert tight == plain
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("eligible", [True, False])
+async def test_the_tool_opts_in_only_for_the_persons_own_credential(eligible):
+    """#3245: ``get_mcp_notice_eligible()`` is false for an agent-bound,
+    delegated or connector key, so the tool does not ask for a bundle then."""
+    from mcp_server.auth import get_mcp_notice_eligible, set_mcp_notice_eligible
+    from tests.mcp_server.test_recall_delivery_stamp import _run
+
+    before = get_mcp_notice_eligible()
+    set_mcp_notice_eligible(eligible)
+    try:
+        _, service = await _run({}, RecallResponse(results=[_row("s", "c")]))
+    finally:
+        set_mcp_notice_eligible(before)
+
+    assert service.recall.await_args.kwargs["topic_bundles"] is eligible

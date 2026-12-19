@@ -23,7 +23,8 @@ what reads them:
   id, type and the head of their current summary, at most
   :data:`TOPIC_BUNDLE_MAX_CHARS` characters (the oldest items go first).
 * :func:`attach_topic_bundle`: one bundle for a recall, where the context's
-  ``sleep_topic_bundles`` switch and the deployment switch are on.
+  ``sleep_topic_bundles`` switch and the deployment switch are on, and only
+  for the person's own credential (:func:`bundle_applies`).
 * :func:`list_bundles` / :func:`bundle_stats`: the bundles of one author in
   a context, for ``GET /contexts/{id}/topic-bundles`` and get_context_info.
   The listing shows every member that is still live there (no character
@@ -317,12 +318,29 @@ def bundle_applies(
 
     Read from what the recall already holds (no statement): the deployment
     switch, the context's ``sleep_topic_bundles`` (``timeline`` or ``qa``),
-    a single-context recall in relevance order with no selection plan and no
-    filter (the REST route's ``context_id`` aside), not degraded, with rows.
+    the person's own credential, a single-context recall in relevance order
+    with no selection plan and no filter (the REST route's ``context_id``
+    aside), not degraded, with rows.
+
+    A bundle shows summaries of up to 12 of its author's memories, rows the
+    query did not match and superseded rows a recall hides among them, so it
+    is for its author only: an agent-bound, delegated or connector
+    credential gets none (``sleep_jobs_policy.own_credential``), as ``GET
+    /contexts/{id}/topic-bundles`` refuses it. The callers opt in only for
+    the person's own credential too (the REST route with
+    ``own_credential()``, the MCP tool with ``get_mcp_notice_eligible()``);
+    this check holds for any other caller that opts in.
     """
-    from services.sleep_jobs_policy import SLEEP_TOPIC_BUNDLES, jobs_enabled, stored_switch
+    from services.sleep_jobs_policy import (
+        SLEEP_TOPIC_BUNDLES,
+        jobs_enabled,
+        own_credential,
+        stored_switch,
+    )
 
     if not jobs_enabled() or search_config is None:
+        return False
+    if not own_credential():
         return False
     if stored_switch(search_config, SLEEP_TOPIC_BUNDLES) == "off":
         return False

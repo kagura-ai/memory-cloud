@@ -645,13 +645,15 @@ def test_budget_limited_phases_reads_the_nested_blob():
 
 def test_only_the_mcp_tool_and_the_rest_route_opt_into_bundles():
     """The two callers of the lane, and no other ``.recall(...)``, pass
-    ``topic_bundles=True`` (bootstrap, share-key reads and forget(query=)
-    never get a bundle)."""
+    ``topic_bundles`` (bootstrap, share-key reads and forget(query=) never get
+    a bundle), and each opts in only for the person's own credential: the
+    REST route with ``own_credential()``, the MCP tool with
+    ``get_mcp_notice_eligible()`` (never a constant ``True``)."""
     import ast
     from pathlib import Path
 
     src = Path(__file__).resolve().parents[3] / "src"
-    found: set[str] = set()
+    found: dict[str, str] = {}
     for path in src.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             if (
@@ -661,6 +663,8 @@ def test_only_the_mcp_tool_and_the_rest_route_opt_into_bundles():
             ):
                 for kw in node.keywords:
                     if kw.arg == "topic_bundles":
-                        assert isinstance(kw.value, ast.Constant) and kw.value.value is True
-                        found.add(str(path.relative_to(src)))
-    assert found == {"mcp_server/tools/memory.py", "api/routes/memory.py"}
+                        found[str(path.relative_to(src))] = ast.unparse(kw.value)
+    assert found == {
+        "mcp_server/tools/memory.py": "get_mcp_notice_eligible()",
+        "api/routes/memory.py": "own_credential()",
+    }
