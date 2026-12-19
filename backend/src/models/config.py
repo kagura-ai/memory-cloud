@@ -19,6 +19,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    SmallInteger,
     String,
     text,
 )
@@ -91,6 +92,11 @@ class ContextSearchConfig(Base):
         user_facts_lane: Whether recall adds the user facts lane (Issue #3014)
         user_fact_mark: The context's user-fact mark setting, 'auto' (default)
             or 'off' (Issue #3095)
+        user_facts_lane_rows: Rows the user facts lane returns, 1-20; NULL is
+            the released 2 (Issue #3245)
+        user_facts_lane_chars: Characters of memory text (summary plus
+            shipped content) the lane returns, 500-20000; NULL is no lane cap
+            (Issue #3245)
         created_at: Creation timestamp
         updated_at: Last update timestamp
     """
@@ -224,6 +230,13 @@ class ContextSearchConfig(Base):
         String(20), nullable=False, server_default="auto", default="auto"
     )
 
+    # Issue #3245: the caps on what the user facts lane returns per recall.
+    # NULL keeps the lane as released (2 rows, no character cap). Changing
+    # either takes the context owner (permission_service.gate_lane_settings_change);
+    # a search-config reset keeps them.
+    user_facts_lane_rows: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    user_facts_lane_chars: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
     # Issue #2098: when the embedding route last changed through the migration
     # (services.embedding_migration_service.switch_context_embedding: --switch,
     # --run, --rollback-to). --rollback-to re-queues from it; updated_at moves on
@@ -273,6 +286,16 @@ class ContextSearchConfig(Base):
         CheckConstraint(
             "user_fact_mark IN ('auto', 'off')",
             name="user_fact_mark_check",
+        ),
+        CheckConstraint(
+            "user_facts_lane_rows IS NULL OR "
+            "(user_facts_lane_rows >= 1 AND user_facts_lane_rows <= 20)",
+            name="user_facts_lane_rows_range",
+        ),
+        CheckConstraint(
+            "user_facts_lane_chars IS NULL OR "
+            "(user_facts_lane_chars >= 500 AND user_facts_lane_chars <= 20000)",
+            name="user_facts_lane_chars_range",
         ),
         # Issue #2107: the reconciler reads only the contexts with a gap.
         Index(

@@ -9,6 +9,15 @@ more search over the context's ``fact`` memories with a fixed query and returns
 up to :data:`USER_FACTS_ROWS` of them, those not already in ``results``, under
 ``user_facts``.
 
+#3245: two per-context caps bound what the lane returns. ``user_facts_lane_rows``
+(1-20) replaces :data:`USER_FACTS_ROWS` as the number of rows; with
+``user_facts_lane_chars`` (500-20000) rows are taken in rank order while their
+summary plus the content they ship fits, a row that would pass the cap ships
+without its content when its summary still fits, and otherwise the list stops
+there (:func:`fit_lane_chars`). Both NULL is the lane as released. The recall
+passes them from the search config it loaded at its start
+(:func:`stored_lane_caps`), as it passes ``context_mark_off``.
+
 #3068: where the deployment enables the server-side mark
 (``services.user_fact_mark``: ``USER_FACT_MARK_MODE=llm`` on the Qdrant
 store), the search also reads the rows the server judged to state something
@@ -64,7 +73,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID
 
 from db.base import isolated_session
@@ -107,6 +116,59 @@ _ACCESS_FILTER_KEYS = ("trust_tier", "source_type", "source_uri_prefix")
 # a new worker embeds the query once (a hit in the embedding service's shared
 # cache when another worker already did).
 _QUERY_VECTORS: dict[tuple[str, str, int], list[float]] = {}
+
+
+class LaneCaps(NamedTuple):
+    """A context's stored lane caps (#3245); ``None`` where no cap is set."""
+
+    rows: int | None
+    chars: int | None
+
+
+def stored_lane_caps(config: object) -> LaneCaps:
+    """The lane caps stored on a search config (#3245).
+
+    A value counts only when it is an ``int`` (``bool`` excluded): no row
+    (``None``), a NULL column, an object without the attribute and a
+    ``MagicMock`` config all read as no cap, so the lane stays as released.
+    """
+
+    def cap(name: str) -> int | None:
+        value = getattr(config, name, None) if config is not None else None
+        return value if type(value) is int else None
+
+    return LaneCaps(rows=cap("user_facts_lane_rows"), chars=cap("user_facts_lane_chars"))
+
+
+def fit_lane_chars(rows: list[MemoryResponse], chars: int | None) -> list[MemoryResponse]:
+    """The lane's rows within ``chars`` characters of memory text (#3245).
+
+    Rows are taken in rank order while ``len(summary) + len(content)`` (the
+    content the row ships) fits. A row that would pass the cap ships without
+    its content when its summary still fits; otherwise the list stops there.
+    ``chars`` of ``None`` returns ``rows`` as they are.
+    """
+    if chars is None:
+        return rows
+    kept: list[MemoryResponse] = []
+    used = 0
+    for row in rows:
+        summary = len(row.summary or "")
+        cost = summary + len(row.content or "")
+        if used + cost <= chars:
+            kept.append(row)
+            used += cost
+            continue
+        if row.content is not None and used + summary <= chars:
+            kept.append(
+                row.model_copy(
+                    update={"content": None, "content_truncated": None, "content_next_offset": None}
+                )
+            )
+            used += summary
+            continue
+        break
+    return kept
 
 
 def lane_applies(
@@ -175,8 +237,10 @@ def row_in_lane(memory: Any, *, mark_authors: list[str] | None) -> bool:
     return memory.user_id in mark_authors and mark_counts(memory)
 
 
-def pool_size(*, main_facts: int, page_rows: int, mark_active: bool) -> int:
-    """How many hits the lane fetches.
+def pool_size(
+    *, main_facts: int, page_rows: int, mark_active: bool, rows: int = USER_FACTS_ROWS
+) -> int:
+    """How many hits the lane fetches for ``rows`` rows (#3245: the context's cap).
 
     Rows of the page may come back here too, so the lane fetches past them
     and past the hits that never become rows. With the marked arm any page
@@ -184,7 +248,7 @@ def pool_size(*, main_facts: int, page_rows: int, mark_active: bool) -> int:
     the page rows are counted, up to :data:`USER_FACTS_MAX_PAGE_ROWS_COUNTED`.
     """
     counted = min(page_rows, USER_FACTS_MAX_PAGE_ROWS_COUNTED) if mark_active else main_facts
-    return USER_FACTS_ROWS + counted + USER_FACTS_POOL_MARGIN
+    return rows + counted + USER_FACTS_POOL_MARGIN
 
 
 async def attach_user_facts(
@@ -199,19 +263,23 @@ async def attach_user_facts(
     content_trusted_only: bool,
     stamp_delivery: bool = True,
     context_mark_off: bool = False,
+    rows: int | None = None,
+    chars: int | None = None,
 ) -> RecallResponse:
     """``response`` with ``user_facts`` set, or unchanged when the lane failed.
 
     Never raises: an error or a timeout is logged once and the recall's own
     response goes back without the key. ``stamp_delivery=False`` (#3022):
     the rows are not stamped here; the caller stamps what its reply carries.
+    ``rows`` / ``chars`` (#3245): the context's caps; ``None`` is the lane
+    as released.
     """
     # The recall's transaction holds a pooled connection; release it before
     # the lane takes one of its own (read-only here: the recall committed its
     # writes, or made none).
     try:
         await service.db.commit()
-        rows = await asyncio.wait_for(
+        found = await asyncio.wait_for(
             _search(
                 service,
                 exclude=_page_ids(response),
@@ -225,6 +293,8 @@ async def attach_user_facts(
                 content_trusted_only=content_trusted_only,
                 stamp_delivery=stamp_delivery,
                 context_mark_off=context_mark_off,
+                rows=rows,
+                chars=chars,
             ),
             timeout=USER_FACTS_TIMEOUT_SECONDS,
         )
@@ -235,7 +305,7 @@ async def attach_user_facts(
             error_class=type(exc).__name__,
         )
         return response
-    response.user_facts = rows
+    response.user_facts = found
     return response
 
 
@@ -276,6 +346,32 @@ async def _mark_arm_allowed(lane_db: Any, context_id: UUID) -> bool:
         return False
 
 
+async def marked_arm_authors(
+    db: Any,
+    *,
+    user_id: str,
+    workspace_id: UUID,
+    context_id: UUID,
+    context_mark_off: bool,
+) -> list[str] | None:
+    """The authors of the lane's marked arm for this caller, or ``None``.
+
+    ``None`` (the ``fact`` arm only) unless the deployment runs the mark
+    (``mark_enabled``), the context's ``user_fact_mark`` is not off and the
+    plan allows reading marks (:func:`_mark_arm_allowed`); otherwise the
+    caller and its linked accounts (``own_author_ids``). Read by the lane and
+    by ``get_context_info``'s lane size (#3245), so both count what the lane
+    reads.
+    """
+    from services.user_fact_mark import mark_enabled
+
+    if not mark_enabled() or context_mark_off or not await _mark_arm_allowed(db, context_id):
+        return None
+    from services.search_service import own_author_ids
+
+    return await own_author_ids(db, user_id, workspace_id=workspace_id, context_ids=[context_id])
+
+
 async def _search(
     service: MemoryService,
     *,
@@ -290,24 +386,30 @@ async def _search(
     content_trusted_only: bool,
     stamp_delivery: bool = True,
     context_mark_off: bool = False,
+    rows: int | None = None,
+    chars: int | None = None,
 ) -> list[MemoryResponse]:
     """The lane's search, hydration and rows, in a session of its own.
 
     ``context_mark_off`` (#3095): the context's ``user_fact_mark`` is off, so
-    the marked arm is not read (no plan read, no author read)."""
-    from services.user_fact_mark import mark_enabled
-
+    the marked arm is not read (no plan read, no author read). ``rows`` /
+    ``chars`` (#3245): the context's caps (``None``: 2 rows, no character
+    cap)."""
+    wanted = rows if rows is not None else USER_FACTS_ROWS
     async with isolated_session(service.db) as lane_db:
-        mark_authors: list[str] | None = None
-        if mark_enabled() and not context_mark_off and await _mark_arm_allowed(lane_db, context_id):
-            from services.search_service import own_author_ids
-
-            mark_authors = await own_author_ids(
-                lane_db, user_id, workspace_id=workspace_id, context_ids=[context_id]
-            )
+        mark_authors = await marked_arm_authors(
+            lane_db,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            context_id=context_id,
+            context_mark_off=context_mark_off,
+        )
         filters = lane_filters(request, mark_authors=mark_authors)
         k = pool_size(
-            main_facts=main_facts, page_rows=page_rows, mark_active=mark_authors is not None
+            main_facts=main_facts,
+            page_rows=page_rows,
+            mark_active=mark_authors is not None,
+            rows=wanted,
         )
         lane_request = request.model_copy(
             update={"filters": filters, "k": k, "include_superseded": False}
@@ -359,7 +461,7 @@ async def _search(
                 continue
             seen.add(memory.id)
             picked.append((hit, memory))
-            if len(picked) == USER_FACTS_ROWS:
+            if len(picked) == wanted:
                 break
         # Content follows the recall's own rule (#2124): none unless the call
         # carries content at all (``full`` of 0 or unset ships none); with a
@@ -373,29 +475,36 @@ async def _search(
             and (filters.get("trust_tier") != "trusted")
         ):
             trusted = await lane._recall_trusted_context_ids({m.context_id for _, m in picked})
-        rows = [
-            _row(
-                hit,
-                memory,
-                contradiction_map,
-                with_content=with_content,
-                trusted_context_ids=trusted,
-                shadow_map=shadow_map,
-            )
-            for hit, memory in picked
-        ]
+        # #3245: the character cap, before the stamp, so the stamp follows
+        # what is shipped.
+        lane_rows = fit_lane_chars(
+            [
+                _row(
+                    hit,
+                    memory,
+                    contradiction_map,
+                    with_content=with_content,
+                    trusted_context_ids=trusted,
+                    shadow_map=shadow_map,
+                )
+                for hit, memory in picked
+            ],
+            chars,
+        )
         # #3022: the delivery stamp of the rows shipped with content, unless
         # the caller stamps its own reply; no access counter moves. Otherwise
         # the lane wrote nothing.
         delivered = (
-            [row.memory_id for row in rows if row.content is not None] if stamp_delivery else []
+            [row.memory_id for row in lane_rows if row.content is not None]
+            if stamp_delivery
+            else []
         )
         if delivered:
             await MemoryRepository(lane_db).stamp_delivery(delivered)
             await lane_db.commit()
         else:
             await lane_db.rollback()
-        return rows
+        return lane_rows
 
 
 async def _binding_filter(

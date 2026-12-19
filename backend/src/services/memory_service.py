@@ -8121,7 +8121,11 @@ class MemoryService:
             hybrid weights (and the weighted fusion they run) are stamped on it.
             """
             from services import user_fact_mark_policy
-            from services.user_facts_lane import attach_user_facts, lane_applies
+            from services.user_facts_lane import (
+                attach_user_facts,
+                lane_applies,
+                stored_lane_caps,
+            )
 
             if request_weights is not None:
                 response.hybrid_weights = RecallHybridWeights(
@@ -8141,6 +8145,8 @@ class MemoryService:
                 user_fact_mark_policy.stored_mark_setting(search_config)
                 == user_fact_mark_policy.MARK_SETTING_OFF
             )
+            # #3245: the context's lane caps, from the same row.
+            caps = stored_lane_caps(search_config)
             return await attach_user_facts(
                 self,
                 response,
@@ -8152,6 +8158,8 @@ class MemoryService:
                 content_trusted_only=content_trusted_only,
                 stamp_delivery=stamp_delivery,
                 context_mark_off=context_mark_off,
+                rows=caps.rows,
+                chars=caps.chars,
             )
 
         # Issue #496: pre-resolve the ``analysis_cluster`` filter. A non-None
