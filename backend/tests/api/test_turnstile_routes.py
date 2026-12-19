@@ -10,8 +10,8 @@
   403 ``AUTH-314`` before the handler's own work, and a valid one lets the
   existing logic run;
 - the check sits after the route's own cheap limit, so a limited caller makes
-  no siteverify call; sign-in, which has no per-client limit of its own,
-  counts the refused attempts of a client address;
+  no siteverify call; sign-in counts no client address, so a flood of refused
+  sign-ins never answers 429 and never blocks a later valid token;
 - a ``turnstile_token`` that is not a string is never a 422: ignored while
   off, 403 while on;
 - the reset and sign-up refusals depend on the token alone, never on the
@@ -26,6 +26,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from fastapi import BackgroundTasks, HTTPException
 from fastapi.testclient import TestClient
@@ -34,7 +35,6 @@ from api.main import app
 from api.routes import auth as auth_routes
 from api.routes import email_signup as signup_routes
 from api.routes import password as password_routes
-from auth import turnstile
 from auth.password import hash_password
 from config.settings import get_settings
 from services.email_signup_service import process_signup_request
@@ -45,7 +45,6 @@ from tests.auth._turnstile import (
     SECRET_KEY,
     SITE_KEY,
     TOKEN,
-    LoginSlots,
     Siteverify,
     passing,
     turn_off,
@@ -65,12 +64,6 @@ def _request(ip: str = IP) -> SimpleNamespace:
     return SimpleNamespace(
         cookies={}, headers={"user-agent": "pytest"}, client=SimpleNamespace(host=ip)
     )
-
-
-@pytest.fixture(autouse=True)
-def login_slots(monkeypatch) -> LoginSlots:
-    """The sign-in route's per-client window, in memory (never Redis)."""
-    return LoginSlots().install(monkeypatch)
 
 
 @pytest.fixture
@@ -163,15 +156,11 @@ class TestLogin:
         assert response.status_code == 200
         assert off.forms == []
 
-    async def test_off_a_wrong_password_is_the_same_401(
-        self, off, redis, resolver, login_slots
-    ) -> None:
+    async def test_off_a_wrong_password_is_the_same_401(self, off, redis, resolver) -> None:
         with pytest.raises(InvalidCredentialsError):
             await auth_routes.password_login(_login_body("wrong"), _request(), return_to=None)
 
-        assert redis.store["login_attempts:user:u-email"] == 1
-        # Off: the per-client window is never touched.
-        assert login_slots.taken == 0
+        assert redis.store == {"login_attempts:user:u-email": 1}
 
     @pytest.mark.parametrize("token", NOT_A_STRING)
     def test_off_a_token_that_is_not_a_string_is_ignored_over_http(
@@ -206,39 +195,62 @@ class TestLogin:
         assert resp.json()["error"] == "AUTH-314"
         assert on.forms == []
 
-    async def test_on_refusals_of_one_client_are_capped(
-        self, on, redis, resolver, monkeypatch, login_slots
+    async def test_on_a_flood_of_refusals_is_never_a_429(
+        self, on, redis, resolver, monkeypatch
     ) -> None:
+        # No per-client-address counter (see ``_login_rate_key``): where a
+        # proxy forwards no address, one client's refusals would otherwise
+        # lock password sign-in for everybody behind it.
         _no_password_work(monkeypatch)
-        budget = turnstile.LOGIN_REFUSALS_PER_CLIENT
 
         answers = []
-        for _ in range(budget + 10):
-            try:
+        for token in ["x", None, "t" * 5000] * 40:
+            with pytest.raises(TurnstileVerificationError) as raised:
+                await auth_routes.password_login(
+                    _login_body(turnstile_token=token), _request(), return_to=None
+                )
+            answers.append(raised.value.status_code)
+
+        assert answers == [403] * 120
+        # Only the well-formed tokens reached siteverify.
+        assert len(on.forms) == 40
+        # No counter of any kind was written: not the identifier's, no address's.
+        assert redis.store == {}
+
+    async def test_on_a_valid_token_signs_in_after_a_flood_of_refusals(
+        self, on, redis, resolver
+    ) -> None:
+        for _ in range(100):
+            with pytest.raises(TurnstileVerificationError):
                 await auth_routes.password_login(
                     _login_body(turnstile_token="x"), _request(), return_to=None
                 )
-            except (TurnstileVerificationError, RateLimitError) as error:
-                answers.append(error.status_code)
 
-        assert answers == [403] * budget + [429] * 10
-        assert len(on.forms) == budget
-        # Still no password attempt counted against the identifier.
-        assert redis.store == {}
-
-    async def test_on_accepted_sign_ins_never_use_the_client_budget_up(
-        self, on, redis, resolver, login_slots
-    ) -> None:
+        # Same client address, and siteverify is back: the next token passes.
         on.answers(passing("login"))
-        budget = turnstile.LOGIN_REFUSALS_PER_CLIENT
+        response = await auth_routes.password_login(
+            _login_body(turnstile_token=TOKEN), _request(), return_to=None
+        )
 
-        for _ in range(budget + 5):
-            response = await auth_routes.password_login(
-                _login_body(turnstile_token=TOKEN), _request(), return_to=None
-            )
-            assert response.status_code == 200
+        assert response.status_code == 200
 
-        assert login_slots.returned == login_slots.taken == budget + 5
+    async def test_on_a_siteverify_outage_is_403_and_recovers_at_once(
+        self, on, redis, resolver
+    ) -> None:
+        on.raises(lambda request: httpx.ConnectError("down", request=request))
+        for _ in range(60):
+            with pytest.raises(TurnstileVerificationError):
+                await auth_routes.password_login(
+                    _login_body(turnstile_token=TOKEN), _request(), return_to=None
+                )
+
+        on.answers(passing("login"))
+        response = await auth_routes.password_login(
+            _login_body(turnstile_token=TOKEN), _request(), return_to=None
+        )
+
+        assert response.status_code == 200
+        assert redis.store == {}
 
     @pytest.mark.parametrize("token", [None, ""])
     async def test_on_without_a_token_is_refused_before_the_password(

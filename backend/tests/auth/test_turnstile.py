@@ -5,8 +5,8 @@ A token is accepted only when siteverify answers 2xx with a JSON object whose
 ``hostname`` is listed. Everything else is refused, an unreachable siteverify
 included (fail closed). A missing, non-string, over-long or unencodable
 token is refused without a call. Calls are capped per process and bounded by
-one total timeout; the sign-in variant counts refusals per client address. With the settings unset nothing is called and everything
-passes. Neither the token nor the secret is logged.
+one total timeout, and nothing is counted per client address. With the
+settings unset nothing is called and everything passes. Neither the token nor the secret is logged.
 """
 
 from __future__ import annotations
@@ -22,13 +22,12 @@ from tests.auth._turnstile import (
     SECRET_KEY,
     SITE_KEY,
     TOKEN,
-    LoginSlots,
     Siteverify,
     passing,
     turn_off,
     turn_on,
 )
-from utils.exceptions import RateLimitError, TurnstileVerificationError
+from utils.exceptions import TurnstileVerificationError
 
 IP = "192.0.2.10"
 
@@ -241,72 +240,41 @@ class TestBounded:
         assert turnstile._call_slots._value == 16
 
 
-class TestLoginBudget:
-    """``require_login_turnstile``: refused sign-ins are counted per address."""
+class TestNoClientAddressCounter:
+    """Refusals are not counted: ``require_turnstile`` never answers 429."""
 
-    @pytest.fixture
-    def slots(self, monkeypatch) -> LoginSlots:
-        return LoginSlots().install(monkeypatch)
+    async def test_a_flood_of_refusals_stays_403(self, siteverify) -> None:
+        for _ in range(200):
+            with pytest.raises(TurnstileVerificationError) as raised:
+                await turnstile.require_turnstile(TOKEN, "login", IP)
+            assert raised.value.status_code == 403
 
-    async def test_refusals_over_the_budget_make_no_call(self, siteverify, slots) -> None:
-        budget = turnstile.LOGIN_REFUSALS_PER_CLIENT
-        for _ in range(budget):
+        assert len(siteverify.forms) == 200
+
+    async def test_a_valid_token_passes_after_a_flood_of_refusals(self, siteverify) -> None:
+        for token in [TOKEN, None, "t" * 5000] * 50:
             with pytest.raises(TurnstileVerificationError):
-                await turnstile.require_login_turnstile(TOKEN, IP)
-        assert len(siteverify.forms) == budget
+                await turnstile.require_turnstile(token, "login", IP)
 
-        for _ in range(5):
-            with pytest.raises(RateLimitError) as raised:
-                await turnstile.require_login_turnstile(TOKEN, IP)
-            assert raised.value.status_code == 429
-            assert raised.value.retry_after == turnstile.LOGIN_REFUSAL_WINDOW_SECONDS
+        siteverify.answers(passing("login"))
+        await turnstile.require_turnstile(TOKEN, "login", IP)
 
-        assert len(siteverify.forms) == budget
-
-    async def test_a_burst_makes_at_most_the_budget_of_calls(self, siteverify, slots) -> None:
-        budget = turnstile.LOGIN_REFUSALS_PER_CLIENT
+    async def test_a_concurrent_flood_is_bounded_by_the_places_alone(self, monkeypatch) -> None:
+        turn_on(monkeypatch)
+        monkeypatch.setattr(turnstile, "_call_slots", asyncio.Semaphore(2))
+        calls = _slow_siteverify(monkeypatch, 0.005)
 
         results = await asyncio.gather(
-            *(turnstile.require_login_turnstile(TOKEN, IP) for _ in range(budget + 30)),
-            return_exceptions=True,
+            *(turnstile.require_turnstile(TOKEN, "login", IP) for _ in range(40))
         )
 
-        assert len(siteverify.forms) == budget
-        assert sum(isinstance(r, RateLimitError) for r in results) == 30
+        # Every one was checked and accepted; none was turned away uncounted.
+        assert results == [None] * 40
+        assert len(calls) == 40
 
-    async def test_an_accepted_token_gives_its_unit_back(self, siteverify, slots) -> None:
-        siteverify.answers(passing("login"))
-
-        for _ in range(turnstile.LOGIN_REFUSALS_PER_CLIENT * 3):
-            await turnstile.require_login_turnstile(TOKEN, IP)
-
-        assert slots.counts == {f"turnstile_login_refused:{IP}": 0}
-        assert slots.returned == slots.taken
-
-    async def test_another_address_has_its_own_budget(self, siteverify, slots) -> None:
-        for _ in range(turnstile.LOGIN_REFUSALS_PER_CLIENT):
-            with pytest.raises(TurnstileVerificationError):
-                await turnstile.require_login_turnstile(TOKEN, IP)
-
-        siteverify.answers(passing("login"))
-        await turnstile.require_login_turnstile(TOKEN, "192.0.2.99")
-
-    async def test_without_redis_the_check_still_runs(self, siteverify, slots, log) -> None:
-        slots.broken = True
-        with pytest.raises(TurnstileVerificationError):
-            await turnstile.require_login_turnstile(TOKEN, IP)
-        siteverify.answers(passing("login"))
-        await turnstile.require_login_turnstile(TOKEN, IP)
-
-        assert len(siteverify.forms) == 2
-        assert log.warning.call_args.args == ("turnstile_login_limit_unavailable",)
-
-    async def test_off_counts_nothing(self, monkeypatch, slots) -> None:
-        turn_off(monkeypatch)
-
-        await turnstile.require_login_turnstile(None, IP)
-
-        assert slots.taken == 0
+    def test_the_module_reads_no_counter(self) -> None:
+        for name in ("take_window_slot", "return_window_slot", "require_login_turnstile"):
+            assert not hasattr(turnstile, name)
 
 
 class TestOff:
@@ -329,7 +297,6 @@ class TestOff:
 
         assert await turnstile.verify(None, "login", IP) is True
         await turnstile.require_turnstile(None, "login", IP)
-        await turnstile.require_login_turnstile(None, IP)
 
         assert siteverify.forms == []
         assert turnstile.turnstile_enabled() is False

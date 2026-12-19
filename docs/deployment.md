@@ -1901,11 +1901,12 @@ Anything else answers `403 AUTH-314`:
 The check runs after each route's own rate limit (a limited caller causes no
 siteverify call) and before the route's work. A refused sign-in is not a
 failed password attempt and counts toward no account lockout. Sign-in has no
-per-client limit of its own, so with Turnstile on the refused sign-ins of one
-client address are counted: after 20 within 5 minutes that address answers
-`429` without a siteverify call until the window ends. A sign-in whose token
-is accepted is not counted, so this limit never builds up from ordinary use,
-also where a proxy forwards no client address and every request shares one. The reset and sign-up
+per-client limit, with or without Turnstile: where a proxy forwards no client
+address every request shares one, and such a limit would lock everybody out
+together. Refused sign-ins therefore never answer `429` on Turnstile's
+account, however many there are, and never keep a later valid token from
+being accepted; the siteverify calls they cause are bounded by the 16 calls
+at once and the 10 seconds above. The reset and sign-up
 requests still answer the same `202` for every address; their `403` depends
 on the token alone.
 
@@ -1922,9 +1923,7 @@ authenticated with an API key or an OAuth token (REST and MCP).
 - **Log lines** (API): `turnstile_refused` (info, with a `reason` and the
   action), `turnstile_siteverify_unreachable`, `turnstile_siteverify_bad_status`
   and `turnstile_siteverify_bad_body` (warning), and `turnstile_secret_rejected`
-  (error: siteverify does not accept `TURNSTILE_SECRET_KEY`), and
-  `turnstile_login_limit_unavailable` (warning: Redis could not count the
-  refused sign-ins of an address; the check itself still runs). None carries
+  (error: siteverify does not accept `TURNSTILE_SECRET_KEY`). None carries
   the token or the secret.
 - **Cloudflare's test keys.** The documented dummy keys render the widget
   without a real challenge, but their siteverify answer carries no action and

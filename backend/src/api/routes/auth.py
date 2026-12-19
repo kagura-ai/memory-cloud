@@ -82,7 +82,7 @@ from auth.sign_in_policy import (
     verdict_needed,
 )
 from auth.totp import verify_totp
-from auth.turnstile import TurnstileTokenField, require_login_turnstile, turnstile_site_key
+from auth.turnstile import TurnstileTokenField, require_turnstile, turnstile_site_key
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
 from config.settings import TERMS_VERSION_RE
 from db.base import get_db
@@ -4375,9 +4375,8 @@ async def password_login(
     action ``login``: 403 ``AUTH-314`` otherwise, after the attempt budget is
     read (a locked identifier answers 429 without a siteverify call) and
     before any password work. A refusal counts no attempt against the
-    identifier; it counts against the client address instead, which answers
-    429 without a siteverify call once it has too many
-    (``require_login_turnstile``).
+    identifier, and none against the client address either (see
+    ``_login_rate_key``): Turnstile never answers 429 here.
     """
     try:
         require_password_login()
@@ -4403,7 +4402,7 @@ async def password_login(
     _check_login_rate_limit(rate_key)
 
     # #3243: same answer whether or not the identifier resolved.
-    await require_login_turnstile(body.turnstile_token, _login_client_ip(request))
+    await require_turnstile(body.turnstile_token, "login", _login_client_ip(request))
 
     # bcrypt is CPU-bound for ~100 ms+: run it off the event loop.
     if not user or not user.password_hash:

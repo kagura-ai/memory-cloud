@@ -17,8 +17,9 @@ the check fails closed.
 Outbound calls are bounded: at most ``MAX_CONCURRENT_CALLS`` run at once in a
 process, each within ``_TIMEOUT_SECONDS`` in total (the wait for a free place
 included). The reset and sign-up routes count each client address before the
-call; sign-in has no such counter of its own, so ``require_login_turnstile``
-counts the refused attempts of an address instead.
+call. Sign-in counts no client address, here or in its route (see
+``_login_rate_key``: where a proxy forwards none, such a counter locks every
+client out together), so its calls are bounded by those two limits alone.
 
 Neither the token nor the secret is ever logged.
 """
@@ -33,8 +34,7 @@ import httpx
 from pydantic import WithJsonSchema
 
 import config.settings as _config_settings
-from db.redis import WindowSlot, return_window_slot, take_window_slot
-from utils.exceptions import RateLimitError, RedisError, TurnstileVerificationError
+from utils.exceptions import TurnstileVerificationError
 from utils.logger import get_logger
 from utils.utf8 import is_utf8_encodable
 
@@ -53,11 +53,6 @@ _TIMEOUT_SECONDS = 10.0
 # waits inside its own ``_TIMEOUT_SECONDS`` and is refused when none frees up.
 MAX_CONCURRENT_CALLS = 16
 _call_slots = asyncio.Semaphore(MAX_CONCURRENT_CALLS)
-
-# Sign-in attempts one client address may have refused, or in flight, per
-# window (``require_login_turnstile``). An accepted token gives its unit back.
-LOGIN_REFUSALS_PER_CLIENT = 20
-LOGIN_REFUSAL_WINDOW_SECONDS = 300
 
 # The request-body field of the three forms. Any JSON value is taken, so the
 # request model never answers for the token: while Turnstile is off the field
@@ -188,7 +183,8 @@ async def require_turnstile(
     """Refuse the request unless ``verify`` accepts ``token`` (403 ``AUTH-314``).
 
     A no-op while Turnstile is off. Call it after the route's own cheap rate
-    limit: every call with a well-formed token is one outbound request.
+    limit: every call with a well-formed token is one outbound request, of
+    which ``MAX_CONCURRENT_CALLS`` run at once.
     """
     if await verify(token, expected_action, client_ip):
         return
@@ -196,46 +192,3 @@ async def require_turnstile(
     # ``verify`` wrote the request's one line.
     error.logged = True
     raise error
-
-
-async def _take_login_slot(client_ip: str | None) -> WindowSlot | None:
-    """Count one sign-in attempt of ``client_ip``; None when Redis cannot."""
-    try:
-        return await take_window_slot(
-            f"turnstile_login_refused:{client_ip or 'unknown'}",
-            ttl=LOGIN_REFUSAL_WINDOW_SECONDS,
-        )
-    except RedisError as exc:
-        # ``MAX_CONCURRENT_CALLS`` still bounds the calls.
-        logger.warning("turnstile_login_limit_unavailable", error_type=type(exc).__name__)
-        return None
-
-
-async def require_login_turnstile(token: object, client_ip: str | None) -> None:
-    """``require_turnstile`` for ``POST /auth/login``, bounded per client address.
-
-    Sign-in has no per-client counter of its own (see ``_login_rate_key``), so
-    without this one a client could cause a siteverify call per request. Each
-    attempt takes one unit of its address's window before the check and gives
-    it back when the token is accepted: only refused attempts, and those still
-    being checked, add up. Over ``LOGIN_REFUSALS_PER_CLIENT`` the answer is
-    429 and no call is made. Accepted sign-ins never use the budget up, so
-    clients that share one address (a proxy that forwards none) are limited
-    only by each other's refused attempts.
-
-    A no-op while Turnstile is off: nothing is counted.
-    """
-    if not turnstile_enabled():
-        return
-    slot = await _take_login_slot(client_ip)
-    if slot is not None and slot.count > LOGIN_REFUSALS_PER_CLIENT:
-        raise RateLimitError(
-            "Too many login attempts. Please try again later.",
-            retry_after=LOGIN_REFUSAL_WINDOW_SECONDS,
-        )
-    await require_turnstile(token, "login", client_ip)
-    if slot is not None:
-        try:
-            await return_window_slot(slot)
-        except RedisError as exc:
-            logger.warning("turnstile_login_limit_unavailable", error_type=type(exc).__name__)
