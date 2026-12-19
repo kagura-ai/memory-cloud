@@ -619,6 +619,8 @@ class LaneSelectPhase(LLMSpendTracker):
         self._llm_failures = 0
         self._tokens_used = 0
         self._llm_breakdown: LLMCallBreakdown | None = None
+        # The rows this phase retyped, patched after the run's commit.
+        self.pending_type_syncs: list[lane_picks.TypeSync] = []
 
     async def execute(
         self,
@@ -633,6 +635,7 @@ class LaneSelectPhase(LLMSpendTracker):
     ) -> PhaseResult:
         """Run the phase: read, plan, judge, check, write."""
         result = PhaseResult(phase_name=PHASE, content_changed_memory_ids=set())
+        self.pending_type_syncs = []
         self._tokens_used = 0
         self._llm_failures = 0
         self._llm_breakdown = None
@@ -733,7 +736,7 @@ class LaneSelectPhase(LLMSpendTracker):
         await self._write_ledger(plan, {row.decision_id: row.state for row in ledger})
         evicted: list[Eviction] = []
         for eviction in [*plan.evictions, *over]:
-            if await self._evict(eviction, user_id, ctx_id, reporter, report_id, result):
+            if await self._evict(eviction, user_id, ctx_id, reporter, report_id):
                 evicted.append(eviction)
         counts["evicted"] = len(evicted)
         # The room the picks fill: what the evictions written freed (one whose
@@ -759,7 +762,7 @@ class LaneSelectPhase(LLMSpendTracker):
                 if gate:
                     reasons[gate] = reasons.get(gate, 0) + 1
                     continue
-                if await self._pick(cand, user_id, ctx_id, reporter, report_id, result, now):
+                if await self._pick(cand, user_id, ctx_id, reporter, report_id, now):
                     room.take(cand.chars)
                     counts["picked"] += 1
                 else:
@@ -1009,7 +1012,6 @@ class LaneSelectPhase(LLMSpendTracker):
         context_id: UUID,
         reporter: SleepReporter | None,
         report_id: UUID | None,
-        result: PhaseResult,
     ) -> bool:
         row = eviction.row
         if not row.prior_type:
@@ -1022,7 +1024,7 @@ class LaneSelectPhase(LLMSpendTracker):
         if restored is None:
             return False
         if row.memory_live:
-            await self._sync_type(row.memory_id, row.prior_type, context_id, result)
+            self._retyped(row.memory_id, context_id, restored.version, row.prior_type)
         return True
 
     async def _evict_row(
@@ -1139,7 +1141,6 @@ class LaneSelectPhase(LLMSpendTracker):
         context_id: UUID,
         reporter: SleepReporter | None,
         report_id: UUID | None,
-        result: PhaseResult,
         now: datetime,
     ) -> bool:
         if cand.decision_id is None:
@@ -1151,7 +1152,7 @@ class LaneSelectPhase(LLMSpendTracker):
             return False
         if version is None:
             return False
-        await self._sync_type(cand.memory_id, USER_FACTS_TYPE, context_id, result)
+        self._retyped(cand.memory_id, context_id, version, USER_FACTS_TYPE)
         return True
 
     async def _pick_row(
@@ -1217,27 +1218,19 @@ class LaneSelectPhase(LLMSpendTracker):
             )
         return version
 
-    async def _sync_type(
-        self, memory_id: UUID, new_type: str, context_id: UUID, result: PhaseResult
-    ) -> None:
-        """Patch the vector payload's ``type``; on a failure the reindex
-        rewrites the payload from the row (``row_in_lane`` reads Postgres, so a
-        stale payload never delivers a row that is not ``fact``)."""
-        from db.qdrant import update_memory_payload_in_qdrant
-        from services.content_chunk_writer import chunk_cascade_needed
+    def _retyped(self, memory_id: UUID, context_id: UUID, version: int, new_type: str) -> None:
+        """Queue the vector payload's ``type`` for the patch after the run's
+        commit (``SleepOrchestrator.sync_committed_payloads``).
 
-        try:
-            await update_memory_payload_in_qdrant(
-                memory_id=memory_id,
-                payload_updates={"type": new_type},
-                collection_name=self.collection_name or "kagura_memories",
-                cascade_chunks=await chunk_cascade_needed(self.db, context_id),
-            )
-        except Exception as e:  # noqa: BLE001 — the reindex repairs it
-            logger.warning(
-                "lane_select_payload_failed", memory_id=str(memory_id), error_type=type(e).__name__
-            )
-            result.changed_memory_ids.add(memory_id)
+        Not patched here: the phase, or the run, may still roll back, and a
+        payload patched before that would say a type Postgres does not hold.
+        The orchestrator takes the queue only from a phase whose savepoint
+        held. Until the patch the payload says the old type; the lane reads
+        the type from Postgres (``user_facts_lane.row_in_lane``).
+        """
+        self.pending_type_syncs.append(
+            lane_picks.TypeSync(memory_id, context_id, version, new_type)
+        )
 
 
 def _shuffle_seed(ids: Iterable[UUID]) -> int:

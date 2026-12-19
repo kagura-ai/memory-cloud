@@ -175,6 +175,7 @@ async def _run(
                 only_phases=frozenset({"lane_select"}),
             )
         await db.commit()
+        await orchestrator.sync_committed_payloads()
         report = (
             await db.execute(
                 select(SleepReport)
@@ -976,6 +977,74 @@ async def test_a_stale_plan_never_overwrites_a_newer_ledger_state(world: TurnWor
         await phase._write_ledger(plan, {decision: "picked"})
         await db.commit()
     assert (await _ledger(world, ctx))[mem] == "withdrawn"
+
+
+def _committed_type_recorder(world: TurnWorld) -> tuple[AsyncMock, dict[UUID, str]]:
+    """A vector store whose payload patch records the type Postgres holds,
+    committed, when the patch is made (read in a session of its own)."""
+    seen: dict[UUID, str] = {}
+
+    async def _patch(*, memory_id: UUID, payload_updates: dict, **_kw: Any) -> None:
+        async with world.maker() as db:
+            seen[memory_id] = await db.scalar(select(Memory.type).where(Memory.id == memory_id))
+        assert payload_updates["type"] == seen[memory_id], "payload patched before the commit"
+
+    return AsyncMock(side_effect=_patch), seen
+
+
+async def test_a_pass_that_rolls_back_leaves_the_payload_alone(world: TurnWorld) -> None:
+    """The payload is patched after the run's commit only: a run rolled back
+    after its pick leaves the payload as Postgres has it (the old type); a
+    committed run patches it with the type Postgres holds then."""
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Picked then rolled back")
+    judge = FakeJudge({"Picked then rolled back": 0.95})
+    store, seen = _committed_type_recorder(world)
+    with patch("db.qdrant.update_memory_payload_in_qdrant", new=store):
+        async with world.maker() as db:
+            llm = MagicMock()
+            llm.complete_json = judge.complete_json
+            with patch("services.sleep.orchestrator.LLMService", return_value=llm):
+                orchestrator = SleepOrchestrator(db)
+                await orchestrator.run(
+                    owner,
+                    str(ws),
+                    str(ctx),
+                    config=_config(),
+                    only_phases=frozenset({"lane_select"}),
+                )
+            assert orchestrator.pending_type_syncs  # the pick is queued, not patched
+            await db.rollback()
+        store.assert_not_awaited()
+        assert (await _types(world, [mem]))[mem] == ("preference", 1)
+
+        await _run(world, owner, ws, ctx, judge)
+    assert seen == {mem: "fact"}
+
+
+async def test_a_rollback_patches_the_payload_after_its_commit(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Picked then undone")
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({"Picked then undone": 0.95}))
+    store, seen = _committed_type_recorder(world)
+    import json
+
+    from mcp_server.tools.sleep import handle_rollback_sleep_run
+
+    async with world.maker() as db:
+
+        async def _get_db():
+            yield db
+
+        with (
+            patch("db.base.get_db", new=_get_db),
+            patch("mcp_server.tools.sleep._log_tool_usage", new=AsyncMock()),
+            patch("db.qdrant.update_memory_payload_in_qdrant", new=store),
+        ):
+            response = await handle_rollback_sleep_run({"report_id": str(report.id)}, owner, None)
+    assert json.loads(response[0].text)["rollback_summary"]["lane_picks_reversed"] == 1
+    assert seen == {mem: "preference"}
 
 
 async def test_off_the_phase_is_not_listed(world: TurnWorld) -> None:

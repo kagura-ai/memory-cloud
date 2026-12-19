@@ -36,6 +36,7 @@ from models.auth import Context, Workspace
 from models.sleep import SleepReport
 from neural.config import NeuralMemoryConfig
 from services.deferred_point_deletes import PointDelete
+from services.lane_picks import TypeSync
 from services.llm_service import LLMService
 from services.plan_suspension import sleep_suspended
 from services.sleep.consolidation import ConsolidationPhase
@@ -164,6 +165,9 @@ class SleepOrchestrator:
         # #2565: the points the completed phases queued in this run's
         # transaction, for ``delete_committed_points`` after the caller's commit.
         self.pending_point_deletes: list[PointDelete] = []
+        # #3245: the rows the completed phases retyped (the lane picker), for
+        # ``sync_committed_payloads`` after the caller's commit.
+        self.pending_type_syncs: list[TypeSync] = []
         # #3245: the experimental Sleep jobs of the run's context, read with
         # its search config (all off while the deployment switch is off).
         self.sleep_jobs: SleepJobs = ALL_OFF
@@ -526,6 +530,25 @@ class SleepOrchestrator:
 
         await MemoryService(self.db).delete_forgotten_points(entries)
 
+    async def sync_committed_payloads(self) -> None:
+        """Patch the vector payload ``type`` of the rows this run retyped;
+        call only after the caller's commit (#3245).
+
+        The lane picker queues each pick and eviction instead of patching the
+        payload in the run: a phase or a run that rolled back left the
+        payload saying a type Postgres no longer held. A caller that rolled
+        back does not call it. Never raises; a failed patch re-queues the row
+        for embedding (``lane_picks.sync_types_after_commit``).
+        """
+        entries, self.pending_type_syncs = self.pending_type_syncs, []
+        if not entries:
+            return
+        from services.lane_picks import sync_types_after_commit
+
+        await sync_types_after_commit(
+            self.db, entries, event_prefix="lane_select_payload", reason="lane_select"
+        )
+
     async def _run_phase(
         self,
         name: str,
@@ -580,6 +603,8 @@ class SleepOrchestrator:
             # #2565: only a phase whose savepoint held; a failed one's queue
             # rows went with it.
             self.pending_point_deletes.extend(getattr(phase, "pending_point_deletes", ()))
+            # #3245: the same for the rows a phase retyped.
+            self.pending_type_syncs.extend(getattr(phase, "pending_type_syncs", ()))
             logger.info(
                 "sleep_phase_completed",
                 phase=name,

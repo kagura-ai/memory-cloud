@@ -389,6 +389,95 @@ async def put_back(
     return PutBack(memory_id, row.context_id, int(row.version), prior_type)
 
 
+@dataclass(frozen=True)
+class TypeSync:
+    """A row whose ``type`` a lane write changed, for the vector payload
+    patch after the commit (:func:`sync_types_after_commit`).
+
+    Attributes:
+        memory_id: The row.
+        context_id: Its context (the collection and the chunk cascade).
+        version: The row's version the write left; a row at another version
+            by the patch was edited since and syncs its own payload.
+        new_type: The type the payload gets.
+    """
+
+    memory_id: UUID
+    context_id: UUID
+    version: int
+    new_type: str
+
+
+async def sync_types_after_commit(
+    db: AsyncSession, items: Sequence[TypeSync], *, event_prefix: str, reason: str
+) -> None:
+    """Patch the vector payload ``type`` of rows a lane write retyped.
+
+    Call it after the write committed (never before: a write that rolls back
+    would leave the payload saying a type Postgres does not hold), in the
+    same session; ``services.payload_sync`` reads the rows ``FOR SHARE`` in
+    groups. A row gone, forgotten or at another version is skipped. A failed
+    patch puts the row back in the embedding queue, whose upsert rewrites
+    the payload from the row (``RequeueEmbeddingOnFailure``). Nothing to do
+    without items: no statement. Never raises.
+    """
+    if not items:
+        return
+    from db.qdrant import update_memory_payload_in_qdrant
+    from services.content_chunk_writer import chunk_cascade_needed
+    from services.context_routing import resolve_collection_name
+    from services.payload_sync import (
+        PlannedPatch,
+        RequeueEmbeddingOnFailure,
+        sync_payloads_after_commit,
+    )
+
+    by_id = {item.memory_id: item for item in items}
+    targets: dict[UUID, tuple[str, bool]] = {}
+    try:
+        for context_id in sorted({item.context_id for item in items}, key=str):
+            targets[context_id] = (
+                await resolve_collection_name(db, context_id),
+                await chunk_cascade_needed(db, context_id),
+            )
+    except Exception as exc:  # noqa: BLE001 — the rows keep their type; log it
+        logger.warning(
+            f"{event_prefix}_target_failed",
+            memory_ids=[str(i) for i in sorted(by_id, key=str)],
+            error_class=type(exc).__name__,
+        )
+        try:
+            await db.rollback()
+        except Exception:  # noqa: BLE001, S110 — the session ends with the caller
+            pass
+        return
+
+    def plan(memory_id: UUID, rows: Any) -> PlannedPatch[TypeSync] | None:
+        memory = rows.get(memory_id) if rows is not None else None
+        item = by_id[memory_id]
+        if memory is None or memory.deleted_at is not None or memory.version != item.version:
+            return None  # gone, or an edit since syncs its own payload
+        return PlannedPatch(memory_id, item, embedded=memory.embedding_status == "success")
+
+    async def apply(patch: PlannedPatch[TypeSync]) -> None:
+        collection, cascade = targets[patch.data.context_id]
+        await update_memory_payload_in_qdrant(
+            memory_id=patch.memory_id,
+            payload_updates={"type": patch.data.new_type},
+            collection_name=collection,
+            cascade_chunks=cascade,
+        )
+
+    await sync_payloads_after_commit(
+        db,
+        sorted(by_id, key=str),
+        memory_id=lambda i: i,
+        plan=plan,
+        apply=apply,
+        on_failure=RequeueEmbeddingOnFailure(event_prefix, reason=reason),
+    )
+
+
 @dataclass
 class Withdrawal:
     """What :func:`withdraw` did.

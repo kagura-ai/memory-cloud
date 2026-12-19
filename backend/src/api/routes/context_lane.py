@@ -19,7 +19,6 @@ deployment switch says: picks made while it was on must stay reversible.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -228,51 +227,13 @@ async def revert_lane_decisions(
         actor_user_id=user["user_id"],
     )
     await db.commit()
-    await _sync_payloads(db, context_id, result.put_back)
-    return LaneRevertResponse(reverted=result.reverted, kept=result.kept)
-
-
-async def _sync_payloads(
-    db: AsyncSession, context_id: UUID, restored: list[lane_picks.PutBack]
-) -> None:
-    """Patch the reverted rows' vector payload ``type``, after the commit."""
-    if not restored:
-        return
-    from db.qdrant import update_memory_payload_in_qdrant
-    from services.content_chunk_writer import chunk_cascade_needed
-    from services.context_routing import resolve_collection_name
-    from services.payload_sync import (
-        PlannedPatch,
-        RequeueEmbeddingOnFailure,
-        sync_payloads_after_commit,
-    )
-
-    collection = await resolve_collection_name(db, context_id)
-    cascade = await chunk_cascade_needed(db, context_id)
-    by_id = {item.memory_id: item for item in restored}
-
-    def plan(memory_id: UUID, rows: Mapping[UUID, Any] | None) -> PlannedPatch[str] | None:
-        memory = rows.get(memory_id) if rows is not None else None
-        item = by_id[memory_id]
-        if memory is None or memory.deleted_at is not None or memory.version != item.version:
-            return None  # gone, or an edit since syncs its own payload
-        return PlannedPatch(
-            memory_id, item.prior_type, embedded=memory.embedding_status == "success"
-        )
-
-    async def apply(patch: PlannedPatch[str]) -> None:
-        await update_memory_payload_in_qdrant(
-            memory_id=patch.memory_id,
-            payload_updates={"type": patch.data},
-            collection_name=collection,
-            cascade_chunks=cascade,
-        )
-
-    await sync_payloads_after_commit(
+    await lane_picks.sync_types_after_commit(
         db,
-        sorted(by_id),
-        memory_id=lambda i: i,
-        plan=plan,
-        apply=apply,
-        on_failure=RequeueEmbeddingOnFailure("lane_revert_payload", reason="lane_revert"),
+        [
+            lane_picks.TypeSync(item.memory_id, item.context_id, item.version, item.prior_type)
+            for item in result.put_back
+        ],
+        event_prefix="lane_revert_payload",
+        reason="lane_revert",
     )
+    return LaneRevertResponse(reverted=result.reverted, kept=result.kept)

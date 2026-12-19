@@ -517,6 +517,10 @@ class _RollbackCtx(NamedTuple):
     # than reporting a restore that never happened.
     memory_cache: dict[UUID, Any]
     edge_repo: Any
+    # #3245: the rows the lane undos retyped, for the payload patch after
+    # the rollback's commit (``lane_picks.sync_types_after_commit``). None:
+    # nothing is queued (a handler called alone).
+    lane_type_syncs: list[Any] | None = None
 
 
 async def _undo_create_edge(
@@ -799,33 +803,18 @@ async def _undo_archive(db: Any, action: Any, ctx: _RollbackCtx, summary: dict[s
     )
 
 
-async def _sync_lane_type(
-    db: Any, memory_id: UUID, new_type: str, ctx: _RollbackCtx, summary: dict[str, Any]
-) -> None:
-    """Patch a retyped row's vector payload (#3245); never fails the undo.
+def _queue_lane_type(ctx: _RollbackCtx, memory_id: UUID, version: int, new_type: str) -> None:
+    """Queue a retyped row's vector payload patch for after the rollback's
+    commit (#3245): patched before it, a rollback that then failed would
+    leave the payload saying a type Postgres does not hold. The lane reads
+    the type from Postgres (``user_facts_lane.row_in_lane``) meanwhile."""
+    from services import lane_picks
 
-    A failed patch leaves the payload until the row's next re-embed; the lane
-    reads the type from Postgres (``user_facts_lane.row_in_lane``), so a stale
-    ``fact`` never delivers a row that is not ``fact``.
-    """
-    from db.qdrant import update_memory_payload_in_qdrant
-    from services.content_chunk_writer import chunk_cascade_needed
-
-    try:
-        await update_memory_payload_in_qdrant(
-            memory_id=memory_id,
-            payload_updates={"type": new_type},
-            collection_name=ctx.collection_name,
-            cascade_chunks=(
-                await chunk_cascade_needed(db, UUID(ctx.ctx_id_str)) if ctx.ctx_id_str else True
-            ),
-        )
-    except Exception as exc:  # noqa: BLE001 — Postgres holds the type
-        logger.warning(
-            "lane_rollback_payload_failed",
-            memory_id=str(memory_id),
-            error_type=type(exc).__name__,
-        )
+    if ctx.lane_type_syncs is None or not ctx.ctx_id_str:
+        return
+    ctx.lane_type_syncs.append(
+        lane_picks.TypeSync(memory_id, UUID(ctx.ctx_id_str), version, new_type)
+    )
 
 
 def _bump(summary: dict[str, Any], key: str) -> None:
@@ -880,7 +869,7 @@ async def _undo_lane_pick(db: Any, action: Any, ctx: _RollbackCtx, summary: dict
         .where(SleepLaneDecision.id == held)
         .values(state=lane_picks.STATE_WITHDRAWN, updated_at=func.now())
     )
-    await _sync_lane_type(db, action.memory_id, old_type, ctx, summary)
+    _queue_lane_type(ctx, action.memory_id, restored.version, old_type)
     _bump(summary, "lane_picks_reversed")
 
 
@@ -988,7 +977,7 @@ async def _undo_lane_evict(
             updated_at=func.now(),
         )
     )
-    await _sync_lane_type(db, action.memory_id, "fact", ctx, summary)
+    _queue_lane_type(ctx, action.memory_id, version, "fact")
     _bump(summary, "lane_evictions_reversed")
 
 
@@ -1232,6 +1221,7 @@ async def handle_rollback_sleep_run(
                 embedding_svc=EmbeddingService(db, model=embedding_model),
                 memory_cache=await _prefetch_rollback_memories(db, actions, user_id),
                 edge_repo=NeuralEdgeRepository(db),
+                lane_type_syncs=[],
             )
 
             # One id per run, shared by every failed action's log line (#1684).
@@ -1240,6 +1230,8 @@ async def handle_rollback_sleep_run(
                 handler = _UNDO_HANDLERS.get(action.action_type)
                 if handler is None:
                     continue
+                # #3245: a handler that raises queued nothing that stands.
+                queued = len(ctx.lane_type_syncs or ())
                 try:
                     # #2065: each undo in a SAVEPOINT of its own. A handler
                     # that raises leaves nothing behind: without it the final
@@ -1250,6 +1242,8 @@ async def handle_rollback_sleep_run(
                     async with db.begin_nested():
                         await handler(db, action, ctx, rollback_summary)
                 except Exception as e:
+                    if ctx.lane_type_syncs is not None:
+                        del ctx.lane_type_syncs[queued:]
                     # Per-action isolation: one failed undo must not abandon the
                     # rest of the run. The error lands in the summary, which is
                     # what flips the report to partial_rollback below.
@@ -1306,6 +1300,15 @@ async def handle_rollback_sleep_run(
                 workspace_id,
             )
             await db.commit()
+            # #3245: the lane undos' retypes, now committed. Never raises.
+            from services.lane_picks import sync_types_after_commit
+
+            await sync_types_after_commit(
+                db,
+                ctx.lane_type_syncs or [],
+                event_prefix="lane_rollback_payload",
+                reason="lane_rollback",
+            )
 
             if has_errors:
                 return _error_response(
