@@ -4,11 +4,13 @@
  * The welcome dialog's first two screens (#2701), shown before the optional
  * in-app practice in OnboardingCard: the user's language and timezone, then
  * connecting an AI chat client over MCP — how the product is actually used.
+ * The connection screen shows the URL for the context onboarding just
+ * created, with the per-client steps the Integrations card shows (#3247).
  */
 
 import Link from "next/link";
-import { ChatGptAppLink } from "@/components/common/ChatGptAppLink";
 import { PluginGuideLink } from "@/components/common/PluginGuideLink";
+import { ClientConnectionSteps } from "@/components/credentials/ClientConnectionSteps";
 import { useId, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowRight } from "lucide-react";
@@ -24,7 +26,7 @@ import {
 import { API_BASE_URL } from "@/lib/api/base";
 import { saveUserPreferences } from "@/lib/auth/saveUserPreferences";
 import { CopyIconButton } from "@/components/common/CopyIconButton";
-import { mcpEndpoints } from "@/lib/mcp/url";
+import { mcpEndpoints, withDefaultContext } from "@/lib/mcp/url";
 import { browserTimezone, timezoneOptions } from "@/lib/utils/datetime";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -191,20 +193,28 @@ export function PreferencesStep({
 }
 
 export function ChatStep({
+  contextId,
   onNext,
-  onGuide,
+  onLater,
 }: {
+  /** The context onboarding just created: the URL names it (#3247). */
+  contextId: string;
   onNext: () => void;
-  /** The user leaves for the per-client steps: count the screen as seen. */
-  onGuide: () => void;
+  /** "Do this later": the step counts as done; the steps stay on Integrations. */
+  onLater: () => void;
 }) {
   const t = useTranslations("onboarding");
+  const connection = useTranslations("mcpConnection");
   const common = useTranslations("common");
   const { isCopied, copyToTarget } = useCopyFeedback();
   const [copyFailed, setCopyFailed] = useState(false);
-  // The bare URL follows the workspace selected in the web UI, which is all a
-  // new owner has; pinning lives on the Integrations entry.
-  const { mcpUrl } = mcpEndpoints(API_BASE_URL, null);
+  // #3247: `?context=` makes the new context the connection's default, and
+  // its workspace the connection's (#3000), so no pinning is needed here.
+  const mcpUrl = withDefaultContext(
+    mcpEndpoints(API_BASE_URL, null).mcpUrl,
+    contextId,
+  );
+  const copied = isCopied(COPY_KEY);
 
   const copy = async () => {
     setCopyFailed(false);
@@ -228,49 +238,48 @@ export function ChatStep({
           <AlertDescription>{common("copyFailedManualHint")}</AlertDescription>
         </Alert>
       )}
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-stretch">
-        <code className="min-w-0 flex-1 select-all break-all rounded-md border bg-muted/30 px-3 py-2 font-mono text-sm">
-          {mcpUrl}
-        </code>
-        <CopyIconButton
-          value={mcpUrl}
-          copyKey={COPY_KEY}
-          label={isCopied(COPY_KEY) ? t("chat.copied") : t("chat.copy")}
-          isCopied={isCopied}
-          onCopy={() => void copy()}
-          className="shrink-0"
-        />
-        {/* The icon button's label change is not announced; this region is. */}
-        <span className="sr-only" aria-live="polite">
-          {isCopied(COPY_KEY) ? t("chat.copied") : ""}
-        </span>
+      <div className="space-y-2">
+        <p className="text-sm font-medium">{connection("quickStart.title")}</p>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-stretch">
+          <code className="min-w-0 flex-1 select-all break-all rounded-md border bg-muted/30 px-3 py-2 font-mono text-sm">
+            {mcpUrl}
+          </code>
+          <CopyIconButton
+            value={mcpUrl}
+            copyKey={COPY_KEY}
+            label={copied ? connection("quickStart.copied") : connection("copyUrl")}
+            isCopied={isCopied}
+            onCopy={() => void copy()}
+            className="shrink-0"
+          />
+          {/* The icon button's label change is not announced; this region is. */}
+          <span className="sr-only" aria-live="polite">
+            {copied ? connection("quickStart.copied") : ""}
+          </span>
+        </div>
+        <p className="text-xs text-muted-foreground">{connection("noSecret")}</p>
       </div>
+      <ClientConnectionSteps />
+      {/* Following it leaves the screen due: the card's URL has no
+          `?context=`, so onboarding shows this one again on the next visit. */}
       <Link
         href={MCP_CONNECTION_HREF}
-        onClick={(event) => {
-          // Only a same-tab visit leaves this screen; a link opened in a new
-          // tab keeps the URL here to copy.
-          if (
-            event.button === 0 &&
-            !event.metaKey &&
-            !event.ctrlKey &&
-            !event.shiftKey &&
-            !event.altKey
-          ) {
-            onGuide();
-          }
-        }}
         className="inline-block text-sm text-primary underline"
       >
         {t("chat.guide")}
       </Link>
-      <ChatGptAppLink />
       <PluginGuideLink />
-      <div>
-        <Button onClick={onNext}>
-          {t("chat.next")}
-          <ArrowRight className="ml-2 h-4 w-4" />
-        </Button>
+      <div className="space-y-2">
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={onNext}>
+            {t("chat.next")}
+            <ArrowRight className="ml-2 h-4 w-4" />
+          </Button>
+          <Button variant="outline" onClick={onLater}>
+            {t("chat.later")}
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground">{t("chat.laterHint")}</p>
       </div>
     </div>
   );
