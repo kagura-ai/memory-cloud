@@ -14121,6 +14121,31 @@
           "context_id": {
             "format": "uuid",
             "type": "string"
+          },
+          "phases": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "edge_discovery",
+                    "related_index",
+                    "dedup_merge",
+                    "merge_retention",
+                    "forget_retention",
+                    "measurement_retention",
+                    "importance_reeval",
+                    "consolidation",
+                    "supersede_apply"
+                  ],
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -14135,6 +14160,31 @@
               {
                 "format": "uuid",
                 "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phases": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "edge_discovery",
+                    "related_index",
+                    "dedup_merge",
+                    "merge_retention",
+                    "forget_retention",
+                    "measurement_retention",
+                    "importance_reeval",
+                    "consolidation",
+                    "supersede_apply"
+                  ],
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
               },
               {
                 "type": "null"

@@ -22,7 +22,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Path, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import Select, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse
@@ -34,7 +34,7 @@ from db.base import get_db
 from models.auth import AuditLog, Context, User
 from models.memory import Memory
 from models.sleep import SleepReport
-from services.sleep.orchestrator import SleepOrchestrator
+from services.sleep.orchestrator import SLEEP_PHASE_NAMES, SleepOrchestrator, SleepPhaseName
 from services.sleep.reporter import SleepReporter
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import MemoryCloudException, NotFoundException
@@ -98,12 +98,47 @@ class _CleanupDeadline:
 # ============================================================================
 
 
-class SleepRunRequest(BaseModel):
+class _SleepRunPhases(BaseModel):
+    """What both manual triggers accept besides the context (#3245).
+
+    Attributes:
+        phases: Run only these phases (each name once is enough; a repeat is
+            ignored). Every other phase is listed in the report as skipped
+            with ``not_requested``; the requested phases that call a model
+            share the run's whole call allowance; the reindex and the report
+            always run. A phase the run would not list (the related index or
+            supersede apply while their switch is off, a phase the context's
+            Sleep mode leaves out) does not run. Unknown name: ``422``.
+            Omitted or null: every phase, as before.
+    """
+
+    phases: list[SleepPhaseName] | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Run only these phases; the others are skipped as not_requested. "
+            "The reindex and the report always run. Omitted: every phase."
+        ),
+    )
+
+    def only_phases(self) -> frozenset[str] | None:
+        """The requested phases as a set, or ``None`` for every phase."""
+        return None if self.phases is None else frozenset(self.phases)
+
+    def phases_in_run_order(self) -> list[str] | None:
+        """The requested phases once each, in run order, for the audit row."""
+        if self.phases is None:
+            return None
+        return [name for name in SLEEP_PHASE_NAMES if name in self.phases]
+
+
+class SleepRunRequest(_SleepRunPhases):
     """Body for POST /admin/sleep/run.
 
     Attributes:
         context_id: Target context. When null, runs against every context
             owned by the calling admin (self-scoped).
+        phases: See :class:`_SleepRunPhases` (#3245).
     """
 
     context_id: UUID | None = None
@@ -134,6 +169,7 @@ async def _run_sleep_job(
     *,
     queued: Sequence[UUID] = (),
     cleanup: _CleanupDeadline | None = None,
+    only_phases: frozenset[str] | None = None,
 ) -> None:
     """Execute sleep phases against a pre-created report.
 
@@ -151,7 +187,8 @@ async def _run_sleep_job(
     A report that is no longer ``running`` (a guard closed it) is not run.
     A cancelled job rolls its session back, which releases the row, and
     re-raises; ``_run_sleep_batch`` closes its report. The rollback takes its
-    time from the batch's ``cleanup`` deadline.
+    time from the batch's ``cleanup`` deadline. ``only_phases`` (#3245) limits
+    the run to the named phases (``SleepOrchestrator.run``).
     """
     from db.base import get_db as _get_db
 
@@ -189,11 +226,13 @@ async def _run_sleep_job(
             orchestrator = SleepOrchestrator(db)
             phases = await db.begin_nested()
             try:
+                # Without ``only_phases`` the call is the one of before.
                 await orchestrator.run(
                     user_id,
                     workspace_id,
                     context_id,
                     report=report,
+                    **({} if only_phases is None else {"only_phases": only_phases}),
                 )
             except Exception as e:
                 logger.error(
@@ -359,6 +398,8 @@ async def _close_interrupted_reports(report_ids: list[UUID], deadline: float) ->
 async def _run_sleep_batch(
     jobs: list[tuple[UUID, str, str]],
     user_id: str,
+    *,
+    phases: frozenset[str] | None = None,
 ) -> None:
     """Execute a list of sleep jobs sequentially.
 
@@ -371,7 +412,8 @@ async def _run_sleep_batch(
     The reports whose job has not returned when the batch ends (it was
     cancelled, or an error escaped a job) are closed as interrupted (#2856).
     The cancelled job's release and this close share one deadline,
-    ``SLEEP_BATCH_CLEANUP_SECONDS`` from the first of them.
+    ``SLEEP_BATCH_CLEANUP_SECONDS`` from the first of them. ``phases``
+    (#3245) limits every job of the batch to the named phases.
     """
     pending = [report_id for report_id, _, _ in jobs]
     cleanup = _CleanupDeadline()
@@ -379,7 +421,13 @@ async def _run_sleep_batch(
         for index, (report_id, workspace_id, context_id) in enumerate(jobs):
             queued = [queued_id for queued_id, _, _ in jobs[index + 1 :]]
             await _run_sleep_job(
-                report_id, user_id, workspace_id, context_id, queued=queued, cleanup=cleanup
+                report_id,
+                user_id,
+                workspace_id,
+                context_id,
+                queued=queued,
+                cleanup=cleanup,
+                only_phases=phases,
             )
             pending.remove(report_id)
     finally:
@@ -387,15 +435,27 @@ async def _run_sleep_batch(
             await _close_interrupted_reports(pending, cleanup.at())
 
 
-def _start_sleep_batch(jobs: list[tuple[UUID, str, str]], user_id: str) -> None:
+def _start_sleep_batch(
+    jobs: list[tuple[UUID, str, str]],
+    user_id: str,
+    *,
+    phases: frozenset[str] | None = None,
+) -> None:
     """Start a batch in the background and track it until it ends (#2856).
 
     Called right after the route's commit, with no ``await`` in between: from
     then on the guard of this process sees the batch's reports as live.
+    ``phases`` (#3245) limits the batch's runs to the named phases; without
+    it the batch is started exactly as before.
     """
     report_ids = [report_id for report_id, _, _ in jobs]
     _LIVE_REPORT_IDS.update(report_ids)
-    task = asyncio.create_task(_run_sleep_batch(jobs, user_id))
+    batch = (
+        _run_sleep_batch(jobs, user_id)
+        if phases is None
+        else _run_sleep_batch(jobs, user_id, phases=phases)
+    )
+    task = asyncio.create_task(batch)
     _IN_FLIGHT_BATCHES.add(task)
 
     def _done(finished: asyncio.Task[Any]) -> None:
@@ -539,11 +599,16 @@ async def trigger_sleep_run(
     single run is scheduled for that context; otherwise one run is
     scheduled per eligible context.
 
+    ``phases`` (#3245) limits every scheduled run to the named phases; the
+    others are reported as skipped with ``not_requested``. No ``audit_logs``
+    row is written for this own-account route, with or without it.
+
     Returns:
         202 with ``{"report_ids": [...]}``. Phase execution happens in the
         background; poll ``GET /admin/sleep-reports/{id}`` for progress.
 
     Raises:
+        422 for a ``phases`` entry that is not a phase name, or an empty list.
         409 ``SLEEP-002`` if this user already has a sleep run
         with ``status='running'`` — the response body includes
         ``running_report_id`` and ``started_at`` so the UI can link to it.
@@ -606,13 +671,14 @@ async def trigger_sleep_run(
     # batch task (which opens its own DB session).
     await db.commit()
 
-    _start_sleep_batch(created, user_id)
+    _start_sleep_batch(created, user_id, phases=request.only_phases())
 
     logger.info(
         "manual_sleep_run_scheduled",
         user_id=user_id,
         report_count=len(created),
         explicit_context=request.context_id is not None,
+        **({} if request.phases is None else {"phases": request.phases_in_run_order()}),
     )
 
     # Use JSONResponse directly so the 202 status_code from the decorator is
@@ -723,12 +789,13 @@ async def undo_merge(
 # ============================================================================
 
 
-class SleepRunForUserRequest(BaseModel):
+class SleepRunForUserRequest(_SleepRunPhases):
     """Body for POST /admin/users/{user_id}/sleep/run.
 
     Attributes:
         context_id: The context to run Sleep in. Required: one call schedules
             one run.
+        phases: See :class:`_SleepRunPhases` (#3245).
     """
 
     context_id: UUID
@@ -797,8 +864,10 @@ async def trigger_sleep_run_for_user(
 
     An ``audit_logs`` row (``sleep_run_trigger``) is written in the report's
     commit: the caller as actor, and the target user, workspace, context and
-    report ids in its metadata. It records the request and stays when the run
-    fails.
+    report ids in its metadata, and, when the request named ``phases``
+    (#3245), the list of them in run order under ``phases``. It records the
+    request and stays when the run fails. An unknown phase name answers 422
+    before any of this.
     """
     actor_id = admin["user_id"]
     actor_email = admin.get("email") or actor_id
@@ -852,6 +921,7 @@ async def trigger_sleep_run_for_user(
 
     # The report and its audit row become visible together, in one commit,
     # before the job (which opens its own session) is scheduled.
+    requested = request.phases_in_run_order()
     report = await SleepReporter(db).create_report(user_id, workspace_id, context_id)
     db.add(
         AuditLog(
@@ -864,12 +934,15 @@ async def trigger_sleep_run_for_user(
                 "workspace_id": workspace_id,
                 "context_id": context_id,
                 "report_id": str(report.id),
+                **({} if requested is None else {"phases": requested}),
             },
         )
     )
     await db.commit()
 
-    _start_sleep_batch([(report.id, workspace_id, context_id)], user_id)
+    _start_sleep_batch(
+        [(report.id, workspace_id, context_id)], user_id, phases=request.only_phases()
+    )
 
     logger.info(
         "target_sleep_run_scheduled",
@@ -877,6 +950,7 @@ async def trigger_sleep_run_for_user(
         context_id=context_id,
         report_id=str(report.id),
         operator=is_operator_principal(admin),
+        **({} if requested is None else {"phases": requested}),
     )
 
     return JSONResponse(

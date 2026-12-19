@@ -47,6 +47,10 @@ CONTEXT_FUSION_VALUES = ("auto", "rrf", "weighted")
 # Issue #3095: the stored values of ContextSearchConfig.user_fact_mark.
 CONTEXT_USER_FACT_MARK_VALUES = ("auto", "off")
 
+# Issue #3245: the stored values of ContextSearchConfig.sleep_topic_bundles.
+# 'off' (default) builds no bundle; 'timeline' and 'qa' are the bundle forms.
+SLEEP_TOPIC_BUNDLE_VALUES = ("off", "timeline", "qa")
+
 
 class ConfigOverride(Base):
     """Runtime configuration override.
@@ -97,6 +101,12 @@ class ContextSearchConfig(Base):
         user_facts_lane_chars: Characters of memory text (summary plus
             shipped content) the lane returns, 500-20000; NULL is no lane cap
             (Issue #3245)
+        sleep_lane_picker: Experimental Sleep job 1, selecting rows for the
+            user facts lane; off by default (Issue #3245)
+        sleep_lane_questions: Experimental Sleep job 2, asking the user when
+            unsure; off by default (Issue #3245)
+        sleep_topic_bundles: Experimental Sleep job 3, topic bundles: 'off'
+            (default), 'timeline' or 'qa' (Issue #3245)
         created_at: Creation timestamp
         updated_at: Last update timestamp
     """
@@ -237,6 +247,22 @@ class ContextSearchConfig(Base):
     user_facts_lane_rows: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
     user_facts_lane_chars: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    # Issue #3245: the experimental Sleep jobs of this context, each off by
+    # default and run only while the deployment switch
+    # SLEEP_EXPERIMENTAL_JOBS_ENABLED is on (services.sleep_jobs_policy).
+    # Changing any of them takes the context owner
+    # (permission_service.gate_lane_settings_change); a search-config reset
+    # keeps them and an export does not carry them.
+    sleep_lane_picker: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
+    sleep_lane_questions: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False
+    )
+    sleep_topic_bundles: Mapped[str] = mapped_column(
+        String(10), nullable=False, server_default="off", default="off"
+    )
+
     # Issue #2098: when the embedding route last changed through the migration
     # (services.embedding_migration_service.switch_context_embedding: --switch,
     # --run, --rollback-to). --rollback-to re-queues from it; updated_at moves on
@@ -296,6 +322,10 @@ class ContextSearchConfig(Base):
             "user_facts_lane_chars IS NULL OR "
             "(user_facts_lane_chars >= 500 AND user_facts_lane_chars <= 20000)",
             name="user_facts_lane_chars_range",
+        ),
+        CheckConstraint(
+            "sleep_topic_bundles IN ('off', 'timeline', 'qa')",
+            name="sleep_topic_bundles_check",
         ),
         # Issue #2107: the reconciler reads only the contexts with a gap.
         Index(

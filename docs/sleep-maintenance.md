@@ -242,8 +242,8 @@ Every phase writes individual change records to `sleep_actions` during execution
 | `GET /admin/sleep-reports`                  | List reports with filters (`status`, `source`, `context_id`, `user_id`, `workspace_id`) and pagination. `source` is `sleep`, `analysis` or `all` (default) (#2219). `workspace_id` narrows the list to one workspace (#2844). |
 | `GET /admin/sleep-reports/{report_id}`      | Report detail with the full action audit log. `?include_actions=false` answers the report's own row with `actions: []` and the run's `action_count` (#2842). |
 | `GET /admin/sleep-reports/{report_id}/actions` | The report's actions in pages (`limit` 1-500, default 50; `offset`), in `id` order: `{actions, total, limit, offset}` (#2842). |
-| `POST /admin/sleep/run`                     | Manual run for the calling admin's own contexts (own-account: refused for a service operator). |
-| `POST /admin/users/{user_id}/sleep/run`     | Manual run for a named user's context, body `{"context_id"}` (#2838). |
+| `POST /admin/sleep/run`                     | Manual run for the calling admin's own contexts (own-account: refused for a service operator). Optional `phases` (#3245). |
+| `POST /admin/users/{user_id}/sleep/run`     | Manual run for a named user's context, body `{"context_id", "phases"?}` (#2838, #3245). |
 | `POST /admin/sleep/actions/{action_id}/undo-merge` | Undo one merge of the calling admin's own report (own-account). |
 | `POST /admin/sleep-reports/{report_id}/actions/{action_id}/undo-merge` | Undo one merge of a named report (#2838). |
 
@@ -256,6 +256,31 @@ All of these require `Depends(require_admin)`. The two own-account routes refuse
 ### Manual run for a user (#2838)
 
 `POST /admin/users/{user_id}/sleep/run` starts, in the background, the run the scheduled sweep would start for `(user_id, the context's workspace, context_id)`: the report's `user_id` is the target user, and the run applies the workspace's Sleep state itself. The context must be live, have a `sleep_mode` other than `skip` and hold a live memory of that user (`404 SLEEP-003` otherwise; `404 RES-001` for an unknown user; `409 SLEEP-002` while that user has a running report). The request is recorded as an `audit_logs` row (`sleep_run_trigger`) with the caller as actor and the target user, workspace, context and report ids, committed with the report. The run executes inside the process that answers the request, with that process's LLM, embedding, vector-store and Sleep settings, so a `service` process (`SYSTEM_ADMIN_MODE=service`) needs the same settings as the public processes for this route.
+
+### One-phase runs (#3245)
+
+Both manual triggers accept an optional `phases` list, to run (and measure) one pass on its own: `{"context_id": "<uuid>", "phases": ["dedup_merge"]}`. The names are `edge_discovery`, `related_index`, `dedup_merge`, `merge_retention`, `forget_retention`, `measurement_retention`, `importance_reeval`, `consolidation` and `supersede_apply`; any other name, `reindex` included, and an empty list answer `422` before anything is written. A repeated name counts once.
+
+- Only the named phases run; every other phase is in the report as skipped with `skip_reason: "not_requested"`. Reindex and Report always run.
+- The requested phases that call a model share the run's whole call allowance (`sleep_max_llm_calls_per_run`): a run of `dedup_merge` alone gives it every call.
+- A named phase still has to be one the run lists: the context's `sleep_mode` decides first (a phase it leaves out keeps its `sleep_mode_<mode>` reason), and the related index and Supersede Apply run only with their switch on.
+- The target-user trigger records the list, once each and in run order, under `phases` in its `sleep_run_trigger` audit row. The own-account trigger writes no audit row, as before.
+- Without `phases` (or with `null`) a run is the full run it always was.
+
+### Experimental Sleep jobs (#3245)
+
+Three experimental jobs are being added to Sleep, each behind a switch of its own on the context's search settings and all of them behind one deployment switch:
+
+| Setting | Where | Default | Meaning |
+|---|---|---|---|
+| `SLEEP_EXPERIMENTAL_JOBS_ENABLED` | environment variable (not a Neural Config row) | `false` | Off: no job runs, whatever a context stores. Reported as `features.sleep_experimental_jobs` by `GET /api/v1/system/info`. |
+| `sleep_lane_picker` | `context_search_configs` | `false` | Job 1: Sleep selects rows for the user facts lane. |
+| `sleep_lane_questions` | `context_search_configs` | `false` | Job 2: Sleep asks the user when it is unsure. |
+| `sleep_topic_bundles` | `context_search_configs` | `off` | Job 3: topic bundles, `off`, `timeline` or `qa`. |
+
+This release adds the switches and the plumbing only: no job phase exists yet, so with any setting a run lists the same phases and makes the same model calls as before. Changing a switch takes the context owner or a workspace owner/admin (`403 AUTH-101` otherwise) with the person's own credential: an agent-bound key, a key someone else issued for the holder and a connector's shared key are refused (`403 AUTH-101`, reason `own_credential_required`), while sending the stored value is no change and passes, is recorded as a `context.updated` operation-history event naming the field, and is kept by a search-config reset; an export does not carry the switches. The REST field for a job is added together with the job.
+
+Rollout: turn `SLEEP_EXPERIMENTAL_JOBS_ENABLED` on only after every API and worker instance runs a release that has the jobs.
 
 ### Report status values
 

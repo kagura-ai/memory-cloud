@@ -6063,7 +6063,14 @@
       "event_end": "Event end",
       "delivery_mode": "Delivery mode",
       "redirect_uris": "Redirect URIs",
-      "token_endpoint_auth_method": "Token authentication method"
+      "token_endpoint_auth_method": "Token authentication method",
+      "store_turns": "Stored conversation turns",
+      "turn_retention_days": "Turn retention period",
+      "user_facts_lane_rows": "User facts lane rows",
+      "user_facts_lane_chars": "User facts lane characters",
+      "sleep_lane_picker": "Sleep: select for the user facts lane",
+      "sleep_lane_questions": "Sleep: questions when unsure",
+      "sleep_topic_bundles": "Sleep: topic bundles"
     },
     "accountAttribution": "Authenticated account; a shared credential does not identify the individual caller."
   },

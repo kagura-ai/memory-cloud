@@ -1455,3 +1455,246 @@ class TestJudgeTotalFailure3020:
             PhaseResult(phase_name="consolidation", llm_breakdown=breakdown),
         ]
         assert judge_total_failure(results) is expected
+
+
+class TestOnlyPhases3245:
+    """#3245: a run limited to named phases (the admin triggers' ``phases``).
+
+    The other phases are listed as skipped with ``not_requested``; the
+    requested phases that call a model share the whole call allowance; the
+    reindex and the report always run. Without ``only_phases`` the run is the
+    one of today."""
+
+    _CLASSES = {
+        "edge_discovery": "EdgeDiscoveryPhase",
+        "related_index": "RelatedIndexPhase",
+        "dedup_merge": "DedupMergePhase",
+        "merge_retention": "MergeRetentionPhase",
+        "forget_retention": "ForgetRetentionPhase",
+        "measurement_retention": "MeasurementRetentionPhase",
+        "importance_reeval": "ImportanceReevalPhase",
+        "consolidation": "ConsolidationPhase",
+        "supersede_apply": "SupersedeApplyPhase",
+    }
+
+    async def _run(self, mock_db, monkeypatch, *, only_phases=None, sleep_mode="full"):
+        """A run with every phase listed (related index and supersede apply on).
+
+        Returns ({phase: max_llm_calls at entry} for the phases that executed,
+        the report's phase results, whether the reindex ran).
+        """
+        monkeypatch.setenv("SLEEP_RELATED_INDEX_ENABLED", "true")
+        config = _make_config()
+        config.sleep_consolidation_judge_enabled = True
+        config.sleep_supersede_apply_enabled = True
+        seen: dict[str, int] = {}
+        reindexed: list[bool] = []
+        started = []
+        with (
+            patch("services.sleep.orchestrator.LLMService"),
+            patch("services.sleep.orchestrator.SleepReporter") as MockReporter,
+            patch("services.sleep.orchestrator.ReindexPhase") as MockRI,
+        ):
+            reporter = AsyncMock()
+            report = MagicMock()
+            report.id = uuid4()
+            report.coverage_state = None
+            reporter.create_report = AsyncMock(return_value=report)
+            MockReporter.return_value = reporter
+            for name, cls in self._CLASSES.items():
+                inst = MagicMock(pending_point_deletes=[], coverage_outcome=None)
+
+                async def _execute(cfg, uid, ws, ctx, budget, n=name, **kwargs):
+                    seen[n] = budget.max_llm_calls
+                    return PhaseResult(phase_name=n)
+
+                inst.execute = _execute
+                p = patch(f"services.sleep.orchestrator.{cls}", return_value=inst)
+                p.start()
+                started.append(p)
+
+            async def _reindex(*args, **kwargs):
+                reindexed.append(True)
+                return PhaseResult(phase_name="reindex")
+
+            MockRI.return_value.execute = _reindex
+            try:
+                orchestrator = SleepOrchestrator(mock_db)
+                orchestrator._get_sleep_mode = AsyncMock(return_value=sleep_mode)
+                orchestrator._get_context_embedding_info = AsyncMock(return_value=(None, "c"))
+                kwargs = {} if only_phases is None else {"only_phases": only_phases}
+                await orchestrator.run("user-1", "ws-1", str(uuid4()), config=config, **kwargs)
+            finally:
+                for p in started:
+                    p.stop()
+        reporter.complete_report.assert_awaited_once()
+        return seen, reporter.complete_report.call_args.args[1], bool(reindexed)
+
+    def test_the_requestable_names_are_the_run_order(self):
+        from services.sleep.orchestrator import FULL_PHASES, SLEEP_PHASE_NAMES
+
+        assert SLEEP_PHASE_NAMES == tuple(self._CLASSES)
+        assert set(SLEEP_PHASE_NAMES) == FULL_PHASES
+
+    @pytest.mark.asyncio
+    async def test_every_phase_is_listed_in_run_order(self, mock_db, monkeypatch):
+        """The fixture lists every requestable phase, then the reindex."""
+        seen, results, reindexed = await self._run(mock_db, monkeypatch)
+        assert [r.phase_name for r in results] == [*self._CLASSES, "reindex"]
+        assert set(seen) == set(self._CLASSES)
+        assert reindexed
+
+    @pytest.mark.asyncio
+    async def test_one_requested_phase_runs_with_the_reindex_and_the_whole_allowance(
+        self, mock_db, monkeypatch, coverage_lookup
+    ):
+        seen, results, reindexed = await self._run(
+            mock_db, monkeypatch, only_phases=frozenset({"dedup_merge"})
+        )
+        assert seen == {"dedup_merge": 50}
+        assert reindexed
+        skipped = {r.phase_name: r.skip_reason for r in results if r.skipped}
+        assert skipped == dict.fromkeys(
+            [name for name in self._CLASSES if name != "dedup_merge"], "not_requested"
+        )
+        assert [r.phase_name for r in results] == [*self._CLASSES, "reindex"]
+        # Dedup keeps its stored coverage position.
+        coverage_lookup.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_two_requested_model_phases_share_the_allowance(self, mock_db, monkeypatch):
+        seen, _, _ = await self._run(
+            mock_db, monkeypatch, only_phases=frozenset({"edge_discovery", "importance_reeval"})
+        )
+        # 25 each; edge discovery spends none, so its 25 roll forward.
+        assert seen == {"edge_discovery": 25, "importance_reeval": 50}
+
+    @pytest.mark.asyncio
+    async def test_a_phase_without_a_model_call_runs_alone(
+        self, mock_db, monkeypatch, coverage_lookup
+    ):
+        seen, results, reindexed = await self._run(
+            mock_db, monkeypatch, only_phases=frozenset({"forget_retention"})
+        )
+        assert seen == {"forget_retention": 0}
+        assert reindexed
+        assert sum(1 for r in results if r.skip_reason == "not_requested") == 8
+        # No phase that keeps a coverage position runs: none is read.
+        coverage_lookup.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_sleep_mode_still_decides_first(self, mock_db, monkeypatch):
+        seen, results, _ = await self._run(
+            mock_db,
+            monkeypatch,
+            only_phases=frozenset({"dedup_merge"}),
+            sleep_mode="edges_only",
+        )
+        assert seen == {}
+        reasons = {r.phase_name: r.skip_reason for r in results if r.skipped}
+        assert reasons["dedup_merge"] == "sleep_mode_edges_only"
+        assert reasons["edge_discovery"] == "not_requested"
+
+    @pytest.mark.asyncio
+    async def test_without_only_phases_the_split_is_todays(self, mock_db, monkeypatch):
+        """Four model phases: shares of 13, 13, 12, 12, each phase here
+        spending none, so the unused calls roll forward."""
+        seen, results, _ = await self._run(mock_db, monkeypatch)
+        assert not [r for r in results if r.skipped]
+        assert [
+            seen[n] for n in ("edge_discovery", "dedup_merge", "importance_reeval", "consolidation")
+        ] == [13, 26, 38, 50]
+        assert seen["supersede_apply"] == 0
+
+
+class TestExperimentalJobsAllOff3245:
+    """#3245: with the deployment switch off a run is the one of today: the
+    jobs read off and ``_get_context_embedding_info`` sends today's statement."""
+
+    @staticmethod
+    def _row(**fields):
+        row = MagicMock()
+        row.embedding_model = "text-embedding-3-small"
+        row.embedding_dimensions = 512
+        for name, value in fields.items():
+            setattr(row, name, value)
+        return row
+
+    async def _info(self, mock_db, row):
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = row
+        mock_db.execute = AsyncMock(return_value=result)
+        orchestrator = SleepOrchestrator(mock_db)
+        context_id = uuid4()
+        info = await orchestrator._get_context_embedding_info(str(context_id))
+        (statement,) = mock_db.execute.await_args.args
+        return orchestrator, info, statement, context_id
+
+    @staticmethod
+    def _today(context_id):
+        from uuid import UUID
+
+        from sqlalchemy import select
+
+        from models.config import ContextSearchConfig
+
+        return select(ContextSearchConfig).where(
+            ContextSearchConfig.context_id == UUID(str(context_id))
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("enabled", [False, True], ids=["switch-off", "switch-on"])
+    async def test_the_statement_is_todays(self, mock_db, monkeypatch, enabled):
+        from sqlalchemy.dialects import postgresql
+
+        from config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", enabled)
+        _, info, statement, context_id = await self._info(mock_db, self._row())
+        dialect = postgresql.dialect()
+        assert str(statement.compile(dialect=dialect)) == str(
+            self._today(context_id).compile(dialect=dialect)
+        )
+        assert info[0] == "text-embedding-3-small"
+
+    @pytest.mark.asyncio
+    async def test_the_jobs_read_off_with_the_switch_off(self, mock_db, monkeypatch):
+        from config.settings import get_settings
+        from services.sleep_jobs_policy import ALL_OFF
+
+        monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", False)
+        row = self._row(sleep_lane_picker=True, sleep_topic_bundles="timeline")
+        orchestrator, _, _, _ = await self._info(mock_db, row)
+        assert orchestrator.sleep_jobs == ALL_OFF
+
+    @pytest.mark.asyncio
+    async def test_a_mock_row_reads_off_with_the_switch_on(self, mock_db, monkeypatch):
+        from config.settings import get_settings
+        from services.sleep_jobs_policy import ALL_OFF
+
+        monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+        orchestrator, _, _, _ = await self._info(mock_db, self._row())
+        assert orchestrator.sleep_jobs == ALL_OFF
+
+    @pytest.mark.asyncio
+    async def test_a_stored_switch_is_kept_with_the_switch_on(self, mock_db, monkeypatch):
+        from config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+        row = self._row(
+            sleep_lane_picker=True, sleep_lane_questions=False, sleep_topic_bundles="timeline"
+        )
+        orchestrator, _, _, _ = await self._info(mock_db, row)
+        assert orchestrator.sleep_jobs.lane_picker is True
+        assert orchestrator.sleep_jobs.topic_bundles == "timeline"
+
+    @pytest.mark.asyncio
+    async def test_no_phase_is_added_with_a_switch_on_today(self, mock_db, monkeypatch):
+        """No job phase exists yet: a stored switch with the deployment switch
+        on changes neither the phase list nor the budget split."""
+        from config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+        seen, results, _ = await TestOnlyPhases3245()._run(mock_db, monkeypatch)
+        assert [r.phase_name for r in results] == [*TestOnlyPhases3245._CLASSES, "reindex"]
+        assert seen["edge_discovery"] == 13

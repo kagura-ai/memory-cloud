@@ -5889,6 +5889,30 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    two rows again. Keep the schema; `alembic downgrade f84_3166_audit_append_only` drops the CHECKs,
    the columns and the stored caps with them.
 
+### The experimental Sleep job switches (#3245)
+
+1. **Migration** `f88_3245_sleep_job_switches` (after `f87_3245_lane_caps`): adds
+   `context_search_configs.sleep_lane_picker` and `sleep_lane_questions` (`BOOLEAN NOT NULL DEFAULT
+   false`) and `sleep_topic_bundles` (`VARCHAR(10) NOT NULL DEFAULT 'off'`, CHECK
+   `sleep_topic_bundles_check`: `off`, `timeline`, `qa`), and lets the
+   `sleep_report_llm_usage` phase CHECK accept `lane_select` and `topic_bundle`. Constant defaults,
+   no rewrite and no backfill: a brief `ACCESS EXCLUSIVE` lock on `context_search_configs` and on
+   `sleep_report_llm_usage` (the phase CHECK is dropped and added in one statement), then each
+   `VALIDATE` in its own transaction under `SHARE UPDATE EXCLUSIVE`. No other table is locked.
+2. **Order.** Run the migration before starting the new code, which selects the three columns on
+   every search-config read. The previous release never names them, so it keeps working against the
+   migrated schema.
+3. **The deployment switch.** `SLEEP_EXPERIMENTAL_JOBS_ENABLED` (environment variable, default
+   `false`; `GET /api/v1/system/info` reports it as `features.sleep_experimental_jobs`). While it is
+   off no experimental Sleep job runs, whatever a context's switches say. This release adds the
+   switches only, with no job behind them: a run lists the same phases and makes the same model
+   calls whatever is set. Turn the switch on only after every API and worker instance runs a release
+   that has the jobs, and only after reading [Experimental Sleep jobs](sleep-maintenance.md#experimental-sleep-jobs-3245).
+4. **Rollback.** The previous release ignores the columns. Keep the schema;
+   `alembic downgrade f87_3245_lane_caps` drops the columns and the CHECK, and restores the
+   previous phase CHECK. Usage rows of the two new phases are kept (a cost ledger): while any
+   exists the restored CHECK stays `NOT VALID`, and the next upgrade validates it again.
+
 ## Audit trail retention — Issue #3166
 
 Retention of `audit_logs` and `workspace_operation_history`, a hold on their

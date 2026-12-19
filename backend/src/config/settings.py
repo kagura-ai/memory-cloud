@@ -2248,6 +2248,19 @@ class Settings(BaseSettings):
             "turns. Default True"
         ),
     )
+    # #3245: the experimental Sleep jobs (services.sleep_jobs_policy). Above the
+    # per-context switches: while off, no job phase is listed in a Sleep run,
+    # whatever a context stores. The user facts lane caps are not behind it.
+    sleep_experimental_jobs_enabled: bool = Field(
+        default=False,
+        description=(
+            "Let the experimental Sleep jobs run where a context owner switched them on "
+            "(#3245): selecting rows for the user facts lane, asking when unsure, "
+            "topic bundles. Off, no job runs and a stored switch has no effect. "
+            "Surfaced via GET /api/v1/system/info features.sleep_experimental_jobs. "
+            "Default False"
+        ),
+    )
 
     @field_validator("user_fact_mark_max_turn_calls_per_day", mode="before")
     @classmethod

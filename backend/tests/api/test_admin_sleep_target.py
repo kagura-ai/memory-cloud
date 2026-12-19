@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import secrets
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
@@ -28,11 +29,13 @@ from sqlalchemy.dialects import postgresql
 
 from api.main import app
 from api.routes import admin_sleep
+from api.routes.admin_audit_logs import audit_metadata_of
 from auth.dependencies import get_current_user_optional, require_admin
 from auth.system_admin_mode import build_operator_principal
 from config.settings import get_settings
 from db.base import get_db
 from models.auth import AuditLog
+from services.audit_envelope import audit_log_event
 from services.sleep.undo import UndoMergeError
 
 TARGET = "target-user-1"
@@ -635,3 +638,99 @@ class TestGate:
 
         assert response.status_code == 200, response.text
         stub.assert_awaited_once_with(mock_db, 9, acting_user_id=ADMIN_SESSION["user_id"])
+
+
+def _stored_row(audit: AuditLog) -> SimpleNamespace:
+    """The written row as the export reads it back (id and time as stored)."""
+    return SimpleNamespace(
+        id=1,
+        created_at=datetime(2026, 12, 1, 9, 30),
+        user_id=audit.user_id,
+        user_email=audit.user_email,
+        action=audit.action,
+        resource=audit.resource,
+        old_value_hash=None,
+        new_value_hash=None,
+        user_metadata=audit.user_metadata,
+        ip_address=None,
+        user_agent=None,
+    )
+
+
+class TestRunForTargetUserPhases3245:
+    """#3245: ``phases`` on the target-user trigger: the batch runs only the
+    named phases, and the audit row records them in run order."""
+
+    def test_the_named_phases_reach_the_batch_and_the_audit_row(
+        self, client, events, scheduled, created
+    ):
+        mock_db, workspace_id, context_id = _run_db(events)
+        _install(mock_db, ADMIN_SESSION)
+
+        response = client.post(
+            RUN_URL,
+            json={
+                "context_id": str(context_id),
+                "phases": ["importance_reeval", "dedup_merge", "dedup_merge"],
+            },
+        )
+
+        assert response.status_code == 202, response.text
+        [report] = created
+        scheduled.assert_called_once_with(
+            [(report["id"], str(workspace_id), str(context_id))],
+            TARGET,
+            phases=frozenset({"dedup_merge", "importance_reeval"}),
+        )
+        [audit] = [e[1] for e in events if isinstance(e, tuple)]
+        assert audit.user_metadata == {
+            "target_user_id": TARGET,
+            "workspace_id": str(workspace_id),
+            "context_id": str(context_id),
+            "report_id": str(report["id"]),
+            # Once each, in run order.
+            "phases": ["dedup_merge", "importance_reeval"],
+        }
+        # The row reads back with the list, through the admin read and the
+        # export envelope alike.
+        assert audit_metadata_of(audit.action, audit.user_metadata) == audit.user_metadata
+        event = audit_log_event(_stored_row(audit))
+        assert event["details"]["phases"] == ["dedup_merge", "importance_reeval"]
+        assert event["details"]["report_id"] == str(report["id"])
+
+    def test_null_phases_is_a_run_of_every_phase(self, client, events, scheduled, created):
+        mock_db, workspace_id, context_id = _run_db(events)
+        _install(mock_db, ADMIN_SESSION)
+
+        response = client.post(RUN_URL, json={"context_id": str(context_id), "phases": None})
+
+        assert response.status_code == 202, response.text
+        [report] = created
+        scheduled.assert_called_once_with(
+            [(report["id"], str(workspace_id), str(context_id))], TARGET
+        )
+        [audit] = [e[1] for e in events if isinstance(e, tuple)]
+        assert "phases" not in audit.user_metadata
+        # A full run reads back without the key.
+        answered = audit_metadata_of(audit.action, audit.user_metadata)
+        assert answered == audit.user_metadata and "phases" not in answered
+        assert "phases" not in audit_log_event(_stored_row(audit))["details"]
+
+    @pytest.mark.parametrize(
+        "phases",
+        [["dedup"], ["reindex"], ["lane_select"], [], "dedup_merge", [None]],
+        ids=["unknown", "reindex", "not-yet", "empty", "not-a-list", "null-item"],
+    )
+    def test_an_unknown_or_empty_phase_list_is_422_and_writes_nothing(
+        self, client, events, scheduled, created, phases
+    ):
+        mock_db, _, context_id = _run_db(events)
+        _install(mock_db, ADMIN_SESSION)
+
+        response = client.post(RUN_URL, json={"context_id": str(context_id), "phases": phases})
+
+        assert response.status_code == 422, response.text
+        assert events == [] and created == []
+        mock_db.execute.assert_not_awaited()
+        mock_db.commit.assert_not_awaited()
+        scheduled.assert_not_called()

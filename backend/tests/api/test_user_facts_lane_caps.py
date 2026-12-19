@@ -213,6 +213,14 @@ async def test_a_mock_row_reads_as_no_cap():
 # ------------------------------------------------------------------- REST
 
 
+@pytest.fixture(autouse=True)
+def history():
+    """#3245 (PR 2): the operation-history event the PUT queues for a real
+    change of a lane setting. Patched: the session here is a mock."""
+    with patch("api.routes.context_search_config.record_operation") as record:
+        yield record
+
+
 def _stored_caps(rows=None, chars=None) -> SimpleNamespace:
     stored = _stored()
     stored.user_facts_lane_rows = rows
@@ -273,6 +281,45 @@ async def test_rest_an_owner_clears_a_cap_with_null():
         repo.update.await_args.args[1].model_dump(exclude_unset=True)["user_facts_lane_rows"]
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_rest_a_real_cap_change_writes_one_history_event(history):
+    _, _, order = await _put(
+        ContextSearchConfigUpdate(**_BASE, user_facts_lane_rows=5, user_facts_lane_chars=4000),
+        stored=_stored_caps(chars=4000),
+        owner=True,
+    )
+    history.assert_called_once()
+    kwargs = history.call_args.kwargs
+    assert kwargs["operation"] == "context.updated"
+    assert kwargs["actor_user_id"] == "u-1"
+    assert kwargs["target_id"] == kwargs["context_id"]
+    # The stored chars cap was dropped by the gate: only the rows cap changed.
+    assert kwargs["changed_fields"] == ["user_facts_lane_rows"]
+    assert "update" in order
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", [True, False], ids=["owner", "editor"])
+async def test_rest_sending_the_stored_caps_writes_no_history_event(history, owner):
+    await _put(
+        ContextSearchConfigUpdate(**_BASE, user_facts_lane_rows=10, user_facts_lane_chars=None),
+        stored=_stored_caps(rows=10),
+        owner=owner,
+    )
+    history.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_rest_a_refused_change_writes_no_history_event(history):
+    with pytest.raises(AuthorizationError):
+        await _put(
+            ContextSearchConfigUpdate(**_BASE, user_facts_lane_rows=5),
+            stored=_stored_caps(),
+            owner=False,
+        )
+    history.assert_not_called()
 
 
 @pytest.mark.asyncio

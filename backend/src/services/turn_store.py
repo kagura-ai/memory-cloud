@@ -369,7 +369,16 @@ async def has_live_share_key(db: AsyncSession, context_id: UUID) -> bool:
     )
 
 
-async def _is_private_target(db: AsyncSession, context: Context) -> bool:
+async def is_private_target(db: AsyncSession, context: Context) -> bool:
+    """Whether ``context`` is private to its creator: private, not public, not a
+    resource, trusted, and not a connector's write target.
+
+    The rule for stored turns (#3091) and for the experimental Sleep lane jobs
+    (#3245, ``services.sleep_jobs_policy``): what they write is delivered to
+    every reader of the context, so they run only where the creator is the one
+    reader. Both callers also refuse a context a live share key reads
+    (:func:`has_live_share_key`). One statement for the connector check.
+    """
     from models.auth import CONTEXT_TRUST_TIER_TRUSTED
     from services.connector_contexts import connector_write_targets_among
 
@@ -384,7 +393,7 @@ async def _is_private_target(db: AsyncSession, context: Context) -> bool:
 
 
 def turn_restore_allowed_clause(context_id: Any) -> ColumnElement[bool]:
-    """SQL twin of :func:`_is_private_target` plus "no live share key": a
+    """SQL twin of :func:`is_private_target` plus "no live share key": a
     forgotten stored turn may become live again in ``context_id`` (a column
     or a bound value) only while this holds. ``rollback_session`` plans with
     it and its un-forget statement repeats it, under the workspace row lock
@@ -427,7 +436,7 @@ async def enable_blocker(db: AsyncSession, context: Context) -> EnableBlocker | 
     decides again under them."""
     if not deployment_enabled():
         return "deployment"
-    if not await _is_private_target(db, context):
+    if not await is_private_target(db, context):
         return "not_private"
     if await has_live_share_key(db, context.id):
         return "share_key"
@@ -443,7 +452,7 @@ async def validate_target(db: AsyncSession, context: Context) -> None:
         raise FeatureNotAvailableError.for_deployment(
             "This deployment does not store conversation turns.", "store_turns"
         )
-    if not await _is_private_target(db, context):
+    if not await is_private_target(db, context):
         raise ConflictError(PRIVATE_ONLY_MESSAGE, reason=REASON_PRIVATE_ONLY)
     if await has_live_share_key(db, context.id):
         raise ConflictError("Revoke this context's share keys first.", reason=REASON_SHARE_KEY)

@@ -322,6 +322,15 @@ def probe():
         handled.append("keys_only")
         return {"user_id": user["user_id"]}
 
+    @router.get("/own")
+    async def own(user: APIKeyOrSessionUser) -> dict:
+        # #3245: a read for the person only (``require_own_credential``).
+        from services.sleep_jobs_policy import require_own_credential
+
+        require_own_credential()
+        handled.append("own")
+        return {"user_id": user["user_id"]}
+
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
     app.add_exception_handler(MemoryCloudException, memory_cloud_exception_handler)  # type: ignore[arg-type]
@@ -445,3 +454,39 @@ def test_a_listed_route_lets_the_connector_key_through(probe, scope_mode) -> Non
     assert allowed.status_code == 200
     assert other.status_code == 403
     assert logger.warning.call_count == 1
+
+
+# ---------------------------------------------------------------------------
+# #3245: a read for the person only refuses a connector key in either mode
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "verified", [_CONNECTOR, _LEGACY_CONNECTOR], ids=["linked", "reserved-name"]
+)
+def test_log_mode_still_refuses_a_connector_key_a_read_for_the_person(
+    probe, scope_mode, verified
+) -> None:
+    """``CONNECTOR_KEY_SCOPE=log`` lets the key reach the route; the key's
+    owner is not the person on the other end, so the own-credential rule
+    refuses it there (403 ``AUTH-101``, ``own_credential_required``)."""
+    scope_mode("log")
+    response = probe.call("GET", "/api/v1/probe/own", verified)
+    assert response.status_code == 403
+    assert response.json()["error"] == "AUTH-101"
+    assert probe.handled == []
+
+
+def test_an_ordinary_key_passes_a_read_for_the_person(probe, scope_mode) -> None:
+    scope_mode("log")
+    response = probe.call("GET", "/api/v1/probe/own", _ORDINARY)
+    assert response.status_code == 200
+    assert probe.handled == ["own"]
+
+
+def test_the_connector_flag_does_not_outlive_its_request(probe, scope_mode) -> None:
+    """A connector key's request leaves no flag for the next principal."""
+    scope_mode("log")
+    assert probe.call("GET", "/api/v1/probe/own", _CONNECTOR).status_code == 403
+    assert probe.call("GET", "/api/v1/probe/own", _ORDINARY).status_code == 200
+    assert probe.handled == ["own"]

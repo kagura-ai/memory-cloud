@@ -9,6 +9,11 @@ Issue #101/#103: Coordinates all sleep maintenance phases in order:
   Phase 5: Reindex
   Phase 6: Report
 
+#3245: a run may be limited to named phases (``only_phases``, the admin
+triggers' ``phases``): the others are listed as skipped with
+``not_requested``, the requested model phases share the whole call allowance,
+and the reindex and the report always run.
+
 Each phase is independently recoverable — if phase N fails,
 phases N+1..6 still execute. #3019: each phase has its own budget
 (``SleepBudgetPlan``): the full memory allowance, and a share of the run's
@@ -19,6 +24,7 @@ another; a phase that calls no model is never skipped for budget.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal, get_args
 from uuid import UUID
 
 from sqlalchemy import select
@@ -60,6 +66,7 @@ from services.sleep.reporter import (
     judge_total_failure,
 )
 from services.sleep.supersede_apply import SKIP_RUN_FAILED, SupersedeApplyPhase
+from services.sleep_jobs_policy import ALL_OFF, SleepJobs, stored_jobs
 from services.workspace_slot_gate import slot_suspended
 from utils.datetime import utcnow
 from utils.logger import get_logger
@@ -115,6 +122,24 @@ _NEVER_GATED_LLM_PHASES = {"consolidation"}
 # #3019: the phases that work through the partition from a stored position.
 COVERAGE_PHASES = {"dedup_merge", "consolidation", "supersede_apply"}
 
+# #3245: the phases a run can be limited to, in run order. The reindex and the
+# report always run and are not named. A phase a run does not list (the
+# related index or supersede apply with their switch off) runs nowhere.
+SleepPhaseName = Literal[
+    "edge_discovery",
+    "related_index",
+    "dedup_merge",
+    "merge_retention",
+    "forget_retention",
+    "measurement_retention",
+    "importance_reeval",
+    "consolidation",
+    "supersede_apply",
+]
+SLEEP_PHASE_NAMES: tuple[str, ...] = get_args(SleepPhaseName)
+# The skip reason of a phase left out of a run limited to named phases.
+SKIP_NOT_REQUESTED = "not_requested"
+
 
 class SleepOrchestrator:
     """Coordinates all sleep maintenance phases for a single user/context."""
@@ -126,6 +151,9 @@ class SleepOrchestrator:
         # #2565: the points the completed phases queued in this run's
         # transaction, for ``delete_committed_points`` after the caller's commit.
         self.pending_point_deletes: list[PointDelete] = []
+        # #3245: the experimental Sleep jobs of the run's context, read with
+        # its search config (all off while the deployment switch is off).
+        self.sleep_jobs: SleepJobs = ALL_OFF
 
     async def run(
         self,
@@ -135,6 +163,7 @@ class SleepOrchestrator:
         *,
         config: NeuralMemoryConfig | None = None,
         report: SleepReport | None = None,
+        only_phases: frozenset[str] | None = None,
     ) -> None:
         """Execute full sleep maintenance cycle for one user/context.
 
@@ -148,6 +177,12 @@ class SleepOrchestrator:
                 runs phases against the existing report instead of creating
                 a new one, so the caller can return the report_id to the
                 client before phase execution completes.
+            only_phases: #3245: run only these phases (names from
+                :data:`SLEEP_PHASE_NAMES`). Every other phase is listed as
+                skipped with ``not_requested``; the call allowance is shared
+                among the requested phases that call a model; the reindex and
+                the report always run. ``None`` (default): every phase of the
+                context's mode, as before.
         """
         # Load config if not provided
         if config is None:
@@ -180,6 +215,8 @@ class SleepOrchestrator:
             allowed_phases = RETENTION_PHASES
         else:
             allowed_phases = FULL_PHASES
+        # #3245: the phases of this run that may execute.
+        runnable = allowed_phases if only_phases is None else allowed_phases & only_phases
 
         # #1985: no learning while asleep. The phases share this transaction
         # (the caller commits after run()), so the graph learning lock taken
@@ -192,7 +229,7 @@ class SleepOrchestrator:
         # is visible), and one clock for the whole run.
         now = utcnow()
         coverage = CoverageState()
-        if allowed_phases & COVERAGE_PHASES:
+        if runnable & COVERAGE_PHASES:
             coverage = await current_state(self.db, user_id, context_id) or CoverageState()
 
         # Get context's embedding model and Qdrant collection name
@@ -249,9 +286,7 @@ class SleepOrchestrator:
             max_llm_calls=config.sleep_max_llm_calls_per_run,
             max_memories=config.sleep_max_memories_per_run,
             llm_phases=[
-                name
-                for name, _ in phases
-                if name in allowed_phases and phase_calls_model(name, config)
+                name for name, _ in phases if name in runnable and phase_calls_model(name, config)
             ],
         )
 
@@ -266,6 +301,15 @@ class SleepOrchestrator:
                             phase_name=phase_name,
                             skipped=True,
                             skip_reason=f"sleep_mode_{sleep_mode}",
+                        )
+                    )
+                    continue
+                if phase_name not in runnable:
+                    phase_results.append(
+                        PhaseResult(
+                            phase_name=phase_name,
+                            skipped=True,
+                            skip_reason=SKIP_NOT_REQUESTED,
                         )
                     )
                     continue
@@ -553,6 +597,11 @@ class SleepOrchestrator:
     async def _get_context_embedding_info(self, context_id: str | None) -> tuple[str | None, str]:
         """Get embedding model and Qdrant collection name for a context.
 
+        #3245: also keeps the context's experimental Sleep jobs on
+        ``self.sleep_jobs`` (``sleep_jobs_policy.stored_jobs``), read from the
+        same row with no statement of its own: all off while the deployment
+        switch is off.
+
         Returns:
             Tuple of (embedding_model, collection_name)
         """
@@ -568,6 +617,8 @@ class SleepOrchestrator:
             )
             result = await self.db.execute(stmt)
             search_config = result.scalar_one_or_none()
+            # #3245: no I/O; all off while the deployment switch is off.
+            self.sleep_jobs = stored_jobs(search_config)
             if search_config and search_config.embedding_model:
                 collection = get_collection_name(
                     search_config.embedding_model,
