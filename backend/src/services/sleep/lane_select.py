@@ -1096,8 +1096,10 @@ def build_prompt(
 def parse_judgements(parsed: Any, label_to_id: dict[str, UUID]) -> dict[UUID, tuple[float, str]]:
     """``memory_id -> (p, reason)`` from the model's answer.
 
-    A label not in the batch, a repeated label or a ``p`` that is not a number
-    in [0, 1] is dropped; an unknown reason code is stored as ``unclear``.
+    A label that is not a string of the batch, a repeated label or a ``p``
+    that is not a number in [0, 1] is dropped; a reason that is not a known
+    code (a list or an object included) is stored as ``unclear``. Never
+    raises on the model's answer: a memory's text can steer its shape.
     """
     out: dict[UUID, tuple[float, str]] = {}
     items = parsed.get("judgements", []) if isinstance(parsed, dict) else []
@@ -1107,9 +1109,10 @@ def parse_judgements(parsed: Any, label_to_id: dict[str, UUID]) -> dict[UUID, tu
         if not isinstance(item, dict):
             continue
         label, p, reason = item.get("label"), item.get("p"), item.get("reason")
-        if label not in label_to_id or label_to_id[label] in out:
+        if not isinstance(label, str) or label not in label_to_id or label_to_id[label] in out:
             continue
         if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0.0 <= p <= 1.0:
             continue
-        out[label_to_id[label]] = (float(p), reason if reason in _REASONS else "unclear")
+        code = reason if isinstance(reason, str) and reason in _REASONS else "unclear"
+        out[label_to_id[label]] = (float(p), code)
     return out

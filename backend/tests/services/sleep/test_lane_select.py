@@ -220,6 +220,23 @@ def test_parse_judgements() -> None:
     assert ls.parse_judgements("nonsense", labels) == {}
 
 
+def test_parse_judgements_survives_a_steered_answer_shape() -> None:
+    """A memory's text can steer the model into a list or an object where a
+    string belongs: the item is dropped or its reason is ``unclear``, and
+    nothing raises (a raise rolled back the whole phase, every night)."""
+    a, b = uuid4(), uuid4()
+    labels = {"A": a, "B": b}
+    parsed = {
+        "judgements": [
+            {"label": ["A"], "p": 0.9, "reason": "risk"},  # unhashable label
+            {"label": {"x": 1}, "p": 0.9, "reason": "risk"},
+            {"label": "A", "p": 0.9, "reason": ["risk"]},  # unhashable reason
+            {"label": "B", "p": 0.85, "reason": {"code": "risk"}},
+        ]
+    }
+    assert ls.parse_judgements(parsed, labels) == {a: (0.9, "unclear"), b: (0.85, "unclear")}
+
+
 # ------------------------------------------------------------- preflight
 
 
