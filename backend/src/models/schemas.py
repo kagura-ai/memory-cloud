@@ -2452,8 +2452,9 @@ class ContextSearchConfigUpdate(BaseModel):
         "recall return one beside a matching memory, to the memories' author only; "
         "'off' (default) builds none. Runs only where the deployment sets "
         "SLEEP_EXPERIMENTAL_JOBS_ENABLED. Omitted: unchanged. Changing it takes the "
-        "context owner or a workspace owner/admin (403 for an editor; refused for an "
-        "agent credential); sending the stored value is a no-op; a reset keeps it",
+        "context owner or a workspace owner/admin (403 for an editor) with the person's own "
+        "credential (403 own_credential_required for an agent-bound, delegated or connector "
+        "key); sending the stored value is a no-op; a reset keeps it",
     )
     # Issue #2015: optional (default-preserving via exclude_unset in the repo).
     content_chunks_enabled: bool = Field(
