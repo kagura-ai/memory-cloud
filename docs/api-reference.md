@@ -1102,7 +1102,7 @@ Read access to the context; served while the workspace is over its capacity. Que
 
 #### POST /api/v1/contexts/{context_id}/lane-decisions/revert
 
-The editor role on the context; refused while the workspace is over its capacity. Body (optional): `{"include_relayed": false}` (`true` also takes back a yes a client relayed). Every Sleep pick of the caller's memories in the context gets its old type back (version + 1, a revision with writer `sleep`), and its ledger row becomes `withdrawn`; a memory the person retyped since keeps its type. The vector payloads are patched after the commit (a failed patch re-queues the memory for embedding). Response: `{"reverted": 2, "kept": 0}` (`kept`: relayed yes answers left).
+The editor role on the context; refused while the workspace is over its capacity. Body (optional): `{"include_relayed": false}` (`true` also takes back a yes a client relayed). Every Sleep pick of the caller's memories in the context gets its old type back (version + 1, a revision with writer `api` by the caller), a forgotten one included, and its ledger row becomes `withdrawn`; a memory the person retyped since keeps its type and its ledger row becomes `declined`. The vector payloads are patched after the commit (a failed patch re-queues the memory for embedding). Response: `{"reverted": 2, "kept": 0}` (`kept`: relayed yes answers left).
 
 
 ### Stored conversation turns
