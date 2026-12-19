@@ -2672,3 +2672,30 @@ async def test_a_batch_whose_judge_call_fails_does_not_block_the_next_batch(
     assert len(judge.prompts) == 1 and "Poison row" not in judge.prompts[0]
     ledger = await _ledger(world, ctx)
     assert all(ledger.get(m) == "judged" for m in later)
+
+
+async def test_a_fact_stored_after_the_preflight_takes_its_room(world: TurnWorld) -> None:
+    """Round 5 L3: the lane is empty at the preflight (cap 2); a person
+    stores a ``fact`` while the judge runs. The gate reads the size again:
+    one pick, not two."""
+    owner, ws, ctx = await _setup(world, rows=2)
+    good = [await _row(world, ctx, f"The user owns a dog {i}") for i in range(2)]
+
+    class _StoringJudge(FakeJudge):
+        async def complete_json(self, **kw: Any) -> LLMResponse:
+            await _row(world, ctx, "The user is a nurse", type="fact")
+            return await super().complete_json(**kw)
+
+    with _vector_store():
+        report = await _run(
+            world,
+            owner,
+            ws,
+            ctx,
+            _StoringJudge({f"The user owns a dog {i}": 0.95 - i * 0.01 for i in range(2)}),
+        )
+    details = _blob(report)["details"]
+    assert details["picked"] == 1, details
+    assert details["no_action_reasons"].get("cap_rows") == 1, details
+    assert [t for t, _v in (await _types(world, good)).values()].count("fact") == 1
+    assert details["lane"]["rows"] == 2

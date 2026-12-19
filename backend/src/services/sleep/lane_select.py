@@ -30,13 +30,14 @@ E. write: first the memory rows of the write set (the evictions and the
    repeats what it was planned on (``services.lane_picks``). Before the first
    pick the run holds the context's pick lock (``lane_picks.hold_pick_writes``)
    and reads again that the context is still private to the run's user, with
-   no live share key and the lane on (:func:`still_lane_ready`), and reads
-   the bindings' type filters again: a context made shared (or given a share
-   key) while the judge calls ran gets no pick (``not_private``), a binding
-   whose filter a pick would cross gets none of those picks
-   (``binding_type_filter``), and a withdrawal that starts after the lock
-   waits for this run's commit and takes the picks back (``lock_busy`` when
-   a withdrawal holds the lock).
+   no live share key and the lane on (:func:`still_lane_ready`), then the
+   bindings' type filters and the lane's size: a context made shared (or
+   given a share key) while the judge calls ran gets no pick
+   (``not_private``), a binding whose filter a pick would cross gets none of
+   those picks (``binding_type_filter``), rows stored in the lane meanwhile
+   take their room (``cap_rows`` / ``cap_chars``), and a withdrawal that
+   starts after the lock waits for this run's commit and takes the picks
+   back (``lock_busy`` when a withdrawal holds the lock).
 
 Runs for the creator of a private context only (``not_owner``): in a private
 context nobody else reads another author's rows. A live share key makes the
@@ -83,6 +84,7 @@ from utils.user_facts_arm import USER_FACTS_TYPE
 
 if TYPE_CHECKING:
     from neural.config import NeuralMemoryConfig
+    from services.memory_counts import LaneSize
     from services.sleep.reporter import SleepReporter
     from services.sleep_jobs_policy import SleepJobs
 
@@ -329,17 +331,30 @@ async def _creator_can_write(db: AsyncSession, context: Any) -> bool:
         return False
 
 
+async def _lane_size_now(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    workspace_id: UUID,
+    context_id: UUID,
+    mark_authors: list[str] | None,
+) -> LaneSize:
+    """``memory_counts.lane_size`` of the context for ``user_id``, read now."""
+    from services.memory_counts import lane_size
+    from services.search_service import own_author_ids
+
+    fact_authors = await own_author_ids(
+        db, user_id, workspace_id=workspace_id, context_ids=[context_id]
+    )
+    return await lane_size(db, context_id, fact_authors=fact_authors, mark_authors=mark_authors)
+
+
 async def _read_lane_size(
     db: AsyncSession, pf: Preflight, context: Any, search_config: Any, user_id: str
 ) -> None:
-    from services.memory_counts import lane_size
-    from services.search_service import own_author_ids
     from services.user_fact_mark_policy import MARK_SETTING_OFF, stored_mark_setting
     from services.user_facts_lane import marked_arm_authors
 
-    fact_authors = await own_author_ids(
-        db, user_id, workspace_id=context.workspace_id, context_ids=[context.id]
-    )
     pf.mark_authors = await marked_arm_authors(
         db,
         user_id=user_id,
@@ -347,7 +362,13 @@ async def _read_lane_size(
         context_id=context.id,
         context_mark_off=stored_mark_setting(search_config) == MARK_SETTING_OFF,
     )
-    size = await lane_size(db, context.id, fact_authors=fact_authors, mark_authors=pf.mark_authors)
+    size = await _lane_size_now(
+        db,
+        user_id=user_id,
+        workspace_id=context.workspace_id,
+        context_id=context.id,
+        mark_authors=pf.mark_authors,
+    )
     pf.rows, pf.chars = size.rows, size.chars
     pf.fact_rows, pf.marked_rows = size.fact_rows, size.marked_rows
     pf.measured = True
@@ -876,7 +897,14 @@ class LaneSelectPhase(LLMSpendTracker):
                     cand.decision_id = decision_ids.get(cand.memory_id)
                 outcome = decide(cand, picker_on=pf.picker_on, filters=filters, room=room)
                 if outcome == "pick" and gate is None:
-                    gate, filters = await self._pick_gate(user_id, ctx_id, filters)
+                    gate, filters, size = await self._pick_gate(
+                        user_id, ws_id, ctx_id, filters, pf.mark_authors
+                    )
+                    if size is not None:
+                        # The size as committed now, the evictions above
+                        # included: rows stored in the lane since the
+                        # preflight take their room first.
+                        room = Room(size.rows, size.chars, pf.max_rows, pf.max_chars)
                     if not gate:
                         outcome = decide(cand, picker_on=pf.picker_on, filters=filters, room=room)
                 if outcome != "pick":
@@ -1261,22 +1289,38 @@ class LaneSelectPhase(LLMSpendTracker):
         return restored
 
     async def _pick_gate(
-        self, user_id: str, context_id: UUID, filters: Sequence[frozenset[str]]
-    ) -> tuple[str, Sequence[frozenset[str]]]:
+        self,
+        user_id: str,
+        workspace_id: UUID,
+        context_id: UUID,
+        filters: Sequence[frozenset[str]],
+        mark_authors: list[str] | None,
+    ) -> tuple[str, Sequence[frozenset[str]], LaneSize | None]:
         """``""`` when this pass may write picks, else the reason it may not;
-        and the bindings' type filters the picks are decided on.
+        the bindings' type filters the picks are decided on; and the lane's
+        size (``memory_counts.lane_size``) read now, ``None`` when no pick
+        may be written.
 
         Holds the context's pick lock (until the run commits), then reads the
-        context's state and the bindings' type filters again: a privacy
-        change or a binding (``lane_picks.withdraw_binding_conflicts``) that
-        committed while the judge calls ran is seen here, and one that
-        starts later waits for this run's commit and withdraws its picks.
+        context's state (:func:`still_lane_ready`), the bindings' type
+        filters and the lane's size again: a privacy change or a binding
+        (``lane_picks.withdraw_binding_conflicts``) that committed while the
+        judge calls ran is seen here, and one that starts later waits for
+        this run's commit and withdraws its picks; rows stored in the lane
+        meanwhile count against the caps.
         """
         if not await lane_picks.hold_pick_writes(self.db, context_id):
-            return REASON_LOCK_BUSY, filters
+            return REASON_LOCK_BUSY, filters, None
         if not await still_lane_ready(self.db, user_id=user_id, context_id=context_id):
-            return REASON_NOT_PRIVATE, filters
-        return "", await lane_picks.binding_type_filters(self.db, context_id)
+            return REASON_NOT_PRIVATE, filters, None
+        size = await _lane_size_now(
+            self.db,
+            user_id=user_id,
+            workspace_id=workspace_id,
+            context_id=context_id,
+            mark_authors=mark_authors,
+        )
+        return "", await lane_picks.binding_type_filters(self.db, context_id), size
 
     async def _upsert_judgements(
         self,
