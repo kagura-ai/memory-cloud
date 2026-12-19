@@ -1022,6 +1022,7 @@ from api.routes import (  # noqa: E402
     connectors_slack,  # Spec 2026-06-02: Slack connector OAuth install/callback
     context_search_config,
     context_store_turns,  # Issue #3091: the store_turns setting of a context
+    context_topic_bundles,  # Issue #3245: the topic bundles Sleep built (experimental)
     contexts,
     cost_aggregation,  # Issue #472: cost aggregation API (admin + workspace-scoped)
     email_signup,  # Issue #1734: email + password sign-up (ENABLE_EMAIL_SIGNUP)
@@ -1258,6 +1259,9 @@ app.include_router(contexts.router, prefix="/api/v1")
 
 # Context Search Config routes (Issue #130 → #160 - Context-scoped search settings, renamed from project)
 app.include_router(context_search_config.router)
+
+# Issue #3245: the topic bundles Sleep built (/api/v1/contexts/{id}/topic-bundles)
+app.include_router(context_topic_bundles.router)
 
 # Issue #3091: the store_turns setting of a context (/api/v1/contexts/{id}/store-turns)
 app.include_router(context_store_turns.router)
