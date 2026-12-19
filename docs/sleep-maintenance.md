@@ -278,7 +278,7 @@ Three experimental jobs are being added to Sleep, each behind a switch of its ow
 | `sleep_lane_questions` | `context_search_configs` | `false` | Job 2: Sleep asks the user when it is unsure. |
 | `sleep_topic_bundles` | `context_search_configs` | `off` | Job 3: topic bundles, `off`, `timeline` or `qa`. |
 
-This release adds the switches and the plumbing only: no job phase exists yet, so with any setting a run lists the same phases and makes the same model calls as before. Changing a switch takes the context owner or a workspace owner/admin (`403 AUTH-101` otherwise; an agent-bound credential cannot change one), is recorded as a `context.updated` operation-history event naming the field, and is kept by a search-config reset; an export does not carry the switches. The REST field for a job is added together with the job.
+This release adds the switches and the plumbing only: no job phase exists yet, so with any setting a run lists the same phases and makes the same model calls as before. Changing a switch takes the context owner or a workspace owner/admin (`403 AUTH-101` otherwise) with the person's own credential: an agent-bound key, a key someone else issued for the holder and a connector's shared key are refused (`403 AUTH-101`, reason `own_credential_required`), while sending the stored value is no change and passes, is recorded as a `context.updated` operation-history event naming the field, and is kept by a search-config reset; an export does not carry the switches. The REST field for a job is added together with the job.
 
 Rollout: turn `SLEEP_EXPERIMENTAL_JOBS_ENABLED` on only after every API and worker instance runs a release that has the jobs.
 
