@@ -2009,3 +2009,34 @@ async def test_a_binding_write_with_the_switch_off_reads_the_ledger_once(
         lane = [s for s in sent if "sleep_lane_decisions" in s or "advisory" in s]
         assert len(lane) == expected, sent
         assert all("FOR UPDATE" not in s and "lock_timeout" not in s for s in lane)
+
+
+async def test_a_retype_undone_while_the_judge_ran_is_not_recorded_as_a_no(
+    world: TurnWorld,
+) -> None:
+    """The pass read a pick the person had retyped to note (plan:
+    ``declined``); while its judge calls ran, a session rollback put ``fact``
+    back (the ledger still ``picked``, nothing to resume). The pass's
+    ``declined`` mark is guarded on the memory's type as it is then: the
+    pick stays Sleep-managed. It used to be marked ``declined``, leaving
+    Sleep's ``fact`` unmanaged for good."""
+    owner, ws, ctx = await _setup(world)
+    picked = await _row(world, ctx, "Picked then retyped")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Picked then retyped": 0.9}))
+    assert (await _ledger(world, ctx))[picked] == "picked"
+    await world.execute(update(Memory).where(Memory.id == picked).values(type="note", version=3))
+    await _row(world, ctx, "Judged while the rollback lands")
+
+    class _RollbackJudge(FakeJudge):
+        async def complete_json(self, **kw: Any) -> LLMResponse:
+            await world.execute(
+                update(Memory).where(Memory.id == picked).values(type="fact", version=4)
+            )
+            return await super().complete_json(**kw)
+
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, _RollbackJudge({}))
+    assert (await _types(world, [picked]))[picked] == ("fact", 4)
+    assert (await _ledger(world, ctx))[picked] == "picked"
+    assert _blob(report)["details"]["declined_seen"] == 1  # planned, not written

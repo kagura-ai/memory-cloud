@@ -1001,8 +1001,16 @@ class LaneSelectPhase(LLMSpendTracker):
     async def _write_ledger(self, plan: Plan, read_states: dict[UUID, str]) -> None:
         """The ledger-only changes of the plan, each only while the row is
         still in the state it was planned on (a withdrawal or an answer that
-        committed since the read stands)."""
+        committed since the read stands), and a person's retype only while
+        the memory is still typed as the read saw it: a session rollback
+        that put ``fact`` back (or took it away) while the judge calls ran
+        holds no lock this pass would wait on, and its restore stands."""
         for decision_id, (state, via) in plan.ledger.items():
+            memory_is_fact: bool | None = None
+            if state == lane_picks.STATE_DECLINED:
+                memory_is_fact = False
+            elif state == lane_picks.STATE_CONFIRMED and via == "edit":
+                memory_is_fact = True
             async with self.db.begin_nested():
                 await lane_picks.mark(
                     self.db,
@@ -1010,6 +1018,7 @@ class LaneSelectPhase(LLMSpendTracker):
                     state,
                     answered_via=via,
                     only_from=(read_states[decision_id],),
+                    memory_is_fact=memory_is_fact,
                 )
 
     async def _evict(

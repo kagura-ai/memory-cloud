@@ -798,15 +798,30 @@ async def mark(
     *,
     answered_via: str | None = None,
     only_from: Sequence[str],
+    memory_is_fact: bool | None = None,
 ) -> int:
     """Set ``state`` on the given ledger rows (with ``answered_via`` and
     ``answered_at`` for a person's answer), only where the row is still in
     one of ``only_from``: a plan made on an older read never overwrites a
-    state written since. Returns the rows written. One UPDATE per
-    :data:`MARK_CHUNK` ids: a withdrawal names every Sleep-managed row of a
-    context (forgotten picks included), which has no upper bound."""
+    state written since. With ``memory_is_fact`` also only where the memory
+    row is typed ``fact`` (``True``) or not (``False``) when the statement
+    runs: a person's retype recorded from an older read (``declined``, or a
+    question ``confirmed`` by an edit) is not written once a write since
+    (a session rollback) changed the type again. Returns the rows written.
+    One UPDATE per :data:`MARK_CHUNK` ids: a withdrawal names every
+    Sleep-managed row of a context (forgotten picks included), which has no
+    upper bound."""
     if not decision_ids:
         return 0
+    conditions: list[ColumnElement[bool]] = [SleepLaneDecision.state.in_(list(only_from))]
+    if memory_is_fact is not None:
+        typed_fact = Memory.type == USER_FACTS_TYPE
+        conditions.append(
+            exists().where(
+                Memory.id == SleepLaneDecision.memory_id,
+                typed_fact if memory_is_fact else ~typed_fact,
+            )
+        )
     now = utcnow()
     values: dict[str, Any] = {"state": state, "updated_at": now}
     if answered_via is not None:
@@ -816,10 +831,7 @@ async def mark(
     for start in range(0, len(ids), MARK_CHUNK):
         result = await db.execute(
             update(SleepLaneDecision)
-            .where(
-                SleepLaneDecision.id.in_(ids[start : start + MARK_CHUNK]),
-                SleepLaneDecision.state.in_(list(only_from)),
-            )
+            .where(SleepLaneDecision.id.in_(ids[start : start + MARK_CHUNK]), *conditions)
             .values(**values)
             .execution_options(synchronize_session=False)
         )
