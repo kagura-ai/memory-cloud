@@ -42,9 +42,10 @@ from mcp_server.tools._helpers import (
     _resolve_context,
     _resolve_context_id,
     _success_response,
+    _validation_error_response,
     execute_with_timeout,
 )
-from utils.datetime import parse_iso8601_to_aware, to_naive_utc, to_utc_iso, utcnow
+from utils.datetime import parse_iso_datetime_argument, to_naive_utc, to_utc_iso, utcnow
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -170,20 +171,22 @@ def _window_too_wide(since: datetime, until: datetime) -> list[TextContent] | No
 def _parse_window(
     since_arg: Any, until_arg: Any
 ) -> tuple[datetime, datetime | None] | list[TextContent]:
-    """``since`` / ``until`` → naive UTC; ``_resolve_window`` compares them with now."""
-    if not isinstance(since_arg, str) or (until_arg is not None and not isinstance(until_arg, str)):
-        return _error_response("validation_error", "since and until must be ISO 8601 strings.")
+    """``since`` / ``until`` → naive UTC; ``_resolve_window`` compares them with now.
+
+    ISO 8601 only: this tool rolls writes back, so it takes no ``"<N>d"``. A
+    refused value names its argument and carries an example (#3246); a
+    year-1 / year-9999 value with an offset, which leaves the datetime range
+    once moved to UTC, is refused the same way.
+    """
     try:
-        since = to_naive_utc(parse_iso8601_to_aware(since_arg, "since"))
+        since = to_naive_utc(parse_iso_datetime_argument(since_arg, "since"))
         until = (
-            to_naive_utc(parse_iso8601_to_aware(until_arg, "until"))
+            to_naive_utc(parse_iso_datetime_argument(until_arg, "until"))
             if until_arg is not None
             else None
         )
-    except (ValueError, OverflowError) as e:
-        # OverflowError: a year-1 / year-9999 value with an offset leaves the
-        # datetime range when it is moved to UTC.
-        return _error_response("validation_error", f"since / until: {e}")
+    except ValueError as e:
+        return _validation_error_response("rollback_session", e)
     if until is not None and until <= since:
         return _error_response("validation_error", "until must be later than since.")
     return since, until

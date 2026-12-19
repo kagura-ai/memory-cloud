@@ -1034,8 +1034,10 @@ GUIDE_TOPICS: dict[str, str] = {
         "event, so a forgotten memory reads as 'something was removed', not as its "
         "text. After a Sleep run expect "
         "updated events for memories nobody edited; narrow with kinds when only "
-        "new or removed memories matter. since is inclusive, until exclusive; naive "
-        "ISO 8601 is UTC. session_id narrows the log to one session's own writes "
+        "new or removed memories matter. since is inclusive, until exclusive; each is "
+        "ISO 8601 (naive = UTC) or '<N>d', N days before now ('0d' to '999d', as "
+        "bootstrap's since; since='7d', until='1d' is the window from 7 days ago to 1 "
+        "day ago); the reply's since / until are the resolved times. session_id narrows the log to one session's own writes "
         "(created / updated / forgotten / restored, each edit separately; no "
         "superseded): your own sessions only — the session is your OTel baggage "
         "session, else the id your client sends in params._meta['ai.kagura/sessionId'] "
@@ -1050,7 +1052,10 @@ GUIDE_TOPICS: dict[str, str] = {
         "since / until) is outside the core profile: "
         'describe_tools(["rollback_session"]) has its schema. next_cursor '
         "is a keyset token over (at, kind, id): pass it back unchanged, and a page is "
-        "never shifted by rows written after you read it. Pair it with "
+        "never shifted by rows written after you read it. A '<N>d' is resolved when "
+        "the first page is read; resend the same arguments with next_cursor and every "
+        "page keeps that first page's window (the cursor carries it). "
+        "Pair it with "
         'set_state / get_state — outside the core profile, describe_tools(["set_state", '
         '"get_state"]) has their schemas — to remember the last since you processed.'
     ),

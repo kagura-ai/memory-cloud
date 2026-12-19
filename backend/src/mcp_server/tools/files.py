@@ -23,6 +23,7 @@ from uuid import UUID
 from mcp.types import TextContent
 
 from mcp_server.tools._helpers import (
+    _budget_error_response,
     _check_viewer_permission,
     _check_workspace_membership,
     _error_response,
@@ -402,7 +403,7 @@ async def handle_list_files(
     try:
         offset = parse_offset_cursor(args.get("cursor"))
     except BudgetArgumentError as e:
-        return _error_response("validation_error", e.message, received=e.received)
+        return _budget_error_response(e)
 
     from db.base import get_db
 

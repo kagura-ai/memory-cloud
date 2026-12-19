@@ -15,6 +15,7 @@ from uuid import UUID
 from mcp.types import TextContent
 
 from mcp_server.tools._helpers import (
+    _budget_error_response,
     _check_viewer_permission,
     _ContextNotFoundError,
     _error_response,
@@ -151,10 +152,12 @@ async def handle_get_state(
         max_chars = parse_max_chars(args.get("max_chars"))
         if cursor is not None and (not isinstance(cursor, str) or len(cursor) > _STATE_KEY_MAX_LEN):
             raise BudgetArgumentError(
-                "cursor must be the next_cursor of a previous get_state response.", cursor
+                "cursor must be the next_cursor of a previous get_state response.",
+                cursor,
+                argument="cursor",
             )
     except BudgetArgumentError as e:
-        return _error_response("validation_error", e.message, received=e.received)
+        return _budget_error_response(e)
 
     async for db in get_db():
         # Defense-in-depth context_id guard (see handle_set_state).

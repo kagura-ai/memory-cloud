@@ -18,6 +18,7 @@ from uuid import UUID
 from mcp.types import TextContent
 
 from mcp_server.tools._helpers import (
+    _budget_error_response,
     _context_response_fields,
     _ContextNotFoundError,
     _dumps,
@@ -52,7 +53,9 @@ def _parse_cursor(raw: Any) -> int | None:
         return None
     value = parse_offset_cursor(raw)  # the same digits-only token as list's
     if len(raw) > _MAX_CURSOR_DIGITS:
-        raise BudgetArgumentError("cursor must be the next_cursor of a previous response.", raw)
+        raise BudgetArgumentError(
+            "cursor must be the next_cursor of a previous response.", raw, argument="cursor"
+        )
     return value
 
 
@@ -74,7 +77,7 @@ async def handle_list_revisions(
         before_id = _parse_cursor(args.get("cursor"))
         max_chars = parse_max_chars(args.get("max_chars"))
     except BudgetArgumentError as e:
-        return _error_response("validation_error", e.message, received=e.received)
+        return _budget_error_response(e)
 
     from db.base import get_db
     from services.memory_service import MemoryService

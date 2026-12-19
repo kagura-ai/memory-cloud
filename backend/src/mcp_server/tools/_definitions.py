@@ -2155,11 +2155,11 @@ Manual: guide(["changes_since"]).""",
                     },
                     "since": {
                         "type": "string",
-                        "description": "Start of the window, ISO 8601 (naive = UTC), inclusive.",
+                        "description": "Inclusive start: ISO 8601 (naive = UTC) or '<N>d' (N days back).",
                     },
                     "until": {
                         "type": "string",
-                        "description": "End of the window, ISO 8601, exclusive. Omit for 'until now'.",
+                        "description": "Exclusive end, same forms. Omit for 'until now'.",
                     },
                     "kinds": {
                         "type": "array",
