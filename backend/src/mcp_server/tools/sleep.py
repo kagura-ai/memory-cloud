@@ -29,6 +29,7 @@ from models.sleep import budget_limited_phases
 from services.sleep.merge_retention import restore_sleep_tombstone_stmt
 from services.sleep.related_index import undo_related_index
 from services.sleep.supersede_apply import undo_apply_supersede
+from services.sleep_reporter_service import LANE_PHASE, SleepReporterService, lane_view
 from utils.logger import get_logger
 from utils.response_budget import (
     BudgetArgumentError,
@@ -72,15 +73,23 @@ _SOURCE_ANALYSIS = "analysis"
 # #3245: the lane picker's actions (a probability and a reason code about the
 # person's memories, the type a pick replaced) and its report blob
 # (``importance_result.lane_select``) are for the person's own credential
-# only, as the REST lane routes (``sleep_jobs_policy.require_own_credential``):
-# for an agent-bound, delegated or connector credential ``get_sleep_report``
-# leaves them out and says how many, and ``rollback_sleep_run`` leaves them
-# as they are.
-_LANE_PHASE = "lane_select"
+# only, as on REST (``sleep_reporter_service.lane_view``): for an
+# agent-bound, delegated or connector credential ``get_sleep_report`` leaves
+# them out and says how many, and ``rollback_sleep_run`` refuses a run that
+# has them before it changes anything.
 _LANE_WITHHELD_REASON = "own_credential_required"
 _LANE_WITHHELD_HELP = (
     "The lane picker's actions are shown and undone only with the person's own "
     "credential (not an agent-bound, delegated or connector key)."
+)
+_LANE_ROLLBACK_REFUSED = (
+    "This run picked memories for the user facts lane: rolling it back takes the "
+    "person's own credential (not an agent-bound, delegated or connector key). "
+    "Nothing was changed."
+)
+_LANE_ROLLBACK_HELP = (
+    "Call rollback_sleep_run with your own account or your own API key; the report "
+    "can still be rolled back."
 )
 
 
@@ -91,12 +100,6 @@ def _lane_details_allowed() -> bool:
     from mcp_server.auth import get_mcp_notice_eligible
 
     return get_mcp_notice_eligible()
-
-
-def _ran_lane_select(report: Any) -> bool:
-    """Whether the run's report carries the lane picker's blob (the phase ran)."""
-    result = report.importance_result
-    return isinstance(result, dict) and _LANE_PHASE in result
 
 
 _ANALYSIS_REPORT_NOTE = (
@@ -469,12 +472,10 @@ async def handle_get_sleep_report(
                 return _report_not_found(report_uuid)
 
             # #3245: without the person's own credential the lane picker's
-            # actions and blob are left out (counted, never shown). Decided
-            # by the credential alone, so lane actions under a report without
-            # the blob are never shown either; the filter adds no statement,
-            # the count runs only where the phase ran (its blob is there).
-            withhold = not _lane_details_allowed()
-            shown = [SleepAction.phase != _LANE_PHASE] if withhold else []
+            # actions and blob are left out (counted, never shown): the rule
+            # of the REST report routes (``sleep_reporter_service.lane_view``).
+            view = lane_view(report, user_id, own_credential=_lane_details_allowed())
+            shown = view.action_filter()
             actions_stmt = (
                 select(SleepAction)
                 .where(SleepAction.report_id == report_uuid, SleepAction.id > after_id, *shown)
@@ -488,24 +489,16 @@ async def handle_get_sleep_report(
             rows = rows[:actions_limit]
 
             detail = _report_to_detail(report)
+            detail["importance_result"] = view.importance_result
             note = {"note": _ANALYSIS_REPORT_NOTE} if report.source == _SOURCE_ANALYSIS else {}
-            if withhold and isinstance(detail.get("importance_result"), dict):
-                detail["importance_result"] = {
-                    key: value
-                    for key, value in detail["importance_result"].items()
-                    if key != _LANE_PHASE
-                }
-            if withhold and _ran_lane_select(report):
-                withheld = (
-                    await db.execute(
-                        select(func.count())
-                        .select_from(SleepAction)
-                        .where(
-                            SleepAction.report_id == report_uuid,
-                            SleepAction.phase == _LANE_PHASE,
-                        )
+            withheld = None
+            if view.withhold:
+                withheld = view.withheld(
+                    await SleepReporterService(db).count_actions(
+                        report_uuid, *view.withheld_filter()
                     )
-                ).scalar_one()
+                )
+            if withheld is not None:
                 note["withheld"] = {
                     "lane_select_actions": withheld,
                     "reason": _LANE_WITHHELD_REASON,
@@ -1248,6 +1241,17 @@ async def handle_rollback_sleep_run(
                     "No recorded actions to rollback. This report may pre-date action recording.",
                 )
 
+            # #3245: the lane picker's actions are undone with the person's
+            # own credential only. Another credential is refused before
+            # anything is undone, so the report stays rollback-able.
+            if not _lane_details_allowed() and any(a.phase == LANE_PHASE for a in actions):
+                return _error_response(
+                    "permission_denied",
+                    _LANE_ROLLBACK_REFUSED,
+                    reason=_LANE_WITHHELD_REASON,
+                    help=_LANE_ROLLBACK_HELP,
+                )
+
             if any(_restores_tombstone(action) for action in actions):
                 await hold_point_writer_lock(db)
 
@@ -1304,30 +1308,22 @@ async def handle_rollback_sleep_run(
                 lane_type_syncs=[],
             )
 
-            # #3245: the lane picker's actions are undone with the person's
-            # own credential only; otherwise they stay and are counted.
-            lane_allowed = _lane_details_allowed()
-            if lane_allowed:
-                # The memory rows of the lane actions first, in id order
-                # (``lane_picks``' lock order, a pass's own): undone one by
-                # one in reverse action order they could cross a pass that
-                # writes them in plan order. No lane action: no statement.
-                from services import lane_picks
+            # #3245: the memory rows of the lane actions first, in id order
+            # (``lane_picks``' lock order, a pass's own): undone one by one in
+            # reverse action order they could cross a pass that writes them in
+            # plan order. No lane action: no statement.
+            from services import lane_picks
 
-                await lane_picks.lock_memories(
-                    db,
-                    [a.memory_id for a in actions if a.phase == _LANE_PHASE and a.memory_id],
-                    user_id=user_id,
-                )
+            await lane_picks.lock_memories(
+                db,
+                [a.memory_id for a in actions if a.phase == LANE_PHASE and a.memory_id],
+                user_id=user_id,
+            )
             # One id per run, shared by every failed action's log line (#1684).
             correlation_id: str | None = None
             for action in actions:
                 handler = _UNDO_HANDLERS.get(action.action_type)
                 if handler is None:
-                    continue
-                if action.phase == _LANE_PHASE and not lane_allowed:
-                    _bump(rollback_summary, "lane_actions_kept")
-                    rollback_summary["lane_actions_kept_reason"] = _LANE_WITHHELD_REASON
                     continue
                 # #3245: a handler that raises queued nothing that stands.
                 queued = len(ctx.lane_type_syncs or ())

@@ -427,6 +427,7 @@ class TestWorkspaceGetSleepReportDetail:
         assert ("lane_select" in data["report"]["importance_result"]) is shown
         assert data["report"]["importance_result"]["rule_promoted"] == 1
         assert data["action_count"] == len(phases)
+        assert data["lane_select_actions_withheld"] == (None if shown else 1)
 
     def test_detail_includes_user_email(self, client):
         """#1201: detail view also carries the owning user's email."""

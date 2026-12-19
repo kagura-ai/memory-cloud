@@ -46,6 +46,21 @@ def _report_context_authorized():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _own_credential():
+    """The handlers below run with the person's own credential (#3245): with
+    another one ``get_sleep_report`` also counts the lane picker's actions it
+    leaves out. That case has its own tests at the end of the file."""
+    from mcp_server.auth import get_mcp_notice_eligible, set_mcp_notice_eligible
+
+    before = get_mcp_notice_eligible()
+    set_mcp_notice_eligible(True)
+    try:
+        yield
+    finally:
+        set_mcp_notice_eligible(before)
+
+
 class _Savepoint:
     """``AsyncSession.begin_nested()`` double: an async context manager that
     records whether its block raised (#2065: every rollback undo runs in one)."""
@@ -1667,3 +1682,77 @@ async def test_a_pick_no_longer_held_is_kept() -> None:
     await _undo_lane_pick(db, action, _lane_ctx(), summary)
     assert summary == {"errors": [], "lane_picks_kept": 1}
     db.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("lane_actions", "blob"), [(2, False), (0, True), (0, False)])
+async def test_another_credential_gets_the_withheld_count(lane_actions, blob) -> None:
+    """#3245: without the person's own credential the report comes without
+    the lane picker's actions and blob, and with how many actions were left
+    out whenever there was something to leave out (``LaneView``)."""
+    from mcp_server.auth import set_mcp_notice_eligible
+    from mcp_server.tools.sleep import handle_get_sleep_report
+
+    set_mcp_notice_eligible(False)
+    report = TestGetSleepReport()._mock_report(uuid4(), "u1")
+    report.importance_result = {
+        "rule_promoted": 1,
+        **({"lane_select": {"picked": 1}} if blob else {}),
+    }
+    mock_db = AsyncMock()
+    found = MagicMock()
+    found.scalar_one_or_none.return_value = report
+    actions = MagicMock()
+    actions.scalars.return_value.all.return_value = []
+    count = MagicMock()
+    count.scalar.return_value = lane_actions
+    mock_db.execute.side_effect = [found, actions, count, MagicMock()]
+    mock_db.commit = AsyncMock()
+
+    async def mock_get_db():
+        yield mock_db
+
+    with patch("db.base.get_db", new=mock_get_db):
+        result = await handle_get_sleep_report({"report_id": str(report.id)}, "u1", uuid4())
+    data = json.loads(result[0].text)
+    assert data["status"] == "success", data
+    assert data["report"]["importance_result"] == {"rule_promoted": 1}
+    shown_sql = str(mock_db.execute.await_args_list[1].args[0])
+    assert "sleep_actions.phase !=" in shown_sql
+    if lane_actions or blob:
+        assert data["withheld"]["lane_select_actions"] == lane_actions
+    else:
+        assert "withheld" not in data
+
+
+@pytest.mark.asyncio
+async def test_another_credential_cannot_roll_back_a_run_with_lane_actions() -> None:
+    """#3245: refused before anything is undone; the report stays as it was."""
+    from mcp_server.auth import set_mcp_notice_eligible
+    from mcp_server.tools.sleep import handle_rollback_sleep_run
+
+    set_mcp_notice_eligible(False)
+    report = TestGetSleepReport()._mock_report(uuid4(), "u1")
+    lane = TestGetSleepReport()._mock_action(phase="lane_select", action_type="lane_pick")
+    other = TestGetSleepReport()._mock_action()
+    mock_db = AsyncMock()
+    found = MagicMock()
+    found.scalar_one_or_none.return_value = report
+    rows = MagicMock()
+    rows.scalars.return_value.all.return_value = [lane, other]
+    mock_db.execute.side_effect = [found, rows]
+
+    async def mock_get_db():
+        yield mock_db
+
+    with (
+        patch("db.base.get_db", new=mock_get_db),
+        patch("services.sync_managed_guard.assert_context_mutable", new=AsyncMock()),
+    ):
+        result = await handle_rollback_sleep_run({"report_id": str(report.id)}, "u1", uuid4())
+    data = json.loads(result[0].text)
+    assert (data["status"], data["error"]) == ("error", "permission_denied"), data
+    assert data["reason"] == "own_credential_required"
+    assert mock_db.execute.await_count == 2
+    assert report.status == "completed"
+    mock_db.commit.assert_not_awaited()

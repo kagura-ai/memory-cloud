@@ -934,6 +934,8 @@ class TestSleepReportWorkspaceName:
         mock_db.execute.side_effect = [
             report_result,
             count_result,
+            # #3245: another user's report: the lane picker's actions left out
+            count_result,
             _ws_result([(report.workspace_id, "Team Alpha")]),
             _user_result(),
         ]

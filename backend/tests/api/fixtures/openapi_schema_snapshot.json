@@ -13997,6 +13997,16 @@
             },
             "type": "array"
           },
+          "lane_select_actions_withheld": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "limit": {
             "type": "integer"
           },
@@ -14104,6 +14114,16 @@
               "$ref": "#/components/schemas/SleepActionItem"
             },
             "type": "array"
+          },
+          "lane_select_actions_withheld": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "report": {
             "$ref": "#/components/schemas/SleepReportDetail"
