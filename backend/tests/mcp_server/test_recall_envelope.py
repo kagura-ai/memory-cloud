@@ -1008,25 +1008,37 @@ def _check_lane_order(result: RecallResponse, reply: dict) -> None:
 
 class TestLaneShare:
     @pytest.mark.parametrize("max_chars", [20_000, 2_000])
-    def test_twenty_lane_rows_take_at_most_a_quarter(self, max_chars):
-        result, reply = _lane_reply(20, max_chars)
-        lane = reply["user_facts"]
-        assert mcp_memory.json_chars(lane) <= max_chars // 4
-        _check_lane_order(result, reply)
-        # Content came off every row before any row was dropped.
+    def test_twenty_lane_rows_keep_the_head_and_fit_the_tail_to_a_quarter(self, max_chars):
+        result = RecallResponse(
+            results=[_memory(content="r" * 300) for _ in range(3)],
+            user_facts=[_fact(i) for i in range(20)],
+        )
+        envelope = mcp_memory._recall_envelope(result, _context(), "compact")
+        lane = mcp_memory._fit_user_facts(envelope, max_chars)["user_facts"]
+        # The first two rows are never changed by the fit.
+        assert lane[:2] == envelope["user_facts"][:2]
+        # Rows past them are kept only while the whole lane fits the quarter.
+        if len(lane) > 2:
+            assert mcp_memory.json_chars(lane) <= max_chars // 4
+        # Content came off every row past the second before any row was dropped.
         if len(lane) < 20:
-            assert all("content" not in item for item in lane)
+            assert all("content" not in item for item in lane[2:])
+        reply = mcp_memory._recall_reply(result, _context(), "compact", max_chars)
+        assert len(reply["user_facts"]) >= 2
+        _check_lane_order(result, reply)
         assert len(_dumps(reply)) <= max_chars
 
-    def test_at_20000_every_row_is_kept_and_no_result_row_is_cut(self):
+    def test_at_20000_the_head_keeps_its_content_and_no_result_row_is_cut(self):
         result, reply = _lane_reply(20, 20_000)
         lane = reply["user_facts"]
-        # 20 rows of 1,500 characters of content do not fit in 5,000: the
-        # rows lose their content from the lowest rank up (here all of it, as
-        # the 20 summaries alone take most of the share), and every row stays.
-        assert len(lane) == 20
-        assert not any("content" in item for item in lane)
+        # The two top rows keep their 1,500 characters of content (about
+        # 3,400 characters together); the rows past them lose theirs and are
+        # kept while the whole lane fits 5,000, the rest are dropped.
+        assert 2 < len(lane) < 20
+        assert all("content" in item for item in lane[:2])
+        assert not any("content" in item for item in lane[2:])
         assert mcp_memory.json_chars(lane) <= 5_000
+        assert reply["user_facts_truncated"] is True
         _check_lane_order(result, reply)
         # The results kept every row and their content: the lane gave way first.
         assert reply["count"] == 3
@@ -1034,15 +1046,19 @@ class TestLaneShare:
         assert "full_applied" not in reply
         assert all("content" in item for item in reply["results"])
 
-    def test_at_2000_rows_are_dropped_and_the_results_row_is_kept(self):
+    def test_at_2000_the_tail_is_dropped_and_the_results_row_is_kept(self):
         result, reply = _lane_reply(20, 2_000, results=1)
         lane = reply["user_facts"]
-        assert 0 < len(lane) < 20
+        # The two top rows alone pass the share (500): every row past them is
+        # dropped; the two lose their content as a two-row lane does.
+        assert len(lane) == 2
+        assert reply["user_facts_truncated"] is True
         assert all("content" not in item for item in lane)
         _check_lane_order(result, reply)
         assert reply["count"] == 1
         assert "truncated" not in reply
-        assert mcp_memory.json_chars(lane) <= 500
+        _, uncapped = _lane_reply(2, 2_000, results=1)
+        assert [i["summary"] for i in lane] == [i["summary"] for i in uncapped["user_facts"]]
 
     def test_content_comes_off_from_the_lowest_rank_first(self):
         # Five rows with 1,000 characters each: over 5,000 together; the
@@ -1106,3 +1122,117 @@ class TestLaneShare:
         assert lane_shipped == kept_with_content
         # The lane's lowest-ranked rows lost their content and are not stamped.
         assert 0 < len(lane_shipped) < 5
+
+
+def _long_fact(rank: int, **overrides) -> MemoryResponse:
+    """A lane row whose compact summary is cut at 160 characters."""
+    fields = {
+        "summary": f"Fact {rank:02d}: " + "the user has a knee injury and avoids stairs " * 5,
+        "type": "fact",
+        "content": None,
+    }
+    return _memory(**{**fields, **overrides})
+
+
+def _lane_ids(reply: dict) -> list[str]:
+    return [item["memory_id"] for item in reply.get("user_facts") or []]
+
+
+def _capped_and_uncapped(facts, results, verbosity, max_chars, rows):
+    """The reply of a lane of ``rows`` rows and of the uncapped (two-row) lane."""
+    capped = mcp_memory._recall_reply(
+        RecallResponse(results=results, user_facts=facts[:rows]), _context(), verbosity, max_chars
+    )
+    uncapped = mcp_memory._recall_reply(
+        RecallResponse(results=results, user_facts=facts[:2]), _context(), verbosity, max_chars
+    )
+    return capped, uncapped
+
+
+class TestLaneRowFloor:
+    """A row cap never gives a reply fewer lane rows than the uncapped lane."""
+
+    def test_three_rows_at_2000_keep_the_two_rows_the_uncapped_lane_gives(self):
+        facts = [_long_fact(i) for i in range(3)]
+        capped, uncapped = _capped_and_uncapped(facts, [_memory()], "compact", 2_000, 3)
+        assert len(_lane_ids(uncapped)) == 2
+        assert _lane_ids(capped)[:2] == _lane_ids(uncapped)
+        # The third row did not fit the share: it was dropped, and the reply says so.
+        assert len(_lane_ids(capped)) == 2
+        assert capped["user_facts_truncated"] is True
+        assert "user_facts_truncated" not in uncapped
+        assert len(_dumps(capped)) <= 2_000
+
+    def test_an_oversized_item_never_empties_the_lane(self):
+        # verbosity="full" ships the 2,000-character context_summary: one lane
+        # item is larger than the whole share (10,000 // 4).
+        facts = [
+            _long_fact(i, summary=f"Fact {i:02d}: " + "s" * 480, context_summary="c" * 2_000)
+            for i in range(3)
+        ]
+        assert mcp_memory.json_chars([recall_result_item_full(facts[0])]) > 10_000 // 4
+        capped, uncapped = _capped_and_uncapped(facts, [_memory()], "full", 10_000, 3)
+        assert _lane_ids(uncapped)
+        assert len(_lane_ids(capped)) >= len(_lane_ids(uncapped))
+        assert _lane_ids(capped)[: len(_lane_ids(uncapped))] == _lane_ids(uncapped)
+        assert capped["user_facts_truncated"] is True
+
+    @pytest.mark.parametrize(
+        ("verbosity", "max_chars", "content", "results"),
+        [
+            ("compact", 2_000, None, 1),
+            ("compact", 2_000, "y" * 1_500, 1),
+            ("compact", 3_000, "z" * 400, 3),
+            ("compact", 20_000, "y" * 1_500, 3),
+            ("minimal", 2_000, None, 2),
+            ("full", 10_000, "y" * 1_500, 4),
+        ],
+    )
+    def test_more_rows_allowed_never_yields_fewer_rows(
+        self, verbosity, max_chars, content, results
+    ):
+        facts = [_long_fact(i, content=content) for i in range(20)]
+        rows = [_memory(content="r" * 300) for _ in range(results)]
+        counts = []
+        for cap in range(1, 21):
+            reply = mcp_memory._recall_reply(
+                RecallResponse(results=rows, user_facts=facts[:cap]),
+                _context(),
+                verbosity,
+                max_chars,
+            )
+            ids = _lane_ids(reply)
+            assert ids == [str(f.memory_id) for f in facts[: len(ids)]]
+            counts.append(len(ids))
+            # Rows were dropped exactly when the flag says so (a lane the
+            # shell trim left out whole takes its flag with it).
+            if "user_facts" in reply:
+                assert reply.get("user_facts_truncated", False) is (len(ids) < cap), cap
+            else:
+                assert "user_facts_truncated" not in reply
+        assert counts == sorted(counts), counts
+        assert counts[1] >= min(2, counts[0])
+
+    def test_the_shell_trim_drops_the_tail_before_the_whole_lane(self):
+        # One results row of about 8,200 characters (its tags) leaves no room
+        # for the lane's rows past the second within 10,000, though they fit
+        # the quarter; the shell trim cuts them before it leaves the lane out.
+        big = _memory(tags=[f"tag-{i:03d}-" + "t" * 50 for i in range(130)])
+        facts = [_long_fact(i) for i in range(20)]
+        capped, uncapped = _capped_and_uncapped(facts, [big], "full", 10_000, 20)
+        assert _lane_ids(uncapped) == [str(f.memory_id) for f in facts[:2]]
+        assert _lane_ids(capped) == _lane_ids(uncapped)
+        assert capped["user_facts_truncated"] is True
+        assert capped["count"] == 1
+        assert len(_dumps(capped)) <= 10_000
+
+    def test_the_flag_is_absent_when_no_row_was_dropped(self):
+        _, reply = _lane_reply(5, 20_000, content="z" * 1_000)
+        assert len(reply["user_facts"]) == 5
+        assert "user_facts_truncated" not in reply
+
+
+def recall_result_item_full(row: MemoryResponse) -> dict:
+    from utils.recall_projection import recall_result_item
+
+    return recall_result_item(row, "full")
