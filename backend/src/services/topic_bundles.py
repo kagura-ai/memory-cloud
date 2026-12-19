@@ -352,8 +352,12 @@ def bundle_applies(
     credential gets none (``sleep_jobs_policy.own_credential``), as ``GET
     /contexts/{id}/topic-bundles`` refuses it. The callers opt in only for
     the person's own credential too (the REST route with
-    ``own_credential()``, the MCP tool with ``get_mcp_notice_eligible()``);
-    this check holds for any other caller that opts in.
+    ``own_credential()``, the MCP tool with ``get_mcp_notice_eligible()``).
+    This check reads the three flags an API-key auth seam sets (agent-bound,
+    delegated, connector), so it covers those keys for any caller that opts
+    in; it does not recognise a share key, whose auth sets none of them. A
+    share-key recall (``POST /api/v1/share/recall``) must never opt in: its
+    principal is the key's creator, so this check would pass for it.
     """
     from services.sleep_jobs_policy import (
         SLEEP_TOPIC_BUNDLES,
