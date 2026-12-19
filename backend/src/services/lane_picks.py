@@ -403,15 +403,20 @@ async def managed_prior_types(db: AsyncSession, memory_ids: Sequence[UUID]) -> d
 
     For ``ContextService.merge_contexts``: a copy of such a row takes its old
     type (a server judgement is not carried; a firm yes is the person's own).
-    One indexed read (the unique ``memory_id`` index).
+    Only a row still typed ``fact``: one the person retyped since (the ledger
+    says ``picked`` until the next pass records ``declined``) keeps the
+    person's type. One indexed read (the unique ``memory_id`` index).
     """
     if not memory_ids:
         return {}
     rows = await db.execute(
-        select(SleepLaneDecision.memory_id, SleepLaneDecision.prior_type).where(
+        select(SleepLaneDecision.memory_id, SleepLaneDecision.prior_type)
+        .join(Memory, Memory.id == SleepLaneDecision.memory_id)
+        .where(
             SleepLaneDecision.memory_id.in_(list(memory_ids)),
             sleep_managed(),
             SleepLaneDecision.prior_type.is_not(None),
+            Memory.type == USER_FACTS_TYPE,
         )
     )
     return {row.memory_id: row.prior_type for row in rows.all()}

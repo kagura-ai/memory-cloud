@@ -25,7 +25,7 @@ from uuid import UUID
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from models.auth import Context, Workspace
@@ -254,6 +254,10 @@ async def test_a_merge_copies_the_old_type(world: TurnWorld) -> None:
     owner, ws, source = await _setup(world)
     target = await world.context(ws, owner, is_private=False)
     picked = await _picked(world, source, summary="The user drives an old car")
+    # A pick the person retyped to a third type before the next pass (the
+    # ledger still says ``picked``): the copy keeps the person's type.
+    retyped = await _picked(world, source, summary="The user moved to Osaka")
+    await world.execute(update(Memory).where(Memory.id == retyped).values(type="event", version=3))
     person = await world.memory(
         source,
         summary="The user speaks French",
@@ -274,6 +278,7 @@ async def test_a_merge_copies_the_old_type(world: TurnWorld) -> None:
         await db.commit()
     # The picked row's vector is not copied (its payload says fact).
     assert str(picked) not in copied and str(person) in copied
+    assert str(retyped) in copied
 
     async with world.maker() as db:
         copies = {
@@ -287,7 +292,8 @@ async def test_a_merge_copies_the_old_type(world: TurnWorld) -> None:
         )
     assert copies["The user drives an old car"] == ("preference", "pending")
     assert copies["The user speaks French"][0] == "fact"
-    assert source_rows == 2
+    assert copies["The user moved to Osaka"] == ("event", "success")
+    assert source_rows == 3
     # The source rows themselves are untouched by the copy.
     assert (await _state(world, picked))[0] == "fact"
 
