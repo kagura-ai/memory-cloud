@@ -197,3 +197,32 @@ async def test_recall_route_denied_context_is_the_uniform_404_and_never_searches
         await recall(request=req, user=MOCK_USER, memory_service=svc, db=MagicMock())
 
     svc.recall.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "opted_in"),
+    [("own", True), ("agent", False), ("delegated", False), ("connector", False)],
+)
+async def test_recall_route_opts_into_topic_bundles_for_the_persons_own_credential(kind, opted_in):
+    """#3245: a topic bundle shows its author's memories beyond the page, so
+    the route asks for one only with the person's own credential (as ``GET
+    /contexts/{id}/topic-bundles`` answers 403 to the others)."""
+    from auth.agent_scope import AgentScope, set_agent_scope
+    from auth.credential_delegation import set_credential_connector, set_credential_delegated
+
+    svc = AsyncMock()
+    svc.recall = AsyncMock(return_value=RecallResponse(results=[]))
+    ctx = uuid4()
+    req = RecallRequest(query="q", k=3, filters={"context_id": str(ctx)})
+    patcher, _ = _resolver(SimpleNamespace(id=ctx, workspace_id=uuid4()))
+    set_agent_scope(AgentScope(uuid4(), "enforce") if kind == "agent" else None)
+    set_credential_delegated(kind == "delegated")
+    set_credential_connector(kind == "connector")
+    try:
+        with patcher:
+            await recall(request=req, user=MOCK_USER, memory_service=svc, db=MagicMock())
+    finally:
+        set_agent_scope(None)
+
+    assert svc.recall.await_args.kwargs["topic_bundles"] is opted_in

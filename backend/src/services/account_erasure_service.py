@@ -2952,6 +2952,12 @@ class AccountErasureService:
         # embedding queue before the scrub, which takes the raw sub off them:
         # step 1 deleted the subject's points, and the sweep must not write
         # them again under the pseudonym. The count equals the survivors.
+        # #3245: the topic bundles whose seed the subject wrote and the topic
+        # bundle actions under its Sleep reports, before the scrub below
+        # replaces the surviving rows' user_id (a bundle's author is its seed's).
+        from services.topic_bundles import erase_subject_bundles
+
+        counts.update(await erase_subject_bundles(self.db, user_id))
         counts["memories_embedding_dequeued"] = await self._dequeue_surviving_embeddings(user_id)
         counts["memories_scrubbed"] = await self._scrub_surviving_memories(user_id)
 

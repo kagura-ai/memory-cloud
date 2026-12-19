@@ -11,6 +11,7 @@ import pytest
 
 from services.sleep.orchestrator import SleepOrchestrator
 from services.sleep.reporter import PhaseResult, SleepBudget
+from services.sleep_jobs_policy import SleepJobs
 
 
 @pytest.fixture
@@ -1475,6 +1476,7 @@ class TestOnlyPhases3245:
         "importance_reeval": "ImportanceReevalPhase",
         "consolidation": "ConsolidationPhase",
         "supersede_apply": "SupersedeApplyPhase",
+        "topic_bundle": "TopicBundlePhase",
     }
 
     async def _run(self, mock_db, monkeypatch, *, only_phases=None, sleep_mode="full"):
@@ -1494,6 +1496,7 @@ class TestOnlyPhases3245:
             patch("services.sleep.orchestrator.LLMService"),
             patch("services.sleep.orchestrator.SleepReporter") as MockReporter,
             patch("services.sleep.orchestrator.ReindexPhase") as MockRI,
+            patch("services.sleep.orchestrator.stale_bundle_ids", AsyncMock(return_value=set())),
         ):
             reporter = AsyncMock()
             report = MagicMock()
@@ -1522,6 +1525,8 @@ class TestOnlyPhases3245:
                 orchestrator = SleepOrchestrator(mock_db)
                 orchestrator._get_sleep_mode = AsyncMock(return_value=sleep_mode)
                 orchestrator._get_context_embedding_info = AsyncMock(return_value=(None, "c"))
+                # #3245: the topic bundle phase is listed with its switch on.
+                orchestrator.sleep_jobs = SleepJobs(topic_bundles="timeline")
                 kwargs = {} if only_phases is None else {"only_phases": only_phases}
                 await orchestrator.run("user-1", "ws-1", str(uuid4()), config=config, **kwargs)
             finally:
@@ -1578,7 +1583,7 @@ class TestOnlyPhases3245:
         )
         assert seen == {"forget_retention": 0}
         assert reindexed
-        assert sum(1 for r in results if r.skip_reason == "not_requested") == 8
+        assert sum(1 for r in results if r.skip_reason == "not_requested") == len(self._CLASSES) - 1
         # No phase that keeps a coverage position runs: none is read.
         coverage_lookup.assert_not_awaited()
 

@@ -98,8 +98,11 @@ def test_the_gate_names_the_caps_and_the_switches():
 
 
 def test_the_released_update_model_has_no_switch_field_yet():
-    """Dormant: the REST field of a job arrives with the job's change."""
-    assert not set(SLEEP_JOB_SWITCH_FIELDS) & set(ContextSearchConfigUpdate.model_fields)
+    """Dormant: the REST field of a job arrives with the job's change; the
+    topic bundle job (#3245) brought ``sleep_topic_bundles``."""
+    shipped = set(SLEEP_JOB_SWITCH_FIELDS) & set(ContextSearchConfigUpdate.model_fields)
+    assert "sleep_topic_bundles" in shipped
+    assert "sleep_lane_questions" not in shipped
 
 
 @pytest.mark.asyncio
@@ -239,6 +242,64 @@ async def test_rest_a_switch_change_writes_one_history_event_naming_it():
     record.assert_called_once()
     assert record.call_args.kwargs["changed_fields"] == ["sleep_topic_bundles"]
     assert repo.update.await_args.args[1].sleep_topic_bundles == "timeline"
+
+
+def _agent_key(_monkeypatch) -> None:
+    """An agent-bound key."""
+    from auth.agent_scope import AgentScope, set_agent_scope
+
+    set_agent_scope(AgentScope(agent_id=uuid4(), enforcement_mode="enforce"))
+
+
+_NOT_OWN_REST = {**_NOT_OWN, "agent": _agent_key}
+
+
+def _stored_switches(bundles: str) -> SimpleNamespace:
+    stored = _stored()
+    for name, value in vars(_switches(bundles=bundles)).items():
+        setattr(stored, name, value)
+    return stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", sorted(_NOT_OWN_REST))
+async def test_rest_the_bundle_field_needs_the_persons_own_credential(monkeypatch, credential):
+    """The released ``sleep_topic_bundles`` field (#3245), not a test subclass:
+    an owner on an agent-bound, delegated or connector key changes nothing."""
+    _NOT_OWN_REST[credential](monkeypatch)
+    order: list[str] = []
+    with patch("api.routes.context_search_config.record_operation") as record:
+        with pytest.raises(AuthorizationError) as exc:
+            await _put(
+                ContextSearchConfigUpdate(**_BASE, sleep_topic_bundles="timeline"),
+                stored=_stored_switches("off"),
+                owner=True,
+                order=order,
+            )
+    assert exc.value.status_code == 403
+    assert exc.value.error_code == "AUTH-101"
+    assert exc.value.reason == "own_credential_required"
+    assert "update" not in order
+    record.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", sorted(_NOT_OWN_REST))
+async def test_rest_the_stored_bundle_value_on_a_key_not_their_own_is_a_no_op(
+    monkeypatch, credential
+):
+    """Sending the stored value is no change, so the credential rule is not reached."""
+    _NOT_OWN_REST[credential](monkeypatch)
+    with patch("api.routes.context_search_config.record_operation") as record:
+        perms, repo, _ = await _put(
+            ContextSearchConfigUpdate(**_BASE, sleep_topic_bundles="timeline"),
+            stored=_stored_switches("timeline"),
+            owner=False,
+        )
+    perms.check_context_owner.assert_not_awaited()
+    written = repo.update.await_args.args[1]
+    assert "sleep_topic_bundles" not in written.model_fields_set
+    record.assert_not_called()
 
 
 # ------------------------------------------------------ history vocabulary

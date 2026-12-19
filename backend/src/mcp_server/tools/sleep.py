@@ -29,6 +29,7 @@ from models.sleep import budget_limited_phases
 from services.sleep.merge_retention import restore_sleep_tombstone_stmt
 from services.sleep.related_index import undo_related_index
 from services.sleep.supersede_apply import undo_apply_supersede
+from services.sleep.topic_bundle import undo_bundle_write
 from utils.logger import get_logger
 from utils.response_budget import (
     BudgetArgumentError,
@@ -812,7 +813,15 @@ _UNDO_HANDLERS = {
     "archive": _undo_archive,
     # #3020: the links the supersede-apply phase wrote.
     "apply_supersede": undo_apply_supersede,
+    # #3245: the topic bundles the experimental phase wrote or repaired.
+    "bundle_write": undo_bundle_write,
 }
+
+# #3245: the action types a rollback leaves as they are, by design: a purge
+# deleted a tombstone past its retention window (nothing to restore),
+# ``undo_merge`` records a per-merge undo already done, and ``bundle_drop``
+# deleted a topic bundle that was not current when its run began.
+NOT_UNDONE_ACTION_TYPES: frozenset[str] = frozenset({"purge", "undo_merge", "bundle_drop"})
 
 
 # The one definition of "this undo restores a tombstone" (#2157):
