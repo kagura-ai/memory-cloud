@@ -611,6 +611,105 @@ async def test_the_mcp_recall_serves_a_bundle_to_the_persons_own_credential_only
     assert ("topic_bundles" in reply) is (kind == "own")
 
 
+async def _real_key(db, owner: str, ws, kind: str) -> str:
+    """A key minted the way the product mints it: the owner's own, or one a
+    workspace admin issued for the owner (``issued_by_user_id``)."""
+    from auth.api_keys import APIKeyManager
+
+    issuer = None
+    if kind == "delegated":
+        issuer = f"issuer_{uuid4().hex[:8]}"
+        db.add(User(email=f"{issuer}@test.example", user_id=issuer, name=issuer, role="user"))
+        await db.flush()
+        db.add(WorkspaceMember(workspace_id=ws.id, user_id=issuer, role=WorkspaceRole.ADMIN))
+        _created.append((issuer, ws.id))
+    plaintext, _ = await APIKeyManager(db).create_key(
+        name=f"{kind}-{uuid4().hex[:6]}",
+        user_id=owner,
+        workspace_id=ws.id,
+        issued_by_user_id=issuer,
+    )
+    await db.commit()
+    return plaintext
+
+
+@contextmanager
+def _clean_credential():
+    from auth.agent_scope import set_agent_scope
+    from mcp_server.auth import get_mcp_notice_eligible, set_mcp_notice_eligible
+
+    eligible = get_mcp_notice_eligible()
+    try:
+        yield
+    finally:
+        set_agent_scope(None)
+        set_mcp_notice_eligible(eligible)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["own", "delegated"])
+async def test_the_rest_auth_seam_decides_the_bundle_for_a_real_key(db_session, jobs_on, kind):
+    """``get_user_from_api_key_or_session`` runs for real on a minted key, so
+    the flags the recall route reads come from the key row, not the test."""
+    from starlette.requests import Request
+
+    from api.routes.memory import recall as recall_route
+    from auth.dependencies import get_user_from_api_key_or_session
+
+    owner, ws, ctx, rows = await _bundled_scope(db_session)
+    plaintext = await _real_key(db_session, owner, ws, kind)
+    request = Request(
+        {"type": "http", "method": "POST", "path": "/api/v1/memory/recall", "headers": []}
+    )
+
+    with _clean_credential():
+        user = await get_user_from_api_key_or_session(request, api_key=plaintext, db=db_session)
+        assert user["user_id"] == owner
+        with _patched(_Search(main=[rows[0]], lane=[])):
+            response = await recall_route(
+                request=RecallRequest(
+                    query="what is the trip plan", filters={"context_id": str(ctx.id)}
+                ),
+                user=user,
+                memory_service=MemoryService(db_session),
+                db=db_session,
+            )
+
+    assert [r.memory_id for r in response.results] == [rows[0]]
+    assert (response.topic_bundles is not None) is (kind == "own")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["own", "delegated"])
+async def test_the_mcp_auth_seam_decides_the_bundle_for_a_real_key(db_session, jobs_on, kind):
+    """``authenticate_mcp_request`` runs for real on a minted key before the
+    tool, so notice eligibility and the delegation flag come from the key row."""
+    from mcp_server.auth import authenticate_mcp_request
+    from mcp_server.tools.memory import handle_recall
+
+    owner, ws, ctx, rows = await _bundled_scope(db_session)
+    plaintext = await _real_key(db_session, owner, ws, kind)
+
+    with _clean_credential():
+        with patch("db.base.get_db", _get_db(db_session)):
+            user_id, _, _ = await authenticate_mcp_request(f"Bearer {plaintext}")
+        assert user_id == owner
+        with (
+            _patched(_Search(main=[rows[0]], lane=[])),
+            patch("db.base.get_db", _get_db(db_session)),
+            patch("mcp_server.tools.memory._log_tool_usage", AsyncMock()),
+        ):
+            (block,) = await handle_recall(
+                {"query": "what is the trip plan", "context_id": str(ctx.id), "k": 5},
+                owner,
+                ws.id,
+            )
+    reply = json.loads(block.text)
+
+    assert [r["memory_id"] for r in reply["results"]] == [str(rows[0])]
+    assert ("topic_bundles" in reply) is (kind == "own")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["agent", "delegated", "connector"])
 async def test_a_caller_that_opts_in_for_another_credential_still_gets_none(
