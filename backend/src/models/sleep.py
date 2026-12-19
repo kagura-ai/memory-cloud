@@ -475,9 +475,12 @@ class SleepReportLLMUsage(Base):
         # SAME values as the migration, otherwise tests using
         # ``Base.metadata.create_all`` (rather than alembic) build a table
         # with the stricter old CHECK and analysis inserts fail.
+        # ``lane_select`` and ``topic_bundle`` were added by the f88_3245
+        # migration for the experimental Sleep jobs (#3245).
         CheckConstraint(
             "phase IN ('edge_discovery', 'dedup_merge', 'importance_reeval', "
-            "'consolidation', 'reindex', 'cluster_labeling')",
+            "'consolidation', 'reindex', 'cluster_labeling', 'lane_select', "
+            "'topic_bundle')",
             name="valid_sleep_report_llm_usage_phase",
         ),
     )
