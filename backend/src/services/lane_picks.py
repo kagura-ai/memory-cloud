@@ -11,11 +11,12 @@ through this module:
   route, a withdrawal and account erasure;
 
 Every one of these writes, account erasure's aside, also puts the row back in
-the embedding queue (``embedding_status = 'pending'``) in the same statement:
-the embedding sweep then rewrites the vector payload from the row, so the
-payload follows the committed type even when the patch after the commit
-(:func:`sync_types_after_commit`, the fast path) never runs because the
-process stopped in between. Until either has run the payload says the old
+the embedding queue in the same statement (:func:`_requeue_values`:
+``pending`` whatever its status was, the retry budget reset): the embedding
+sweep then rewrites the vector payload from the row, so the payload follows
+the committed type even when the patch after the commit
+(:func:`sync_types_after_commit`, the fast path) never runs, because the
+process stopped in between or the caller has none. Until either has run the payload says the old
 type: the lane, which searches the payload and checks the type in Postgres
 (``user_facts_lane.row_in_lane``), does not deliver a pick yet and drops an
 evicted row. Re-embedding unchanged text keeps ``embedded_text_digest``
@@ -89,6 +90,7 @@ from sqlalchemy import (
     delete,
     exists,
     func,
+    null,
     or_,
     select,
     text,
@@ -98,6 +100,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from config.constants import ERASED_AUTHOR_EMBEDDING_ERROR
 from models.memory import (
     EDGE_TYPE_SUPERSEDES,
     REVISION_WRITER_SLEEP,
@@ -392,7 +395,7 @@ async def pick(
     text digest) and :func:`pickable`; zero rows (``None``) means the row
     changed since the fetch. ``updated_at`` is not stamped: a pick is not an
     edit (``changes_since`` does not list it). The row goes back to the
-    embedding queue in the same statement (``embedding_status = 'pending'``;
+    embedding queue in the same statement (:func:`_requeue_values`;
     :func:`pickable` asked for ``success``), so the embedding sweep rewrites
     its vector payload from the row; the caller's :class:`TypeSync` for
     :func:`sync_types_after_commit` after the commit is the fast path.
@@ -410,7 +413,7 @@ async def pick(
             .values(
                 type=USER_FACTS_TYPE,
                 version=Memory.version + 1,
-                embedding_status="pending",
+                **_requeue_values(),
             )
             .returning(Memory.context_id, Memory.version)
             .execution_options(synchronize_session=False)
@@ -428,6 +431,27 @@ async def pick(
     )
     await drop_related_indexes(db, memory_id)
     return int(row.version)
+
+
+def _requeue_values() -> dict[str, Any]:
+    """The ``UPDATE`` values that put a lane-written row back in the
+    embedding queue, so the sweep rewrites its vector payload with the type
+    the row has then: ``pending`` whatever the status was (a ``processing``
+    run loses its claim, a ``failed`` row is retried), with the retry budget
+    and the error reset as the admin retry does. Only a live row that is not
+    erasure-suppressed and whose author was not erased (``config.constants.
+    ERASED_AUTHOR_EMBEDDING_ERROR``) moves; any other row keeps its columns.
+    """
+    queue = and_(
+        Memory.deleted_at.is_(None),
+        Memory.embedding_suppressed_at.is_(None),
+        Memory.embedding_error.is_distinct_from(ERASED_AUTHOR_EMBEDDING_ERROR),
+    )
+    return {
+        "embedding_status": case((queue, "pending"), else_=Memory.embedding_status),
+        "embedding_error": case((queue, null()), else_=Memory.embedding_error),
+        "embedding_retry_count": case((queue, 0), else_=Memory.embedding_retry_count),
+    }
 
 
 async def drop_related_indexes(db: AsyncSession, memory_id: UUID) -> None:
@@ -485,16 +509,15 @@ async def put_back(
     Sleep's ``fact`` back outside any reconcile. Version + 1 and one revision
     (``writer``, ``actor_user_id``); ``updated_at`` is not stamped. With
     ``requeue`` (every lane write; only account erasure, which deletes the
-    points, passes ``False``) a live row embedded or being embedded
-    (``success`` or ``processing``; not erasure-suppressed) goes back to the
-    embedding queue (``embedding_status = 'pending'``), whose upsert rewrites
-    its vector payload from the row: transactional with the change, unlike a
-    payload patch. A run in flight loses its claim that way and cannot stamp
-    the type it loaded as done. A ``failed`` row is left out of the queue
-    (only the after-commit patch reaches its payload). Until then the payload still says
-    ``fact`` and the lane's Postgres check (``user_facts_lane.row_in_lane``)
-    drops the row. A forgotten row is not queued: a restore embeds it again
-    from the row.
+    points, passes ``False``) a live row goes back to the embedding queue
+    whatever its status was (:func:`_requeue_values`: ``pending``, a
+    ``failed`` row's retry budget reset), whose upsert rewrites its vector
+    payload from the row: transactional with the change, unlike a payload
+    patch, which not every caller runs. A run in flight loses its claim that
+    way and cannot stamp the type it loaded as done. Until then the payload
+    still says ``fact`` and the lane's Postgres check
+    (``user_facts_lane.row_in_lane``) drops the row. A forgotten row is not
+    queued: a restore embeds it again from the row.
     """
     conditions = [
         Memory.id == memory_id,
@@ -508,17 +531,7 @@ async def put_back(
         conditions.append(Memory.version == version)
     values: dict[str, Any] = {"type": prior_type, "version": Memory.version + 1}
     if requeue:
-        values["embedding_status"] = case(
-            (
-                and_(
-                    Memory.embedding_status.in_(("success", "processing")),
-                    Memory.embedding_suppressed_at.is_(None),
-                    Memory.deleted_at.is_(None),
-                ),
-                "pending",
-            ),
-            else_=Memory.embedding_status,
-        )
+        values.update(_requeue_values())
     row = (
         await db.execute(
             update(Memory)

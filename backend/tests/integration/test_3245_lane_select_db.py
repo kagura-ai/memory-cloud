@@ -2915,3 +2915,67 @@ async def test_a_fact_forgotten_after_the_preflight_frees_its_room(world: TurnWo
     assert [t for t, _v in (await _types(world, picks)).values()] == ["fact", "fact"]
     lane = _blob(report)["details"]["lane"]
     assert (lane["rows_before"], lane["rows"]) == (2, 2), lane
+
+
+async def test_a_failed_pick_taken_back_at_a_privacy_exit_is_embedded_again(
+    world: TurnWorld,
+) -> None:
+    """Round 7 P2: a pick whose embedding ended ``failed`` (retry budget
+    spent) is withdrawn when the context leaves private. The privacy exits
+    run no payload patch after their commit: the withdrawal itself puts the
+    row back in the queue (``pending``, retry budget reset), and the sweep
+    writes the old type to the payload."""
+    from config.constants import MAX_EMBEDDING_RETRIES
+    from services.memory_service import process_pending_embedding
+
+    owner, ws, ctx = await _setup(world, rows=3)
+    mem = await _row(world, ctx, "The user is allergic to shellfish")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"The user is allergic to shellfish": 0.95}))
+    await world.execute(
+        update(Memory)
+        .where(Memory.id == mem)
+        .values(
+            embedding_status="failed",
+            embedding_error="provider down",
+            embedding_retry_count=MAX_EMBEDDING_RETRIES,
+        )
+    )
+    with _vector_store() as store:
+        await _make_shared(world, ctx)
+    store.assert_not_awaited()
+    async with world.maker() as db:
+        row = (
+            await db.execute(
+                select(
+                    Memory.type,
+                    Memory.embedding_status,
+                    Memory.embedding_error,
+                    Memory.embedding_retry_count,
+                ).where(Memory.id == mem)
+            )
+        ).one()
+    assert tuple(row) == ("preference", "pending", None, 0)
+
+    written: list[str] = []
+
+    async def _write_point(_db: Any, memory: Memory, **_kw: Any) -> None:
+        written.append(memory.type)
+        return None
+
+    async def _get_db():
+        async with world.maker() as db:
+            yield db
+
+    with (
+        patch("db.base.get_db", new=_get_db),
+        patch("services.memory_service.write_memory_point", new=_write_point),
+        patch(
+            "services.context_routing.resolve_context_routing",
+            new=AsyncMock(return_value=("lane-collection", MagicMock())),
+        ),
+        patch("services.user_fact_mark.spawn_user_fact_mark", new=MagicMock()),
+    ):
+        await process_pending_embedding(mem)
+    assert written == ["preference"]
+    assert (await _status(world, mem))[:2] == ("preference", "success")

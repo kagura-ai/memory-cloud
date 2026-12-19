@@ -520,7 +520,7 @@ async def test_the_ledger_rows_go_with_their_memory_context_or_workspace(
 
 @pytest.mark.parametrize(
     ("status_before", "status_after"),
-    [("success", "pending"), ("processing", "pending"), ("failed", "failed")],
+    [("success", "pending"), ("processing", "pending"), ("failed", "pending")],
 )
 async def test_put_back_requeues_a_row_being_embedded(
     world: TurnWorld, status_before: str, status_after: str
@@ -528,8 +528,8 @@ async def test_put_back_requeues_a_row_being_embedded(
     """A row an embedding run holds (``processing``) is re-queued by
     ``put_back`` like an embedded one: the run in flight loses its claim
     (its success UPDATE needs ``processing``) and cannot stamp the payload
-    with the ``fact`` it loaded as done. A ``failed`` row stays out of the
-    queue."""
+    with the ``fact`` it loaded as done. A ``failed`` row is queued too
+    (round 7 P2): no payload patch after the commit has to reach it."""
     _owner, _ws, ctx = await _setup(world)
     mem = await _picked(world, ctx, summary=f"The user drinks tea ({status_before})")
     async with world.maker() as db:
