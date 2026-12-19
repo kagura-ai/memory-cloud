@@ -1642,6 +1642,18 @@ def test_the_lane_actions_dispatch_to_their_handlers() -> None:
     assert not hasattr(sleep_tools, "_undo_lane_evict")
 
 
+def test_the_rollback_description_says_an_eviction_is_left_in_place() -> None:
+    """The tool text matches the code: an eviction is never reversed and no
+    ``lane_evictions_reversed`` counter is ever returned."""
+    from mcp_server.tools._definitions import get_tool_definitions
+
+    (tool,) = [t for t in get_tool_definitions() if t["name"] == "rollback_sleep_run"]
+    text = tool["description"]
+    assert "lane_evict → left in place (lane_evictions_kept)" in text
+    assert "lane_evictions_reversed" not in text
+    assert "fact again" not in text
+
+
 @pytest.mark.asyncio
 async def test_a_pick_no_longer_held_is_kept() -> None:
     from mcp_server.tools.sleep import _undo_lane_pick

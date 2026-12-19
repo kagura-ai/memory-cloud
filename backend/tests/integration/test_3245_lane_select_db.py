@@ -2490,7 +2490,7 @@ async def _reports(world: TurnWorld, ctx: UUID) -> list[UUID]:
 async def test_a_candidate_deleted_during_the_judge_call_is_skipped(world: TurnWorld) -> None:
     """A judged candidate hard-deleted while the judge call ran: its ledger
     INSERT fails on the foreign key inside its own savepoint; the pass skips
-    it (``memory_gone``) and writes the rest, the pick included."""
+    it (``memory_gone``, once) and writes the rest, the pick included."""
     owner, ws, ctx = await _setup(world, rows=3)
     gone = await _row(world, ctx, "Deleted while judged")
     kept = await _row(world, ctx, "Kept and picked")
@@ -2511,6 +2511,8 @@ async def test_a_candidate_deleted_during_the_judge_call_is_skipped(world: TurnW
     assert blob["skipped"] is False and blob.get("error") is None, blob
     details = blob["details"]
     assert details["no_action_reasons"].get("memory_gone") == 1, details
+    # Counted once: the pick loop does not count it again.
+    assert "changed_since_fetch" not in details["no_action_reasons"], details
     assert details["picked"] == 1
     assert (await _types(world, [kept]))[kept][0] == "fact"
     assert set(await _ledger(world, ctx)) == {kept}

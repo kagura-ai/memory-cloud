@@ -516,3 +516,31 @@ async def test_the_ledger_rows_go_with_their_memory_context_or_workspace(
             .where(SleepLaneDecision.memory_id == mem)
         )
     assert left == 0
+
+
+@pytest.mark.parametrize(
+    ("status_before", "status_after"),
+    [("success", "pending"), ("processing", "pending"), ("failed", "failed")],
+)
+async def test_put_back_requeues_a_row_being_embedded(
+    world: TurnWorld, status_before: str, status_after: str
+) -> None:
+    """A row an embedding run holds (``processing``) is re-queued by
+    ``put_back`` like an embedded one: the run in flight loses its claim
+    (its success UPDATE needs ``processing``) and cannot stamp the payload
+    with the ``fact`` it loaded as done. A ``failed`` row stays out of the
+    queue."""
+    _owner, _ws, ctx = await _setup(world)
+    mem = await _picked(world, ctx, summary=f"The user drinks tea ({status_before})")
+    async with world.maker() as db:
+        await db.execute(
+            update(Memory).where(Memory.id == mem).values(embedding_status=status_before)
+        )
+        back = await lane_picks.put_back(db, memory_id=mem, prior_type="preference")
+        assert back is not None and back.prior_type == "preference"
+        await db.commit()
+    async with world.maker() as db:
+        row = (
+            await db.execute(select(Memory.type, Memory.embedding_status).where(Memory.id == mem))
+        ).one()
+    assert (row.type, row.embedding_status) == ("preference", status_after)

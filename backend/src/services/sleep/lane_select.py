@@ -832,8 +832,9 @@ class LaneSelectPhase(LLMSpendTracker):
         # The room the picks fill: what the evictions written freed (one whose
         # guarded write found the row changed freed nothing).
         room = Room(*size_after(pf.rows, pf.chars, evicted), pf.max_rows, pf.max_chars)
+        gone: set[UUID] = set()
         decision_ids = await self._upsert_judgements(
-            judged, ws_id, ctx_id, config, report_id, now, reasons
+            judged, ws_id, ctx_id, config, report_id, now, reasons, gone
         )
         counts["judged"] = len(judged)
         if pf.lane_ready:
@@ -843,6 +844,9 @@ class LaneSelectPhase(LLMSpendTracker):
             # them again under the pick lock.
             filters: Sequence[frozenset[str]] = pf.filters
             for cand in ordered:
+                if cand.memory_id in gone:
+                    # Counted once, under memory_gone, by the upsert.
+                    continue
                 if cand.decision_id is None:
                     cand.decision_id = decision_ids.get(cand.memory_id)
                 outcome = decide(cand, picker_on=pf.picker_on, filters=filters, room=room)
@@ -1249,13 +1253,15 @@ class LaneSelectPhase(LLMSpendTracker):
         report_id: UUID | None,
         now: datetime,
         reasons: dict[str, int],
+        gone: set[UUID],
     ) -> dict[UUID, UUID]:
         """One ledger row per judged memory, whatever the outcome.
 
         A memory (or the context) hard-deleted while the judge calls ran
         makes its INSERT fail on the foreign key: that savepoint is rolled
-        back, the memory is skipped and counted under
-        :data:`REASON_MEMORY_GONE`, and the pass goes on.
+        back, the memory is skipped, added to ``gone`` and counted under
+        :data:`REASON_MEMORY_GONE` (only there: the pick loop skips it), and
+        the pass goes on.
         """
         from sqlalchemy.exc import IntegrityError
 
@@ -1298,6 +1304,7 @@ class LaneSelectPhase(LLMSpendTracker):
                 if not is_foreign_key_violation(exc):
                     raise
                 reasons[REASON_MEMORY_GONE] = reasons.get(REASON_MEMORY_GONE, 0) + 1
+                gone.add(cand.memory_id)
                 continue
             if decision_id is not None:
                 out[cand.memory_id] = decision_id

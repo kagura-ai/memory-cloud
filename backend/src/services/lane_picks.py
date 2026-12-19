@@ -459,10 +459,13 @@ async def put_back(
     Sleep's ``fact`` back outside any reconcile. Version + 1 and one revision
     (``writer``, ``actor_user_id``); ``updated_at`` is not stamped. With
     ``requeue`` (every lane write; only account erasure, which deletes the
-    points, passes ``False``) a live embedded row (not erasure-suppressed)
-    goes back to the embedding queue (``embedding_status = 'pending'``),
-    whose upsert rewrites its vector payload from the row: transactional with
-    the change, unlike a payload patch. Until then the payload still says
+    points, passes ``False``) a live row embedded or being embedded
+    (``success`` or ``processing``; not erasure-suppressed) goes back to the
+    embedding queue (``embedding_status = 'pending'``), whose upsert rewrites
+    its vector payload from the row: transactional with the change, unlike a
+    payload patch. A run in flight loses its claim that way and cannot stamp
+    the type it loaded as done. A ``failed`` row is left out of the queue
+    (only the after-commit patch reaches its payload). Until then the payload still says
     ``fact`` and the lane's Postgres check (``user_facts_lane.row_in_lane``)
     drops the row. A forgotten row is not queued: a restore embeds it again
     from the row.
@@ -482,7 +485,7 @@ async def put_back(
         values["embedding_status"] = case(
             (
                 and_(
-                    Memory.embedding_status == "success",
+                    Memory.embedding_status.in_(("success", "processing")),
                     Memory.embedding_suppressed_at.is_(None),
                     Memory.deleted_at.is_(None),
                 ),
@@ -1044,8 +1047,9 @@ async def sleep_fact_prior(db: AsyncSession, *, memory_id: UUID, retype_id: int)
     again). Any other ``fact`` (one the person typed, before the pick or
     after declining it) is theirs: ``None``, and the rollback writes what the
     session's prior says, as for any row without a ledger row that names a
-    ``prior_type``. A pick written between two of the session's retypes does
-    not count: the restored ``fact`` is the one before the first.
+    ``prior_type``. A pick written after the session's first retype cannot
+    occur: that retype moved the row off ``fact`` (its prior), and
+    :func:`pickable` leaves such a row alone for good.
 
     Read only, with no lock: one read of the ledger by ``memory_id`` (its
     unique index), and only for a row it names, one read of the row's type
