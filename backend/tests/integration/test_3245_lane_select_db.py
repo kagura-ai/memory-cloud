@@ -2566,3 +2566,67 @@ async def test_an_eviction_that_stays_marked_frees_nothing(world: TurnWorld) -> 
     lane = _blob(report)["details"]["lane"]
     assert (lane["rows"], lane["chars"]) == (size.rows, size.chars) == (2, lane["chars"])
     assert (lane["fact_rows"], lane["marked_rows"]) == (size.fact_rows, size.marked_rows)
+
+
+async def test_a_pick_drops_its_related_index_rows_for_a_later_rebuild(
+    world: TurnWorld, monkeypatch
+) -> None:
+    """Round 5 L1: a pick changes the row's type and version, both in the
+    related index's evidence. Its index rows go in the pick's transaction,
+    and a later ``related_index`` pass indexes the edge again, current."""
+    from models.sleep import SleepRelatedIndex
+    from services.sleep.related_index import RelatedIndexPhase, current
+    from services.sleep.reporter import SleepBudget, SleepReporter
+
+    monkeypatch.setenv("SLEEP_RELATED_INDEX_ENABLED", "true")
+    owner, ws, ctx = await _setup(world)
+    picked = await _row(world, ctx, "The user is allergic to nuts")
+    other = await _row(world, ctx, "A list of nut-free bakeries", type="note")
+    async with world.maker() as db:
+        edge = NeuralMemoryEdge(
+            user_id=owner,
+            workspace_id=ws,
+            context_id=ctx,
+            src_id=picked,
+            dst_id=other,
+            origin="semantic",
+            edge_type="related_to",
+            weight=0.8,
+        )
+        db.add(edge)
+        await db.commit()
+        edge_id = edge.id
+
+    async def index() -> dict[str, Any]:
+        async with world.maker() as db:
+            report = await SleepReporter(db).create_report(owner, str(ws), str(ctx))
+            result = await RelatedIndexPhase(db).execute(
+                None, owner, str(ws), str(ctx), SleepBudget(max_memories=200), report_id=report.id
+            )
+            await db.commit()
+            return result.details
+
+    async def index_rows() -> list[SleepRelatedIndex]:
+        async with world.maker() as db:
+            return list(
+                (
+                    await db.execute(
+                        select(SleepRelatedIndex).where(SleepRelatedIndex.edge_id == edge_id)
+                    )
+                ).scalars()
+            )
+
+    assert (await index())["indexed"] == 1
+    assert len(await index_rows()) == 1
+
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"The user is allergic to nuts": 0.95}))
+    assert (await _types(world, [picked]))[picked] == ("fact", 2)
+    assert await index_rows() == []
+
+    assert (await index())["indexed"] == 1
+    (row,) = await index_rows()
+    async with world.maker() as db:
+        source, target = await db.get(Memory, picked), await db.get(Memory, other)
+        assert source is not None and target is not None
+        assert current(row, source, target)

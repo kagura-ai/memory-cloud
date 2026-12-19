@@ -86,6 +86,7 @@ from sqlalchemy import (
     ColumnElement,
     and_,
     case,
+    delete,
     exists,
     func,
     or_,
@@ -109,7 +110,7 @@ from models.memory import (
     not_turn_row_predicate,
     supersedes_edge_hides,
 )
-from models.sleep import SleepLaneDecision
+from models.sleep import SleepLaneDecision, SleepRelatedIndex
 from services.memory_versions import SLEEP_REVISION_ACTOR, record_sleep_retype
 from utils.datetime import utcnow
 from utils.logger import get_logger
@@ -425,7 +426,32 @@ async def pick(
         prior_type=old_type,
         report_id=report_id,
     )
+    await drop_related_indexes(db, memory_id)
     return int(row.version)
+
+
+async def drop_related_indexes(db: AsyncSession, memory_id: UUID) -> None:
+    """Delete the Sleep related-index rows naming ``memory_id`` (#2728).
+
+    A retype changes the row's type and version, both in the index's
+    evidence fingerprint (``services.sleep.related_index.evidence``): every
+    row naming it would fail ``current`` at read time for good, and the
+    ``related_index`` phase only indexes an edge with no row. Deleted in the
+    retype's transaction, the edge is indexed again by a later run's phase
+    as a new one (the retype leaves ``updated_at`` alone, so the edge still
+    certifies the text). Not the same run: that phase runs before
+    ``lane_select``. One indexed ``DELETE``; no row, nothing written.
+    """
+    await db.execute(
+        delete(SleepRelatedIndex)
+        .where(
+            or_(
+                SleepRelatedIndex.source_id == memory_id,
+                SleepRelatedIndex.target_id == memory_id,
+            )
+        )
+        .execution_options(synchronize_session=False)
+    )
 
 
 @dataclass(frozen=True)
@@ -514,6 +540,7 @@ async def put_back(
         writer=writer,
         actor_user_id=actor_user_id,
     )
+    await drop_related_indexes(db, memory_id)
     return PutBack(memory_id, row.context_id, int(row.version), prior_type)
 
 
