@@ -30,7 +30,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID
 
@@ -424,9 +424,11 @@ class TypeSync:
     Attributes:
         memory_id: The row.
         context_id: Its context (the collection and the chunk cascade).
-        version: The row's version the write left; a row at another version
-            by the patch was edited since and syncs its own payload.
-        new_type: The type the payload gets.
+        version: The row's version the write left (the patch reads the row
+            again and uses its version then).
+        new_type: The type the write left; the patch writes the row's type
+            as read under its share lock, which an edit since may have
+            changed.
     """
 
     memory_id: UUID
@@ -443,7 +445,9 @@ async def sync_types_after_commit(
     Call it after the write committed (never before: a write that rolls back
     would leave the payload saying a type Postgres does not hold), in the
     same session; ``services.payload_sync`` reads the rows ``FOR SHARE`` in
-    groups. A row gone, forgotten or at another version is skipped. A failed
+    groups and each payload gets the ``type`` its row holds then, whatever
+    the version (an edit since patches only the fields it names, never the
+    type a lane write changed). A row gone or forgotten is skipped. A failed
     patch puts the row back in the embedding queue, whose upsert rewrites
     the payload from the row (``RequeueEmbeddingOnFailure``). Nothing to do
     without items: no statement. Never raises.
@@ -478,10 +482,14 @@ async def sync_types_after_commit(
 
     def plan(memory_id: UUID, rows: Any) -> PlannedPatch[TypeSync] | None:
         memory = rows.get(memory_id) if rows is not None else None
-        item = by_id[memory_id]
-        if memory is None or memory.deleted_at is not None or memory.version != item.version:
-            return None  # gone, or an edit since syncs its own payload
-        return PlannedPatch(memory_id, item, embedded=memory.embedding_status == "success")
+        if memory is None or memory.deleted_at is not None:
+            return None  # gone: no point to patch
+        # The row's type as Postgres holds it now, under the share lock, not
+        # the one the lane write queued: an edit since patches only the
+        # fields it names, so a payload left alone on a version change would
+        # keep the old type for good. Whoever wrote last, this is right.
+        current = replace(by_id[memory_id], version=int(memory.version), new_type=memory.type)
+        return PlannedPatch(memory_id, current, embedded=memory.embedding_status == "success")
 
     async def apply(patch: PlannedPatch[TypeSync]) -> None:
         collection, cascade = targets[patch.data.context_id]

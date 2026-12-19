@@ -1048,6 +1048,58 @@ async def test_a_pass_that_rolls_back_leaves_the_payload_alone(world: TurnWorld)
     assert seen == {mem: "fact"}
 
 
+async def test_an_edit_before_the_payload_patch_still_gets_the_lane_type(
+    world: TurnWorld,
+) -> None:
+    """A tags-only edit lands between the run's commit and the payload patch:
+    the edit patches only the tags, so the patch must still write ``fact``
+    (it used to skip a row whose version moved, leaving the payload saying
+    the old type for good, and the lane, which filters the vector store on
+    ``fact``, never delivered the row). The mirror: an eviction queued
+    ``preference`` but the row is ``fact`` again by the patch; the payload
+    gets what Postgres holds."""
+    from services import lane_picks
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "Picked then tagged")
+    judge = FakeJudge({"Picked then tagged": 0.95})
+    store, seen = _committed_type_recorder(world)
+    with patch("db.qdrant.update_memory_payload_in_qdrant", new=store):
+        async with world.maker() as db:
+            llm = MagicMock()
+            llm.complete_json = judge.complete_json
+            with patch("services.sleep.orchestrator.LLMService", return_value=llm):
+                orchestrator = SleepOrchestrator(db)
+                await orchestrator.run(
+                    owner,
+                    str(ws),
+                    str(ctx),
+                    config=_config(),
+                    only_phases=frozenset({"lane_select"}),
+                )
+            await db.commit()
+            assert (await _types(world, [mem]))[mem] == ("fact", 2)
+            await world.execute(
+                update(Memory)
+                .where(Memory.id == mem)
+                .values(tags=["edited"], version=Memory.version + 1)
+            )
+            await orchestrator.sync_committed_payloads()
+        assert seen == {mem: "fact"}
+        store.reset_mock()
+        seen.clear()
+
+        async with world.maker() as db:
+            await lane_picks.sync_types_after_commit(
+                db,
+                [lane_picks.TypeSync(mem, ctx, 2, "preference")],
+                event_prefix="lane_test_payload",
+                reason="lane_test",
+            )
+    assert seen == {mem: "fact"}
+    store.assert_awaited_once()
+
+
 async def test_a_rollback_patches_the_payload_after_its_commit(world: TurnWorld) -> None:
     owner, ws, ctx = await _setup(world)
     mem = await _row(world, ctx, "Picked then undone")
