@@ -252,6 +252,10 @@ async def system_info():
             # and the mark, #3091); the plan comparison lists the turn quotas
             # only then.
             "store_turns": turn_store.storage_available(),
+            # Issue #3245: default-off. True when the deployment runs the
+            # experimental Sleep jobs (SLEEP_EXPERIMENTAL_JOBS_ENABLED); a
+            # context's job switches take effect only then.
+            "sleep_experimental_jobs": settings.sleep_experimental_jobs_enabled,
             # Issue #1759: default-off. When true the connector settings dialog
             # offers per-channel destination contexts; when false a PATCH that
             # creates or changes a route is refused (stored routes still apply).

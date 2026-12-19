@@ -190,6 +190,17 @@ def test_system_info_exposes_the_connector_channel_routing_flag_default_off(
     assert enabled["features"]["connector_channel_routing"] is True
 
 
+def test_system_info_exposes_the_experimental_sleep_jobs_switch_default_off(
+    info_with, monkeypatch
+) -> None:
+    """#3245: the web UI offers a context's experimental Sleep job switches only
+    where the deployment runs the jobs. Default OFF."""
+    monkeypatch.delenv("SLEEP_EXPERIMENTAL_JOBS_ENABLED", raising=False)
+    assert info_with().json()["features"]["sleep_experimental_jobs"] is False
+    enabled = info_with(sleep_experimental_jobs_enabled=True).json()
+    assert enabled["features"]["sleep_experimental_jobs"] is True
+
+
 # ---------------------------------------------------------------------------
 # #2760: chatgpt_app_url (CHATGPT_APP_URL), the deployment's ChatGPT app listing
 # ---------------------------------------------------------------------------
