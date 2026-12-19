@@ -345,6 +345,55 @@ def test_check_downgrade_floors(monkeypatch, destination, rows, refusal, probes)
     assert len(bind.calls) == probes
 
 
+F88 = "f88_3245_sleep_job_switches"
+F89 = "f89_3245_lane_decisions"
+
+
+@pytest.mark.parametrize(
+    ("destination", "rows", "refusal", "probes"),
+    [
+        # Below f89: the 'sleep' writer probe first, and it refuses.
+        (F88, [(1,)], "cannot go below f89_3245_lane_decisions", 1),
+        # No such revision, below f89 and above f72: nothing else is read.
+        (F88, [None], None, 1),
+        # Below f72 too: the sleep probe, then the epoch, then f70's two.
+        ("f69_3053_usage_rollup", [None, None, None, None], None, 4),
+        # At f89: f89's downgrade does not run; nothing is read.
+        (F89, [], None, 0),
+    ],
+)
+def test_the_f89_floor(monkeypatch, destination, rows, refusal, probes) -> None:
+    """#3245: a revision with writer 'sleep' stops a downgrade below f89
+    before any revision above it changes anything."""
+
+    class _Bind(_ProbeBind):
+        def execute(self, statement, params=None, **_kwargs) -> _Rows:
+            self.calls.append((str(statement), dict(params or {})))
+            return _Rows(rows[len(self.calls) - 1])
+
+    bind = _Bind(None)
+    _fake_op(monkeypatch, _Ctx(_Env(destination, (F89,)), (F89,)), bind)
+    if refusal is not None:
+        with pytest.raises(RuntimeError, match=refusal):
+            migration_helpers.check_downgrade_floors()
+    else:
+        migration_helpers.check_downgrade_floors()
+    assert len(bind.calls) == probes
+    if probes:
+        assert bind.calls[0][0] == migration_helpers._SLEEP_REVISION_EXISTS
+
+
+def test_the_f89_floor_is_what_f89_refuses_with() -> None:
+    """f89's own downgrade raises the floor's message, read by the floor's probe."""
+    source = (Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{F89}.py").read_text(
+        encoding="utf-8"
+    )
+    assert "raise RuntimeError(SLEEP_WRITER_DOWNGRADE_REFUSAL)" in source
+    assert "if sleep_revisions_exist():" in source
+    assert "writer = 'sleep'" in migration_helpers._SLEEP_REVISION_EXISTS
+    assert F89 in migration_helpers.SLEEP_WRITER_DOWNGRADE_REFUSAL
+
+
 def test_the_f70_floor_matches_f70_itself() -> None:
     """The early f70 check asks what f70's downgrade asks and says what it says."""
     source = (

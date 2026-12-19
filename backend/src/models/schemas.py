@@ -1219,7 +1219,9 @@ class MemoryRevisionItem(TZAwareBaseModel):
     # on an ``updated`` event whose before/after version the caller may not
     # read (``reference`` answers not-found for it, #2169).
     changed_fields: list[str]
-    writer: Literal["api", "rollback", "erasure"]
+    # #3245: ``sleep`` when Sleep's lane picker retyped the row or put its
+    # old type back.
+    writer: Literal["api", "rollback", "erasure", "sleep"]
     by_you: bool
     agent_id: str | None = None
     session_id: str | None = None

@@ -60,6 +60,7 @@ DERIVED_MOAT_TABLES: frozenset[str] = frozenset(
         "sleep_reports",  # Sleep consolidation phase results
         "sleep_actions",  # individual consolidation decisions
         "sleep_related_indexes",  # Sleep-built one-hop recall links (#2728)
+        "sleep_lane_decisions",  # Sleep's lane picker judgements (#3245)
         "hub_tag_cache",  # computed tag co-occurrence hubs
         "memory_analyses",  # Memory Analysis runs
         "memory_analysis_assignments",  # memory→cluster assignments

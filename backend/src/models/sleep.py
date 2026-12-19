@@ -11,9 +11,11 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
     func,
@@ -67,6 +69,8 @@ _PHASE_RESULT_BLOBS: tuple[tuple[str, str, str | None], ...] = (
     ("measurement_retention", "merge_retention_result", "measurement_retention"),
     ("importance_reeval", "importance_result", None),
     ("consolidation", "consolidation_result", None),
+    # #3245: the lane picker's result inside importance_result.
+    ("lane_select", "importance_result", "lane_select"),
     ("supersede_apply", "dedup_result", "supersede_apply"),
     ("reindex", "reindex_result", None),
 )
@@ -491,3 +495,121 @@ class SleepReportLLMUsage(Base):
             f"phase={self.phase}, model={self.model}, "
             f"in={self.input_tokens}, out={self.output_tokens})>"
         )
+
+
+# #3245: ``sleep_lane_decisions``. The CHECK literals are derived from these
+# tuples byte-identically to the f89 migration; new values are APPENDED.
+LANE_DECISION_REASONS: tuple[str, ...] = (
+    "constraint",
+    "risk",
+    "preference",
+    "circumstance",
+    "event_or_task",
+    "temporary",
+    "not_about_user",
+    "unclear",
+)
+LANE_DECISION_STATES: tuple[str, ...] = (
+    "judged",
+    "picked",
+    "asked",
+    "confirmed",
+    "declined",
+    "expired",
+    "withdrawn",
+)
+LANE_DECISION_ANSWERS: tuple[str, ...] = ("yes", "no")
+LANE_DECISION_CHANNELS: tuple[str, ...] = ("mcp", "rest", "web", "edit")
+
+
+def _in_check(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
+
+class SleepLaneDecision(Base):
+    """One judged memory of Sleep's lane picker (#3245).
+
+    One row per memory the ``lane_select`` phase judged: the model's
+    probability that the row is a standing fact the user stated about
+    themself (``p``), a closed reason code and what was done with it
+    (``state``). No memory text, no question text and no author column:
+    every read joins ``memories`` and takes the author and the context from
+    the memory row, so a creator transfer needs no step here. ``text_digest``
+    is the row's ``embedded_text_digest`` at judgement: a changed text is
+    judged again. Deleted with its memory (FK cascade).
+
+    ``prior_type`` is the type a pick (state ``picked``) or a relayed yes
+    replaced; ``services.lane_picks`` puts it back. The ``asked_*`` /
+    ``answer*`` columns are the question job's (PR 5 of #3245).
+    """
+
+    __tablename__ = "sleep_lane_decisions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    memory_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("memories.id", ondelete="CASCADE"), nullable=False
+    )
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    context_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("contexts.id", ondelete="CASCADE"), nullable=False
+    )
+    text_digest: Mapped[str] = mapped_column(String(32), nullable=False)
+    p: Mapped[float] = mapped_column(Float, nullable=False)
+    reason: Mapped[str] = mapped_column(String(20), nullable=False)
+    judged_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    judged_report_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sleep_reports.id", ondelete="SET NULL"), nullable=True
+    )
+    judge_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    prompt_version: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    state: Mapped[str] = mapped_column(String(12), nullable=False)
+    prior_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    applied_report_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    asked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    asked_count: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, server_default="0", default=0
+    )
+    last_asked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    answer: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    answered_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    answered_via: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    answered_client: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    answered_agent_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    answered_session_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index("uq_sleep_lane_decisions_memory", "memory_id", unique=True),
+        Index("ix_sleep_lane_decisions_context_state", "context_id", "state"),
+        Index("ix_sleep_lane_decisions_judged_report", "judged_report_id"),
+        Index(
+            "ix_sleep_lane_decisions_last_asked",
+            "last_asked_at",
+            postgresql_where=text("last_asked_at IS NOT NULL"),
+        ),
+        CheckConstraint(
+            _in_check("reason", LANE_DECISION_REASONS), name="valid_lane_decision_reason"
+        ),
+        CheckConstraint(_in_check("state", LANE_DECISION_STATES), name="valid_lane_decision_state"),
+        CheckConstraint(
+            "answer IS NULL OR " + _in_check("answer", LANE_DECISION_ANSWERS),
+            name="valid_lane_decision_answer",
+        ),
+        CheckConstraint(
+            "answered_via IS NULL OR " + _in_check("answered_via", LANE_DECISION_CHANNELS),
+            name="valid_lane_decision_channel",
+        ),
+    )
+
+    def __repr__(self) -> str:
+        return f"<SleepLaneDecision(memory={self.memory_id}, state={self.state}, p={self.p})>"

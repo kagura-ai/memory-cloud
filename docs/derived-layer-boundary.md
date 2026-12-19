@@ -76,6 +76,7 @@ link topology and its user-set initial weight are user-authored data.
 | `sleep_reports` | Per-phase Sleep results (`edge_discovery_result`, `dedup_result`, `importance_result`, `consolidation_result`, `reindex_result`), and the coverage positions a run leaves for the next (`coverage_state`: memory ids and timestamps, no text) | Consolidation history; each run builds on prior structure |
 | `sleep_actions` | Individual consolidation decisions (merges, promotions, flags) | Same |
 | `sleep_related_indexes` | Sleep-built one-hop links over semantic edges: source/target ids, content fingerprints and summary offsets as `evidence`, `checked_at` (#2728) | Rebuilt by Sleep from the learned edges; feeds bounded recall expansion |
+| `sleep_lane_decisions` | Sleep's lane picker judgements, one row per judged memory: the model's probability, a closed reason code, the decision's state and the type a pick replaced; ids and a text digest, no memory text (#3245) | Written by the experimental `lane_select` phase; deleted with its memory; erasure deletes the subject's rows |
 | `hub_tag_cache` | Computed tag co-occurrence hubs (`hub_tags`, `threshold_used`) | Recomputed nightly from observed tag usage |
 | `memory_analyses` / `memory_analysis_assignments` / `memory_analysis_clusters` | Memory Analysis cluster structure | Computed structure over the corpus |
 | `retrieval_feedback` | Recall feedback signal (#888) | The only sanctioned learning input under the content-reuse policy |
