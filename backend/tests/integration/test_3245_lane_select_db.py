@@ -1318,6 +1318,84 @@ async def test_rollback_restores_the_picks_and_withdraws_them(world: TurnWorld) 
     assert (await _ledger(world, ctx))[rows[0]] == "withdrawn"
 
 
+@contextmanager
+def _statements(db: AsyncSession) -> Iterator[list[str]]:
+    """Every SQL statement ``db`` sends while the block runs."""
+    from sqlalchemy import event
+
+    sent: list[str] = []
+
+    def _record(_conn, _cursor, statement, *_args) -> None:
+        sent.append(" ".join(statement.split()))
+
+    sync_engine = db.bind.sync_engine  # type: ignore[union-attr]
+    event.listen(sync_engine, "before_cursor_execute", _record)
+    try:
+        yield sent
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", _record)
+
+
+def _first(sent: list[str], table: str, lock: str) -> int:
+    """The index of the first statement that locks rows of ``table``."""
+    for index, statement in enumerate(sent):
+        if f"FROM {table}" in statement and lock in statement:
+            return index
+    raise AssertionError(f"no {lock} on {table}: {sent}")
+
+
+async def test_the_undo_of_a_pick_locks_the_memory_row_before_the_ledger_row(
+    world: TurnWorld,
+) -> None:
+    """The lane phase writes a pick's memory row, then its ledger row; the
+    undo used to lock the ledger row first, so a rollback racing a run's
+    eviction of that pick could deadlock. Memory row first, then the ledger
+    row, in the undo of a pick and in a withdrawal alike."""
+    import json
+
+    from mcp_server.tools.sleep import handle_rollback_sleep_run
+    from services import lane_picks
+
+    owner, ws, ctx = await _setup(world, rows=3)
+    mem = await _row(world, ctx, "Lock order pick")
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({"Lock order pick": 0.9}))
+    async with world.maker() as db:
+
+        async def _get_db():
+            yield db
+
+        with (
+            patch("db.base.get_db", new=_get_db),
+            patch("mcp_server.tools.sleep._log_tool_usage", new=AsyncMock()),
+            _vector_store(),
+            _credential(True),
+            _statements(db) as sent,
+        ):
+            response = await handle_rollback_sleep_run({"report_id": str(report.id)}, owner, None)
+    data = json.loads(response[0].text)
+    assert data["rollback_summary"]["lane_picks_reversed"] == 1, data
+    memory_lock = _first(sent, "memories", "FOR NO KEY UPDATE")
+    ledger_lock = _first(sent, "sleep_lane_decisions", "FOR UPDATE")
+    assert memory_lock < ledger_lock, sent
+    assert (await _types(world, [mem]))[mem][0] == "preference"
+
+    # A withdrawal: the memory rows, then the ledger rows.
+    other = await _row(world, ctx, "Lock order withdrawal")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"Lock order withdrawal": 0.9}))
+    async with world.maker() as db:
+        with _statements(db) as sent:
+            result = await lane_picks.withdraw(db, ctx, cause=lane_picks.CAUSE_NOT_PRIVATE)
+        await db.rollback()
+    assert result.reverted == 1
+    memory_lock = _first(sent, "memories JOIN sleep_lane_decisions", "FOR NO KEY UPDATE")
+    ledger_lock = _first(sent, "sleep_lane_decisions JOIN memories", "FOR UPDATE")
+    assert memory_lock < ledger_lock, sent
+    assert "OF memories" in sent[memory_lock] and "OF sleep_lane_decisions" in sent[ledger_lock]
+    assert other
+
+
 async def test_rollback_reverses_an_over_cap_eviction_only_with_room(world: TurnWorld) -> None:
     owner, ws, ctx = await _setup(world, rows=1)
     picked = await _row(world, ctx, "Evicted pick")

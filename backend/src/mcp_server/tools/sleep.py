@@ -889,9 +889,14 @@ async def _undo_lane_pick(db: Any, action: Any, ctx: _RollbackCtx, summary: dict
     is the caller's, live and still ``fact``; the ledger row becomes
     ``withdrawn`` (not picked again until its text changes). Otherwise the
     pick is kept (a person's answer or edit since stands): ``lane_picks_kept``.
+
+    Locks the memory row, then the ledger row (``lane_picks``' lock order,
+    the lane phase's own): the other way round, a run evicting the same
+    pick waits on this rollback while it waits on the run.
     """
     from sqlalchemy import update
 
+    from models.memory import Memory
     from models.sleep import SleepLaneDecision
     from services import lane_picks
 
@@ -899,6 +904,16 @@ async def _undo_lane_pick(db: Any, action: Any, ctx: _RollbackCtx, summary: dict
     old_type = details.get("old_type")
     decision_id = details.get("decision_id")
     if not (action.memory_id and isinstance(old_type, str) and decision_id):
+        return
+    if (
+        await db.scalar(
+            select(Memory.id)
+            .where(Memory.id == action.memory_id, Memory.user_id == ctx.user_id)
+            .with_for_update(key_share=True)
+        )
+        is None
+    ):
+        _bump(summary, "lane_picks_kept")
         return
     held = await db.scalar(
         select(SleepLaneDecision.id)
@@ -994,6 +1009,8 @@ async def _undo_lane_evict(
         search_config=search_config,
         requested=False,
     )
+    # The memory row is locked before the ledger row is written
+    # (``lane_picks``' lock order).
     row = (
         await db.execute(
             select(
@@ -1001,7 +1018,9 @@ async def _undo_lane_evict(
                 Memory.embedded_text_digest,
                 func.length(func.coalesce(Memory.summary, "")).label("summary_len"),
                 func.length(func.coalesce(Memory.content, "")).label("content_len"),
-            ).where(Memory.id == action.memory_id, Memory.user_id == ctx.user_id)
+            )
+            .where(Memory.id == action.memory_id, Memory.user_id == ctx.user_id)
+            .with_for_update(of=Memory, key_share=True)
         )
     ).one_or_none()
     if (

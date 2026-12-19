@@ -23,6 +23,21 @@ through this module:
 
 The ledger (``sleep_lane_decisions``) holds no memory text; the author and the
 context are read from the memory row.
+
+Lock order, everywhere a lane write holds both rows of one memory: the
+``memories`` row first, then its ``sleep_lane_decisions`` row. The lane
+phase writes the memory row and then the ledger row (a pick, an eviction);
+the rollback's undo of a pick or an eviction locks the memory row before it
+reads or writes the ledger row; :func:`withdraw` (the privacy exits and the
+revert route) locks the memory rows, then the ledger rows; a session
+rollback holds its memory rows before :func:`resume_declined_pick` locks the
+ledger row; account erasure locks the subject's memories before
+:func:`erase_subject`, and user deletion deletes them (their ledger rows
+cascade) before it; a context merge reads the ledger without a lock after
+it locked the source rows. Taken the other way round by one writer, a
+second one holding the memory row and waiting on the ledger row deadlocks
+with it. The phase's ledger-only writes (a person's retype recorded as
+``declined``, a judgement upserted) touch no memory row of theirs after it.
 """
 
 from __future__ import annotations
@@ -193,9 +208,23 @@ async def exclude_pick_writes(db: AsyncSession, context_id: UUID) -> None:
     await db.execute(_EXCLUSIVE_SQL, {"key": _pick_lock_key(context_id)})
 
 
-async def _read_without_waiting(db: AsyncSession, context_id: UUID, stmt: Any) -> list[Any]:
+async def _locked_rows(db: AsyncSession, memory_stmt: Any, ledger_stmt: Any) -> list[Any]:
+    """:func:`withdraw`'s row locks in the module's lock order: the memory
+    rows first (``memory_stmt``, in id order), then their ledger rows
+    (``ledger_stmt``). No memory row: the ledger statement is not sent. A
+    ledger row whose memory row was not locked by the first statement (it
+    became Sleep-managed in between) is left for the next call."""
+    locked = set((await db.execute(memory_stmt)).scalars().all())
+    if not locked:
+        return []
+    return [row for row in (await db.execute(ledger_stmt)).all() if row.memory_id in locked]
+
+
+async def _read_without_waiting(
+    db: AsyncSession, context_id: UUID, memory_stmt: Any, ledger_stmt: Any
+) -> list[Any]:
     """:func:`withdraw`'s locks without a wait: the pick lock tried once, the
-    rows read ``NOWAIT``. Two statements; nothing is set or restored.
+    rows read ``NOWAIT`` (:func:`_locked_rows`). Nothing is set or restored.
 
     Raises:
         LockBusyError: the lock or a row was held.
@@ -206,7 +235,7 @@ async def _read_without_waiting(db: AsyncSession, context_id: UUID, stmt: Any) -
     if not (await db.execute(_TRY_EXCLUSIVE_SQL, {"key": _pick_lock_key(context_id)})).scalar():
         raise LockBusyError(LANE_LOCK_BUSY_MESSAGE)
     try:
-        return list((await db.execute(stmt)).all())
+        return await _locked_rows(db, memory_stmt, ledger_stmt)
     except DBAPIError as exc:
         if is_lock_not_available(exc):
             raise LockBusyError(LANE_LOCK_BUSY_MESSAGE) from exc
@@ -594,10 +623,11 @@ async def withdraw(
     taken.
 
     Locks, in this order: the context's pick lock exclusively (a Sleep run
-    that picked here holds it shared until its commit), then the ledger rows
-    and their memory rows ``FOR UPDATE`` (both tables, in memory id order),
-    so a row a run wrote is read as the run committed it and a row that is
-    no longer Sleep-managed (evicted meanwhile) drops out. Without ``wait``
+    that picked here holds it shared until its commit), then the memory rows
+    (``FOR NO KEY UPDATE``, in id order), then their ledger rows ``FOR
+    UPDATE`` (the module's lock order), so a row a run wrote is read as the
+    run committed it and a row that is no longer Sleep-managed (evicted
+    meanwhile) drops out. Without ``wait``
     neither lock is waited for (``pg_try_advisory_xact_lock``, ``NOWAIT``):
     the caller holds the workspace row, which every memory create of the
     workspace waits on. With ``wait`` (the revert route, which holds no such
@@ -628,7 +658,17 @@ async def withdraw(
         )
         if not held:
             return result
-    stmt = (
+    where = [SleepLaneDecision.context_id == context_id, wanted]
+    if user_id is not None:
+        where.append(Memory.user_id == user_id)
+    memory_stmt = (
+        select(Memory.id)
+        .join(SleepLaneDecision, SleepLaneDecision.memory_id == Memory.id)
+        .where(*where)
+        .order_by(Memory.id)
+        .with_for_update(of=Memory, key_share=True, nowait=not wait)
+    )
+    ledger_stmt = (
         select(
             SleepLaneDecision.id,
             SleepLaneDecision.memory_id,
@@ -638,18 +678,16 @@ async def withdraw(
             Memory.type.label("memory_type"),
         )
         .join(Memory, Memory.id == SleepLaneDecision.memory_id)
-        .where(SleepLaneDecision.context_id == context_id, wanted)
+        .where(*where)
         .order_by(Memory.id)
-        .with_for_update(of=(Memory, SleepLaneDecision), nowait=not wait)
+        .with_for_update(of=SleepLaneDecision, nowait=not wait)
     )
-    if user_id is not None:
-        stmt = stmt.where(Memory.user_id == user_id)
     if wait:
         async with bounded_lock_wait(db):
             await exclude_pick_writes(db, context_id)
-            rows = (await db.execute(stmt)).all()
+            rows = await _locked_rows(db, memory_stmt, ledger_stmt)
     else:
-        rows = await _read_without_waiting(db, context_id, stmt)
+        rows = await _read_without_waiting(db, context_id, memory_stmt, ledger_stmt)
     if not rows:
         return result
     done: list[UUID] = []

@@ -545,7 +545,8 @@ def test_the_lane_picks_go_before_the_scrub() -> None:
     ``user_id``, and the lane_select actions by the reports' raw ``user_id``:
     account erasure runs ``lane_picks.erase_subject`` (with its pseudonym as
     the revision actor) before the memory scrub and the report pseudonymize,
-    and user deletion runs it before the user's memories are deleted."""
+    and user deletion runs it after the user's memories are deleted (their
+    ledger rows go with them, memory row first: ``lane_picks``' lock order)."""
     import inspect
 
     from services import user_deletion_service
@@ -558,6 +559,6 @@ def test_the_lane_picks_go_before_the_scrub() -> None:
 
     deletion = inspect.getsource(user_deletion_service.delete_user_rows)
     step = deletion.index("await erase_subject(db, user_id, actor_user_id=None)")
-    assert step < deletion.index(
+    assert step > deletion.index(
         "delete(Memory).where(Memory.id.in_(locked_ids(Memory, lambda m: (m.user_id == user_id,))))"
     )
