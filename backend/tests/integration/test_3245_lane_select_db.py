@@ -2699,3 +2699,34 @@ async def test_a_fact_stored_after_the_preflight_takes_its_room(world: TurnWorld
     assert details["no_action_reasons"].get("cap_rows") == 1, details
     assert [t for t, _v in (await _types(world, good)).values()].count("fact") == 1
     assert details["lane"]["rows"] == 2
+
+
+async def test_switching_the_picker_off_while_the_judge_ran_stops_the_picks(
+    world: TurnWorld,
+) -> None:
+    """Round 5 L4: the picker is switched off during the judge call. The
+    gate reads the switch again under the pick lock: no pick
+    (``picker_off``)."""
+    from models.config import ContextSearchConfig
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "The user is a night owl")
+
+    class _SwitchingJudge(FakeJudge):
+        async def complete_json(self, **kw: Any) -> LLMResponse:
+            await world.execute(
+                update(ContextSearchConfig)
+                .where(ContextSearchConfig.context_id == ctx)
+                .values(sleep_lane_picker=False)
+            )
+            return await super().complete_json(**kw)
+
+    with _vector_store() as store:
+        report = await _run(
+            world, owner, ws, ctx, _SwitchingJudge({"The user is a night owl": 0.95})
+        )
+    assert await _actions(world, report.id) == []
+    assert (await _types(world, [mem]))[mem] == ("preference", 1)
+    assert (await _ledger(world, ctx))[mem] == "judged"
+    assert _blob(report)["details"]["no_action_reasons"] == {"picker_off": 1}
+    assert store.await_count == 0

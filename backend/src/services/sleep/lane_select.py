@@ -30,14 +30,17 @@ E. write: first the memory rows of the write set (the evictions and the
    repeats what it was planned on (``services.lane_picks``). Before the first
    pick the run holds the context's pick lock (``lane_picks.hold_pick_writes``)
    and reads again that the context is still private to the run's user, with
-   no live share key and the lane on (:func:`still_lane_ready`), then the
-   bindings' type filters and the lane's size: a context made shared (or
-   given a share key) while the judge calls ran gets no pick
-   (``not_private``), a binding whose filter a pick would cross gets none of
-   those picks (``binding_type_filter``), rows stored in the lane meanwhile
-   take their room (``cap_rows`` / ``cap_chars``), and a withdrawal that
-   starts after the lock waits for this run's commit and takes the picks
-   back (``lock_busy`` when a withdrawal holds the lock).
+   no live share key and the lane on, the picker and the deployment switch
+   still on and the creator still able to write (:func:`pick_gate_reason`),
+   then the bindings' type filters and the lane's size: a context made
+   shared (or given a share key) while the judge calls ran gets no pick
+   (``not_private``), nor one whose picker was switched off
+   (``picker_off``) or whose creator lost write access (``not_writable``);
+   a binding whose filter a pick would cross gets none of those picks
+   (``binding_type_filter``), rows stored in the lane meanwhile take their
+   room (``cap_rows`` / ``cap_chars``), and a withdrawal that starts after
+   the lock waits for this run's commit and takes the picks back
+   (``lock_busy`` when a withdrawal holds the lock).
 
 Runs for the creator of a private context only (``not_owner``): in a private
 context nobody else reads another author's rows. A live share key makes the
@@ -105,6 +108,7 @@ SKIP_NOT_OWNER = "not_owner"
 SKIP_NOT_WRITABLE = "not_writable"
 # Why the picks of a pass were not written (``no_action_reasons``).
 REASON_NOT_PRIVATE = "not_private"
+REASON_PICKER_OFF = "picker_off"
 REASON_LOCK_BUSY = "lock_busy"
 # A pick that fits only because an earlier planned pick was not written:
 # its memory row is not in the write set locked up front, the next pass.
@@ -286,18 +290,25 @@ async def preflight(
     return pf
 
 
-async def still_lane_ready(db: AsyncSession, *, user_id: str, context_id: UUID) -> bool:
-    """Whether the context is, as committed now, live, created by ``user_id``,
-    private to them with no live share key (``sleep_jobs_policy.lane_private``)
-    and the lane on.
+async def pick_gate_reason(db: AsyncSession, *, user_id: str, context_id: UUID) -> str:
+    """``""`` when picks may be written in the context as committed now, else
+    the reason they may not:
+
+    * ``not_private``: the context is gone, not created by ``user_id``, not
+      private to them or has a live share key
+      (``sleep_jobs_policy.lane_private``), or the lane is off;
+    * ``picker_off``: the deployment switch or the context's
+      ``sleep_lane_picker`` is off;
+    * ``not_writable``: the creator can no longer write there.
 
     Read again under the pick lock right before a write that makes a row
-    ``fact`` (the preflight read is minutes old by then): fresh statements,
-    and the context row overwrites any copy the session holds.
+    ``fact`` (the run's config and preflight reads are minutes old by then):
+    fresh statements, and the context row overwrites any copy the session
+    holds.
     """
     from models.auth import Context
     from models.config import ContextSearchConfig
-    from services.sleep_jobs_policy import lane_private
+    from services.sleep_jobs_policy import jobs_enabled, lane_private
 
     context = (
         await db.execute(
@@ -307,13 +318,23 @@ async def still_lane_ready(db: AsyncSession, *, user_id: str, context_id: UUID) 
         )
     ).scalar_one_or_none()
     if context is None or context.created_by != user_id:
-        return False
-    lane_on = await db.scalar(
-        select(ContextSearchConfig.user_facts_lane).where(
-            ContextSearchConfig.context_id == context_id
+        return REASON_NOT_PRIVATE
+    switches = (
+        await db.execute(
+            select(
+                ContextSearchConfig.user_facts_lane, ContextSearchConfig.sleep_lane_picker
+            ).where(ContextSearchConfig.context_id == context_id)
         )
-    )
-    return lane_on is True and await lane_private(db, context)
+    ).one_or_none()
+    if switches is None or switches.user_facts_lane is not True:
+        return REASON_NOT_PRIVATE
+    if not await lane_private(db, context):
+        return REASON_NOT_PRIVATE
+    if not jobs_enabled() or switches.sleep_lane_picker is not True:
+        return REASON_PICKER_OFF
+    if not await _creator_can_write(db, context):
+        return SKIP_NOT_WRITABLE
+    return ""
 
 
 async def _creator_can_write(db: AsyncSession, context: Any) -> bool:
@@ -1302,17 +1323,18 @@ class LaneSelectPhase(LLMSpendTracker):
         may be written.
 
         Holds the context's pick lock (until the run commits), then reads the
-        context's state (:func:`still_lane_ready`), the bindings' type
-        filters and the lane's size again: a privacy change or a binding
-        (``lane_picks.withdraw_binding_conflicts``) that committed while the
-        judge calls ran is seen here, and one that starts later waits for
-        this run's commit and withdraws its picks; rows stored in the lane
-        meanwhile count against the caps.
+        context's state (:func:`pick_gate_reason`), the bindings' type
+        filters and the lane's size again: a privacy change, a switch turned
+        off or a binding (``lane_picks.withdraw_binding_conflicts``) that
+        committed while the judge calls ran is seen here, and one that
+        starts later waits for this run's commit and withdraws its picks;
+        rows stored in the lane meanwhile count against the caps.
         """
         if not await lane_picks.hold_pick_writes(self.db, context_id):
             return REASON_LOCK_BUSY, filters, None
-        if not await still_lane_ready(self.db, user_id=user_id, context_id=context_id):
-            return REASON_NOT_PRIVATE, filters, None
+        reason = await pick_gate_reason(self.db, user_id=user_id, context_id=context_id)
+        if reason:
+            return reason, filters, None
         size = await _lane_size_now(
             self.db,
             user_id=user_id,
