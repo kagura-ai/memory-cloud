@@ -2620,17 +2620,30 @@ A deployment whose app is listed in ChatGPT's app directory can show a direct
 link to that listing next to the plugin guide link: on the welcome onboarding's
 chat connection screen and on the MCP connection card (integrations overview
 and credentials page). The user opens the listing, adds the app and signs in,
-instead of pasting the MCP URL into ChatGPT's connector settings.
+instead of pasting the MCP URL into ChatGPT's connector settings: the ChatGPT
+tab then shows the listing button and its steps only.
+
+A deployment whose connector is listed in Claude's connector directory does the
+same for the Claude tab with `CLAUDE_DIRECTORY_URL` (#3256): a button to the
+listing and the steps after it (sign in, allow access, ask Claude to use it)
+replace the custom-connector steps and the MCP URL. `CONNECT_HELP_URL` points
+the tabs' "Full guide" links (and the connection card's guide link) at the
+deployment's own help page instead of [MCP clients](mcp-clients.md); a tab
+appends its client's anchor (`#claude`, `#chatgpt`, `#muse`), so the page
+should have those ids.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
 | `CHATGPT_APP_URL` | *(empty)* | The listing's public URL, e.g. `https://example.com/chatgpt-app`. **Empty shows no link** — the UI is exactly what it was. When set, `GET /api/v1/system/info` returns it as `chatgpt_app_url` (`null` when empty) and the link opens it in a new tab. Surrounding whitespace is trimmed; anything but an absolute `https://` URL with a host (`http://`, `javascript:`, a bare word, a relative URL, whitespace or control characters inside, an invalid port, user info such as `user@`) fails startup. |
+| `CLAUDE_DIRECTORY_URL` | *(empty)* | The connector's public listing in Claude's directory, e.g. `https://example.com/claude-directory`. **Empty keeps the custom-connector steps** with the MCP URL in the Claude tab. When set, `GET /api/v1/system/info` returns it as `claude_directory_url` (`null` when empty) and the tab's button opens it in a new tab. Checked at startup by the `CHATGPT_APP_URL` rules. |
+| `CONNECT_HELP_URL` | *(empty)* | The deployment's own page on connecting AI clients, e.g. `https://example.com/help/connect`. **Empty keeps the links to [MCP clients](mcp-clients.md).** When set, `GET /api/v1/system/info` returns it as `connect_help_url` (`null` when empty); each tab's guide link goes to it with the client's anchor, the connection card's guide link without one. Checked at startup by the `CHATGPT_APP_URL` rules. |
 
 A listing connects to one MCP server, so only the deployment the listing points
-at sets this; a self-hosted deployment leaves it empty, and ChatGPT connects to
-it by its MCP URL as before ([MCP clients › ChatGPT](mcp-clients.md#chatgpt-desktop)).
-The web UI also renders the link only for an `https:` URL, whatever the API
-returns.
+at sets `CHATGPT_APP_URL` or `CLAUDE_DIRECTORY_URL`; a self-hosted deployment
+leaves them empty, and ChatGPT and Claude connect to it by its MCP URL as before
+([MCP clients › ChatGPT](mcp-clients.md#chatgpt-desktop),
+[MCP clients › Claude](mcp-clients.md#claude-desktop--claude-chat-web)). The web UI
+also renders these links only for an `https:` URL, whatever the API returns.
 
 ## Link back to the application on the plan page (Issue #2950)
 

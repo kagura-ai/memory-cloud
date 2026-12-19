@@ -25,6 +25,8 @@ _RERANK_ENV = [
     "DEFAULT_CONTENT_CHUNKS_ENABLED",
     "CONTENT_CHUNKS_REQUIRE_PLAN",
     "CHATGPT_APP_URL",
+    "CLAUDE_DIRECTORY_URL",
+    "CONNECT_HELP_URL",
     "KAGURA_PUBLIC_RETURN_URL",
 ]
 
@@ -268,6 +270,77 @@ def test_chatgpt_app_url_refuses_anything_but_an_https_url_with_a_host(
     monkeypatch.delenv("CHATGPT_APP_URL", raising=False)
     with pytest.raises(ValidationError, match="CHATGPT_APP_URL"):
         Settings(_env_file=None, chatgpt_app_url=value)
+
+
+# ---------------------------------------------------------------------------
+# #3256: claude_directory_url (CLAUDE_DIRECTORY_URL) and connect_help_url
+# (CONNECT_HELP_URL), the Claude directory listing and the connection help page
+# ---------------------------------------------------------------------------
+
+_CLAUDE_LISTING = "https://example.com/claude-directory"
+_HELP = "https://example.com/help/connect"
+_DIRECTORY_FIELDS = [
+    ("claude_directory_url", "CLAUDE_DIRECTORY_URL", _CLAUDE_LISTING),
+    ("connect_help_url", "CONNECT_HELP_URL", _HELP),
+]
+
+
+@pytest.mark.parametrize(("field", "env", "url"), _DIRECTORY_FIELDS)
+def test_system_info_directory_links_are_null_when_unset(info_with, field, env, url) -> None:
+    """Unset (the default, self-hosted): null, and nothing else in the document
+    moves — the field is the only change."""
+    body = info_with().json()
+    assert body[field] is None
+    with_url = info_with(**{field: url}).json()
+    assert with_url.pop(field) == url
+    body.pop(field)
+    assert with_url == body
+
+
+def test_system_info_returns_both_directory_links_as_is(info_with) -> None:
+    """The settings are independent of each other and of CHATGPT_APP_URL; the
+    endpoint stays public (no cookie, no key)."""
+    body = info_with(claude_directory_url=_CLAUDE_LISTING, connect_help_url=_HELP).json()
+    assert body["claude_directory_url"] == _CLAUDE_LISTING
+    assert body["connect_help_url"] == _HELP
+    assert body["chatgpt_app_url"] is None
+
+
+@pytest.mark.parametrize(("field", "env", "url"), _DIRECTORY_FIELDS)
+def test_directory_links_are_trimmed_and_blank_means_unset(field, env, url, monkeypatch) -> None:
+    monkeypatch.delenv(env, raising=False)
+    assert getattr(Settings(_env_file=None, **{field: f"  {url}\n"}), field) == url
+    assert getattr(Settings(_env_file=None, **{field: "   "}), field) == ""
+    assert getattr(Settings(_env_file=None), field) == ""
+
+
+_NOT_HTTPS_WITH_A_HOST = [
+    "http://example.com/connect",
+    "connect",
+    "javascript:alert(1)",
+    "https://",
+    "https:///connect",
+    "//example.com/connect",
+    "https://example.com:70000/connect",
+    "https://example.com:abc/connect",
+    "https://exa<mple.com/connect",
+    "https://exa\x07mple.com/connect",
+    "https://example.com/con\x7fnect",
+    "https://claude.example@example.com/connect",
+    "https://user:pass@example.com/connect",
+]
+
+
+@pytest.mark.parametrize("value", _NOT_HTTPS_WITH_A_HOST)
+@pytest.mark.parametrize(("field", "env", "url"), _DIRECTORY_FIELDS)
+def test_directory_links_refuse_anything_but_an_https_url_with_a_host(
+    field, env, url, value: str, monkeypatch
+) -> None:
+    """The CHATGPT_APP_URL rules: a value the UI could not safely link to fails
+    startup, and the message names this setting."""
+    monkeypatch.delenv(env, raising=False)
+    with pytest.raises(ValidationError, match=env):
+        Settings(_env_file=None, **{field: value})
 
 
 # ---------------------------------------------------------------------------

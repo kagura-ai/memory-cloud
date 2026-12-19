@@ -2931,6 +2931,35 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Client directory listing and connection help page (Issue #3256)
+    claude_directory_url: str = Field(
+        default="",
+        description=(
+            "Public URL of this deployment's connector listing in Claude's "
+            "connector directory (#3256). When set, the Claude tab of the "
+            "connection steps (onboarding chat screen and the MCP connection "
+            "card) shows a button to the listing and the steps after it instead "
+            "of the custom-connector steps; empty (the default) keeps the "
+            "custom-connector steps. A listing connects to one MCP server, so "
+            "only the deployment the listing points at sets it. Must be an "
+            "absolute https:// URL with a host (the CHATGPT_APP_URL rules) — "
+            "anything else fails startup. Surfaced via GET /api/v1/system/info "
+            "claude_directory_url."
+        ),
+    )
+    connect_help_url: str = Field(
+        default="",
+        description=(
+            "Public URL of this deployment's own page on connecting AI clients "
+            "(#3256). When set, the connection steps' guide links go there (with "
+            "#claude, #chatgpt or #muse for a client's tab) instead of "
+            "docs/mcp-clients.md; empty (the default) keeps the docs link. Must "
+            "be an absolute https:// URL with a host (the CHATGPT_APP_URL rules) "
+            "— anything else fails startup. Surfaced via GET /api/v1/system/info "
+            "connect_help_url."
+        ),
+    )
+
     # Link back to the application on the plan page (Issue #2950)
     kagura_public_return_url: str = Field(
         default="",
@@ -2947,7 +2976,13 @@ class Settings(BaseSettings):
         ),
     )
 
-    @field_validator("chatgpt_app_url", "kagura_public_return_url", mode="before")
+    @field_validator(
+        "chatgpt_app_url",
+        "claude_directory_url",
+        "connect_help_url",
+        "kagura_public_return_url",
+        mode="before",
+    )
     @classmethod
     def _check_chatgpt_app_url(cls, v: Any, info: ValidationInfo) -> Any:
         """Trim whitespace; refuse anything the web UI could not link to safely.
@@ -2955,8 +2990,9 @@ class Settings(BaseSettings):
         The value is rendered as a link on public-facing pages, so only an
         absolute ``https://`` URL with a host passes (no ``http:``, no
         ``javascript:``, no relative or host-less value). Empty stays empty
-        (= no link). Shared by CHATGPT_APP_URL and KAGURA_PUBLIC_RETURN_URL;
-        the message names the setting that failed.
+        (= no link). Shared by CHATGPT_APP_URL, CLAUDE_DIRECTORY_URL,
+        CONNECT_HELP_URL and KAGURA_PUBLIC_RETURN_URL; the message names the
+        setting that failed.
         """
         if v is None:
             return ""
