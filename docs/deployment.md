@@ -717,9 +717,9 @@ The 7-day lifetime is fixed in code. Notes for operators:
   cover: the request URI; the `Referer` header a browser on
   the `/join/{token}` page would attach to the preview call, the
   `/auth/{provider}/login` navigation and every asset the page loads — the
-  frontend serves `/join/*` with `Referrer-Policy: no-referrer` (response header
-  plus a `<meta name="referrer">` backstop, #1588), so current browsers send no
-  `Referer` from that page, but keep the proxy-side filter anyway if your proxy
+  frontend serves `/join/*` with `Referrer-Policy: strict-origin` (response header
+  plus a `<meta name="referrer">` backstop, #1588, #3243), so current browsers send
+  only the origin as `Referer` from that page, never the path, but keep the proxy-side filter anyway if your proxy
   overwrites response headers or you cannot vouch for the clients; the
   router-state headers (`Next-Router-State-Tree`, `Next-Url`) the Next.js client
   sends on data and prefetch requests, which carry the current route including
@@ -1920,6 +1920,12 @@ authenticated with an API key or an OAuth token (REST and MCP).
 - **Content-Security-Policy.** The application sets none on these pages. If a
   proxy in front of the web UI adds one, allow `https://challenges.cloudflare.com`
   in `script-src` and `frame-src`.
+- **Referrer-Policy.** The pages that render the widget among the token pages
+  (`/join/{token}` and `/password/forgot`) send `Referrer-Policy: strict-origin`
+  instead of `no-referrer`, because Turnstile needs the page's origin; only the
+  origin is sent, never the path or the query. A proxy that overwrites
+  `Referrer-Policy` with `no-referrer` on those pages can stop the widget from
+  issuing a token.
 - **Log lines** (API): `turnstile_refused` (info, with a `reason` and the
   action), `turnstile_siteverify_unreachable`, `turnstile_siteverify_bad_status`
   and `turnstile_siteverify_bad_body` (warning), and `turnstile_secret_rejected`
