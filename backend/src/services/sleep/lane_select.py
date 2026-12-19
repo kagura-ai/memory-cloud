@@ -337,6 +337,9 @@ class LedgerRow:
     chars: int
     used: int
     last_delivered_at: datetime | None
+    # Not erasure-suppressed and not hidden by a ``supersedes`` edge: the
+    # rows ``memory_counts.lane_size`` counts when live and ``fact``.
+    lane_visible: bool = True
 
     @property
     def managed(self) -> bool:
@@ -350,6 +353,21 @@ class LedgerRow:
     def in_lane(self) -> bool:
         """The row is live and typed ``fact``: the lane can return it."""
         return self.memory_live and self.memory_type == USER_FACTS_TYPE
+
+    @property
+    def counted(self) -> bool:
+        """The lane's size counts the row: taking it back frees room."""
+        return self.in_lane and self.lane_visible
+
+
+def size_after(rows: int, chars: int, evictions: Iterable[Eviction]) -> tuple[int, int]:
+    """The lane's size once ``evictions`` are written: only a row the size
+    counted (:attr:`LedgerRow.counted`) frees a row and its characters."""
+    for eviction in evictions:
+        if eviction.row.counted:
+            rows -= 1
+            chars -= eviction.row.chars
+    return rows, chars
 
 
 @dataclass(frozen=True)
@@ -465,7 +483,8 @@ def plan_over_cap(
     already planned. Sleep's own picks leave first (back to ``judged``), then
     relayed yes rows (``withdrawn``), least used first within each. Firm yes
     rows and rows a person typed are never evicted: when they alone are over
-    the caps, nothing more is done.
+    the caps, nothing more is done. A pick the size does not count (hidden by
+    a ``supersedes`` edge) frees nothing and is left.
     """
     gone = set(evicted)
     out: list[Eviction] = []
@@ -477,7 +496,7 @@ def plan_over_cap(
         (
             r
             for r in rows
-            if r.state == lane_picks.STATE_PICKED and r.in_lane and r.memory_id not in gone
+            if r.state == lane_picks.STATE_PICKED and r.counted and r.memory_id not in gone
         ),
         key=eviction_order,
     )
@@ -487,7 +506,7 @@ def plan_over_cap(
             for r in rows
             if r.state == lane_picks.STATE_CONFIRMED
             and r.answered_via in lane_picks.RELAYED_CHANNELS
-            and r.in_lane
+            and r.counted
             and r.memory_id not in gone
         ),
         key=eviction_order,
@@ -636,14 +655,12 @@ class LaneSelectPhase(LLMSpendTracker):
         candidates: list[Candidate] = []
         stored: list[Candidate] = []
         over: list[Eviction] = []
-        room = Room(pf.rows, pf.chars, pf.max_rows, pf.max_chars)
         already_marked = 0
         more_due = False
         if pf.lane_ready:
             planned = {e.row.memory_id for e in plan.evictions}
-            rows_after = pf.rows - sum(1 for e in plan.evictions)
-            chars_after = pf.chars - sum(e.row.chars for e in plan.evictions)
-            over, rows_after, chars_after = plan_over_cap(
+            rows_after, chars_after = size_after(pf.rows, pf.chars, plan.evictions)
+            over, _rows, _chars = plan_over_cap(
                 ledger,
                 evicted=planned,
                 size_rows=rows_after,
@@ -651,7 +668,6 @@ class LaneSelectPhase(LLMSpendTracker):
                 max_rows=pf.max_rows,
                 max_chars=pf.max_chars,
             )
-            room = Room(rows_after, chars_after, pf.max_rows, pf.max_chars)
             stored = self._stored_judgements(ledger)
             if pf.needs_model:
                 calls_left = max(0, budget.max_llm_calls - budget.llm_calls_used)
@@ -701,9 +717,14 @@ class LaneSelectPhase(LLMSpendTracker):
         # E. Write.
         counts = dict.fromkeys(("judged", "picked", "asked", "evicted"), 0)
         await self._write_ledger(plan)
+        evicted: list[Eviction] = []
         for eviction in [*plan.evictions, *over]:
             if await self._evict(eviction, user_id, ctx_id, reporter, report_id, result):
-                counts["evicted"] += 1
+                evicted.append(eviction)
+        counts["evicted"] = len(evicted)
+        # The room the picks fill: what the evictions written freed (one whose
+        # guarded write found the row changed freed nothing).
+        room = Room(*size_after(pf.rows, pf.chars, evicted), pf.max_rows, pf.max_chars)
         decision_ids = await self._upsert_judgements(judged, ws_id, ctx_id, config, report_id, now)
         counts["judged"] = len(judged)
         ordered = sorted(
@@ -783,6 +804,10 @@ class LaneSelectPhase(LLMSpendTracker):
                 func.length(func.coalesce(Memory.content, "")).label("content_len"),
                 (Memory.access_count + Memory.reference_count).label("used"),
                 Memory.last_delivered_at,
+                and_(
+                    Memory.embedding_suppressed_at.is_(None),
+                    ~lane_picks.hidden_by_supersedes(Memory),
+                ).label("lane_visible"),
             )
             .join(Memory, Memory.id == d.memory_id)
             .where(d.context_id == context_id, Memory.user_id == user_id)
@@ -806,6 +831,7 @@ class LaneSelectPhase(LLMSpendTracker):
                 chars=row_chars(r.summary_len, r.content_len),
                 used=int(r.used or 0),
                 last_delivered_at=r.last_delivered_at,
+                lane_visible=bool(r.lane_visible),
             )
             for r in rows.all()
         ]

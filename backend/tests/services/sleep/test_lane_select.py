@@ -148,6 +148,30 @@ def test_over_cap_least_used_picks_first_then_relayed_never_firm() -> None:
     assert size_rows == 3
 
 
+def test_a_row_the_size_does_not_count_frees_no_room() -> None:
+    """A pick hidden by a ``supersedes`` edge (or erasure-suppressed) is not
+    in ``lane_size``: evicting it frees nothing, and over-cap leaves it."""
+    hidden = _row(lane_visible=False, chars=50)
+    visible = _row(chars=40)
+    forgotten = _row(memory_live=False, chars=30)
+    evictions = [
+        ls.Eviction(hidden, "text_changed", "judged"),
+        ls.Eviction(visible, "binding_filter", "withdrawn"),
+        ls.Eviction(forgotten, "not_private", "withdrawn"),
+    ]
+    assert ls.size_after(2, 200, evictions) == (1, 160)
+    # max_rows=2, a person's fact and a visible pick fill it, a hidden pick
+    # beside them: over-cap evicts nothing (the hidden one frees no row).
+    out, rows, _ = ls.plan_over_cap(
+        [hidden, visible], evicted=[], size_rows=2, size_chars=0, max_rows=2, max_chars=None
+    )
+    assert out == [] and rows == 2
+    out, rows, _ = ls.plan_over_cap(
+        [hidden, visible], evicted=[], size_rows=3, size_chars=0, max_rows=2, max_chars=None
+    )
+    assert [e.row for e in out] == [visible] and rows == 2
+
+
 def test_over_cap_on_characters_only() -> None:
     a, b = _row(used=1, chars=600), _row(used=2, chars=600)
     out, rows, chars = ls.plan_over_cap(

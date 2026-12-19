@@ -360,6 +360,53 @@ async def test_over_the_cap_the_least_used_pick_leaves_first(world: TurnWorld) -
     assert (await _ledger(world, ctx))[idle] == "judged"
 
 
+async def test_evicting_a_hidden_pick_makes_no_room(world: TurnWorld) -> None:
+    """A pick hidden by a ``supersedes`` edge is not in the lane's size:
+    evicting it (its text changed) frees no row, so the pass picks nothing
+    past the cap."""
+    from models.config import ContextSearchConfig
+    from models.memory import EDGE_ORIGIN_DECLARED, EDGE_TYPE_SUPERSEDES, NeuralMemoryEdge
+
+    owner, ws, ctx = await _setup(world, rows=3)
+    p1, p2 = await _row(world, ctx, "First pick"), await _row(world, ctx, "Second pick")
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({"First pick": 0.95, "Second pick": 0.9}))
+    assert {t for t, _v in (await _types(world, [p1, p2])).values()} == {"fact"}
+    person = await _row(world, ctx, "A fact a person typed", type="fact")
+    async with world.maker() as db:
+        db.add(
+            NeuralMemoryEdge(
+                workspace_id=ws,
+                context_id=ctx,
+                user_id=owner,
+                src_id=person,
+                dst_id=p2,
+                edge_type=EDGE_TYPE_SUPERSEDES,
+                origin=EDGE_ORIGIN_DECLARED,
+                weight=1.0,
+            )
+        )
+        await db.execute(
+            update(Memory).where(Memory.id == p2).values(embedded_text_digest="edited")
+        )
+        await db.execute(
+            update(ContextSearchConfig)
+            .where(ContextSearchConfig.context_id == ctx)
+            .values(user_facts_lane_rows=2)
+        )
+        await db.commit()
+    fresh = await _row(world, ctx, "A new strong candidate")
+
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({"A new strong candidate": 0.97}))
+    actions = await _actions(world, report.id)
+    assert [(a.action_type, a.memory_id) for a in actions] == [("lane_evict", p2)]
+    assert (await _types(world, [fresh]))[fresh] == ("preference", 1)
+    details = _blob(report)["details"]
+    assert details["no_action_reasons"]["cap_rows"] == 1
+    assert details["lane"]["rows"] == 2
+
+
 async def test_a_binding_type_filter_blocks_and_evicts(world: TurnWorld) -> None:
     from models.agent import Agent, AgentContextBinding
 
