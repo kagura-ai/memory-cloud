@@ -16,6 +16,7 @@ from mcp.types import TextContent
 
 from mcp_server.tools._errors import _tool_exception_response, is_caller_value_error
 from mcp_server.tools._helpers import (
+    _budget_error_response,
     _context_response_fields,
     _ContextNotFoundError,
     _dumps,
@@ -125,7 +126,9 @@ async def handle_list(
     from db.base import get_db
 
     if "context_id" not in args:
-        return _error_response("missing_fields", "Missing required field: context_id")
+        return _error_response(
+            "missing_fields", "Missing required field: context_id", argument="context_id"
+        )
     order_by = args.get("order_by", "updated_at")
     direction = args.get("direction", "desc")
     if (
@@ -148,7 +151,7 @@ async def handle_list(
         offset = parse_offset_cursor(args.get("cursor"))
         max_chars = parse_max_chars(args.get("max_chars"))
     except BudgetArgumentError as e:
-        return _error_response("validation_error", e.message, received=e.received)
+        return _budget_error_response(e)
     # #3091: filters.include_turns (a boolean) lists stored conversation
     # turns too; so does a type filter that names their type.
     filters = args.get("filters")
@@ -283,7 +286,9 @@ async def handle_changes_since(
     from db.base import get_db
 
     if "context_id" not in args:
-        return _error_response("missing_fields", "Missing required field: context_id")
+        return _error_response(
+            "missing_fields", "Missing required field: context_id", argument="context_id"
+        )
     # #3246: since / until take bootstrap's forms — ISO 8601 (naive = UTC) or
     # '<N>d', N days before now. Both count back from one clock reading, so
     # since="7d", until="1d" is the window from 7 days ago to 1 day ago.
@@ -346,7 +351,7 @@ async def handle_changes_since(
         limit = parse_limit(args.get("limit"), default=DEFAULT_LIMIT, maximum=MAX_LIMIT)
         max_chars = parse_max_chars(args.get("max_chars"))
     except BudgetArgumentError as e:
-        return _error_response("validation_error", e.message, received=e.received)
+        return _budget_error_response(e)
     if cursor and is_duration(args["since"]):
         since_naive = _keep_first_page_since(since_naive, cursor)
     start = time.time()

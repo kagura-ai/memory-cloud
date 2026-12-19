@@ -26,6 +26,7 @@ from mcp.types import TextContent
 
 from mcp_server.tools._errors import _tool_exception_response, is_caller_value_error
 from mcp_server.tools._helpers import (
+    _budget_error_response,
     _context_response_fields,
     _ContextNotFoundError,
     _dumps,
@@ -253,14 +254,16 @@ async def handle_bootstrap(
     from services.session_bootstrap_service import SessionBootstrapService
 
     if "context_id" not in args:
-        return _error_response("missing_fields", "Missing required field: context_id")
+        return _error_response(
+            "missing_fields", "Missing required field: context_id", argument="context_id"
+        )
     try:
         since = parse_since(args.get("since"))
         include = parse_include(args.get("include"))
         max_chars = parse_max_chars(args.get("max_chars"), minimum=BOOTSTRAP_INDEX_MIN_CHARS)
         requested_format = parse_format(args.get("format"))
     except BudgetArgumentError as e:
-        return _error_response("validation_error", e.message, received=e.received)
+        return _budget_error_response(e)
     except ValueError as e:
         return _validation_error_response("bootstrap", e)
     # #3091: the changes component leaves stored conversation turns out unless asked.
@@ -268,7 +271,9 @@ async def handle_bootstrap(
     if include_turns is None:
         include_turns = False
     if not isinstance(include_turns, bool):
-        return _error_response("validation_error", "include_turns must be a boolean.")
+        return _error_response(
+            "validation_error", "include_turns must be a boolean.", argument="include_turns"
+        )
     try:
         reply_format = resolve_format(requested_format, max_chars)
     except ValueError as e:

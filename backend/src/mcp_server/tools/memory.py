@@ -22,6 +22,7 @@ from mcp_server.tools._constants import (
 )
 from mcp_server.tools._errors import _tool_exception_response, is_caller_value_error
 from mcp_server.tools._helpers import (
+    _budget_error_response,
     _context_response_fields,
     _ContextNotFoundError,
     _degraded_response_fields,
@@ -182,7 +183,7 @@ def _parse_max_chars_arg(args: dict[str, Any]) -> tuple[int, list[TextContent] |
     try:
         return parse_max_chars(args.get("max_chars")), None
     except BudgetArgumentError as e:
-        return 0, _error_response("validation_error", e.message, received=e.received)
+        return 0, _budget_error_response(e)
 
 
 # #1228: server-side cap for cross-context recall — MUST stay in sync with
@@ -1679,7 +1680,7 @@ async def handle_recall(
     try:
         max_chars = parse_max_chars(args.get("max_chars"), minimum=RECALL_MIN_MAX_CHARS)
     except BudgetArgumentError as e:
-        return _error_response("validation_error", e.message, received=e.received)
+        return _budget_error_response(e)
     # #2002: an omitted (or null) verbosity follows the deployment default,
     # "compact" unless MCP_RECALL_DEFAULT_VERBOSITY says otherwise.
     from config.settings import get_settings

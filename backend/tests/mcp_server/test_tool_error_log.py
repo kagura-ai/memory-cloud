@@ -155,7 +155,12 @@ class TestEachErrorPathLogsOnce:
 
         assert result["isError"] is True
         _assert_one_line(
-            logs, tool="recall", error="context_id_required", profile="core", log_level="info"
+            logs,
+            tool="recall",
+            error="context_id_required",
+            argument="context_id",  # #3246
+            profile="core",
+            log_level="info",
         )
 
     @pytest.mark.asyncio
@@ -323,6 +328,10 @@ class TestTheFailingArgument:
             ("list", {"filters": {"created_after": _SECRET_QUERY}}, "filters.created_after"),
             ("list", {"filters": {"event_before": _SECRET_QUERY}}, "filters.event_before"),
             ("bootstrap", {"since": _SECRET_QUERY}, "since"),
+            ("changes_since", {"since": "0001-01-01T00:00:00+01:00"}, "since"),
+            ("bootstrap", {"since": "7d", "include_turns": _SECRET_QUERY}, "include_turns"),
+            ("changes_since", {"since": "7d", "limit": _SECRET_QUERY}, "limit"),
+            ("list", {"cursor": _SECRET_QUERY}, "cursor"),
         ],
     )
     async def test_a_date_argument_is_named(self, tool, arguments, argument) -> None:
@@ -333,6 +342,44 @@ class TestTheFailingArgument:
         code = json.loads(result["content"][0]["text"])["error"]
         _assert_one_line(
             logs, tool=tool, error=code, argument=argument, profile="core", log_level="info"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("arguments", "argument"),
+        [
+            ({"since": _SECRET_QUERY}, "since"),
+            ({"since": "2026-10-01T00:00:00Z", "until": _SECRET_QUERY}, "until"),
+        ],
+    )
+    async def test_a_rollback_session_date_is_named(self, arguments, argument) -> None:
+        with _view(b"profile=full"), structlog.testing.capture_logs() as logs:
+            result = await _legacy_call(
+                "rollback_session", {"context_id": str(uuid4()), **arguments}
+            )
+
+        assert result["isError"] is True
+        _assert_one_line(
+            logs,
+            tool="rollback_session",
+            error="validation_error",
+            argument=argument,
+            profile="full",
+            log_level="info",
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_missing_context_id_is_named(self) -> None:
+        with _view(b""), structlog.testing.capture_logs() as logs:
+            await _legacy_call("changes_since", {"since": "7d"})
+
+        _assert_one_line(
+            logs,
+            tool="changes_since",
+            error="context_id_required",
+            argument="context_id",
+            profile="core",
+            log_level="info",
         )
 
     @pytest.mark.asyncio
@@ -371,7 +418,12 @@ class TestStatelessEra:
 
         assert result["isError"] is True
         _assert_one_line(
-            logs, tool="remember", error="context_id_required", profile="write", log_level="info"
+            logs,
+            tool="remember",
+            error="context_id_required",
+            argument="context_id",  # #3246
+            profile="write",
+            log_level="info",
         )
 
     @pytest.mark.asyncio

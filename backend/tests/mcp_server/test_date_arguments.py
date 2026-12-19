@@ -513,3 +513,26 @@ async def test_rollback_session_date_error_carries_argument_and_example(args, na
     assert "ISO 8601" in payload["message"] and "2024-03-07" in payload["message"]
     assert payload["argument"] == name
     assert payload["example"] == f'rollback_session(..., {name}="2024-03-07T10:00:00Z")'
+
+
+# ------------------------------------------------- other single-argument errors
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler", "args", "name"),
+    [
+        (handle_changes_since, {"since": "7d", "limit": "x"}, "limit"),
+        (handle_changes_since, {"since": "7d", "max_chars": 1}, "max_chars"),
+        (handle_changes_since, {"since": "7d", "by_me": "x"}, "by_me"),
+        (handle_list, {"cursor": "x"}, "cursor"),
+        (handle_list, {"limit": "x"}, "limit"),
+        (handle_bootstrap, {"include_turns": "yes"}, "include_turns"),
+        (handle_bootstrap, {"max_chars": 1}, "max_chars"),
+    ],
+)
+async def test_a_single_failing_argument_is_named_without_an_example(handler, args, name):
+    payload = await _err(handler, {"context_id": CTX, **args})
+    assert payload["error"] == "validation_error"
+    assert payload["argument"] == name
+    assert "example" not in payload

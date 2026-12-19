@@ -393,6 +393,21 @@ def _validation_error_response(
     return _error_response(error, str(exc))
 
 
+def _budget_error_response(exc: Any) -> ToolErrorContent:
+    """The envelope for a :class:`~utils.response_budget.BudgetArgumentError`.
+
+    ``received`` as before; ``argument`` (#3246) when the error names the one
+    argument that failed (``limit``, ``max_chars``, ``cursor``).
+    """
+    argument = getattr(exc, "argument", None)
+    return _error_response(
+        "validation_error",
+        exc.message,
+        received=exc.received,
+        **({"argument": argument} if argument else {}),
+    )
+
+
 def _context_cap_error_response(exc: Any) -> ToolErrorContent:
     """The ``quota_exceeded`` envelope for the context cap (#1644).
 
