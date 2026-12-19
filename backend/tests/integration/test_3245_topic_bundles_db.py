@@ -981,6 +981,8 @@ async def test_the_list_route_names_every_member_of_a_full_bundle(db_session, jo
 
 @pytest.mark.asyncio
 async def test_get_context_info_reports_the_bundles_and_the_jobs_state(db_session, monkeypatch):
+    from auth.agent_scope import set_agent_scope
+    from auth.credential_delegation import set_credential_connector
     from mcp_server.auth import get_mcp_notice_eligible, set_mcp_notice_eligible
     from tests.integration.test_3245_lane_caps_db import _context_info
 
@@ -1015,7 +1017,16 @@ async def test_get_context_info_reports_the_bundles_and_the_jobs_state(db_sessio
         set_mcp_notice_eligible(False)
         agent = await _context_info(db_session, owner, ws, ctx)
         assert "topic_bundles" not in agent["stats"]
+
+        # A key carrying only the reserved ``connector:`` name (no connector
+        # link) stays notice-eligible but is connector-scoped
+        # (``CONNECTOR_KEY_SCOPE=log`` lets it through): no counts either.
+        set_mcp_notice_eligible(True)
+        set_credential_connector(True)
+        name_only = await _context_info(db_session, owner, ws, ctx)
+        assert "topic_bundles" not in name_only["stats"]
     finally:
+        set_agent_scope(None)
         set_mcp_notice_eligible(eligible)
 
 

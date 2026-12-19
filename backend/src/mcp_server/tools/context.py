@@ -154,16 +154,24 @@ async def _topic_bundle_stats(
 
     Present only while the deployment runs the experimental jobs and the
     context's ``sleep_topic_bundles`` is on, and only for the person's own
-    credential (``get_mcp_notice_eligible``). Counts the bundles whose seed
-    the caller or a linked account wrote; a failed read leaves the keys out.
+    credential: ``get_mcp_notice_eligible`` and ``own_credential``, the
+    second also refusing a key that carries only the reserved ``connector:``
+    name (``connector_scoped`` without a connector link), as recall's
+    ``bundle_applies`` does. Counts the bundles whose seed the caller or a
+    linked account wrote; a failed read leaves the keys out.
     """
-    from services.sleep_jobs_policy import SLEEP_TOPIC_BUNDLES, jobs_enabled, stored_switch
+    from services.sleep_jobs_policy import (
+        SLEEP_TOPIC_BUNDLES,
+        jobs_enabled,
+        own_credential,
+        stored_switch,
+    )
 
     if not jobs_enabled() or stored_switch(search_config, SLEEP_TOPIC_BUNDLES) == "off":
         return None
     from mcp_server.auth import get_mcp_notice_eligible
 
-    if not get_mcp_notice_eligible():
+    if not get_mcp_notice_eligible() or not own_credential():
         return None
     from services.search_service import own_author_ids
     from services.topic_bundles import bundle_stats
