@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 from typing import Any
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -175,7 +176,9 @@ async def test_with_the_picker_on_the_likely_row_is_picked_and_the_unsure_one_as
 
 
 async def test_at_most_ten_open_questions_per_context(world: TurnWorld) -> None:
-    owner, ws, ctx = await _setup(world)
+    # A lane with room for a yes to every one of them (each open question
+    # holds its room).
+    owner, ws, ctx = await _setup(world, rows=12)
     mems = [await _row(world, ctx, f"The user may like hiking {i}") for i in range(12)]
     judge = FakeJudge({f"The user may like hiking {i}": 0.6 for i in range(12)})
     with _vector_store():
@@ -208,6 +211,79 @@ async def test_no_question_while_a_yes_would_not_fit_the_lane(world: TurnWorld) 
     assert details["asked"] == 0 and details["judged"] == 1
     assert details["no_action_reasons"] == {"cap_rows": 1}
     assert (await _ledger(world, ctx))[unsure]["state"] == "judged"
+
+
+async def test_open_questions_hold_the_room_a_yes_would_take(world: TurnWorld) -> None:
+    """With one free row in the lane, one question is open at a time: each
+    open question holds the room a yes to it would take, in the pass that
+    asks it and in the passes after, so every yes to the open questions fits
+    together and none answers ``no_room``."""
+    owner, ws, ctx = await _setup(world, rows=4)
+    for i in range(3):
+        await _row(world, ctx, f"The user is left-handed {i}", type="fact")
+    summaries = [f"The user may like hiking {i}" for i in range(8)]
+    mems = [await _row(world, ctx, s) for s in summaries]
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge(dict.fromkeys(summaries, 0.6)))
+    details = _blob(report)["details"]
+    assert details["asked"] == 1
+    assert details["no_action_reasons"] == {"cap_rows": 7}
+    assert details["questions"] == {"open": 1, "max_open": 10}
+    ledger = await _ledger(world, ctx)
+    asked = [m for m in mems if ledger[m]["state"] == "asked"]
+    assert len(asked) == 1
+
+    # The next pass asks no other: the open one holds the free row.
+    with _vector_store():
+        report2 = await _run(world, owner, ws, ctx, FakeJudge({}))
+    assert _blob(report2)["details"]["asked"] == 0
+    # A yes to it fits.
+    with _vector_store():
+        items = await _answer(world, owner, ctx, [(asked[0], "yes")])
+    assert items[0]["status"] == "recorded"
+
+
+async def test_a_pass_with_no_row_in_the_band_reads_no_question_gate(world: TurnWorld) -> None:
+    """Rows below the band are counted under ``below_threshold`` with no
+    pick lock taken and no state read for the questions."""
+    from services.sleep.lane_select import LaneSelectPhase
+
+    owner, ws, ctx = await _setup(world, picker=True)
+    for i in range(3):
+        await _row(world, ctx, f"The user may like jazz {i}")
+    judge = FakeJudge({f"The user may like jazz {i}": 0.1 for i in range(3)})
+    gate = AsyncMock(side_effect=AssertionError("no gate read"))
+    with _vector_store(), patch.object(LaneSelectPhase, "_pick_gate", new=gate):
+        report = await _run(world, owner, ws, ctx, judge)
+    details = _blob(report)["details"]
+    assert details["asked"] == 0
+    assert details["no_action_reasons"] == {"below_threshold": 3}
+    gate.assert_not_awaited()
+
+
+async def test_a_question_about_a_forgotten_or_pinned_memory_is_withdrawn(
+    world: TurnWorld,
+) -> None:
+    """A question that can be neither delivered nor answered does not hold
+    a place among the open questions until it expires."""
+    owner, ws, ctx = await _setup(world)
+    forgotten = await _asked(world, ctx, "The user may be vegetarian")
+    pinned = await _asked(world, ctx, "The user may cycle")
+    waiting = await _asked(world, ctx, "The user may like tea")
+    kept = await _asked(world, ctx, "The user may like jazz")
+    await world.execute(update(Memory).where(Memory.id == forgotten).values(deleted_at=utcnow()))
+    await world.execute(update(Memory).where(Memory.id == pinned).values(delivery_mode="always"))
+    # Waiting for a re-embed (same text): not pickable for that moment only.
+    await world.execute(
+        update(Memory).where(Memory.id == waiting).values(embedding_status="pending")
+    )
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({}))
+    ledger = await _ledger(world, ctx)
+    assert ledger[forgotten]["state"] == "withdrawn"
+    assert ledger[pinned]["state"] == "withdrawn"
+    assert ledger[waiting]["state"] == "asked"
+    assert ledger[kept]["state"] == "asked"
 
 
 async def test_a_binding_a_yes_would_cross_gets_no_question(world: TurnWorld) -> None:

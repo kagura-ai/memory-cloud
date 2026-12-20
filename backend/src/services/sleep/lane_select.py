@@ -72,7 +72,9 @@ E.5 (job 2, only while ``sleep_lane_questions`` is on): open questions about
    the rows judged this pass or stored in the question band, most valuable
    first, under the same pick lock and re-read (the questions switch instead
    of the picker's), at most :data:`MAX_OPEN_QUESTIONS` open per context and
-   only while a yes would still fit the lane's caps; never in a run that
+   only while a yes to it would still fit the lane's caps together with a
+   yes to every other open question (each open question holds the room its
+   row would take); never in a run that
    grades ``failed`` (step D), never for a row with no verdict, a declined
    row or one Sleep may not pick (:meth:`LaneSelectPhase._ask_questions`).
 
@@ -572,6 +574,9 @@ class LedgerRow:
     # The stored ``p`` is a verdict (``prompt_version`` set): not a row tried
     # with no verdict (:func:`_no_verdict`), which is never asked about.
     verdict: bool = True
+    # The memory's embedding is done (``embedding_status`` ``success``): a row
+    # waiting for a re-embed is not :attr:`pickable` for that moment only.
+    embedded: bool = True
 
     @property
     def managed(self) -> bool:
@@ -648,9 +653,13 @@ def plan_reconcile(
       retyped it (``declined``, via ``edit``): never picked again;
     * an open question whose row is now ``fact``: the person typed it
       (``confirmed``, via ``edit``); one past ``expires_at``: ``expired``;
-      one whose text changed since it was asked, or one a binding's type
+      one whose text changed since it was asked, one a binding's type
       filter now answers differently for, for its type and for ``fact`` (a
-      yes could not be recorded): ``withdrawn`` (asked again only after a
+      yes could not be recorded), and one whose memory was forgotten or can
+      no longer be picked (pinned, a guardrail, hidden by a ``supersedes``
+      edge, validly marked where the lane reads marks: it can be neither
+      delivered nor answered, and would hold a place among the open
+      questions until it expires): ``withdrawn`` (asked again only after a
       text change);
     * a pick whose text changed: evicted (``text_changed``, back to
       ``judged``: judged again once its text is read);
@@ -693,8 +702,10 @@ def plan_reconcile(
             elif row.expires_at is not None and row.expires_at <= now:
                 plan.ledger[row.decision_id] = (lane_picks.STATE_EXPIRED, None)
                 plan.expired += 1
-            elif row.memory_live and (
-                row.memory_digest != row.text_digest
+            elif (
+                not row.memory_live
+                or (row.embedded and not row.pickable)
+                or row.memory_digest != row.text_digest
                 or lane_picks.binding_conflict(filters, row.memory_type)
             ):
                 plan.ledger[row.decision_id] = (lane_picks.STATE_WITHDRAWN, None)
@@ -1319,7 +1330,11 @@ class LaneSelectPhase(LLMSpendTracker):
         verdict, a declined row (never ``judged`` again) or one Sleep may
         not pick. Each one is decided by :func:`decide_question` against
         the open questions and the lane's room as read under the context's
-        pick lock: before the first question the pass holds that lock and
+        pick lock, less the room the open questions hold (each the room a
+        yes to it would take: the context's open questions and the ones
+        this pass asks, so a yes to every one of them fits together). A row
+        outside the question band takes no lock and reads nothing. Before
+        the first question the pass holds that lock and
         reads again that the context is private with the lane and the
         questions job on (:func:`pick_gate_reason`), then the bindings and
         the lane's size, so a withdrawal (a privacy exit, a share key) that
@@ -1339,14 +1354,15 @@ class LaneSelectPhase(LLMSpendTracker):
         Returns the ``questions`` blob key: ``open`` after the pass and
         ``max_open``.
         """
-        open_count = sum(
-            1
+        open_rows = [
+            r
             for r in ledger
             if r.state == lane_picks.STATE_ASKED
             and r.decision_id not in settled
             and r.expires_at is not None
             and r.expires_at > now
-        )
+        ]
+        open_count = len(open_rows)
         stored = self._stored_questions(ledger, pf.picker_on)
         seen = {c.memory_id for c in stored}
         pool = [*stored, *(c for c, _ in unpicked.values() if c.memory_id not in seen)]
@@ -1356,7 +1372,9 @@ class LaneSelectPhase(LLMSpendTracker):
         room: Room | None = None
         for cand in pool:
             fresh = unpicked.get(cand.memory_id)
-            if cand.decision_id is None:
+            if cand.decision_id is None or not question_band(cand.p, picker_on=pf.picker_on):
+                # Not one to ask about: counted under the reason ``decide``
+                # gave, with no lock taken and no state read for it.
                 if fresh is not None:
                     reasons[fresh[1]] = reasons.get(fresh[1], 0) + 1
                 continue
@@ -1365,7 +1383,14 @@ class LaneSelectPhase(LLMSpendTracker):
                     user_id, workspace_id, context_id, filters, pf.mark_authors, questions=True
                 )
                 if size is not None:
-                    room = Room(size.rows, size.chars, pf.max_rows, pf.max_chars)
+                    # Each open question holds the room a yes to it would
+                    # take, so every yes to the open questions fits together.
+                    room = Room(
+                        size.rows + open_count,
+                        size.chars + sum(r.chars for r in open_rows),
+                        pf.max_rows,
+                        pf.max_chars,
+                    )
             outcome = (
                 gate
                 if gate or room is None
@@ -1381,6 +1406,8 @@ class LaneSelectPhase(LLMSpendTracker):
                 if await self._ask(cand, user_id, context_id, reporter, report_id, now):
                     open_count += 1
                     counts["asked"] += 1
+                    if room is not None:
+                        room.take(cand.chars)
                     continue
                 outcome = "changed_since_fetch"
             if fresh is None:
@@ -1530,6 +1557,7 @@ class LaneSelectPhase(LLMSpendTracker):
                 ).label("lane_visible"),
                 and_(*offered).label("pickable"),
                 stays_marked.label("stays_marked"),
+                (Memory.embedding_status == "success").label("embedded"),
             )
             .join(Memory, Memory.id == d.memory_id)
             .where(d.context_id == context_id, Memory.user_id == user_id)
@@ -1574,6 +1602,7 @@ class LaneSelectPhase(LLMSpendTracker):
                 pickable=bool(r.pickable),
                 stays_marked=bool(r.stays_marked),
                 verdict=r.prompt_version is not None,
+                embedded=bool(r.embedded),
             )
             for r in rows
         ]

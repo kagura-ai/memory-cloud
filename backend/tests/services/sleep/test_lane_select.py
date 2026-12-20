@@ -1008,12 +1008,18 @@ def test_question_value_prefers_used_and_unsure_rows() -> None:
         ({"state": "asked", "memory_type": "note", "memory_digest": "d2"}, ("withdrawn", None)),
         # An open question that holds: nothing.
         ({"state": "asked", "memory_type": "note", "expires_at": NOW + timedelta(days=1)}, None),
-        # A forgotten row's question is left to expire.
-        ({"state": "asked", "memory_type": "note", "memory_live": False}, None),
+        # A forgotten row's question: withdrawn (it can be neither delivered
+        # nor answered, and would hold a place among the open questions).
+        ({"state": "asked", "memory_type": "note", "memory_live": False}, ("withdrawn", None)),
+        # One whose row Sleep may no longer pick (pinned, a guardrail, hidden
+        # by a supersedes edge, validly marked): withdrawn too.
+        ({"state": "asked", "memory_type": "note", "pickable": False}, ("withdrawn", None)),
+        # One waiting for a re-embed (not pickable for that moment): kept.
+        ({"state": "asked", "memory_type": "note", "pickable": False, "embedded": False}, None),
     ],
 )
 def test_reconcile_open_questions(row, ledger) -> None:
-    r = _row(**row)
+    r = _row(**{"pickable": True, **row})
     plan = ls.plan_reconcile([r], lane_ready=True, filters=[], now=NOW)
     assert plan.ledger.get(r.decision_id) == ledger
     assert plan.evictions == []
@@ -1022,7 +1028,7 @@ def test_reconcile_open_questions(row, ledger) -> None:
 def test_reconcile_withdraws_a_question_a_binding_filter_crosses() -> None:
     """A yes could not be recorded once a binding's type filter answers
     differently for the row's type and for ``fact``: the question goes."""
-    r = _row(state="asked", memory_type="note")
+    r = _row(state="asked", memory_type="note", pickable=True)
     plan = ls.plan_reconcile([r], lane_ready=True, filters=[frozenset({"note"})], now=NOW)
     assert plan.ledger[r.decision_id] == ("withdrawn", None)
     kept = ls.plan_reconcile([r], lane_ready=True, filters=[frozenset({"note", "fact"})], now=NOW)
