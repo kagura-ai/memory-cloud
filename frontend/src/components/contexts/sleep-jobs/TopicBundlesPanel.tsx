@@ -115,7 +115,7 @@ export function TopicBundlesPanel({
             {bundles.map((bundle) => (
               <li key={bundle.bundle_id} className="rounded-md border">
                 <details className="group">
-                  <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-3 py-2 text-sm">
+                  <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-md px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                     <ChevronRight
                       aria-hidden="true"
                       className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90"
