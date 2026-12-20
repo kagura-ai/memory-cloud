@@ -1992,6 +1992,7 @@ malformed. Errors use the RFC 6749 §5.2 body
 | Condition | Status | `error` |
 |---|---|---|
 | Unknown `client_id` | `400` | `invalid_client` |
+| A [deployment-defined client](deployment.md#deployment-defined-oauth-clients-issue-3262) (its grant types are `authorization_code` and `refresh_token` only) | `400` | `unauthorized_client` |
 | An admin-managed client registered without a `memory:*` scope | `400` | `invalid_scope` |
 | Missing `client_id`, malformed body, `client_id` or `scope` sent twice | `400` | `invalid_request` |
 | No `Content-Type`, or any other one (for example `text/plain` or `multipart/form-data`) | `400` | `invalid_request` |

@@ -53,6 +53,7 @@ from models.auth import (
     Context,
     OAuth2AuthorizationCode,
     OAuth2Client,
+    OAuth2DeviceCode,
     OAuth2Token,
     OAuthGrantSetting,
     User,
@@ -556,6 +557,37 @@ async def test_revocation_and_introspection(world, sync_factory, test_db, monkey
             await _mcp_user(tokens["access_token"])
         after = await asyncio.to_thread(_call, "/api/v1/oauth/introspect", tokens["access_token"])
         assert after.json()["active"] is False
+
+
+@pytest.mark.parametrize("configured", [True, False])
+async def test_the_device_authorization_endpoint_refuses_the_client(
+    world, sync_factory, test_db, monkeypatch, configured
+):
+    """The client's grant types are the code and refresh grants only, so
+    ``/device/authorize`` issues it no user code (``unauthorized_client``),
+    configured or removed from the settings."""
+    client = await _deployment_client(world, monkeypatch, "client_secret_post")
+    if not configured:
+        _configure(monkeypatch, None)
+    with (
+        _Browser(world.a, sync_factory, monkeypatch, []) as browser,
+        patch.object(oauth_routes, "_device_flow_rate_limited", AsyncMock(return_value=False)),
+    ):
+        refused = await asyncio.to_thread(
+            browser.post,
+            "/api/v1/oauth/device/authorize",
+            data={"client_id": client.id, "scope": "memory:read"},
+        )
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["error"] == "unauthorized_client"
+    assert "user_code" not in refused.json()
+    async with world.factory() as s:
+        rows = (
+            await s.execute(
+                select(OAuth2DeviceCode.id).where(OAuth2DeviceCode.client_id == client.id)
+            )
+        ).all()
+    assert rows == []
 
 
 async def test_a_rotation_and_a_removal_in_the_settings(world, sync_factory, test_db, monkeypatch):
