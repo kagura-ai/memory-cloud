@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from datetime import datetime, time, timedelta
 from typing import get_type_hints
 from unittest.mock import AsyncMock
@@ -22,7 +23,7 @@ from uuid import UUID
 import pytest
 import pytest_asyncio
 from fastapi import Response
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import Date, cast, delete, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -57,10 +58,16 @@ class FakeDayCounter:
     def __init__(self) -> None:
         self.values: dict[str, int] = {}
         self.barrier: asyncio.Barrier | None = None
+        # Runs once, at the next read: a change another transaction commits
+        # after the use's checks began and before its first row lock.
+        self.on_read: Callable[[], Awaitable[None]] | None = None
 
     async def get_cache(self, key: str):
         if self.barrier is not None:
             await self.barrier.wait()
+        if self.on_read is not None:
+            hook, self.on_read = self.on_read, None
+            await hook()
         value = self.values.get(key)
         return None if value is None else str(value)
 
@@ -617,6 +624,207 @@ async def test_a_use_waits_for_an_erasure_of_the_acting_account_and_is_refused(
     row = await _row(db_session, world.ws)
     assert (await _used(db_session, world.owner), row.daily_limit_reset_extra) == (0, 0)
     assert await _records(db_session, world) == (0, 0)
+
+
+# --- what can change while a use waits for its locks ---------------------------------------
+
+
+async def _commit_elsewhere(async_engine, *statements) -> None:
+    """Run ``statements`` in another transaction and commit it."""
+    maker = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
+    async with maker() as other:
+        for statement in statements:
+            await other.execute(statement)
+        await other.commit()
+
+
+def _set_role(world: World, user_id: str, role: WorkspaceRole):
+    return (
+        update(WorkspaceMember)
+        .where(WorkspaceMember.workspace_id == world.ws, WorkspaceMember.user_id == user_id)
+        .values(role=role)
+    )
+
+
+async def _nothing_spent(db: AsyncSession, world: World) -> None:
+    row = await _row(db, world.ws)
+    assert (await _used(db, world.owner), row.daily_limit_reset_extra) == (0, 0)
+    assert await _records(db, world) == (0, 0)
+
+
+@pytest.mark.parametrize("change", ["demoted", "removed"])
+async def test_an_admin_demoted_or_removed_after_the_permission_check_is_refused(
+    db_session, world, counter, resets_on, monkeypatch, async_engine, change
+) -> None:
+    """The route checks the role before any lock; the use reads it again once
+    it holds the workspace row and the acting account's row (a role change
+    takes the workspace row, a removal the removed account's row), so a
+    change committed in between refuses the use (403) and nothing is spent."""
+    from services.permission_service import PermissionService
+
+    counter.set_today(world.ws, BASE)
+    monkeypatch.setattr(PermissionService, "check_workspace_admin", AsyncMock())
+    if change == "demoted":
+        await _commit_elsewhere(async_engine, _set_role(world, world.admin, WorkspaceRole.MEMBER))
+    else:
+        await _commit_elsewhere(
+            async_engine,
+            delete(WorkspaceMember).where(
+                WorkspaceMember.workspace_id == world.ws, WorkspaceMember.user_id == world.admin
+            ),
+        )
+
+    with pytest.raises(AuthorizationError) as caught:
+        await _use(db_session, world, world.admin)
+    await db_session.rollback()
+
+    assert caught.value.status_code == 403
+    await _nothing_spent(db_session, world)
+
+
+async def test_a_use_waits_for_a_role_change_of_the_acting_admin_and_is_refused(
+    db_session, world, counter, resets_on, async_engine
+) -> None:
+    """A role change holds the workspace row (``update_member_role``) while
+    the use, past its permission check, waits for it; the use then reads the
+    new role and is refused."""
+    counter.set_today(world.ws, BASE)
+    maker = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
+    pids: dict[str, int] = {}
+
+    async with maker() as change:
+        await change.execute(select(Workspace.id).where(Workspace.id == world.ws).with_for_update())
+
+        async def use():
+            async with maker() as session:
+                pids["use"] = await session.scalar(text("SELECT pg_backend_pid()"))
+                try:
+                    return await _use(session, world, world.admin)
+                except AuthorizationError as e:
+                    await session.rollback()
+                    return e
+
+        task = asyncio.create_task(use())
+
+        async def blocked() -> None:
+            while True:
+                if "use" in pids:
+                    async with maker() as observer:
+                        if await observer.scalar(
+                            text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"),
+                            {"pid": pids["use"]},
+                        ):
+                            return
+                await asyncio.sleep(0.02)
+
+        await asyncio.wait_for(blocked(), 15)
+        await change.execute(_set_role(world, world.admin, WorkspaceRole.MEMBER))
+        await change.commit()
+
+    result = await asyncio.wait_for(task, 15)
+    assert isinstance(result, AuthorizationError) and result.status_code == 403
+    await _nothing_spent(db_session, world)
+
+
+@pytest.mark.parametrize(
+    ("change", "used_today", "outcome"),
+    [
+        # The plan is no longer listed.
+        ({"plan_name": "basic"}, BASE, "not_offered"),
+        # An add-on raised the day's allowance above today's count.
+        ({"addon_memories_per_day_bonus": 5}, BASE, "not_at_limit"),
+        # An add-on raised it, and today's count is still at it: the use goes
+        # ahead on the new allowance.
+        ({"addon_memories_per_day_bonus": 2}, BASE + 3, "used"),
+    ],
+)
+async def test_a_plan_change_committed_after_the_checks_is_read_under_the_lock(
+    db_session, world, counter, resets_on, async_engine, change, used_today, outcome
+) -> None:
+    """The plan and the day's allowance are checked again once the use holds
+    the workspace row; a change committed after the first checks decides."""
+    counter.set_today(world.ws, used_today)
+
+    async def plan_change() -> None:
+        await _commit_elsewhere(
+            async_engine, update(Workspace).where(Workspace.id == world.ws).values(**change)
+        )
+
+    counter.on_read = plan_change
+
+    if outcome == "used":
+        result = await _use(db_session, world, world.owner)
+        assert result.memories_per_day == BASE + 2 + AMOUNT
+        assert await _used(db_session, world.owner) == 1
+        return
+    refused = await _refused(db_session, world, world.owner)
+    assert refused.details["reason"] == outcome
+    if outcome == "not_at_limit":
+        assert (refused.details["used_today"], refused.details["limit"]) == (BASE, BASE + 5)
+    await _nothing_spent(db_session, world)
+
+
+async def test_the_memory_count_is_read_under_the_workspace_row_lock(
+    db_session, world, counter, resets_on, monkeypatch, async_engine
+) -> None:
+    """A memory write holds the workspace row from its total-limit check to
+    its commit, so a count taken while the use holds that row includes every
+    write that went first, and no later one can pass the limit meanwhile."""
+    maker = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
+    row = await _row(db_session, world.ws)
+    memory_limit = row.effective_memory_limit
+    held: list[bool] = []
+
+    async def count_at_the_cap(_db, _workspace_id):
+        async with maker() as observer:
+            try:
+                await observer.execute(
+                    select(Workspace.id)
+                    .where(Workspace.id == world.ws)
+                    .with_for_update(nowait=True)
+                )
+                held.append(False)
+            except DBAPIError:
+                held.append(True)
+            await observer.rollback()
+        return memory_limit
+
+    monkeypatch.setattr("services.daily_limit_reset.count_live_memories", count_at_the_cap)
+    counter.set_today(world.ws, BASE)
+
+    refused = await _refused(db_session, world, world.owner)
+    assert refused.details["reason"] == "memory_limit_reached"
+    assert held == [True]
+    await _nothing_spent(db_session, world)
+
+
+async def test_a_use_whose_day_ends_while_it_waits_for_the_owners_row_is_refused(
+    db_session, world, counter, resets_on, monkeypatch
+) -> None:
+    """The workspace UPDATE ran on the day the checks read; the owner's row
+    is updated on the next one (the use waited for it across midnight). The
+    extra allowance would belong to a day that has ended, so the use is
+    refused with the new day's numbers and nothing is spent. Simulated by a
+    database day that is one day later from the second statement that reads
+    it on."""
+    real = daily_limit_reset._utc_day_sql
+    calls: list[int] = []
+
+    def day_sql():
+        calls.append(1)
+        if len(calls) == 1:
+            return real()
+        return cast(func.timezone("UTC", func.clock_timestamp()) + text("interval '1 day'"), Date)
+
+    monkeypatch.setattr(daily_limit_reset, "_utc_day_sql", day_sql)
+    counter.set_today(world.ws, BASE)
+
+    refused = await _refused(db_session, world, world.owner)
+    assert refused.details["reason"] == "not_at_limit"
+    # The new day: nothing created yet, the plain allowance.
+    assert (refused.details["used_today"], refused.details["limit"]) == (0, BASE)
+    await _nothing_spent(db_session, world)
+    assert (await _row(db_session, world.ws)).daily_limit_reset_last_used_at is None
 
 
 # --- atomicity -----------------------------------------------------------------------

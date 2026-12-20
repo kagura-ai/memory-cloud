@@ -6626,8 +6626,11 @@ Rules the server keeps:
   during the day, for example on a plan change), where it would add nothing usable. While
   Redis is unreachable the day's count reads 0 and a use is refused; writes are not held back
   then (the daily limit fails open). A workspace at its total memory limit cannot use one either:
-  that limit refuses its writes first. A use whose `UPDATE` lands after midnight UTC is refused
-  (`not_at_limit`), so a reset is never credited to a day that has ended. The day's count is read
+  that limit refuses its writes first. A use whose `UPDATE`s land after midnight UTC is refused
+  (`not_at_limit`), so a reset is never credited to a day that has ended. The plan, today's
+  allowance, the memory count and the person's role are read again once the use holds the
+  workspace row (the row a memory write, a plan change and a role change hold too), so a change
+  committed first decides. The day's count is read
   without a lock, so in the milliseconds a refused write's reservation sits in the counter before
   its refund a use can pass the check a little early; the day's allowance still grows by exactly
   one amount.
