@@ -809,10 +809,22 @@ export function SearchSettingsSection({
   };
 
   // ── #3245: the experimental Sleep jobs ──
-  // Only where the deployment runs them (an older backend omits the flag:
-  // off) and the server reports the switches and their state.
+  // Where the server reports the switches and their state, and either the
+  // deployment runs the jobs (an older backend omits the flag: off) or a
+  // switch is stored on (it then reads `deployment_off`): picks made while
+  // the deployment ran them stay reversible (the lane routes work whatever
+  // the deployment switch says), and that switch can still be turned off.
+  // The others read the same `deployment_off`, so they cannot be turned on.
+  // Read from the loaded config: a context that never used the jobs costs
+  // no request.
+  const sleepJobsStoredOn =
+    config.sleep_lane_picker === true ||
+    config.sleep_lane_questions === true ||
+    config.sleep_topic_bundles === "timeline" ||
+    config.sleep_topic_bundles === "qa" ||
+    Object.values(config.sleep_jobs_state ?? {}).includes("deployment_off");
   const sleepJobsShown =
-    systemFeatures?.sleep_experimental_jobs === true &&
+    (systemFeatures?.sleep_experimental_jobs === true || sleepJobsStoredOn) &&
     config.sleep_jobs_state !== undefined &&
     (config.sleep_lane_picker !== undefined ||
       config.sleep_lane_questions !== undefined ||

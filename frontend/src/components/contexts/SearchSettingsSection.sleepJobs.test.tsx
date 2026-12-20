@@ -1,8 +1,9 @@
 /**
  * SearchSettingsSection — the experimental Sleep job switches (#3245).
  *
- * The card is rendered only where /system/info reports the jobs and the
- * config reports the fields. A switch change rides the same save bar as the
+ * The card is rendered where the config reports the fields and either
+ * /system/info reports the jobs or a switch is stored on (reading
+ * `deployment_off` once the deployment switch is off). A switch change rides the same save bar as the
  * search settings and is sent only when it changed; an unrelated save sends
  * no job field, and a stored `qa` is never sent back.
  *
@@ -137,6 +138,7 @@ vi.mock("@/lib/api/base", () => ({
   ApiError: class ApiError extends Error {},
 }));
 
+import { listLaneDecisions } from "@/lib/api/sleepJobs";
 import { SearchSettingsSection } from "./SearchSettingsSection";
 
 const BASE = {
@@ -244,6 +246,76 @@ describe("Sleep jobs card", () => {
       expect(screen.queryByText("picker.label")).toBeNull();
     },
   );
+
+  it.each([[false], [undefined]])(
+    "reads no lane list when /system/info reports the jobs as %s and every switch is off",
+    async (flag) => {
+      mockInfo.features = { byok: false };
+      if (flag !== undefined) mockInfo.features.sleep_experimental_jobs = flag;
+      await renderWith(JOBS);
+      expect(listLaneDecisions).not.toHaveBeenCalled();
+    },
+  );
+
+  // Picks made while the deployment ran the jobs stay reversible: the lane
+  // routes work whatever the deployment switch says, and a switch stored on
+  // reads `deployment_off`.
+  describe("with the deployment switch off and a switch stored on", () => {
+    const STORED_ON = {
+      ...JOBS,
+      sleep_lane_picker: true,
+      sleep_jobs_state: {
+        sleep_lane_picker: "deployment_off",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "off",
+      },
+    };
+
+    beforeEach(() => {
+      mockInfo.features = { byok: false, sleep_experimental_jobs: false };
+    });
+
+    it("is shown with the state line and Revert all", async () => {
+      await renderWith(STORED_ON);
+      expect(card()).toBeTruthy();
+      expect(
+        document.getElementById("sleep_lane_picker-state")?.textContent,
+      ).toBe("state.deployment_off");
+      await waitFor(() => expect(listLaneDecisions).toHaveBeenCalled());
+      expect(
+        screen.getByRole("button", { name: "revert.button" }),
+      ).toBeTruthy();
+    });
+
+    it("the other switches cannot be turned on, the stored-on one can be turned off", async () => {
+      await renderWith(STORED_ON);
+      expect(
+        screen
+          .getByRole("switch", { name: "questions.label" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      expect(bundlesSelect().disabled).toBe(true);
+      expect(picker().hasAttribute("disabled")).toBe(false);
+      fireEvent.click(picker());
+      const body = await save();
+      expect(body).toEqual({ ...STORED_FIELDS, sleep_lane_picker: false });
+    });
+
+    it("is shown for the bundles stored on too", async () => {
+      await renderWith({
+        ...JOBS,
+        sleep_topic_bundles: "timeline",
+        sleep_jobs_state: {
+          sleep_lane_picker: "off",
+          sleep_lane_questions: "off",
+          sleep_topic_bundles: "deployment_off",
+        },
+      });
+      expect(card()).toBeTruthy();
+      expect(picker().hasAttribute("disabled")).toBe(true);
+      expect(bundlesSelect().disabled).toBe(false);
+    });
+  });
 
   it("is hidden for a backend that does not report the fields", async () => {
     await renderWith(ON);
