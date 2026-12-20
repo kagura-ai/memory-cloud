@@ -40,6 +40,8 @@ const RELOAD = new Set([
   "not_private",
   "not_writable",
 ]);
+/** Not recorded because the context changed: its jobs' state is read too. */
+const STATE_STALE = new Set(["not_private", "not_writable"]);
 
 /** A button marked unavailable (aria-disabled) while an answer is sent. */
 const UNAVAILABLE = "aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
@@ -49,12 +51,15 @@ interface LaneQuestionsPanelProps {
   questions: SleepList<LaneQuestion[]>;
   /** Re-read the questions and the ledger. */
   onAnswered: () => Promise<void>;
+  /** Re-read the jobs' state (after `not_private` / `not_writable`). */
+  onStateStale?: () => Promise<void>;
 }
 
 export function LaneQuestionsPanel({
   contextId,
   questions,
   onAnswered,
+  onStateStale,
 }: LaneQuestionsPanelProps) {
   const t = useTranslations("sleepJobs");
   const tCommon = useTranslations("common");
@@ -94,6 +99,7 @@ export function LaneQuestionsPanel({
           description: t(`answer.${status}`),
         });
         if (RELOAD.has(status)) await onAnswered();
+        if (STATE_STALE.has(status)) await onStateStale?.();
       } else {
         // failed, unconfirmed (never sent by this UI) or unknown.
         toast({

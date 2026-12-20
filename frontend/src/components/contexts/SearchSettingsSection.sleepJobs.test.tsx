@@ -138,7 +138,11 @@ vi.mock("@/lib/api/base", () => ({
   ApiError: class ApiError extends Error {},
 }));
 
-import { listLaneDecisions } from "@/lib/api/sleepJobs";
+import {
+  answerLaneQuestion,
+  listLaneDecisions,
+  listLaneQuestions,
+} from "@/lib/api/sleepJobs";
 import { SearchSettingsSection } from "./SearchSettingsSection";
 
 const BASE = {
@@ -189,6 +193,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockUpdateConfig.mockResolvedValue({});
   mockInfo.features = { byok: false, sleep_experimental_jobs: true };
+  vi.mocked(listLaneQuestions).mockResolvedValue({ questions: [], count: 0 });
 });
 
 afterEach(() => cleanup());
@@ -377,4 +382,180 @@ describe("Sleep jobs card", () => {
     fireEvent.click(picker());
     await waitFor(() => expect(saveBar()).toBeNull());
   });
+});
+
+function stateOf(field: string): string | null | undefined {
+  return document.getElementById(`${field}-state`)?.textContent;
+}
+
+// #3245: the jobs' state reads the context's Sleep mode and privacy, which
+// the context settings above the card save; the card reads the config again
+// when they change (keeping the staged edits), and after an answer the
+// server refused because the context left private or the person cannot
+// write there any more.
+describe("Sleep jobs state after a context change", () => {
+  const PICKER_ON = {
+    ...JOBS,
+    sleep_lane_picker: true,
+    sleep_jobs_state: {
+      sleep_lane_picker: "sleep_off",
+      sleep_lane_questions: "off",
+      sleep_topic_bundles: "off",
+    },
+  };
+  const PICKER_RUNS = {
+    ...PICKER_ON,
+    updated_at: PICKER_ON.updated_at,
+    sleep_jobs_state: {
+      sleep_lane_picker: "on",
+      sleep_lane_questions: "off",
+      sleep_topic_bundles: "off",
+    },
+  };
+
+  type Access = {
+    sleepMode?: "full" | "edges_only" | "skip";
+    isPrivate?: boolean;
+    isPublic?: boolean;
+  };
+
+  async function renderAccess(config: Record<string, unknown>, access: Access) {
+    mockGetConfig.mockResolvedValue(config);
+    const view = render(
+      <SearchSettingsSection contextId="ctx-1" {...access} />,
+    );
+    await waitFor(() =>
+      expect(screen.getByText("hybridSearchWeights")).toBeTruthy(),
+    );
+    return (next: Access) =>
+      view.rerender(<SearchSettingsSection contextId="ctx-1" {...next} />);
+  }
+
+  it("reads the state again when the Sleep mode is saved, keeping staged edits", async () => {
+    const access = {
+      sleepMode: "skip",
+      isPrivate: true,
+      isPublic: false,
+    } as const;
+    const rerender = await renderAccess(PICKER_ON, access);
+    expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off");
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    expect(saveBar()).not.toBeNull();
+
+    mockGetConfig.mockResolvedValue(PICKER_RUNS);
+    rerender({ ...access, sleepMode: "full" });
+    await waitFor(() => expect(stateOf("sleep_lane_picker")).toBe("state.on"));
+    expect(mockGetConfig).toHaveBeenCalledTimes(2);
+    expect(
+      (screen.getByLabelText("fetchFactorLabel") as HTMLInputElement).value,
+    ).toBe("5");
+    expect(saveBar()).not.toBeNull();
+    const body = await save();
+    expect(body).toEqual({ ...STORED_FIELDS, fetch_factor: 5 });
+  });
+
+  it("reads the state and the picks again when the context is shared", async () => {
+    const access = {
+      sleepMode: "full",
+      isPrivate: true,
+      isPublic: false,
+    } as const;
+    const rerender = await renderAccess(PICKER_RUNS, access);
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+    await waitFor(() => expect(listLaneDecisions).toHaveBeenCalledTimes(3));
+
+    mockGetConfig.mockResolvedValue({
+      ...PICKER_RUNS,
+      sleep_jobs_state: {
+        sleep_lane_picker: "not_private",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "off",
+      },
+    });
+    rerender({ ...access, isPrivate: false });
+    await waitFor(() =>
+      expect(stateOf("sleep_lane_picker")).toBe("state.not_private"),
+    );
+    // Leaving private put the picks back: the ledger is read again.
+    await waitFor(() => expect(listLaneDecisions).toHaveBeenCalledTimes(6));
+    expect(mockGetConfig).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads nothing again on a render that changes none of them", async () => {
+    const access = {
+      sleepMode: "full",
+      isPrivate: true,
+      isPublic: false,
+    } as const;
+    const rerender = await renderAccess(PICKER_RUNS, access);
+    rerender({ ...access });
+    rerender({ ...access });
+    await waitFor(() => expect(listLaneDecisions).toHaveBeenCalled());
+    expect(mockGetConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads nothing again where the card is not shown", async () => {
+    mockInfo.features = { byok: false, sleep_experimental_jobs: false };
+    const access = {
+      sleepMode: "skip",
+      isPrivate: true,
+      isPublic: false,
+    } as const;
+    const rerender = await renderAccess(JOBS, access);
+    expect(card()).toBeNull();
+    rerender({ ...access, sleepMode: "full" });
+    rerender({ ...access, sleepMode: "full", isPublic: true });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mockGetConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["not_private"], ["not_writable"]])(
+    "reads the state again after an answer refused as %s",
+    async (status) => {
+      const asking = {
+        ...JOBS,
+        sleep_lane_questions: true,
+        sleep_jobs_state: {
+          sleep_lane_picker: "off",
+          sleep_lane_questions: "on",
+          sleep_topic_bundles: "off",
+        },
+      };
+      vi.mocked(listLaneQuestions).mockResolvedValue({
+        questions: [
+          {
+            memory_id: "m-1",
+            question: "Is this about you?",
+            about: "Likes tea",
+            asked_at: null,
+            expires_at: null,
+          },
+        ],
+        count: 1,
+      });
+      vi.mocked(answerLaneQuestion).mockResolvedValue(status);
+      await renderWith(asking);
+      expect(stateOf("sleep_lane_questions")).toBe("state.on");
+
+      mockGetConfig.mockResolvedValue({
+        ...asking,
+        sleep_jobs_state: {
+          sleep_lane_picker: "off",
+          sleep_lane_questions: status,
+          sleep_topic_bundles: "off",
+        },
+      });
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: "ask.yesFor(about=Likes tea)",
+        }),
+      );
+      await waitFor(() =>
+        expect(stateOf("sleep_lane_questions")).toBe(`state.${status}`),
+      );
+      expect(mockGetConfig).toHaveBeenCalledTimes(2);
+    },
+  );
 });

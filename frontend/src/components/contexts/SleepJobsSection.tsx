@@ -72,6 +72,11 @@ interface SleepJobsSectionProps {
   dirty: Partial<Record<SleepJobField, boolean>>;
   saving: boolean;
   onChange: (patch: SleepJobEdits) => void;
+  /**
+   * Read the stored config again: an answer was refused for a change of the
+   * context (`not_private`, `not_writable`) the state should show.
+   */
+  onStateStale?: () => Promise<void>;
 }
 
 /**
@@ -102,13 +107,21 @@ export function SleepJobsSection({
   dirty,
   saving,
   onChange,
+  onStateStale,
 }: SleepJobsSectionProps) {
   const t = useTranslations("sleepJobs");
   const states = config.sleep_jobs_state ?? null;
 
   // The lists below: read on mount and after each save (the stored config's
-  // `updated_at` changes), and after a revert or an answer.
-  const reloadKey = config.updated_at;
+  // `updated_at` changes), when the server's state changes (the context
+  // left private, say, which puts the picks back), and after a revert or an
+  // answer.
+  const reloadKey = [
+    config.updated_at,
+    states?.sleep_lane_picker,
+    states?.sleep_lane_questions,
+    states?.sleep_topic_bundles,
+  ].join("|");
   const laneShown =
     config.sleep_lane_picker !== undefined ||
     config.sleep_lane_questions !== undefined;
@@ -244,6 +257,7 @@ export function SleepJobsSection({
                 contextId={contextId}
                 questions={questions}
                 onAnswered={reloadAfterLaneChange}
+                onStateStale={onStateStale}
               />
             )}
           </div>

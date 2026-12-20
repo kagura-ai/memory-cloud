@@ -53,6 +53,7 @@ const Q: LaneQuestion = {
 };
 
 const onAnswered = vi.fn();
+const onStateStale = vi.fn();
 
 function renderWith(
   data: LaneQuestion[] | null,
@@ -64,6 +65,7 @@ function renderWith(
       contextId="ctx-1"
       questions={list}
       onAnswered={onAnswered}
+      onStateStale={onStateStale}
     />,
   );
   return list;
@@ -83,6 +85,7 @@ function no() {
 beforeEach(() => {
   vi.clearAllMocks();
   onAnswered.mockResolvedValue(undefined);
+  onStateStale.mockResolvedValue(undefined);
 });
 
 afterEach(() => cleanup());
@@ -163,6 +166,23 @@ describe("questions", () => {
       title: "answer.notRecorded",
       description: `answer.${status}`,
     });
+  });
+
+  // #3245: the context changed (it left private, or the person cannot
+  // write there any more): the jobs' state is read again too.
+  it.each([
+    ["not_private", 1],
+    ["not_writable", 1],
+    ["not_open", 0],
+    ["binding_type_filter", 0],
+    ["busy", 0],
+    ["recorded", 0],
+  ])("%s: the jobs' state is read again %i time(s)", async (status, times) => {
+    mockAnswer.mockResolvedValue(status);
+    renderWith([Q]);
+    fireEvent.click(yes());
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    await waitFor(() => expect(onStateStale).toHaveBeenCalledTimes(times));
   });
 
   it.each([["failed"], ["unconfirmed"], ["something_new"]])(

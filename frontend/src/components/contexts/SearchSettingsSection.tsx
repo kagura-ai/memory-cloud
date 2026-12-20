@@ -64,6 +64,7 @@ import {
   type ExternalAPIKey,
 } from "@/lib/api/external-keys";
 import { apiClient } from "@/lib/api/base";
+import type { SleepMode } from "@/lib/types/context";
 import { useToast } from "@/hooks/use-toast";
 import { useSystemFeatures, useSystemInfo } from "@/hooks/useSystemFeatures";
 import { useFeatureGate } from "@/hooks/useFeatureGate";
@@ -169,11 +170,22 @@ interface SearchSettingsSectionProps {
    * controls are locked with a hint.
    */
   storeTurnsEnabled?: boolean;
+  /**
+   * #3245: the context's fields the experimental Sleep jobs' state
+   * (`sleep_jobs_state`) is read from, saved by the context settings above
+   * this section. The config is read again when one of them changes.
+   */
+  sleepMode?: SleepMode;
+  isPrivate?: boolean;
+  isPublic?: boolean;
 }
 
 export function SearchSettingsSection({
   contextId,
   storeTurnsEnabled = false,
+  sleepMode,
+  isPrivate,
+  isPublic,
 }: SearchSettingsSectionProps) {
   const t = useTranslations("searchSettings");
   const tStoreTurns = useTranslations("contexts.storeTurns");
@@ -326,6 +338,19 @@ export function SearchSettingsSection({
     }
   }, [contextId]);
 
+  // #3245: read the stored config again for a state the server computes
+  // from outside this form (the Sleep jobs' state). Unlike `refreshConfig`
+  // (also the Discard), the staged edits are kept.
+  const rereadConfig = useCallback(
+    (): Promise<void> =>
+      contextId
+        ? getContextSearchConfig(contextId).then(setConfig, () => {
+            // Silent: the card keeps the state it showed.
+          })
+        : Promise.resolve(),
+    [contextId],
+  );
+
   useEffect(() => {
     Promise.all([loadConfig(), loadTelemetry()]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -338,6 +363,43 @@ export function SearchSettingsSection({
     if (storeTurnsEnabled && !storeTurnsWasEnabled.current) void refreshConfig();
     storeTurnsWasEnabled.current = storeTurnsEnabled;
   }, [storeTurnsEnabled, refreshConfig]);
+
+  // ── #3245: the experimental Sleep jobs ──
+  // Where the server reports the switches and their state, and either the
+  // deployment runs the jobs (an older backend omits the flag: off) or a
+  // switch is stored on (it then reads `deployment_off`): picks made while
+  // the deployment ran them stay reversible (the lane routes work whatever
+  // the deployment switch says), and that switch can still be turned off.
+  // The others read the same `deployment_off`, so they cannot be turned on.
+  // Read from the loaded config: a context that never used the jobs costs
+  // no request.
+  const sleepJobsStoredOn =
+    config !== null &&
+    (config.sleep_lane_picker === true ||
+      config.sleep_lane_questions === true ||
+      config.sleep_topic_bundles === "timeline" ||
+      config.sleep_topic_bundles === "qa" ||
+      Object.values(config.sleep_jobs_state ?? {}).includes("deployment_off"));
+  const sleepJobsShown =
+    (systemFeatures?.sleep_experimental_jobs === true || sleepJobsStoredOn) &&
+    config !== null &&
+    config.sleep_jobs_state !== undefined &&
+    (config.sleep_lane_picker !== undefined ||
+      config.sleep_lane_questions !== undefined ||
+      config.sleep_topic_bundles !== undefined);
+
+  // #3245: the jobs' state reads the context's Sleep mode and privacy, which
+  // the context settings above save. While the card is shown, read the
+  // config again when one of them changes (the staged edits are kept); a
+  // new context is read by the load above.
+  const sleepJobsInputs = `${sleepMode}|${isPrivate}|${isPublic}`;
+  const sleepJobsInputsWere = useRef({ contextId, inputs: sleepJobsInputs });
+  useEffect(() => {
+    const was = sleepJobsInputsWere.current;
+    sleepJobsInputsWere.current = { contextId, inputs: sleepJobsInputs };
+    if (was.contextId !== contextId || was.inputs === sleepJobsInputs) return;
+    if (sleepJobsShown) void rereadConfig();
+  }, [contextId, sleepJobsInputs, sleepJobsShown, rereadConfig]);
 
   // Issue #1167: probe external keys only once the byok flag resolves enabled
   // (kept out of the effect above so a late flag resolution doesn't re-fire
@@ -820,28 +882,6 @@ export function SearchSettingsSection({
       </div>
     );
   };
-
-  // ── #3245: the experimental Sleep jobs ──
-  // Where the server reports the switches and their state, and either the
-  // deployment runs the jobs (an older backend omits the flag: off) or a
-  // switch is stored on (it then reads `deployment_off`): picks made while
-  // the deployment ran them stay reversible (the lane routes work whatever
-  // the deployment switch says), and that switch can still be turned off.
-  // The others read the same `deployment_off`, so they cannot be turned on.
-  // Read from the loaded config: a context that never used the jobs costs
-  // no request.
-  const sleepJobsStoredOn =
-    config.sleep_lane_picker === true ||
-    config.sleep_lane_questions === true ||
-    config.sleep_topic_bundles === "timeline" ||
-    config.sleep_topic_bundles === "qa" ||
-    Object.values(config.sleep_jobs_state ?? {}).includes("deployment_off");
-  const sleepJobsShown =
-    (systemFeatures?.sleep_experimental_jobs === true || sleepJobsStoredOn) &&
-    config.sleep_jobs_state !== undefined &&
-    (config.sleep_lane_picker !== undefined ||
-      config.sleep_lane_questions !== undefined ||
-      config.sleep_topic_bundles !== undefined);
 
   const getProviderDescription = () => {
     if (selfHostedAvailable && hasVoyageKey && hasCohereKey)
@@ -1521,6 +1561,7 @@ export function SearchSettingsSection({
             onChange={(patch: SleepJobEdits) =>
               setEditedConfig({ ...editedConfig, ...patch })
             }
+            onStateStale={rereadConfig}
           />
         )}
 
