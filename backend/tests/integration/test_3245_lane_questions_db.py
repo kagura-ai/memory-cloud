@@ -1009,19 +1009,50 @@ async def test_privacy_exits_and_a_share_key_withdraw_open_questions(world: Turn
     assert (await _decision(world, second)).state == "withdrawn"
 
 
-async def test_a_binding_write_keeps_open_questions_until_the_next_pass(world: TurnWorld) -> None:
-    """A binding's type filter takes back the picks it crosses at once
-    (``withdraw_binding_conflicts``); an open question stays (a yes is refused
-    meanwhile) and the next pass withdraws it."""
+async def test_a_binding_write_withdraws_the_open_questions_it_crosses(world: TurnWorld) -> None:
+    """A binding's type filter takes back at once (``withdraw_binding_conflicts``)
+    the picks it crosses and the open questions a yes to which it would
+    refuse; a question it does not cross stays, and the list no longer shows
+    the withdrawn one."""
+    from services import lane_picks
+
+    owner, ws, ctx = await _setup(world)
+    crossed = await _asked(world, ctx, "The user may be vegetarian")
+    kept = await _asked(world, ctx, "The user may cycle", type="note")
+    async with world.maker() as db:
+        result = await lane_picks.withdraw_binding_conflicts(db, ctx, ["preference"])
+        await db.commit()
+    assert result.questions_withdrawn == 1
+    assert (await _decision(world, crossed)).state == "withdrawn"
+    assert (await _decision(world, kept)).state == "asked"
+    assert [q.memory_id for q in await _read(world, owner, ctx)] == [kept]
+
+    # A filter that allows ``fact`` crosses a question about a type it leaves out.
+    async with world.maker() as db:
+        result = await lane_picks.withdraw_binding_conflicts(db, ctx, ["fact", "preference"])
+        await db.commit()
+    assert result.questions_withdrawn == 1
+    assert (await _decision(world, kept)).state == "withdrawn"
+
+
+async def test_a_binding_write_with_the_deployment_switch_off_withdraws_crossed_questions(
+    world: TurnWorld, monkeypatch
+) -> None:
+    from config.settings import get_settings
     from services import lane_picks
 
     owner, ws, ctx = await _setup(world)
     mem = await _asked(world, ctx, "The user may be vegetarian")
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", False)
     async with world.maker() as db:
+        # Nothing crossed: the one indexed read, no lock, nothing written.
+        assert (
+            await lane_picks.withdraw_binding_conflicts(db, ctx, ["note"])
+        ).questions_withdrawn == 0
         result = await lane_picks.withdraw_binding_conflicts(db, ctx, ["preference"])
         await db.commit()
-    assert result.questions_withdrawn == 0
-    assert (await _decision(world, mem)).state == "asked"
+    assert result.questions_withdrawn == 1
+    assert (await _decision(world, mem)).state == "withdrawn"
 
 
 async def test_erasure_deletes_the_subjects_questions(world: TurnWorld) -> None:
