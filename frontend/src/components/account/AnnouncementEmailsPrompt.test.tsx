@@ -1,8 +1,11 @@
 /**
- * The one-time announcement-email question (#3264): when it shows, that no
- * answer is focused or selected on open, what each way of closing sends, the
- * error states inside the dialog, and that its question is the sign-up
- * checkbox's sentence in en and ja (the real catalogs).
+ * The one-time announcement-email question (#3264): when it shows (also: not
+ * while another first-run dialog holds it), that no answer is focused or
+ * selected on open, what each way of closing sends, a close the server did
+ * not get (kept closed here, sent again on the next load), the error states
+ * inside the dialog (changed wording leaves only a reload), and that its
+ * question is the sign-up checkbox's sentence in en and ja (the real
+ * catalogs).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -54,6 +57,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { AnnouncementEmailsPrompt } from "./AnnouncementEmailsPrompt";
+import { useHoldAnnouncementPrompt } from "./announcementPromptHold";
 import { AnnouncementEmailsOptIn } from "@/components/auth/AnnouncementEmailsOptIn";
 
 const V = "2026-11";
@@ -84,7 +88,15 @@ const dialog = () => screen.queryByRole("dialog");
 const yes = () => screen.getByRole("button", { name: en.announcementEmails.prompt.yes });
 const no = () => screen.getByRole("button", { name: en.announcementEmails.prompt.no });
 
+const CLOSE_NOTE = "announcementPrompt:u1:closed";
+
+function Holder({ hold }: { hold: boolean }) {
+  useHoldAnnouncementPrompt(hold);
+  return null;
+}
+
 beforeEach(() => {
+  localStorage.clear();
   mockClose.mockReset();
   mockToast.mockReset();
   auth.user = account();
@@ -135,6 +147,51 @@ describe("AnnouncementEmailsPrompt: when it shows", () => {
   });
 });
 
+describe("AnnouncementEmailsPrompt: another first-run dialog", () => {
+  function renderWithHolder(hold: boolean) {
+    return render(
+      <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
+        <AnnouncementEmailsPrompt />
+        <Holder hold={hold} />
+      </NextIntlClientProvider>,
+    );
+  }
+
+  it("stays closed while held, records nothing, and opens once released", () => {
+    const view = renderWithHolder(true);
+    expect(dialog()).not.toBeInTheDocument();
+
+    view.rerender(
+      <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
+        <AnnouncementEmailsPrompt />
+        <Holder hold={false} />
+      </NextIntlClientProvider>,
+    );
+
+    expect(dialog()).toBeInTheDocument();
+    expect(mockClose).not.toHaveBeenCalled();
+  });
+
+  it("gives way to a dialog that opens after it", () => {
+    const view = renderWithHolder(false);
+    expect(dialog()).toBeInTheDocument();
+
+    view.rerender(
+      <NextIntlClientProvider locale="en" messages={en} timeZone="UTC">
+        <AnnouncementEmailsPrompt />
+        <Holder hold />
+      </NextIntlClientProvider>,
+    );
+
+    expect(dialog()).not.toBeInTheDocument();
+    // Giving way is not a close: nothing is sent and it comes back.
+    expect(mockClose).not.toHaveBeenCalled();
+    view.unmount();
+    renderPrompt();
+    expect(dialog()).toBeInTheDocument();
+  });
+});
+
 describe("AnnouncementEmailsPrompt: answering and closing", () => {
   it("focuses the dialog itself, with neither answer focused or pressed", () => {
     renderPrompt();
@@ -151,7 +208,11 @@ describe("AnnouncementEmailsPrompt: answering and closing", () => {
     ["yes", () => yes(), en.profile.announcementEmails.saved],
     ["no", () => no(), en.announcementEmails.prompt.savedNo],
   ] as const)("%s records the answer with the version and closes", async (answer, button, toast) => {
-    mockClose.mockResolvedValue({ recorded: true });
+    mockClose.mockResolvedValue({
+      recorded: true,
+      answered: true,
+      announcement_emails: answer === "yes",
+    });
     renderPrompt();
 
     fireEvent.click(button());
@@ -161,6 +222,24 @@ describe("AnnouncementEmailsPrompt: answering and closing", () => {
     expect(mockClose).toHaveBeenCalledWith(answer, V);
     expect(mockToast).toHaveBeenCalledWith({ title: toast });
     expect(auth.refetchUser).toHaveBeenCalled();
+  });
+
+  it("names the account's answer when an earlier answer stays", async () => {
+    // Turned on in account settings in another tab: the server keeps it.
+    mockClose.mockResolvedValue({
+      recorded: false,
+      answered: true,
+      announcement_emails: true,
+      source: "settings",
+    });
+    renderPrompt();
+
+    fireEvent.click(no());
+
+    await waitFor(() => expect(dialog()).not.toBeInTheDocument());
+    expect(mockToast).toHaveBeenCalledWith({
+      title: en.profile.announcementEmails.saved,
+    });
   });
 
   it("a double click sends one request", async () => {
@@ -191,6 +270,8 @@ describe("AnnouncementEmailsPrompt: answering and closing", () => {
     expect(mockClose).toHaveBeenCalledWith("dismissed", null);
     expect(mockToast).not.toHaveBeenCalled();
     await waitFor(() => expect(auth.refetchUser).toHaveBeenCalled());
+    // The server has the close: no note is left behind.
+    expect(localStorage.getItem(CLOSE_NOTE)).toBeNull();
   });
 
   it("the close button closes it without an answer", async () => {
@@ -213,6 +294,41 @@ describe("AnnouncementEmailsPrompt: answering and closing", () => {
 
     await waitFor(() => expect(dialog()).not.toBeInTheDocument());
     expect(mockToast).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+    expect(localStorage.getItem(CLOSE_NOTE)).not.toBeNull();
+    expect(auth.refetchUser).not.toHaveBeenCalled();
+  });
+
+  it("a close the server did not get stays closed on the next load and is sent again", async () => {
+    // The previous page load noted a close whose request failed; the server
+    // still offers the prompt.
+    localStorage.setItem(CLOSE_NOTE, "1");
+    mockClose.mockResolvedValue({ recorded: false });
+    renderPrompt();
+
+    expect(dialog()).not.toBeInTheDocument();
+    await waitFor(() => expect(mockClose).toHaveBeenCalledWith("dismissed", null));
+    expect(mockClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(localStorage.getItem(CLOSE_NOTE)).toBeNull());
+    expect(auth.refetchUser).toHaveBeenCalled();
+  });
+
+  it("keeps the note when sending the close again fails", async () => {
+    localStorage.setItem(CLOSE_NOTE, "1");
+    mockClose.mockRejectedValue(new FakeApiError(503));
+    renderPrompt();
+
+    await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+    expect(dialog()).not.toBeInTheDocument();
+    expect(localStorage.getItem(CLOSE_NOTE)).not.toBeNull();
+  });
+
+  it("another account's note does not close it", () => {
+    localStorage.setItem("announcementPrompt:u2:closed", "1");
+    renderPrompt();
+
+    expect(dialog()).toBeInTheDocument();
+    expect(mockClose).not.toHaveBeenCalled();
   });
 
   it("a 409 shows the stale message inside the dialog and reloads the user", async () => {
@@ -225,6 +341,38 @@ describe("AnnouncementEmailsPrompt: answering and closing", () => {
     expect(dialog()).toBeInTheDocument();
     expect(auth.refetchUser).toHaveBeenCalled();
     expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it("after a 409 only a reload is offered, never an answer to the old sentence", async () => {
+    mockClose.mockRejectedValue(new FakeApiError(409));
+    // The refetched user carries the new wording version.
+    auth.refetchUser = vi.fn().mockImplementation(async () => {
+      auth.user = account({ announcement_prompt_version: "2026-12" });
+      return auth.user;
+    });
+    const reload = vi.fn();
+    const original = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...original, reload },
+    });
+    try {
+      renderPrompt();
+      fireEvent.click(yes());
+
+      const button = await screen.findByRole("button", {
+        name: en.announcementEmails.prompt.reload,
+      });
+      expect(screen.queryByRole("button", { name: en.announcementEmails.prompt.yes })).toBeNull();
+      expect(screen.queryByRole("button", { name: en.announcementEmails.prompt.no })).toBeNull();
+      expect(button).toHaveFocus();
+
+      fireEvent.click(button);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(mockClose).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: original });
+    }
   });
 
   it("another failure shows an error inside the dialog and enables the buttons again", async () => {

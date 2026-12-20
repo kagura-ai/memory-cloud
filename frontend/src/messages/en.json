@@ -5295,7 +5295,8 @@
       "closeNote": "If you close this without choosing, nothing is recorded and this question is not shown again.",
       "savedNo": "You will not receive announcement emails.",
       "failed": "Your answer could not be saved. Please try again.",
-      "stale": "The wording of this question has changed. Reload the page to see the current wording."
+      "stale": "The wording of this question has changed. Reload the page to see the current wording.",
+      "reload": "Reload"
     },
     "unsubscribe": {
       "title": "Unsubscribe from announcement emails",
