@@ -86,6 +86,14 @@ KAGURA_MEMORIES_COLLECTION = "kagura_memories"
 KAGURA_MEMORIES_VECTOR_NAME = "dense"
 KAGURA_MEMORIES_BM25_VECTOR_NAME = "bm25"
 
+# #3261: a resource row's record kind (the feed's ``record_type``), as the
+# indexer projects it. The public search filters on ``metadata.<field>``; this
+# one field is indexed because every registered feed schema declares it. Other
+# owner-declared fields are filtered without an index (correct, by payload
+# scan within the context's points): collections are shared by every
+# workspace, so a per-field index would be created for names owners choose.
+RESOURCE_RECORD_TYPE_FIELD = "metadata.record_type"
+
 # Filter indexes added after the first collections were created, as
 # (field, schema). An existing collection receives the ones it lacks from
 # ensure_kagura_memories_collection (context creation, embedding migration)
@@ -104,6 +112,7 @@ LATE_PAYLOAD_INDEXES: tuple[tuple[str, str], ...] = (
     ("event_end", "datetime"),
     (CHUNK_OF_FIELD, "keyword"),  # #2015: chunk points, excluded from search
     (USER_FACT_PAYLOAD_KEY, "bool"),  # #3068: the user facts lane's marked arm
+    (RESOURCE_RECORD_TYPE_FIELD, "keyword"),  # #3261: public search field filter
 )
 
 # ============================================================================
@@ -1840,8 +1849,8 @@ async def ensure_kagura_memories_collection(
         - importance (float)
         - every ``LATE_PAYLOAD_INDEXES`` entry: tags, location, created_at,
           updated_at, observed_at, event_start, event_end, chunk_of,
-          user_fact — an
-          existing collection receives the ones it lacks (#2729)
+          user_fact, metadata.record_type (#3261) — an existing collection
+          receives the ones it lacks (#2729)
 
     Args:
         embedding_dim: Embedding dimension (default: 512 for text-embedding-3-small)
@@ -2041,6 +2050,13 @@ async def ensure_kagura_memories_collection(
             field_schema="bool",  # type: ignore[arg-type]
         )
 
+        # #3261: a resource row's record kind (the public search field filter)
+        await client.create_payload_index(
+            collection_name=collection_name,
+            field_name=RESOURCE_RECORD_TYPE_FIELD,
+            field_schema="keyword",  # type: ignore[arg-type]
+        )
+
         logger.info(
             "single_collection_indexes_created",
             collection=collection_name,
@@ -2065,6 +2081,7 @@ async def ensure_kagura_memories_collection(
                 "location",
                 CHUNK_OF_FIELD,
                 USER_FACT_PAYLOAD_KEY,
+                RESOURCE_RECORD_TYPE_FIELD,
             ],
         )
 
