@@ -333,6 +333,33 @@ async def test_a_question_about_a_forgotten_or_pinned_memory_is_withdrawn(
     assert ledger[kept]["state"] == "asked"
 
 
+async def test_a_question_whose_embedding_failed_is_withdrawn_and_a_yes_is_not_open(
+    world: TurnWorld,
+) -> None:
+    """A row whose embedding failed is no row Sleep may pick, as a pinned
+    one: it is not listed, a yes to it is ``not_open``, and the next pass
+    withdraws its question instead of keeping it in an open slot (and its
+    room held) until it expires."""
+    owner, ws, ctx = await _setup(world)
+    broken = await _asked(world, ctx, "The user may like tea")
+    kept = await _asked(world, ctx, "The user may like jazz")
+    await world.execute(
+        update(Memory)
+        .where(Memory.id == broken)
+        .values(embedding_status="failed", embedding_error="provider down")
+    )
+    assert [q.memory_id for q in await _read(world, owner, ctx)] == [kept]
+    with _vector_store():
+        items = await _answer(world, owner, ctx, [(broken, "yes")])
+    assert items[0]["status"] == "not_open"
+    assert await _types(world, [broken]) == {broken: ("preference", 1)}
+    with _vector_store():
+        await _run(world, owner, ws, ctx, FakeJudge({}))
+    ledger = await _ledger(world, ctx)
+    assert ledger[broken]["state"] == "withdrawn"
+    assert ledger[kept]["state"] == "asked"
+
+
 async def test_a_binding_a_yes_would_cross_gets_no_question(world: TurnWorld) -> None:
     from models.agent import Agent, AgentContextBinding
 
@@ -966,6 +993,110 @@ async def test_a_row_another_session_holds_answers_busy_at_once(world: TurnWorld
     assert (await _decision(world, other)).state == "declined"
 
 
+@pytest.mark.parametrize("status", ["pending", "processing"])
+async def test_a_yes_while_the_memory_waits_for_a_re_embed_is_busy(
+    world: TurnWorld, status: str
+) -> None:
+    """The reconcile keeps the question of a row waiting for a re-embed (same
+    text): a yes then is ``busy`` (send it again), not ``not_open``, and it
+    is recorded once the row is embedded again. A no is taken meanwhile."""
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    other = await _asked(world, ctx, "The user may cycle")
+    await world.execute(
+        update(Memory).where(Memory.id.in_([mem, other])).values(embedding_status=status)
+    )
+    with _vector_store() as store:
+        items = await _answer(world, owner, ctx, [(mem, "yes"), (other, "no")])
+    assert {i["memory_id"]: i["status"] for i in items} == {
+        str(mem): "busy",
+        str(other): "recorded",
+    }
+    store.assert_not_awaited()
+    assert await _types(world, [mem]) == {mem: ("preference", 1)}
+    assert (await _decision(world, mem)).state == "asked"
+    assert await _revisions(world, mem) == []
+    await world.execute(update(Memory).where(Memory.id == mem).values(embedding_status="success"))
+    with _vector_store():
+        again = await _answer(world, owner, ctx, [(mem, "yes")])
+    assert again[0]["status"] == "recorded"
+    assert await _types(world, [mem]) == {mem: ("fact", 2)}
+
+
+async def _related_index(world: TurnWorld, ws: UUID, ctx: UUID, owner: str, mem: UUID) -> int:
+    """A Sleep related-index row naming ``mem`` (and the edge it indexes)."""
+    from models.memory import NeuralMemoryEdge
+    from models.sleep import SleepRelatedIndex
+
+    target = await _row(world, ctx, "Fictional neighbour note", type="note")
+    async with world.maker() as db:
+        edge = NeuralMemoryEdge(
+            user_id=owner,
+            workspace_id=ws,
+            context_id=ctx,
+            src_id=mem,
+            dst_id=target,
+            origin="semantic",
+            edge_type="related_to",
+            weight=0.8,
+        )
+        db.add(edge)
+        await db.flush()
+        db.add(
+            SleepRelatedIndex(
+                edge_id=edge.id,
+                source_id=mem,
+                target_id=target,
+                context_id=ctx,
+                workspace_id=ws,
+                evidence={},
+            )
+        )
+        await db.commit()
+        return int(edge.id)
+
+
+async def test_a_yes_never_waits_on_an_index_row_a_sleep_run_deleted(world: TurnWorld) -> None:
+    """A Sleep run's dedup that deletes an edge of the memory deletes its
+    related-index row by cascade, uncommitted until the run commits. The
+    yes's retype deletes that row too: it waits at most the lane's lock
+    timeout, answers ``busy`` with nothing written, and the batch goes on
+    with the next answer in the same transaction."""
+    import asyncio
+    import time
+
+    owner, ws, ctx = await _setup(world)
+    first, second = sorted(
+        [
+            await _asked(world, ctx, "The user may be vegetarian"),
+            await _asked(world, ctx, "The user may cycle"),
+        ]
+    )
+    edge = await _related_index(world, ws, ctx, owner, first)
+    async with world.maker() as holder:
+        await holder.execute(text("DELETE FROM neural_memory_edges WHERE id = :e"), {"e": edge})
+        started = time.monotonic()
+        try:
+            with _vector_store():
+                items = await asyncio.wait_for(
+                    _answer(world, owner, ctx, [(first, "yes"), (second, "yes")]), timeout=10
+                )
+        finally:
+            elapsed = time.monotonic() - started
+            await holder.rollback()
+    assert {i["memory_id"]: i["status"] for i in items} == {
+        str(first): "busy",
+        str(second): "recorded",
+    }
+    assert elapsed < 3
+    assert await _types(world, [first, second]) == {
+        first: ("preference", 1),
+        second: ("fact", 2),
+    }
+    assert (await _decision(world, first)).state == "asked"
+    assert await _revisions(world, first) == []
+
+
 async def test_a_failing_ledger_write_leaves_the_type_too(world: TurnWorld) -> None:
     """The retype and the ledger change commit together: a failure after the
     retype rolls both back (``failed``)."""
@@ -1150,6 +1281,42 @@ async def _http(world: TurnWorld, principal: dict, method: str, path: str, **kw:
 
 def _browser(user_id: str) -> dict:
     return {"user_id": user_id, "sub": user_id, "email": f"{user_id}@x.example", "role": "user"}
+
+
+async def test_rest_a_yes_never_waits_on_an_index_row_a_sleep_run_deleted(
+    world: TurnWorld,
+) -> None:
+    """The REST route answers through the same bounded wait: ``busy``, at
+    once, while a Sleep run holds a row the yes would delete."""
+    import asyncio
+    import time
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    edge = await _related_index(world, ws, ctx, owner, mem)
+    payload = {"answers": [{"memory_id": str(mem), "answer": "yes"}], "confirmed_by_user": True}
+    async with world.maker() as holder:
+        await holder.execute(text("DELETE FROM neural_memory_edges WHERE id = :e"), {"e": edge})
+        started = time.monotonic()
+        try:
+            with _vector_store():
+                r = await asyncio.wait_for(
+                    _http(
+                        world,
+                        _browser(owner),
+                        "POST",
+                        f"/api/v1/contexts/{ctx}/lane-questions/answers",
+                        json=payload,
+                    ),
+                    timeout=10,
+                )
+        finally:
+            elapsed = time.monotonic() - started
+            await holder.rollback()
+    assert r.status_code == 200, r.text
+    assert r.json()["answered"][0]["status"] == "busy"
+    assert elapsed < 3
+    assert await _types(world, [mem]) == {mem: ("preference", 1)}
 
 
 async def test_rest_lists_and_a_browser_answer_is_firm(world: TurnWorld) -> None:
@@ -1348,6 +1515,40 @@ async def test_the_tool_refuses_a_credential_not_the_persons_own(world: TurnWorl
     reply = await _tool(world, owner, args, own=False)
     assert reply["status"] == "error" and reply["error"] == "permission_denied"
     assert reply["reason"] == "own_credential_required"
+    assert (await _decision(world, mem)).state == "asked"
+
+
+async def test_the_tool_answers_within_its_timeout(world: TurnWorld, monkeypatch) -> None:
+    """The tool's answers run under ``execute_with_timeout`` (the
+    ``lane_questions`` entry of ``TOOL_TIMEOUTS``), as its sibling tools: a
+    call that cannot finish ends at that timeout, nothing committed."""
+    import asyncio
+    import time
+
+    from mcp_server.tools import _constants
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    monkeypatch.setitem(_constants.TOOL_TIMEOUTS, "lane_questions", 0.3)
+
+    async def stuck(*_args: Any, **_kwargs: Any) -> Any:
+        await asyncio.sleep(30)
+
+    started = time.monotonic()
+    with patch("services.lane_questions.answer", new=stuck), pytest.raises(TimeoutError):
+        await asyncio.wait_for(
+            _tool(
+                world,
+                owner,
+                {
+                    "context_id": str(ctx),
+                    "answers": [{"memory_id": str(mem), "answer": "yes"}],
+                    "confirmed_by_user": True,
+                },
+            ),
+            timeout=5,
+        )
+    assert time.monotonic() - started < 2
     assert (await _decision(world, mem)).state == "asked"
 
 

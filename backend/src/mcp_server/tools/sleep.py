@@ -23,6 +23,7 @@ from mcp_server.tools._helpers import (
     _resolve_context_for_read,
     _resolve_context_id,
     _success_response,
+    execute_with_timeout,
 )
 from models.memory import DELETED_BY_SLEEP_ARCHIVE, DELETED_BY_SLEEP_MERGE
 from models.sleep import budget_limited_phases
@@ -1495,7 +1496,10 @@ async def handle_lane_questions(
                     await db.rollback()
                     return refused
                 fields = _context_response_fields(context)
-                found = await lane_questions.read_open(db, user_id=user_id, context_id=context_id)
+                found = await execute_with_timeout(
+                    lane_questions.read_open(db, user_id=user_id, context_id=context_id),
+                    operation_name="lane_questions",
+                )
                 await _log_tool_usage(
                     db, user_id, "lane_questions", start_time, 200, context_id, workspace_id
                 )
@@ -1510,14 +1514,19 @@ async def handle_lane_questions(
                 await db.rollback()
                 return refused
             fields = _context_response_fields(context)
-            result = await lane_questions.answer(
-                db,
-                user_id=user_id,
-                context_id=context_id,
-                answers=answers,
-                confirmed_by_user=confirmed,
-                via=lane_questions.VIA_MCP,
-                client=_mcp_answer_client(),
+            # The tool's timeout (``TOOL_TIMEOUTS``) bounds the call as a
+            # whole; each answer's lock waits are bounded far below it.
+            result = await execute_with_timeout(
+                lane_questions.answer(
+                    db,
+                    user_id=user_id,
+                    context_id=context_id,
+                    answers=answers,
+                    confirmed_by_user=confirmed,
+                    via=lane_questions.VIA_MCP,
+                    client=_mcp_answer_client(),
+                ),
+                operation_name="lane_questions",
             )
             await _log_tool_usage(
                 db, user_id, "lane_questions", start_time, 200, context_id, workspace_id

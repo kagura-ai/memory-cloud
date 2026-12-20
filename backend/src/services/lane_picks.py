@@ -74,7 +74,11 @@ The ledger's writers, and the locks each takes (nothing else writes it):
   ledger row, both ``NOWAIT``, then the context's pick lock tried
   (exclusive for a yes, shared for a no). The answers of one call so
   interleave memory and ledger rows (memory, ledger, memory, ledger); that
-  is safe only because none of these waits: a held lock answers ``busy``;
+  is safe only because none of these waits: a held lock answers ``busy``.
+  The rest of an answer's lock waits (a yes's retype, the related-index
+  rows :func:`drop_related_indexes` deletes) run under
+  :data:`LANE_LOCK_TIMEOUT` (:func:`bounded_lock_wait`), below
+  ``deadlock_timeout``, and answer ``busy`` past it;
 * ``services.lane_questions.claim_deliveries`` (``bootstrap``'s delivery
   stamp): ledger rows only, the ones no other transaction holds
   (``SKIP LOCKED``), under a per-person try-lock and ``lock_timeout`` 1 s /
@@ -331,7 +335,7 @@ def hidden_by_supersedes(memory: Any = Memory) -> ColumnElement[bool]:
     )
 
 
-def pickable(user_id: str) -> list[ColumnElement[bool]]:
+def pickable(user_id: str, *, awaiting_embedding: bool = False) -> list[ColumnElement[bool]]:
     """The conditions on a ``memories`` row for Sleep to pick it.
 
     The author's own live row, not erasure-suppressed, embedded (a digest to
@@ -342,12 +346,21 @@ def pickable(user_id: str) -> list[ColumnElement[bool]]:
     (:func:`moved_off_fact_by_another`). The
     candidate fetch and the guarded UPDATE both use it, so a row that became
     one of these since the fetch is never written.
+
+    ``awaiting_embedding``: the same conditions, but the row waiting for a
+    re-embed (``embedding_status`` in :data:`AWAITING_EMBEDDING`) instead of
+    embedded: a row pickable once its embedding is done
+    (:func:`awaits_embedding`).
     """
     return [
         Memory.user_id == user_id,
         Memory.deleted_at.is_(None),
         Memory.embedding_suppressed_at.is_(None),
-        Memory.embedding_status == "success",
+        (
+            Memory.embedding_status.in_(AWAITING_EMBEDDING)
+            if awaiting_embedding
+            else Memory.embedding_status == "success"
+        ),
         Memory.embedded_text_digest.is_not(None),
         not_pinned_predicate(),
         not_tool_triggered_predicate(),
@@ -358,6 +371,36 @@ def pickable(user_id: str) -> list[ColumnElement[bool]]:
         ~hidden_by_supersedes(Memory),
         ~moved_off_fact_by_another(Memory),
     ]
+
+
+# The ``embedding_status`` values of a row waiting for its (re-)embed: the
+# embedding sweep will move it to ``success`` (or ``failed``) by itself. A
+# ``failed`` row waits for nothing (an admin retry is a new write).
+AWAITING_EMBEDDING: tuple[str, ...] = ("pending", "processing")
+
+
+async def awaits_embedding(
+    db: AsyncSession,
+    *,
+    memory_id: UUID,
+    user_id: str,
+    version: int,
+    old_type: str,
+    digest: str,
+) -> bool:
+    """Whether the row :func:`pick` just refused would be picked but for a
+    re-embed it is waiting for: the guarded UPDATE's conditions with
+    ``awaiting_embedding`` (:func:`pickable`). One read, no lock."""
+    found = await db.execute(
+        select(Memory.id).where(
+            Memory.id == memory_id,
+            Memory.version == version,
+            Memory.type == old_type,
+            Memory.embedded_text_digest == digest,
+            *pickable(user_id, awaiting_embedding=True),
+        )
+    )
+    return found.scalar_one_or_none() is not None
 
 
 def moved_off_fact_by_another(memory: Any = Memory) -> ColumnElement[bool]:

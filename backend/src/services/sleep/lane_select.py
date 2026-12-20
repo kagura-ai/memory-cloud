@@ -577,9 +577,10 @@ class LedgerRow:
     # The stored ``p`` is a verdict (``prompt_version`` set): not a row tried
     # with no verdict (:func:`_no_verdict`), which is never asked about.
     verdict: bool = True
-    # The memory's embedding is done (``embedding_status`` ``success``): a row
-    # waiting for a re-embed is not :attr:`pickable` for that moment only.
-    embedded: bool = True
+    # The memory waits for a re-embed (``embedding_status`` ``pending`` or
+    # ``processing``, ``lane_picks.AWAITING_EMBEDDING``): not :attr:`pickable`
+    # for that moment only. A ``failed`` embedding waits for nothing.
+    reembedding: bool = False
 
     @property
     def managed(self) -> bool:
@@ -660,10 +661,11 @@ def plan_reconcile(
       filter now answers differently for, for its type and for ``fact`` (a
       yes could not be recorded), and one whose memory was forgotten or can
       no longer be picked (pinned, a guardrail, hidden by a ``supersedes``
-      edge, validly marked where the lane reads marks: it can be neither
-      delivered nor answered, and would hold a place among the open
-      questions until it expires): ``withdrawn`` (asked again only after a
-      text change);
+      edge, validly marked where the lane reads marks, its embedding
+      ``failed``: it can be neither delivered nor answered, and would hold a
+      place among the open questions until it expires): ``withdrawn`` (asked
+      again only after a text change). A row only waiting for a re-embed
+      (:attr:`LedgerRow.reembedding`) keeps its question;
     * a pick whose text changed: evicted (``text_changed``, back to
       ``judged``: judged again once its text is read);
     * a Sleep-managed row a binding's type filter now answers differently
@@ -707,7 +709,7 @@ def plan_reconcile(
                 plan.expired += 1
             elif (
                 not row.memory_live
-                or (row.embedded and not row.pickable)
+                or (not row.reembedding and not row.pickable)
                 or row.memory_digest != row.text_digest
                 or lane_picks.binding_conflict(filters, row.memory_type)
             ):
@@ -1604,7 +1606,7 @@ class LaneSelectPhase(LLMSpendTracker):
                 ).label("lane_visible"),
                 and_(*offered).label("pickable"),
                 stays_marked.label("stays_marked"),
-                (Memory.embedding_status == "success").label("embedded"),
+                Memory.embedding_status.in_(lane_picks.AWAITING_EMBEDDING).label("reembedding"),
             )
             .join(Memory, Memory.id == d.memory_id)
             .where(d.context_id == context_id, Memory.user_id == user_id)
@@ -1649,7 +1651,7 @@ class LaneSelectPhase(LLMSpendTracker):
                 pickable=bool(r.pickable),
                 stays_marked=bool(r.stays_marked),
                 verdict=r.prompt_version is not None,
-                embedded=bool(r.embedded),
+                reembedding=bool(r.reembedding),
             )
             for r in rows
         ]

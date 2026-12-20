@@ -24,7 +24,10 @@ An answer needs the person's own credential (the caller checks it) and is
 taken only for the caller's own memories, only with ``confirmed_by_user``.
 For each answer, in memory-id order, the memory row and then its ledger row
 are locked ``NOWAIT`` (``lane_picks``' lock order; a row a Sleep run holds
-answers ``busy`` at once), each answer in a savepoint of its own:
+answers ``busy`` at once), each answer in a savepoint of its own. Every
+other lock wait of the answers (the retype's write, the related-index rows
+it deletes) is bounded by ``lane_picks.LANE_LOCK_TIMEOUT`` and answers
+``busy`` past it, that answer rolled back, the next one going on:
 
 * either answer: only while the context is still private to the caller
   with the lane and the questions job on and the caller can write there
@@ -38,7 +41,10 @@ answers ``busy`` at once), each answer in a savepoint of its own:
 * yes: only while no binding's type filter answers
   differently for the row's type and for ``fact``, and the row fits the
   lane's caps as the lane reads them now (``no_room`` otherwise; the
-  question stays open): the guarded retype ``lane_picks.pick`` and the
+  question stays open), and while the memory is embedded (``busy`` while it
+  waits for a re-embed, ``lane_picks.awaits_embedding``; the question stays
+  open; a ``failed`` embedding is ``not_open``, the next pass withdraws the
+  question): the guarded retype ``lane_picks.pick`` and the
   ledger row ``confirmed`` with who, when, the channel and, over MCP, the
   agent and the session. A yes given in the web UI (``answered_via``
   ``web``) is firm: the revision is the person's (writer ``api``, their
@@ -451,17 +457,24 @@ async def answer(
         ]
         return result
     outcomes: dict[UUID, str] = {}
-    for memory_id in sorted(wanted):
-        outcomes[memory_id] = await _answer_in_savepoint(
-            db,
-            user_id=user_id,
-            context_id=context_id,
-            memory_id=memory_id,
-            value=wanted[memory_id],
-            via=via,
-            client=client,
-            syncs=result.type_syncs,
-        )
+    # Every lock wait of the answers is bounded (``lane_picks.
+    # LANE_LOCK_TIMEOUT``, set before the first savepoint so a savepoint's
+    # rollback keeps it): a row a Sleep run deleted or wrote and has not
+    # committed answers ``busy`` instead of holding the memory row, the
+    # ledger row and the pick lock until the run commits. The answer that
+    # timed out is rolled back to its savepoint; the next one goes on.
+    async with lane_picks.bounded_lock_wait(db):
+        for memory_id in sorted(wanted):
+            outcomes[memory_id] = await _answer_in_savepoint(
+                db,
+                user_id=user_id,
+                context_id=context_id,
+                memory_id=memory_id,
+                value=wanted[memory_id],
+                via=via,
+                client=client,
+                syncs=result.type_syncs,
+            )
     await db.commit()
     await lane_picks.sync_types_after_commit(
         db, result.type_syncs, event_prefix="lane_answer_payload", reason="lane_answer"
@@ -492,7 +505,7 @@ async def _answer_in_savepoint(
 ) -> str:
     """One answer in a savepoint of its own: rolled back whole unless it is
     recorded (a refusal, a held row and a failure leave nothing)."""
-    from utils.db_helpers import is_lock_not_available
+    from utils.db_helpers import is_deadlock, is_lock_not_available
     from utils.exceptions import LockBusyError
 
     queued = len(syncs)
@@ -521,7 +534,7 @@ async def _answer_in_savepoint(
         return BUSY
     except DBAPIError as exc:
         del syncs[queued:]
-        if is_lock_not_available(exc):
+        if is_lock_not_available(exc) or is_deadlock(exc):
             return BUSY
         logger.warning(
             "lane_question_answer_failed",
@@ -639,6 +652,17 @@ async def _answer_one(
         ),
     )
     if version is None:
+        if await lane_picks.awaits_embedding(
+            db,
+            memory_id=memory_id,
+            user_id=user_id,
+            version=int(memory.version),
+            old_type=memory.type,
+            digest=decision.text_digest,
+        ):
+            # Only a re-embed in flight stops it (the reconcile keeps such
+            # a question): send it again once the row is embedded.
+            return BUSY
         raise _NotOpenError
     await _mark_answered(
         db,

@@ -1044,8 +1044,18 @@ def test_question_value_prefers_used_and_unsure_rows() -> None:
         # One whose row Sleep may no longer pick (pinned, a guardrail, hidden
         # by a supersedes edge, validly marked): withdrawn too.
         ({"state": "asked", "memory_type": "note", "pickable": False}, ("withdrawn", None)),
-        # One waiting for a re-embed (not pickable for that moment): kept.
-        ({"state": "asked", "memory_type": "note", "pickable": False, "embedded": False}, None),
+        # One waiting for a re-embed (pending or processing: not pickable
+        # for that moment only): kept.
+        (
+            {"state": "asked", "memory_type": "note", "pickable": False, "reembedding": True},
+            None,
+        ),
+        # One whose embedding failed (not waiting for anything): withdrawn,
+        # as any other row Sleep may not pick.
+        (
+            {"state": "asked", "memory_type": "note", "pickable": False, "reembedding": False},
+            ("withdrawn", None),
+        ),
     ],
 )
 def test_reconcile_open_questions(row, ledger) -> None:
