@@ -74,12 +74,14 @@ vi.mock("@/components/ui/select", () => ({
 const mockListDecisions = vi.fn();
 const mockListQuestions = vi.fn();
 const mockListBundles = vi.fn();
+const mockRevert = vi.fn();
+const mockAnswer = vi.fn();
 vi.mock("@/lib/api/sleepJobs", () => ({
   listLaneDecisions: (...a: unknown[]) => mockListDecisions(...a),
   listLaneQuestions: (...a: unknown[]) => mockListQuestions(...a),
   listTopicBundles: (...a: unknown[]) => mockListBundles(...a),
-  revertLaneDecisions: vi.fn(),
-  answerLaneQuestion: vi.fn(),
+  revertLaneDecisions: (...a: unknown[]) => mockRevert(...a),
+  answerLaneQuestion: (...a: unknown[]) => mockAnswer(...a),
 }));
 
 vi.mock("@/hooks/use-toast", () => ({
@@ -395,4 +397,116 @@ describe("lists", () => {
     );
     await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(4));
   });
+});
+
+describe("refresh after a revert or an answer", () => {
+  const ASKING = {
+    sleep_lane_questions: true,
+    sleep_jobs_state: {
+      sleep_lane_picker: "on",
+      sleep_lane_questions: "on",
+      sleep_topic_bundles: "off",
+    },
+  } as Partial<ContextSearchConfig>;
+
+  const QUESTION = {
+    memory_id: "m-q",
+    question: "Is this about you?",
+    about: "Lives in Kyoto",
+    asked_at: null,
+    expires_at: null,
+  };
+
+  function pick(memoryId: string, state: string, via: string | null = null) {
+    return {
+      decision_id: `d-${memoryId}`,
+      memory_id: memoryId,
+      state,
+      p: 0.9,
+      reason: "preference",
+      memory_type: "fact",
+      prior_type: "preference",
+      judged_at: "2026-01-02T00:00:00Z",
+      judged_report_id: null,
+      judge_model: null,
+      prompt_version: 1,
+      applied_at: "2026-01-03T00:00:00Z",
+      applied_report_id: null,
+      answered_via: via,
+    };
+  }
+
+  it("a recorded Yes reads the ledger, the questions and the bundles again", async () => {
+    mockListQuestions
+      .mockResolvedValueOnce({ questions: [QUESTION], count: 1 })
+      .mockResolvedValue({ questions: [], count: 0 });
+    mockAnswer.mockResolvedValue("recorded");
+    renderWith(ASKING);
+    await screen.findByText("Lives in Kyoto");
+    await waitFor(() => expect(mockListBundles).toHaveBeenCalledTimes(1));
+    expect(mockListDecisions).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "ask.yesFor(about=Lives in Kyoto)" }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByText("Lives in Kyoto")).toBeNull(),
+    );
+    expect(mockAnswer).toHaveBeenCalledWith("ctx-1", "m-q", "yes");
+    expect(mockListQuestions).toHaveBeenCalledTimes(2);
+    expect(mockListDecisions).toHaveBeenCalledTimes(4);
+    await waitFor(() => expect(mockListBundles).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("ask.emptyTitle")).toBeTruthy();
+  });
+
+  it.each([
+    ["without", false],
+    ["with", true],
+  ] as const)(
+    "Revert all %s the relayed answers reads every list again",
+    async (_label, tick) => {
+      let reverted = false;
+      mockListDecisions.mockImplementation(
+        async (_ctx: string, { state }: { state: string }) => ({
+          decisions: reverted
+            ? []
+            : state === "picked"
+              ? [pick("m-picked", "picked")]
+              : [pick("m-relayed", "confirmed", "mcp")],
+          next_cursor: null,
+        }),
+      );
+      mockListQuestions
+        .mockResolvedValueOnce({ questions: [QUESTION], count: 1 })
+        .mockResolvedValue({ questions: [], count: 0 });
+      mockRevert.mockImplementation(async () => {
+        reverted = true;
+        return { reverted: 1, kept: tick ? 0 : 1 };
+      });
+      renderWith(ASKING);
+      expect(await screen.findByText("m-picked")).toBeTruthy();
+      await screen.findByText("Lives in Kyoto");
+      await waitFor(() => expect(mockListBundles).toHaveBeenCalledTimes(1));
+
+      fireEvent.click(screen.getByRole("button", { name: "revert.button" }));
+      await screen.findByText("revert.title");
+      if (tick)
+        fireEvent.click(
+          screen.getByRole("checkbox", {
+            name: "revert.includeRelayed(count=1)",
+          }),
+        );
+      fireEvent.click(screen.getByRole("button", { name: "revert.confirm" }));
+
+      await waitFor(() => expect(screen.queryByText("m-picked")).toBeNull());
+      expect(mockRevert).toHaveBeenCalledWith("ctx-1", tick);
+      expect(mockListDecisions).toHaveBeenCalledTimes(4);
+      expect(mockListQuestions).toHaveBeenCalledTimes(2);
+      await waitFor(() =>
+        expect(screen.queryByText("Lives in Kyoto")).toBeNull(),
+      );
+      await waitFor(() => expect(mockListBundles).toHaveBeenCalledTimes(2));
+    },
+  );
 });

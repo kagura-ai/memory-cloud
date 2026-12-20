@@ -13,7 +13,7 @@
  * line from the server's `sleep_jobs_state` (see `sleep-jobs/jobState.ts`).
  */
 
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { useTranslations } from "next-intl";
 import { FlaskConical } from "lucide-react";
 import {
@@ -100,7 +100,12 @@ export function SleepJobsSection({
   const questionsOn = states?.sleep_lane_questions === "on";
   const lane = useLaneLists(contextId, laneShown, reloadKey);
   const questions = useLaneQuestions(contextId, questionsOn, reloadKey);
-  const reloadLaneAndQuestions = useCallback(async () => {
+  // A revert or a yes retypes memories, which changes the bundles holding
+  // them (their member types, and whether they are current), so the bundle
+  // list is read again too.
+  const [laneChanges, setLaneChanges] = useState(0);
+  const reloadAfterLaneChange = useCallback(async () => {
+    setLaneChanges((n) => n + 1);
     await Promise.all([lane.reload(), questions.reload()]);
   }, [lane, questions]);
 
@@ -214,20 +219,23 @@ export function SleepJobsSection({
               config={config}
               lane={lane}
               openQuestions={questionsOn ? (questions.data?.length ?? 0) : 0}
-              onChanged={reloadLaneAndQuestions}
+              onChanged={reloadAfterLaneChange}
             />
             {questionsOn && (
               <LaneQuestionsPanel
                 contextId={contextId}
                 questions={questions}
-                onAnswered={reloadLaneAndQuestions}
+                onAnswered={reloadAfterLaneChange}
               />
             )}
           </div>
         )}
         {config.sleep_topic_bundles !== undefined && (
           <div className="border-t pt-6">
-            <TopicBundlesPanel contextId={contextId} reloadKey={reloadKey} />
+            <TopicBundlesPanel
+              contextId={contextId}
+              reloadKey={`${reloadKey}#${laneChanges}`}
+            />
           </div>
         )}
       </CardContent>

@@ -29,7 +29,7 @@ export const BUNDLES_PAGE = 20;
 
 interface TopicBundlesPanelProps {
   contextId: string;
-  /** Changes after each save: the list is read again. */
+  /** Changes after each save, revert or answer: the list is read again. */
   reloadKey: string;
 }
 
