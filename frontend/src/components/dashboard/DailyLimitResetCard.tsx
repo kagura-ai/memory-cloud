@@ -7,7 +7,8 @@
  * (`daily_limit_resets` in `/workspace/usage/current`). An owner or admin can
  * use one once today's creations have reached today's allowance; the server
  * applies the same rule (session only, owner or admin) and stays the
- * authority. A use adds the configured amount to the current UTC day only.
+ * authority. A use adds the configured amount to the current UTC day only,
+ * so the confirmation names the time left in that day.
  */
 
 import { useState } from "react";
@@ -33,6 +34,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { InlineSpinner } from "@/components/common/LoadingState";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 export interface DailyLimitResetCardProps {
@@ -41,7 +43,12 @@ export interface DailyLimitResetCardProps {
   onUsed?: () => void | Promise<void>;
 }
 
-type RefusalReason = "not_offered" | "window_ended" | "none_left" | "not_at_limit";
+type RefusalReason =
+  | "not_offered"
+  | "window_ended"
+  | "none_left"
+  | "not_at_limit"
+  | "over_limit";
 
 function refusalReason(err: unknown): RefusalReason | null {
   if (!(err instanceof ApiError) || err.error !== "RESET-001") return null;
@@ -49,9 +56,20 @@ function refusalReason(err: unknown): RefusalReason | null {
   return reason === "not_offered" ||
     reason === "window_ended" ||
     reason === "none_left" ||
-    reason === "not_at_limit"
+    reason === "not_at_limit" ||
+    reason === "over_limit"
     ? reason
     : null;
+}
+
+/** Whole minutes from `now` to the next midnight UTC (at least 0). */
+export function minutesLeftInUtcDay(now: Date): number {
+  const midnight = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate() + 1,
+  );
+  return Math.max(0, Math.floor((midnight - now.getTime()) / 60_000));
 }
 
 export function DailyLimitResetCard({ resets, onUsed }: DailyLimitResetCardProps) {
@@ -63,6 +81,8 @@ export function DailyLimitResetCard({ resets, onUsed }: DailyLimitResetCardProps
   const { toast } = useToast();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Read when the dialog opens: the extra creations last until midnight UTC.
+  const [minutesLeft, setMinutesLeft] = useState(0);
 
   const timezone = user?.timezone || "UTC";
   const canManage = hasWorkspaceRole(currentWorkspace?.current_user_role, WorkspaceRole.Admin);
@@ -78,6 +98,8 @@ export function DailyLimitResetCard({ resets, onUsed }: DailyLimitResetCardProps
         return t("refusedNoneLeft");
       case "not_at_limit":
         return t("refusedNotAtLimit");
+      case "over_limit":
+        return t("refusedOverLimit");
       default:
         return t("failed");
     }
@@ -140,8 +162,12 @@ export function DailyLimitResetCard({ resets, onUsed }: DailyLimitResetCardProps
           size="sm"
           variant="outline"
           disabled={!enabled}
-          onClick={() => setConfirmOpen(true)}
+          onClick={() => {
+            setMinutesLeft(minutesLeftInUtcDay(new Date()));
+            setConfirmOpen(true);
+          }}
         >
+          {busy && <InlineSpinner className="mr-2" />}
           {t("useButton")}
         </Button>
         {!canManage ? (
@@ -162,6 +188,12 @@ export function DailyLimitResetCard({ resets, onUsed }: DailyLimitResetCardProps
                 left: Math.max(0, resets.resets_left - 1),
               })}
             </AlertDialogDescription>
+            <p className="text-sm text-muted-foreground">
+              {t("timeLeft", {
+                hours: Math.floor(minutesLeft / 60),
+                minutes: minutesLeft % 60,
+              })}
+            </p>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>

@@ -46,7 +46,7 @@ vi.mock("@/lib/api/workspaces", () => ({
 }));
 
 import { ApiError } from "@/lib/api/base";
-import { DailyLimitResetCard } from "./DailyLimitResetCard";
+import { DailyLimitResetCard, minutesLeftInUtcDay } from "./DailyLimitResetCard";
 
 function resets(overrides: Partial<DailyLimitResets> = {}): DailyLimitResets {
   return {
@@ -143,6 +143,7 @@ describe("DailyLimitResetCard", () => {
     ["window_ended", "refusedWindowEnded"],
     ["none_left", "refusedNoneLeft"],
     ["not_at_limit", "refusedNotAtLimit"],
+    ["over_limit", "refusedOverLimit"],
   ])("reports a %s refusal in a destructive toast", async (reason, key) => {
     const onUsed = vi.fn();
     mockPost.mockRejectedValue(
@@ -181,5 +182,40 @@ describe("daily limit reset messages", () => {
     expect(ja.operationHistory.operations.workspace.daily_limit_reset).toBeTruthy();
     expect(en.operationHistory.types.workspace).toBeTruthy();
     expect(ja.operationHistory.types.workspace).toBeTruthy();
+  });
+});
+
+describe("the confirmation and the busy state", () => {
+  it("names the minutes left in the current UTC day", () => {
+    expect(minutesLeftInUtcDay(new Date("2026-09-18T22:30:00Z"))).toBe(90);
+    expect(minutesLeftInUtcDay(new Date("2026-09-18T23:59:30Z"))).toBe(0);
+    expect(minutesLeftInUtcDay(new Date("2026-09-18T00:00:00Z"))).toBe(24 * 60);
+  });
+
+  it("shows the time left when the dialog opens", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-09-18T21:15:00Z"));
+    try {
+      render(<DailyLimitResetCard resets={resets()} />);
+      fireEvent.click(button());
+      expect(screen.getByText("timeLeft(hours=2,minutes=45)")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a spinner on the button while the use is in flight", async () => {
+    let finish!: (value: unknown) => void;
+    mockPost.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    render(<DailyLimitResetCard resets={resets()} />);
+    fireEvent.click(button());
+    fireEvent.click(screen.getByRole("button", { name: "confirmAction" }));
+    await waitFor(() => expect((button() as HTMLButtonElement).disabled).toBe(true));
+    expect(button().querySelector("span.rounded-full")).not.toBeNull();
+    finish({
+      resets_left: 2, resets_total: 3, amount: 20,
+      expires_at: "2026-09-25T12:00:00Z", memories_per_day: 70, memories_created_today: 50,
+    });
+    await waitFor(() => expect(button().querySelector("span.rounded-full")).toBeNull());
   });
 });

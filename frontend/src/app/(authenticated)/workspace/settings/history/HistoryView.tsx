@@ -54,6 +54,11 @@ export function HistoryView({ workspaceId }: { workspaceId: string }) {
   // The last served window stays shown while the same workspace revalidates;
   // another workspace's window (its add-on) is never shown after a switch.
   const retentionDays = result?.workspaceId === workspaceId ? result.page.retention_days : undefined;
+  // #3260: the reset operation and its target type only where the deployment
+  // offers daily limit resets (the key is absent otherwise).
+  const offersResets = result?.workspaceId === workspaceId && result.page.offers_daily_limit_resets === true;
+  const operations = offersResets ? HISTORY_OPERATIONS : HISTORY_OPERATIONS.filter(op => op !== "workspace.daily_limit_reset");
+  const targetTypes = ["memory", "context", "member", "credential", "integration", "sleep", ...(offersResets ? ["workspace"] : [])];
 
   useEffect(() => {
     const controller = new AbortController();
@@ -139,8 +144,8 @@ export function HistoryView({ workspaceId }: { workspaceId: string }) {
               />
             </div>
           ))}
-          {select("operation", HISTORY_OPERATIONS, value => t(`operations.${value}`))}
-          {select("target_type", ["memory", "context", "member", "credential", "integration", "sleep", "workspace"], value => t(`types.${value}`))}
+          {select("operation", operations, value => t(`operations.${value}`))}
+          {select("target_type", targetTypes, value => t(`types.${value}`))}
           {select("outcome", ["success", "failure"], value => t(`outcomes.${value}`))}
         </div>
         <div className="flex flex-wrap gap-2">

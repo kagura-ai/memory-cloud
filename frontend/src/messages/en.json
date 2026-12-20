@@ -2641,7 +2641,9 @@
       "refusedNotOffered": "This workspace has no daily limit resets.",
       "refusedWindowEnded": "The period for using daily limit resets has ended.",
       "refusedNoneLeft": "All daily limit resets have been used.",
-      "refusedNotAtLimit": "Today's creations have not reached the daily limit yet."
+      "refusedNotAtLimit": "Today's creations have not reached the daily limit yet.",
+      "refusedOverLimit": "Today's creations are more than one reset above the daily limit, so a reset would not help today.",
+      "timeLeft": "{hours} h {minutes} min of the current UTC day are left."
     }
   },
   "memoryOverview": {
@@ -6021,8 +6023,7 @@
       "member": "Member",
       "credential": "Credential",
       "integration": "Integration",
-      "sleep": "Sleep"
-    ,
+      "sleep": "Sleep",
       "workspace": "Workspace"
     },
     "outcomes": {
@@ -6076,7 +6077,7 @@
         "daily_limit_reset": "Daily limit reset used"
       }
     },
-    "resetAmount": "+{count} creations today",
+    "resetAmount": "+{count} creations for that day",
     "fields": {
       "content": "Content",
       "summary": "Summary",

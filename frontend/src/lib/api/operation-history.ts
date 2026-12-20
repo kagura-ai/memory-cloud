@@ -38,6 +38,8 @@ export interface HistoryPage {
   next_cursor: string | null;
   /** Effective retention of this workspace in days; older events are not returned. */
   retention_days: number;
+  /** #3260: true where the deployment offers daily limit resets; absent otherwise. */
+  offers_daily_limit_resets?: boolean;
 }
 
 export function getOperationHistory(workspaceId: string, params: URLSearchParams, signal: AbortSignal) {
