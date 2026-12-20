@@ -218,7 +218,6 @@ export function SleepJobsSection({
               contextId={contextId}
               config={config}
               lane={lane}
-              openQuestions={questionsOn ? (questions.data?.length ?? 0) : 0}
               onChanged={reloadAfterLaneChange}
             />
             {questionsOn && (

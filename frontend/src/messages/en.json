@@ -6354,7 +6354,7 @@
       "caps": "The lane returns up to {rows, plural, one {# row} other {# rows}} per recall.",
       "capsChars": "At most {chars, number} characters of memory text.",
       "noCharsCap": "No character limit.",
-      "counts": "Picked by Sleep: {picked} · Confirmed: {confirmed}",
+      "counts": "Picked by Sleep: {picked} · Confirmed: {confirmed} · Open questions: {asked}",
       "truncated": "Only the first {count} of each are shown.",
       "emptyTitle": "No picks yet",
       "empty": "Memories Sleep picks for the lane, and the ones you confirm, are listed here after a Sleep run."
@@ -6393,8 +6393,10 @@
       "title": "Revert Sleep's picks?",
       "body": "Every memory Sleep picked in this context gets its previous type back, and Sleep's open questions here are withdrawn. Answers you gave here and memories you retyped yourself keep their type.",
       "includeRelayed": "Also take back the yes answers a client relayed ({count})",
+      "includeRelayedUncounted": "Also take back the yes answers a client relayed (not all are listed here)",
       "confirm": "Revert",
-      "done": "{reverted, plural, =0 {No memory needed a change.} one {# memory got its previous type back.} other {# memories got their previous type back.}}",
+      "done": "{reverted, plural, =0 {No memory type was changed.} one {# memory got its previous type back.} other {# memories got their previous type back.}}",
+      "withdrawn": "The open questions were withdrawn.",
       "kept": "{kept, plural, one {# relayed answer was kept.} other {# relayed answers were kept.}}",
       "busy": "Sleep is working on this context. Try again shortly.",
       "failed": "The picks could not be reverted."

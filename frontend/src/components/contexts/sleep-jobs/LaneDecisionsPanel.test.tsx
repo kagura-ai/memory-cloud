@@ -4,9 +4,12 @@
  *
  * Picked rows show the reason and the old type; confirmed rows the channel
  * and whether the answer is firm or relayed. "Revert all" asks first; the
- * relayed answers are taken back only when ticked (the box is offered only
- * when there are some). After a revert the lists are read again; a 409 (a
- * Sleep run holds the context) changes nothing.
+ * relayed answers are taken back only when ticked (the box is offered when
+ * the listed rows hold some, or when the confirmed rows are cut, since the
+ * unlisted ones may). The open questions it withdraws are the ledger's
+ * asked rows, counted whether or not the questions job runs. After a revert
+ * the lists are read again; a 409 (a Sleep run holds the context) changes
+ * nothing.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -89,6 +92,19 @@ const CONFIG = {
 
 const onChanged = vi.fn();
 
+const ASKED = row({ memory_id: "m-5", state: "asked", prior_type: null });
+
+/** Lane lists; nothing cut unless `more` says so. */
+function lists(over: Partial<LaneLists> = {}): LaneLists {
+  return {
+    picked: [],
+    confirmed: [],
+    asked: [],
+    more: { picked: false, confirmed: false, asked: false },
+    ...over,
+  };
+}
+
 function lane(
   data: LaneLists | null,
   error: unknown = null,
@@ -96,17 +112,13 @@ function lane(
   return { data, error, loading: false, reload: vi.fn() };
 }
 
-function renderWith(
-  data: LaneLists | null,
-  options: { openQuestions?: number; error?: unknown } = {},
-) {
+function renderWith(data: LaneLists | null, options: { error?: unknown } = {}) {
   const list = lane(data, options.error ?? null);
   render(
     <LaneDecisionsPanel
       contextId="ctx-1"
       config={CONFIG}
       lane={list}
-      openQuestions={options.openQuestions ?? 0}
       onChanged={onChanged}
     />,
   );
@@ -127,14 +139,16 @@ afterEach(() => cleanup());
 
 describe("lists", () => {
   it("shows the caps and the counts", () => {
-    renderWith({ picked: PICKED, confirmed: [FIRM], truncated: false });
+    renderWith(lists({ picked: PICKED, confirmed: [FIRM] }));
     expect(screen.getByText(/lane\.caps\(rows=2\)/)).toBeTruthy();
     expect(screen.getByText(/lane\.capsChars\(chars=4000\)/)).toBeTruthy();
-    expect(screen.getByText("lane.counts(picked=2,confirmed=1)")).toBeTruthy();
+    expect(
+      screen.getByText("lane.counts(picked=2,confirmed=1,asked=0)"),
+    ).toBeTruthy();
   });
 
   it("picked rows show the reason, the old type and the date", () => {
-    renderWith({ picked: PICKED, confirmed: [], truncated: false });
+    renderWith(lists({ picked: PICKED, confirmed: [] }));
     expect(screen.getByText("m-1")).toBeTruthy();
     expect(screen.getByText("reasons.preference")).toBeTruthy();
     expect(screen.getByText(/picked\.was\(type=event\)/)).toBeTruthy();
@@ -144,7 +158,7 @@ describe("lists", () => {
   });
 
   it("confirmed rows show the channel and firm or relayed", () => {
-    renderWith({ picked: [], confirmed: [FIRM, RELAYED], truncated: false });
+    renderWith(lists({ picked: [], confirmed: [FIRM, RELAYED] }));
     expect(screen.getByText("via.web")).toBeTruthy();
     expect(screen.getByText("confirmed.firm")).toBeTruthy();
     expect(screen.getByText("via.mcp")).toBeTruthy();
@@ -152,12 +166,21 @@ describe("lists", () => {
   });
 
   it("says when the lists are cut", () => {
-    renderWith({ picked: PICKED, confirmed: [], truncated: true });
+    renderWith(
+      lists({
+        picked: PICKED,
+        more: { picked: true, confirmed: false, asked: false },
+      }),
+    );
     expect(screen.getByText("lane.truncated(count=200)")).toBeTruthy();
+    // A cut list's count says there are more.
+    expect(
+      screen.getByText("lane.counts(picked=2+,confirmed=0,asked=0)"),
+    ).toBeTruthy();
   });
 
   it("shows an empty state", () => {
-    renderWith({ picked: [], confirmed: [], truncated: false });
+    renderWith(lists());
     expect(screen.getByText("lane.emptyTitle")).toBeTruthy();
     expect(revertButton().hasAttribute("disabled")).toBe(true);
   });
@@ -177,13 +200,13 @@ describe("lists", () => {
 });
 
 describe("revert all", () => {
-  async function confirmRevert(tickRelayed = false) {
+  async function confirmRevert(tickRelayed = false, box?: string) {
     fireEvent.click(revertButton());
     await screen.findByText("revert.title");
-    if (tickRelayed)
+    if (tickRelayed || box)
       fireEvent.click(
         screen.getByRole("checkbox", {
-          name: "revert.includeRelayed(count=1)",
+          name: box ?? "revert.includeRelayed(count=1)",
         }),
       );
     fireEvent.click(screen.getByRole("button", { name: "revert.confirm" }));
@@ -191,7 +214,7 @@ describe("revert all", () => {
   }
 
   it("asks first and sends include_relayed false by default", async () => {
-    renderWith({ picked: PICKED, confirmed: [RELAYED], truncated: false });
+    renderWith(lists({ picked: PICKED, confirmed: [RELAYED] }));
     await confirmRevert();
     expect(mockRevert).toHaveBeenCalledWith("ctx-1", false);
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
@@ -202,7 +225,7 @@ describe("revert all", () => {
 
   it("sends include_relayed true when ticked and reports what was kept", async () => {
     mockRevert.mockResolvedValue({ reverted: 3, kept: 1 });
-    renderWith({ picked: PICKED, confirmed: [RELAYED], truncated: false });
+    renderWith(lists({ picked: PICKED, confirmed: [RELAYED] }));
     await confirmRevert(true);
     expect(mockRevert).toHaveBeenCalledWith("ctx-1", true);
     await waitFor(() =>
@@ -215,27 +238,62 @@ describe("revert all", () => {
   });
 
   it("offers no relayed box without a relayed row", async () => {
-    renderWith({ picked: PICKED, confirmed: [FIRM], truncated: false });
+    renderWith(lists({ picked: PICKED, confirmed: [FIRM] }));
     fireEvent.click(revertButton());
     await screen.findByText("revert.title");
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
-  it("is enabled for open questions alone", () => {
+  it("is enabled for open questions alone, and counts them", () => {
+    renderWith(lists({ confirmed: [FIRM], asked: [ASKED] }));
+    expect(revertButton().hasAttribute("disabled")).toBe(false);
+    expect(
+      screen.getByText("lane.counts(picked=0,confirmed=1,asked=1)"),
+    ).toBeTruthy();
+  });
+
+  it("a revert that only withdrew questions says so, not that nothing changed", async () => {
+    mockRevert.mockResolvedValue({ reverted: 0, kept: 0 });
+    renderWith(lists({ asked: [ASKED] }));
+    await confirmRevert();
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          description: "revert.done(reverted=0) revert.withdrawn",
+        }),
+      ),
+    );
+  });
+
+  it("offers the relayed box when the confirmed rows are cut, without a count", async () => {
     renderWith(
-      { picked: [], confirmed: [FIRM], truncated: false },
-      { openQuestions: 2 },
+      lists({
+        picked: PICKED,
+        confirmed: [FIRM],
+        more: { picked: false, confirmed: true, asked: false },
+      }),
+    );
+    await confirmRevert(false, "revert.includeRelayedUncounted");
+    expect(mockRevert).toHaveBeenCalledWith("ctx-1", true);
+  });
+
+  it("is enabled when the confirmed rows are cut, as unlisted relayed ones may exist", () => {
+    renderWith(
+      lists({
+        confirmed: [FIRM],
+        more: { picked: false, confirmed: true, asked: false },
+      }),
     );
     expect(revertButton().hasAttribute("disabled")).toBe(false);
   });
 
   it("is disabled when only firm answers remain", () => {
-    renderWith({ picked: [], confirmed: [FIRM], truncated: false });
+    renderWith(lists({ picked: [], confirmed: [FIRM] }));
     expect(revertButton().hasAttribute("disabled")).toBe(true);
   });
 
   it("after a confirmed revert the focus lands on the lane heading", async () => {
-    renderWith({ picked: PICKED, confirmed: [RELAYED], truncated: false });
+    renderWith(lists({ picked: PICKED, confirmed: [RELAYED] }));
     revertButton().focus();
     await confirmRevert(true);
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
@@ -247,7 +305,7 @@ describe("revert all", () => {
   });
 
   it("a cancelled dialog gives the focus back to Revert all", async () => {
-    renderWith({ picked: PICKED, confirmed: [], truncated: false });
+    renderWith(lists({ picked: PICKED, confirmed: [] }));
     revertButton().focus();
     fireEvent.click(revertButton());
     await screen.findByText("revert.title");
@@ -260,7 +318,7 @@ describe("revert all", () => {
     mockRevert.mockRejectedValue(
       Object.assign(new Error("busy"), { status: 409 }),
     );
-    renderWith({ picked: PICKED, confirmed: [], truncated: false });
+    renderWith(lists({ picked: PICKED, confirmed: [] }));
     await confirmRevert();
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith({ description: "revert.busy" }),
@@ -272,7 +330,7 @@ describe("revert all", () => {
     mockRevert.mockRejectedValue(
       Object.assign(new Error("Forbidden"), { status: 403 }),
     );
-    renderWith({ picked: PICKED, confirmed: [], truncated: false });
+    renderWith(lists({ picked: PICKED, confirmed: [] }));
     await confirmRevert();
     await waitFor(() =>
       expect(mockToast).toHaveBeenCalledWith(

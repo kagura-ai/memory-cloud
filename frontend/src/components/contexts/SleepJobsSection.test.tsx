@@ -363,17 +363,14 @@ describe("job controls", () => {
 });
 
 describe("lists", () => {
-  it("reads the picked and confirmed rows on mount", async () => {
+  it("reads the picked, confirmed and asked rows on mount", async () => {
     renderWith({});
-    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(2));
-    expect(mockListDecisions).toHaveBeenCalledWith("ctx-1", {
-      state: "picked",
-      limit: 200,
-    });
-    expect(mockListDecisions).toHaveBeenCalledWith("ctx-1", {
-      state: "confirmed",
-      limit: 200,
-    });
+    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(3));
+    for (const state of ["picked", "confirmed", "asked"])
+      expect(mockListDecisions).toHaveBeenCalledWith("ctx-1", {
+        state,
+        limit: 200,
+      });
     expect(await screen.findByText("lane.emptyTitle")).toBeTruthy();
   });
 
@@ -398,9 +395,25 @@ describe("lists", () => {
         sleep_topic_bundles: "off",
       },
     });
-    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(3));
     expect(mockListQuestions).not.toHaveBeenCalled();
     expect(screen.queryByText("ask.title")).toBeNull();
+  });
+
+  it("Revert all can withdraw questions left while the questions job is off", async () => {
+    mockListDecisions.mockImplementation(
+      async (_ctx: string, { state }: { state: string }) => ({
+        decisions:
+          state === "asked"
+            ? [{ decision_id: "d-a", memory_id: "m-a", state: "asked" }]
+            : [],
+        next_cursor: null,
+      }),
+    );
+    renderWith({});
+    const button = screen.getByRole("button", { name: "revert.button" });
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+    expect(mockListQuestions).not.toHaveBeenCalled();
   });
 
   it("reads and lists the questions while the job runs", async () => {
@@ -426,12 +439,6 @@ describe("lists", () => {
     });
     expect(await screen.findByText("Lives in Kyoto")).toBeTruthy();
     expect(mockListQuestions).toHaveBeenCalledWith("ctx-1");
-    // An open question alone lets "Revert all" withdraw it.
-    expect(
-      screen
-        .getByRole("button", { name: "revert.button" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
   });
 
   it("reads the lists again after a save", async () => {
@@ -446,14 +453,14 @@ describe("lists", () => {
     const { rerender } = render(
       <SleepJobsSection {...props} config={STORED} />,
     );
-    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(3));
     rerender(
       <SleepJobsSection
         {...props}
         config={{ ...STORED, updated_at: "2026-01-02T00:00:00Z" }}
       />,
     );
-    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(6));
   });
 });
 
@@ -502,7 +509,7 @@ describe("refresh after a revert or an answer", () => {
     renderWith(ASKING);
     await screen.findByText("Lives in Kyoto");
     await waitFor(() => expect(mockListBundles).toHaveBeenCalledTimes(1));
-    expect(mockListDecisions).toHaveBeenCalledTimes(2);
+    expect(mockListDecisions).toHaveBeenCalledTimes(3);
 
     fireEvent.click(
       screen.getByRole("button", { name: "ask.yesFor(about=Lives in Kyoto)" }),
@@ -513,7 +520,7 @@ describe("refresh after a revert or an answer", () => {
     );
     expect(mockAnswer).toHaveBeenCalledWith("ctx-1", "m-q", "yes");
     expect(mockListQuestions).toHaveBeenCalledTimes(2);
-    expect(mockListDecisions).toHaveBeenCalledTimes(4);
+    expect(mockListDecisions).toHaveBeenCalledTimes(6);
     await waitFor(() => expect(mockListBundles).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("ask.emptyTitle")).toBeTruthy();
   });
@@ -531,7 +538,9 @@ describe("refresh after a revert or an answer", () => {
             ? []
             : state === "picked"
               ? [pick("m-picked", "picked")]
-              : [pick("m-relayed", "confirmed", "mcp")],
+              : state === "confirmed"
+                ? [pick("m-relayed", "confirmed", "mcp")]
+                : [pick("m-q", "asked")],
           next_cursor: null,
         }),
       );
@@ -559,7 +568,7 @@ describe("refresh after a revert or an answer", () => {
 
       await waitFor(() => expect(screen.queryByText("m-picked")).toBeNull());
       expect(mockRevert).toHaveBeenCalledWith("ctx-1", tick);
-      expect(mockListDecisions).toHaveBeenCalledTimes(4);
+      expect(mockListDecisions).toHaveBeenCalledTimes(6);
       expect(mockListQuestions).toHaveBeenCalledTimes(2);
       await waitFor(() =>
         expect(screen.queryByText("Lives in Kyoto")).toBeNull(),

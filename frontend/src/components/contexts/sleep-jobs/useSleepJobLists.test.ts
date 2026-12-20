@@ -4,9 +4,13 @@
  * Read on mount and when `reloadKey` changes, and on `reload()`. A response
  * lands only if no newer request superseded it, so a late answer to an older
  * read never replaces a fresher list. A failed read keeps the last list.
+ *
+ * useLaneLists reads the ledger's picked, confirmed and asked rows (the open
+ * questions a revert withdraws, whether or not the questions job runs) and
+ * says, per state, whether more rows exist than it lists.
  */
 
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 
 vi.mock("@/lib/api/sleepJobs", () => ({
@@ -14,7 +18,8 @@ vi.mock("@/lib/api/sleepJobs", () => ({
   listLaneQuestions: vi.fn(),
 }));
 
-import { useSleepList } from "./useSleepJobLists";
+import { listLaneDecisions, type LaneDecision } from "@/lib/api/sleepJobs";
+import { useLaneLists, useSleepList } from "./useSleepJobLists";
 
 /** A fetcher whose calls resolve or fail when the test says so. */
 function deferredFetcher() {
@@ -133,5 +138,40 @@ describe("useSleepList", () => {
     expect(result.current.loading).toBe(false);
     await act(async () => result.current.reload());
     expect(result.current.data).toBeNull();
+  });
+});
+
+describe("useLaneLists", () => {
+  const mockList = vi.mocked(listLaneDecisions);
+  const rowOf = (state: string) =>
+    ({
+      decision_id: `d-${state}`,
+      memory_id: `m-${state}`,
+      state,
+    }) as unknown as LaneDecision;
+
+  beforeEach(() => mockList.mockReset());
+
+  it("reads the picked, confirmed and asked rows, and which are cut", async () => {
+    mockList.mockImplementation(async (_ctx, options) => ({
+      decisions: [rowOf(options?.state ?? "")],
+      next_cursor: options?.state === "confirmed" ? "c2" : null,
+    }));
+    const { result } = renderHook(() => useLaneLists("ctx-1", true, "k1"));
+    await waitFor(() => expect(result.current.data).not.toBeNull());
+    for (const state of ["picked", "confirmed", "asked"])
+      expect(mockList).toHaveBeenCalledWith("ctx-1", { state, limit: 200 });
+    expect(result.current.data).toEqual({
+      picked: [rowOf("picked")],
+      confirmed: [rowOf("confirmed")],
+      asked: [rowOf("asked")],
+      more: { picked: false, confirmed: true, asked: false },
+    });
+  });
+
+  it("reads nothing while disabled", async () => {
+    renderHook(() => useLaneLists("ctx-1", false, "k1"));
+    await act(async () => {});
+    expect(mockList).not.toHaveBeenCalled();
   });
 });

@@ -2,7 +2,7 @@
 
 /**
  * Lists of the experimental Sleep jobs (#3245): the lane picker's ledger
- * (picked and confirmed rows) and Sleep's open questions.
+ * (picked, confirmed and asked rows) and Sleep's open questions.
  *
  * Each list is read on mount and again when `reloadKey` changes (the
  * config's `updated_at`, so a save re-reads them), and on demand after a
@@ -77,28 +77,37 @@ export function useSleepList<T>(
 export interface LaneLists {
   picked: LaneDecision[];
   confirmed: LaneDecision[];
-  /** More rows exist than the card lists. */
-  truncated: boolean;
+  /**
+   * Open questions in the ledger (state `asked`): what a revert withdraws.
+   * Read whatever the questions job's state, since rows a run left stay
+   * open while the job is blocked or switched off.
+   */
+  asked: LaneDecision[];
+  /** Per state: more rows exist than the card lists. */
+  more: { picked: boolean; confirmed: boolean; asked: boolean };
 }
 
-/** The ledger rows the card lists: picked and confirmed. */
+/** The ledger rows the card lists or counts: picked, confirmed and asked. */
 export function useLaneLists(
   contextId: string,
   enabled: boolean,
   reloadKey: string,
 ): SleepList<LaneLists> {
   const fetcher = useCallback(async (): Promise<LaneLists> => {
-    const [picked, confirmed] = await Promise.all([
-      listLaneDecisions(contextId, { state: "picked", limit: LANE_LIST_LIMIT }),
-      listLaneDecisions(contextId, {
-        state: "confirmed",
-        limit: LANE_LIST_LIMIT,
-      }),
-    ]);
+    const [picked, confirmed, asked] = await Promise.all(
+      (["picked", "confirmed", "asked"] as const).map((state) =>
+        listLaneDecisions(contextId, { state, limit: LANE_LIST_LIMIT }),
+      ),
+    );
     return {
       picked: picked.decisions,
       confirmed: confirmed.decisions,
-      truncated: picked.next_cursor !== null || confirmed.next_cursor !== null,
+      asked: asked.decisions,
+      more: {
+        picked: picked.next_cursor !== null,
+        confirmed: confirmed.next_cursor !== null,
+        asked: asked.next_cursor !== null,
+      },
     };
   }, [contextId]);
   return useSleepList(enabled ? fetcher : null, reloadKey);

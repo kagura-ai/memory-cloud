@@ -6354,7 +6354,7 @@
       "caps": "レーンは 1 回の recall で最大 {rows} 件を返します。",
       "capsChars": "メモリ本文は最大 {chars, number} 文字です。",
       "noCharsCap": "文字数の上限はありません。",
-      "counts": "Sleep が選定: {picked} 件 · 確認済み: {confirmed} 件",
+      "counts": "Sleep が選定: {picked} 件 · 確認済み: {confirmed} 件 · 未回答の質問: {asked} 件",
       "truncated": "それぞれ先頭の {count} 件だけを表示しています。",
       "emptyTitle": "選定はまだありません",
       "empty": "Sleep がレーンに選んだメモリと、あなたが確認したメモリは、Sleep の実行後にここに表示されます。"
@@ -6393,8 +6393,10 @@
       "title": "Sleep の選定を元に戻しますか?",
       "body": "このコンテキストで Sleep が選んだメモリはすべて元の type に戻り、未回答の質問は取り下げられます。この画面で回答したメモリと、自分で type を変えたメモリはそのままです。",
       "includeRelayed": "クライアント経由の「はい」({count} 件)も取り消す",
+      "includeRelayedUncounted": "クライアント経由の「はい」も取り消す(ここにはすべては表示されていません)",
       "confirm": "元に戻す",
-      "done": "{reverted, plural, =0 {変更が必要なメモリはありませんでした。} other {# 件のメモリを元の type に戻しました。}}",
+      "done": "{reverted, plural, =0 {type が変わったメモリはありません。} other {# 件のメモリを元の type に戻しました。}}",
+      "withdrawn": "未回答の質問を取り下げました。",
       "kept": "クライアント経由の回答 {kept} 件はそのままです。",
       "busy": "Sleep がこのコンテキストを処理中です。少し待ってからもう一度お試しください。",
       "failed": "選定を元に戻せませんでした。"

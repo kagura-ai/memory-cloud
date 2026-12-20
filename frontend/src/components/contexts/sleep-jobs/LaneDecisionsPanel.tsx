@@ -7,9 +7,12 @@
  *
  * The ledger carries no memory text, so rows show the memory id. A revert
  * takes back every pick at once (the route has no per-row form) and
- * withdraws the open questions; a yes a client relayed is taken back only
- * when the person ticks it, and a firm yes (given here, or the person's own
- * edit) is never touched.
+ * withdraws the open questions (the ledger's asked rows, whether or not the
+ * questions job runs); a yes a client relayed is taken back only when the
+ * person ticks it, and a firm yes (given here, or the person's own edit) is
+ * never touched. A list cut at the page limit counts as "N+", and a cut
+ * confirmed list offers the relayed box without a count, since unlisted
+ * rows may be relayed.
  */
 
 import { useRef, useState } from "react";
@@ -64,8 +67,6 @@ interface LaneDecisionsPanelProps {
   /** The STORED config (the caps). */
   config: ContextSearchConfig;
   lane: SleepList<LaneLists>;
-  /** Open questions a revert would withdraw. */
-  openQuestions: number;
   /** Re-read the ledger and the questions. */
   onChanged: () => Promise<void>;
 }
@@ -74,7 +75,6 @@ export function LaneDecisionsPanel({
   contextId,
   config,
   lane,
-  openQuestions,
   onChanged,
 }: LaneDecisionsPanelProps) {
   const t = useTranslations("sleepJobs");
@@ -95,8 +95,20 @@ export function LaneDecisionsPanel({
 
   const picked = lane.data?.picked ?? [];
   const confirmed = lane.data?.confirmed ?? [];
+  const asked = lane.data?.asked ?? [];
+  const more = lane.data?.more;
   const relayed = confirmed.filter(isRelayed);
-  const canRevert = picked.length + relayed.length + openQuestions > 0;
+  // Unlisted confirmed rows may be relayed: the box is offered then too.
+  const offerRelayed = relayed.length > 0 || more?.confirmed === true;
+  const canRevert =
+    picked.length > 0 ||
+    asked.length > 0 ||
+    more?.picked === true ||
+    more?.asked === true ||
+    offerRelayed;
+  /** A count, with "+" when the list is cut. */
+  const count = (rows: unknown[], cut: boolean | undefined) =>
+    cut ? `${rows.length}+` : rows.length;
 
   const openDialog = () => {
     setIncludeRelayed(false);
@@ -110,16 +122,14 @@ export function LaneDecisionsPanel({
     try {
       const result = await revertLaneDecisions(
         contextId,
-        includeRelayed && relayed.length > 0,
+        includeRelayed && offerRelayed,
       );
-      const done = t("revert.done", { reverted: result.reverted });
-      toast({
-        title: tCommon("success"),
-        description:
-          result.kept > 0
-            ? `${done} ${t("revert.kept", { kept: result.kept })}`
-            : done,
-      });
+      // The route does not count the withdrawn questions; the ledger listed
+      // some, and a revert withdraws every one.
+      const parts = [t("revert.done", { reverted: result.reverted })];
+      if (asked.length > 0) parts.push(t("revert.withdrawn"));
+      if (result.kept > 0) parts.push(t("revert.kept", { kept: result.kept }));
+      toast({ title: tCommon("success"), description: parts.join(" ") });
       await onChanged();
     } catch (err: unknown) {
       if (errorStatus(err) === 409) {
@@ -211,11 +221,12 @@ export function LaneDecisionsPanel({
           )}
           <p className="text-sm">
             {t("lane.counts", {
-              picked: picked.length,
-              confirmed: confirmed.length,
+              picked: count(picked, more?.picked),
+              confirmed: count(confirmed, more?.confirmed),
+              asked: count(asked, more?.asked),
             })}
           </p>
-          {lane.data.truncated && (
+          {(more?.picked || more?.confirmed || more?.asked) && (
             <p className="text-xs text-muted-foreground">
               {t("lane.truncated", { count: LANE_LIST_LIMIT })}
             </p>
@@ -286,7 +297,7 @@ export function LaneDecisionsPanel({
             <AlertDialogTitle>{t("revert.title")}</AlertDialogTitle>
             <AlertDialogDescription>{t("revert.body")}</AlertDialogDescription>
           </AlertDialogHeader>
-          {relayed.length > 0 && (
+          {offerRelayed && (
             <div className="flex items-start gap-3">
               <Checkbox
                 id="sleep-revert-relayed"
@@ -297,7 +308,9 @@ export function LaneDecisionsPanel({
                 }
               />
               <Label htmlFor="sleep-revert-relayed" className="font-normal">
-                {t("revert.includeRelayed", { count: relayed.length })}
+                {more?.confirmed
+                  ? t("revert.includeRelayedUncounted")
+                  : t("revert.includeRelayed", { count: relayed.length })}
               </Label>
             </div>
           )}
