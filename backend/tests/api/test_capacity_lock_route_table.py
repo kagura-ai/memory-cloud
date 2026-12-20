@@ -271,6 +271,10 @@ ROUTES: dict[tuple[str, str], str] = {
     # #3245: the lane picker's ledger (no memory text) and its revert (a write)
     ("GET", "/api/v1/contexts/{context_id}/lane-decisions"): ALLOWED,
     ("POST", "/api/v1/contexts/{context_id}/lane-decisions/revert"): BLOCKED,
+    # #3245: Sleep's questions show memory text; an answer retypes a memory
+    # (the MCP twin lane_questions is in CAPACITY_LOCK_BLOCKED_TOOLS)
+    ("GET", "/api/v1/contexts/{context_id}/lane-questions"): BLOCKED,
+    ("POST", "/api/v1/contexts/{context_id}/lane-questions/answers"): BLOCKED,
     # analyses — derive from memory content; cancelling only stops work
     ("POST", "/api/v1/contexts/{context_id}/analyses"): BLOCKED,
     ("POST", "/api/v1/contexts/{context_id}/analyses/preview"): BLOCKED,

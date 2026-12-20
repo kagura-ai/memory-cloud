@@ -904,3 +904,140 @@ async def test_get_context_info_counts_open_questions_for_the_own_credential(
         assert stats["questions_open"] == 2
     else:
         assert "questions_open" not in stats
+
+
+# ------------------------------------------------------------ REST twins
+
+
+async def _http(world: TurnWorld, principal: dict, method: str, path: str, **kw: Any):
+    from unittest.mock import AsyncMock, patch
+
+    import httpx
+
+    import api.routes.context_lane as lane_routes
+    from api.main import app
+    from db.base import get_db as orig_get_db
+
+    async def _db():
+        async with world.maker() as db:
+            try:
+                yield db
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
+
+    for fn in {orig_get_db, lane_routes.get_db}:
+        app.dependency_overrides[fn] = _db
+    try:
+        with patch("auth.dependencies.get_current_user", AsyncMock(return_value=principal)):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://t"
+            ) as client:
+                return await client.request(method, path, **kw)
+    finally:
+        app.dependency_overrides.clear()
+
+
+def _browser(user_id: str) -> dict:
+    return {"user_id": user_id, "sub": user_id, "email": f"{user_id}@x.example", "role": "user"}
+
+
+async def test_rest_lists_and_a_browser_answer_is_firm(world: TurnWorld) -> None:
+    owner, _ws, ctx = await _setup(world)
+    yes = await _asked(world, ctx, "The user may be vegetarian")
+    no = await _asked(world, ctx, "The user may cycle")
+    base = f"/api/v1/contexts/{ctx}/lane-questions"
+    r = await _http(world, _browser(owner), "GET", base)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["count"] == 2 and {q["memory_id"] for q in body["questions"]} == {
+        str(yes),
+        str(no),
+    }
+    assert set(body["questions"][0]) == {"memory_id", "question", "about", "asked_at", "expires_at"}
+
+    payload = {
+        "answers": [
+            {"memory_id": str(yes), "answer": "yes"},
+            {"memory_id": str(no), "answer": "no"},
+        ]
+    }
+    # Without confirmed_by_user nothing is recorded.
+    r = await _http(world, _browser(owner), "POST", f"{base}/answers", json=payload)
+    assert r.status_code == 200, r.text
+    assert {a["status"] for a in r.json()["answered"]} == {"unconfirmed"}
+    with _vector_store():
+        r = await _http(
+            world,
+            _browser(owner),
+            "POST",
+            f"{base}/answers",
+            json={**payload, "confirmed_by_user": True},
+        )
+    assert r.status_code == 200, r.text
+    assert {a["memory_id"]: a["status"] for a in r.json()["answered"]} == {
+        str(yes): "recorded",
+        str(no): "recorded",
+    }
+    decision = await _decision(world, yes)
+    assert (decision.state, decision.answered_via, decision.answered_client) == (
+        "confirmed",
+        "web",
+        "web",
+    )
+    assert (await _decision(world, no)).state == "declined"
+    assert (await _http(world, _browser(owner), "GET", base)).json()["count"] == 0
+
+
+async def test_rest_an_api_key_answer_is_relayed(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    principal = {"user_id": owner, "role": "user", "api_key_workspace_id": None}
+    with _vector_store():
+        r = await _http(
+            world,
+            principal,
+            "POST",
+            f"/api/v1/contexts/{ctx}/lane-questions/answers",
+            json={"answers": [{"memory_id": str(mem), "answer": "yes"}], "confirmed_by_user": True},
+        )
+    assert r.status_code == 200, r.text
+    decision = await _decision(world, mem)
+    assert (decision.answered_via, decision.answered_client) == ("rest", "api_key")
+    assert ws
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+async def test_rest_question_routes_need_the_persons_own_credential(
+    world: TurnWorld, method: str
+) -> None:
+    from unittest.mock import patch
+
+    from services.sleep_jobs_policy import OWN_CREDENTIAL_MESSAGE
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    path = f"/api/v1/contexts/{ctx}/lane-questions" + ("/answers" if method == "POST" else "")
+    kw: dict[str, Any] = {}
+    if method == "POST":
+        kw["json"] = {
+            "answers": [{"memory_id": str(mem), "answer": "yes"}],
+            "confirmed_by_user": True,
+        }
+    with patch("services.sleep_jobs_policy.own_credential", return_value=False):
+        r = await _http(world, _browser(owner), method, path, **kw)
+    assert r.status_code == 403, r.text
+    assert r.json()["message"] == OWN_CREDENTIAL_MESSAGE
+    assert (await _decision(world, mem)).state == "asked"
+
+
+async def test_rest_another_member_sees_and_answers_nothing(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    member = await world.user("laneq-member")
+    await world.member(ws, member, role="admin")
+    r = await _http(world, _browser(member), "GET", f"/api/v1/contexts/{ctx}/lane-questions")
+    assert r.status_code in (403, 404) or r.json()["count"] == 0
+    assert owner
+    assert (await _decision(world, mem)).state == "asked"
