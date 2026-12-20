@@ -256,8 +256,9 @@ class DailyLimitResets(TZAwareBaseModel):
     expires_at: datetime = Field(
         ...,
         description=(
-            "When the resets can no longer be used (UTC): the configured number "
-            "of days after the workspace owner's account was created"
+            "The last second in which the resets can be used (UTC): 23:59:59 of "
+            "the UTC day on which the configured number of days after the "
+            "workspace owner's account was created end"
         ),
     )
     extra_today: int = Field(

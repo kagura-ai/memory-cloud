@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from typing import get_type_hints
 from uuid import UUID
 
@@ -231,19 +231,20 @@ async def test_the_count_goes_down_then_none_are_left(
 
 
 @pytest.mark.parametrize(
-    ("age", "usable"),
-    [(timedelta(days=7) - timedelta(minutes=1), True), (timedelta(days=7), False)],
-    ids=["one-minute-before-the-end", "exactly-7-days"],
+    ("before_today", "usable"),
+    [(timedelta(days=7), True), (timedelta(days=7, microseconds=1), False)],
+    ids=["the-last-day-is-today", "the-last-day-was-yesterday"],
 )
-async def test_the_window_ends_the_configured_days_after_the_owner_registered(
-    db_session, world, counter, resets_on, monkeypatch, age, usable
+async def test_the_window_ends_with_the_utc_day_the_configured_days_end_on(
+    db_session, world, counter, resets_on, monkeypatch, before_today, usable
 ) -> None:
-    """The owner's ``users.created_at`` decides; the workspace was created
-    just now in both cases."""
+    """The owner's ``users.created_at`` decides, to the end of the UTC day on
+    which the 7 days after it end; the workspace was created just now in both
+    cases."""
     now = utcnow()
     monkeypatch.setattr(daily_limit_reset, "utcnow", lambda: now)
     owner = await _user(db_session, world.owner)
-    owner.created_at = now - age
+    owner.created_at = datetime.combine(now.date(), time()) - before_today
     row = await _row(db_session, world.ws)
     row.created_at = now
     await db_session.commit()
@@ -253,8 +254,11 @@ async def test_the_window_ends_the_configured_days_after_the_owner_registered(
     else:
         refused = await _refused(db_session, world, world.owner)
         assert refused.details["reason"] == "window_ended"
-        # UTC with a Z, as every other time the API answers.
-        assert refused.details["expires_at"].endswith("Z")
+        # UTC with a Z, as every other time the API answers: the last
+        # second of yesterday.
+        assert refused.details["expires_at"] == (
+            f"{(now.date() - timedelta(days=1)).isoformat()}T23:59:59Z"
+        )
 
 
 async def test_an_old_workspace_of_a_new_owner_is_inside_the_window(
@@ -425,7 +429,10 @@ async def test_after_an_ownership_transfer_the_workspace_follows_the_new_owner(
     # The day's extra stays; the readout shows the new owner's count and window.
     resets = (await _usage(db_session, world, world.member))["daily_limit_resets"]
     assert (resets["resets_left"], resets["extra_today"]) == (1, AMOUNT)
-    assert resets["expires_at"].startswith((registered + timedelta(days=7)).isoformat())
+    # The last second of the UTC day on which the new owner's 7 days end.
+    assert (
+        resets["expires_at"] == f"{(registered + timedelta(days=7)).date().isoformat()}T23:59:59Z"
+    )
 
     # The previous owner (now an admin) presses the button: the new owner's
     # last reset is spent, not the previous owner's.

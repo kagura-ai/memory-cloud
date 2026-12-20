@@ -4,8 +4,8 @@
 configured amount to the workspace's ``memories_per_day`` allowance for the
 current UTC day (``services.daily_limit_reset``). The reset is counted on the
 workspace OWNER's account, whoever presses the button, and the window is the
-owner's (the days after their account was created). It is the act of a
-person:
+owner's (the days after their account was created, to the end of the UTC
+day on which they end). It is the act of a person:
 
 * **session only** (``SessionUser``): API keys and OAuth tokens, agent-bound
   ones included, are refused with 403 like the other plan actions (the
@@ -62,8 +62,9 @@ class DailyLimitResetResult(TZAwareBaseModel):
     expires_at: datetime = Field(
         ...,
         description=(
-            "When the resets can no longer be used (UTC): the configured number "
-            "of days after the workspace owner's account was created"
+            "The last second in which the resets can be used (UTC): 23:59:59 of "
+            "the UTC day on which the configured number of days after the "
+            "workspace owner's account was created end"
         ),
     )
     memories_per_day: int = Field(

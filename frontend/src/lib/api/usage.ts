@@ -124,7 +124,7 @@ export interface DailyLimitResets {
   resets_total: number;
   /** Creations one reset adds to the current UTC day. */
   amount: number;
-  /** When the resets can no longer be used (UTC): days after the owner registered. */
+  /** The last second the resets can be used (UTC): 23:59:59 of the day the owner's window ends. */
   expires_at: string;
   /** Creations the resets used today in this workspace added to today's allowance. */
   extra_today: number;

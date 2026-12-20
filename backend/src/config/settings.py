@@ -3542,7 +3542,8 @@ class Settings(BaseSettings):
     # ``memories_per_day`` allowance by AMOUNT in a workspace on the PLANS
     # listed; the workspace OWNER's account may be counted at most COUNT uses
     # in total, across every workspace it owns or has owned, during the first
-    # DAYS days after that account was created.
+    # DAYS days after that account was created, to the end of the UTC day on
+    # which they end.
     # COUNT 0 (default): the feature is off. Ceilings: the day's extra
     # allowance is a 32-bit column that holds up to COUNT x AMOUNT (at most
     # 10**9 here), and the window end must stay a valid date (100 years).
@@ -3570,7 +3571,8 @@ class Settings(BaseSettings):
         le=36_500,
         description=(
             "Days after the workspace owner's registration (account creation) "
-            "during which the owner's daily limit resets can be used (#3260); "
+            "during which the owner's daily limit resets can be used, to the end "
+            "of the UTC day on which they end (#3260); "
             "required when DAILY_LIMIT_RESET_COUNT is above 0"
         ),
     )

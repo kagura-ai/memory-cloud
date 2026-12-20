@@ -6539,7 +6539,7 @@ creations. Off by default.
 | --- | --- | --- |
 | `DAILY_LIMIT_RESET_COUNT` | `0` | Resets an account gets in total, across every workspace it owns or has owned, at most 1000. `0` turns the feature off: no reply carries a new key, the write path reads nothing new, the web UI shows nothing. Negative or above 1000 refuses to boot. |
 | `DAILY_LIMIT_RESET_AMOUNT` | unset | Creations one reset adds to the current UTC day's allowance, 1 to 1,000,000. Required when the count is above 0 (refuses to boot otherwise). |
-| `DAILY_LIMIT_RESET_DAYS` | unset | Days after the workspace owner's registration (the account's creation) during which the owner's resets can be used, 1 to 36,500. Required when the count is above 0. |
+| `DAILY_LIMIT_RESET_DAYS` | unset | Days after the workspace owner's registration (the account's creation) during which the owner's resets can be used, to the end of the UTC day on which they end, 1 to 36,500. Required when the count is above 0. |
 | `DAILY_LIMIT_RESET_PLANS` | `free` | Comma-separated plan keys (`free`, `basic`, `pro`, `promax`) whose workspaces get resets. An unknown key refuses to boot. |
 
 Example (placeholder values: 3 resets of 20 creations per account, usable during the first 7
@@ -6579,7 +6579,10 @@ Rules the server keeps:
   `UPDATE` of the workspace row, then of the owner's `users` row, in one savepoint).
 - **Who gets them.** The resets belong to the workspace's owner (`owner_user_id`): one count
   per account across every workspace it owns or has owned, usable for `DAILY_LIMIT_RESET_DAYS`
-  days from the account's `created_at`, existing accounts included (one registered before the
+  days from the account's `created_at` and to the end of the UTC day on which they end (so the
+  window's end, `expires_at`, which every member of the workspace can read, is 23:59:59 UTC of a
+  day and does not tell the time of day the owner registered), existing accounts included (one
+  registered before the
   feature was turned on is inside or outside the window by its age). A use by a workspace admin
   is counted on the owner's account. Deleting a workspace and creating another, or creating a
   further workspace, starts no new window and no new count. The plan is checked per workspace at

@@ -118,8 +118,9 @@ class TestResetStatus:
         assert status is not None
         assert (status.total, status.used, status.left, status.amount) == (3, 0, 3, 20)
         assert status.window_open and status.available
-        # The owner's registration, not the workspace's creation.
-        assert status.expires_at == owner.registered_at + timedelta(days=7)
+        # The owner's registration, not the workspace's creation: the last
+        # second of the UTC day on which the 7 days end.
+        assert status.expires_at == datetime(2026, 9, 24, 23, 59, 59)
         assert (status.daily_limit, status.extra_today) == (50, 0)
 
     def test_a_plan_not_listed_has_none(self, resets_on) -> None:
@@ -138,11 +139,14 @@ class TestResetStatus:
         assert _status(ws) is None
         assert daily_limit_reset.memories_per_day_today(ws, TODAY) == 0  # type: ignore[arg-type]
 
-    def test_the_window_ends_at_exactly_the_configured_days_after_registration(
+    def test_the_window_ends_with_the_utc_day_on_which_the_configured_days_end(
         self, resets_on
     ) -> None:
-        inside = _owner(age=timedelta(days=7) - timedelta(microseconds=1))
-        edge = _owner(age=timedelta(days=7))
+        # NOW is 12:00: 7 days and 12 hours ago the 7 days end at today's
+        # start, so today is the window's last day; a microsecond earlier they
+        # ended yesterday.
+        inside = _owner(age=timedelta(days=7, hours=12))
+        edge = _owner(age=timedelta(days=7, hours=12, microseconds=1))
         # A workspace created just now does not reopen the owner's window.
         fresh = _workspace(created_at=NOW)
         open_status = _status(fresh, inside)
@@ -150,6 +154,35 @@ class TestResetStatus:
         assert open_status is not None and open_status.window_open and open_status.left == 3
         assert closed is not None and not closed.window_open and closed.left == 0
         assert not closed.available
+
+    def test_the_end_does_not_reveal_the_time_of_day_of_the_registration(self, resets_on) -> None:
+        """Every member reads ``expires_at``: owners registered at any time
+        of one UTC day share one end, the last second of a UTC day."""
+        day_start = datetime(2026, 9, 15)
+        ends = {
+            _status(_workspace(), _owner(age=NOW - (day_start + offset))).expires_at  # type: ignore[union-attr]
+            for offset in (
+                timedelta(0),
+                timedelta(hours=9, minutes=41, seconds=7, microseconds=123),
+                timedelta(days=1) - timedelta(microseconds=1),
+            )
+        }
+        assert ends == {datetime(2026, 9, 22, 23, 59, 59)}
+
+    def test_a_reset_shown_as_usable_is_usable_until_the_day_ends(self, resets_on) -> None:
+        """The check uses the shown end: still open in its last second."""
+        owner = daily_limit_reset.OwnerResets(
+            user_id="owner-1", registered_at=datetime(2026, 9, 11, 18, 30), used=0
+        )
+        last_second = daily_limit_reset.reset_status(  # type: ignore[arg-type]
+            _workspace(), owner, datetime(2026, 9, 18, 23, 59, 59, 999_999)
+        )
+        next_day = daily_limit_reset.reset_status(  # type: ignore[arg-type]
+            _workspace(), owner, datetime(2026, 9, 19)
+        )
+        assert last_second is not None and last_second.window_open and last_second.left == 3
+        assert last_second.expires_at == datetime(2026, 9, 18, 23, 59, 59)
+        assert next_day is not None and not next_day.window_open and next_day.left == 0
 
     def test_used_resets_count_down_and_never_below_zero(self, resets_on) -> None:
         for used, left in ((1, 2), (3, 0), (5, 0)):
@@ -176,7 +209,10 @@ class TestResetStatus:
         monkeypatch.setattr(settings, "daily_limit_reset_amount", 1_000_000)
         status = _status(_workspace())
         assert status is not None and status.window_open
-        assert status.expires_at == NOW - timedelta(days=1) + timedelta(days=36_500)
+        end_day = (NOW - timedelta(days=1) + timedelta(days=36_500)).date()
+        assert status.expires_at == datetime.combine(end_day, datetime.max.time()).replace(
+            microsecond=0
+        )
         details = await _details(_workspace(), used_today=50)
         assert details["resets_left"] == 3
 
@@ -185,7 +221,7 @@ class TestResetStatus:
         assert status is not None
         with pytest.raises(DailyLimitResetRefusedError) as caught:
             daily_limit_reset._refuse_unless_usable(status)
-        assert caught.value.details["expires_at"] == "2026-09-17T12:00:00Z"
+        assert caught.value.details["expires_at"] == "2026-09-17T23:59:59Z"
 
 
 class TestUsableAt:

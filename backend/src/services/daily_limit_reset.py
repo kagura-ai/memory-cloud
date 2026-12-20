@@ -5,7 +5,8 @@ A workspace may raise the current UTC day's ``memories_per_day`` allowance by
 OWNER (``Workspace.owner_user_id``): an account may use at most
 ``DAILY_LIMIT_RESET_COUNT`` of them in total, across every workspace it owns
 or has owned, during the first ``DAILY_LIMIT_RESET_DAYS`` days after the
-account was created (``users.created_at``), each in a workspace whose plan is
+account was created (``users.created_at``), to the end of the UTC day on
+which those days end (``window_end``), each in a workspace whose plan is
 one of ``DAILY_LIMIT_RESET_PLANS``. Deleting and re-creating a workspace, or
 creating another one, therefore starts no fresh window and no fresh count. A
 reset is used only by a person
@@ -55,7 +56,7 @@ Rules:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any, NoReturn
 from uuid import UUID
 
@@ -111,6 +112,16 @@ def memories_per_day_today(workspace: Workspace, today: date) -> int:
     return base + extra_today(workspace, today)
 
 
+def window_end(registered_at: datetime, days: int) -> datetime:
+    """The start of the UTC day after the one on which ``days`` days after
+    ``registered_at`` end: the resets are usable before it.
+
+    Members of the workspace read the end (``expires_at``), so it carries the
+    day of the owner's registration but not its time of day."""
+    last_day = (registered_at + timedelta(days=days)).date()
+    return datetime.combine(last_day + timedelta(days=1), time())
+
+
 @dataclass(frozen=True)
 class ResetStatus:
     """The resets of one workspace at one moment."""
@@ -119,7 +130,9 @@ class ResetStatus:
     used: int
     left: int
     amount: int
-    expires_at: datetime  # naive UTC: the end of the window
+    # Naive UTC: the last second of the window (``window_end`` minus one
+    # second), the end the readouts and the refusal name.
+    expires_at: datetime
     window_open: bool
     daily_limit: int  # today's allowance, resets used today included
     extra_today: int
@@ -181,7 +194,8 @@ def reset_status(
     is not found. The window and the count are the owner's
     (``owner.registered_at``, ``owner.used``). Past the window
     ``window_open`` is False and ``left`` is 0. A configured count below what
-    was already used reads 0 left, never negative.
+    was already used reads 0 left, never negative. The window is open before
+    ``window_end``, so through the whole second ``expires_at`` names.
     """
     if owner is None or not applies_to(workspace):
         return None
@@ -191,15 +205,15 @@ def reset_status(
     # Both are set when the count is above 0 (the settings refuse otherwise).
     amount = settings.daily_limit_reset_amount or 0
     days = settings.daily_limit_reset_days or 0
-    expires_at = owner.registered_at + timedelta(days=days)
-    window_open = now < expires_at
+    end = window_end(owner.registered_at, days)
+    window_open = now < end
     extra = extra_today(workspace, now.date())
     return ResetStatus(
         total=total,
         used=owner.used,
         left=max(0, total - owner.used) if window_open else 0,
         amount=amount,
-        expires_at=expires_at,
+        expires_at=end - timedelta(seconds=1),
         window_open=window_open,
         daily_limit=base + extra,
         extra_today=extra,
