@@ -116,7 +116,19 @@ class TestNewConsentRow:
             )
 
     def test_sources_match_the_model(self) -> None:
-        assert ANNOUNCEMENT_CONSENT_SOURCES == ("signup", "settings", "unsubscribe_link")
+        assert ANNOUNCEMENT_CONSENT_SOURCES == ("signup", "settings", "unsubscribe_link", "prompt")
+
+    def test_the_prompt_source_is_accepted(self) -> None:
+        """#3264: both answers in the one-time prompt are recorded as ``prompt``."""
+        yes = svc.new_consent_row(
+            user_id="u1", value=True, source="prompt", wording_version=CURRENT
+        )
+        no = svc.new_consent_row(
+            user_id="u1", value=False, source="prompt", wording_version=CURRENT
+        )
+
+        assert (yes.source, yes.value, yes.wording_version) == ("prompt", True, CURRENT)
+        assert (no.source, no.value, no.wording_version) == ("prompt", False, CURRENT)
 
 
 class TestRecipientsWhileDisabled:
