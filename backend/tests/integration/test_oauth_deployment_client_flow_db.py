@@ -11,9 +11,10 @@ A (workspace WA) and B (workspace WB) each:
 
 Also pinned: client authentication (wrong secret, no secret, the other
 method), exact redirect URIs, PKCE, the resource indicator, revocation and
-introspection, the audit rows, Connected apps, a secret rotation and a
-removal in the settings, the row's survival of a user's erasure and a
-workspace's deletion, and that neither the secret nor its digest reaches a
+introspection, the device authorization endpoint, the audit rows, Connected
+apps, a secret rotation, a removal and a re-addition in the settings, the
+row's survival of a member's removal, a workspace's deletion and a user's
+erasure or deletion (through the services themselves), and that neither the secret nor its digest reaches a
 log line or a response.
 
 Every database session is on the test database: the OAuth routes' sync
@@ -63,8 +64,10 @@ from models.auth import (
 from services.audit_log_catalog import OAUTH_TOKEN_ISSUED_ACTION
 from services.credential_default_context import list_grants
 from services.oauth_deployment_clients import sync_deployment_clients_at_startup
-from services.oauth_grant_revocation import revoke_oauth_grants
 from tests.conftest import TEST_DATABASE_URL
+from tests.integration.test_account_erasure_integration import (  # noqa: F401 - fixture
+    patched_external_stores,
+)
 from utils.exceptions import AuthenticationError
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -559,6 +562,35 @@ async def test_revocation_and_introspection(world, sync_factory, test_db, monkey
         assert after.json()["active"] is False
 
 
+@METHODS
+async def test_revocation_and_introspection_take_either_method(
+    world, sync_factory, test_db, monkeypatch, method
+):
+    """Revocation and introspection authenticate a deployment client as every
+    confidential client: its secret by HTTP Basic or in the form, whichever
+    method the entry configures for the token endpoint."""
+    client = await _deployment_client(world, monkeypatch, method)
+    other = "client_secret_basic" if method == "client_secret_post" else "client_secret_post"
+    with _Browser(world.a, sync_factory, monkeypatch, []) as browser:
+        tokens = await asyncio.to_thread(_connect, browser, client)
+
+        def _call(path: str, token: str):
+            form = {"token": token}
+            if other == "client_secret_basic":
+                return browser.post(path, data=form, auth=(client.id, client.secret))
+            return browser.post(
+                path, data={**form, "client_id": client.id, "client_secret": client.secret}
+            )
+
+        active = await asyncio.to_thread(_call, "/api/v1/oauth/introspect", tokens["access_token"])
+        assert active.status_code == 200, active.text
+        assert active.json()["active"] is True
+        revoked = await asyncio.to_thread(_call, "/api/v1/oauth/revoke", tokens["access_token"])
+        assert revoked.status_code == 200, revoked.text
+        with pytest.raises(AuthenticationError):
+            await _mcp_user(tokens["access_token"])
+
+
 @pytest.mark.parametrize("configured", [True, False])
 async def test_the_device_authorization_endpoint_refuses_the_client(
     world, sync_factory, test_db, monkeypatch, configured
@@ -632,43 +664,110 @@ async def test_a_rotation_and_a_removal_in_the_settings(world, sync_factory, tes
         posted = await asyncio.to_thread(_consent, browser, _authorize_params(client, None))
         assert "code=" not in posted.headers.get("location", "")
 
-    async with world.factory() as s:
-        grants = await list_grants(s, user_id=world.a)
-    assert [g.client_id for g in grants] == [client.id]
+        async with world.factory() as s:
+            grants = await list_grants(s, user_id=world.a)
+        assert [g.client_id for g in grants] == [client.id]
+
+        # The removal revoked nothing: the same client_id configured again
+        # refreshes the stored refresh token without a new consent.
+        _configure(monkeypatch, client)
+        await sync_deployment_clients_at_startup(world.factory)
+        back = await asyncio.to_thread(_refresh, browser, client, rotated.json()["refresh_token"])
+        assert back.status_code == 200, back.text
 
 
-async def test_the_row_survives_an_erasure_and_a_workspace_deletion(
-    world, sync_factory, test_db, monkeypatch
+ACTING_ADMIN = "dep-client-admin"
+
+
+@pytest.mark.usefixtures("patched_external_stores", "vectors")
+@pytest.mark.parametrize("departure", ["erasure", "admin_deletion"])
+async def test_the_row_survives_member_removal_workspace_deletion_and_account_removal(
+    world, sync_factory, test_db, monkeypatch, acting_accounts, departure
 ):
-    """The statements erasure and workspace deletion run on OAuth rows: they
-    end the erased user's own grants and leave the client and B's grant."""
+    """The services themselves, not a copy of their statements: B's removal
+    from A's workspace (``WorkspaceService.remove_member``, which runs
+    ``cleanup_member_credentials``), the deletion of A's workspace
+    (``WorkspaceService.delete_workspace``), then A's account erased
+    (``AccountErasureService.admin_force_erase``) or deleted by an admin
+    (``DELETE /api/v1/admin/users/{user_id}``, ``delete_user_rows``). The
+    ownerless client row and B's grant outlive all of it."""
+    from api.routes.admin import delete_user
+    from models.erasure import REASON_USER_REQUEST_VIA_SUPPORT, STATUS_COMPLETE, ErasureRequest
+    from models.operation_history import OperationHistory
+    from services.account_erasure_service import AccountErasureService
+    from services.erasure_details import erasure_pseudonym
+    from services.workspace_service import WorkspaceService
+
     client = await _deployment_client(world, monkeypatch, "client_secret_post")
     with _Browser(world.a, sync_factory, monkeypatch, []) as browser:
-        await asyncio.to_thread(_connect, browser, client)
+        a_tokens = await asyncio.to_thread(_connect, browser, client)
     with _Browser(world.b, sync_factory, monkeypatch, []) as browser:
         b_tokens = await asyncio.to_thread(_connect, browser, client)
 
-    async with world.factory() as s, s.begin():
-        # account_erasure_service / user_deletion_service, OAuth part.
-        await revoke_oauth_grants(s, world.a, delete_tokens=True)
-        await s.execute(delete(OAuth2Client).where(OAuth2Client.owner_id == world.a))
-        await s.execute(delete(OAuthGrantSetting).where(OAuthGrantSetting.user_id == world.a))
-        # The deletion of A's workspace (oauth_clients.workspace_id cascades).
-        await s.execute(delete(Context).where(Context.workspace_id == world.wa))
-        await s.execute(delete(WorkspaceMember).where(WorkspaceMember.workspace_id == world.wa))
-        await s.execute(
-            update(User).where(User.user_id == world.a).values(current_workspace_id=None)
-        )
-        await s.execute(delete(Workspace).where(Workspace.id == world.wa))
+    async def _client_row() -> OAuth2Client | None:
+        async with world.factory() as s:
+            return (
+                await s.execute(select(OAuth2Client).where(OAuth2Client.client_id == client.id))
+            ).scalar_one_or_none()
 
-    async with world.factory() as s:
-        row = (
-            await s.execute(select(OAuth2Client).where(OAuth2Client.client_id == client.id))
-        ).scalar_one_or_none()
-    assert row is not None
-    assert await _token_rows(world, world.a) == 0
-    assert await _token_rows(world, world.b) == 1
-    assert await _mcp_user(b_tokens["access_token"]) == (world.b, None, None)
+    async def _b_still_connected() -> None:
+        row = await _client_row()
+        assert row is not None
+        assert row.provider == DEPLOYMENT_PROVIDER
+        assert row.owner_id is None and row.workspace_id is None
+        assert await _token_rows(world, world.b) == 1
+        assert await _mcp_user(b_tokens["access_token"]) == (world.b, None, None)
+
+    await acting_accounts(ACTING_ADMIN)
+    try:
+        async with world.factory() as s:
+            s.add(
+                WorkspaceMember(workspace_id=world.wa, user_id=world.b, role=WorkspaceRole.MEMBER)
+            )
+            await s.commit()
+        async with world.factory() as s:
+            await WorkspaceService(s).remove_member(world.wa, world.b, actor_user_id=world.a)
+        await _b_still_connected()
+
+        async with world.factory() as s:
+            await WorkspaceService(s).delete_workspace(world.wa, deleted_by=world.a)
+        await _b_still_connected()
+        assert await _token_rows(world, world.a) == 1
+
+        async with world.factory() as s:
+            if departure == "erasure":
+                request = await AccountErasureService(s).admin_force_erase(
+                    target_user_id=world.a,
+                    initiator_user_id=ACTING_ADMIN,
+                    reason_code=REASON_USER_REQUEST_VIA_SUPPORT,
+                    reason_detail="integration test (#3262)",
+                )
+                assert request.status == STATUS_COMPLETE
+            else:
+                await delete_user(world.a, {"user_id": ACTING_ADMIN}, s)
+
+        async with world.factory() as s:
+            assert await s.scalar(select(User.user_id).where(User.user_id == world.a)) is None
+        await _b_still_connected()
+        if departure == "erasure":
+            with pytest.raises(AuthenticationError):
+                await _mcp_user(a_tokens["access_token"])
+            assert await _token_rows(world, world.a) == 0
+    finally:
+        pseudonym = erasure_pseudonym(world.a)
+        async with world.factory() as s:
+            for stmt in (
+                delete(AuditLog).where(AuditLog.user_id.in_([pseudonym, ACTING_ADMIN])),
+                delete(AuditLog).where(
+                    AuditLog.resource.in_([f"workspace:{world.wa}", f"user:{world.a}"])
+                ),
+                delete(ErasureRequest).where(ErasureRequest.user_id.in_([world.a, pseudonym])),
+                delete(OperationHistory).where(
+                    OperationHistory.workspace_id.in_([world.wa, world.wb])
+                ),
+            ):
+                await s.execute(stmt)
+            await s.commit()
 
 
 async def test_the_secret_is_in_no_log_line_or_response(
