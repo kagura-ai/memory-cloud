@@ -34,10 +34,9 @@ import type {
   SleepContextsUsage,
   WorkspacesUsage,
 } from "@/lib/api/usage";
-import {
-  getWorkspaceUsageCurrent,
-} from "@/lib/api/workspaces";
 import { useWorkspace } from "@/contexts/WorkspaceContext";
+import { useDailyLimitResets } from "@/hooks/useDailyLimitResets";
+import { loadUsageCurrent, useUsageCurrent } from "@/lib/usageCurrentStore";
 import { isPlanTier, planLabelFromEnv } from "@/lib/utils/planLabel";
 import { DailyLimitResetCard } from "./DailyLimitResetCard";
 import { QuotaOverview } from "./QuotaOverview";
@@ -93,22 +92,29 @@ export const UsageStats = forwardRef<UsageStatsRef, UsageStatsProps>(
     const { currentWorkspaceId } = useWorkspace();
     const locale = useLocale();
     const router = useRouter();
-    const [currentUsage, setCurrentUsage] = useState<UsageCurrentData | null>(
+    const [fetchedUsage, setCurrentUsage] = useState<UsageCurrentData | null>(
       null,
     );
+    // #3260: the read is shared (sidebar reset card, capacity banner); a newer
+    // answer from any of them, e.g. after a reset used in the sidebar, wins.
+    const sharedUsage = useUsageCurrent(currentWorkspaceId);
+    const currentUsage: UsageCurrentData | null = sharedUsage ?? fetchedUsage;
+    const dailyResets = useDailyLimitResets();
     const [isLoading, setIsLoading] = useState(true);
     const requestId = useRef(0);
     const cancelPending = useCallback(() => { requestId.current++; }, []);
     const [loadedWorkspaceId, setLoadedWorkspaceId] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
 
-    const fetchAllStats = async () => {
-      const request = ++requestId.current;
+    // `force`: a refresh asked for by the parent must not join an older read.
+    const fetchAllStats = async (force = false) => {
       const workspaceId = currentWorkspaceId;
+      if (!workspaceId) return;
+      const request = ++requestId.current;
       try {
         setIsLoading(true);
 
-        const current = await getWorkspaceUsageCurrent();
+        const current = await loadUsageCurrent(workspaceId, { force });
 
         if (request !== requestId.current) return;
         setLoadedWorkspaceId(workspaceId);
@@ -126,7 +132,7 @@ export const UsageStats = forwardRef<UsageStatsRef, UsageStatsProps>(
 
     // Expose refresh function to parent via ref
     useImperativeHandle(ref, () => ({
-      refresh: fetchAllStats,
+      refresh: () => fetchAllStats(true),
     }));
 
     useEffect(() => {
@@ -175,10 +181,11 @@ export const UsageStats = forwardRef<UsageStatsRef, UsageStatsProps>(
         {currentUsage.daily_limit_resets && (
           <DailyLimitResetCard
             resets={currentUsage.daily_limit_resets}
-            onUsed={fetchAllStats}
+            onUsed={dailyResets.refresh}
             atMemoryLimit={
               currentUsage.usage.memory_count >= currentUsage.plan.memory_limit
             }
+            ownedWorkspaces={currentUsage.usage.workspaces?.used ?? null}
           />
         )}
         {currentUsage.quota_usage?.length ? (

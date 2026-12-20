@@ -21,7 +21,7 @@ import { AlertTriangle } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/contexts/WorkspaceContext";
-import { getWorkspaceUsageCurrent } from "@/lib/api/workspaces";
+import { loadUsageCurrent } from "@/lib/usageCurrentStore";
 import type { CapacityLock } from "@/lib/api/usage";
 import { CAPACITY_REFRESH_EVENT } from "@/lib/capacityRefresh";
 
@@ -112,7 +112,9 @@ export function CapacityLockBanner() {
       return;
     }
     let cancelled = false;
-    getWorkspaceUsageCurrent()
+    // #3260: the shared read, so the sidebar's reset card adds no request of
+    // its own; a re-read after a delete must not join an older one.
+    loadUsageCurrent(currentWorkspaceId, { force: nonce > 0 })
       .then((usage) => {
         if (!cancelled) setLock(usage.capacity_lock ?? null);
       })

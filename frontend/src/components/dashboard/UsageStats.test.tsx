@@ -18,10 +18,11 @@
  * check), without depending on layout.
  */
 
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UsageStats } from "./UsageStats";
+import { loadUsageCurrent, resetUsageCurrentStore } from "@/lib/usageCurrentStore";
 import type {
   PlanLimits,
   CurrentUsage,
@@ -66,6 +67,10 @@ vi.mock("next-intl", () => ({
 
 vi.mock("@/contexts/MemoryContextContext", () => ({
   useMemoryContext: () => ({ contextId: "ctx-1" }),
+}));
+
+vi.mock("@/hooks/useSystemFeatures", () => ({
+  useSystemFeatures: () => ({ plan_page: true }),
 }));
 
 const mockUseWorkspace = vi.fn();
@@ -201,6 +206,7 @@ const BREAKDOWN_OK = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetUsageCurrentStore();
   mockUseWorkspace.mockReturnValue({ currentWorkspaceId: "ws-1" });
   // History/Breakdown are stable across all tests in this file — only
   // the current-usage shape varies per case.
@@ -468,6 +474,34 @@ describe("UsageStats — daily limit resets", () => {
 
     await screen.findByTestId("daily-limit-resets");
     expect(screen.getByText(/memoryLimitReached/)).toBeInTheDocument();
+  });
+
+  it("shows a newer shared answer (a use from the sidebar) without reloading", async () => {
+    const daily = {
+      resets_left: 3,
+      resets_total: 3,
+      amount: 20,
+      expires_at: "2026-09-25T12:00:00Z",
+      extra_today: 0,
+      can_use: true,
+    };
+    mockGetWorkspaceUsageCurrent.mockResolvedValueOnce(
+      makeCurrentResponse({ daily_limit_resets: daily }),
+    );
+    render(<UsageStats />);
+    await screen.findByTestId("daily-limit-resets");
+    expect(screen.getAllByText("left")).toBeTruthy();
+
+    mockGetWorkspaceUsageCurrent.mockResolvedValueOnce(
+      makeCurrentResponse({
+        daily_limit_resets: { ...daily, resets_left: 2, can_use: false, extra_today: 20 },
+      }),
+    );
+    await act(async () => {
+      await loadUsageCurrent("ws-1", { force: true });
+    });
+    expect(screen.getByText(/^extraToday/)).toBeInTheDocument();
+    expect(mockGetWorkspaceUsageCurrent).toHaveBeenCalledTimes(2);
   });
 
   it("renders no resets card when the key is absent (feature off)", async () => {

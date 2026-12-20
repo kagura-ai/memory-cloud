@@ -37,7 +37,13 @@ let role: string | undefined = "owner";
 vi.mock("@/contexts/WorkspaceContext", () => ({
   useWorkspace: () => ({
     currentWorkspace: { id: "ws-1", current_user_role: role },
+    loading: false,
   }),
+}));
+
+let features: Record<string, boolean> | null = { plan_page: true };
+vi.mock("@/hooks/useSystemFeatures", () => ({
+  useSystemFeatures: () => features,
 }));
 
 const mockPost = vi.fn();
@@ -47,6 +53,7 @@ vi.mock("@/lib/api/workspaces", () => ({
 
 import { ApiError } from "@/lib/api/base";
 import { DailyLimitResetCard, minutesLeftInUtcDay } from "./DailyLimitResetCard";
+import { timeLeftValues } from "./DailyLimitResetDialog";
 
 function resets(overrides: Partial<DailyLimitResets> = {}): DailyLimitResets {
   return {
@@ -64,6 +71,7 @@ const button = () => screen.getByRole("button", { name: "useButton" });
 
 beforeEach(() => {
   role = "owner";
+  features = { plan_page: true };
   mockToast.mockReset();
   mockPost.mockReset();
 });
@@ -80,7 +88,7 @@ describe("DailyLimitResetCard", () => {
 
   it("names today's extra allowance", () => {
     render(<DailyLimitResetCard resets={resets({ extra_today: 20 })} />);
-    expect(screen.getByText("extraToday(amount=20)")).toBeTruthy();
+    expect(screen.getByText(/^extraToday\(amount=20\) timeLeft\(hours=\d+,minutes=\d+\)$/)).toBeTruthy();
   });
 
   it.each(["owner", "admin"])("is enabled for an %s at the limit", (r) => {
@@ -182,7 +190,53 @@ describe("DailyLimitResetCard", () => {
   });
 });
 
+describe("the owner's shared count and the plan link", () => {
+  const sharedNote = () => screen.queryByText("sharedNote");
+  const planLink = () => screen.queryByRole("link", { name: "plan" });
+
+  it("leaves the shared-count note out for the owner of one workspace", () => {
+    render(<DailyLimitResetCard resets={resets()} ownedWorkspaces={1} />);
+    expect(sharedNote()).toBeNull();
+  });
+
+  it("names the shared count to an owner of several workspaces", () => {
+    render(<DailyLimitResetCard resets={resets()} ownedWorkspaces={2} />);
+    expect(sharedNote()).toBeTruthy();
+  });
+
+  it.each(["admin", "member"])("names the shared count to an %s", (r) => {
+    role = r;
+    render(<DailyLimitResetCard resets={resets()} ownedWorkspaces={1} />);
+    expect(sharedNote()).toBeTruthy();
+  });
+
+  it("links the plan screen when none are left, for the owner", () => {
+    render(<DailyLimitResetCard resets={resets({ resets_left: 0, can_use: false })} />);
+    expect(screen.getByText(/^noneLeft/)).toBeTruthy();
+    expect(planLink()?.getAttribute("href")).toBe("/workspace/settings/plan");
+  });
+
+  it("shows no plan link where the deployment has no plan screen, or to an admin", () => {
+    features = { plan_page: false };
+    render(<DailyLimitResetCard resets={resets({ resets_left: 0, can_use: false })} />);
+    expect(planLink()).toBeNull();
+    cleanup();
+    features = { plan_page: true };
+    role = "admin";
+    render(<DailyLimitResetCard resets={resets({ resets_left: 0, can_use: false })} />);
+    expect(planLink()).toBeNull();
+  });
+});
+
 describe("daily limit reset messages", () => {
+  it("say nothing about UTC to the user", () => {
+    for (const messages of [en, ja]) {
+      for (const text of Object.values(messages.usageStats.dailyLimitResets)) {
+        expect(text).not.toMatch(/UTC/);
+      }
+    }
+  });
+
   it("exist in en and ja with the same keys", () => {
     const enKeys = Object.keys(en.usageStats.dailyLimitResets).sort();
     expect(Object.keys(ja.usageStats.dailyLimitResets).sort()).toEqual(enKeys);
@@ -198,6 +252,14 @@ describe("the confirmation and the busy state", () => {
     expect(minutesLeftInUtcDay(new Date("2026-09-18T22:30:00Z"))).toBe(90);
     expect(minutesLeftInUtcDay(new Date("2026-09-18T23:59:30Z"))).toBe(0);
     expect(minutesLeftInUtcDay(new Date("2026-09-18T00:00:00Z"))).toBe(24 * 60);
+  });
+
+  it("counts the time back to the normal limit across a day boundary", () => {
+    expect(timeLeftValues(new Date("2026-09-18T23:50:00Z"))).toEqual({ hours: 0, minutes: 10 });
+    expect(timeLeftValues(new Date("2026-09-19T00:10:00Z"))).toEqual({ hours: 23, minutes: 50 });
+    expect(timeLeftValues(new Date("2026-09-18T18:48:00Z"))).toEqual({ hours: 5, minutes: 12 });
+    // Month and year ends roll over like any other day.
+    expect(timeLeftValues(new Date("2026-12-31T22:00:00Z"))).toEqual({ hours: 2, minutes: 0 });
   });
 
   it("shows the time left when the dialog opens", () => {
