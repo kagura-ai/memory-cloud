@@ -126,6 +126,33 @@ class TestReporterStoresRetentionResults:
 
         assert report.merge_retention_result["forget_retention"]["skip_reason"] == "x"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lane_first", [False, True])
+    async def test_lane_select_nested_inside_importance_result(self, lane_first):
+        """#3245: the lane-select blob sits under importance_result.lane_select,
+        whatever the order, beside the re-evaluation's own blob."""
+        db = AsyncMock()
+        db.add = MagicMock()
+        report = SimpleNamespace(
+            id=uuid4(),
+            source="sleep",
+            context_id=None,
+            error_message=None,
+            embedding_provider=None,
+            importance_result=None,
+        )
+        results = [
+            PhaseResult(phase_name="importance_reeval", details={"updated": 1, **phase_outcome(1)}),
+            PhaseResult(phase_name="lane_select", details={"picked": 2, **phase_outcome(4)}),
+        ]
+        if lane_first:
+            results.reverse()
+
+        await SleepReporter(db).complete_report(report, results)
+
+        assert report.importance_result["details"]["updated"] == 1
+        assert report.importance_result["lane_select"]["details"]["picked"] == 2
+
 
 # ---------------------------------------------------------------------------
 # edge_discovery

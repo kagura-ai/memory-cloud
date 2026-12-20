@@ -32,9 +32,10 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, and_, exists, false, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, exists, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -303,6 +304,31 @@ class LaneSize:
     marked_rows: int | None
 
 
+def marked_arm(mark_authors: Collection[str], type_expr: Any = None) -> ColumnElement[bool]:
+    """The marked arm of :func:`lane_size` for a ``memories`` row (#3068).
+
+    A row of ``mark_authors``, not typed ``fact``, whose mark is valid for
+    the text it was last embedded with and that the mark judges at all
+    (``user_fact_mark.mark_counts``): not a ``time`` row, a tool guardrail,
+    a connector row or a resource-owned row. ``type_expr`` stands for the
+    row's type (default ``Memory.type``): the lane picker asks whether a pick
+    would stay in the lane through its mark once its old type is back (#3245).
+    """
+    row_type = Memory.type if type_expr is None else type_expr
+    return and_(
+        row_type != USER_FACTS_TYPE,
+        Memory.user_fact.is_(True),
+        Memory.user_fact_digest == Memory.embedded_text_digest,
+        Memory.user_id.in_(sorted(mark_authors)),
+        # ``user_fact_mark.mark_eligible``: the rows the lane's row check
+        # drops even with a valid mark.
+        func.lower(func.trim(row_type)).not_in(sorted(MARK_SKIPPED_TYPES)),
+        not_tool_triggered_predicate(),
+        Memory.source_type != SOURCE_TYPE_CONNECTOR,
+        not_resource_owned_predicate(),
+    )
+
+
 async def lane_size(
     db: AsyncSession,
     context_id: UUID,
@@ -355,22 +381,7 @@ async def lane_size(
     fact = Memory.type == USER_FACTS_TYPE
     if fact_authors is not None:
         fact = and_(fact, Memory.user_id.in_(sorted(fact_authors)))
-    marked = (
-        and_(
-            Memory.type != USER_FACTS_TYPE,
-            Memory.user_fact.is_(True),
-            Memory.user_fact_digest == Memory.embedded_text_digest,
-            Memory.user_id.in_(sorted(mark_authors)),
-            # ``user_fact_mark.mark_eligible``: the rows the lane's row check
-            # drops even with a valid mark.
-            func.lower(func.trim(Memory.type)).not_in(sorted(MARK_SKIPPED_TYPES)),
-            not_tool_triggered_predicate(),
-            Memory.source_type != SOURCE_TYPE_CONNECTOR,
-            not_resource_owned_predicate(),
-        )
-        if mark_authors is not None
-        else false()
-    )
+    marked = marked_arm(mark_authors) if mark_authors is not None else false()
     text_chars = func.length(func.coalesce(Memory.summary, "")) + func.least(
         func.length(func.coalesce(Memory.content, "")), RECALL_CONTENT_CHARS
     )

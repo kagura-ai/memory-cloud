@@ -150,6 +150,8 @@ class TestDetailWithoutActions:
         mock_db.execute.side_effect = [
             _scalar_one_or_none(report),
             _scalar(4321),
+            # #3245: another user's report: the lane picker's actions left out
+            _scalar(0),
             _all([("local:target", "target@example.com")]),
         ]
         _install(mock_db)
@@ -165,12 +167,14 @@ class TestDetailWithoutActions:
         assert body["report"]["user_email"] == "target@example.com"
 
     def test_include_actions_false_reads_no_action_row(self, client):
-        """The only statement on ``sleep_actions`` is the count."""
+        """The statements on ``sleep_actions`` are counts: the actions shown
+        and (#3245, another user's report) the lane picker's left out."""
         report = _report()
         mock_db = AsyncMock()
         mock_db.execute.side_effect = [
             _scalar_one_or_none(report),
             _scalar(2),
+            _scalar(0),
             _all([]),
         ]
         _install(mock_db)
@@ -180,10 +184,13 @@ class TestDetailWithoutActions:
         assert response.status_code == 200, response.text
         statements = [_sql(mock_db, i) for i in range(mock_db.execute.await_count)]
         on_actions = [sql for sql in statements if "sleep_actions" in sql]
-        assert len(on_actions) == 1
-        assert on_actions[0].lower().startswith("select count(")
-        assert "sleep_actions.details" not in on_actions[0]
-        assert "sleep_actions.id" not in on_actions[0]
+        assert len(on_actions) == 2
+        for sql in on_actions:
+            assert sql.lower().startswith("select count(")
+            assert "sleep_actions.details" not in sql
+            assert "sleep_actions.id" not in sql
+        assert "sleep_actions.phase !=" in on_actions[0]
+        assert "sleep_actions.phase =" in on_actions[1]
 
     @pytest.mark.parametrize("query", ["", "?include_actions=true"])
     def test_default_and_true_answer_every_action_as_before(self, client, query):
@@ -249,11 +256,15 @@ class TestActionsPage:
     """``GET /api/v1/admin/sleep-reports/{report_id}/actions``"""
 
     def _db(self, report_id, rows, total):
+        report = _report()
+        report.id = report_id
         mock_db = AsyncMock()
         mock_db.execute.side_effect = [
-            _scalar_one_or_none(report_id),
+            _scalar_one_or_none(report),
             _scalar(total),
             _all(rows),
+            # #3245: another user's report: the lane picker's actions left out
+            _scalar(0),
         ]
         return mock_db
 
@@ -266,7 +277,8 @@ class TestActionsPage:
 
         assert response.status_code == 200, response.text
         body = response.json()
-        assert set(body) == {"actions", "total", "limit", "offset"}
+        assert set(body) == {"actions", "total", "limit", "offset", "lane_select_actions_withheld"}
+        assert body["lane_select_actions_withheld"] is None
         assert (body["total"], body["limit"], body["offset"]) == (7, 2, 4)
         assert [a["id"] for a in body["actions"]] == [11, 12]
         assert set(body["actions"][0]) == {
@@ -404,7 +416,12 @@ class TestActionsPageGate:
 
     def _db(self):
         mock_db = AsyncMock()
-        mock_db.execute.side_effect = [_scalar_one_or_none(uuid4()), _scalar(1), _all([_action(5)])]
+        mock_db.execute.side_effect = [
+            _scalar_one_or_none(_report()),
+            _scalar(1),
+            _all([_action(5)]),
+            _scalar(0),
+        ]
         return mock_db
 
     def test_session_mode_answers_a_system_admin(self, client, gate):
@@ -435,7 +452,12 @@ class TestActionsPageGate:
         gate("service", token)
         report = _report()
         mock_db = AsyncMock()
-        mock_db.execute.side_effect = [_scalar_one_or_none(report), _scalar(9), _all([])]
+        mock_db.execute.side_effect = [
+            _scalar_one_or_none(report),
+            _scalar(9),
+            _scalar(0),
+            _all([]),
+        ]
         _install(mock_db, admin=False)
 
         response = client.get(
@@ -457,3 +479,89 @@ class TestActionsPageGate:
         assert response.status_code == 404
         assert response.json() == {"error": "HTTP-404", "message": "Not Found", "details": {}}
         mock_db.execute.assert_not_awaited()
+
+
+class TestLaneActionsWithheld:
+    """#3245: the lane picker's actions and ``importance_result.lane_select``
+    are the report's own user's, with their own credential (``LaneView``):
+    a system admin reading another user's report gets neither, counts
+    without them and how many were left out."""
+
+    def _lane(self, action_id: int):
+        a = _orm_action(action_id)
+        a.phase, a.action_type = "lane_select", "lane_pick"
+        a.details = {"p": 0.93, "reason": "preference", "old_type": "preference"}
+        return a
+
+    def _report(self, user_id: str):
+        report = _report()
+        report.user_id = user_id
+        report.importance_result = {"rule_promoted": 1, "lane_select": {"picked": 2}}
+        return report
+
+    @pytest.mark.parametrize(
+        ("owner", "own", "shown"),
+        [("local:target", True, False), ("1001", True, True), ("1001", False, False)],
+    )
+    def test_detail(self, client, owner, own, shown):
+        from unittest.mock import patch
+
+        report = self._report(owner)
+        rows = [_orm_action(1), self._lane(2), self._lane(3)]
+        mock_db = AsyncMock()
+        mock_db.execute.side_effect = [_scalar_one_or_none(report), _all(rows), _all([])]
+        _install(mock_db)
+
+        with patch("services.sleep_jobs_policy.own_credential", return_value=own):
+            response = client.get(f"/api/v1/admin/sleep-reports/{report.id}")
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        phases = [a["phase"] for a in body["actions"]]
+        assert ("lane_select" in phases) is shown
+        assert ("lane_select" in body["report"]["importance_result"]) is shown
+        assert body["report"]["importance_result"]["rule_promoted"] == 1
+        assert body["action_count"] == len(phases) == (3 if shown else 1)
+        assert body["lane_select_actions_withheld"] == (None if shown else 2)
+        assert mock_db.execute.await_count == 3
+
+    def test_detail_without_actions(self, client):
+        report = self._report("local:target")
+        mock_db = AsyncMock()
+        mock_db.execute.side_effect = [
+            _scalar_one_or_none(report),
+            _scalar(1),
+            _scalar(2),
+            _all([]),
+        ]
+        _install(mock_db)
+
+        response = client.get(f"/api/v1/admin/sleep-reports/{report.id}?include_actions=false")
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert (body["action_count"], body["lane_select_actions_withheld"]) == (1, 2)
+        assert "lane_select" not in body["report"]["importance_result"]
+        assert "sleep_actions.phase !=" in _sql(mock_db, 1)
+
+    @pytest.mark.parametrize(("owner", "shown"), [("local:target", False), ("1001", True)])
+    def test_actions_page(self, client, owner, shown):
+        report = self._report(owner)
+        mock_db = AsyncMock()
+        mock_db.execute.side_effect = [
+            _scalar_one_or_none(report),
+            _scalar(1),
+            _all([_action(1)]),
+            _scalar(2),
+        ]
+        _install(mock_db)
+
+        response = client.get(f"/api/v1/admin/sleep-reports/{report.id}/actions")
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        count_sql, page_sql = _sql(mock_db, 1), _sql(mock_db, 2)
+        assert ("sleep_actions.phase !=" in count_sql) is not shown
+        assert ("sleep_actions.phase !=" in page_sql) is not shown
+        assert body["lane_select_actions_withheld"] == (None if shown else 2)
+        assert mock_db.execute.await_count == (3 if shown else 4)

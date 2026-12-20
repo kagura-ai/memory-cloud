@@ -343,3 +343,56 @@ class TestDeleteAgent:
         assert _payload(result)["error"] == "agent_not_found"
         audit.assert_not_called()
         svc.delete_agent.assert_not_called()
+
+
+class TestBindingLaneBusy:
+    """#3245: a binding write whose type filter takes back Sleep's lane picks
+    while a Sleep run holds them raises ``LockBusyError`` (the standard
+    retryable busy refusal), never the ``binding_conflict`` reply."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("op", ["bind", "update"])
+    async def test_lock_busy_is_not_a_binding_conflict(self, op):
+        from mcp_server.tools.agent_registry import (
+            handle_bind_agent_context,
+            handle_update_agent_binding,
+        )
+        from utils.exceptions import LockBusyError
+
+        agent = _fake_agent()
+        registry = MagicMock(get_agent=AsyncMock(return_value=agent))
+        busy = LockBusyError("Sleep is writing to this context; retry the operation")
+        binding_service = MagicMock(
+            create_binding=AsyncMock(side_effect=busy),
+            update_binding=AsyncMock(side_effect=busy),
+            get_binding=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4())),
+        )
+        with ExitStack() as stack:
+            _enter(stack, service=registry)
+            stack.enter_context(
+                patch(
+                    "services.agent_binding_service.AgentBindingService",
+                    return_value=binding_service,
+                )
+            )
+            with pytest.raises(LockBusyError):
+                if op == "bind":
+                    await handle_bind_agent_context(
+                        args={
+                            "agent_id": str(agent.id),
+                            "context_id": str(uuid.uuid4()),
+                            "allowed_memory_types": ["preference"],
+                        },
+                        user_id="user-1",
+                        workspace_id=WORKSPACE_ID,
+                    )
+                else:
+                    await handle_update_agent_binding(
+                        args={
+                            "agent_id": str(agent.id),
+                            "binding_id": str(uuid.uuid4()),
+                            "allowed_memory_types": ["preference"],
+                        },
+                        user_id="user-1",
+                        workspace_id=WORKSPACE_ID,
+                    )

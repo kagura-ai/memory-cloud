@@ -371,6 +371,26 @@ _SYNC_V2_INSTALLATION_REFUSAL = (
 )
 
 
+# #3245: ``f89_3245_lane_decisions`` adds the ``sleep`` revision writer. Its
+# downgrade refuses while such a revision exists; the probe and the message
+# live here, so the floor below and f89 itself say the same.
+SLEEP_WRITER_REVISION = "f89_3245_lane_decisions"
+_SLEEP_REVISION_EXISTS = "SELECT 1 FROM memory_revisions WHERE writer = 'sleep' LIMIT 1"
+SLEEP_WRITER_DOWNGRADE_REFUSAL = (
+    "a memory_revisions row has writer 'sleep' (Sleep's lane picker retyped a "
+    "memory or put its old type back); the previous valid_revision_writer CHECK "
+    f"does not allow it, so this database cannot go below {SLEEP_WRITER_REVISION}: "
+    "revert the picks (POST /api/v1/contexts/{context_id}/lane-decisions/revert "
+    "or rollback_sleep_run) and decide what those revision rows become first; "
+    "this downgrade stops before changing anything"
+)
+
+
+def sleep_revisions_exist() -> bool:
+    """Whether a ``memory_revisions`` row has writer ``'sleep'`` (#3245)."""
+    return op.get_bind().execute(sa.text(_SLEEP_REVISION_EXISTS)).first() is not None
+
+
 def usage_epoch_above_zero() -> bool:
     """Whether the stored usage epoch or any usage event's epoch is above 0."""
     return op.get_bind().execute(sa.text(_USAGE_EPOCH_ABOVE_0)).first() is not None
@@ -399,8 +419,11 @@ def check_downgrade_floors() -> None:
     first: when the running command goes below one of them and its refusal
     applies, it raises that refusal while nothing is committed. A target at
     or above the refusing revision is not refused. It reads the database only
-    for a floor the command goes below.
+    for a floor the command goes below. #3245: ``f89_3245_lane_decisions``
+    (a revision with writer ``sleep``) is a floor too, checked first.
     """
+    if downgrade_runs(SLEEP_WRITER_REVISION) and sleep_revisions_exist():
+        raise RuntimeError(SLEEP_WRITER_DOWNGRADE_REFUSAL)
     if downgrade_runs(USAGE_EPOCH_REVISION) and usage_epoch_above_zero():
         raise RuntimeError(USAGE_EPOCH_DOWNGRADE_REFUSAL)
     if downgrade_runs(SYNC_SCHEMA_V2_REVISION):

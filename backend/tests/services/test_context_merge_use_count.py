@@ -69,7 +69,12 @@ def _source_memory(
 def _no_stored_turns():
     """#3091: the merge's store_turns guard reads the database; these mocked
     sessions script none of it (the guard has its own DB tests)."""
-    with patch("services.turn_store.refuse_merge_if_turns", new_callable=AsyncMock) as guard:
+    # #3245: nor the lane picker's ledger read (DB-tested in
+    # tests/integration/test_3245_lane_leave_private_db.py).
+    with (
+        patch("services.turn_store.refuse_merge_if_turns", new_callable=AsyncMock) as guard,
+        patch("services.lane_picks.managed_prior_types", new=AsyncMock(return_value={})),
+    ):
         yield guard
 
 

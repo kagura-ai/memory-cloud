@@ -575,6 +575,11 @@ class ConnectorProvisioningService:
             from services.turn_store import refuse_if_turns
 
             await refuse_if_turns(self.db, context_id)
+            # #3245: a connector's write target is not private: Sleep's lane
+            # picks go back in this transaction.
+            from services import lane_picks
+
+            await lane_picks.withdraw(self.db, context_id, cause=lane_picks.CAUSE_NOT_PRIVATE)
             return context_id
         if auto_create_context_name:
             from services.context_service import ContextService
@@ -1559,10 +1564,14 @@ class ConnectorProvisioningService:
         if context_id is not _UNSET and context_id is not None:
             chosen.add(context_id)
         if chosen:
+            from services import lane_picks
             from services.turn_store import refuse_if_turns
 
             for chosen_id in sorted(chosen, key=str):
                 await refuse_if_turns(self.db, chosen_id)
+                # #3245: a write target is not private: Sleep's lane picks go
+                # back in this transaction.
+                await lane_picks.withdraw(self.db, chosen_id, cause=lane_picks.CAUSE_NOT_PRIVATE)
 
         connector = await self._get_connector_for_update(
             workspace_id, connector_id, expected_config_version

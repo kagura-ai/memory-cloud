@@ -40,6 +40,13 @@ from services.permission_service import (
 )
 from services.search_diagnosis import diagnose_context, is_query_cancel
 from services.search_service import resolve_fusion
+from services.sleep_jobs_policy import (
+    SLEEP_LANE_PICKER,
+    SLEEP_TOPIC_BUNDLES,
+    STATE_OFF,
+    job_states,
+    stored_switch,
+)
 from services.user_fact_mark_policy import reported_mark_state, stored_mark_setting
 from utils.exceptions import (
     AuthorizationError,
@@ -131,27 +138,31 @@ async def build_search_config_response(
     )
 
 
+# #3245: the job switches this API exposes, in the order of the jobs.
+_REST_JOB_SWITCHES: tuple[str, ...] = (SLEEP_LANE_PICKER, SLEEP_TOPIC_BUNDLES)
+
+
 async def reported_sleep_jobs_state(
     db: AsyncSession, context_id: UUID, config: ContextSearchConfig
 ) -> dict[str, str] | None:
-    """``sleep_jobs_policy.job_states`` for the response (#3245).
+    """``sleep_jobs_state`` (#3245): ``sleep_jobs_policy.job_states`` for the
+    switches this API exposes.
 
-    No statement while every stored switch is off (each reads ``off``);
-    otherwise the context and its workspace are read in a savepoint, and a
-    failed read answers null, as ``user_fact_mark_state`` does.
+    No statement while each of them is off (each reads ``off``); otherwise the
+    context and its workspace are read in a savepoint, and a failed read
+    answers null, as ``user_fact_mark_state`` does.
     """
+    if all(stored_switch(config, name) in (False, "off") for name in _REST_JOB_SWITCHES):
+        return dict.fromkeys(_REST_JOB_SWITCHES, STATE_OFF)
     from models.auth import Context, Workspace
-    from services.sleep_jobs_policy import JOB_SWITCH_FIELDS, STATE_OFF, job_states, stored_switch
 
-    if all(stored_switch(config, name) in (False, "off") for name in JOB_SWITCH_FIELDS):
-        return dict.fromkeys(JOB_SWITCH_FIELDS, STATE_OFF)
     try:
         async with db.begin_nested():
             context = await db.get(Context, context_id)
             if context is None:
                 return None
             workspace = await db.get(Workspace, context.workspace_id)
-            return await job_states(db, context, workspace, config)
+            states = await job_states(db, context, workspace, config)
     except Exception as e:  # noqa: BLE001 — informational field only
         logger.warning(
             "sleep_jobs_state_load_failed",
@@ -159,6 +170,7 @@ async def reported_sleep_jobs_state(
             error_class=type(e).__name__,
         )
         return None
+    return {name: states[name] for name in _REST_JOB_SWITCHES}
 
 
 @router.get("/{context_id}/search-config", response_model=ContextSearchConfigResponse)

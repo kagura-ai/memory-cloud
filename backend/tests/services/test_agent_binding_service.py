@@ -175,6 +175,14 @@ class TestUpdateBindingArrayFields:
         svc._flush_mapping_conflicts = AsyncMock()
         return svc
 
+    @pytest.fixture(autouse=True)
+    def _lane_withdrawal(self):
+        """#3245: a changed type filter takes back the Sleep lane picks it
+        crosses (``lane_picks.withdraw_binding_conflicts``); stubbed here."""
+        with patch("services.lane_picks.withdraw_binding_conflicts", new=AsyncMock()) as withdrawal:
+            self.withdrawal = withdrawal
+            yield
+
     @pytest.mark.asyncio
     async def test_set_arrays_records_change(self):
         binding = _binding(allowed_memory_types=None, allowed_source_types=None)
@@ -185,6 +193,14 @@ class TestUpdateBindingArrayFields:
         assert binding.allowed_memory_types == ["note"]
         assert binding.allowed_source_types == ["manual"]
         assert changes["allowed_memory_types"] == {"old": None, "new": ["note"]}
+        self.withdrawal.assert_awaited_once_with(svc.db, binding.context_id, ["note"])
+
+    @pytest.mark.asyncio
+    async def test_a_source_filter_alone_withdraws_nothing(self):
+        binding = _binding(allowed_memory_types=None, allowed_source_types=None)
+        svc = self._service_with(binding)
+        await svc.update_binding(binding, {"allowed_source_types": ["manual"]})
+        self.withdrawal.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_empty_list_deny_all_persists(self):

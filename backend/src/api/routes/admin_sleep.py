@@ -255,6 +255,8 @@ async def _run_sleep_job(
             # #2565: the archived / merged rows' points, now that the
             # tombstones are committed. Never raises.
             await orchestrator.delete_committed_points()
+            # #3245: the lane picker's retypes, now committed. Never raises.
+            await orchestrator.sync_committed_payloads()
             logger.info(
                 "manual_sleep_run_completed",
                 report_id=str(report_id),

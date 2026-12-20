@@ -12,6 +12,7 @@ Same two-endpoint pattern as ``CostAggregationService`` (#472):
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -34,6 +35,71 @@ logger = get_logger(__name__)
 # One selected ``sleep_actions`` row of ``list_actions`` (#2842): id, phase,
 # action_type, memory_id, target_id, details, created_at.
 SleepActionRow = Row[int, str, str, UUID | None, UUID | None, dict[str, Any] | None, datetime]
+
+
+# #3245: the Sleep phase whose actions (a probability and a reason code per
+# memory, the type a pick replaced) and report blob
+# (``importance_result.lane_select``) are the lane picker's judgements about
+# a person's memories.
+LANE_PHASE = "lane_select"
+
+
+@dataclass(frozen=True)
+class LaneView:
+    """What a report read shows of the lane picker (#3245).
+
+    The one rule of every surface that shows a report's actions (the admin
+    and workspace REST routes, ``get_sleep_report``; :func:`lane_view`
+    decides it): the lane picker's actions and blob are shown only to the
+    report's own user with their own credential (not an agent-bound,
+    delegated or connector key). Everyone else gets the report without them,
+    action counts without them, and how many actions were left out
+    (:meth:`withheld`), never their details.
+
+    Attributes:
+        withhold: The lane picker's actions and blob are left out.
+        importance_result: The report's ``importance_result`` as shown.
+        blob_withheld: The report had a lane picker blob, left out.
+    """
+
+    withhold: bool
+    importance_result: Any
+    blob_withheld: bool = False
+
+    def action_filter(self) -> list[ColumnElement[bool]]:
+        """The conditions on ``sleep_actions`` rows the read shows."""
+        return [SleepAction.phase != LANE_PHASE] if self.withhold else []
+
+    def withheld_filter(self) -> list[ColumnElement[bool]]:
+        """The conditions on the ``sleep_actions`` rows left out (withholding only)."""
+        return [SleepAction.phase == LANE_PHASE]
+
+    def shows(self, action: Any) -> bool:
+        """Whether an action row the caller already read is shown."""
+        return not (self.withhold and action.phase == LANE_PHASE)
+
+    def withheld(self, count: int) -> int | None:
+        """The withheld count to answer for ``count`` lane actions left out:
+        ``None`` when nothing was left out (not withholding, or the run has
+        neither such an action nor the blob)."""
+        if not self.withhold or not (count or self.blob_withheld):
+            return None
+        return count
+
+
+def lane_view(report: Any, caller_user_id: str | None, *, own_credential: bool) -> LaneView:
+    """:class:`LaneView` for ``report`` read by ``caller_user_id``; no I/O.
+
+    ``own_credential`` is the request's: ``sleep_jobs_policy.own_credential``
+    on REST, ``get_mcp_notice_eligible`` over MCP.
+    """
+    importance = report.importance_result
+    if own_credential and caller_user_id is not None and report.user_id == caller_user_id:
+        return LaneView(False, importance)
+    stripped = isinstance(importance, dict) and LANE_PHASE in importance
+    if stripped:
+        importance = {key: value for key, value in importance.items() if key != LANE_PHASE}
+    return LaneView(True, importance, stripped)
 
 
 def sleep_report_source_condition(source: str) -> ColumnElement[bool] | None:
@@ -183,20 +249,22 @@ class SleepReporterService:
     # Actions (#2842)
     # ------------------------------------------------------------------
 
-    async def report_exists(self, report_id: UUID) -> bool:
-        """Whether a sleep report with this id exists (reads the id only)."""
-        result = await self.db.execute(select(SleepReport.id).where(SleepReport.id == report_id))
-        return result.scalar_one_or_none() is not None
-
-    async def count_actions(self, report_id: UUID) -> int:
-        """The number of actions a run recorded, without reading an action row."""
+    async def count_actions(self, report_id: UUID, *conditions: ColumnElement[bool]) -> int:
+        """The number of actions a run recorded (that meet ``conditions``,
+        such as :meth:`LaneView.action_filter`), without reading an action row."""
         result = await self.db.execute(
-            select(func.count()).select_from(SleepAction).where(SleepAction.report_id == report_id)
+            select(func.count())
+            .select_from(SleepAction)
+            .where(SleepAction.report_id == report_id, *conditions)
         )
         return result.scalar() or 0
 
     async def list_actions(
-        self, report_id: UUID, *, limit: int, offset: int
+        self,
+        report_id: UUID,
+        *conditions: ColumnElement[bool],
+        limit: int,
+        offset: int,
     ) -> Sequence[SleepActionRow]:
         """One page of a run's actions in ``id`` order (the order they were recorded).
 
@@ -218,7 +286,7 @@ class SleepReporterService:
                 SleepAction.details,
                 SleepAction.created_at,
             )
-            .where(SleepAction.report_id == report_id)
+            .where(SleepAction.report_id == report_id, *conditions)
             .order_by(SleepAction.id)
             .limit(limit)
             .offset(offset)

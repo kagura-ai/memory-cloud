@@ -6015,14 +6015,75 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    migrated schema.
 3. **The deployment switch.** `SLEEP_EXPERIMENTAL_JOBS_ENABLED` (environment variable, default
    `false`; `GET /api/v1/system/info` reports it as `features.sleep_experimental_jobs`). While it is
-   off no experimental Sleep job runs, whatever a context's switches say. This release adds the
-   switches only, with no job behind them: a run lists the same phases and makes the same model
-   calls whatever is set. Turn the switch on only after every API and worker instance runs a release
-   that has the jobs, and only after reading [Experimental Sleep jobs](sleep-maintenance.md#experimental-sleep-jobs-3245).
+   off no experimental Sleep job runs, whatever a context's switches say. A run lists a job's phase
+   only where a context turns that job on (the lane picker, below, is the first). Turn the switch on
+   only after every API and worker instance runs a release that has the jobs, and only after reading
+   [Experimental Sleep jobs](sleep-maintenance.md#experimental-sleep-jobs-3245).
 4. **Rollback.** The previous release ignores the columns. Keep the schema;
    `alembic downgrade f87_3245_lane_caps` drops the columns and the CHECK, and restores the
    previous phase CHECK. Usage rows of the two new phases are kept (a cost ledger): while any
    exists the restored CHECK stays `NOT VALID`, and the next upgrade validates it again.
+
+### The topic bundle tables (#3245)
+
+1. **Migration** `f90_3245_topic_bundles` (after `f88_3245_sleep_job_switches`): creates
+   `sleep_topic_bundles` and `sleep_topic_bundle_members` (memory ids, text digests, similarities
+   and a superseded flag; no memory text) and inserts the `neural_config` row
+   `sleep_topic_bundle_similarity` (0.60; `ON CONFLICT DO NOTHING` keeps an operator's value). The
+   new tables are empty; creating their foreign keys takes a brief `SHARE ROW EXCLUSIVE` lock on
+   `workspaces`, `contexts`, `memories` and `sleep_reports` (writes wait for the creation only).
+2. **Order.** Run the migration before starting the new code, which reads the tables on a recall of
+   a context with `sleep_topic_bundles` on and in the topic bundle phase. The previous release never
+   names them. `f89_3245_lane_decisions` (below) comes after it: `alembic upgrade head` runs `f90`,
+   then `f89`.
+3. **Rollback.** Roll back the runs whose bundles should go first: a release without the topic
+   bundle phase skips `bundle_write` actions. `alembic downgrade f88_3245_sleep_job_switches` drops
+   both tables (derived data; a later run rebuilds them) and the config row; it goes below `f89`
+   too, so the lane picker's ledger floor below applies first.
+
+### The lane picker's ledger (#3245)
+
+1. **Migration** `f89_3245_lane_decisions` (after `f90_3245_topic_bundles`): creates
+   `sleep_lane_decisions` (one row per memory Sleep's lane picker judged: a probability, a reason
+   code, the state and the type a pick replaced; no memory text) and lets the `memory_revisions`
+   writer CHECK accept `sleep`. The new table is empty; the writer CHECK is dropped and added
+   `NOT VALID` in one statement (a brief `ACCESS EXCLUSIVE` lock on `memory_revisions`), then
+   validated in its own transaction under `SHARE UPDATE EXCLUSIVE`.
+2. **Order.** Run the migration before starting the new code. The previous release never reads the
+   table and never writes the `sleep` writer.
+3. **Turning it off.** Before turning `SLEEP_EXPERIMENTAL_JOBS_ENABLED` off, revert the picks
+   (`POST /api/v1/contexts/{context_id}/lane-decisions/revert` or `rollback_sleep_run`), and let
+   running Sleep runs finish (or stop the workers) first. Set the same value on every API and
+   worker instance: with the switch off a context that holds no committed pick is made shared
+   without taking the pick lock, so a run that still writes first picks under the switch on would
+   commit them into the shared context.
+4. **With the switch off.** What differs from the previous release while
+   `SLEEP_EXPERIMENTAL_JOBS_ENABLED` is unset and no context holds a pick:
+   - the edit paths' row lock (`update_memory` and the other edits) and `rollback_session`'s row
+     lock are `FOR NO KEY UPDATE` instead of `FOR UPDATE` (an edit never changes a memory's key);
+   - `rollback_session`'s event reads carry the lane-retype predicate (the same statements); a
+     rollback that would write `fact` as a memory's type reads the ledger once by that memory's id
+     and, only when the ledger names it, the memory's type revisions: when the `fact` was Sleep's
+     pick and the session's retype declined it, the pick's old type is written instead (the dry
+     run plans the same). No lock, no ledger write; a rollback that writes no `fact` sends no
+     ledger statement;
+   - the admin Sleep report routes (`GET /admin/sleep-reports/{report_id}?include_actions=false`
+     and `.../actions`, which now reads the report row instead of its id alone) and
+     `get_sleep_report` with a credential that is not the person's own count the run's
+     `lane_select` actions when the reader may not see them (one more statement; the REST
+     detail with actions counts them from the rows it read); the REST responses carry
+     `lane_select_actions_withheld`;
+   - account erasure runs four more statements (`lane_picks.erase_subject`), user deletion three;
+   - a context merge reads the ledger once, by the source context; making a context stop being
+     private (contexts `PUT`, `update_context`, a share key, a connector write target) and writing a
+     binding with a non-empty type filter read it once (`EXISTS`) and take no lock;
+   - `get_context_info` reads the ledger for a context whose stored `sleep_lane_picker` is on.
+
+   Memory create, edit, forget and recall send no new statement.
+5. **Rollback.** Roll back the runs that picked rows first: a release without the lane picker
+   skips `lane_pick` actions. `alembic downgrade f90_3245_topic_bundles` refuses, before
+   changing anything, while a revision with writer `sleep` exists; otherwise it drops the table and
+   restores the previous writer CHECK.
 
 ## Audit trail retention — Issue #3166
 

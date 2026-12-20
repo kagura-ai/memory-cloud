@@ -885,6 +885,13 @@ async def delete_user_rows(
     await db.execute(
         delete(Memory).where(Memory.id.in_(locked_ids(Memory, lambda m: (m.user_id == user_id,))))
     )
+    # #3245: the lane picker's answers by the user and the lane_select
+    # actions under the user's reports. After the memories: their ledger
+    # rows went with them (the foreign key's cascade), memory row first and
+    # ledger row second, ``lane_picks``' lock order.
+    from services.lane_picks import erase_subject
+
+    await erase_subject(db, user_id, actor_user_id=None)
     keys = await db.execute(
         delete(APIKey).where(APIKey.id.in_(locked_ids(APIKey, lambda k: (k.user_id == user_id,))))
     )

@@ -530,6 +530,7 @@ class TestPhases3245:
         orchestrator = MagicMock()
         orchestrator.run = AsyncMock()
         orchestrator.delete_committed_points = AsyncMock()
+        orchestrator.sync_committed_payloads = AsyncMock()
         monkeypatch.setattr("db.base.get_db", fake_get_db)
         monkeypatch.setattr(admin_sleep, "SleepOrchestrator", MagicMock(return_value=orchestrator))
         phases = frozenset({"dedup_merge"})
