@@ -316,7 +316,8 @@ async def handle_bootstrap(
             deliver_notices = notice_delivery_allowed(user_id)
             # #3245: Sleep's questions, read in the same side session only
             # when their gate allows it (no query otherwise: not the person's
-            # own credential, or not a private context they created), fitted
+            # own credential, not a private context they created, or a URL
+            # whose tools/list does not name lane_questions), fitted
             # whole into an eighth of max_chars.
             deliver_questions = questions_delivery_allowed(user_id, context)
             # #3190: end the read transaction first (nothing was written; the

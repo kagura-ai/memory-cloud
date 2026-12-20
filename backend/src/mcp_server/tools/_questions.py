@@ -14,8 +14,12 @@ them (the service notices' pattern, ``_notices``):
    ``public:`` principal; and ``sleep_jobs_policy.own_credential``: not a key
    someone else issued), an OAuth token carries the scope ``lane_questions``
    needs (``memory:write``: with ``memory:read`` alone an answer could not
-   be recorded, and the deliveries would be spent), and the context row the
-   call already loaded says
+   be recorded, and the deliveries would be spent), the URL's ``tools/list``
+   names ``lane_questions`` (``_profiles.not_listed_reason``: it is in neither
+   the default core profile nor ``profile=write``, so a client on such a URL
+   could not call it; ``?add_tools=lane_questions`` or ``?profile=full``
+   lists it; a direct handler call has no URL and passes), and the context
+   row the call already loaded says
    the caller created it and it is private (``turn_store.private_by_columns``:
    the questions are only ever asked there). False: no query runs and the
    reply is unchanged. The context's ``sleep_lane_questions`` is not on that
@@ -80,7 +84,9 @@ def questions_delivery_allowed(user_id: str, context: Any) -> bool:
     """The delivery gate (see the module docstring). Per-request state and the
     loaded context row only; no I/O."""
     from mcp_server.auth import get_mcp_oauth_scopes
+    from mcp_server.tools._helpers import get_mcp_tool_view_query
     from mcp_server.tools._notices import person_request
+    from mcp_server.tools._profiles import not_listed_reason
     from mcp_server.tools._scopes import required_scope_for_tool
     from services.sleep_jobs_policy import jobs_enabled, own_credential
     from services.turn_store import private_by_columns
@@ -93,6 +99,8 @@ def questions_delivery_allowed(user_id: str, context: Any) -> bool:
         and (scopes is None or required_scope_for_tool("lane_questions") in scopes)
         and getattr(context, "created_by", None) == user_id
         and private_by_columns(context)
+        # Last: the only check that does registry work (the URL's tool view).
+        and not_listed_reason("lane_questions", get_mcp_tool_view_query()) is None
     )
 
 

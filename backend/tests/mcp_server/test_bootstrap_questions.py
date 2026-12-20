@@ -7,8 +7,9 @@ The handler runs with the database, the lanes and the services stubbed, as in
 - the gate is a positive allow: the deployment switch, the person's own
   credential (the notices' per-request half, and not a delegated key), no
   google/microsoft view, no agent scope, no connector key, no ``operator:`` /
-  ``public:`` principal, and a private, trusted context the caller created
-  (read from the loaded context row); when it is false no question query
+  ``public:`` principal, a URL whose ``tools/list`` names ``lane_questions``
+  (the tool that records the answer), and a private, trusted context the
+  caller created (read from the loaded context row); when it is false no question query
   runs and the reply is byte-identical to the baseline;
 - the shape ``questions: {provenance, items: [{memory_id, question, about,
   expires_at}]}`` right after ``notices`` (or ``status``), in both
@@ -217,6 +218,51 @@ async def test_an_oauth_token_without_the_answer_scope_runs_no_query(
         text, stubs = await _ask(Stubs([_question()]))
     assert ("questions" in json.loads(text)) is delivered
     assert stubs.read.await_count == (1 if delivered else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["handler", "dispatcher"])
+@pytest.mark.parametrize(
+    ("view", "delivered"),
+    [
+        (None, True),
+        (b"", False),
+        (b"profile=write", False),
+        (b"add_tools=explore", False),
+        (b"tools=bootstrap,recall", False),
+        (b"profile=nope", False),
+        (b"add_tools=lane_questions", True),
+        (b"profile=full", True),
+        (b"tools=bootstrap,lane_questions", True),
+    ],
+    ids=[
+        "direct_call",
+        "default_core",
+        "write_profile",
+        "add_tools_other",
+        "tools_without_it",
+        "broken_selection",
+        "add_tools_lane_questions",
+        "full_profile",
+        "tools_with_it",
+    ],
+)
+async def test_a_connection_that_does_not_list_lane_questions_runs_no_query(
+    jobs, notices_flag, view, delivered, via
+):
+    """The answer is recorded with ``lane_questions``: on a URL whose
+    ``tools/list`` does not name it the client cannot call it, so no question
+    is read or claimed (no delivery spent) and the reply is byte-identical.
+    ``None`` is a direct handler call, with no URL to hold the tool against."""
+    set_mcp_notice_eligible(True)
+    set_mcp_tool_view_query(view)
+    text, stubs = await _ask(Stubs([_question()]), via=via)
+    reply = json.loads(text)
+    assert ("questions" in reply) is delivered
+    assert stubs.read.await_count == (1 if delivered else 0)
+    assert stubs.claim.await_count == (1 if delivered else 0)
+    if not delivered:
+        assert text == _baseline()
 
 
 @pytest.mark.asyncio
