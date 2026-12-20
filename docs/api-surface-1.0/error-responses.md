@@ -273,6 +273,7 @@ Auth failure before dispatch (`transport.py:531-580`): HTTP 401, body `{"error":
 | `MCPNOTICE-005` | `McpNoticesNotOfferedError` — exceptions.py:730 | 409 | #2762: `PUT /me/mcp-notices` turning notices on while `MCP_NOTICES_ENABLED` is off. Turning them off always works and is never refused by the per-user limit (only requests that turn them on count toward its 20 an hour). |
 | `MCPNOTICE-006` | `McpNoticeWordingStaleError` — exceptions.py:743 | 409 | #2762: `PUT /me/mcp-notices` turning notices on with a `wording_version` other than the current one; reload the page. |
 | `MCPNOTICE-007` | `McpNoticeDailyLimitError` — exceptions.py:757 | 409 | #2762: 5 notices were already created in the last 24 hours (withdrawn ones count). `details.limit`. |
+| `RESET-001` | `DailyLimitResetRefusedError` — exceptions.py | 409 | #3260: a daily creation limit reset cannot be used now. `details.reason`: `not_offered`, `window_ended` (`details.expires_at`), `none_left` (`details.resets_left`) or `not_at_limit` (`details.used_today`, `details.limit`). |
 
 ### B. Service/route-level codes (raised as `MemoryCloudException`/subclass with overridden code)
 

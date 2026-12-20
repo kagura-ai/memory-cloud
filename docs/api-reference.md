@@ -260,7 +260,8 @@ delivered (the `total` of `GET /api/v1/memory/list?context_id=…&never_delivere
 left out when it could not be read, and the message names it only when it is above 0.
 `remedies` is `["cleanup", "upgrade"]`, `["cleanup", "admin"]` (no billing on this deployment)
 or `["cleanup"]` (top tier). The daily creation limit answers `QUOTA-001` with
-`quota_type: "memories_per_day"` and `resets_at` instead. See
+`quota_type: "memories_per_day"` and `resets_at` instead (plus `resets_left` and
+`reset_hint` while the workspace has [daily limit resets](#daily-creation-limit-resets)). See
 [error responses](api-surface-1.0/error-responses.md#the-total-memory-cap-3022).
 
 **Example (Python):**
@@ -1168,6 +1169,25 @@ Refusals, in the order the checks run (nothing is written):
 - **Guards.** While the setting is on, a search-config update that turns `user_facts_lane` off or sets `user_fact_mark` to `off` answers `409 RES-002` with `reason: "store_turns_on"` (a reset keeps both). While it is on or stored turns remain: making the context shared or public or setting a `resource_id` (`PUT /api/v1/contexts/{id}`), minting a share key for it, choosing it as a connector's destination and merging it answer `409 RES-002` with `reason` `store_turns_on` or `stored_turns_remain`.
 
 ---
+
+## Daily creation limit resets
+
+Where the deployment offers them (`DAILY_LIMIT_RESET_COUNT` above 0, [deployment](deployment.md#daily-creation-limit-resets-for-new-workspaces-3260); off by default), a new workspace on a listed plan has a few resets of its daily creation limit (`memories_per_day`) during its first `DAILY_LIMIT_RESET_DAYS` days ([#3260](https://github.com/kagura-ai/memory-cloud/issues/3260)).
+
+### POST /api/v1/workspaces/{workspace_id}/daily-limit-resets
+
+Uses one reset: the current UTC day's allowance grows by `DAILY_LIMIT_RESET_AMOUNT` creations, for today only. No body. Browser session only (an API key or OAuth token gets `403`), owner or admin of the path workspace (`403` `AUTH-101` otherwise); `403` `SLOT-001` for a slot-suspended workspace, `403` `CAPACITY-001` while it is capacity-locked. The plan's memory limit still applies; stored conversation turns keep their own daily limit.
+
+Answer `200`: `{"resets_left", "resets_total", "amount", "expires_at", "memories_per_day", "memories_created_today"}` (`memories_per_day` is today's allowance after the use). Refused with `409` `RESET-001`, `details.reason`:
+
+| `reason` | Meaning |
+|----------|---------|
+| `not_offered` | No resets for this workspace (the deployment does not offer them, or not on its plan, or its tier cannot create memories). |
+| `window_ended` | The workspace is older than `DAILY_LIMIT_RESET_DAYS`; `details.expires_at`. |
+| `none_left` | Every reset was used. |
+| `not_at_limit` | Today's creations (`details.used_today`) have not reached today's allowance (`details.limit`), so a reset would add nothing yet. Also the answer of a second concurrent use for the same reached limit. |
+
+Each use writes an operation-history event `workspace.daily_limit_reset` (target the workspace, `count` the amount) and an audit row `workspace.daily_limit_reset_used`. `GET /api/v1/workspace/usage/current` reports `daily_limit_resets` (`resets_left`, `resets_total`, `amount`, `expires_at`, `extra_today`, `can_use`) only while the workspace has resets it can use, and `plan.memories_per_day` includes the resets used today. While it has resets, the daily-limit refusal (`429` `QUOTA-001`, `quota_type: "memories_per_day"`) adds `details.resets_left` and `details.reset_hint`.
 
 ## Workspace Member APIs
 
@@ -2865,6 +2885,7 @@ Some actions and what their three columns hold:
 | `workspace_ownership_force_transfer` | the actor | the actor | `workspace:<id>` | `break_glass`, `reason`, `previous_owner_id`, `new_owner_id`, `ownership_epoch`, `target_was_member`, `self_transfer`; with dual control also `dual_control`, `force_transfer_request_id`, `initiated_by_user_id`, `initiated_by_email`, `approved_by_user_id` |
 | `workspace_ownership_transfer` | the actor: the owner handing on, an admin or a CLI run | the actor | `workspace:<id>` | `previous_owner_id`, `new_owner_id`, `ownership_epoch` |
 | `workspace_purged` | the actor or the owner | the actor | `workspace:<id>` | `previous_owner_id`, `soft_deleted`, `contexts`, `memories`, `billing_contract_active` |
+| `workspace.daily_limit_reset_used` | the actor | the actor | `workspace:<id>` | `workspace_id`, `target` (the workspace id), `via` (`session`), `amount`, `resets_left` |
 | `account_erasure` | the subject's pseudonym | the pseudonym of the subject's address | `user_pseudonym:<prefix>` | `request_id`, `is_self_service`, `initiated_by`, `reason_code` |
 | `context_restore` | the actor | the actor | `context:<id>` | `workspace_id`, `name`, `renamed_from`, `deleted_at`, `deleted_by`, `memories_restored`, `memories_left_deleted`, `files_restored`, `file_bytes_restored` |
 | `bm25_drift_reveal_terms` | the actor | the actor | `bm25_drift_log:<id>` | `outcome`, `context_id`, `reason`, `num_terms_resolved`, `num_terms_total` |
