@@ -12,11 +12,16 @@ the users-row lock) is covered on Postgres in
 - ``new_consent_row`` is a pure builder that refuses a "yes" without a
   wording version;
 - the recipient helper selects nobody while the feature is off, without a
-  query.
+  query;
+- #3264: the one-time prompt is offered (its version returned) only while the
+  feature is on, the account has not closed it and has no consent row; the
+  first two are decided without a query; ``record_prompt_outcome`` refuses a
+  "yes" without a version and an unknown answer before any query.
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -148,6 +153,76 @@ class TestRecordValidation:
         with pytest.raises(ValueError):
             await svc.record_announcement_consent(
                 session, user_id="u1", value=True, source="settings", wording_version=None
+            )
+        session.execute.assert_not_awaited()
+        session.scalar.assert_not_awaited()
+
+
+class _Account:
+    """The two ``users`` attributes the prompt check reads."""
+
+    def __init__(self, *, seen: bool = False) -> None:
+        self.user_id = "u1"
+        self.announcement_prompt_seen_at = datetime(2026, 12, 1, 10, 0) if seen else None
+
+
+class TestAnnouncementPromptVersion:
+    """#3264: whether ``/auth/me`` asks the web UI to show the one-time prompt."""
+
+    @pytest.mark.asyncio
+    async def test_none_and_no_query_while_disabled(self, disabled) -> None:
+        session = AsyncMock()
+
+        assert await svc.announcement_prompt_version(session, _Account()) is None
+        session.scalar.assert_not_awaited()
+        session.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_none_and_no_query_once_closed(self, enabled) -> None:
+        session = AsyncMock()
+
+        assert await svc.announcement_prompt_version(session, _Account(seen=True)) is None
+        session.scalar.assert_not_awaited()
+        session.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_version_for_an_account_that_never_answered(self, enabled) -> None:
+        session = AsyncMock()
+        session.scalar = AsyncMock(return_value=False)
+
+        assert await svc.announcement_prompt_version(session, _Account()) == CURRENT
+        session.scalar.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_none_for_an_account_with_any_consent_row(self, enabled) -> None:
+        session = AsyncMock()
+        session.scalar = AsyncMock(return_value=True)
+
+        assert await svc.announcement_prompt_version(session, _Account()) is None
+
+
+class TestRecordPromptOutcomeValidation:
+    @pytest.mark.asyncio
+    async def test_a_yes_without_a_version_is_refused_before_any_query(self) -> None:
+        session = AsyncMock()
+
+        with pytest.raises(ValueError):
+            await svc.record_prompt_outcome(
+                session, user_id="u1", answer="yes", wording_version=None
+            )
+        session.execute.assert_not_awaited()
+        session.scalar.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_answer_is_refused_before_any_query(self) -> None:
+        session = AsyncMock()
+
+        with pytest.raises(ValueError):
+            await svc.record_prompt_outcome(
+                session,
+                user_id="u1",
+                answer="maybe",  # type: ignore[arg-type]
+                wording_version=CURRENT,
             )
         session.execute.assert_not_awaited()
         session.scalar.assert_not_awaited()

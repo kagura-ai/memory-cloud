@@ -7,6 +7,11 @@ Settings (session only):
   ``settings``; per-user 429 for requests that turn it on (a request that
   turns it off is neither counted nor refused); API keys are refused.
 
+The one-time prompt (#3264, session only): ``yes`` needs the feature and the
+current wording (409) and counts against the same per-user limit; ``no`` is
+never refused or counted and keeps the version only when it is the current
+one; closing without an answer always works and records no answer.
+
 Unsubscribe (no auth):
 - the one-click POST answers the same 200 for every token, never 429, and does
   no database or Redis work for an invalid token; a valid token is applied, and
@@ -41,7 +46,11 @@ from db.base import get_db
 from services.announcement_consent_service import (
     ANNOUNCEMENT_CONSENT_WORDING_VERSION as V,
 )
-from services.announcement_consent_service import ConsentRecordResult, ConsentState
+from services.announcement_consent_service import (
+    ConsentRecordResult,
+    ConsentState,
+    PromptOutcome,
+)
 from utils.exceptions import RateLimitError, RedisError
 
 USER = {"user_id": "u1", "email": "u@example.test"}
@@ -529,3 +538,189 @@ class TestPagePost:
         assert response.status_code == 200
         assert apply.await_args.args[1] == UnsubscribeClaim(42, "google-123")
         counter.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# The one-time prompt (#3264, session only)
+# ---------------------------------------------------------------------------
+
+PROMPT_URL = "/api/v1/me/announcement-emails/prompt"
+
+
+@pytest.fixture
+def outcome(monkeypatch) -> AsyncMock:
+    async def _record(db, *, user_id, answer, wording_version):
+        if answer == "dismissed":
+            return PromptOutcome(state=None, recorded=False)
+        return PromptOutcome(
+            state=ConsentState(
+                value=answer == "yes",
+                source="prompt",
+                wording_version=wording_version,
+                recorded_at=WHEN,
+            ),
+            recorded=True,
+        )
+
+    stub = AsyncMock(side_effect=_record)
+    monkeypatch.setattr(routes, "record_prompt_outcome", stub)
+    return stub
+
+
+def _prompt(answer: str, version: str | None = V) -> routes.AnnouncementPromptRequest:
+    return routes.AnnouncementPromptRequest(answer=answer, wording_version=version)  # type: ignore[arg-type]
+
+
+class TestPrompt:
+    @pytest.mark.asyncio
+    async def test_yes_records_with_the_current_version(self, enabled, outcome, no_limit) -> None:
+        db = _db()
+
+        body = await routes.close_announcement_prompt(_prompt("yes"), USER, db=db)
+
+        assert body.recorded is True and body.announcement_emails is True
+        assert body.answered is True and body.source == "prompt"
+        assert outcome.await_args.kwargs == {
+            "user_id": "u1",
+            "answer": "yes",
+            "wording_version": V,
+        }
+        assert no_limit.await_args.args[0] == "announce_pref_user:u1"
+        db.commit.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_no_records_with_the_current_version(self, enabled, outcome, no_limit) -> None:
+        body = await routes.close_announcement_prompt(_prompt("no"), USER, db=_db())
+
+        assert body.announcement_emails is False and body.recorded is True
+        assert outcome.await_args.kwargs["wording_version"] == V
+        no_limit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("version", [None, "2020-01"])
+    async def test_no_from_a_stale_page_records_without_a_version(
+        self, enabled, outcome, no_limit, version
+    ) -> None:
+        body = await routes.close_announcement_prompt(_prompt("no", version), USER, db=_db())
+
+        assert body.recorded is True
+        assert outcome.await_args.kwargs["wording_version"] is None
+
+    @pytest.mark.asyncio
+    async def test_no_works_while_disabled(self, disabled, outcome, no_limit) -> None:
+        body = await routes.close_announcement_prompt(_prompt("no"), USER, db=_db())
+
+        assert body.announcement_emails is False
+        assert outcome.await_args.kwargs["wording_version"] is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("switch", ["enabled", "disabled"])
+    async def test_dismissal_always_works_and_records_no_answer(
+        self, request, switch, outcome, no_limit
+    ) -> None:
+        request.getfixturevalue(switch)
+        db = _db()
+
+        body = await routes.close_announcement_prompt(_prompt("dismissed", None), USER, db=db)
+
+        assert body.recorded is False
+        assert body.answered is False and body.announcement_emails is False
+        assert outcome.await_args.kwargs["answer"] == "dismissed"
+        assert outcome.await_args.kwargs["wording_version"] is None
+        db.commit.assert_awaited_once()
+        no_limit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_yes_while_disabled_is_409(self, disabled, outcome, no_limit) -> None:
+        with pytest.raises(HTTPException) as exc:
+            await routes.close_announcement_prompt(_prompt("yes"), USER, db=_db())
+
+        assert exc.value.status_code == 409
+        assert "not offered" in exc.value.detail
+        outcome.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("version", [None, "2020-01"])
+    async def test_yes_with_stale_wording_is_409(self, enabled, outcome, no_limit, version) -> None:
+        with pytest.raises(HTTPException) as exc:
+            await routes.close_announcement_prompt(_prompt("yes", version), USER, db=_db())
+
+        assert exc.value.status_code == 409
+        assert "Reload" in exc.value.detail
+        outcome.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_yes_is_counted_against_the_settings_limit(
+        self, enabled, outcome, monkeypatch
+    ) -> None:
+        counter = AsyncMock(return_value=21)
+        monkeypatch.setattr(routes, "increment_counter", counter)
+
+        with pytest.raises(RateLimitError):
+            await routes.close_announcement_prompt(_prompt("yes"), USER, db=_db())
+
+        assert counter.await_args.args[0] == "announce_pref_user:u1"
+        outcome.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", ["no", "dismissed"])
+    async def test_no_and_dismissal_are_never_refused_by_the_limit(
+        self, enabled, outcome, monkeypatch, answer
+    ) -> None:
+        counter = AsyncMock(return_value=10_000)
+        monkeypatch.setattr(routes, "increment_counter", counter)
+
+        await routes.close_announcement_prompt(_prompt(answer), USER, db=_db())
+
+        counter.assert_not_awaited()
+        outcome.assert_awaited_once()
+
+    def test_unknown_answer_is_refused(self) -> None:
+        for answer in ("maybe", "", True, None):
+            with pytest.raises(ValueError):
+                routes.AnnouncementPromptRequest(answer=answer)  # type: ignore[arg-type]
+
+    def test_oversized_version_is_refused(self) -> None:
+        with pytest.raises(ValueError):
+            routes.AnnouncementPromptRequest(answer="no", wording_version="x" * 65)
+
+    def test_over_http(self, enabled, outcome, no_limit) -> None:
+        db = _db()
+
+        async def _get_db():
+            yield db
+
+        async def _user():
+            return dict(USER)
+
+        app.dependency_overrides[get_db] = _get_db
+        app.dependency_overrides[require_session_auth] = _user
+        try:
+            client = TestClient(app)
+            ok = client.post(PROMPT_URL, json={"answer": "no", "wording_version": V})
+            bad = client.post(PROMPT_URL, json={"answer": "later"})
+        finally:
+            app.dependency_overrides.pop(get_db, None)
+            app.dependency_overrides.pop(require_session_auth, None)
+
+        assert ok.status_code == 200, ok.text
+        assert ok.json() == {
+            "recorded": True,
+            "announcement_emails": False,
+            "answered": True,
+            "source": "prompt",
+            "recorded_at": "2026-11-12T09:00:00Z",
+        }
+        assert bad.status_code == 422
+
+    def test_session_only(self) -> None:
+        client = TestClient(app)
+        unauthenticated = client.post(PROMPT_URL, json={"answer": "dismissed"})
+        api_key = client.post(
+            PROMPT_URL,
+            json={"answer": "yes", "wording_version": V},
+            headers={"Authorization": "Bearer kagura_not_a_real_key"},
+        )
+
+        assert unauthenticated.status_code == 401
+        assert api_key.status_code in (401, 403)
