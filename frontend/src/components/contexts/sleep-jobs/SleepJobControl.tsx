@@ -80,11 +80,13 @@ export function SleepJobControl({
         </div>
         <div className="shrink-0">{control(describedBy)}</div>
       </div>
-      {/* Mounted while empty, so a change of state is announced. */}
+      {/* Mounted while empty, so a change of state is announced. Visually
+          hidden while empty, not display:none: a hidden live region is out
+          of the accessibility tree and its first text would not be read. */}
       <p
         id={stateId}
         role="status"
-        className="flex items-start gap-1.5 text-xs text-muted-foreground empty:hidden"
+        className="flex items-start gap-1.5 text-xs text-muted-foreground empty:sr-only"
       >
         {line && (
           <>

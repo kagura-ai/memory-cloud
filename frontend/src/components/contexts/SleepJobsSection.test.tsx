@@ -298,6 +298,25 @@ describe("job controls", () => {
     expect(screen.getByText("state.on")).toBeTruthy();
   });
 
+  it("keeps the empty state line in the accessibility tree, so a change is announced", () => {
+    renderWith({});
+    const region = document.getElementById("sleep_lane_picker-state");
+    expect(region).not.toBeNull();
+    expect(region?.getAttribute("role")).toBe("status");
+    expect(region?.textContent).toBe("");
+    // display:none (or visibility:hidden) while empty would take the region
+    // out of the tree, and its first text would not be read.
+    const classes = region?.className.split(/\s+/) ?? [];
+    for (const hiding of [
+      "hidden",
+      "empty:hidden",
+      "invisible",
+      "empty:invisible",
+    ])
+      expect(classes).not.toContain(hiding);
+    expect(region?.hasAttribute("aria-hidden")).toBe(false);
+  });
+
   it("a switch staged on says the state follows the save", () => {
     renderWith({}, { values: { sleep_lane_questions: true } });
     expect(screen.getByText("state.afterSave")).toBeTruthy();
