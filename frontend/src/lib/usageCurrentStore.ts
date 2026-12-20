@@ -9,7 +9,14 @@
  * flight joins it, and every answer is published here so the other readers
  * see it without asking again. `force` starts a new read even with one in
  * flight (after a change the earlier read cannot reflect); only the newest
- * read may publish, so a slow earlier answer never overwrites a later one.
+ * read issued may publish, so a slow earlier answer never overwrites a later
+ * one, nor takes the place of a forced re-read that then fails.
+ *
+ * The server answers for the account's current workspace, which another tab
+ * can change: an answer whose `workspace_id` is not the workspace asked for
+ * is refused (`UsageWorkspaceChangedError`) and never kept. The answers carry
+ * figures of the signed-in account, so `resetUsageCurrentStore` runs on every
+ * identity change (`clearIdentityScopedClientState`).
  */
 
 import { useSyncExternalStore } from "react";
@@ -20,6 +27,17 @@ interface Snapshot {
   workspaceId: string;
   data: UsageCurrentResponse;
   fetchedAt: number;
+}
+
+/** The answer was for another workspace than the one asked for. */
+export class UsageWorkspaceChangedError extends Error {
+  constructor(
+    readonly requested: string,
+    readonly answered: string,
+  ) {
+    super("The usage answer was for another workspace.");
+    this.name = "UsageWorkspaceChangedError";
+  }
 }
 
 let snapshot: Snapshot | null = null;
@@ -49,7 +67,10 @@ export function loadUsageCurrent(
   const promise: Promise<UsageCurrentResponse> = (async () =>
     getWorkspaceUsageCurrent())()
     .then((data) => {
-      if (seq > published) {
+      if (data.workspace_id && data.workspace_id !== workspaceId) {
+        throw new UsageWorkspaceChangedError(workspaceId, data.workspace_id);
+      }
+      if (seq === issued && seq > published) {
         published = seq;
         snapshot = { workspaceId, data, fetchedAt: Date.now() };
         listeners.forEach((listener) => listener());
@@ -69,6 +90,15 @@ export function usageCurrentFor(
 ): UsageCurrentResponse | null {
   return workspaceId && snapshot?.workspaceId === workspaceId
     ? snapshot.data
+    : null;
+}
+
+/** When the last answer for `workspaceId` landed (ms), or null. */
+export function usageCurrentFetchedAt(
+  workspaceId: string | null | undefined,
+): number | null {
+  return workspaceId && snapshot?.workspaceId === workspaceId
+    ? snapshot.fetchedAt
     : null;
 }
 
@@ -99,7 +129,7 @@ export function useUsageCurrent(
     : null;
 }
 
-/** Tests only: forget every answer and request. */
+/** Forget every answer and request: on an identity change, and in tests. */
 export function resetUsageCurrentStore(): void {
   snapshot = null;
   inflight = null;

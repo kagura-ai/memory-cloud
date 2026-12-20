@@ -581,4 +581,15 @@ describe("UsageStats — loading and error states", () => {
     // Dashboard cards must not render after error.
     expect(screen.queryByText("memories")).not.toBeInTheDocument();
   });
+
+  it("refuses an answer for another workspace (switched in another tab) with the plain fallback", async () => {
+    mockGetWorkspaceUsageCurrent.mockResolvedValue({
+      ...makeCurrentResponse(),
+      workspace_id: "ws-2",
+    });
+    render(<UsageStats />);
+
+    await screen.findByText("failedToLoad");
+    expect(screen.queryByText("memories")).not.toBeInTheDocument();
+  });
 });

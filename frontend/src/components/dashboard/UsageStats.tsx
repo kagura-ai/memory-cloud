@@ -36,7 +36,11 @@ import type {
 } from "@/lib/api/usage";
 import { useWorkspace } from "@/contexts/WorkspaceContext";
 import { useDailyLimitResets } from "@/hooks/useDailyLimitResets";
-import { loadUsageCurrent, useUsageCurrent } from "@/lib/usageCurrentStore";
+import {
+  UsageWorkspaceChangedError,
+  loadUsageCurrent,
+  useUsageCurrent,
+} from "@/lib/usageCurrentStore";
 import { isPlanTier, planLabelFromEnv } from "@/lib/utils/planLabel";
 import { DailyLimitResetCard } from "./DailyLimitResetCard";
 import { QuotaOverview } from "./QuotaOverview";
@@ -123,7 +127,13 @@ export const UsageStats = forwardRef<UsageStatsRef, UsageStatsProps>(
       } catch (err) {
         if (request !== requestId.current) return;
         console.error("Failed to fetch usage stats:", err);
-        setError(err instanceof Error ? err.message : t("failedToLoad"));
+        // An answer for another workspace (switched in another tab) has no
+        // message of its own to show.
+        setError(
+          err instanceof Error && !(err instanceof UsageWorkspaceChangedError)
+            ? err.message
+            : t("failedToLoad"),
+        );
       } finally {
         if (request === requestId.current) setIsLoading(false);
       }

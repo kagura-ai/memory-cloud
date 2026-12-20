@@ -143,6 +143,8 @@ export interface DailyLimitResetResult {
 }
 
 export interface UsageCurrentResponse {
+  /** #3260: the workspace the answer is for (the caller's current one). */
+  workspace_id?: string | null;
   quota_usage?: QuotaUsage[];
   plan: PlanLimits;
   usage: CurrentUsage;

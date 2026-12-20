@@ -28,6 +28,7 @@
  */
 
 import { clearSelectionPrompts } from "@/lib/navigation/workspaceManagement";
+import { resetUsageCurrentStore } from "@/lib/usageCurrentStore";
 
 /** Exact keys written without any user scoping. */
 const IDENTITY_SCOPED_KEYS = [
@@ -50,6 +51,9 @@ export function clearIdentityScopedClientState(): void {
   // #2919: the once-per-session Workspace management prompt (sessionStorage):
   // the next sign-in in this tab is prompted again.
   clearSelectionPrompts();
+  // #3260: the shared workspace usage answer (in memory; it carries the
+  // account's own figures) and any read still in flight.
+  resetUsageCurrentStore();
 
   try {
     for (const key of IDENTITY_SCOPED_KEYS) {
