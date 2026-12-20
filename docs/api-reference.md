@@ -1176,7 +1176,7 @@ Where the deployment offers them (`DAILY_LIMIT_RESET_COUNT` above 0, [deployment
 
 ### POST /api/v1/workspaces/{workspace_id}/daily-limit-resets
 
-Uses one of the workspace owner's resets: the current UTC day's allowance of this workspace grows by `DAILY_LIMIT_RESET_AMOUNT` creations, for today only. No body. Browser session only (an API key or OAuth token gets `403`), owner or admin of the path workspace (`403` `AUTH-101` otherwise); `403` `SLOT-001` for a slot-suspended workspace, `403` `CAPACITY-001` while it is capacity-locked. The plan's memory limit still applies; stored conversation turns keep their own daily limit.
+Uses one of the workspace owner's resets: the current UTC day's allowance of this workspace grows by `DAILY_LIMIT_RESET_AMOUNT` creations, for today only. No body. Browser session only (an API key or OAuth token gets `403`), owner or admin of the path workspace (`403` `AUTH-101` otherwise); `403` `SLOT-001` for a slot-suspended workspace, `403` `CAPACITY-001` while it is capacity-locked; `401` `SYSADMIN-005` when the caller's account was erased or deleted after the request was authorized (nothing is spent or recorded). The plan's memory limit still applies; stored conversation turns keep their own daily limit.
 
 Answer `200`: `{"resets_left", "resets_total", "amount", "expires_at", "memories_per_day", "memories_created_today"}` (`memories_per_day` is today's allowance after the use). Refused with `409` `RESET-001`, `details.reason`:
 

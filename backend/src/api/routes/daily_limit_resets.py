@@ -19,7 +19,9 @@ day on which they end). It is the act of a person:
 Each use writes an operation history event (``workspace.daily_limit_reset``,
 where the workspace's plan records operation history) and an ``audit_logs``
 row (``workspace.daily_limit_reset_used``, every plan), in the transaction of
-the use.
+the use, which holds the acting account's ``users`` row
+(``services.erasure_write_guard``): a caller whose account is gone by then
+is refused (401 ``SYSADMIN-005``) and nothing is spent or recorded.
 """
 
 from __future__ import annotations
