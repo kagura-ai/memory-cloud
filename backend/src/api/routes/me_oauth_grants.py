@@ -6,6 +6,8 @@ default context — a context-scoped tool called over a bearer token of that
 client without ``context_id`` runs in it (``?context=`` on the URL wins).
 ``PUT .../{client_id}/default-context`` sets it, ``DELETE`` clears it; the
 consent page offers the same choice when the app is authorized.
+``DELETE .../{client_id}`` disconnects the app: the caller's own tokens and
+pending codes for it are revoked and its settings row deleted (#3262).
 
 Session-only, like API key management: an API key or another app's OAuth
 token must not list the user's apps or re-point another app's default. Only
@@ -32,6 +34,7 @@ from services.credential_default_context import (
     readable_context_name,
     set_grant_default_context,
 )
+from services.oauth_grant_revocation import revoke_user_client_grants
 from utils import get_user_id
 from utils.exceptions import NotFoundException
 from utils.logger import get_logger
@@ -177,3 +180,38 @@ async def clear_oauth_grant_default_context(
     await set_grant_default_context(db, user_id=user_id, client_id=client_id, context_id=None)
     await db.commit()
     logger.info("oauth_grant_default_context_changed", user_id=user_id, client_id=client_id)
+
+
+@router.delete(
+    "/grants/{client_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=None,
+)
+async def disconnect_oauth_grant(
+    client_id: str,
+    user: SessionUser,
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Disconnect one OAuth app from the caller's account (#3262).
+
+    Revokes the caller's access and refresh tokens for the app, deletes the
+    caller's pending authorization and device codes for it and the grant's
+    settings (its default context). The app keeps working for everyone else;
+    connecting it again needs a new consent. Any app the caller holds a grant
+    for, including a deployment-defined client.
+
+    Raises:
+        NotFoundException: The caller has no grant for ``client_id`` (404).
+    """
+    user_id = get_user_id(user)
+    await _own_grant(db, user_id, client_id)
+    revoked = await revoke_user_client_grants(db, user_id, client_id)
+    await db.commit()
+    logger.info(
+        "oauth_grant_disconnected",
+        user_id=user_id,
+        client_id=client_id,
+        tokens=revoked.tokens,
+        authorization_codes=revoked.authorization_codes,
+        device_codes=revoked.device_codes,
+    )

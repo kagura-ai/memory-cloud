@@ -43,7 +43,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.expression import Executable
 
-from models.auth import OAuth2AuthorizationCode, OAuth2DeviceCode, OAuth2Token, User
+from models.auth import (
+    OAuth2AuthorizationCode,
+    OAuth2DeviceCode,
+    OAuth2Token,
+    OAuthGrantSetting,
+    User,
+)
 from models.oidc import OIDCGrant
 from utils.datetime import utcnow
 
@@ -222,4 +228,75 @@ async def revoke_client_grants(db: AsyncSession, client_id: str) -> RevokedGrant
         authorization_codes=_rowcount(codes),
         device_codes=_rowcount(devices),
         tokens=_rowcount(tokens),
+    )
+
+
+@dataclass(frozen=True)
+class DisconnectedGrant:
+    """What ending one user's grant of one app removed or revoked."""
+
+    authorization_codes: int
+    device_codes: int
+    tokens: int
+    grant_settings: int
+
+
+async def revoke_user_client_grants(
+    db: AsyncSession, user_id: str, client_id: str
+) -> DisconnectedGrant:
+    """End one user's grant of one OAuth app (the user's Disconnect, #3262).
+
+    The user's pending authorization and device codes for the app are
+    deleted, the user's access and refresh tokens it was issued are revoked
+    (the rows stay, as in a reset) and the user's settings row for the app
+    (its default context) is deleted. Other users' grants of the app and the
+    user's grants of other apps are untouched; so is the app itself.
+
+    Same lock order as :func:`revoke_oauth_grants`: ``users FOR UPDATE`` (the
+    one user), then the codes, the device codes and the tokens, so a consent
+    or refresh in flight for this user either lands first and is covered or
+    waits and is covered by the next statement. Nothing commits here.
+
+    Returns:
+        The rows deleted or revoked, per table.
+    """
+    await db.execute(select(User.user_id).where(User.user_id == user_id).with_for_update())
+    codes = await db.execute(
+        delete(OAuth2AuthorizationCode).where(
+            OAuth2AuthorizationCode.user_id == user_id,
+            OAuth2AuthorizationCode.client_id == client_id,
+        )
+    )
+    devices = await db.execute(
+        delete(OAuth2DeviceCode).where(
+            OAuth2DeviceCode.user_id == user_id, OAuth2DeviceCode.client_id == client_id
+        )
+    )
+    now = utcnow()
+    tokens = await db.execute(
+        update(OAuth2Token)
+        .where(
+            OAuth2Token.user_id == user_id,
+            OAuth2Token.client_id == client_id,
+            or_(
+                OAuth2Token.access_token_revoked_at.is_(None),
+                OAuth2Token.refresh_token_revoked_at.is_(None),
+            ),
+        )
+        .values(
+            revoked=True,
+            access_token_revoked_at=func.coalesce(OAuth2Token.access_token_revoked_at, now),
+            refresh_token_revoked_at=func.coalesce(OAuth2Token.refresh_token_revoked_at, now),
+        )
+    )
+    settings = await db.execute(
+        delete(OAuthGrantSetting).where(
+            OAuthGrantSetting.user_id == user_id, OAuthGrantSetting.client_id == client_id
+        )
+    )
+    return DisconnectedGrant(
+        authorization_codes=_rowcount(codes),
+        device_codes=_rowcount(devices),
+        tokens=_rowcount(tokens),
+        grant_settings=_rowcount(settings),
     )

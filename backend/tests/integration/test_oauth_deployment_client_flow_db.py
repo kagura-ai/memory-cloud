@@ -675,3 +675,100 @@ async def test_the_secret_is_in_no_log_line_or_response(
     for text in (logged, "\n".join(bodies)):
         assert client.secret not in text
         assert digest not in text
+
+
+# ------------------------------------------------------------------ disconnect
+
+
+async def test_a_user_disconnects_their_own_grant(world, sync_factory, test_db, monkeypatch):
+    """``DELETE /api/v1/me/oauth/grants/{client_id}`` ends the caller's grant of
+    this client only: B's grant and A's grant of another client stay."""
+    from api.routes.me_oauth_grants import disconnect_oauth_grant
+    from utils.exceptions import MemoryCloudException
+
+    client = await _deployment_client(world, monkeypatch, "client_secret_post")
+    with _Browser(world.a, sync_factory, monkeypatch, []) as browser:
+        a_tokens = await asyncio.to_thread(_connect, browser, client)
+        await asyncio.to_thread(_code, browser, client, None)  # a pending code
+    with _Browser(world.b, sync_factory, monkeypatch, []) as browser:
+        b_tokens = await asyncio.to_thread(_connect, browser, client)
+
+    other_client = f"oauth_other-{world.tag}"
+    async with world.factory() as s:
+        s.add(
+            OAuth2Client(
+                client_id=other_client,
+                client_secret_hash=_digest("other"),
+                client_name="Other App",
+                owner_id=world.a,
+                workspace_id=world.wa,
+                redirect_uris=["https://other.example/cb"],
+                grant_types=["authorization_code", "refresh_token"],
+                response_types=["code"],
+                scope="memory:read",
+                token_endpoint_auth_method="client_secret_post",
+            )
+        )
+        await s.flush()
+        s.add_all(
+            [
+                OAuth2Token(
+                    client_id=other_client,
+                    user_id=world.a,
+                    access_token=f"other-at-{world.tag}",
+                    refresh_token=f"other-rt-{world.tag}",
+                    scope="memory:read",
+                ),
+                OAuthGrantSetting(
+                    user_id=world.a, client_id=client.id, default_context_id=world.ca
+                ),
+                OAuthGrantSetting(
+                    user_id=world.b, client_id=client.id, default_context_id=world.cb
+                ),
+            ]
+        )
+        await s.commit()
+
+    async with world.factory() as s:
+        assert await disconnect_oauth_grant(client.id, {"user_id": world.a}, s) is None
+
+    with pytest.raises(AuthenticationError):
+        await _mcp_user(a_tokens["access_token"])
+    with _Browser(world.a, sync_factory, monkeypatch, []) as browser:
+        refused = await asyncio.to_thread(_refresh, browser, client, a_tokens["refresh_token"])
+        assert refused.status_code == 400
+        assert refused.json()["error"] == "invalid_grant"
+
+    async with world.factory() as s:
+        a_codes = (
+            await s.execute(
+                select(OAuth2AuthorizationCode).where(
+                    OAuth2AuthorizationCode.user_id == world.a,
+                    OAuth2AuthorizationCode.client_id == client.id,
+                )
+            )
+        ).all()
+        a_grants = await list_grants(s, user_id=world.a)
+        b_grants = await list_grants(s, user_id=world.b)
+        settings = (
+            await s.execute(
+                select(OAuthGrantSetting.user_id).where(OAuthGrantSetting.client_id == client.id)
+            )
+        ).all()
+        client_row = (
+            await s.execute(select(OAuth2Client).where(OAuth2Client.client_id == client.id))
+        ).scalar_one_or_none()
+    assert a_codes == []
+    assert [g.client_id for g in a_grants] == [other_client]
+    assert [(g.client_id, g.default_context_id) for g in b_grants] == [(client.id, world.cb)]
+    assert [row.user_id for row in settings] == [world.b]
+    assert client_row is not None
+    assert await _mcp_user(b_tokens["access_token"]) == (world.b, None, None)
+
+    async with world.factory() as s:
+        with pytest.raises(MemoryCloudException) as excinfo:
+            await disconnect_oauth_grant(client.id, {"user_id": world.a}, s)
+    assert excinfo.value.status_code == 404
+    async with world.factory() as s:
+        with pytest.raises(MemoryCloudException):
+            await disconnect_oauth_grant(other_client, {"user_id": world.b}, s)

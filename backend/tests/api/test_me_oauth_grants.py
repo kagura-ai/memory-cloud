@@ -17,6 +17,7 @@ import pytest
 from api.routes.me_oauth_grants import (
     OAuthGrantDefaultContextUpdate,
     clear_oauth_grant_default_context,
+    disconnect_oauth_grant,
     list_oauth_grants,
     set_oauth_grant_default_context,
 )
@@ -183,6 +184,7 @@ def test_the_routes_are_session_only():
         list_oauth_grants,
         set_oauth_grant_default_context,
         clear_oauth_grant_default_context,
+        disconnect_oauth_grant,
     ):
         assert inspect.signature(route).parameters["user"].annotation in (
             SessionUser,
@@ -197,4 +199,38 @@ def test_the_routes_are_registered_under_api_v1_me_oauth():
     assert routes[("GET", "/api/v1/me/oauth/grants")] == "me_oauth_grants"
     assert routes[("PUT", "/api/v1/me/oauth/grants/{client_id}/default-context")]
     assert routes[("DELETE", "/api/v1/me/oauth/grants/{client_id}/default-context")]
+    assert routes[("DELETE", "/api/v1/me/oauth/grants/{client_id}")] == "me_oauth_grants"
     assert routes[("PATCH", "/api/v1/config/api-keys/{key_id}")] == "api_keys"
+
+
+@pytest.mark.asyncio
+async def test_disconnect_revokes_the_callers_grant_of_that_app():
+    """#3262: the caller ends their own grant of one app."""
+    db = _db()
+    revoke = AsyncMock()
+    with (
+        patch(f"{MODULE}.list_grants", new=AsyncMock(return_value=[_grant()])) as listed,
+        patch(f"{MODULE}.revoke_user_client_grants", new=revoke),
+    ):
+        assert await disconnect_oauth_grant(client_id="client-1", user=USER, db=db) is None
+
+    assert listed.await_args.kwargs == {"user_id": "user-1", "client_id": "client-1"}
+    revoke.assert_awaited_once_with(db, "user-1", "client-1")
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_of_a_grant_the_caller_does_not_hold_is_404():
+    db = _db()
+    revoke = AsyncMock()
+    with (
+        patch(f"{MODULE}.list_grants", new=AsyncMock(return_value=[])),
+        patch(f"{MODULE}.revoke_user_client_grants", new=revoke),
+        pytest.raises(MemoryCloudException) as exc,
+    ):
+        await disconnect_oauth_grant(client_id="someone-elses", user=USER, db=db)
+
+    assert exc.value.status_code == 404
+    assert exc.value.message == "OAuth grant not found"
+    revoke.assert_not_awaited()
+    db.commit.assert_not_awaited()

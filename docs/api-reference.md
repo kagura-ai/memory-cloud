@@ -2086,6 +2086,10 @@ Sets the grant's default (`null` clears it) and returns the grant in the shape a
 
 Clears the grant's default. `204 No Content`.
 
+#### DELETE /api/v1/me/oauth/grants/{client_id}
+
+Disconnects the app from the caller's account ([#3262](https://github.com/kagura-ai/memory-cloud/issues/3262)): the caller's access and refresh tokens for the client are revoked, the caller's pending authorization and device codes for it are deleted, and so is the grant's setting (its default context). Other users' grants of the same app, the caller's grants of other apps and the client itself are unchanged; connecting again needs a new consent. Works for every client the caller holds a grant for, a deployment-defined client included. `204 No Content`; `404` when the caller holds no grant for `client_id`.
+
 ---
 
 ## API Keys Management
