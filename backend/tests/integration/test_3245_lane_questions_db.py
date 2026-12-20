@@ -1230,6 +1230,34 @@ async def test_the_tool_lists_and_records_a_relayed_answer(world: TurnWorld) -> 
     assert (decision.state, decision.answered_via) == ("confirmed", "mcp")
 
 
+@pytest.mark.parametrize(
+    ("kind", "client"), [("api_key", "api_key"), ("oauth", "oauth"), ("session", "session")]
+)
+async def test_the_tool_records_the_credential_kind_that_relayed_an_answer(
+    world: TurnWorld, kind: str, client: str
+) -> None:
+    from auth.history_principal import set_history_principal
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    set_history_principal(kind)  # type: ignore[arg-type]
+    try:
+        reply = await _tool(
+            world,
+            owner,
+            {
+                "context_id": str(ctx),
+                "answers": [{"memory_id": str(mem), "answer": "no"}],
+                "confirmed_by_user": True,
+            },
+        )
+    finally:
+        set_history_principal()
+    assert reply["answered"][0]["status"] == "recorded"
+    decision = await _decision(world, mem)
+    assert (decision.answered_via, decision.answered_client) == ("mcp", client)
+
+
 @pytest.mark.parametrize("answers", [None, [{"memory_id": "x", "answer": "no"}]])
 async def test_the_tool_refuses_a_credential_not_the_persons_own(world: TurnWorld, answers) -> None:
     owner, _ws, ctx = await _setup(world)

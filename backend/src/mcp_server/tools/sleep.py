@@ -103,6 +103,17 @@ def _lane_details_allowed() -> bool:
     return get_mcp_notice_eligible()
 
 
+def _mcp_answer_client() -> str:
+    """``answered_client`` of an answer relayed over MCP: the kind of
+    credential the request authenticated with (``oauth``, ``api_key`` or
+    ``session``, as the MCP auth seam recorded it), ``unknown`` otherwise,
+    as the REST twin records an OAuth token and an API key."""
+    from auth.history_principal import get_history_principal
+
+    kind = get_history_principal().kind
+    return kind if kind in ("oauth", "api_key", "session") else "unknown"
+
+
 _ANALYSIS_REPORT_NOTE = (
     "This is an analysis report (source 'analysis'): it records the LLM spend of a "
     "Memory Analysis run (cluster labeling). No Sleep phase ran and it has no Sleep "
@@ -1446,7 +1457,6 @@ async def handle_lane_questions(
     Refused for an agent-bound, delegated or connector credential.
     """
     from db.base import get_db
-    from mcp_server.auth import get_mcp_oauth_scopes
     from mcp_server.tools._helpers import _context_response_fields
     from services import lane_questions
     from services.sleep_jobs_policy import own_credential
@@ -1507,7 +1517,7 @@ async def handle_lane_questions(
                 answers=answers,
                 confirmed_by_user=confirmed,
                 via=lane_questions.VIA_MCP,
-                client="oauth" if get_mcp_oauth_scopes() is not None else None,
+                client=_mcp_answer_client(),
             )
             await _log_tool_usage(
                 db, user_id, "lane_questions", start_time, 200, context_id, workspace_id
