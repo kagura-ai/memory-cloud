@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.routes.usage import (
     CapacityLockInfo,
     CurrentUsage,
+    DailyLimitResets,
     DailyUsage,
     EndpointUsage,
     PlanLimits,
@@ -453,12 +454,26 @@ async def get_workspace_usage_current(
 
         # Issue #1549: today's memory creations come from the Redis day counter
         # (no DB query — the Issue #65 query-count invariant is unchanged).
+        from services import daily_limit_reset
         from services.quota_service import QuotaService
 
-        memories_created_today = await QuotaService(db).count_memories_created_today(workspace.id)
+        # One clock read (#3260): the day's count, its allowance and the usage
+        # window below all belong to the same UTC day.
+        now = utcnow()
+        today = now.date()
+        memories_created_today = await QuotaService(db).count_memories_created_today(
+            workspace.id, today=today
+        )
+        # #3260: today's allowance includes the daily limit resets used today,
+        # as the write gate reads it (0 extra and no column read while off).
+        reset_extra = daily_limit_reset.extra_today(workspace, today)
+        if effective_memories_per_day > 0:
+            effective_memories_per_day += reset_extra
+        # The owner's window and count: one SELECT of the owner's row, only
+        # while the feature applies to this workspace.
+        resets = await daily_limit_reset.status_for(db, workspace, now)
 
         # Issue #65: Single conditional aggregation query replaces 8 sequential COUNTs
-        today = utcnow().date()
         # 7 calendar days: today and the 6 days before it, as get_context_stats (#2748).
         window_start = today - timedelta(days=6)
 
@@ -521,6 +536,7 @@ async def get_workspace_usage_current(
 
         # Build response with aggregated data and effective limits (base + addons)
         response = UsageCurrentResponse(
+            workspace_id=str(workspace_id),
             capacity_lock=lock_info,
             plan=PlanLimits(
                 plan_name=workspace.plan_name,
@@ -560,10 +576,32 @@ async def get_workspace_usage_current(
             memories_today_usage=calculate_usage_status(
                 memories_created_today, effective_memories_per_day
             ),
+            daily_limit_resets=(
+                DailyLimitResets(
+                    resets_left=resets.left,
+                    resets_total=resets.total,
+                    amount=resets.amount,
+                    expires_at=resets.expires_at,
+                    extra_today=resets.extra_today,
+                    # A capacity-locked workspace's writes, and those of one
+                    # at its total memory limit, are refused before the daily
+                    # limit, and the use route refuses both too.
+                    can_use=lock is None
+                    and not daily_limit_reset.at_memory_limit(memory_count, effective_memory_limit)
+                    and daily_limit_reset.usable_at(resets, memories_created_today),
+                )
+                if resets is not None and resets.available
+                else None
+            ),
         )
 
         response.quota_usage = await build_workspace_quota_usage(
-            db, workspace, user["user_id"], response.usage, response.plan
+            db,
+            workspace,
+            user["user_id"],
+            response.usage,
+            response.plan,
+            daily_reset_extra=reset_extra if effective_memories_per_day > 0 else 0,
         )
         return response
 

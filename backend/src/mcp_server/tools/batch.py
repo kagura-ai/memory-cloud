@@ -274,6 +274,14 @@ def item_error(exc: BaseException) -> dict[str, Any]:
         quota_type = exc.details.get("quota_type")
         if quota_type in _TURN_QUOTA_TYPES:
             return {"error": "quota_exceeded", "message": str(exc), "quota_type": quota_type}
+        if "resets_left" in exc.details:
+            # #3260: a daily-limit refusal of a workspace with daily limit
+            # resets keeps the count (the hint would repeat on every item).
+            return {
+                "error": "quota_exceeded",
+                "message": str(exc),
+                "resets_left": exc.details["resets_left"],
+            }
         return {"error": "quota_exceeded", "message": str(exc)}
     if isinstance(exc, (FeatureNotAvailableError, ConflictError)):
         # #3091: a paused stored turn (``store_turns_paused``, ``gate``) or a

@@ -93,6 +93,7 @@ PAID_INTEGRATION_ROUTERS: dict[str, str | Guarded] = {
     "auth": NONE,
     "beta_invites": NONE,
     "billing_handoff": NONE,
+    "daily_limit_resets": NONE,  # #3260: the day's creation allowance only
     "bm25_drift": NONE,
     "config": NONE,
     "connectors_slack": NONE,

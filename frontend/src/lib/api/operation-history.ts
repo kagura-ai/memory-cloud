@@ -6,6 +6,8 @@ export const HISTORY_OPERATIONS = [
   "member.invited", "member.added", "member.removed", "member.role_changed", "member.access_changed",
   "credential.issued", "credential.updated", "credential.revoked", "integration.created", "integration.updated",
   "integration.deleted", "sleep.completed", "sleep.failed", "sleep.undo",
+  // #3260: count = the creations the reset added to the day.
+  "workspace.daily_limit_reset",
 ] as const;
 
 export interface HistoryItem {
@@ -36,6 +38,8 @@ export interface HistoryPage {
   next_cursor: string | null;
   /** Effective retention of this workspace in days; older events are not returned. */
   retention_days: number;
+  /** #3260: true where the deployment offers daily limit resets; absent otherwise. */
+  offers_daily_limit_resets?: boolean;
 }
 
 export function getOperationHistory(workspaceId: string, params: URLSearchParams, signal: AbortSignal) {

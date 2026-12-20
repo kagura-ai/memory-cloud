@@ -200,6 +200,16 @@ class User(Base):
         Integer, nullable=False, default=0, server_default="0"
     )
 
+    # #3260: the daily creation limit resets this account has used, across
+    # every workspace it owns or has owned (``services.daily_limit_reset``).
+    # Counted per owner so that deleting and re-creating a workspace, or an
+    # ownership transfer, starts no fresh count; the window runs from
+    # ``created_at`` above. What a use added to one day stays on the
+    # workspace row (``Workspace.daily_limit_reset_extra``).
+    daily_limit_resets_used: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+
     # Issue #1470: the user's shareable referral code. Lazily minted on the
     # first GET /referrals/me (``secrets.token_urlsafe``), so there is no
     # backfill and users who never open the page never get a row update.
@@ -243,6 +253,8 @@ class User(Base):
         # reject negative bonus values too. tests/test_schema_drift.py
         # verifies the SQL text matches the migration's ADD CONSTRAINT.
         CheckConstraint("workspace_slot_bonus >= 0", name="workspace_slot_bonus_nonneg"),
+        # #3260: kept in lockstep with alembic f91_3260_daily_limit_resets.
+        CheckConstraint("daily_limit_resets_used >= 0", name="daily_limit_resets_used_nonneg"),
         # Issue #1678: email sign-in / reset look accounts up by
         # ``lower(email)``. Non-unique (case variants may coexist; the lookup
         # fails closed). Mirrors alembic e86_1678_email_password.
@@ -2124,6 +2136,20 @@ class Workspace(Base):
         Integer, nullable=False, server_default="0"
     )  # Issue #1470
 
+    # #3260: daily creation limit resets (``services.daily_limit_reset``). Not
+    # an add-on: like ``referral_memory_bonus`` above these stay out of the
+    # three add-on collections and carry no ``addon_`` prefix, or the billing
+    # push and the add-on recalculation would overwrite them. The count of
+    # resets used is the owner's (``User.daily_limit_resets_used``); these
+    # two hold what the uses added to one UTC day of THIS workspace.
+    # ``daily_limit_reset_extra``: creations the resets used on the UTC day of
+    # ``daily_limit_reset_last_used_at`` added to that day's allowance; it
+    # applies only while that day is today, so it never carries over.
+    daily_limit_reset_extra: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="0"
+    )
+    daily_limit_reset_last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
     # Issue #1095: provenance of the current entitlement. ``admin_grant`` (default)
     # = locally-owned, protected from the external billing reconciler;
     # ``external_billing`` = billing-owned, reconcilable. See the module-level
@@ -2462,6 +2488,8 @@ class Workspace(Base):
         # ``workspace_slot_bonus_nonneg`` precedent; tests/test_schema_drift.py
         # verifies the SQL text matches the migration's ADD CONSTRAINT.
         CheckConstraint("referral_memory_bonus >= 0", name="referral_memory_bonus_nonneg"),
+        # #3260: kept in lockstep with alembic f91_3260_daily_limit_resets.
+        CheckConstraint("daily_limit_reset_extra >= 0", name="daily_limit_reset_extra_nonneg"),
         # #1969: the capacity-purge sweep reads stamped rows only; kept in
         # lockstep with alembic e96_1969_ws_cap_locked_since.
         Index(

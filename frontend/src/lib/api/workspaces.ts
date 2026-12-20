@@ -7,6 +7,7 @@
 import { apiClient } from "./base";
 import { WorkspaceRole } from "@/lib/auth/rbac";
 import type {
+  DailyLimitResetResult,
   UsageCurrentResponse,
   UsageHistoryResponse,
   UsageBreakdownResponse,
@@ -367,6 +368,18 @@ export async function switchWorkspace(workspaceId: string): Promise<void> {
  */
 export async function getWorkspaceUsageCurrent(): Promise<UsageCurrentResponse> {
   return apiClient.get<UsageCurrentResponse>("/api/v1/workspace/usage/current");
+}
+
+/**
+ * #3260: use one daily creation limit reset of the workspace (owner or admin,
+ * browser session). Adds the configured amount to the current UTC day.
+ */
+export async function postDailyLimitReset(
+  workspaceId: string,
+): Promise<DailyLimitResetResult> {
+  return apiClient.post<DailyLimitResetResult>(
+    `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/daily-limit-resets`,
+  );
 }
 
 /**

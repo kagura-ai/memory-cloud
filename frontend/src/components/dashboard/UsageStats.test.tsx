@@ -18,10 +18,11 @@
  * check), without depending on layout.
  */
 
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UsageStats } from "./UsageStats";
+import { loadUsageCurrent, resetUsageCurrentStore } from "@/lib/usageCurrentStore";
 import type {
   PlanLimits,
   CurrentUsage,
@@ -46,6 +47,7 @@ vi.mock("@/lib/api/workspaces", () => ({
     mockGetWorkspaceUsageHistory(...a),
   getWorkspaceUsageBreakdown: (...a: unknown[]) =>
     mockGetWorkspaceUsageBreakdown(...a),
+  postDailyLimitReset: vi.fn(),
 }));
 
 // Translator returns the key plus the `addon` var and the `count`/`limit`
@@ -65,6 +67,10 @@ vi.mock("next-intl", () => ({
 
 vi.mock("@/contexts/MemoryContextContext", () => ({
   useMemoryContext: () => ({ contextId: "ctx-1" }),
+}));
+
+vi.mock("@/hooks/useSystemFeatures", () => ({
+  useSystemFeatures: () => ({ plan_page: true }),
 }));
 
 const mockUseWorkspace = vi.fn();
@@ -200,6 +206,7 @@ const BREAKDOWN_OK = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetUsageCurrentStore();
   mockUseWorkspace.mockReturnValue({ currentWorkspaceId: "ws-1" });
   // History/Breakdown are stable across all tests in this file — only
   // the current-usage shape varies per case.
@@ -422,6 +429,120 @@ describe("UsageStats — memories created today line", () => {
   });
 });
 
+// ---------- Daily limit resets (#3260) ---------------------------------------
+
+describe("UsageStats — daily limit resets", () => {
+  it("renders the resets card when the payload carries daily_limit_resets", async () => {
+    mockGetWorkspaceUsageCurrent.mockResolvedValue(
+      makeCurrentResponse({
+        daily_limit_resets: {
+          resets_left: 2,
+          resets_total: 3,
+          amount: 20,
+          expires_at: "2026-09-25T12:00:00Z",
+          extra_today: 0,
+          can_use: false,
+        },
+      }),
+    );
+    render(<UsageStats />);
+
+    await screen.findByText("memories");
+    expect(screen.getByTestId("daily-limit-resets")).toBeInTheDocument();
+  });
+
+  it("tells the card when the workspace is at its total memory limit", async () => {
+    mockUseWorkspace.mockReturnValue({
+      currentWorkspaceId: "ws-1",
+      currentWorkspace: { id: "ws-1", current_user_role: "owner" },
+    });
+    mockGetWorkspaceUsageCurrent.mockResolvedValue(
+      makeCurrentResponse({
+        plan: makePlan({ memory_limit: 42 }),
+        usage: makeUsage({ memory_count: 42 }),
+        daily_limit_resets: {
+          resets_left: 2,
+          resets_total: 3,
+          amount: 20,
+          expires_at: "2026-09-25T12:00:00Z",
+          extra_today: 0,
+          can_use: false,
+        },
+      }),
+    );
+    render(<UsageStats />);
+
+    await screen.findByTestId("daily-limit-resets");
+    expect(screen.getByText(/memoryLimitReached/)).toBeInTheDocument();
+  });
+
+  it("shows a newer shared answer (a use from the sidebar) without reloading", async () => {
+    const daily = {
+      resets_left: 3,
+      resets_total: 3,
+      amount: 20,
+      expires_at: "2026-09-25T12:00:00Z",
+      extra_today: 0,
+      can_use: true,
+    };
+    mockGetWorkspaceUsageCurrent.mockResolvedValueOnce(
+      makeCurrentResponse({ daily_limit_resets: daily }),
+    );
+    render(<UsageStats />);
+    await screen.findByTestId("daily-limit-resets");
+    expect(screen.getAllByText("left")).toBeTruthy();
+
+    mockGetWorkspaceUsageCurrent.mockResolvedValueOnce(
+      makeCurrentResponse({
+        daily_limit_resets: { ...daily, resets_left: 2, can_use: false, extra_today: 20 },
+      }),
+    );
+    await act(async () => {
+      await loadUsageCurrent("ws-1", { force: true });
+    });
+    expect(screen.getByText(/^extraToday/)).toBeInTheDocument();
+    expect(mockGetWorkspaceUsageCurrent).toHaveBeenCalledTimes(2);
+  });
+
+  it("hands the parent the new meters when a newer shared answer lands", async () => {
+    const meter = (used: number, limit: number) => ({
+      id: "memories_per_day",
+      used,
+      limit,
+      bonus: 0,
+      unit: "count" as const,
+      scope: "workspace" as const,
+      period: "day" as const,
+    });
+    const onQuotasLoaded = vi.fn();
+    mockGetWorkspaceUsageCurrent.mockResolvedValueOnce(
+      makeCurrentResponse({ quota_usage: [meter(20, 20)] }),
+    );
+    render(<UsageStats onQuotasLoaded={onQuotasLoaded} />);
+    await waitFor(() => expect(onQuotasLoaded).toHaveBeenCalled());
+    expect(onQuotasLoaded).toHaveBeenCalledTimes(1);
+    expect(onQuotasLoaded).toHaveBeenLastCalledWith("ws-1", [meter(20, 20)]);
+
+    // A reset used from the sidebar refreshes the shared read only.
+    mockGetWorkspaceUsageCurrent.mockResolvedValueOnce(
+      makeCurrentResponse({ quota_usage: [meter(20, 40)] }),
+    );
+    await act(async () => {
+      await loadUsageCurrent("ws-1", { force: true });
+    });
+    expect(onQuotasLoaded).toHaveBeenCalledTimes(2);
+    expect(onQuotasLoaded).toHaveBeenLastCalledWith("ws-1", [meter(20, 40)]);
+  });
+
+  it("renders no resets card when the key is absent (feature off)", async () => {
+    mockGetWorkspaceUsageCurrent.mockResolvedValue(makeCurrentResponse());
+    render(<UsageStats />);
+
+    await screen.findByText("memories");
+    expect(screen.queryByTestId("daily-limit-resets")).not.toBeInTheDocument();
+  });
+});
+
 // ---------- Loading and error states ----------------------------------------
 
 describe("UsageStats — loading and error states", () => {
@@ -458,6 +579,17 @@ describe("UsageStats — loading and error states", () => {
     // The component prefers err.message over the fallback "failedToLoad" key.
     await screen.findByText("boom");
     // Dashboard cards must not render after error.
+    expect(screen.queryByText("memories")).not.toBeInTheDocument();
+  });
+
+  it("refuses an answer for another workspace (switched in another tab) with the plain fallback", async () => {
+    mockGetWorkspaceUsageCurrent.mockResolvedValue({
+      ...makeCurrentResponse(),
+      workspace_id: "ws-2",
+    });
+    render(<UsageStats />);
+
+    await screen.findByText("failedToLoad");
     expect(screen.queryByText("memories")).not.toBeInTheDocument();
   });
 });

@@ -28,16 +28,21 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { Brain, Zap, TrendingUp, XCircle, Moon, Briefcase } from "lucide-react";
 import type {
+  DailyLimitResets,
   PlanLimits,
   QuotaUsage,
   SleepContextsUsage,
   WorkspacesUsage,
 } from "@/lib/api/usage";
-import {
-  getWorkspaceUsageCurrent,
-} from "@/lib/api/workspaces";
 import { useWorkspace } from "@/contexts/WorkspaceContext";
+import { useDailyLimitResets } from "@/hooks/useDailyLimitResets";
+import {
+  UsageWorkspaceChangedError,
+  loadUsageCurrent,
+  useUsageCurrent,
+} from "@/lib/usageCurrentStore";
 import { isPlanTier, planLabelFromEnv } from "@/lib/utils/planLabel";
+import { DailyLimitResetCard } from "./DailyLimitResetCard";
 import { QuotaOverview } from "./QuotaOverview";
 import { QuotaWarning } from "@/components/common/QuotaWarning";
 
@@ -72,6 +77,7 @@ interface UsageCurrentData {
   memory_usage: UsageStatus;
   daily_api_usage: UsageStatus;
   weekly_api_usage: UsageStatus;
+  daily_limit_resets?: DailyLimitResets; // #3260: absent unless the workspace has resets
 }
 
 export interface UsageStatsRef {
@@ -90,40 +96,69 @@ export const UsageStats = forwardRef<UsageStatsRef, UsageStatsProps>(
     const { currentWorkspaceId } = useWorkspace();
     const locale = useLocale();
     const router = useRouter();
-    const [currentUsage, setCurrentUsage] = useState<UsageCurrentData | null>(
+    const [fetchedUsage, setCurrentUsage] = useState<UsageCurrentData | null>(
       null,
     );
+    // #3260: the read is shared (sidebar reset card, capacity banner); a newer
+    // answer from any of them, e.g. after a reset used in the sidebar, wins.
+    const sharedUsage = useUsageCurrent(currentWorkspaceId);
+    const currentUsage: UsageCurrentData | null = sharedUsage ?? fetchedUsage;
+    const dailyResets = useDailyLimitResets();
     const [isLoading, setIsLoading] = useState(true);
     const requestId = useRef(0);
     const cancelPending = useCallback(() => { requestId.current++; }, []);
     const [loadedWorkspaceId, setLoadedWorkspaceId] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
 
-    const fetchAllStats = async () => {
-      const request = ++requestId.current;
+    // `force`: a refresh asked for by the parent must not join an older read.
+    const fetchAllStats = async (force = false) => {
       const workspaceId = currentWorkspaceId;
+      if (!workspaceId) return;
+      const request = ++requestId.current;
       try {
         setIsLoading(true);
 
-        const current = await getWorkspaceUsageCurrent();
+        const current = await loadUsageCurrent(workspaceId, { force });
 
         if (request !== requestId.current) return;
         setLoadedWorkspaceId(workspaceId);
-        if (workspaceId) onQuotasLoaded?.(workspaceId, current.quota_usage ?? []);
         setCurrentUsage(current);
         setError(null);
       } catch (err) {
         if (request !== requestId.current) return;
         console.error("Failed to fetch usage stats:", err);
-        setError(err instanceof Error ? err.message : t("failedToLoad"));
+        // An answer for another workspace (switched in another tab) has no
+        // message of its own to show.
+        setError(
+          err instanceof Error && !(err instanceof UsageWorkspaceChangedError)
+            ? err.message
+            : t("failedToLoad"),
+        );
       } finally {
         if (request === requestId.current) setIsLoading(false);
       }
     };
 
+    // The parent's quota summary follows the shared answer, so a refresh made
+    // elsewhere (a reset used in the sidebar or on this tab) reaches it too.
+    // Every read, this component's own included, publishes there; each answer
+    // is handed over once.
+    const onQuotasLoadedRef = useRef(onQuotasLoaded);
+    onQuotasLoadedRef.current = onQuotasLoaded;
+    const reportedUsage = useRef<UsageCurrentData | null>(null);
+    useEffect(() => {
+      if (!currentWorkspaceId || !sharedUsage) return;
+      if (reportedUsage.current === sharedUsage) return;
+      reportedUsage.current = sharedUsage;
+      onQuotasLoadedRef.current?.(
+        currentWorkspaceId,
+        sharedUsage.quota_usage ?? [],
+      );
+    }, [currentWorkspaceId, sharedUsage]);
+
     // Expose refresh function to parent via ref
     useImperativeHandle(ref, () => ({
-      refresh: fetchAllStats,
+      refresh: () => fetchAllStats(true),
     }));
 
     useEffect(() => {
@@ -169,6 +204,16 @@ export const UsageStats = forwardRef<UsageStatsRef, UsageStatsProps>(
 
     return (
       <div className={"space-y-6 " + (className ?? "")}>
+        {currentUsage.daily_limit_resets && (
+          <DailyLimitResetCard
+            resets={currentUsage.daily_limit_resets}
+            onUsed={dailyResets.refresh}
+            atMemoryLimit={
+              currentUsage.usage.memory_count >= currentUsage.plan.memory_limit
+            }
+            ownedWorkspaces={currentUsage.usage.workspaces?.used ?? null}
+          />
+        )}
         {currentUsage.quota_usage?.length ? (
           <QuotaOverview meters={currentUsage.quota_usage} />
         ) : (

@@ -19,12 +19,11 @@ import pytest
 from sqlalchemy import delete, text
 from sqlalchemy.orm import Session
 
-from models.auth import User
 from models.resource import Resource, ResourceSchema
 from models.sync_feed import SyncFeed
 from models.sync_feed_schemas import SCHEMA_V1, SCHEMA_V2
 from models.sync_installation import SyncInstallation, SyncService
-from tests.integration._legacy_context import insert_workspace
+from tests.integration._legacy_context import insert_user, insert_workspace
 from tests.integration.test_alembic_migrations import (
     _downgrade_to,
     _reset_alembic_state,
@@ -50,7 +49,7 @@ def _installation(db: Session) -> dict:
     uid, sid = "f70-" + uuid4().hex, "f70-service-" + uuid4().hex
     wid, rid, cid, iid = uuid4(), uuid4(), uuid4(), uuid4()
     slug = "sync-" + rid.hex
-    db.add(User(user_id=uid, email=uid + "@example.test"))
+    insert_user(db, user_id=uid, email=uid + "@example.test")
     db.flush()
     insert_workspace(db, id=wid, name="f70", owner_user_id=uid)
     db.add(

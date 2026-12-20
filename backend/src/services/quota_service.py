@@ -11,7 +11,7 @@ Responsibilities:
 
 import asyncio
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -37,6 +37,7 @@ from models.auth import (
     WorkspaceInvitation,
     WorkspaceMember,
 )
+from services import daily_limit_reset
 from services.effective_quota_service import EffectiveQuotaService
 from services.memory_counts import (
     count_live_memories,
@@ -442,7 +443,7 @@ class QuotaService:
                 ``limit``, ``used_today``, ``requested`` and ``resets_at``.
         """
 
-        def _refuse(
+        async def _refuse(
             workspace: Workspace, used_today: int, limit: int, resets_at: str
         ) -> tuple[bool, str | None]:
             error = (
@@ -481,6 +482,12 @@ class QuotaService:
                     # and stays beside it; ``requested`` is quota-specific.
                     used_today=used_today,
                     requested=count,
+                    # #3260: ``resets_left`` / ``reset_hint`` while the
+                    # workspace has daily limit resets (one SELECT of the
+                    # owner's row, on the refusal only); nothing otherwise.
+                    **await daily_limit_reset.refusal_details(
+                        self.db, workspace, utcnow(), used_today=used_today
+                    ),
                 )
             return False, error
 
@@ -489,6 +496,7 @@ class QuotaService:
             count,
             key_for=_memories_per_day_key,
             limit_attr="effective_memories_per_day",
+            extra_for=daily_limit_reset.extra_today,
             headroom=MEMORIES_PER_DAY,
             redis_failed_event="memories_per_day_redis_failed",
             refuse=_refuse,
@@ -504,8 +512,9 @@ class QuotaService:
         key_for: Callable[[UUID, date], str],
         limit_attr: str,
         headroom: str | None,
+        extra_for: Callable[[Workspace, date], int] | None = None,
         redis_failed_event: str,
-        refuse: Callable[[Workspace, int, int, str], tuple[bool, str | None]],
+        refuse: Callable[[Workspace, int, int, str], Awaitable[tuple[bool, str | None]]],
         raise_on_exceeded: bool,
         _reserved: list[DailyReservation] | None,
     ) -> tuple[bool, str | None]:
@@ -515,10 +524,13 @@ class QuotaService:
         limit, shielded against cancellation, fail-open when Redis is down.
 
         ``key_for(workspace_id, day)`` builds the Redis key; ``limit_attr``
-        names the ``Workspace`` property of the limit; ``headroom`` is the
+        names the ``Workspace`` property of the limit; ``extra_for(workspace,
+        day)`` adds to a non-zero limit for that day (#3260: the daily limit
+        resets of the memory counter; it reads nothing while they are off);
+        ``headroom`` is the
         plan-headroom dimension to record (``None``: no reading);
         ``refuse(workspace, used_today, limit, resets_at)`` is the caller's
-        refusal (it raises or returns ``(False, error)``).
+        refusal, awaited (it raises or returns ``(False, error)``).
         """
         workspace_result = await self.db.execute(
             select(Workspace).where(Workspace.id == workspace_id)
@@ -537,14 +549,16 @@ class QuotaService:
         limit = getattr(workspace, limit_attr)
         today = utcnow().date()
         resets_at = next_utc_midnight_iso(today)
+        if extra_for is not None and limit > 0:
+            limit += extra_for(workspace, today)
 
-        def _refuse(used_today: int) -> tuple[bool, str | None]:
-            return refuse(workspace, used_today, limit, resets_at)
+        async def _refuse(used_today: int) -> tuple[bool, str | None]:
+            return await refuse(workspace, used_today, limit, resets_at)
 
         # Zero-floor (#569): 0 means the tier cannot create memories at all.
         # Nothing to reserve, so Redis is not touched.
         if limit == 0:
-            return _refuse(0)
+            return await _refuse(0)
 
         key = key_for(workspace_id, today)
         # Shielded (#1873): a cancellation between the INCRBY and its TTL
@@ -586,7 +600,7 @@ class QuotaService:
             _PENDING_UNDO.add(refund)
             refund.add_done_callback(_PENDING_UNDO.discard)
             await asyncio.shield(refund)
-            return _refuse(new_total - count)
+            return await _refuse(new_total - count)
 
         if _reserved is not None:
             _reserved.append(DailyReservation(key=key, count=count))
@@ -670,7 +684,7 @@ class QuotaService:
                 ``used_today``, ``requested`` and ``resets_at``.
         """
 
-        def _refuse(
+        async def _refuse(
             workspace: Workspace, used_today: int, limit: int, resets_at: str
         ) -> tuple[bool, str | None]:
             error = (

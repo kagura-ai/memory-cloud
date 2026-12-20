@@ -473,6 +473,7 @@ async def _complete_readings(
     threshold.
     """
     from models.auth import Workspace
+    from services.daily_limit_reset import memories_per_day_today
     from services.quota_service import QuotaService
 
     readings = dict(counts.readings) if counts is not None else {}
@@ -495,11 +496,14 @@ async def _complete_readings(
                     ws.effective_memory_limit,
                     ws.plan_name,
                 )
-            if MEMORIES_PER_DAY not in readings and ws.effective_memories_per_day > 0:
+            # #3260: today's allowance, as the write gate reads it (daily
+            # limit resets used today included).
+            daily_limit = memories_per_day_today(ws, today)
+            if MEMORIES_PER_DAY not in readings and daily_limit > 0:
                 readings[MEMORIES_PER_DAY] = QuotaReading(
                     workspace_id,
                     await QuotaService(db).count_memories_created_today(workspace_id, today=today),
-                    ws.effective_memories_per_day,
+                    daily_limit,
                     ws.plan_name,
                     resets_at,
                 )

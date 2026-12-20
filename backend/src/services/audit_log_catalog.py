@@ -368,6 +368,10 @@ AUDIT_ACTIONS: dict[str, AuditActionSpec] = {
         "aborted",
         "aborted_reason",
     ),
+    # #3260: a daily creation limit reset was used.
+    "workspace.daily_limit_reset_used": _spec(
+        "workspace", *_WORKSPACE_ACTION_KEYS, "amount", "resets_left"
+    ),
     "context.store_turns_enabled": _spec("workspace", *_TURN_KEYS),
     "context.store_turns_disabled": _spec("workspace", *_TURN_KEYS),
     "context.turn_retention_changed": _spec("workspace", *_TURN_KEYS),

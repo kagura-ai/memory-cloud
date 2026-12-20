@@ -6588,6 +6588,113 @@ PLAN_PRO_OWNED_WORKSPACE_GRANT=4      # L owners may own 1 + 4 = 5 workspaces
 PLAN_PROMAX_OWNED_WORKSPACE_GRANT=49  # XL owners may own 50
 ```
 
+### Daily creation limit resets (#3260)
+
+A workspace that reaches its daily creation limit (`memories_per_day`) waits for the next UTC
+day, however far it is below its memory limit. A deployment can give each newly registered
+account a few **daily limit resets** for the workspaces it owns: a workspace owner or admin
+uses one, and the current UTC day's allowance of that workspace grows by a set number of
+creations. Off by default.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `DAILY_LIMIT_RESET_COUNT` | `0` | Resets an account gets in total, across every workspace it owns or has owned, at most 1000. `0` turns the feature off: no reply carries a new key, the write path reads nothing new, the web UI shows nothing. Negative or above 1000 refuses to boot. |
+| `DAILY_LIMIT_RESET_AMOUNT` | unset | Creations one reset adds to the current UTC day's allowance, 1 to 1,000,000. Required when the count is above 0 (refuses to boot otherwise). |
+| `DAILY_LIMIT_RESET_DAYS` | unset | Days after the workspace owner's registration (the account's creation) during which the owner's resets can be used, to the end of the UTC day on which they end, 1 to 36,500. Required when the count is above 0. |
+| `DAILY_LIMIT_RESET_PLANS` | `free` | Comma-separated plan keys (`free`, `basic`, `pro`, `promax`) whose workspaces get resets. An unknown key refuses to boot. |
+
+Example (placeholder values: 3 resets of 20 creations per account, usable during the first 7
+days after registration, in workspaces on the lowest tier):
+
+```bash
+DAILY_LIMIT_RESET_COUNT=3
+DAILY_LIMIT_RESET_AMOUNT=20
+DAILY_LIMIT_RESET_DAYS=7
+DAILY_LIMIT_RESET_PLANS=free
+```
+
+Rules the server keeps:
+
+- **Explicit, by a person.** A reset is used with `POST /api/v1/workspaces/{workspace_id}/daily-limit-resets`
+  ([API reference](api-reference.md#daily-creation-limit-resets)) or the button on the dashboard's
+  Usage tab, never automatically. Browser session only (API keys and OAuth tokens get `403`), owner
+  or admin of that workspace. Refused while the workspace is capacity-locked (`CAPACITY-001`) or
+  slot-suspended (`SLOT-001`): its writes are refused anyway.
+- **Only at the limit.** A reset can be used while today's creations are at today's allowance:
+  they have reached it and are less than one amount above it. So it is never spent early, nor
+  on a day whose count is already further above the allowance (after the allowance dropped
+  during the day, for example on a plan change), where it would add nothing usable. While
+  Redis is unreachable the day's count reads 0 and a use is refused; writes are not held back
+  then (the daily limit fails open). A workspace at its total memory limit cannot use one either:
+  that limit refuses its writes first. A use whose `UPDATE`s land after midnight UTC is refused
+  (`not_at_limit`), so a reset is never credited to a day that has ended. The plan, today's
+  allowance, the memory count and the person's role are read again once the use holds the
+  workspace row (the row a memory write, a plan change and a role change hold too), so a change
+  committed first decides. The day's count is read
+  without a lock, so in the milliseconds a refused write's reservation sits in the counter before
+  its refund a use can pass the check a little early; the day's allowance still grows by exactly
+  one amount.
+- **Today only.** The amount is added to the current UTC day; it does not carry over. Several
+  resets on one day add up. The day's extra allowance is stored on the workspace row in
+  PostgreSQL, so a Redis flush does not lose it (a flush restarts the day's count at 0, as
+  before).
+- **Concurrent uses** cannot spend more resets than the owner has, also when they are made in
+  two workspaces of the same owner, and two uses for one reached limit add one amount (a guarded
+  `UPDATE` of the workspace row, then of the owner's `users` row, in one savepoint).
+- **Who gets them.** The resets belong to the workspace's owner (`owner_user_id`): one count
+  per account across every workspace it owns or has owned, usable for `DAILY_LIMIT_RESET_DAYS`
+  days from the account's `created_at` and to the end of the UTC day on which they end (so the
+  window's end, `expires_at`, which every member of the workspace can read, is 23:59:59 UTC of a
+  day and does not tell the time of day the owner registered), existing accounts included (one
+  registered before the
+  feature was turned on is inside or outside the window by its age). A use by a workspace admin
+  is counted on the owner's account. Deleting a workspace and creating another, or creating a
+  further workspace, starts no new window and no new count. The plan is checked per workspace at
+  use time: a workspace that moves to a plan not listed cannot use the owner's remaining resets
+  until it moves back. Lowering `DAILY_LIMIT_RESET_COUNT` below what an account used leaves it 0,
+  never negative. A tier whose `memories_per_day` is `0` (it cannot create memories) gets none.
+- **Ownership transfer.** The workspace follows its current owner: after a transfer it uses the
+  new owner's window and count, so a transfer hands out no fresh resets and gives none back to
+  the previous owner (resets the previous owner used stay counted on their account). An extra
+  allowance a use added to the current UTC day before the transfer stays for the rest of that
+  day.
+- **What does not change.** The plan's memory limit still applies. Stored conversation turns keep
+  their own daily limit (`turns_per_day`). Connected-source indexing held back by the daily limit
+  still resumes at the next UTC midnight.
+
+What the workspace sees: `GET /api/v1/workspace/usage/current` reports today's allowance in
+`plan.memories_per_day` (resets used today included; the `memories_daily` meter keeps add-ons and
+resets apart) and, only while the workspace's owner is inside their window and the workspace is
+on a listed plan,
+`daily_limit_resets` (`resets_left`, `resets_total`, `amount`, `expires_at`, `extra_today`,
+`can_use`). When the daily limit refuses a write, the `QUOTA-001` refusal (REST `details`, the
+MCP `quota_exceeded` envelope) keeps its message, code and fields and adds `resets_left` and
+`reset_hint` while the owner is inside their window: how to use one when a use would be
+accepted now, how many creations remain today when the request was refused below the allowance
+(a batch larger than what is left), or that none are left. A refused item of a non-atomic
+`remember_batch` adds `resets_left` only. The operation history's filters list the reset
+operation only where the deployment offers resets (`offers_daily_limit_resets` in the
+operation-history reply, absent otherwise).
+
+Records: each use writes an audit row `workspace.daily_limit_reset_used` on every plan, and an
+operation-history event `workspace.daily_limit_reset` (who, when, and as its `count` the amount)
+where the workspace's plan records operation history. Operation history is recorded only for
+the plans entitled to it, so with the default `DAILY_LIMIT_RESET_PLANS=free` the event is
+stored only when `OPERATION_HISTORY_ALL_WORKSPACES` is on; turn that on to give the workspaces
+that get resets this history too.
+
+Statements: with the feature off nothing new runs anywhere. With it on, an allowed write runs no
+new statement (today's extra allowance is on the workspace row the daily-limit check already
+reads); a daily-limit refusal of a workspace on a listed plan reads the owner's row once (one
+`SELECT` on `users`), as do the usage readout and a use.
+
+Migration `f91_3260_daily_limit_resets` adds `daily_limit_resets_used` to `users` and
+`daily_limit_reset_extra` and `daily_limit_reset_last_used_at` to `workspaces` (the two counts
+`INTEGER NOT NULL DEFAULT 0`, CHECK `>= 0`). Run it before starting the new code; the previous
+release keeps working against the migrated schema. The `ADD COLUMN`s are metadata-only and take
+a brief `ACCESS EXCLUSIVE` lock on `users`, then, after a commit, on `workspaces` (never both at
+once); the CHECKs are validated in transactions of their own.
+
 ### Migration `e95_1951_memories_ws_not_null` (#1951)
 
 `memories.workspace_id` is `NOT NULL` from this migration on, so every memory

@@ -404,9 +404,13 @@ ROUTES: dict[tuple[str, str], str] = {
     # resource ingest — MCP ingest_events
     ("POST", "/api/v1/resources/{resource_id}/events"): BLOCKED,
     ("POST", "/api/v1/resources/{resource_id}/events/batch"): BLOCKED,
+    # #3260: a daily limit reset only serves writes, which a locked workspace
+    # cannot make: refused, so it is not spent for nothing.
+    ("POST", "/api/v1/workspaces/{workspace_id}/daily-limit-resets"): BLOCKED,
 }
 
 CONTENT_ROUTERS = {
+    "daily_limit_resets",  # #3260
     "sync_activity",
     "sync_management",
     "sync_feeds",
