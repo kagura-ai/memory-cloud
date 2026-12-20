@@ -1673,6 +1673,23 @@ When the operator enables the public usage budget (`MCP_PUBLIC_USAGE_BUDGET_ENAB
 - **Per-request hybrid weights** ([#3149](https://github.com/kagura-ai/memory-cloud/issues/3149)). `semantic_weight` and `bm25_weight` (optional, both or neither, each `0`-`1`, summing to `1`, `search_mode` `hybrid` only) rank this search with the `weighted` fusion and these weights instead of the context's; nothing is written, so a sync-managed context accepts them. The response then carries `hybrid_weights: {semantic_weight, bm25_weight, fusion: "weighted"}`. A bad pair is a `422` `VAL-001`, as on [`POST /api/v1/memory/recall`](#post-apiv1memoryrecall).
 - **Each row once, only the context's live rows.** The search fetches twice `limit`, answers each row once (at its first position), and returns only rows that live in the context and are not deleted, at most `limit`. A search can therefore return fewer results than `limit`; `count` is the number returned. When that check cannot be read, the results are returned without it (each row still once).
 
+### Field filters ([#3261](https://github.com/kagura-ai/memory-cloud/issues/3261))
+
+`filters` (optional) keeps only resource rows whose field has one of the given values, for example rows of some kinds, or in one language:
+
+```bash
+curl -X POST https://memory.example.com/api/v1/public/CTX_UUID/search \
+  -H "Content-Type: application/json" \
+  -d '{"query": "return policy", "limit": 10, "filters": {"record_type": ["faq", "page"], "lang": "en"}}'
+```
+
+- **Shape.** An object of at most 4 fields; each value is a string or a list of 1–16 strings, each 1–256 characters. Values of one field are OR, fields are AND. Matching is exact and case-sensitive (`FAQ` does not match `faq`); a stored list matches when any of its elements does. Anything else (a number, a boolean, `null`, an empty list or string, a nested object) is a `422` `VAL-001` with `details.errors[].loc` under `["body", "filters", ...]`; the sent value is not echoed. `null` or `{}` is an unfiltered search.
+- **Which fields.** A field qualifies when every definition of it in the context's latest resource schema (`GET /api/v1/public/{context_id}/info` lists them) is `classification: "public"`, `type: "text"`, has a name of 1–64 characters of `[A-Za-z0-9_-]`, and carries `facet` in its `index_hint`. In a context synchronized from a registered feed schema, `record_type` (the record kind) qualifies as well. Any other field — unknown, not public, not text, without `facet`, or any field of a context without a resource schema — is refused before the search with `422` `VAL-001`, `details.reason: "filter_field_not_filterable"`, `details.field: "filters.<name>"` (the first refused field in name order) and `details.filterable_fields` (the fields this context can filter on). An unknown and a non-public field get the same answer.
+- **Rows covered.** The filter matches the values written when each row was indexed. A row indexed while the field was public matches, whatever the field's hint was then; a row indexed before the field was declared public carries no value and does not match until it is indexed again. A field made non-public in a newer schema version is refused, also for older rows. Rows that are not resource rows (notes written into the context) carry no fields and never match a filter. Values are not checked against `enum_values` or the feed's kinds: a value no row has returns no results.
+- **Cost and limits.** A filtered search is one request: it counts against the same per-minute bucket as an unfiltered one (also when its filter is refused), is charged to the public usage budget only when it passes the field check, fetches the same twice `limit`, and has the same response shape. It applies in `hybrid`, `semantic` and `keyword` mode. `record_type` has a payload index, created at API start in every vector collection; other fields are filtered within the context's rows without one.
+- **Vector store.** Filters need the Qdrant vector store. On a server running another store (`KAGURA_VECTOR_BACKEND=lance`) a request with `filters` is a `422` `VAL-001` with `details.reason: "filters_not_supported"`; without `filters` the search is unchanged.
+- **Owner statistics.** A recorded bound-key search refused for its filter is stored with outcome `invalid_request` and error code `invalid_argument`.
+
 ### Attributed access (with public-bound API key)
 
 ```bash
@@ -1722,6 +1739,9 @@ curl -X POST https://memory.example.com/api/v1/public/CTX_UUID/search \
 | Public usage budget exhausted (anonymous, published context, #2805) | `429` `usage_budget_exhausted` |
 | Public usage budget could not be charged (#2805) | `503` `temporarily_unavailable` (`Retry-After: 60`) |
 | The workspace cannot run searches for now (#3035) | `503` `temporarily_unavailable` (`Retry-After: 300`), no reason given |
+| Malformed body, including a malformed `filters` (#3261) | `422` `VAL-001`, `details.errors` |
+| A `filters` field the context cannot filter on (#3261) | `422` `VAL-001`, `details.reason: "filter_field_not_filterable"`, `details.field`, `details.filterable_fields` |
+| `filters` on a server whose vector store is not Qdrant (#3261) | `422` `VAL-001`, `details.reason: "filters_not_supported"` |
 
 ---
 

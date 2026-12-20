@@ -53,7 +53,10 @@ class FieldDefinition(BaseModel):
     index_hint: str = Field(
         "",
         max_length=100,
-        description="Indexing hints: fulltext, vector, sort, facet, metadata",
+        description=(
+            "Indexing hints: fulltext, vector, sort, facet, metadata. A public text "
+            "field hinted facet can be filtered on in the public search (filters)."
+        ),
     )
     unit: str | None = Field(None, max_length=50, description="Unit of measurement (e.g., JPY, kg)")
     enum_values: list[str] | None = Field(None, description="Allowed values for categorical fields")
