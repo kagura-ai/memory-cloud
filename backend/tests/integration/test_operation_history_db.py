@@ -13,7 +13,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from fastapi import Response
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -69,6 +69,9 @@ async def history_db():
     }
     tables.add(APIKey.__table__)
     tables.add(Base.metadata.tables["context_search_configs"])
+    # #3245: a connector write target leaves the private lane, so the
+    # re-binding path reads Sleep's lane picker ledger.
+    tables.add(Base.metadata.tables["sleep_lane_decisions"])
     while True:
         dependencies = {fk.column.table for table in tables for fk in table.foreign_keys}
         if dependencies <= tables:
@@ -77,7 +80,13 @@ async def history_db():
     try:
         async with engine.begin() as conn:
             await conn.execute(CreateSchema(schema))
-            await conn.run_sync(lambda c: Base.metadata.create_all(c, tables=tables))
+            # The ledger names ``memories``, whose summary index takes
+            # ``gin_trgm_ops`` from the ``pg_trgm`` extension in ``public``:
+            # visible for the DDL only, the schema is new so nothing to check.
+            await conn.execute(text(f'SET LOCAL search_path = "{schema}", public'))
+            await conn.run_sync(
+                lambda c: Base.metadata.create_all(c, tables=tables, checkfirst=False)
+            )
     except (OSError, ConnectionError, TimeoutError) as exc:
         await engine.dispose()
         if os.environ.get("REQUIRE_TEST_DATABASE") == "1":
@@ -630,8 +639,6 @@ async def test_history_write_failure_rolls_back_business_change(history_db):
 
 
 async def test_timestamp_is_utc_under_non_utc_database_timezone(history_db):
-    from sqlalchemy import text
-
     db = history_db
     s = await seed(db)
     await db.execute(text("SET TIME ZONE 'Asia/Tokyo'"))
