@@ -198,6 +198,29 @@ async def test_every_excluded_surface_runs_no_query(jobs, notices_flag, surface)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("scopes", "delivered"),
+    [
+        (None, True),
+        (frozenset({"memory:read", "memory:write"}), True),
+        (frozenset({"memory:read"}), False),
+    ],
+    ids=["not_oauth", "oauth_write", "oauth_read_only"],
+)
+async def test_an_oauth_token_without_the_answer_scope_runs_no_query(
+    jobs, notices_flag, scopes, delivered
+):
+    """A ``memory:read`` token could not record an answer with
+    ``lane_questions`` (``memory:write``): no question is delivered, so
+    none spends a delivery."""
+    set_mcp_notice_eligible(True)
+    with patch("mcp_server.auth.get_mcp_oauth_scopes", return_value=scopes):
+        text, stubs = await _ask(Stubs([_question()]))
+    assert ("questions" in json.loads(text)) is delivered
+    assert stubs.read.await_count == (1 if delivered else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "context",
     [
         {"created_by": "someone-else"},
