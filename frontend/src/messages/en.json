@@ -2864,7 +2864,16 @@
       "markNotInPlan": "This workspace's current plan does not include the user-fact mark. The lane returns fact memories only, and no memory text is sent to the judge model.",
       "markLabel": "Judge this context's memories for the user-fact mark",
       "markDescription": "When checked, the text of this context's memories is sent to the deployment's judge model, and the lane also returns your own memories it found to be about you. When unchecked, no memory text is sent for the mark and the lane returns fact memories only. Marks already stored are kept.",
-      "markNotStored": "The user-fact mark setting was not stored. Reload the page and save it again."
+      "markNotStored": "The user-fact mark setting was not stored. Reload the page and save it again.",
+      "rowsLabel": "Rows per recall",
+      "rowsHelp": "1 to 20. Leave empty for the default, two.",
+      "rowsPlaceholder": "2 (default)",
+      "rowsInvalid": "Enter a whole number from 1 to 20, or leave it empty.",
+      "charsLabel": "Characters per recall",
+      "charsHelp": "500 to 20,000 characters of memory text. Leave empty for no limit.",
+      "charsPlaceholder": "No limit",
+      "charsInvalid": "Enter a whole number from 500 to 20,000, or leave it empty.",
+      "capsInvalid": "Cannot save: the lane rows must be 1 to 20 and the characters 500 to 20,000."
     },
     "fusion": {
       "label": "Fusion",
@@ -2939,7 +2948,9 @@
       "documentsGuidance": "for documents, manuals and FAQs. Semantic {semantic} / keyword {keyword}, fusion auto.",
       "customGuidance": "for mixed content, or values you tuned yourself: set the weights and the fusion below.",
       "settingsHint": "Choosing a purpose fills the weights and the fusion below as unsaved changes. Every value stays editable."
-    }
+    },
+    "unsavedFieldLaneRows": "lane rows",
+    "unsavedFieldLaneChars": "lane characters"
   },
   "externalKeys": {
     "title": "External API Keys",

@@ -112,8 +112,8 @@ const SELF_HOSTED_MODELS = [
  * The fields the save bar stages (#2159). The content chunk switch is not
  * among them: it saves as soon as it is confirmed. The
  * first six are also the fields the PUT body requires; `fusion` (#2980),
- * `user_facts_lane` (#3014) and `user_fact_mark` (#3095) are optional on the
- * server and sent only when they changed.
+ * `user_facts_lane` (#3014), `user_fact_mark` (#3095) and the lane's two caps
+ * (#3245) are optional on the server and sent only when they changed.
  */
 const STAGED_FIELDS = [
   "semantic_weight",
@@ -125,10 +125,26 @@ const STAGED_FIELDS = [
   "fusion",
   "user_facts_lane",
   "user_fact_mark",
+  "user_facts_lane_rows",
+  "user_facts_lane_chars",
 ] as const;
 type StagedField = (typeof STAGED_FIELDS)[number];
 type StagedEdits = Partial<Pick<ContextSearchConfigUpdate, StagedField>>;
 type ToggleField = "content_chunks_enabled";
+
+/** #3245: the ranges the server accepts for the lane's two caps. */
+const LANE_CAPS = {
+  user_facts_lane_rows: { min: 1, max: 20 },
+  user_facts_lane_chars: { min: 500, max: 20000 },
+} as const;
+type LaneCapField = keyof typeof LANE_CAPS;
+
+/** #3245: a staged cap the server would refuse (null clears it, so it is valid). */
+function capOutOfRange(field: LaneCapField, value: number | null | undefined) {
+  if (value === undefined || value === null) return false;
+  const { min, max } = LANE_CAPS[field];
+  return !Number.isInteger(value) || value < min || value > max;
+}
 
 const DEFAULT_RERANKER_MODELS: Record<string, string> = {
   voyage: "rerank-2",
@@ -219,6 +235,19 @@ export function SearchSettingsSection({
   const fusionDirty = dirtyFields.includes("fusion");
   const userFactsDirty = dirtyFields.includes("user_facts_lane");
   const userFactMarkDirty = dirtyFields.includes("user_fact_mark");
+  const laneRowsDirty = dirtyFields.includes("user_facts_lane_rows");
+  const laneCharsDirty = dirtyFields.includes("user_facts_lane_chars");
+  // #3245: a typed cap is staged as typed (clamping while typing would turn a
+  // "5" on its way to 500 into 500), so Save waits for a valid one.
+  const laneRowsInvalid = capOutOfRange(
+    "user_facts_lane_rows",
+    editedConfig.user_facts_lane_rows,
+  );
+  const laneCharsInvalid = capOutOfRange(
+    "user_facts_lane_chars",
+    editedConfig.user_facts_lane_chars,
+  );
+  const capsInvalid = laneRowsInvalid || laneCharsInvalid;
 
   const providerLabel = (provider: string) =>
     provider === "voyage"
@@ -305,7 +334,7 @@ export function SearchSettingsSection({
   }, [byokEnabled, rerankingDisabledByDeployment, loadExternalKeys]);
 
   const handleSave = useCallback(async () => {
-    if (!contextId || !config || !isDirty) return;
+    if (!contextId || !config || !isDirty || capsInvalid) return;
 
     try {
       setSaving(true);
@@ -340,6 +369,18 @@ export function SearchSettingsSection({
         editedConfig.user_fact_mark !== config.user_fact_mark
           ? { user_fact_mark: editedConfig.user_fact_mark }
           : {}),
+        // #3245: the lane's caps only when they changed; a staged null (an
+        // emptied input) is sent and clears the cap.
+        ...(config.user_facts_lane_rows !== undefined &&
+        editedConfig.user_facts_lane_rows !== undefined &&
+        editedConfig.user_facts_lane_rows !== config.user_facts_lane_rows
+          ? { user_facts_lane_rows: editedConfig.user_facts_lane_rows }
+          : {}),
+        ...(config.user_facts_lane_chars !== undefined &&
+        editedConfig.user_facts_lane_chars !== undefined &&
+        editedConfig.user_facts_lane_chars !== config.user_facts_lane_chars
+          ? { user_facts_lane_chars: editedConfig.user_facts_lane_chars }
+          : {}),
       };
 
       const saved = await updateContextSearchConfig(contextId, updateData);
@@ -372,6 +413,7 @@ export function SearchSettingsSection({
     contextId,
     config,
     isDirty,
+    capsInvalid,
     editedConfig,
     t,
     tCommon,
@@ -478,6 +520,21 @@ export function SearchSettingsSection({
       (editedConfig[key] as ContextSearchConfig[K] | undefined) ??
       (config?.[key] as ContextSearchConfig[K])
     );
+  };
+
+  // #3245: a staged null (an emptied cap) is a value, so `getCurrentValue`
+  // (which falls back on `??`) cannot read the caps.
+  const capValue = (key: LaneCapField): number | null =>
+    editedConfig[key] !== undefined
+      ? (editedConfig[key] ?? null)
+      : (config?.[key] ?? null);
+
+  const handleCapChange = (key: LaneCapField, raw: string) => {
+    const trimmed = raw.trim();
+    setEditedConfig({
+      ...editedConfig,
+      [key]: trimmed === "" ? null : Number(trimmed),
+    });
   };
 
   if (loading) {
@@ -642,6 +699,8 @@ export function SearchSettingsSection({
     ...(fusionDirty ? [t("unsavedFieldFusion")] : []),
     ...(userFactsDirty ? [t("unsavedFieldUserFacts")] : []),
     ...(userFactMarkDirty ? [t("unsavedFieldUserFactMark")] : []),
+    ...(laneRowsDirty ? [t("unsavedFieldLaneRows")] : []),
+    ...(laneCharsDirty ? [t("unsavedFieldLaneChars")] : []),
   ];
   // #2980: what `auto` resolves to now (server-computed for the stored
   // config), named only while the stored choice is auto and neither the
@@ -673,6 +732,49 @@ export function SearchSettingsSection({
   // A toggle save and a staged-fields save must not race: the toggle body
   // carries the stored values, which would undo a save landing first.
   const toggleSaving = pendingToggle !== null;
+
+  // #3245: one cap input with its helper, and an error line while the typed
+  // value is out of range (tied to the input by aria-describedby).
+  const renderCapInput = (
+    key: LaneCapField,
+    label: string,
+    help: string,
+    placeholder: string,
+    invalid: boolean,
+    error: string,
+  ) => {
+    const value = capValue(key);
+    const helpId = `${key}-help`;
+    const errorId = `${key}-error`;
+    return (
+      <div className="space-y-2 pl-4">
+        <Label htmlFor={key}>{label}</Label>
+        <Input
+          id={key}
+          type="number"
+          inputMode="numeric"
+          step="1"
+          min={LANE_CAPS[key].min}
+          max={LANE_CAPS[key].max}
+          value={value === null || Number.isNaN(value) ? "" : value}
+          placeholder={placeholder}
+          onChange={(e) => handleCapChange(key, e.target.value)}
+          disabled={saving}
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? `${helpId} ${errorId}` : helpId}
+          className="max-w-[12rem] font-mono"
+        />
+        <p id={helpId} className="text-sm text-muted-foreground">
+          {help}
+        </p>
+        {invalid && (
+          <p id={errorId} className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+      </div>
+    );
+  };
 
   const getProviderDescription = () => {
     if (selfHostedAvailable && hasVoyageKey && hasCohereKey)
@@ -862,8 +964,14 @@ export function SearchSettingsSection({
                         ...editedConfig,
                         user_facts_lane: checked,
                         // #3095: turning the lane off drops a staged change of
-                        // the user-fact mark checkbox.
-                        ...(checked ? {} : { user_fact_mark: undefined }),
+                        // the user-fact mark checkbox; #3245: and of the caps.
+                        ...(checked
+                          ? {}
+                          : {
+                              user_fact_mark: undefined,
+                              user_facts_lane_rows: undefined,
+                              user_facts_lane_chars: undefined,
+                            }),
                       })
                     }
                     disabled={saving || storeTurnsEnabled}
@@ -900,6 +1008,30 @@ export function SearchSettingsSection({
                       </div>
                     </div>
                   )}
+                {/* #3245: the lane's caps, shown only by a backend that
+                    reports them and only while the lane is on in the form. */}
+                {getCurrentValue("user_facts_lane") === true && (
+                  <>
+                    {config.user_facts_lane_rows !== undefined &&
+                      renderCapInput(
+                        "user_facts_lane_rows",
+                        t("userFactsLane.rowsLabel"),
+                        t("userFactsLane.rowsHelp"),
+                        t("userFactsLane.rowsPlaceholder"),
+                        laneRowsInvalid,
+                        t("userFactsLane.rowsInvalid"),
+                      )}
+                    {config.user_facts_lane_chars !== undefined &&
+                      renderCapInput(
+                        "user_facts_lane_chars",
+                        t("userFactsLane.charsLabel"),
+                        t("userFactsLane.charsHelp"),
+                        t("userFactsLane.charsPlaceholder"),
+                        laneCharsInvalid,
+                        t("userFactsLane.charsInvalid"),
+                      )}
+                  </>
+                )}
               </div>
             )}
 
@@ -1303,7 +1435,9 @@ export function SearchSettingsSection({
           open={isDirty}
           data-testid="search-settings-save-bar"
           message={
-            cannotSave
+            capsInvalid
+              ? t("userFactsLane.capsInvalid")
+              : cannotSave
               ? t("providerUnavailableCannotSave")
               : t("unsavedFields", {
                   fields: format.list(dirtyNames, {
@@ -1319,7 +1453,9 @@ export function SearchSettingsSection({
           onSave={handleSave}
           saving={saving}
           discardDisabled={saving || toggleSaving}
-          saveDisabled={saving || toggleSaving || !!cannotSave}
+          saveDisabled={
+            saving || toggleSaving || !!cannotSave || capsInvalid
+          }
         />
       </div>
 
