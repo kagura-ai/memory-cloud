@@ -124,6 +124,20 @@ class TestResetStatus:
         status = daily_limit_reset.reset_status(today, NOW)  # type: ignore[arg-type]
         assert status is not None and (status.daily_limit, status.extra_today) == (90, 40)
 
+    def test_the_longest_window_and_largest_amount_do_not_overflow(
+        self, resets_on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """At the settings' ceilings the window's end is a valid date, so the
+        readouts and the refusal fields are built without an error."""
+        settings = get_settings()
+        monkeypatch.setattr(settings, "daily_limit_reset_days", 36_500)
+        monkeypatch.setattr(settings, "daily_limit_reset_amount", 1_000_000)
+        status = daily_limit_reset.reset_status(_workspace(), NOW)  # type: ignore[arg-type]
+        assert status is not None and status.window_open
+        assert status.expires_at == NOW - timedelta(days=1) + timedelta(days=36_500)
+        details = daily_limit_reset.refusal_details(_workspace(), NOW, used_today=50)  # type: ignore[arg-type]
+        assert details["resets_left"] == 3
+
     def test_window_ended_refusal_names_the_end_in_utc(self, resets_on) -> None:
         status = daily_limit_reset.reset_status(  # type: ignore[arg-type]
             _workspace(created_at=NOW - timedelta(days=8)), NOW
@@ -146,6 +160,10 @@ class TestUsableAt:
         status = daily_limit_reset.reset_status(_workspace(), NOW)  # type: ignore[arg-type]
         assert status is not None
         assert daily_limit_reset.usable_at(status, used_today) is usable
+
+    @pytest.mark.parametrize(("memory_count", "at_limit"), [(99, False), (100, True), (101, True)])
+    def test_the_total_memory_limit(self, memory_count, at_limit) -> None:
+        assert daily_limit_reset.at_memory_limit(memory_count, 100) is at_limit
 
     def test_none_left_is_never_usable(self, resets_on) -> None:
         status = daily_limit_reset.reset_status(  # type: ignore[arg-type]

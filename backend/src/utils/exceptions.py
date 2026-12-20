@@ -934,7 +934,9 @@ class DailyLimitResetRefusedError(MemoryCloudException):
     over), ``none_left`` (all were used), ``not_at_limit`` (today's count
     has not reached today's allowance, so a reset would add nothing yet) or
     ``over_limit`` (today's count is more than one amount above today's
-    allowance, so a reset would add nothing usable today).
+    allowance, so a reset would add nothing usable today) or
+    ``memory_limit_reached`` (the workspace is at its total memory limit,
+    which refuses every write first).
     """
 
     log_level = "info"
@@ -950,6 +952,10 @@ class DailyLimitResetRefusedError(MemoryCloudException):
         "over_limit": (
             "Today's creations are more than one reset above the daily limit, "
             "so a reset would not help today."
+        ),
+        "memory_limit_reached": (
+            "The workspace is at its total memory limit, so a reset would not help. "
+            "Delete memories first."
         ),
     }
 

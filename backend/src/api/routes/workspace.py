@@ -584,9 +584,11 @@ async def get_workspace_usage_current(
                     amount=resets.amount,
                     expires_at=resets.expires_at,
                     extra_today=resets.extra_today,
-                    # A capacity-locked workspace's writes are refused before
-                    # the daily limit, and the use route refuses it too.
+                    # A capacity-locked workspace's writes, and those of one
+                    # at its total memory limit, are refused before the daily
+                    # limit, and the use route refuses both too.
                     can_use=lock is None
+                    and not daily_limit_reset.at_memory_limit(memory_count, effective_memory_limit)
                     and daily_limit_reset.usable_at(resets, memories_created_today),
                 )
                 if resets is not None and resets.available

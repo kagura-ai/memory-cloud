@@ -235,6 +235,43 @@ async def test_the_window_ends_after_the_configured_days(
         assert refused.details["expires_at"].endswith("Z")
 
 
+async def test_a_workspace_at_its_total_memory_limit_cannot_use_one(
+    db_session, world, counter, resets_on, monkeypatch
+) -> None:
+    """The total limit refuses every write before the daily limit, so a reset
+    would be spent for nothing: the route refuses it and the readout does
+    not offer it."""
+    row = await _row(db_session, world.ws)
+    memory_limit = row.effective_memory_limit
+
+    async def at_the_cap(_db, _workspace_id):
+        return memory_limit
+
+    monkeypatch.setattr("services.daily_limit_reset.count_live_memories", at_the_cap)
+    monkeypatch.setattr("api.routes.workspace.count_live_memories", at_the_cap)
+    counter.set_today(world.ws, BASE)
+
+    refused = await _refused(db_session, world, world.owner)
+    assert refused.details["reason"] == "memory_limit_reached"
+    assert (refused.details["memory_count"], refused.details["memory_limit"]) == (
+        memory_limit,
+        memory_limit,
+    )
+    row = await _row(db_session, world.ws)
+    assert (row.daily_limit_resets_used, row.daily_limit_reset_extra) == (0, 0)
+    resets = (await _usage(db_session, world, world.owner))["daily_limit_resets"]
+    assert resets["resets_left"] == 2 and resets["can_use"] is False
+
+    # One below the cap, both allow it.
+    async def below_the_cap(_db, _workspace_id):
+        return memory_limit - 1
+
+    monkeypatch.setattr("services.daily_limit_reset.count_live_memories", below_the_cap)
+    monkeypatch.setattr("api.routes.workspace.count_live_memories", below_the_cap)
+    assert (await _usage(db_session, world, world.owner))["daily_limit_resets"]["can_use"]
+    assert (await _use(db_session, world, world.owner)).resets_left == 1
+
+
 async def test_a_plan_not_listed_is_not_offered(db_session, world, counter, resets_on) -> None:
     row = await _row(db_session, world.ws)
     row.plan_name = "basic"
@@ -275,6 +312,30 @@ async def test_yesterdays_extra_allowance_does_not_carry_over(
     row = await _row(db_session, world.ws)
     assert row.daily_limit_reset_extra == AMOUNT
     assert row.daily_limit_reset_last_used_at.date() == utcnow().date()
+
+
+async def test_a_use_whose_day_ended_before_its_update_is_refused(
+    db_session, world, counter, resets_on, monkeypatch
+) -> None:
+    """The checks read one UTC day; the guarded UPDATE runs on the next one
+    (the request crossed midnight). The use is refused with the new day's
+    numbers and nothing is spent, so no reset is credited to a day that has
+    ended. Simulated by reading the clock one day earlier than the database's."""
+    yesterday_late = (utcnow() - timedelta(days=1)).replace(
+        hour=23, minute=59, second=59, microsecond=0
+    )
+    monkeypatch.setattr(daily_limit_reset, "utcnow", lambda: yesterday_late)
+    counter.values[f"quota:workspace:{world.ws}:memories:{yesterday_late.date().isoformat()}"] = (
+        BASE
+    )
+
+    refused = await _refused(db_session, world, world.owner)
+    assert refused.details["reason"] == "not_at_limit"
+    # The new day's count (nothing created yet) and allowance.
+    assert (refused.details["used_today"], refused.details["limit"]) == (0, BASE)
+    row = await _row(db_session, world.ws)
+    assert (row.daily_limit_resets_used, row.daily_limit_reset_extra) == (0, 0)
+    assert row.daily_limit_reset_last_used_at is None
 
 
 # --- atomicity -----------------------------------------------------------------------

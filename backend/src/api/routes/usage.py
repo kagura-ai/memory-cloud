@@ -252,8 +252,9 @@ class DailyLimitResets(TZAwareBaseModel):
         ...,
         description=(
             "A reset can be used now: one is left, the workspace is not "
-            "capacity-locked, and today's creations are at today's allowance "
-            "(reached, and less than one reset above it)"
+            "capacity-locked and is below its total memory limit, and today's "
+            "creations are at today's allowance (reached, and less than one "
+            "reset above it)"
         ),
     )
 

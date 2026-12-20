@@ -65,7 +65,8 @@ class DailyLimitResetResult(TZAwareBaseModel):
         409: {
             "description": (
                 "RESET-001: no reset can be used now; details.reason is not_offered, "
-                "window_ended, none_left, not_at_limit or over_limit"
+                "window_ended, none_left, not_at_limit, over_limit or "
+                "memory_limit_reached"
             )
         },
     },
@@ -78,10 +79,10 @@ async def use_daily_limit_reset(
     """Use one daily creation limit reset of the workspace.
 
     Allowed while today's creations are at today's allowance (reached, and
-    less than one reset above it); adds the configured amount to the current
-    UTC day only. The plan's total memory
-    limit still applies, and stored conversation turns keep their own daily
-    limit.
+    less than one reset above it) and the workspace is below its total memory
+    limit; adds the configured amount to the current UTC day only. The plan's
+    total memory limit still applies, and stored conversation turns keep
+    their own daily limit.
     """
     user_id = get_user_id(user)
     await PermissionService(db).check_workspace_admin(user_id, workspace_id)

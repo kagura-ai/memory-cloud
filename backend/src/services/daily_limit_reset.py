@@ -23,7 +23,9 @@ Rules:
 * With ``DAILY_LIMIT_RESET_COUNT`` = 0 (default) nothing here reads a column
   or runs a statement: every helper returns before touching the row.
 * The plan's total ``memory_limit`` still applies, and a tier whose daily
-  limit is 0 (it cannot create memories) gets no resets.
+  limit is 0 (it cannot create memories) gets no resets. A workspace at its
+  total memory limit cannot use one (``memory_limit_reached``): its writes
+  are refused by the total limit first, so the reset would add nothing.
 * The stored-turn day counter (``turns_per_day``) is a separate limit checked
   by its own gate on its own key; a reset does not change it.
 * Plan and window are checked when a reset is used and when the readouts
@@ -39,11 +41,12 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Date, and_, case, cast, select, update
+from sqlalchemy import Date, and_, case, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import get_settings
 from models.auth import Workspace
+from services.memory_counts import count_live_memories
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import DailyLimitResetRefusedError
 from utils.logger import get_logger
@@ -161,6 +164,19 @@ def usable_at(status: ResetStatus, used_today: int) -> bool:
     return status.left > 0 and at_limit(status, used_today)
 
 
+def at_memory_limit(memory_count: int, memory_limit: int) -> bool:
+    """The workspace is at its total memory limit: the write path refuses
+    every new memory before the daily limit, so a reset would add nothing."""
+    return memory_count >= memory_limit
+
+
+def _utc_day_sql() -> Any:
+    """The database clock's current UTC day, read when the statement runs
+    (``clock_timestamp``, not the transaction start), whatever the session
+    time zone."""
+    return cast(func.timezone("UTC", func.clock_timestamp()), Date)
+
+
 def refusal_details(workspace: Workspace, now: datetime, *, used_today: int) -> dict[str, Any]:
     """The keys the daily-limit refusal gains while the feature applies to the
     workspace: ``resets_left`` and ``reset_hint``. Empty otherwise, so the
@@ -237,12 +253,24 @@ async def use_daily_limit_reset(
     only while fewer than the configured count are used AND today's extra
     allowance is still the one the at-limit check read, so concurrent uses
     can neither spend more resets than the workspace has nor add two amounts
-    for one reached limit. No lock is held while Redis is read. Does not
+    for one reached limit. The UPDATE also requires the database's current
+    UTC day to be the day the checks read, so a use whose UPDATE lands after
+    midnight (it may wait for the workspace row lock of an in-flight write)
+    is refused instead of being credited to a day that has ended. Does not
     commit; the caller records the use and commits.
+
+    No lock is held while Redis is read: the day's counter briefly includes
+    the reservation of a write that is about to be refused and refunded
+    (INCRBY, then DECRBY), so a use landing in those milliseconds can read
+    the count as at the limit a little early (nothing is lost: the day's
+    allowance still grows by exactly one amount), or as more than one amount
+    above it (refused, nothing spent). Sharing a lock with the write gate
+    would cost every write for this.
 
     Raises:
         DailyLimitResetRefusedError: ``not_offered`` / ``window_ended`` /
-            ``none_left`` / ``not_at_limit`` / ``over_limit``.
+            ``none_left`` / ``not_at_limit`` / ``over_limit`` /
+            ``memory_limit_reached``.
     """
     from services.quota_service import QuotaService
 
@@ -266,6 +294,14 @@ async def use_daily_limit_reset(
         raise DailyLimitResetRefusedError(
             "over_limit", used_today=used_today, limit=status.daily_limit
         )
+    # The total limit is checked first on the write path: a workspace at it
+    # would spend the reset and still be refused every write.
+    memory_count = await count_live_memories(db, workspace_id)
+    memory_limit = workspace.effective_memory_limit
+    if at_memory_limit(memory_count, memory_limit):
+        raise DailyLimitResetRefusedError(
+            "memory_limit_reached", memory_count=memory_count, memory_limit=memory_limit
+        )
 
     last_day_is_today = and_(
         Workspace.daily_limit_reset_last_used_at.is_not(None),
@@ -280,6 +316,7 @@ async def use_daily_limit_reset(
                 Workspace.deleted_at.is_(None),
                 Workspace.daily_limit_resets_used < status.total,
                 extra_today_sql == status.extra_today,
+                _utc_day_sql() == today,
             )
             .values(
                 daily_limit_resets_used=Workspace.daily_limit_resets_used + 1,
@@ -293,10 +330,20 @@ async def use_daily_limit_reset(
     ).one_or_none()
     if row is None:
         # Another use landed between the read and the UPDATE: either it took
-        # the last reset, or it already raised today's allowance.
+        # the last reset, or it already raised today's allowance. Or the UTC
+        # day ended meanwhile: the new day has its own count and allowance.
         workspace = await _load(db, workspace_id)
         current = reset_status(workspace, now) if workspace is not None else None
         _refuse_unless_usable(current)
+        db_today = (await db.execute(select(_utc_day_sql()))).scalar_one()
+        if db_today != today and workspace is not None:
+            raise DailyLimitResetRefusedError(
+                "not_at_limit",
+                used_today=await QuotaService(db).count_memories_created_today(
+                    workspace_id, today=db_today
+                ),
+                limit=memories_per_day_today(workspace, db_today),
+            )
         raise DailyLimitResetRefusedError(
             "not_at_limit",
             used_today=used_today,
