@@ -6,7 +6,9 @@ its name in the context's latest resource schema:
 
 - is ``public`` (missing = public, as ``ResourceIndexer._project_payload``
   reads it): only public fields are written to ``payload.metadata``;
-- is of type ``text``: values are matched as exact strings;
+- is of type ``text``: values are matched as exact strings. The type is not
+  enforced on ingestion (``_project_payload`` copies the raw value), so a
+  row that stored a number or boolean for the field never matches;
 - has a name usable as a bare payload path segment
   (``utils.resource_field_filter.is_filter_field_name``);
 - is hinted ``facet`` (the same substring test as the indexer), or is

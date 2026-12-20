@@ -6,7 +6,8 @@ each field against the context's schema (``services.public_search_filters``)
 it passes the result to the search under :data:`RESOURCE_FIELDS_FILTER_KEY`,
 as ``{field: [sorted unique values]}``. The Qdrant builder turns each field
 into a ``metadata.<field>`` condition: values of one field are OR, fields are
-AND. ``ResourceIndexer._project_payload`` writes only public fields to
+AND. Values are strings and match stored strings only: a stored number or
+boolean is not matched by its text. ``ResourceIndexer._project_payload`` writes only public fields to
 ``payload.metadata``, so a filter never matches a value that is not public.
 
 The key is internal: recall strips it from a caller's filters
