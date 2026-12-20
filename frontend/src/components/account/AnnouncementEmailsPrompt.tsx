@@ -11,8 +11,8 @@
  * nothing selected.
  *
  * - "Yes" / "No" record the answer (source `prompt`); the toast names the
- *   account's answer as the server reports it (an answer given elsewhere
- *   first stays).
+ *   account's answer as the server reports it (after an answer given
+ *   elsewhere, a "no" still withdraws a "yes"; a late "yes" changes nothing).
  * - Closing it without choosing (the close button, Escape, a click outside)
  *   records no answer.
  * - Either way the server marks the prompt as seen for the account, so it is
@@ -159,7 +159,8 @@ export function AnnouncementEmailsPrompt() {
     try {
       const result = await closeAnnouncementPrompt(choice, version);
       setClosedFor(user.id);
-      // The account's answer: an answer given elsewhere first stays.
+      // The account's answer as the server reports it: a late "yes" leaves
+      // an answer given elsewhere in place, a "no" always takes effect.
       toast({
         title: result.announcement_emails
           ? tSettings("saved")
@@ -201,14 +202,20 @@ export function AnnouncementEmailsPrompt() {
       >
         <DialogHeader>
           <DialogTitle>{t("prompt.title")}</DialogTitle>
-          <DialogDescription>{t("optIn")}</DialogDescription>
+          {/* Both sentences describe the dialog: what closing it does is
+              read out on open with the question. */}
+          <DialogDescription asChild>
+            <div className="space-y-2">
+              <p>{t("optIn")}</p>
+              <p>{t("prompt.closeNote")}</p>
+            </div>
+          </DialogDescription>
         </DialogHeader>
         {error && (
           <Alert variant="destructive">
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
-        <p className="text-sm text-muted-foreground">{t("prompt.closeNote")}</p>
         <DialogFooter className="gap-2 sm:gap-0">
           {stale ? (
             <Button

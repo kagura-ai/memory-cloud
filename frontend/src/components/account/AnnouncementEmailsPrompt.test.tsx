@@ -114,7 +114,10 @@ describe("AnnouncementEmailsPrompt: when it shows", () => {
     renderPrompt();
     expect(dialog()).toBeInTheDocument();
     expect(dialog()).toHaveAccessibleName(en.announcementEmails.prompt.title);
-    expect(dialog()).toHaveAccessibleDescription(en.announcementEmails.optIn);
+    // The question, then what closing it does, both read out on open.
+    expect(dialog()).toHaveAccessibleDescription(
+      `${en.announcementEmails.optIn} ${en.announcementEmails.prompt.closeNote}`,
+    );
   });
 
   it.each([
@@ -225,20 +228,21 @@ describe("AnnouncementEmailsPrompt: answering and closing", () => {
   });
 
   it("names the account's answer when an earlier answer stays", async () => {
-    // Turned on in account settings in another tab: the server keeps it.
+    // Turned off in account settings in another tab: a late "yes" changes
+    // nothing on the server, and the toast says what the account has.
     mockClose.mockResolvedValue({
       recorded: false,
       answered: true,
-      announcement_emails: true,
+      announcement_emails: false,
       source: "settings",
     });
     renderPrompt();
 
-    fireEvent.click(no());
+    fireEvent.click(yes());
 
     await waitFor(() => expect(dialog()).not.toBeInTheDocument());
     expect(mockToast).toHaveBeenCalledWith({
-      title: en.profile.announcementEmails.saved,
+      title: en.announcementEmails.prompt.savedNo,
     });
   });
 
@@ -426,7 +430,9 @@ describe("AnnouncementEmailsPrompt: wording", () => {
 
     renderPrompt(locale);
 
-    expect(dialog()).toHaveAccessibleDescription(label);
+    expect(dialog()).toHaveAccessibleDescription(
+      `${label} ${messages.announcementEmails.prompt.closeNote}`,
+    );
   });
 
   it.each([

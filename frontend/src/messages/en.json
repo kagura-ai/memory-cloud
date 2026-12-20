@@ -5292,7 +5292,7 @@
       "title": "Announcement emails",
       "yes": "Yes, send them",
       "no": "No, thanks",
-      "closeNote": "If you close this without choosing, nothing is recorded and this question is not shown again.",
+      "closeNote": "If you close this without choosing, no answer is recorded and this question is not shown again.",
       "savedNo": "You will not receive announcement emails.",
       "failed": "Your answer could not be saved. Please try again.",
       "stale": "The wording of this question has changed. Reload the page to see the current wording.",
