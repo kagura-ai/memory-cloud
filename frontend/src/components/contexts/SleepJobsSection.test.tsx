@@ -1,0 +1,302 @@
+/**
+ * SleepJobsSection — the experimental Sleep job switches (#3245).
+ *
+ * Each control carries the Experimental badge and one helper line, and a
+ * state line from the server's `sleep_jobs_state` (or `lane_off` from the
+ * form). A control that cannot take effect cannot be turned on; one stored on
+ * while blocked can still be turned off. Changes go to `onChange` (the
+ * search settings' save bar sends them).
+ *
+ * The Radix select is swapped for a native one (jsdom has no pointer events).
+ */
+
+import type { ReactNode } from "react";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import {
+  render,
+  screen,
+  cleanup,
+  fireEvent,
+  within,
+} from "@testing-library/react";
+import type { ContextSearchConfig } from "@/lib/api/contexts";
+
+vi.mock("next-intl", () => ({
+  useTranslations: () => (k: string, values?: Record<string, unknown>) =>
+    values
+      ? `${k}(${Object.entries(values)
+          .map(([name, v]) => `${name}=${String(v)}`)
+          .join(",")})`
+      : k,
+  useLocale: () => "en",
+}));
+
+vi.mock("@/components/ui/select", () => ({
+  Select: ({
+    value,
+    onValueChange,
+    disabled,
+    children,
+  }: {
+    value: string;
+    onValueChange?: (v: string) => void;
+    disabled?: boolean;
+    children: ReactNode;
+  }) => (
+    <select
+      aria-label="bundles.label"
+      value={value}
+      disabled={disabled}
+      onChange={(e) => onValueChange?.(e.target.value)}
+    >
+      {children}
+    </select>
+  ),
+  SelectTrigger: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  SelectItem: ({
+    value,
+    disabled,
+    children,
+  }: {
+    value: string;
+    disabled?: boolean;
+    children: ReactNode;
+  }) => (
+    <option value={value} disabled={disabled}>
+      {children}
+    </option>
+  ),
+}));
+
+const mockListDecisions = vi.fn();
+const mockListQuestions = vi.fn();
+const mockListBundles = vi.fn();
+vi.mock("@/lib/api/sleepJobs", () => ({
+  listLaneDecisions: (...a: unknown[]) => mockListDecisions(...a),
+  listLaneQuestions: (...a: unknown[]) => mockListQuestions(...a),
+  listTopicBundles: (...a: unknown[]) => mockListBundles(...a),
+  revertLaneDecisions: vi.fn(),
+  answerLaneQuestion: vi.fn(),
+}));
+
+vi.mock("@/hooks/use-toast", () => ({
+  useToast: () => ({ toast: vi.fn() }),
+}));
+
+vi.mock("@/contexts/AuthContext", () => ({
+  useAuth: () => ({ user: { timezone: "UTC" } }),
+}));
+
+import { SleepJobsSection } from "./SleepJobsSection";
+
+const STORED = {
+  context_id: "ctx-1",
+  user_facts_lane: true,
+  user_facts_lane_rows: null,
+  user_facts_lane_chars: null,
+  sleep_lane_picker: false,
+  sleep_lane_questions: false,
+  sleep_topic_bundles: "off",
+  sleep_jobs_state: {
+    sleep_lane_picker: "off",
+    sleep_lane_questions: "off",
+    sleep_topic_bundles: "off",
+  },
+  updated_at: "2026-01-01T00:00:00Z",
+} as unknown as ContextSearchConfig;
+
+const onChange = vi.fn();
+
+function renderWith(
+  config: Partial<ContextSearchConfig>,
+  options: {
+    values?: Partial<ContextSearchConfig>;
+    laneOn?: boolean;
+    dirty?: Record<string, boolean>;
+  } = {},
+) {
+  const stored = { ...STORED, ...config } as ContextSearchConfig;
+  render(
+    <SleepJobsSection
+      contextId="ctx-1"
+      config={stored}
+      values={{
+        sleep_lane_picker: stored.sleep_lane_picker,
+        sleep_lane_questions: stored.sleep_lane_questions,
+        sleep_topic_bundles: stored.sleep_topic_bundles,
+        ...options.values,
+      }}
+      laneOn={options.laneOn ?? true}
+      dirty={options.dirty ?? {}}
+      saving={false}
+      onChange={onChange}
+    />,
+  );
+}
+
+function picker() {
+  return screen.getByRole("switch", { name: "picker.label" });
+}
+function questions() {
+  return screen.getByRole("switch", { name: "questions.label" });
+}
+function bundles() {
+  return screen.getByRole("combobox", {
+    name: "bundles.label",
+  }) as HTMLSelectElement;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockListDecisions.mockResolvedValue({ decisions: [], next_cursor: null });
+  mockListQuestions.mockResolvedValue({ questions: [], count: 0 });
+  mockListBundles.mockResolvedValue({
+    context_id: "ctx-1",
+    bundles: [],
+    next_cursor: null,
+  });
+});
+
+afterEach(() => cleanup());
+
+describe("job controls", () => {
+  it("each control has the Experimental badge and its helper", () => {
+    renderWith({});
+    // The card title and the three controls.
+    expect(screen.getAllByText("experimentalBadge")).toHaveLength(4);
+    for (const key of ["picker", "questions", "bundles"]) {
+      expect(screen.getByText(`${key}.label`)).toBeTruthy();
+      expect(screen.getByText(`${key}.helper`)).toBeTruthy();
+    }
+    expect(picker().getAttribute("aria-describedby")).toContain(
+      "sleep_lane_picker-helper",
+    );
+  });
+
+  it("shows only the controls the backend reports", () => {
+    renderWith({ sleep_lane_questions: undefined });
+    expect(screen.queryByText("questions.label")).toBeNull();
+    expect(screen.getByText("picker.label")).toBeTruthy();
+  });
+
+  it("stages a switch through onChange", () => {
+    renderWith({});
+    fireEvent.click(picker());
+    expect(onChange).toHaveBeenCalledWith({ sleep_lane_picker: true });
+    fireEvent.click(questions());
+    expect(onChange).toHaveBeenCalledWith({ sleep_lane_questions: true });
+  });
+
+  it("stages the bundles setting through onChange", () => {
+    renderWith({});
+    fireEvent.change(bundles(), { target: { value: "timeline" } });
+    expect(onChange).toHaveBeenCalledWith({ sleep_topic_bundles: "timeline" });
+  });
+
+  it("shows a stored qa without offering it", () => {
+    renderWith({
+      sleep_topic_bundles: "qa",
+      sleep_jobs_state: {
+        sleep_lane_picker: "off",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "on",
+      },
+    });
+    expect(bundles().value).toBe("qa");
+    const qa = within(bundles()).getByRole("option", { name: "bundles.qa" });
+    expect((qa as HTMLOptionElement).disabled).toBe(true);
+  });
+
+  it("marks a staged control unsaved", () => {
+    renderWith({}, { dirty: { sleep_lane_picker: true } });
+    expect(screen.getAllByText("unsavedBadge")).toHaveLength(1);
+  });
+
+  it.each([
+    ["deployment_off"],
+    ["sleep_off"],
+    ["not_private"],
+    ["not_writable"],
+  ])(
+    "a switch stored on with state %s shows the reason and can be turned off, not back on",
+    (state) => {
+      renderWith(
+        {
+          sleep_lane_picker: true,
+          sleep_jobs_state: {
+            sleep_lane_picker: state as "sleep_off",
+            sleep_lane_questions: "off",
+            sleep_topic_bundles: "off",
+          },
+        },
+        {},
+      );
+      expect(screen.getByText(`state.${state}`)).toBeTruthy();
+      expect(picker().hasAttribute("disabled")).toBe(false);
+      cleanup();
+      renderWith(
+        {
+          sleep_lane_picker: true,
+          sleep_jobs_state: {
+            sleep_lane_picker: state as "sleep_off",
+            sleep_lane_questions: "off",
+            sleep_topic_bundles: "off",
+          },
+        },
+        { values: { sleep_lane_picker: false } },
+      );
+      expect(screen.getByText(`state.${state}`)).toBeTruthy();
+      expect(picker().hasAttribute("disabled")).toBe(true);
+    },
+  );
+
+  it("a blocked bundles setting stored on can be set off, not back on", () => {
+    const config = {
+      sleep_topic_bundles: "timeline" as const,
+      sleep_jobs_state: {
+        sleep_lane_picker: "off" as const,
+        sleep_lane_questions: "off" as const,
+        sleep_topic_bundles: "sleep_off" as const,
+      },
+    };
+    renderWith(config);
+    expect(screen.getByText("state.sleep_off")).toBeTruthy();
+    expect(bundles().disabled).toBe(false);
+    cleanup();
+    renderWith(config, { values: { sleep_topic_bundles: "off" } });
+    expect(bundles().disabled).toBe(true);
+  });
+
+  it("the lane off in the form blocks the lane jobs, not the bundles", () => {
+    renderWith({}, { laneOn: false });
+    expect(screen.getAllByText("state.lane_off")).toHaveLength(2);
+    expect(picker().hasAttribute("disabled")).toBe(true);
+    expect(questions().hasAttribute("disabled")).toBe(true);
+    expect(bundles().disabled).toBe(false);
+  });
+
+  it("an unknown state says so and leaves the controls enabled", () => {
+    renderWith({ sleep_jobs_state: null });
+    expect(screen.getAllByText("state.unknown")).toHaveLength(3);
+    expect(picker().hasAttribute("disabled")).toBe(false);
+  });
+
+  it("a running job says it is on", () => {
+    renderWith({
+      sleep_lane_picker: true,
+      sleep_jobs_state: {
+        sleep_lane_picker: "on",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "off",
+      },
+    });
+    expect(screen.getByText("state.on")).toBeTruthy();
+  });
+
+  it("a switch staged on says the state follows the save", () => {
+    renderWith({}, { values: { sleep_lane_questions: true } });
+    expect(screen.getByText("state.afterSave")).toBeTruthy();
+  });
+});

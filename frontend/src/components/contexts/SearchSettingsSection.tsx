@@ -71,6 +71,10 @@ import { FeatureGateNotice } from "@/components/common/FeatureGateNotice";
 import { UnsavedChangesBar } from "@/components/contexts/UnsavedChangesBar";
 import { SearchPurposeSelect } from "@/components/contexts/SearchPurposeSelect";
 import {
+  SleepJobsSection,
+  type SleepJobEdits,
+} from "@/components/contexts/SleepJobsSection";
+import {
   PRESET_SEARCH_PURPOSES,
   SEARCH_PURPOSE_PRESETS,
   matchSearchPurpose,
@@ -112,8 +116,9 @@ const SELF_HOSTED_MODELS = [
  * The fields the save bar stages (#2159). The content chunk switch is not
  * among them: it saves as soon as it is confirmed. The
  * first six are also the fields the PUT body requires; `fusion` (#2980),
- * `user_facts_lane` (#3014), `user_fact_mark` (#3095) and the lane's two caps
- * (#3245) are optional on the server and sent only when they changed.
+ * `user_facts_lane` (#3014), `user_fact_mark` (#3095), the lane's two caps
+ * and the experimental Sleep job switches (#3245) are optional on the server
+ * and sent only when they changed.
  */
 const STAGED_FIELDS = [
   "semantic_weight",
@@ -127,6 +132,9 @@ const STAGED_FIELDS = [
   "user_fact_mark",
   "user_facts_lane_rows",
   "user_facts_lane_chars",
+  "sleep_lane_picker",
+  "sleep_lane_questions",
+  "sleep_topic_bundles",
 ] as const;
 type StagedField = (typeof STAGED_FIELDS)[number];
 type StagedEdits = Partial<Pick<ContextSearchConfigUpdate, StagedField>>;
@@ -168,6 +176,7 @@ export function SearchSettingsSection({
 }: SearchSettingsSectionProps) {
   const t = useTranslations("searchSettings");
   const tStoreTurns = useTranslations("contexts.storeTurns");
+  const tJobs = useTranslations("sleepJobs");
   const tCommon = useTranslations("common");
   const format = useFormatter();
 
@@ -237,6 +246,9 @@ export function SearchSettingsSection({
   const userFactMarkDirty = dirtyFields.includes("user_fact_mark");
   const laneRowsDirty = dirtyFields.includes("user_facts_lane_rows");
   const laneCharsDirty = dirtyFields.includes("user_facts_lane_chars");
+  const pickerDirty = dirtyFields.includes("sleep_lane_picker");
+  const questionsDirty = dirtyFields.includes("sleep_lane_questions");
+  const bundlesDirty = dirtyFields.includes("sleep_topic_bundles");
   // #3245: a typed cap is staged as typed (clamping while typing would turn a
   // "5" on its way to 500 into 500), so Save waits for a valid one.
   const laneRowsInvalid = capOutOfRange(
@@ -380,6 +392,23 @@ export function SearchSettingsSection({
         editedConfig.user_facts_lane_chars !== undefined &&
         editedConfig.user_facts_lane_chars !== config.user_facts_lane_chars
           ? { user_facts_lane_chars: editedConfig.user_facts_lane_chars }
+          : {}),
+        // #3245: the experimental Sleep jobs only when they changed. A
+        // stored `qa` cannot be staged, so it is never sent back.
+        ...(config.sleep_lane_picker !== undefined &&
+        editedConfig.sleep_lane_picker !== undefined &&
+        editedConfig.sleep_lane_picker !== config.sleep_lane_picker
+          ? { sleep_lane_picker: editedConfig.sleep_lane_picker }
+          : {}),
+        ...(config.sleep_lane_questions !== undefined &&
+        editedConfig.sleep_lane_questions !== undefined &&
+        editedConfig.sleep_lane_questions !== config.sleep_lane_questions
+          ? { sleep_lane_questions: editedConfig.sleep_lane_questions }
+          : {}),
+        ...(config.sleep_topic_bundles !== undefined &&
+        editedConfig.sleep_topic_bundles !== undefined &&
+        editedConfig.sleep_topic_bundles !== config.sleep_topic_bundles
+          ? { sleep_topic_bundles: editedConfig.sleep_topic_bundles }
           : {}),
       };
 
@@ -701,6 +730,9 @@ export function SearchSettingsSection({
     ...(userFactMarkDirty ? [t("unsavedFieldUserFactMark")] : []),
     ...(laneRowsDirty ? [t("unsavedFieldLaneRows")] : []),
     ...(laneCharsDirty ? [t("unsavedFieldLaneChars")] : []),
+    ...(pickerDirty ? [tJobs("unsaved.picker")] : []),
+    ...(questionsDirty ? [tJobs("unsaved.questions")] : []),
+    ...(bundlesDirty ? [tJobs("unsaved.bundles")] : []),
   ];
   // #2980: what `auto` resolves to now (server-computed for the stored
   // config), named only while the stored choice is auto and neither the
@@ -775,6 +807,16 @@ export function SearchSettingsSection({
       </div>
     );
   };
+
+  // ── #3245: the experimental Sleep jobs ──
+  // Only where the deployment runs them (an older backend omits the flag:
+  // off) and the server reports the switches and their state.
+  const sleepJobsShown =
+    systemFeatures?.sleep_experimental_jobs === true &&
+    config.sleep_jobs_state !== undefined &&
+    (config.sleep_lane_picker !== undefined ||
+      config.sleep_lane_questions !== undefined ||
+      config.sleep_topic_bundles !== undefined);
 
   const getProviderDescription = () => {
     if (selfHostedAvailable && hasVoyageKey && hasCohereKey)
@@ -971,6 +1013,14 @@ export function SearchSettingsSection({
                               user_fact_mark: undefined,
                               user_facts_lane_rows: undefined,
                               user_facts_lane_chars: undefined,
+                              // #3245: a lane job staged on cannot take
+                              // effect without the lane.
+                              ...(editedConfig.sleep_lane_picker === true
+                                ? { sleep_lane_picker: undefined }
+                                : {}),
+                              ...(editedConfig.sleep_lane_questions === true
+                                ? { sleep_lane_questions: undefined }
+                                : {}),
                             }),
                       })
                     }
@@ -1424,6 +1474,30 @@ export function SearchSettingsSection({
             </div>
           </CardContent>
         </Card>
+
+        {/* #3245: the experimental Sleep jobs, the last card, so the save
+            bar below stays last in the focus order. */}
+        {sleepJobsShown && (
+          <SleepJobsSection
+            contextId={contextId}
+            config={config}
+            values={{
+              sleep_lane_picker: getCurrentValue("sleep_lane_picker"),
+              sleep_lane_questions: getCurrentValue("sleep_lane_questions"),
+              sleep_topic_bundles: getCurrentValue("sleep_topic_bundles"),
+            }}
+            laneOn={getCurrentValue("user_facts_lane") === true}
+            dirty={{
+              sleep_lane_picker: pickerDirty,
+              sleep_lane_questions: questionsDirty,
+              sleep_topic_bundles: bundlesDirty,
+            }}
+            saving={saving}
+            onChange={(patch: SleepJobEdits) =>
+              setEditedConfig({ ...editedConfig, ...patch })
+            }
+          />
+        )}
 
         {/* Save bar for the staged fields (#2159): in the flow after the
             last card (so it is also last in the focus order), sticking to

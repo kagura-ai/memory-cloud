@@ -6293,5 +6293,41 @@
   "turnstile": {
     "verificationFailed": "We could not confirm the verification. Please try again.",
     "loadFailed": "The verification could not be loaded. Check your connection or any content blocker, then reload the page."
+  },
+  "sleepJobs": {
+    "title": "Sleep jobs",
+    "description": "Optional jobs Sleep runs for this context. All are off by default, and they may change or be removed in a later release.",
+    "experimentalBadge": "Experimental",
+    "unsavedBadge": "Unsaved",
+    "unsaved": {
+      "picker": "Sleep lane picker",
+      "questions": "Sleep questions",
+      "bundles": "topic bundles"
+    },
+    "picker": {
+      "label": "Let Sleep select memories for the user facts lane",
+      "helper": "The summary and the start of the content of this context's memories are sent to the Sleep model. Sleep changes the type of the memories it selects to fact, within the lane's limits; their text stays as it is, and you can revert the picks below."
+    },
+    "questions": {
+      "label": "Let Sleep ask when it is unsure",
+      "helper": "The summary and the start of the content of this context's memories are sent to the Sleep model. Where it is unsure, Sleep asks you at the start of a session and below; a yes changes the memory's type to fact, and a no is not asked again."
+    },
+    "bundles": {
+      "label": "Topic bundles",
+      "helper": "Sleep groups this context's memories by topic using their stored vectors; no memory text is sent to a model for this. A recall may return one group beside a matching memory, to the memories' author only.",
+      "off": "Off",
+      "timeline": "Timeline",
+      "qa": "Q&A"
+    },
+    "state": {
+      "on": "On. Runs with the next Sleep run.",
+      "afterSave": "Whether this job runs is shown after you save.",
+      "deployment_off": "This deployment does not run the experimental Sleep jobs, so this setting has no effect.",
+      "sleep_off": "Sleep does not reach this job here: the context's Sleep mode is not Full, Sleep is paused for the workspace, or the context is managed by a sync.",
+      "lane_off": "Needs the user facts lane. Turn it on in the search settings above.",
+      "not_private": "Runs only in a context that only its creator reads: not shared, not public and without an active share key.",
+      "not_writable": "The context's creator cannot write to this context now, so Sleep changes nothing here.",
+      "unknown": "Whether this job runs could not be determined. Reload the page."
+    }
   }
 }
