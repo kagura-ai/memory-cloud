@@ -117,7 +117,8 @@ async def test_an_unchanged_restart_and_a_rotation_write_nothing(world):
     assert rotated.created == () and rotated.updated == {}
 
     after = await _row(world, world.one)
-    assert after.updated_at == before.updated_at is None
+    assert before.updated_at is None
+    assert after.updated_at is None
     assert after.client_secret_hash == DEPLOYMENT_SECRET_PLACEHOLDER
 
 
