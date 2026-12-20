@@ -6,7 +6,7 @@ migration (``f03_2043_memory_versions``, and ``f12_2244_rev_writer_erasure``
 for the writer CHECK); adding a value requires the coordinated edits caught
 here (the ``test_memory_access_event_constants`` pattern). #2044 writes
 ``restored`` and ``rollback`` rows, so both are in the vocabulary from the
-start; #2244 appends the ``erasure`` writer.
+start; #2244 appends the ``erasure`` writer; #3245 (f89) appends ``sleep``.
 """
 
 from models.memory import (
@@ -24,15 +24,26 @@ def _check(name: str) -> str:
 
 def test_kind_and_writer_vocabularies() -> None:
     assert REVISION_KINDS == ("created", "updated", "forgotten", "restored")
-    assert REVISION_WRITERS == ("api", "rollback", "erasure")
+    assert REVISION_WRITERS == ("api", "rollback", "erasure", "sleep")
 
 
 def test_check_literals_byte_identical_to_migration() -> None:
     assert _check("valid_revision_kind") == (
         "kind IN ('created', 'updated', 'forgotten', 'restored')"
     )
-    # f03 created it with ('api', 'rollback'); f12 (#2244) appended 'erasure'.
-    assert _check("valid_revision_writer") == "writer IN ('api', 'rollback', 'erasure')"
+    # f03 created it with ('api', 'rollback'); f12 (#2244) appended 'erasure';
+    # f89 (#3245) appended 'sleep'.
+    assert _check("valid_revision_writer") == ("writer IN ('api', 'rollback', 'erasure', 'sleep')")
+
+
+def test_writer_check_matches_f89() -> None:
+    """The f89 migration writes the same literal the model derives."""
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[1] / "alembic" / "versions" / "f89_3245_lane_decisions.py"
+    ).read_text(encoding="utf-8")
+    assert "writer IN ('api', 'rollback', 'erasure', 'sleep')" in source
 
 
 def test_revisions_go_with_their_memory() -> None:

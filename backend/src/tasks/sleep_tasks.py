@@ -322,6 +322,8 @@ async def _sleep_maintenance_run() -> JobResult:
                     # #2565: the archived / merged rows' points, now that the
                     # tombstones are committed. Never raises.
                     await orchestrator.delete_committed_points()
+                    # #3245: the lane picker's retypes, now committed.
+                    await orchestrator.sync_committed_payloads()
                     total_runs += 1
                 except Exception as e:
                     await db.rollback()

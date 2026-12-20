@@ -1288,7 +1288,9 @@ class MemoryRevisionItem(TZAwareBaseModel):
     # on an ``updated`` event whose before/after version the caller may not
     # read (``reference`` answers not-found for it, #2169).
     changed_fields: list[str]
-    writer: Literal["api", "rollback", "erasure"]
+    # #3245: ``sleep`` when Sleep's lane picker retyped the row or put its
+    # old type back.
+    writer: Literal["api", "rollback", "erasure", "sleep"]
     by_you: bool
     agent_id: str | None = None
     session_id: str | None = None
@@ -2226,6 +2228,15 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "ships without content, or the list stops there. Null is no cap"
         ),
     )
+    # Issue #3245: experimental Sleep job 1.
+    sleep_lane_picker: bool = Field(
+        default=False,
+        description=(
+            "Experimental: Sleep selects memories for the user facts lane (retypes "
+            "them to 'fact', within the lane's caps). Off by default; whether it runs "
+            "is in sleep_jobs_state"
+        ),
+    )
     # Issue #3245: experimental Sleep job 3 (off by default).
     sleep_topic_bundles: Literal["off", "timeline", "qa"] = Field(
         default="off",
@@ -2328,15 +2339,19 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "null when it could not be determined"
         ),
     )
-    # Issue #3245: computed by the server from the inputs a Sleep run reads.
+    # Issue #3245: computed by the server, one value per experimental job switch.
     sleep_jobs_state: dict[str, str] | None = Field(
         default=None,
         description=(
-            "Per experimental Sleep job switch (sleep_topic_bundles, ...): off, "
-            "deployment_off (SLEEP_EXPERIMENTAL_JOBS_ENABLED is off), sleep_off (a Sleep "
-            "run of this context would not reach the job: its Sleep mode is not full, "
-            "Sleep is suspended, or the context is sync-managed), lane_off, not_private "
-            "or not_writable (lane jobs only), or on; null when it could not be determined"
+            "Why each experimental Sleep job switch (sleep_lane_picker, "
+            "sleep_topic_bundles) does or does not take effect, keyed by the switch: "
+            "off (the switch is off), deployment_off (SLEEP_EXPERIMENTAL_JOBS_ENABLED is "
+            "off), sleep_off (a Sleep run would not reach the job: sleep_mode is not "
+            "full, Sleep is suspended by the plan or the workspace, or the context is "
+            "sync-managed), lane_off (user_facts_lane is off), not_private (the context "
+            "is not private to its creator, or a live share key reads it), not_writable "
+            "(the creator cannot write there) — these three for the lane picker only — "
+            "or on; null when it could not be determined"
         ),
     )
     created_at: datetime
@@ -2443,6 +2458,18 @@ class ContextSearchConfigUpdate(BaseModel):
         "otherwise the list stops there. Omitted: unchanged; null: no cap. Changing it "
         "takes the context owner or a workspace owner/admin (403 for an editor); sending "
         "the stored value is a no-op; a reset keeps it",
+    )
+    # Issue #3245: optional (default-preserving via exclude_unset in the repo).
+    sleep_lane_picker: bool = Field(
+        default=False,
+        description="Experimental: Sleep selects memories for the user facts lane and "
+        "retypes them to 'fact' (text unchanged) within the lane's caps; to judge them, "
+        "the summary and the start of the content of this context's memories are sent "
+        "to the Sleep model. Runs only where the deployment enables the experimental "
+        "jobs, in a private context with no live share key and the lane on "
+        "(sleep_jobs_state says why not). Changing it takes the context owner or a "
+        "workspace owner/admin with the person's own credential (403 for an editor, or "
+        "for an agent-bound, delegated or connector key); a reset keeps it",
     )
     # Issue #3245: optional (default-preserving via exclude_unset in the repo).
     sleep_topic_bundles: Literal["off", "timeline"] = Field(

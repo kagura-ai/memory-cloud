@@ -36,9 +36,10 @@ needs the DB container.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, cast
@@ -1992,3 +1993,540 @@ async def test_a_lock_timeout_on_one_row_leaves_the_rest_of_its_group_patched(
     log.warning.assert_any_call(
         "session_rollback_payload_syncs_failed", failed=0, unread=1, recovered=1, of=2
     )
+
+
+# --- #3245: Sleep's lane retypes ---------------------------------------------
+
+
+async def _lane_pick(world: World, memory_id: uuid.UUID) -> int:
+    """Sleep's lane picker retypes the row to ``fact`` (writer ``sleep``) and
+    records the pick in its ledger, as ``lane_select`` does."""
+    from models.sleep import SleepLaneDecision
+    from services import lane_picks
+
+    memory = await world.session.get(Memory, memory_id, populate_existing=True)
+    assert memory is not None
+    old_type = memory.type
+    version = await lane_picks.pick(
+        world.session,
+        memory_id=memory_id,
+        user_id=memory.user_id,
+        version=memory.version,
+        old_type=old_type,
+        digest=memory.embedded_text_digest or "",
+        report_id=None,
+    )
+    assert version is not None
+    world.session.add(
+        SleepLaneDecision(
+            memory_id=memory_id,
+            workspace_id=world.workspace_id,
+            context_id=world.context_id,
+            text_digest=memory.embedded_text_digest,
+            p=0.93,
+            reason="preference",
+            judged_at=utcnow(),
+            state="picked",
+            prior_type=old_type,
+        )
+    )
+    await world.session.flush()
+    await world.session.refresh(memory)
+    return version
+
+
+async def test_a_lane_pick_after_the_session_does_not_block_its_rollback(world: World) -> None:
+    """A Sleep lane pick after the session's writes moved the version and wrote
+    a ``sleep`` revision; the rollback goes on around it: a row the session
+    created is forgotten (``fact`` or not), an edit's fields go back and the
+    row keeps the type the pick left unless the session changed the type."""
+    w, owner = world, world.owner
+    digest = {"embedded_text_digest": "d" * 32}
+    created = await w.create(owner, "L1", type="preference", **digest)
+    edited = await w.create(owner, None, type="preference", content="before", **digest)
+    retyped = await w.create(owner, None, type="note", **digest)
+    await w.update(edited, owner, "L1", content="session body")
+    await w.update(retyped, owner, "L1", type="event")
+    for memory_id in (created, edited, retyped):
+        await _lane_pick(w, memory_id)
+    await w.session.commit()
+
+    result = await _rollback(w, "L1", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert result.summary["skipped_items"] == []
+    assert (await w.row(created))["deleted_at"] is not None
+    row = await w.row(edited)
+    assert (row["content"], row["type"], row["version"]) == ("before", "fact", 4)
+    row = await w.row(retyped)
+    assert (row["type"], row["version"]) == ("note", 4)
+
+
+async def test_a_later_edit_still_skips_after_a_lane_pick(world: World) -> None:
+    """Only the lane retype is stepped around: another writer's edit after
+    it still skips the memory (``modified_since``)."""
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", embedded_text_digest="d" * 32)
+    await w.update(target, owner, "L2", content="session body")
+    await _lane_pick(w, target)
+    await w.update(target, w.member, None, tags=["later"])
+    await w.session.commit()
+
+    result = await _rollback(w, "L2", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert result.summary["skipped_items"] == [
+        {"memory_id": str(target), "kind": "updated", "cause": "modified_since"}
+    ]
+
+
+async def test_the_revert_of_a_lane_pick_is_not_a_window_write(world: World) -> None:
+    """The person's revert of Sleep's picks (writer ``api``, marked) is not
+    an event a window rollback reverses: undoing it would put back a ``fact``
+    the ledger no longer manages."""
+    from models.memory import REVISION_WRITER_API
+    from services import lane_picks
+
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    await w.session.commit()
+    await asyncio.sleep(0.05)
+    since = max(utcnow(), w.clock[-1]) + _MS
+    await asyncio.sleep(0.01)
+    reverted = await lane_picks.withdraw(
+        w.session,
+        w.context_id,
+        cause=lane_picks.CAUSE_REVERT,
+        user_id=owner,
+        include_relayed=False,
+        writer=REVISION_WRITER_API,
+        actor_user_id=owner,
+    )
+    await w.session.commit()
+    assert reverted.reverted == 1
+    rev = (
+        await w.session.execute(
+            select(MemoryRevision)
+            .where(MemoryRevision.memory_id == target)
+            .order_by(MemoryRevision.version.desc())
+            .limit(1)
+        )
+    ).scalar_one()
+    assert (rev.writer, rev.actor_user_id, rev.at >= since) == ("api", owner, True)
+
+    with pytest.raises(sr.NoWritesInWindowError):
+        await _window(
+            w,
+            SessionPrincipal(owner, None),
+            since,
+            utcnow() + timedelta(seconds=5),
+            dry_run=True,
+        )
+    assert (await w.row(target))["type"] == "preference"
+
+
+async def _judged_by_an_open_run(maker: Any, world: World, memory_id: uuid.UUID) -> AsyncSession:
+    """A Sleep run's ledger row on ``memory_id``, inserted and not committed:
+    its foreign key check holds the memory row ``KEY SHARE``. The caller
+    rolls the returned session back and closes it."""
+    from models.sleep import SleepLaneDecision
+
+    run = maker()
+    run.add(
+        SleepLaneDecision(
+            memory_id=memory_id,
+            workspace_id=world.workspace_id,
+            context_id=world.context_id,
+            text_digest="d" * 32,
+            p=0.2,
+            reason="preference",
+            judged_at=utcnow(),
+            state="judged",
+        )
+    )
+    await run.flush()
+    return run
+
+
+async def test_a_running_lane_pass_does_not_hold_up_a_rollback_or_an_edit(
+    world: World, async_engine: AsyncEngine
+) -> None:
+    """A pass that judged a memory holds its row ``KEY SHARE`` (the ledger's
+    foreign key) until the run commits: the rollback's row lock (under the
+    workspace row) and an edit's row lock are ``FOR NO KEY UPDATE``, which
+    that does not block."""
+    from repositories.memory import MemoryRepository
+
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", content="before")
+    edited = await w.create(owner, None, type="preference")
+    await w.update(target, owner, "L5", content="session body")
+    await w.session.commit()
+
+    maker = _maker(async_engine)
+    run = await _judged_by_an_open_run(maker, w, target)
+    try:
+        # Before #3245's fix the row lock waited for the run's commit.
+        result = await asyncio.wait_for(
+            _rollback(w, "L5", SessionPrincipal(owner, None), dry_run=False), timeout=10
+        )
+        await w.session.commit()
+        assert result.summary["skipped_items"] == []
+        assert (await w.row(target))["content"] == "before"
+        await run.rollback()
+
+        run2 = await _judged_by_an_open_run(maker, w, edited)
+        try:
+            async with maker() as editor:
+                await editor.execute(text("SET LOCAL lock_timeout = '1s'"))
+                row = await MemoryRepository(editor).get(edited, for_update=True)
+                assert row is not None
+                await editor.rollback()
+        finally:
+            await run2.rollback()
+            await run2.close()
+    finally:
+        await run.rollback()
+        await run.close()
+
+
+@contextlib.contextmanager
+def _ledger_statements(engine: AsyncEngine) -> Iterator[list[str]]:
+    """The statements sent on ``engine`` that name the lane ledger
+    (``sleep_lane_decisions``), in order, while the block runs."""
+    from sqlalchemy import event
+
+    seen: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        if "sleep_lane_decisions" in statement:
+            seen.append(" ".join(statement.split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", record)
+    try:
+        yield seen
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", record)
+
+
+def _assert_reads_only(statements: list[str]) -> None:
+    """No statement writes or locks a ledger row: plain reads only."""
+    for statement in statements:
+        assert statement.startswith("SELECT"), statement
+        assert "FOR UPDATE" not in statement and "FOR NO KEY" not in statement, statement
+        assert "FOR SHARE" not in statement and "FOR KEY SHARE" not in statement, statement
+
+
+async def _decline(world: World, memory_id: uuid.UUID) -> uuid.UUID:
+    """The next pass records the person's retype of a pick as their no."""
+    from models.sleep import SleepLaneDecision
+    from services import lane_picks
+
+    decision = await world.session.scalar(
+        select(SleepLaneDecision.id).where(SleepLaneDecision.memory_id == memory_id)
+    )
+    assert decision is not None
+    await lane_picks.mark(
+        world.session,
+        [decision],
+        lane_picks.STATE_DECLINED,
+        answered_via="edit",
+        only_from=lane_picks.MANAGED_STATES,
+    )
+    return decision
+
+
+async def _ledger_row(world: World, memory_id: uuid.UUID) -> tuple[str, str | None, Any]:
+    from models.sleep import SleepLaneDecision
+
+    row = (
+        await world.session.execute(
+            select(
+                SleepLaneDecision.state,
+                SleepLaneDecision.answered_via,
+                SleepLaneDecision.updated_at,
+            ).where(SleepLaneDecision.memory_id == memory_id)
+        )
+    ).one()
+    return row[0], row[1], row[2]
+
+
+async def _last_revision(world: World, memory_id: uuid.UUID) -> Any:
+    return (
+        await world.session.execute(
+            select(MemoryRevision.writer, MemoryRevision.prior)
+            .where(MemoryRevision.memory_id == memory_id)
+            .order_by(MemoryRevision.version.desc())
+            .limit(1)
+        )
+    ).one()
+
+
+async def _share(world: World) -> None:
+    context = await world.session.get(Context, world.context_id)
+    assert context is not None
+    context.is_private = False
+
+
+_SWITCH = pytest.mark.parametrize("switch", [True, False], ids=["switch-on", "switch-off"])
+_PRIVATE = pytest.mark.parametrize("private", [True, False], ids=["private", "shared"])
+
+
+@_SWITCH
+@_PRIVATE
+@pytest.mark.parametrize("recorded", [True, False], ids=["declined", "not-recorded"])
+async def test_rolling_back_the_retype_that_declined_a_pick(
+    world: World,
+    async_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    switch: bool,
+    private: bool,
+    recorded: bool,
+) -> None:
+    """Sleep picked the row (note -> fact); the session retyped it to event,
+    the retype that declined the pick (recorded ``declined`` by a pass, or
+    not yet: the ledger still ``picked``). Rolling the session back writes
+    the type the pick replaced, note, never Sleep's ``fact``, and leaves the
+    ledger as it was; the dry run plans that same type. The same with the
+    deployment switch on or off, in a private or a shared context. The
+    rollback reads the ledger once and writes or locks no ledger row."""
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", switch)
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="note", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    await w.session.commit()
+    await w.update(target, owner, "L6", type="event")
+    if recorded:
+        await _decline(w, target)
+    if not private:
+        await _share(w)
+    await w.session.commit()
+    ledger_before = await _ledger_row(w, target)
+
+    dry = await _rollback(w, "L6", SessionPrincipal(owner, None), dry_run=True)
+    assert [(i.action, i.values) for i in dry.items] == [("restore", {"type": "note"})]
+    assert dry.listed_items() == [
+        {"memory_id": str(target), "kind": "updated", "action": "restore", "fields": ["type"]}
+    ]
+    with _ledger_statements(async_engine) as statements:
+        result = await _rollback(w, "L6", SessionPrincipal(owner, None), dry_run=False)
+        await w.session.commit()
+    assert result.summary["skipped_items"] == []
+    assert (await w.row(target))["type"] == "note"
+    assert await _ledger_row(w, target) == ledger_before
+    assert ledger_before[0] == ("declined" if recorded else "picked")
+    writer, prior = await _last_revision(w, target)
+    assert writer == "rollback" and prior["type"] == "event"
+    assert len(statements) == 1
+    _assert_reads_only(statements)
+
+
+@_SWITCH
+async def test_a_declining_retype_back_to_the_old_type_needs_no_write(
+    world: World, monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """The session retyped Sleep's pick back to the type it replaced: the
+    rollback's ``fact`` would be Sleep's, the old type is the type now, so
+    the memory is ``already_restored`` (the dry run says the same)."""
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", switch)
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="note", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    await w.session.commit()
+    await w.update(target, owner, "L6b", type="note")
+    await w.session.commit()
+
+    dry = await _rollback(w, "L6b", SessionPrincipal(owner, None), dry_run=True)
+    assert [(i.action, i.cause) for i in dry.items] == [("skip", "already_restored")]
+    result = await _rollback(w, "L6b", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert result.summary["skipped_items"] == [
+        {"memory_id": str(target), "kind": "updated", "cause": "already_restored"}
+    ]
+    assert (await w.row(target))["type"] == "note"
+
+
+@_SWITCH
+@_PRIVATE
+async def test_a_fact_the_person_typed_after_declining_stays_theirs(
+    world: World,
+    async_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    switch: bool,
+    private: bool,
+) -> None:
+    """Sleep picked the row (preference -> fact); the person retyped it to
+    note (the ledger: ``declined`` via ``edit``); later the person typed it
+    ``fact`` themself, and in another session changed it to event. Rolling
+    that last session back restores the person's ``fact`` and leaves the
+    ledger alone: the retype that declined the pick is not the session's."""
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", switch)
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    await w.session.commit()
+    await w.update(target, owner, "L7a", type="note")
+    await _decline(w, target)
+    if not private:
+        await _share(w)
+    await w.session.commit()
+    await w.update(target, owner, "L7b", type="fact")
+    await w.update(target, owner, "L7c", type="event")
+    await w.session.commit()
+    ledger_before = await _ledger_row(w, target)
+
+    with _ledger_statements(async_engine) as statements:
+        result = await _rollback(w, "L7c", SessionPrincipal(owner, None), dry_run=False)
+        await w.session.commit()
+    assert result.summary["skipped_items"] == []
+    assert (await w.row(target))["type"] == "fact"
+    assert await _ledger_row(w, target) == ledger_before == ("declined", "edit", ledger_before[2])
+    assert len(statements) == 1
+    _assert_reads_only(statements)
+
+
+@_SWITCH
+async def test_a_row_a_session_moved_off_the_persons_fact_is_never_picked(
+    world: World,
+    async_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    switch: bool,
+) -> None:
+    """#3245: the person typed the row ``fact``; a session retyped it to
+    note. Sleep's guarded pick refuses the row, and so does the candidate
+    fetch's condition (``lane_picks.pickable``): a row once someone's
+    ``fact`` is left alone by the picker. So the session's rollback never
+    meets a Sleep pick: it restores the person's ``fact`` and the ledger
+    holds nothing. Without the rule the pick took the note for its
+    ``prior_type``, the rollback skipped the row as ``fact`` already, and a
+    later eviction wrote the very note the rollback undid."""
+    from sqlalchemy import exists
+
+    from config.settings import get_settings
+    from models.sleep import SleepLaneDecision
+    from services import lane_picks
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", switch)
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="fact", embedded_text_digest="d" * 32)
+    await w.update(target, owner, "L12", type="note")
+    await w.session.commit()
+
+    assert not await w.session.scalar(
+        select(exists().where(Memory.id == target, *lane_picks.pickable(owner)))
+    )
+    memory = await w.session.get(Memory, target, populate_existing=True)
+    assert memory is not None and memory.embedding_status == "success"
+    assert (
+        await lane_picks.pick(
+            w.session,
+            memory_id=target,
+            user_id=owner,
+            version=memory.version,
+            old_type="note",
+            digest="d" * 32,
+            report_id=None,
+        )
+        is None
+    )
+    await w.session.commit()
+    assert (await w.row(target))["type"] == "note"
+
+    result = await _rollback(w, "L12", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert result.summary["skipped_items"] == []
+    assert (await w.row(target))["type"] == "fact"
+    ledger = await w.session.scalar(
+        select(func.count()).where(SleepLaneDecision.memory_id == target)
+    )
+    assert ledger == 0
+
+
+async def test_a_row_sleep_moved_off_its_own_pick_stays_pickable(world: World) -> None:
+    """The rule names writes other than Sleep's: a pick Sleep took back
+    itself (an eviction, writer ``sleep``) may be picked again once the
+    embedding sweep re-embedded it."""
+    from sqlalchemy import exists, update
+
+    from services import lane_picks
+
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    assert await lane_picks.put_back(w.session, memory_id=target, prior_type="preference")
+    await w.session.execute(
+        update(Memory).where(Memory.id == target).values(embedding_status="success")
+    )
+    await w.session.commit()
+    assert await w.session.scalar(
+        select(exists().where(Memory.id == target, *lane_picks.pickable(owner)))
+    )
+
+
+async def test_rolling_back_twice_never_makes_the_row_sleeps(
+    world: World, async_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S1 retyped Sleep's pick away; its rollback wrote the old type. The
+    person then typed ``fact`` themself (S2) and changed it again (S3):
+    rolling S3 back restores the person's ``fact``, and a later retype of
+    that ``fact`` is not a decline of Sleep's pick (nothing restored by a
+    rollback is Sleep's)."""
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+    w, owner = world, world.owner
+    target = await w.create(owner, None, type="preference", embedded_text_digest="d" * 32)
+    await _lane_pick(w, target)
+    await w.session.commit()
+    await w.update(target, owner, "L8a", type="note")
+    await w.session.commit()
+    await _rollback(w, "L8a", SessionPrincipal(owner, None), dry_run=False)
+    await w.session.commit()
+    assert (await w.row(target))["type"] == "preference"
+
+    await w.update(target, owner, "L8b", type="fact")
+    await w.update(target, owner, "L8c", type="event")
+    await w.session.commit()
+    with _ledger_statements(async_engine) as statements:
+        await _rollback(w, "L8c", SessionPrincipal(owner, None), dry_run=False)
+        await w.session.commit()
+    assert (await w.row(target))["type"] == "fact"
+    assert (await _ledger_row(w, target))[0] == "picked"
+    _assert_reads_only(statements)
+
+
+@_SWITCH
+async def test_a_rollback_that_restores_no_fact_sends_no_ledger_statement(
+    world: World, async_engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch, switch: bool
+) -> None:
+    """Restoring a type other than ``fact``, or only the text of Sleep's
+    pick, costs the rollback no ledger statement, whatever the switch."""
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", switch)
+    w, owner = world, world.owner
+    retyped = await w.create(owner, None, type="note", embedded_text_digest="d" * 32)
+    picked = await w.create(
+        owner, None, type="preference", content="before", embedded_text_digest="d" * 32
+    )
+    await _lane_pick(w, picked)
+    await w.session.commit()
+    await w.update(retyped, owner, "L11", type="event")
+    await w.update(picked, owner, "L11", content="session body")
+    await w.session.commit()
+
+    with _ledger_statements(async_engine) as statements:
+        dry = await _rollback(w, "L11", SessionPrincipal(owner, None), dry_run=True)
+        result = await _rollback(w, "L11", SessionPrincipal(owner, None), dry_run=False)
+        await w.session.commit()
+    assert {i.action for i in dry.items} == {"restore"}
+    assert result.summary["skipped_items"] == []
+    assert (await w.row(retyped))["type"] == "note"
+    row = await w.row(picked)
+    assert (row["type"], row["content"]) == ("fact", "before")
+    assert statements == []

@@ -344,3 +344,58 @@ Example:
   ]
 }}\
 """
+
+
+# ============================================================================
+# Lane select (#3245): is this memory a standing fact the user stated about
+# themself? The model returns a number and a closed code per label, nothing
+# it wrote itself reaches the store.
+# ============================================================================
+
+LANE_SELECT_REASONS = (
+    "constraint",
+    "risk",
+    "preference",
+    "circumstance",
+    "event_or_task",
+    "temporary",
+    "not_about_user",
+    "unclear",
+)
+
+LANE_SELECT_SYSTEM = f"""\
+You judge memories for a user-facts list that an assistant reads before every \
+answer. For each memory, give the probability p (0.0 to 1.0) that it states a \
+standing fact the user stated about themself: a constraint, a risk, a \
+preference or a circumstance that will still hold later. A memory about \
+someone or something else, a one-off event or task, or a temporary state is \
+not one; give it a low p.
+
+Give one reason code per memory, exactly one of: {", ".join(LANE_SELECT_REASONS)}.
+
+You MUST respond with valid JSON only.
+
+{INJECTION_RESISTANCE_DIRECTIVE}\
+"""
+
+LANE_SELECT_USER = """\
+Judge these memories.
+
+Memories:
+{memories}
+
+Respond with this exact JSON schema:
+{{
+  "judgements": [
+    {{"label": "A", "p": 0.0, "reason": "constraint"}}
+  ]
+}}
+
+Example:
+{{
+  "judgements": [
+    {{"label": "A", "p": 0.92, "reason": "constraint"}},
+    {{"label": "B", "p": 0.05, "reason": "event_or_task"}}
+  ]
+}}\
+"""

@@ -917,9 +917,18 @@ def _note(events: list[Any] | None, event: Any) -> None:
 
 
 async def _orchestrate(
-    jobs, *, consolidation=None, only_phases=None, events=None, snapshot_error=None
+    jobs,
+    *,
+    consolidation=None,
+    only_phases=None,
+    events=None,
+    snapshot_error=None,
+    lane_preflight_error=None,
 ):
-    """A run with every phase stubbed; returns the results the report got."""
+    """A run with every phase stubbed; returns the results the report got.
+
+    With the lane picker on in ``jobs``, the deployment switch reads on and
+    the lane-select phase and its preflight are stubbed too (#3245 PR 3)."""
     from services.sleep.orchestrator import SleepOrchestrator
     from services.sleep.reporter import PhaseResult
 
@@ -935,9 +944,15 @@ async def _orchestrate(
         "ConsolidationPhase",
         "TopicBundlePhase",
         "SupersedeApplyPhase",
+        "LaneSelectPhase",
     ]
     started = []
     with (
+        patch("services.sleep.orchestrator.jobs_enabled", return_value=True),
+        patch(
+            "services.sleep.orchestrator.lane_select_preflight",
+            AsyncMock(side_effect=lane_preflight_error, return_value=MagicMock(needs_model=False)),
+        ),
         patch("services.sleep.orchestrator.current_state", AsyncMock(return_value=None)),
         patch(
             "services.sleep.orchestrator.stale_bundle_ids",
@@ -1051,6 +1066,64 @@ async def test_a_failed_snapshot_skips_the_phase_and_the_run_goes_on():
     assert by_name["topic_bundle"].skip_reason == SKIP_PREFLIGHT_FAILED
     assert "TopicBundlePhase" not in events
     assert "DedupMergePhase" in events and "ConsolidationPhase" in events
+    assert by_name["reindex"].skipped is False
+
+
+async def test_with_the_lane_picker_on_too_the_order_is_lane_apply_bundle():
+    """#3245: Lane Select before Supersede Apply, Topic Bundle after it."""
+    from services.sleep_jobs_policy import SleepJobs
+
+    results = await _orchestrate(SleepJobs(lane_picker=True, topic_bundles="timeline"))
+    names = [r.phase_name for r in results]
+    assert names.index("ConsolidationPhase") < names.index("LaneSelectPhase")
+    assert names.index("LaneSelectPhase") < names.index("SupersedeApplyPhase")
+    assert names[-2:] == ["TopicBundlePhase", "reindex"]
+
+
+async def test_a_failed_run_skips_apply_and_bundles_and_still_runs_the_lane():
+    """#3245: a run graded ``failed`` skips Supersede Apply and Topic Bundle
+    (``run_failed``); Lane Select runs (in its no-pick mode, decided inside
+    the phase)."""
+    from services.sleep.reporter import PhaseResult
+    from services.sleep.supersede_apply import SKIP_RUN_FAILED
+    from services.sleep_jobs_policy import SleepJobs
+
+    events: list[Any] = []
+    failed = PhaseResult(phase_name="consolidation", llm_call_failures=2)
+    results = await _orchestrate(
+        SleepJobs(lane_picker=True, topic_bundles="timeline"),
+        consolidation=failed,
+        events=events,
+    )
+    by_name = {r.phase_name: r for r in results}
+    assert by_name["topic_bundle"].skip_reason == SKIP_RUN_FAILED
+    assert by_name["supersede_apply"].skip_reason == SKIP_RUN_FAILED
+    assert "LaneSelectPhase" in events
+    assert "TopicBundlePhase" not in events and "SupersedeApplyPhase" not in events
+
+
+@pytest.mark.parametrize("failing", ["lane", "bundle"])
+async def test_each_preflight_failure_skips_only_its_own_phase(failing):
+    """#3245: the two preflights are isolated from each other."""
+    from services.sleep.orchestrator import SKIP_PREFLIGHT_FAILED
+    from services.sleep_jobs_policy import SleepJobs
+
+    events: list[Any] = []
+    error = RuntimeError("read failed")
+    results = await _orchestrate(
+        SleepJobs(lane_picker=True, topic_bundles="timeline"),
+        events=events,
+        lane_preflight_error=error if failing == "lane" else None,
+        snapshot_error=error if failing == "bundle" else None,
+    )
+    by_name = {r.phase_name: r for r in results}
+    skipped, ran = (
+        ("lane_select", "TopicBundlePhase")
+        if failing == "lane"
+        else ("topic_bundle", "LaneSelectPhase")
+    )
+    assert by_name[skipped].skip_reason == SKIP_PREFLIGHT_FAILED
+    assert ran in events
     assert by_name["reindex"].skipped is False
 
 

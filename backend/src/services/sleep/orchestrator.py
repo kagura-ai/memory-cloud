@@ -5,6 +5,7 @@ Issue #101/#103: Coordinates all sleep maintenance phases in order:
   Phase 2: Dedup/Merge
   Phase 3: Importance Re-eval
   Phase 4: Consolidation
+  Phase 4.2: Lane select (#3245, experimental, only when switched on)
   Phase 4.5: Supersede Apply (#3020, only when the deployment switches it on)
   Phase 4.6: Topic Bundle (#3245, experimental, only when the context's
              ``sleep_topic_bundles`` and the deployment switch are on)
@@ -29,7 +30,7 @@ from datetime import datetime
 from typing import Literal, get_args
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.graph_learning_lock import lock_graph_learning
@@ -37,6 +38,7 @@ from models.auth import Context, Workspace
 from models.sleep import SleepReport
 from neural.config import NeuralMemoryConfig
 from services.deferred_point_deletes import PointDelete
+from services.lane_picks import TypeSync
 from services.llm_service import LLMService
 from services.plan_suspension import sleep_suspended
 from services.sleep.consolidation import ConsolidationPhase
@@ -57,6 +59,8 @@ from services.sleep.dedup_merge import DedupMergePhase
 from services.sleep.edge_discovery import EdgeDiscoveryPhase
 from services.sleep.forget_retention import ForgetRetentionPhase
 from services.sleep.importance_reeval import ImportanceReevalPhase
+from services.sleep.lane_select import LaneSelectPhase
+from services.sleep.lane_select import preflight as lane_select_preflight
 from services.sleep.measurement_retention import MeasurementRetentionPhase
 from services.sleep.merge_retention import MergeRetentionPhase
 from services.sleep.reindex import ReindexPhase
@@ -67,11 +71,18 @@ from services.sleep.reporter import (
     SleepBudget,
     SleepBudgetPlan,
     SleepReporter,
+    judge_tally,
     judge_total_failure,
 )
 from services.sleep.supersede_apply import SKIP_RUN_FAILED, SupersedeApplyPhase
 from services.sleep.topic_bundle import TopicBundlePhase, stale_bundle_ids
-from services.sleep_jobs_policy import ALL_OFF, TOPIC_BUNDLE_FORMS, SleepJobs, stored_jobs
+from services.sleep_jobs_policy import (
+    ALL_OFF,
+    TOPIC_BUNDLE_FORMS,
+    SleepJobs,
+    jobs_enabled,
+    stored_jobs,
+)
 from services.workspace_slot_gate import slot_suspended
 from utils.datetime import utcnow
 from utils.logger import get_logger
@@ -92,6 +103,9 @@ FULL_PHASES = {
     "related_index",
     # #3020: listed in a run only when the deployment switch is on.
     "supersede_apply",
+    # #3245: listed only while the experimental jobs run and the context's
+    # lane picker is on (or its ledger still holds a pick).
+    "lane_select",
     # #3245: listed only when the experimental jobs and the context's
     # sleep_topic_bundles switch are on.
     "topic_bundle",
@@ -125,20 +139,24 @@ def phase_calls_model(phase_name: str, config: NeuralMemoryConfig) -> bool:
 
 # #3019: consolidation shares the run's LLM calls for its judge but is never
 # skipped at entry: its rule pass needs no model.
-_NEVER_GATED_LLM_PHASES = {"consolidation"}
+_NEVER_GATED_LLM_PHASES = {"consolidation", "lane_select"}
+
+# #3020 / #3245: the phases that are skipped with ``run_failed`` when every
+# judge call of the run so far raised: the run grades ``failed`` and
+# ``rollback_sleep_run`` would not take what they wrote. Each makes no model
+# call, so the grade is decided. Not the lane-select phase (#3245): it runs
+# in such a run with no judge call and no pick, and writes only its no-model
+# reconcile (``lane_select`` module docstring, step D).
+_SKIPPED_WHEN_RUN_FAILED = {"supersede_apply", "topic_bundle"}
+
+# #3245: the reads of the lane-select phase (before the run's budget plan) or
+# of the topic bundle phase (before the first phase: the bundles not current
+# when the run began) raised; that phase is skipped and the rest of the run
+# goes on.
+SKIP_PREFLIGHT_FAILED = "preflight_failed"
 
 # #3019: the phases that work through the partition from a stored position.
 COVERAGE_PHASES = {"dedup_merge", "consolidation", "supersede_apply", "topic_bundle"}
-
-# #3020 / #3245: the phases skipped with ``run_failed`` when every judge call
-# of the run raised: their writes could not be rolled back under a run that
-# grades ``failed``. Each makes no model call, so the grade is decided.
-_SKIPPED_ON_FAILED_RUN = {"topic_bundle", "supersede_apply"}
-
-# #3245: the topic bundle phase's read before the first phase (the bundles not
-# current when the run began) raised; the phase is skipped and the rest of the
-# run goes on.
-SKIP_PREFLIGHT_FAILED = "preflight_failed"
 
 # #3245: the phases a run can be limited to, in run order. The reindex and the
 # report always run and are not named. A phase a run does not list (the
@@ -152,6 +170,7 @@ SleepPhaseName = Literal[
     "measurement_retention",
     "importance_reeval",
     "consolidation",
+    "lane_select",
     "supersede_apply",
     "topic_bundle",
 ]
@@ -170,9 +189,17 @@ class SleepOrchestrator:
         # #2565: the points the completed phases queued in this run's
         # transaction, for ``delete_committed_points`` after the caller's commit.
         self.pending_point_deletes: list[PointDelete] = []
+        # #3245: the rows the completed phases retyped (the lane picker), for
+        # ``sync_committed_payloads`` after the caller's commit.
+        self.pending_type_syncs: list[TypeSync] = []
         # #3245: the experimental Sleep jobs of the run's context, read with
         # its search config (all off while the deployment switch is off).
         self.sleep_jobs: SleepJobs = ALL_OFF
+        # #3245: the ledger holds a pick, an open question or a relayed yes
+        # of the run's context (read only while the deployment switch is on).
+        self.has_lane_rows = False
+        # #3245: the context's search config row, for the lane-select phase.
+        self.search_config: object = None
 
     async def run(
         self,
@@ -287,6 +314,55 @@ class SleepOrchestrator:
             # winner's updated_at (importance re-evaluation no longer stamps
             # it, #3019). Later source edits still fail the fingerprint.
             phases.insert(1, ("related_index", lambda: RelatedIndexPhase(self.db)))
+        # #3245: after consolidation, before supersede apply.
+        lane_listed = jobs_enabled() and (
+            self.sleep_jobs.lane_picker is True
+            or self.sleep_jobs.lane_questions is True
+            or self.has_lane_rows is True
+        )
+        lane_preflight = None
+        lane_preflight_failed = False
+        if lane_listed:
+            if "lane_select" in runnable and context_id:
+                # Reads only, in a savepoint of its own: a failure skips the
+                # lane phase (``preflight_failed``) with the budget split of
+                # a run without it, and every other phase and the report run.
+                try:
+                    async with self.db.begin_nested():
+                        lane_preflight = await lane_select_preflight(
+                            self.db,
+                            config=config,
+                            user_id=user_id,
+                            context_id=UUID(context_id),
+                            jobs=self.sleep_jobs,
+                            search_config=self.search_config,
+                            requested=only_phases is not None and "lane_select" in only_phases,
+                        )
+                except Exception as exc:  # noqa: BLE001 — the phase is skipped, logged
+                    lane_preflight, lane_preflight_failed = None, True
+                    logger.warning(
+                        "sleep_lane_preflight_failed",
+                        user_id=user_id,
+                        context_id=context_id,
+                        error_class=type(exc).__name__,
+                        exc_info=exc,
+                    )
+            jobs, search_config = self.sleep_jobs, self.search_config
+            phases.append(
+                (
+                    "lane_select",
+                    lambda: LaneSelectPhase(
+                        self.db,
+                        self.llm_service,
+                        cn,
+                        jobs=jobs,
+                        search_config=search_config,
+                        preflight_result=lane_preflight,
+                        prior_tally=judge_tally(phase_results),
+                        requested=only_phases is not None and "lane_select" in only_phases,
+                    ),
+                )
+            )
         if config.sleep_supersede_apply_enabled is True:
             # #3020: after dedup settled tonight's pairs: the phase holds its
             # pairs' row locks until the run commits, so they are held through
@@ -342,7 +418,18 @@ class SleepOrchestrator:
             max_llm_calls=config.sleep_max_llm_calls_per_run,
             max_memories=config.sleep_max_memories_per_run,
             llm_phases=[
-                name for name, _ in phases if name in runnable and phase_calls_model(name, config)
+                name
+                for name, _ in phases
+                if name in runnable
+                and (
+                    phase_calls_model(name, config)
+                    # #3245: a share only when a call can be made.
+                    or (
+                        name == "lane_select"
+                        and lane_preflight is not None
+                        and lane_preflight.needs_model
+                    )
+                )
             ],
         )
 
@@ -369,7 +456,9 @@ class SleepOrchestrator:
                         )
                     )
                     continue
-                if phase_name == "topic_bundle" and bundle_preflight_failed:
+                if (phase_name == "lane_select" and lane_preflight_failed) or (
+                    phase_name == "topic_bundle" and bundle_preflight_failed
+                ):
                     phase_results.append(
                         PhaseResult(
                             phase_name=phase_name,
@@ -378,7 +467,7 @@ class SleepOrchestrator:
                         )
                     )
                     continue
-                if phase_name in _SKIPPED_ON_FAILED_RUN and judge_total_failure(phase_results):
+                if phase_name in _SKIPPED_WHEN_RUN_FAILED and judge_total_failure(phase_results):
                     # #3020: every judge call of the run raised, so the run
                     # grades ``failed`` and ``rollback_sleep_run`` would not
                     # take it: no link is written under such a report. These
@@ -541,6 +630,29 @@ class SleepOrchestrator:
 
         await MemoryService(self.db).delete_forgotten_points(entries)
 
+    async def sync_committed_payloads(self) -> None:
+        """Patch the vector payload ``type`` of the rows this run retyped;
+        call only after the caller's commit (#3245).
+
+        The lane picker queues each pick and eviction instead of patching the
+        payload in the run: a phase or a run that rolled back left the
+        payload saying a type Postgres no longer held. A caller that rolled
+        back does not call it. The fast path only: each retype also put its
+        row back in the embedding queue in the run's transaction
+        (``lane_picks.pick`` / ``put_back``), so when the process stops
+        before this runs, the embedding sweep rewrites the payload from the
+        row. Never raises; a failed patch re-queues the row for embedding
+        (``lane_picks.sync_types_after_commit``).
+        """
+        entries, self.pending_type_syncs = self.pending_type_syncs, []
+        if not entries:
+            return
+        from services.lane_picks import sync_types_after_commit
+
+        await sync_types_after_commit(
+            self.db, entries, event_prefix="lane_select_payload", reason="lane_select"
+        )
+
     async def _run_phase(
         self,
         name: str,
@@ -595,6 +707,8 @@ class SleepOrchestrator:
             # #2565: only a phase whose savepoint held; a failed one's queue
             # rows went with it.
             self.pending_point_deletes.extend(getattr(phase, "pending_point_deletes", ()))
+            # #3245: the same for the rows a phase retyped.
+            self.pending_type_syncs.extend(getattr(phase, "pending_type_syncs", ()))
             logger.info(
                 "sleep_phase_completed",
                 phase=name,
@@ -690,11 +804,26 @@ class SleepOrchestrator:
         try:
             from models.config import ContextSearchConfig
 
-            stmt = select(ContextSearchConfig).where(
-                ContextSearchConfig.context_id == UUID(context_id)
-            )
-            result = await self.db.execute(stmt)
-            search_config = result.scalar_one_or_none()
+            ctx_uuid = UUID(context_id)
+            stmt = select(ContextSearchConfig).where(ContextSearchConfig.context_id == ctx_uuid)
+            search_config = None
+            if jobs_enabled():
+                # #3245: the same statement carries one EXISTS over the lane
+                # picker's ledger; unchanged while the deployment switch is off.
+                from models.sleep import SleepLaneDecision
+                from services.lane_picks import STATE_ASKED, sleep_managed
+
+                lane_rows = exists().where(
+                    SleepLaneDecision.context_id == ctx_uuid,
+                    or_(sleep_managed(), SleepLaneDecision.state == STATE_ASKED),
+                )
+                row = (await self.db.execute(stmt.add_columns(lane_rows))).one_or_none()
+                if row is not None:
+                    search_config, self.has_lane_rows = row[0], row[1] is True
+            else:
+                result = await self.db.execute(stmt)
+                search_config = result.scalar_one_or_none()
+            self.search_config = search_config
             # #3245: no I/O; all off while the deployment switch is off.
             self.sleep_jobs = stored_jobs(search_config)
             if search_config and search_config.embedding_model:

@@ -13,8 +13,13 @@ what reads them:
   was, and while no member row is missing. An edit (which sets the status to
   ``pending`` in its own transaction), a forget, a hard delete, a
   supersession, a member whose author changed, a dedup merge or an erasure
-  therefore stops delivery at once, with no hook in any write path; a Sleep
-  retype (a lane pick) does not. The next Sleep pass repairs the bundle. A
+  therefore stops delivery at once, with no hook in any write path. So does
+  a Sleep retype (a lane pick, eviction or withdrawal) until the embedding
+  sweep has re-embedded the row: it changes no text but sets ``pending`` so
+  the vector payload follows the type (``lane_picks._requeue_values``); the
+  bundle is current again once that ends ``success`` (same digest), and a
+  member whose re-embed fails for good is left out at the next repair. The
+  next Sleep pass repairs the bundle. A
   creator transfer (``cli/transfer_context_creator.py``) moves every row of
   the old creator, the seed included, so the bundle stays current and is
   served to the new creator, whose memories it now lists.
