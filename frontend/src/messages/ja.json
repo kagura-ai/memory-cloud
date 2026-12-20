@@ -3748,6 +3748,14 @@
             "reindex": {
               "success": "{count} 件のメモリを再インデックス{failed, plural, =0 {} other {（{failed} 件失敗）}}",
               "empty": "再インデックス対象はありませんでした"
+            },
+            "laneSelect": {
+              "success": "{judged} 件を判定、選定 {picked} 件、質問 {asked} 件、取り消し {evicted} 件",
+              "empty": "判定対象はありませんでした"
+            },
+            "topicBundle": {
+              "success": "まとめを {written} 件作成・更新、{dropped} 件削除、メモリを {added} 件追加",
+              "empty": "まとめの変更はありませんでした"
             }
           },
           "headlineAnalysis": "メモリ分析の費用: LLM 呼び出し {calls} 回 / {tokens} トークン",
@@ -3755,7 +3763,17 @@
           "budgetCut": "バジェットが尽きて途中で停止 (残りあり): {phases}",
           "budgetCutPhase": "バジェットが尽きて停止しました。残りは後の実行で処理されます"
         },
-        "analysisNoPhases": "この行はメモリ分析の実行 (クラスタのラベル付け) にかかった LLM 費用の記録です。Sleep のフェーズは実行されておらず、ラベル付けフェーズの結果もここには保存されません。クラスタは分析本体で確認できます。"
+        "analysisNoPhases": "この行はメモリ分析の実行 (クラスタのラベル付け) にかかった LLM 費用の記録です。Sleep のフェーズは実行されておらず、ラベル付けフェーズの結果もここには保存されません。クラスタは分析本体で確認できます。",
+        "laneSelect": "レーン選定(実験的)",
+        "topicBundle": "トピックのまとめ(実験的)",
+        "laneActionsWithheld": "レーン選定のアクション {count} 件は一覧にありません。レポートの本人にだけ表示されます。",
+        "actionTypes": {
+          "lanePick": "レーンに選定",
+          "laneEvict": "選定を取り消し",
+          "laneAsk": "質問を作成",
+          "bundleWrite": "まとめを作成・更新",
+          "bundleDrop": "まとめを削除"
+        }
       },
       "pagination": {
         "showing": "{total} 件中 {from}〜{to} 件目",
@@ -3782,7 +3800,9 @@
           "dedup": "重複排除",
           "importance": "重要度再評価",
           "consolidation": "統合",
-          "supersedeApply": "supersede リンク"
+          "supersedeApply": "supersede リンク",
+          "laneSelect": "レーン選定",
+          "topicBundle": "トピックのまとめ"
         }
       }
     },

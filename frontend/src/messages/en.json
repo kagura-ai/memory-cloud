@@ -3748,6 +3748,14 @@
             "reindex": {
               "success": "Reindexed {count, plural, one {# memory} other {# memories}}{failed, plural, =0 {} other {, {failed} failed}}",
               "empty": "Nothing to reindex"
+            },
+            "laneSelect": {
+              "success": "Judged {judged, plural, one {# memory} other {# memories}}: {picked} picked, {asked} asked, {evicted} taken back",
+              "empty": "Nothing to judge"
+            },
+            "topicBundle": {
+              "success": "{written, plural, one {# bundle} other {# bundles}} written, {dropped} removed, {added, plural, one {# memory} other {# memories}} added",
+              "empty": "No bundle changed"
             }
           },
           "headlineAnalysis": "Memory Analysis spend: {calls, plural, one {# LLM call} other {# LLM calls}}, {tokens} tokens",
@@ -3755,7 +3763,17 @@
           "budgetCut": "Stopped with work left when its budget ran out: {phases}",
           "budgetCutPhase": "Stopped when its budget ran out; the rest waits for a later run"
         },
-        "analysisNoPhases": "This row records the LLM spend of a Memory Analysis run (cluster labeling). None of the Sleep phases ran, and the labeling phase keeps no per-phase result here: the clusters are on the analysis itself."
+        "analysisNoPhases": "This row records the LLM spend of a Memory Analysis run (cluster labeling). None of the Sleep phases ran, and the labeling phase keeps no per-phase result here: the clusters are on the analysis itself.",
+        "laneSelect": "Lane selection (experimental)",
+        "topicBundle": "Topic bundles (experimental)",
+        "laneActionsWithheld": "{count, plural, one {# lane selection action is} other {# lane selection actions are}} not listed: they are shown only to the report's own user.",
+        "actionTypes": {
+          "lanePick": "Picked for the lane",
+          "laneEvict": "Pick taken back",
+          "laneAsk": "Question asked",
+          "bundleWrite": "Bundle written",
+          "bundleDrop": "Bundle removed"
+        }
       },
       "pagination": {
         "showing": "Showing {from}-{to} of {total}",
@@ -3782,7 +3800,9 @@
           "dedup": "Deduplication",
           "importance": "Importance Re-evaluation",
           "consolidation": "Consolidation",
-          "supersedeApply": "Supersede links"
+          "supersedeApply": "Supersede links",
+          "laneSelect": "Lane selection",
+          "topicBundle": "Topic bundles"
         }
       }
     },
