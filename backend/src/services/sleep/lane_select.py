@@ -67,14 +67,17 @@ E. write: first the memory rows of the write set (the evictions and the
    (``binding_type_filter``), rows stored in the lane meanwhile take their
    room (``cap_rows`` / ``cap_chars``), and a withdrawal that starts after
    the lock waits for this run's commit and takes the picks back
-   (``lock_busy`` when a withdrawal holds the lock);
+   (``lock_busy`` when a withdrawal holds the lock). While the questions
+   job is on, the context's open questions hold their room (:class:`Room`):
+   a pick never takes the room a yes to an open question needs;
 E.5 (job 2, only while ``sleep_lane_questions`` is on): open questions about
    the rows judged this pass or stored in the question band, most valuable
    first, under the same pick lock and re-read (the questions switch instead
    of the picker's), at most :data:`MAX_OPEN_QUESTIONS` open per context and
    only while a yes to it would still fit the lane's caps together with a
    yes to every other open question (each open question holds the room its
-   row would take); never in a run that
+   row would take); the lock is taken only for a row decided ``ask`` on
+   the unlocked read, then that row is decided again; never in a run that
    grades ``failed`` (step D), never for a row with no verdict, a declined
    row or one Sleep may not pick (:meth:`LaneSelectPhase._ask_questions`).
 
@@ -114,7 +117,7 @@ import random
 import string
 from collections import deque
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -836,24 +839,37 @@ def _answered(exc: BaseException) -> bool:
 
 @dataclass
 class Room:
-    """The lane's size against its caps while picks are placed."""
+    """The lane's size against its caps while picks are placed.
+
+    ``held_rows`` / ``held_chars``: the room the context's open questions
+    hold (#3245 job 2: each the room a yes to it would take). Not in the
+    lane, so not in ``rows`` / ``chars`` (the report's lane size); a row
+    fits only beside them, so neither a pick nor a later question takes
+    the room a yes to an open question needs."""
 
     rows: int
     chars: int
     max_rows: int
     max_chars: int | None
+    held_rows: int = 0
+    held_chars: int = 0
 
     def fits(self, chars: int) -> str | None:
         """``None`` when a row of ``chars`` fits, else the cap it would pass."""
-        if self.rows + 1 > self.max_rows:
+        if self.rows + self.held_rows + 1 > self.max_rows:
             return "cap_rows"
-        if self.max_chars is not None and self.chars + chars > self.max_chars:
+        if self.max_chars is not None and self.chars + self.held_chars + chars > self.max_chars:
             return "cap_chars"
         return None
 
     def take(self, chars: int) -> None:
         self.rows += 1
         self.chars += chars
+
+    def hold(self, chars: int) -> None:
+        """A question asked: its room is held, the lane is unchanged."""
+        self.held_rows += 1
+        self.held_chars += chars
 
 
 def decide(
@@ -889,13 +905,29 @@ def plan_picks(
     row: an eviction not written, a gate that refuses or a binding read
     again only remove picks, and the room a pick that was not written left
     is filled by the next pass (``deferred``)."""
-    sim = Room(room.rows, room.chars, room.max_rows, room.max_chars)
+    sim = replace(room)
     out: set[UUID] = set()
     for cand in ordered:
         if decide(cand, picker_on=picker_on, filters=filters, room=sim) == "pick":
             sim.take(cand.chars)
             out.add(cand.memory_id)
     return out
+
+
+def open_questions(
+    ledger: Sequence[LedgerRow], *, settled: set[UUID], now: datetime
+) -> list[LedgerRow]:
+    """The context's open questions as the pass read them: ``asked``, not
+    past their expiry, and not moved by the reconcile (``settled``: an open
+    question confirmed, expired or withdrawn by step B)."""
+    return [
+        r
+        for r in ledger
+        if r.state == lane_picks.STATE_ASKED
+        and r.decision_id not in settled
+        and r.expires_at is not None
+        and r.expires_at > now
+    ]
 
 
 def question_value(p: float, used: int) -> float:
@@ -1173,6 +1205,12 @@ class LaneSelectPhase(LLMSpendTracker):
         ordered = sorted(
             [*stored, *judged], key=lambda c: (c.decision_id is None, -c.p, str(c.memory_id))
         )
+        # #3245 job 2: the context's open questions hold the room a yes to
+        # each would take (while the questions job is on: with it off no
+        # question can be answered), so no pick takes it: every yes to them
+        # fits the caps together.
+        held = open_questions(ledger, settled=set(plan.ledger), now=now) if pf.questions_on else []
+        held_rows, held_chars = len(held), sum(r.chars for r in held)
         # The write set's memory rows first, in id order, before any ledger
         # row (``lane_picks``' lock order): the evictions and the picks the
         # caps leave room for. A row outside it is not picked this pass.
@@ -1186,6 +1224,8 @@ class LaneSelectPhase(LLMSpendTracker):
                     *size_after(base_rows, base_chars, [*plan.evictions, *over]),
                     pf.max_rows,
                     pf.max_chars,
+                    held_rows,
+                    held_chars,
                 ),
             )
         await lane_picks.lock_memories(
@@ -1199,7 +1239,13 @@ class LaneSelectPhase(LLMSpendTracker):
         counts["evicted"] = len(evicted)
         # The room the picks fill: what the evictions written freed (one whose
         # guarded write found the row changed freed nothing).
-        room = Room(*size_after(base_rows, base_chars, evicted), pf.max_rows, pf.max_chars)
+        room = Room(
+            *size_after(base_rows, base_chars, evicted),
+            pf.max_rows,
+            pf.max_chars,
+            held_rows,
+            held_chars,
+        )
         gone: set[UUID] = set()
         decision_ids = await self._upsert_judgements(
             judged, ws_id, ctx_id, config, report_id, now, reasons, gone
@@ -1239,7 +1285,14 @@ class LaneSelectPhase(LLMSpendTracker):
                         # The size as committed now, the evictions above
                         # included: rows stored in the lane since the
                         # preflight take their room first.
-                        room = Room(size.rows, size.chars, pf.max_rows, pf.max_chars)
+                        room = Room(
+                            size.rows,
+                            size.chars,
+                            pf.max_rows,
+                            pf.max_chars,
+                            held_rows,
+                            held_chars,
+                        )
                     if not gate:
                         outcome = decide(cand, picker_on=pf.picker_on, filters=filters, room=room)
                 if outcome != "pick":
@@ -1267,7 +1320,8 @@ class LaneSelectPhase(LLMSpendTracker):
                 pf,
                 ledger,
                 unpicked,
-                settled=set(plan.ledger),
+                held=held,
+                room=replace(room),
                 user_id=user_id,
                 workspace_id=ws_id,
                 context_id=ctx_id,
@@ -1311,7 +1365,8 @@ class LaneSelectPhase(LLMSpendTracker):
         ledger: Sequence[LedgerRow],
         unpicked: dict[UUID, tuple[Candidate, str]],
         *,
-        settled: set[UUID],
+        held: Sequence[LedgerRow],
+        room: Room,
         user_id: str,
         workspace_id: UUID,
         context_id: UUID,
@@ -1329,17 +1384,18 @@ class LaneSelectPhase(LLMSpendTracker):
         question band (:meth:`_stored_questions`), never a row tried with no
         verdict, a declined row (never ``judged`` again) or one Sleep may
         not pick. Each one is decided by :func:`decide_question` against
-        the open questions and the lane's room as read under the context's
-        pick lock, less the room the open questions hold (each the room a
-        yes to it would take: the context's open questions and the ones
-        this pass asks, so a yes to every one of them fits together). A row
-        outside the question band takes no lock and reads nothing. Before
-        the first question the pass holds that lock and
-        reads again that the context is private with the lane and the
-        questions job on (:func:`pick_gate_reason`), then the bindings and
-        the lane's size, so a withdrawal (a privacy exit, a share key) that
-        starts later waits for this run's commit and withdraws the
-        questions too. Each question is a guarded ledger write in its own
+        the open questions and the lane's room less the room the open
+        questions hold (each the room a yes to it would take: the context's
+        open questions and the ones this pass asks, so a yes to every one
+        of them fits together), first on ``room`` (the room the picks left,
+        unlocked), so a row that could not be asked about takes no lock and
+        reads nothing, as the pick loop does. Before the first question the
+        pass holds the context's pick lock and reads again that the context
+        is private with the lane and the questions job on
+        (:func:`pick_gate_reason`), then the bindings and the lane's size,
+        and decides that row again on them, so a withdrawal (a privacy
+        exit, a share key) that starts later waits for this run's commit
+        and withdraws the questions too. Each question is a guarded ledger write in its own
         savepoint (``judged`` with the same verdict and text, the memory
         still pickable): state ``asked``, ``asked_at``, ``expires_at``
         (:data:`QUESTION_DAYS`), the delivery count reset, the answer
@@ -1348,28 +1404,19 @@ class LaneSelectPhase(LLMSpendTracker):
         memory row is not locked (``lane_picks``' rule for the pass's
         ledger-only writes) and its type does not change.
 
-        ``settled``: the ledger rows the reconcile moved (an open question
-        confirmed, expired or withdrawn), no longer open.
+        ``held``: the context's open questions (:func:`open_questions`);
+        ``room``: the lane after the picks, holding their room.
 
         Returns the ``questions`` blob key: ``open`` after the pass and
         ``max_open``.
         """
-        open_rows = [
-            r
-            for r in ledger
-            if r.state == lane_picks.STATE_ASKED
-            and r.decision_id not in settled
-            and r.expires_at is not None
-            and r.expires_at > now
-        ]
-        open_count = len(open_rows)
+        open_count = len(held)
         stored = self._stored_questions(ledger, pf.picker_on)
         seen = {c.memory_id for c in stored}
         pool = [*stored, *(c for c, _ in unpicked.values() if c.memory_id not in seen)]
         pool.sort(key=lambda c: (-question_value(c.p, c.used), str(c.memory_id)))
         gate: str | None = None
         filters: Sequence[frozenset[str]] = pf.filters
-        room: Room | None = None
         for cand in pool:
             fresh = unpicked.get(cand.memory_id)
             if cand.decision_id is None or not question_band(cand.p, picker_on=pf.picker_on):
@@ -1378,36 +1425,36 @@ class LaneSelectPhase(LLMSpendTracker):
                 if fresh is not None:
                     reasons[fresh[1]] = reasons.get(fresh[1], 0) + 1
                 continue
-            if gate is None:
+            outcome = gate or decide_question(
+                cand, picker_on=pf.picker_on, filters=filters, room=room, open_count=open_count
+            )
+            if outcome == "ask" and gate is None:
                 gate, filters, size = await self._pick_gate(
                     user_id, workspace_id, context_id, filters, pf.mark_authors, questions=True
                 )
                 if size is not None:
-                    # Each open question holds the room a yes to it would
-                    # take, so every yes to the open questions fits together.
+                    # The lane as committed now, beside the room the open
+                    # questions hold.
                     room = Room(
-                        size.rows + open_count,
-                        size.chars + sum(r.chars for r in open_rows),
+                        size.rows,
+                        size.chars,
                         pf.max_rows,
                         pf.max_chars,
+                        room.held_rows,
+                        room.held_chars,
                     )
-            outcome = (
-                gate
-                if gate or room is None
-                else decide_question(
+                outcome = gate or decide_question(
                     cand,
                     picker_on=pf.picker_on,
                     filters=filters,
                     room=room,
                     open_count=open_count,
                 )
-            )
             if outcome == "ask":
                 if await self._ask(cand, user_id, context_id, reporter, report_id, now):
                     open_count += 1
                     counts["asked"] += 1
-                    if room is not None:
-                        room.take(cand.chars)
+                    room.hold(cand.chars)
                     continue
                 outcome = "changed_since_fetch"
             if fresh is None:

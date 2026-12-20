@@ -243,6 +243,34 @@ async def test_open_questions_hold_the_room_a_yes_would_take(world: TurnWorld) -
     assert items[0]["status"] == "recorded"
 
 
+async def test_with_the_picker_on_a_pick_leaves_an_open_questions_room(world: TurnWorld) -> None:
+    """An open question holds the lane's free row against the picks too: a
+    later likely row is not picked into it (``cap_rows``), and the person's
+    yes to the question is recorded, not ``no_room``."""
+    owner, ws, ctx = await _setup(world, rows=2, picker=True)
+    await _row(world, ctx, "The user is left-handed", type="fact")
+    unsure = await _row(world, ctx, "The user may be vegetarian")
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({"The user may be vegetarian": 0.6}))
+    assert _blob(report)["details"]["asked"] == 1
+    assert (await _ledger(world, ctx))[unsure]["state"] == "asked"
+
+    likely = await _row(world, ctx, "The user cannot eat gluten")
+    with _vector_store():
+        report2 = await _run(world, owner, ws, ctx, FakeJudge({"The user cannot eat gluten": 0.9}))
+    details = _blob(report2)["details"]
+    assert (details["picked"], details["asked"]) == (0, 0)
+    assert details["no_action_reasons"] == {"cap_rows": 1}
+    # The report's lane size is the lane's own: the held room is not in it.
+    assert details["lane"]["rows"] == 1
+    assert (await _ledger(world, ctx))[likely]["state"] == "judged"
+
+    with _vector_store():
+        items = await _answer(world, owner, ctx, [(unsure, "yes")])
+    assert items[0]["status"] == "recorded"
+    assert (await _decision(world, unsure)).state == "confirmed"
+
+
 async def test_a_pass_with_no_row_in_the_band_reads_no_question_gate(world: TurnWorld) -> None:
     """Rows below the band are counted under ``below_threshold`` with no
     pick lock taken and no state read for the questions."""
@@ -258,6 +286,25 @@ async def test_a_pass_with_no_row_in_the_band_reads_no_question_gate(world: Turn
     details = _blob(report)["details"]
     assert details["asked"] == 0
     assert details["no_action_reasons"] == {"below_threshold": 3}
+
+
+async def test_a_pass_that_can_ask_nothing_takes_no_pick_lock(world: TurnWorld) -> None:
+    """Rows in the band that could not be asked about (the lane full with the
+    person's own facts) are decided on the unlocked read: no pick lock, no
+    gate read, counted under ``cap_rows``."""
+    from services.sleep.lane_select import LaneSelectPhase
+
+    owner, ws, ctx = await _setup(world, rows=1)
+    await _row(world, ctx, "The user is left-handed", type="fact")
+    for i in range(2):
+        await _row(world, ctx, f"The user may like jazz {i}")
+    judge = FakeJudge({f"The user may like jazz {i}": 0.6 for i in range(2)})
+    gate = AsyncMock(side_effect=AssertionError("no gate read"))
+    with _vector_store(), patch.object(LaneSelectPhase, "_pick_gate", new=gate):
+        report = await _run(world, owner, ws, ctx, judge)
+    details = _blob(report)["details"]
+    assert details["asked"] == 0
+    assert details["no_action_reasons"] == {"cap_rows": 2}
     gate.assert_not_awaited()
 
 

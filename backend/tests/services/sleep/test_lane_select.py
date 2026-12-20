@@ -226,6 +226,10 @@ def _cand(p: float, chars: int = 100, memory_type: str = "preference") -> ls.Can
         (0.95, True, [frozenset({"fact", "preference"})], ls.Room(0, 0, 2, None), "pick"),
         (0.95, True, [], ls.Room(2, 0, 2, None), "cap_rows"),
         (0.95, True, [], ls.Room(1, 950, 3, 1000), "cap_chars"),
+        # #3245 job 2: the room an open question holds is not picked into.
+        (0.95, True, [], ls.Room(1, 0, 2, None, 1, 0), "cap_rows"),
+        (0.95, True, [], ls.Room(0, 0, 2, 1000, 1, 950), "cap_chars"),
+        (0.95, True, [], ls.Room(0, 0, 2, None, 1, 0), "pick"),
     ],
 )
 def test_decide(p, picker_on, filters, room, outcome) -> None:
@@ -248,6 +252,32 @@ def test_plan_picks_decides_as_the_write_block_and_leaves_the_room_unchanged() -
     assert planned == {first.memory_id, second.memory_id}
     assert (room.rows, room.chars) == (0, 0)
     assert ls.plan_picks([first], picker_on=False, filters=[], room=room) == set()
+
+
+def test_open_questions_hold_room_the_picks_do_not_take() -> None:
+    """#3245 job 2: with one free row held by an open question, no pick is
+    planned; a question asked holds its room without growing the lane."""
+    likely = _cand(0.95)
+    held = ls.Room(1, 0, 2, None, 1, 100)
+    assert ls.plan_picks([likely], picker_on=True, filters=[], room=held) == set()
+    room = ls.Room(0, 0, 2, None)
+    room.hold(100)
+    assert (room.rows, room.chars, room.held_rows, room.held_chars) == (0, 0, 1, 100)
+    assert room.fits(100) is None
+    room.hold(100)
+    assert room.fits(100) == "cap_rows"
+
+
+def test_open_questions_are_the_asked_rows_not_settled_or_past_expiry() -> None:
+    now = NOW
+    open_row = _row(state="asked", expires_at=now + timedelta(days=1))
+    settled = _row(state="asked", expires_at=now + timedelta(days=1))
+    expired = _row(state="asked", expires_at=now)
+    judged = _row(state="judged")
+    found = ls.open_questions(
+        [open_row, settled, expired, judged], settled={settled.decision_id}, now=now
+    )
+    assert found == [open_row]
 
 
 # ---------------------------------------------------------------- prompt
