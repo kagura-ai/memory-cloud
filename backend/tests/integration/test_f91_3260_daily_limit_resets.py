@@ -32,7 +32,7 @@ from tests.integration.test_alembic_migrations import (
 )
 
 REVISION = "f91_3260_daily_limit_resets"
-BEFORE = "f90_3245_topic_bundles"
+BEFORE = "f89_3245_lane_decisions"
 
 _COLUMNS = {
     ("users", "daily_limit_resets_used"),

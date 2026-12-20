@@ -40,7 +40,7 @@ refuse, it refuses first, before changing anything
 (``db.migration_helpers.check_downgrade_floors``).
 
 Revision ID: f91_3260_daily_limit_resets
-Revises: f90_3245_topic_bundles
+Revises: f89_3245_lane_decisions
 """
 
 import sqlalchemy as sa
@@ -49,7 +49,7 @@ from alembic import op
 from db.migration_helpers import check_downgrade_floors, validate_constraint
 
 revision: str = "f91_3260_daily_limit_resets"
-down_revision: str | None = "f90_3245_topic_bundles"
+down_revision: str | None = "f89_3245_lane_decisions"
 branch_labels: str | None = None
 depends_on: str | None = None
 
