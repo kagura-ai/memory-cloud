@@ -8,11 +8,17 @@ them (the service notices' pattern, ``_notices``):
 
 1. :func:`questions_delivery_allowed`: a positive allow, no I/O. The
    deployment runs the experimental Sleep jobs
-   (``SLEEP_EXPERIMENTAL_JOBS_ENABLED``), and the request is the person's own
+   (``SLEEP_EXPERIMENTAL_JOBS_ENABLED``), the request is the person's own
    (``_notices.person_request``: the person's own credential, not the
    google/microsoft view, no agent scope, no connector key, no ``operator:`` /
    ``public:`` principal; and ``sleep_jobs_policy.own_credential``: not a key
-   someone else issued). False: no query runs and the reply is unchanged.
+   someone else issued), and the context row the call already loaded says
+   the caller created it and it is private (``turn_store.private_by_columns``:
+   the questions are only ever asked there). False: no query runs and the
+   reply is unchanged. The context's ``sleep_lane_questions`` is not on that
+   row: in a private context the caller created, with the deployment switch
+   on, the read of step 2 runs while the switch is off too (it finds
+   nothing; one statement, bounded at 2 s).
 2. :func:`read_question_items`: one statement in the session the handler
    already opens for its side reads
    (``lane_questions.read_for_bootstrap``): open questions about the caller's
@@ -64,12 +70,20 @@ READ_TIMEOUT_SECONDS: Final = 2.0
 QUESTIONS_BUDGET_SHARE: Final = 8
 
 
-def questions_delivery_allowed(user_id: str) -> bool:
-    """The delivery gate (see the module docstring). Per-request state only; no I/O."""
+def questions_delivery_allowed(user_id: str, context: Any) -> bool:
+    """The delivery gate (see the module docstring). Per-request state and the
+    loaded context row only; no I/O."""
     from mcp_server.tools._notices import person_request
     from services.sleep_jobs_policy import jobs_enabled, own_credential
+    from services.turn_store import private_by_columns
 
-    return jobs_enabled() and person_request(user_id) and own_credential()
+    return (
+        jobs_enabled()
+        and person_request(user_id)
+        and own_credential()
+        and getattr(context, "created_by", None) == user_id
+        and private_by_columns(context)
+    )
 
 
 async def read_question_items(

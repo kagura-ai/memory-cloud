@@ -7,8 +7,9 @@ The handler runs with the database, the lanes and the services stubbed, as in
 - the gate is a positive allow: the deployment switch, the person's own
   credential (the notices' per-request half, and not a delegated key), no
   google/microsoft view, no agent scope, no connector key, no ``operator:`` /
-  ``public:`` principal; when it is false no question query runs and the
-  reply is byte-identical to the baseline;
+  ``public:`` principal, and a private, trusted context the caller created
+  (read from the loaded context row); when it is false no question query
+  runs and the reply is byte-identical to the baseline;
 - the shape ``questions: {provenance, items: [{memory_id, question, about,
   asked_at, expires_at}]}`` right after ``notices`` (or ``status``), in both
   formats; absent when nothing was claimed, on a read or claim failure;
@@ -24,6 +25,7 @@ import json
 import uuid
 from contextlib import ExitStack
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -37,6 +39,7 @@ from mcp_server.tools._helpers import set_mcp_tool_view_query
 from services.lane_questions import Question
 from tests.mcp_server.test_bootstrap_notices import (
     CONTEXT_FIELDS,
+    CTX_WS,
     USER,
     Notices,
     _baseline,
@@ -104,7 +107,24 @@ def notices_flag(monkeypatch):
     monkeypatch.setattr(get_settings(), "mcp_notices_enabled", False)
 
 
+def _context(**kw) -> SimpleNamespace:
+    """The context row the call loads: by default a private, trusted context
+    the caller created (the only kind the questions are asked in)."""
+    values = {
+        "id": CTX,
+        "workspace_id": CTX_WS,
+        "created_by": USER,
+        "is_private": True,
+        "is_public": False,
+        "resource_id": None,
+        "trust_tier": "trusted",
+    }
+    values.update(kw)
+    return SimpleNamespace(**values)
+
+
 async def _ask(stubs: Stubs, *, notices: Notices | None = None, **kw) -> tuple[str, Stubs]:
+    kw.setdefault("context", _context())
     with ExitStack() as stack:
         stack.enter_context(patch("services.lane_questions.read_for_bootstrap", new=stubs.read))
         stack.enter_context(patch("services.lane_questions.claim_deliveries", new=stubs.claim))
@@ -173,6 +193,30 @@ async def test_every_excluded_surface_runs_no_query(jobs, notices_flag, surface)
     text, stubs = await _ask(Stubs([_question()]), user_id=user_id)
     assert "questions" not in json.loads(text)
     stubs.read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"created_by": "someone-else"},
+        {"is_private": False},
+        {"is_public": True},
+        {"resource_id": "res-1"},
+        {"trust_tier": "untrusted"},
+    ],
+    ids=["another_creator", "shared", "public", "resource", "untrusted"],
+)
+async def test_a_context_the_questions_are_never_asked_in_runs_no_query(
+    jobs, notices_flag, context
+):
+    """The loaded context row alone rules out a context that is not the
+    caller's private one: no statement there, whatever its switches."""
+    set_mcp_notice_eligible(True)
+    text, stubs = await _ask(Stubs([_question()]), context=_context(**context))
+    assert text == _baseline()
+    stubs.read.assert_not_awaited()
+    stubs.claim.assert_not_awaited()
 
 
 # --- the block ----------------------------------------------------------------
@@ -270,7 +314,7 @@ async def test_the_blocks_room_comes_off_the_lane_budget(jobs, notices_flag):
                 new=AsyncMock(return_value={found[0].decision_id}),
             )
         )
-        await _run(args={"max_chars": 20_000}, build=build)
+        await _run(args={"max_chars": 20_000}, build=build, context=_context())
     block, _ = questions_mod.fit_questions([(found[0].decision_id, found[0].item())], 20_000)
     assert seen["max_chars"] == 20_000 - json_chars(block)
 
@@ -348,7 +392,7 @@ async def test_one_connection_at_a_time(jobs, notices_flag):
         yield MagicMock()
 
     with ExitStack() as stack:
-        _stub_bootstrap(stack, Notices())
+        _stub_bootstrap(stack, Notices(), context=_context())
         stack.enter_context(patch("db.base.get_db", new=gen))
         stack.enter_context(patch("db.base.isolated_session", new=isolated))
         stack.enter_context(

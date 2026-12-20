@@ -315,9 +315,10 @@ async def handle_bootstrap(
             # server notices together never take more than a quarter.
             deliver_notices = notice_delivery_allowed(user_id)
             # #3245: Sleep's questions, read in the same side session only
-            # when their gate allows it (no query otherwise), fitted whole
-            # into an eighth of max_chars.
-            deliver_questions = questions_delivery_allowed(user_id)
+            # when their gate allows it (no query otherwise: not the person's
+            # own credential, or not a private context they created), fitted
+            # whole into an eighth of max_chars.
+            deliver_questions = questions_delivery_allowed(user_id, context)
             # #3190: end the read transaction first (nothing was written; the
             # context stays loaded), so the call does not hold this session's
             # connection while the headroom session waits for one.

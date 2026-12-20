@@ -379,17 +379,24 @@ async def is_private_target(db: AsyncSession, context: Context) -> bool:
     reader. Both callers also refuse a context a live share key reads
     (:func:`has_live_share_key`). One statement for the connector check.
     """
-    from models.auth import CONTEXT_TRUST_TIER_TRUSTED
     from services.connector_contexts import connector_write_targets_among
 
-    if not (
-        context.is_private is True
-        and context.is_public is not True
-        and context.resource_id is None
-        and context.trust_tier == CONTEXT_TRUST_TIER_TRUSTED
-    ):
+    if not private_by_columns(context):
         return False
     return context.id not in await connector_write_targets_among(db, [context.id])
+
+
+def private_by_columns(context: Any) -> bool:
+    """The half of :func:`is_private_target` the context row answers alone,
+    with no statement: private, not public, not a resource, trusted."""
+    from models.auth import CONTEXT_TRUST_TIER_TRUSTED
+
+    return (
+        getattr(context, "is_private", None) is True
+        and getattr(context, "is_public", None) is not True
+        and getattr(context, "resource_id", None) is None
+        and getattr(context, "trust_tier", None) == CONTEXT_TRUST_TIER_TRUSTED
+    )
 
 
 def turn_restore_allowed_clause(context_id: Any) -> ColumnElement[bool]:
