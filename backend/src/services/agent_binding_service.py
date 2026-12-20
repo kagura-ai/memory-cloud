@@ -578,6 +578,8 @@ class AgentBindingService:
                 does not confirm foreign contexts exist).
             ConflictError: duplicate (agent, context) binding, or a second
                 default binding for the agent.
+            LockBusyError: a Sleep run of the context holds the lane picks
+                the type filter takes back (#3245; 409 with ``Retry-After``).
         """
         from models.auth import Context
 
@@ -632,6 +634,12 @@ class AgentBindingService:
         )
         self.db.add(binding)
         await self._flush_mapping_conflicts()
+        # #3245: a type filter that answers differently for a Sleep pick's
+        # old type and for ``fact`` takes that pick back in this transaction
+        # (a pick never changes what a bound agent may read).
+        from services import lane_picks
+
+        await lane_picks.withdraw_binding_conflicts(self.db, context_id, clean_memory_types)
         return binding
 
     async def update_binding(
@@ -641,7 +649,9 @@ class AgentBindingService:
 
         ``context_id`` is immutable (delete + recreate to re-target). No-op
         assignments are dropped so audit rows record only real transitions.
-        Flushed but NOT committed.
+        Flushed but NOT committed. A changed ``allowed_memory_types`` takes
+        back the Sleep lane picks it conflicts with (#3245;
+        ``LockBusyError`` while a Sleep run of the context holds them).
         """
         changes: dict[str, dict[str, Any]] = {}
 
@@ -679,6 +689,13 @@ class AgentBindingService:
 
         if changes:
             await self._flush_mapping_conflicts()
+        if "allowed_memory_types" in changes:
+            # #3245: as in create_binding, in this transaction.
+            from services import lane_picks
+
+            await lane_picks.withdraw_binding_conflicts(
+                self.db, binding.context_id, binding.allowed_memory_types
+            )
         return changes
 
     async def delete_binding(self, binding: AgentContextBinding) -> None:

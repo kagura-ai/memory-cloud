@@ -2948,16 +2948,24 @@ class AccountErasureService:
         counts["details_embedding_requeued"] = restore.embedding_requeued
         counts.update(await self._erase_session_provenance(user_id))
         counts.update(await self._erase_memory_revisions(user_id, details.strip))
-        # #2363 / #2393: every survivor (a ``success`` row too) leaves the
-        # embedding queue before the scrub, which takes the raw sub off them:
-        # step 1 deleted the subject's points, and the sweep must not write
-        # them again under the pseudonym. The count equals the survivors.
+        # #3245: Sleep's lane picks of the subject's surviving rows go back to
+        # their old type (a server judgement about the author, like the
+        # user-fact mark), and the ledger rows and the lane_select actions
+        # about them go. Before the scrub: the ledger finds the subject's rows
+        # by their raw user_id.
+        from services.lane_picks import erase_subject
+
+        counts.update(await erase_subject(self.db, user_id, actor_user_id=self._pseudonym(user_id)))
         # #3245: the topic bundles whose seed the subject wrote and the topic
         # bundle actions under its Sleep reports, before the scrub below
         # replaces the surviving rows' user_id (a bundle's author is its seed's).
         from services.topic_bundles import erase_subject_bundles
 
         counts.update(await erase_subject_bundles(self.db, user_id))
+        # #2363 / #2393: every survivor (a ``success`` row too) leaves the
+        # embedding queue before the scrub, which takes the raw sub off them:
+        # step 1 deleted the subject's points, and the sweep must not write
+        # them again under the pseudonym. The count equals the survivors.
         counts["memories_embedding_dequeued"] = await self._dequeue_surviving_embeddings(user_id)
         counts["memories_scrubbed"] = await self._scrub_surviving_memories(user_id)
 

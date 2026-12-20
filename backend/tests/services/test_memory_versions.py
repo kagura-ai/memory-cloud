@@ -472,7 +472,7 @@ async def test_the_repository_read_for_update_locks_and_refreshes() -> None:
     db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=None)))
     await MemoryRepository(db).get(uuid4(), for_update=True)
     stmt = db.execute.await_args.args[0]
-    assert str(stmt.compile(dialect=postgresql.dialect())).rstrip().endswith("FOR UPDATE")
+    assert str(stmt.compile(dialect=postgresql.dialect())).rstrip().endswith("FOR NO KEY UPDATE")
     assert stmt.get_execution_options().get("populate_existing") is True
 
 

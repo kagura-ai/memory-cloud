@@ -20,7 +20,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Select, or_, select, tuple_
+from sqlalchemy import ColumnElement, Select, Text, and_, cast, literal, or_, select, tuple_
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.util import AliasedClass
 
@@ -28,10 +29,12 @@ from models.memory import (
     REVISION_KIND_UPDATED,
     REVISION_WRITER_API,
     REVISION_WRITER_ROLLBACK,
+    REVISION_WRITER_SLEEP,
     VERSIONED_FIELDS,
     MemoryRevision,
 )
 from services.write_provenance import WriteProvenance, current_provenance
+from utils.datetime import utcnow
 from utils.exceptions import ValidationError, VersionConflictError
 
 # Account erasure drops the subject's overwritten ``details`` from ``prior``
@@ -278,6 +281,99 @@ def record_revision(
                 prior=prior,
                 writer=writer,
                 provenance=prov,
+            )
+        )
+    )
+
+
+# #3245: the actor of a revision Sleep writes (``record_sleep_retype``). A
+# system string, never a member's sub: ``changes_since(by_me=true)`` and a
+# session rollback match revisions by actor, and Sleep's retype is not the
+# person's write.
+SLEEP_REVISION_ACTOR = "sleep_maintenance"
+# The key of a Sleep revision's ``prior`` that names the run; not a versioned
+# field, so ``prior_values`` and every reader of the log ignore it.
+PRIOR_SLEEP_REPORT_KEY = "sleep_report_id"
+# The marker of the person's revert of Sleep's lane picks
+# (``POST /contexts/{id}/lane-decisions/revert``, writer ``api``): the
+# revision is the person's, and it is still a lane retype
+# (:func:`lane_retype_revision`). Not a versioned field either.
+PRIOR_LANE_REVERT_KEY = "lane_revert"
+
+
+def lane_retype_revision(revision: Any = MemoryRevision) -> ColumnElement[bool]:
+    """Whether a revision is a lane retype (#3245): Sleep's pick, eviction or
+    withdrawal (writer ``sleep``, ``type`` the only versioned field of its
+    ``prior``), or the person's revert of those picks (writer ``api`` with
+    :data:`PRIOR_LANE_REVERT_KEY`).
+
+    Only the versioned keys are compared (``prior_values``): the run's
+    report id and the markers account erasure adds to every ``updated``
+    revision of the subject's memories (:data:`PRIOR_SCRUBBED_KEY`) do not
+    make it another kind of revision.
+
+    ``rollback_session`` neither reverses such a revision nor counts it as
+    another writer's change: it moves the row's type into or out of the user
+    facts lane and nothing else.
+    """
+    only_type = and_(
+        revision.prior.has_key("type"),
+        ~revision.prior.has_any(
+            cast(literal([f for f in VERSIONED_FIELDS if f != "type"], ARRAY(Text)), ARRAY(Text))
+        ),
+    )
+    return or_(
+        and_(revision.writer == REVISION_WRITER_SLEEP, only_type),
+        and_(
+            revision.writer == REVISION_WRITER_API,
+            revision.prior.has_key(PRIOR_LANE_REVERT_KEY),
+        ),
+    )
+
+
+def record_sleep_retype(
+    db: AsyncSession,
+    *,
+    memory_id: UUID,
+    context_id: UUID,
+    version: int,
+    prior_type: str,
+    report_id: UUID | None = None,
+    writer: str = REVISION_WRITER_SLEEP,
+    actor_user_id: str = SLEEP_REVISION_ACTOR,
+) -> None:
+    """One ``updated`` revision for a retype Sleep's lane picker wrote (#3245).
+
+    ``version`` is the row's version after the guarded UPDATE that changed its
+    type; ``prior`` is ``{"type": prior_type}`` (plus the run's report id), so
+    ``types_at_versions`` reads the type every older version had and the read
+    gate of a bound agent answers per historical type. The provenance is
+    explicitly empty: an admin-triggered run's background task inherits the
+    request's correlation, and the default would stamp the admin's session.
+    Unlike ``record_revision`` it does not stamp the memory's last writer and
+    writes no operation-history row: the retype is not an edit by anyone.
+    Account erasure writes the same event with ``writer='erasure'`` and its
+    pseudonym as the actor.
+    """
+    prior: dict[str, Any] = {"type": prior_type}
+    if report_id is not None:
+        prior[PRIOR_SLEEP_REPORT_KEY] = str(report_id)
+    if writer == REVISION_WRITER_API:
+        # The person's revert (the only ``api`` writer here): marked so a
+        # session rollback tells it from an edit (``lane_retype_revision``).
+        prior[PRIOR_LANE_REVERT_KEY] = True
+    db.add(
+        MemoryRevision(
+            **revision_values(
+                memory_id=memory_id,
+                context_id=context_id,
+                version=version,
+                kind=REVISION_KIND_UPDATED,
+                actor_user_id=actor_user_id,
+                at=utcnow(),
+                prior=prior,
+                writer=writer,
+                provenance=WriteProvenance(None, None),
             )
         )
     )

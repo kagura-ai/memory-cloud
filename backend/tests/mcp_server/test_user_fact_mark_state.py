@@ -181,8 +181,9 @@ def test_the_returns_lists_name_the_key():
     expected = "user_facts_lane, user_fact_mark, user_fact_mark_state?"
     assert expected + "}" in tool["description"]
     # #3245: get_context_info's search_config also carries the lane caps when set
-    # (update_search_config neither sets nor returns them).
-    caps = ", user_facts_lane_rows?, user_facts_lane_chars?}"
+    # (update_search_config neither sets nor returns them), and (PR 3) the
+    # experimental Sleep job states while a switch is on.
+    caps = ", user_facts_lane_rows?, user_facts_lane_chars?, sleep_jobs?}"
     assert expected + caps in GUIDE_TOPICS["get_context_info.returns"]
 
 

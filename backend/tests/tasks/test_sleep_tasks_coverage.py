@@ -364,6 +364,7 @@ class TestSleepMaintenanceRun:
 
         orch_instance = MagicMock()
         orch_instance.run = AsyncMock()
+        orch_instance.sync_committed_payloads = AsyncMock()
         orch_instance.delete_committed_points = AsyncMock()
         orch_cls = MagicMock(return_value=orch_instance)
 
@@ -399,6 +400,7 @@ class TestSleepMaintenanceRun:
         cfg.tag_cooccurrence_enabled = False
         orch_instance = MagicMock()
         orch_instance.run = AsyncMock()
+        orch_instance.sync_committed_payloads = AsyncMock()
         orch_instance.delete_committed_points = AsyncMock(
             side_effect=lambda: order.append("points")
         )
@@ -436,6 +438,7 @@ class TestSleepMaintenanceRun:
 
         orch_instance = MagicMock()
         orch_instance.run = AsyncMock()
+        orch_instance.sync_committed_payloads = AsyncMock()
         orch_instance.delete_committed_points = AsyncMock()
         orch_cls = MagicMock(return_value=orch_instance)
 
@@ -465,6 +468,7 @@ class TestSleepMaintenanceRun:
 
         orch_instance = MagicMock()
         orch_instance.run = AsyncMock(side_effect=[RuntimeError("boom"), None])
+        orch_instance.sync_committed_payloads = AsyncMock()
         orch_instance.delete_committed_points = AsyncMock()
         orch_cls = MagicMock(return_value=orch_instance)
 
@@ -504,6 +508,7 @@ class TestSleepMaintenanceRun:
 
         orch_instance = MagicMock()
         orch_instance.run = AsyncMock()
+        orch_instance.sync_committed_payloads = AsyncMock()
         orch_instance.delete_committed_points = AsyncMock()
         orch_cls = MagicMock(return_value=orch_instance)
 
@@ -540,6 +545,7 @@ class TestSleepMaintenanceRun:
 
         orch_instance = MagicMock()
         orch_instance.run = AsyncMock()
+        orch_instance.sync_committed_payloads = AsyncMock()
         orch_instance.delete_committed_points = AsyncMock()
         orch_cls = MagicMock(return_value=orch_instance)
 
@@ -579,6 +585,7 @@ class TestSleepMaintenanceRun:
 
         orch_instance = MagicMock()
         orch_instance.run = AsyncMock()
+        orch_instance.sync_committed_payloads = AsyncMock()
         orch_instance.delete_committed_points = AsyncMock()
         orch_cls = MagicMock(return_value=orch_instance)
 

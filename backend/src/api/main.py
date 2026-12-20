@@ -1024,6 +1024,7 @@ from api.routes import (  # noqa: E402
     bm25_drift,  # Issue #343: BM25 IDF drift admin (preview, cron disabled by default)
     config,
     connectors_slack,  # Spec 2026-06-02: Slack connector OAuth install/callback
+    context_lane,  # Issue #3245: the lane picker's decisions and their revert
     context_search_config,
     context_store_turns,  # Issue #3091: the store_turns setting of a context
     context_topic_bundles,  # Issue #3245: the topic bundles Sleep built (experimental)
@@ -1272,6 +1273,9 @@ app.include_router(context_topic_bundles.router)
 
 # Issue #3091: the store_turns setting of a context (/api/v1/contexts/{id}/store-turns)
 app.include_router(context_store_turns.router)
+
+# Issue #3245: Sleep's lane picker decisions (/api/v1/contexts/{id}/lane-decisions)
+app.include_router(context_lane.router)
 
 # Agent session-state lane REST routes (Issue #906, follow-up to #889 — router carries its own prefix)
 app.include_router(agent_state.router)

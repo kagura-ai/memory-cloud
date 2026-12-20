@@ -36,13 +36,22 @@ from models.auth import Workspace
 from models.sleep import SLEEP_REPORT_SOURCE_ALL, SleepReportSourceFilter
 from services.capacity_lock import ensure_not_capacity_locked
 from services.permission_service import PermissionService
-from services.sleep_reporter_service import SleepReporterService
+from services.sleep_reporter_service import LaneView, SleepReporterService, lane_view
 from utils.logger import get_logger
 from utils.query_bounds import MAX_OFFSET, NO_NUL_PATTERN
 
 logger = get_logger(__name__)
 
 router = APIRouter()
+
+# #3245: the field that says how many of the lane picker's actions a read
+# left out (``sleep_reporter_service.LaneView``).
+_WITHHELD_DESCRIPTION = (
+    "How many of Sleep's lane picker actions (phase lane_select) this read left out, "
+    "with the report's importance_result.lane_select: they are shown only to the "
+    "report's own user with their own credential (not an agent-bound, delegated or "
+    "connector key). null when nothing was left out."
+)
 
 
 # ============================================================================
@@ -142,6 +151,9 @@ class SleepReportDetailResponse(BaseModel):
     report: SleepReportDetail
     actions: list[SleepActionItem]
     action_count: int
+    lane_select_actions_withheld: int | None = Field(
+        default=None, description=_WITHHELD_DESCRIPTION
+    )
 
 
 class SleepActionListResponse(BaseModel):
@@ -151,6 +163,9 @@ class SleepActionListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+    lane_select_actions_withheld: int | None = Field(
+        default=None, description=_WITHHELD_DESCRIPTION
+    )
 
 
 # ============================================================================
@@ -277,7 +292,7 @@ async def list_sleep_reports(
 )
 async def get_sleep_report_detail(
     report_id: UUID,
-    _admin: dict = Depends(require_admin),  # noqa: ARG001 - FastAPI dep
+    admin: dict = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
     include_actions: bool = Query(
         True,
@@ -291,24 +306,36 @@ async def get_sleep_report_detail(
     """Get a single Sleep Maintenance report with its full action audit log.
 
     Admin-only. With ``include_actions=false`` (#2842) the answer holds the
-    report's own row and the number of actions, and no action.
+    report's own row and the number of actions, and no action. Sleep's lane
+    picker actions and ``importance_result.lane_select`` are left out unless
+    the admin reads their own report with their own credential (#3245,
+    ``LaneView``), as on the workspace route.
     """
     service = SleepReporterService(db)
     actions: list[SleepActionItem]
+    withheld: int | None = None
     if include_actions:
         result = await service.get_report_detail(report_id)
         if not result:
             _raise_report_not_found(report_id)
         report, action_rows = result
-        actions = [SleepActionItem.model_validate(a, from_attributes=True) for a in action_rows]
+        view = _lane_view(report, admin)
+        shown = [a for a in action_rows if view.shows(a)]
+        actions = [SleepActionItem.model_validate(a, from_attributes=True) for a in shown]
         action_count = len(actions)
+        withheld = view.withheld(len(action_rows) - len(shown))
     else:
         found = await service.get_report(report_id)
         if found is None:
             _raise_report_not_found(report_id)
         report = found
+        view = _lane_view(report, admin)
         actions = []
-        action_count = await service.count_actions(report_id)
+        action_count = await service.count_actions(report_id, *view.action_filter())
+        if view.withhold:
+            withheld = view.withheld(
+                await service.count_actions(report_id, *view.withheld_filter())
+            )
 
     context_name, context_deleted = await service.resolve_context_name(
         report.context_id  # type: ignore[arg-type]
@@ -320,12 +347,12 @@ async def get_sleep_report_detail(
     # #1201: resolve the owning user's email (None → frontend fallback).
     uid_map = await service.resolve_user_labels({report.user_id})
     report.user_email = uid_map.get(report.user_id)  # type: ignore[attr-defined]
-    report_detail = SleepReportDetail.model_validate(report, from_attributes=True)
 
     return SleepReportDetailResponse(
-        report=report_detail,
+        report=_shown_detail(report, view),
         actions=actions,
         action_count=action_count,
+        lane_select_actions_withheld=withheld,
     )
 
 
@@ -337,7 +364,7 @@ async def get_sleep_report_detail(
 )
 async def list_sleep_report_actions(
     report_id: UUID,
-    _admin: dict = Depends(require_admin),  # noqa: ARG001 - FastAPI dep
+    admin: dict = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0, le=MAX_OFFSET),
@@ -347,14 +374,21 @@ async def list_sleep_report_actions(
     Admin-only, read only. Actions come in ``id`` order, the order the run
     recorded them: a running report's new actions land on later pages.
     ``total`` is the run's action count, the detail route's ``action_count``.
-    An unknown report answers 404, as the detail route.
+    An unknown report answers 404, as the detail route. Sleep's lane picker
+    actions are left out (and counted in ``lane_select_actions_withheld``)
+    as on the detail route (#3245).
     """
     service = SleepReporterService(db)
-    if not await service.report_exists(report_id):
+    report = await service.get_report(report_id)
+    if report is None:
         _raise_report_not_found(report_id)
 
-    total = await service.count_actions(report_id)
-    rows = await service.list_actions(report_id, limit=limit, offset=offset)
+    view = _lane_view(report, admin)
+    total = await service.count_actions(report_id, *view.action_filter())
+    rows = await service.list_actions(report_id, *view.action_filter(), limit=limit, offset=offset)
+    withheld = None
+    if view.withhold:
+        withheld = view.withheld(await service.count_actions(report_id, *view.withheld_filter()))
     return SleepActionListResponse(
         actions=[
             SleepActionItem(
@@ -371,7 +405,24 @@ async def list_sleep_report_actions(
         total=total,
         limit=limit,
         offset=offset,
+        lane_select_actions_withheld=withheld,
     )
+
+
+def _lane_view(report: Any, user: dict) -> LaneView:
+    """#3245: what this request may see of the lane picker (``lane_view``):
+    the report's own user with their own credential only."""
+    from services.sleep_jobs_policy import own_credential
+
+    return lane_view(report, user.get("user_id"), own_credential=own_credential())
+
+
+def _shown_detail(report: Any, view: LaneView) -> SleepReportDetail:
+    """The report's detail, with ``importance_result`` as ``view`` shows it."""
+    detail = SleepReportDetail.model_validate(report, from_attributes=True)
+    if not view.withhold:
+        return detail
+    return detail.model_copy(update={"importance_result": view.importance_result})
 
 
 # ============================================================================
@@ -492,6 +543,10 @@ async def workspace_get_sleep_report_detail(
 
     Returns 404 (not 403) when the report exists but belongs to a
     different workspace — uniform disclosure policy per #389 / CWE-639.
+    Another member's report, and any report read with a credential that is
+    not the person's own, comes without Sleep's lane picker actions and its
+    ``importance_result.lane_select`` (#3245): those judge that person's
+    memories and are theirs alone.
     """
     perm_service = PermissionService(db)
     await perm_service.check_workspace_admin(user["user_id"], workspace_id)
@@ -521,10 +576,14 @@ async def workspace_get_sleep_report_detail(
     # #1882: only while that user is still a member of this workspace.
     uid_map = await service.resolve_user_labels({report.user_id}, member_of=workspace_id)
     report.user_email = uid_map.get(report.user_id)  # type: ignore[attr-defined]
-    report_detail = SleepReportDetail.model_validate(report, from_attributes=True)
+    # #3245: what Sleep's lane picker judged about a member's memories (a
+    # probability and a reason code per memory) is that person's alone.
+    view = _lane_view(report, user)
+    shown = [a for a in actions if view.shows(a)]
 
     return SleepReportDetailResponse(
-        report=report_detail,
-        actions=[SleepActionItem.model_validate(a, from_attributes=True) for a in actions],
-        action_count=len(actions),
+        report=_shown_detail(report, view),
+        actions=[SleepActionItem.model_validate(a, from_attributes=True) for a in shown],
+        action_count=len(shown),
+        lane_select_actions_withheld=view.withheld(len(actions) - len(shown)),
     )

@@ -213,6 +213,9 @@ def phases(monkeypatch) -> SimpleNamespace:
         async def delete_committed_points(self) -> None:
             return None
 
+        async def sync_committed_payloads(self) -> None:
+            return None
+
     monkeypatch.setattr(admin_sleep, "SleepOrchestrator", FakeOrchestrator)
     return state
 
@@ -439,6 +442,9 @@ def finishing_phases(monkeypatch) -> SimpleNamespace:
             report.completed_at = utcnow()
 
         async def delete_committed_points(self) -> None:
+            return None
+
+        async def sync_committed_payloads(self) -> None:
             return None
 
     monkeypatch.setattr(admin_sleep, "SleepOrchestrator", FakeOrchestrator)

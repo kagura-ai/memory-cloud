@@ -1016,6 +1016,11 @@ async def update_context(
     Raises:
         403: If insufficient permissions
         404: If context not found
+        409: Making the context shared or public, or giving it a
+            ``resource_id``, while a Sleep run of the context holds lane
+            picks or picked rows it has not committed (#3245): nothing is
+            waited for (the request holds the workspace row) and nothing is
+            changed; ``Retry-After`` says when to send it again.
     """
     user_id = user.get("user_id")
     # Issue #246: current_context_id removed
@@ -1075,6 +1080,11 @@ async def update_context(
             from services.turn_store import refuse_if_turns
 
             await refuse_if_turns(db, context_id)
+            # #3245: Sleep's lane picks go back in this transaction (a public
+            # or resource context, or a shared one, is read by others).
+            from services import lane_picks
+
+            await lane_picks.withdraw(db, context_id, cause=lane_picks.CAUSE_NOT_PRIVATE)
 
         # #1583: the privacy rules fire on a real transition only. A request
         # that re-submits the stored value changes nothing, so it must not

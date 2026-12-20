@@ -30,6 +30,7 @@ from services.sleep.merge_retention import restore_sleep_tombstone_stmt
 from services.sleep.related_index import undo_related_index
 from services.sleep.supersede_apply import undo_apply_supersede
 from services.sleep.topic_bundle import undo_bundle_write
+from services.sleep_reporter_service import LANE_PHASE, SleepReporterService, lane_view
 from utils.logger import get_logger
 from utils.response_budget import (
     BudgetArgumentError,
@@ -69,6 +70,39 @@ _PARTIAL_ROLLBACK_HELP = (
 # it, so it records no Sleep actions: ``get_sleep_report`` says so and
 # ``rollback_sleep_run`` refuses it (the web UI's note on these rows is #2219).
 _SOURCE_ANALYSIS = "analysis"
+
+# #3245: the lane picker's actions (a probability and a reason code about the
+# person's memories, the type a pick replaced) and its report blob
+# (``importance_result.lane_select``) are for the person's own credential
+# only, as on REST (``sleep_reporter_service.lane_view``): for an
+# agent-bound, delegated or connector credential ``get_sleep_report`` leaves
+# them out and says how many, and ``rollback_sleep_run`` refuses a run that
+# has them before it changes anything.
+_LANE_WITHHELD_REASON = "own_credential_required"
+_LANE_WITHHELD_HELP = (
+    "The lane picker's actions are shown and undone only with the person's own "
+    "credential (not an agent-bound, delegated or connector key)."
+)
+_LANE_ROLLBACK_REFUSED = (
+    "This run picked memories for the user facts lane: rolling it back takes the "
+    "person's own credential (not an agent-bound, delegated or connector key). "
+    "Nothing was changed."
+)
+_LANE_ROLLBACK_HELP = (
+    "Call rollback_sleep_run with your own account or your own API key; the report "
+    "can still be rolled back."
+)
+
+
+def _lane_details_allowed() -> bool:
+    """Whether this MCP request may see and undo the lane picker's actions:
+    the person's own credential (``get_mcp_notice_eligible``, the MCP twin of
+    ``sleep_jobs_policy.own_credential``)."""
+    from mcp_server.auth import get_mcp_notice_eligible
+
+    return get_mcp_notice_eligible()
+
+
 _ANALYSIS_REPORT_NOTE = (
     "This is an analysis report (source 'analysis'): it records the LLM spend of a "
     "Memory Analysis run (cluster labeling). No Sleep phase ran and it has no Sleep "
@@ -438,9 +472,14 @@ async def handle_get_sleep_report(
             if not report or not await _authorize_report_read(db, user_id, report):
                 return _report_not_found(report_uuid)
 
+            # #3245: without the person's own credential the lane picker's
+            # actions and blob are left out (counted, never shown): the rule
+            # of the REST report routes (``sleep_reporter_service.lane_view``).
+            view = lane_view(report, user_id, own_credential=_lane_details_allowed())
+            shown = view.action_filter()
             actions_stmt = (
                 select(SleepAction)
-                .where(SleepAction.report_id == report_uuid, SleepAction.id > after_id)
+                .where(SleepAction.report_id == report_uuid, SleepAction.id > after_id, *shown)
                 .order_by(SleepAction.id)
                 # One extra row tells whether more exist past the page.
                 .limit(actions_limit + 1)
@@ -451,7 +490,21 @@ async def handle_get_sleep_report(
             rows = rows[:actions_limit]
 
             detail = _report_to_detail(report)
+            detail["importance_result"] = view.importance_result
             note = {"note": _ANALYSIS_REPORT_NOTE} if report.source == _SOURCE_ANALYSIS else {}
+            withheld = None
+            if view.withhold:
+                withheld = view.withheld(
+                    await SleepReporterService(db).count_actions(
+                        report_uuid, *view.withheld_filter()
+                    )
+                )
+            if withheld is not None:
+                note["withheld"] = {
+                    "lane_select_actions": withheld,
+                    "reason": _LANE_WITHHELD_REASON,
+                    "help": _LANE_WITHHELD_HELP,
+                }
             budget = (
                 max_chars
                 - json_chars({"status": "success", "report": detail, **note})
@@ -467,7 +520,7 @@ async def handle_get_sleep_report(
                     await db.execute(
                         select(func.count())
                         .select_from(SleepAction)
-                        .where(SleepAction.report_id == report_uuid)
+                        .where(SleepAction.report_id == report_uuid, *shown)
                     )
                 ).scalar_one()
 
@@ -518,6 +571,10 @@ class _RollbackCtx(NamedTuple):
     # than reporting a restore that never happened.
     memory_cache: dict[UUID, Any]
     edge_repo: Any
+    # #3245: the rows the lane undos retyped, for the payload patch after
+    # the rollback's commit (``lane_picks.sync_types_after_commit``). None:
+    # nothing is queued (a handler called alone).
+    lane_type_syncs: list[Any] | None = None
 
 
 async def _undo_create_edge(
@@ -800,10 +857,97 @@ async def _undo_archive(db: Any, action: Any, ctx: _RollbackCtx, summary: dict[s
     )
 
 
+def _queue_lane_type(ctx: _RollbackCtx, memory_id: UUID, version: int, new_type: str) -> None:
+    """Queue a retyped row's vector payload patch for after the rollback's
+    commit (#3245): patched before it, a rollback that then failed would
+    leave the payload saying a type Postgres does not hold. The lane reads
+    the type from Postgres (``user_facts_lane.row_in_lane``) meanwhile."""
+    from services import lane_picks
+
+    if ctx.lane_type_syncs is None or not ctx.ctx_id_str:
+        return
+    ctx.lane_type_syncs.append(
+        lane_picks.TypeSync(memory_id, UUID(ctx.ctx_id_str), version, new_type)
+    )
+
+
+def _bump(summary: dict[str, Any], key: str) -> None:
+    """Add a counter only when it is used, so older runs keep their shape."""
+    summary[key] = summary.get(key, 0) + 1
+
+
+async def _undo_lane_pick(db: Any, action: Any, ctx: _RollbackCtx, summary: dict[str, Any]) -> None:
+    """#3245: give a row Sleep picked for the user facts lane its old type back.
+
+    Only while the ledger row is still ``picked`` by this run and the memory
+    is the caller's, live and still ``fact``; the ledger row becomes
+    ``withdrawn`` (not picked again until its text changes). Otherwise the
+    pick is kept (a person's answer or edit since stands): ``lane_picks_kept``.
+
+    Locks the memory row, then the ledger row (``lane_picks``' lock order,
+    the lane phase's own): the other way round, a run evicting the same
+    pick waits on this rollback while it waits on the run.
+    """
+    from sqlalchemy import update
+
+    from models.memory import Memory
+    from models.sleep import SleepLaneDecision
+    from services import lane_picks
+
+    details = action.details or {}
+    old_type = details.get("old_type")
+    decision_id = details.get("decision_id")
+    if not (action.memory_id and isinstance(old_type, str) and decision_id):
+        return
+    if (
+        await db.scalar(
+            select(Memory.id)
+            .where(Memory.id == action.memory_id, Memory.user_id == ctx.user_id)
+            .with_for_update(key_share=True)
+        )
+        is None
+    ):
+        _bump(summary, "lane_picks_kept")
+        return
+    held = await db.scalar(
+        select(SleepLaneDecision.id)
+        .where(
+            SleepLaneDecision.id == UUID(str(decision_id)),
+            SleepLaneDecision.memory_id == action.memory_id,
+            SleepLaneDecision.state == lane_picks.STATE_PICKED,
+            SleepLaneDecision.applied_report_id == action.report_id,
+        )
+        .with_for_update()
+    )
+    restored = None
+    if held is not None and not await lane_picks.typed_by_person(db, [action.memory_id]):
+        restored = await lane_picks.put_back(
+            db,
+            memory_id=action.memory_id,
+            prior_type=old_type,
+            user_id=ctx.user_id,
+            report_id=action.report_id,
+        )
+    if restored is None:
+        # A pick taken back since, answered, a row a person retyped (the
+        # next pass records that as declined), or a ``fact`` the person typed
+        # themself after retyping the pick away (``typed_by_person``) stands.
+        _bump(summary, "lane_picks_kept")
+        return
+    await db.execute(
+        update(SleepLaneDecision)
+        .where(SleepLaneDecision.id == held)
+        .values(state=lane_picks.STATE_WITHDRAWN, updated_at=func.now())
+    )
+    _queue_lane_type(ctx, action.memory_id, restored.version, old_type)
+    _bump(summary, "lane_picks_reversed")
+
+
 # Action type → undoer. An action type absent from this table is skipped
 # silently, which is the pre-existing behaviour of the if/elif chain this
 # replaces — ``undo_merge`` rows (written by the per-merge undo onto the same
-# report) rely on it.
+# report) rely on it. Every action type a Sleep phase writes is either here
+# or in ``NOT_UNDONE_ACTION_TYPES`` (tests/services/sleep/test_undo_coverage.py).
 _UNDO_HANDLERS = {
     "index_related": undo_related_index,
     "create_edge": _undo_create_edge,
@@ -813,15 +957,28 @@ _UNDO_HANDLERS = {
     "archive": _undo_archive,
     # #3020: the links the supersede-apply phase wrote.
     "apply_supersede": undo_apply_supersede,
+    # #3245: the lane picker's picks.
+    "lane_pick": _undo_lane_pick,
     # #3245: the topic bundles the experimental phase wrote or repaired.
     "bundle_write": undo_bundle_write,
 }
 
 # #3245: the action types a rollback leaves as they are, by design: a purge
 # deleted a tombstone past its retention window (nothing to restore),
-# ``undo_merge`` records a per-merge undo already done, and ``bundle_drop``
-# deleted a topic bundle that was not current when its run began.
-NOT_UNDONE_ACTION_TYPES: frozenset[str] = frozenset({"purge", "undo_merge", "bundle_drop"})
+# ``undo_merge`` records a per-merge undo already done, a ``lane_evict``
+# is left in place: the row keeps its old type and the ledger stays as the
+# later passes left it (putting the pick back would need the ledger row as
+# it is now, the context's privacy, the bindings and the caps checked again;
+# the next pass may pick the row again on its own judgement), and
+# ``bundle_drop`` deleted a topic bundle that was not current when its run
+# began.
+NOT_UNDONE_ACTION_TYPES: frozenset[str] = frozenset(
+    {"purge", "undo_merge", "lane_evict", "bundle_drop"}
+)
+# The summary counter an action type left in place is reported under (only
+# for the types a person would expect undone; a dropped bundle was not being
+# served, so it has none).
+_NOT_UNDONE_COUNTERS: dict[str, str] = {"lane_evict": "lane_evictions_kept"}
 
 
 # The one definition of "this undo restores a tombstone" (#2157):
@@ -979,6 +1136,17 @@ async def handle_rollback_sleep_run(
                     "No recorded actions to rollback. This report may pre-date action recording.",
                 )
 
+            # #3245: the lane picker's actions are undone with the person's
+            # own credential only. Another credential is refused before
+            # anything is undone, so the report stays rollback-able.
+            if not _lane_details_allowed() and any(a.phase == LANE_PHASE for a in actions):
+                return _error_response(
+                    "permission_denied",
+                    _LANE_ROLLBACK_REFUSED,
+                    reason=_LANE_WITHHELD_REASON,
+                    help=_LANE_ROLLBACK_HELP,
+                )
+
             if any(_restores_tombstone(action) for action in actions):
                 await hold_point_writer_lock(db)
 
@@ -1032,14 +1200,35 @@ async def handle_rollback_sleep_run(
                 embedding_svc=EmbeddingService(db, model=embedding_model),
                 memory_cache=await _prefetch_rollback_memories(db, actions, user_id),
                 edge_repo=NeuralEdgeRepository(db),
+                lane_type_syncs=[],
             )
 
+            # #3245: the memory rows of the lane picks first, in id order
+            # (``lane_picks``' lock order, a pass's own): undone one by one in
+            # reverse action order they could cross a pass that writes them in
+            # plan order. No pick: no statement.
+            from services import lane_picks
+
+            await lane_picks.lock_memories(
+                db,
+                [
+                    a.memory_id
+                    for a in actions
+                    if a.phase == LANE_PHASE and a.action_type in _UNDO_HANDLERS and a.memory_id
+                ],
+                user_id=user_id,
+            )
             # One id per run, shared by every failed action's log line (#1684).
             correlation_id: str | None = None
             for action in actions:
                 handler = _UNDO_HANDLERS.get(action.action_type)
                 if handler is None:
+                    counter = _NOT_UNDONE_COUNTERS.get(action.action_type)
+                    if counter is not None:
+                        _bump(rollback_summary, counter)
                     continue
+                # #3245: a handler that raises queued nothing that stands.
+                queued = len(ctx.lane_type_syncs or ())
                 try:
                     # #2065: each undo in a SAVEPOINT of its own. A handler
                     # that raises leaves nothing behind: without it the final
@@ -1050,6 +1239,8 @@ async def handle_rollback_sleep_run(
                     async with db.begin_nested():
                         await handler(db, action, ctx, rollback_summary)
                 except Exception as e:
+                    if ctx.lane_type_syncs is not None:
+                        del ctx.lane_type_syncs[queued:]
                     # Per-action isolation: one failed undo must not abandon the
                     # rest of the run. The error lands in the summary, which is
                     # what flips the report to partial_rollback below.
@@ -1106,6 +1297,15 @@ async def handle_rollback_sleep_run(
                 workspace_id,
             )
             await db.commit()
+            # #3245: the lane undos' retypes, now committed. Never raises.
+            from services.lane_picks import sync_types_after_commit
+
+            await sync_types_after_commit(
+                db,
+                ctx.lane_type_syncs or [],
+                event_prefix="lane_rollback_payload",
+                reason="lane_rollback",
+            )
 
             if has_errors:
                 return _error_response(

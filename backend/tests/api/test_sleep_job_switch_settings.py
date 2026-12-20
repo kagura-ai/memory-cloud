@@ -97,12 +97,13 @@ def test_the_gate_names_the_caps_and_the_switches():
     )
 
 
-def test_the_released_update_model_has_no_switch_field_yet():
-    """Dormant: the REST field of a job arrives with the job's change; the
-    topic bundle job (#3245) brought ``sleep_topic_bundles``."""
-    shipped = set(SLEEP_JOB_SWITCH_FIELDS) & set(ContextSearchConfigUpdate.model_fields)
-    assert "sleep_topic_bundles" in shipped
-    assert "sleep_lane_questions" not in shipped
+def test_the_released_update_model_has_the_switch_fields_of_built_jobs():
+    """The REST field of a job arrives with the job's change: the lane picker's
+    with its phase (#3245 PR 3), ``sleep_topic_bundles`` with the topic bundle
+    job (#3245 PR 4)."""
+    exposed = set(SLEEP_JOB_SWITCH_FIELDS) & set(ContextSearchConfigUpdate.model_fields)
+    assert exposed == {"sleep_lane_picker", "sleep_topic_bundles"}
+    assert "sleep_lane_questions" not in exposed
 
 
 @pytest.mark.asyncio
@@ -321,3 +322,65 @@ def test_every_history_field_has_a_label(lang):
     labels = catalogue["operationHistory"]["fields"]
     assert SAFE_FIELDS <= set(labels), sorted(SAFE_FIELDS - set(labels))
     assert all(isinstance(labels[name], str) and labels[name] for name in SAFE_FIELDS)
+
+
+# --- #3245 PR 3: sleep_jobs_state on the search-config response ------------
+
+
+@pytest.mark.asyncio
+async def test_sleep_jobs_state_reads_nothing_while_the_switch_is_off():
+    from api.routes.context_search_config import reported_sleep_jobs_state
+
+    db = MagicMock()
+    state = await reported_sleep_jobs_state(db, uuid4(), _switches())
+    assert state == {"sleep_lane_picker": "off", "sleep_topic_bundles": "off"}
+    db.get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_sleep_jobs_state_is_the_runs_answer_for_the_exposed_switches():
+    from unittest.mock import AsyncMock
+
+    from api.routes.context_search_config import reported_sleep_jobs_state
+
+    class _Nested:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    context = SimpleNamespace(id=uuid4(), workspace_id=uuid4())
+    db = MagicMock()
+    db.begin_nested = MagicMock(return_value=_Nested())
+    db.get = AsyncMock(side_effect=[context, None])
+    states = {
+        "sleep_lane_picker": "not_private",
+        "sleep_lane_questions": "off",
+        "sleep_topic_bundles": "on",
+    }
+    with patch(
+        "api.routes.context_search_config.job_states", new=AsyncMock(return_value=states)
+    ) as computed:
+        state = await reported_sleep_jobs_state(db, context.id, _switches(picker=True))
+    assert state == {"sleep_lane_picker": "not_private", "sleep_topic_bundles": "on"}
+    assert computed.await_args.args[1] is context
+
+
+@pytest.mark.asyncio
+async def test_sleep_jobs_state_is_null_when_a_read_fails():
+    from unittest.mock import AsyncMock
+
+    from api.routes.context_search_config import reported_sleep_jobs_state
+
+    class _Nested:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    db = MagicMock()
+    db.begin_nested = MagicMock(return_value=_Nested())
+    db.get = AsyncMock(side_effect=RuntimeError("down"))
+    assert await reported_sleep_jobs_state(db, uuid4(), _switches(picker=True)) is None

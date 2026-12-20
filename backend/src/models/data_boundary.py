@@ -60,6 +60,7 @@ DERIVED_MOAT_TABLES: frozenset[str] = frozenset(
         "sleep_reports",  # Sleep consolidation phase results
         "sleep_actions",  # individual consolidation decisions
         "sleep_related_indexes",  # Sleep-built one-hop recall links (#2728)
+        "sleep_lane_decisions",  # Sleep's lane picker judgements (#3245)
         # Sleep-built topic bundles: ids, digests and similarities, no memory
         # text; deleted with their seed or member memory (#3245).
         "sleep_topic_bundles",

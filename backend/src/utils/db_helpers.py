@@ -81,6 +81,25 @@ def is_lock_not_available(exc: BaseException) -> bool:
     return _has_sqlstate(exc, PG_LOCK_NOT_AVAILABLE)
 
 
+# SQLSTATE of a row that names a parent row that does not exist (#3245).
+PG_FOREIGN_KEY_VIOLATION = "23503"
+
+
+def is_foreign_key_violation(exc: BaseException) -> bool:
+    """Whether ``exc`` is Postgres ``foreign_key_violation`` (SQLSTATE ``23503``).
+
+    Read like :func:`is_deadlock`. Raised, for instance, by an INSERT naming a
+    row another transaction deleted since it was read.
+
+    Args:
+        exc: Any exception.
+
+    Returns:
+        True for a foreign key violation, False otherwise.
+    """
+    return _has_sqlstate(exc, PG_FOREIGN_KEY_VIOLATION)
+
+
 P = ParamSpec("P")
 T = TypeVar("T")
 

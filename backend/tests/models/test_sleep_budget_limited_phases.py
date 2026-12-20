@@ -89,6 +89,20 @@ class TestBudgetLimitedPhases:
             "consolidation",
         ]
 
+    def test_lane_select_inside_importance_result(self):
+        """#3245: the lane picker's blob, in run order after consolidation."""
+        report = _report(
+            consolidation_result=_blob(details={"budget_cut": True}),
+            importance_result=_blob(
+                details={},
+                lane_select=_blob(details={"budget_cut": True}),
+            ),
+        )
+        assert list(budget_limited_phases(report).items()) == [
+            ("consolidation", "cut"),
+            ("lane_select", "cut"),
+        ]
+
     def test_non_dict_blobs_are_absent(self):
         report = MagicMock()
         report.dedup_result = "not a dict"

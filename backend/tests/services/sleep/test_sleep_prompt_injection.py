@@ -30,6 +30,7 @@ from services.sleep.prompts import (
     EDGE_DISCOVERY_SYSTEM,
     IMPORTANCE_REEVAL_SYSTEM,
     INJECTION_RESISTANCE_DIRECTIVE,
+    LANE_SELECT_SYSTEM,
     UNTRUSTED_CONTENT_CLOSE,
     UNTRUSTED_CONTENT_OPEN,
     wrap_untrusted_content,
@@ -96,6 +97,7 @@ class TestWrapUntrustedContent:
         EDGE_DISCOVERY_SYSTEM,
         IMPORTANCE_REEVAL_SYSTEM,
         CONSOLIDATION_JUDGE_SYSTEM,
+        LANE_SELECT_SYSTEM,
     ],
 )
 def test_all_phase_system_prompts_carry_injection_directive(system_prompt):
@@ -273,3 +275,28 @@ async def test_consolidation_isolates_hostile_summary():
     assert result == {}
     _assert_isolated(holder, CONSOLIDATION_JUDGE_SYSTEM)
     assert holder["prompt"].count(UNTRUSTED_CONTENT_CLOSE) == 1
+
+
+@pytest.mark.asyncio
+async def test_lane_select_isolates_hostile_summary_and_content():
+    """#3245: the lane picker sends the summary and the head of the content,
+    each wrapped; a payload in either stays inside its block."""
+    from services.sleep.lane_select import Candidate, LaneSelectPhase
+    from services.sleep_jobs_policy import SleepJobs
+
+    llm, holder = _capturing_llm()
+    phase = LaneSelectPhase(
+        MagicMock(),
+        llm,
+        jobs=SleepJobs(lane_picker=True),
+        search_config=None,
+        preflight_result=None,
+    )
+    cand = Candidate(uuid4(), "note", 1, "d", 10, 0.0, "unclear")
+    texts = {cand.memory_id: (HOSTILE_SUMMARY, HOSTILE_SUMMARY)}
+    result = await phase._judge([cand], texts, "u", "c", "w", SleepBudget(), _config())
+    assert result == {}
+    _assert_isolated(holder, LANE_SELECT_SYSTEM)
+    # Two blocks: the summary and the content head.
+    assert holder["prompt"].count(UNTRUSTED_CONTENT_OPEN) == 2
+    assert holder["prompt"].count(UNTRUSTED_CONTENT_CLOSE) == 2

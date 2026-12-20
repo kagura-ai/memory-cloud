@@ -181,14 +181,18 @@ REVISION_KINDS: tuple[str, ...] = (
 # Who wrote the event: an API caller (MCP / REST), a session rollback (#2044)
 # or account erasure reverting the details an erased member wrote on another
 # author's memory (#2244, ``services.erasure_details``). Sleep maintenance
-# writes no revision (its own action log covers it).
+# writes a revision only when it retypes a row for the user facts lane or
+# puts the old type back (#3245, ``sleep``, ``services.lane_picks``); its
+# other changes are covered by its own action log.
 REVISION_WRITER_API = "api"
 REVISION_WRITER_ROLLBACK = "rollback"
 REVISION_WRITER_ERASURE = "erasure"
+REVISION_WRITER_SLEEP = "sleep"
 REVISION_WRITERS: tuple[str, ...] = (
     REVISION_WRITER_API,
     REVISION_WRITER_ROLLBACK,
     REVISION_WRITER_ERASURE,
+    REVISION_WRITER_SLEEP,
 )
 
 # #2044: ``memory_session_rollbacks.status``. ``in_progress`` = a call stopped
