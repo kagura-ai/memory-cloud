@@ -1087,14 +1087,40 @@ for them. The server records every answer; it sends no announcement itself.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `ANNOUNCEMENT_EMAILS_ENABLED` | `false` | `true` offers announcement emails: the sign-up screens (`/login` for Google / GitHub sign-up, `/signup/verify` for email sign-up, `/join/{token}`, the workspace invitation page) show an **unchecked** opt-in checkbox next to, never merged with, the terms checkbox, and account settings (Profile → Emails) show a toggle. `false` shows neither, `GET /api/v1/system/info` reports `announcement_consent_version: null`, and every sign-in request is exactly what it was before. |
+| `ANNOUNCEMENT_EMAILS_ENABLED` | `false` | `true` offers announcement emails: the sign-up screens (`/login` for Google / GitHub sign-up, `/signup/verify` for email sign-up, `/join/{token}`, the workspace invitation page) show an **unchecked** opt-in checkbox next to, never merged with, the terms checkbox, account settings (Profile → Emails) show a toggle, and an account that never answered is asked once in the web UI (see "The one-time prompt" below). `false` shows none of these, `GET /api/v1/system/info` reports `announcement_consent_version: null`, and every sign-in request is exactly what it was before. |
 
 - **What is recorded.** Each answer is one row in
   `announcement_email_consents`: the value, the version of the consent wording
-  the person saw, the source (`signup`, `settings`, `unsubscribe_link`) and the
-  time. Rows are never changed; the newest one is the current answer. A person
-  with no row never answered and gets no announcement. No IP address or user
-  agent is stored. The rows are deleted with the account.
+  the person saw, the source (`signup`, `settings`, `unsubscribe_link`,
+  `prompt`) and the time. A "no" given at sign-up or in the one-time prompt
+  names the wording version shown; turning it off in account settings or
+  through the unsubscribe link stores none. Rows are never changed; the newest
+  one is the current answer. A person with no row never answered and gets no
+  announcement. No IP address or user agent is stored. The rows are deleted
+  with the account.
+- **The one-time prompt** (Issue #3264). While the variable is `true`, a
+  signed-in web session of an account with no row in
+  `announcement_email_consents` that has not closed the prompt yet is asked
+  once, in a dialog with the sign-up checkbox's wording and two buttons
+  ("yes" and "no"), neither selected. `GET /api/v1/auth/me` reports
+  `announcement_prompt_version` (the wording version) for such an account and
+  `null` otherwise.
+  - "Yes" and "no" each write one row with source `prompt` and the current
+    wording version (`POST /api/v1/me/announcement-emails/prompt`).
+  - Closing the dialog without choosing writes no row.
+  - Every outcome sets `users.announcement_prompt_seen_at`, so the prompt is
+    not shown again, in the same or another browser. A later wording version
+    does not ask again.
+  - An account that already has a row (from sign-up, account settings or the
+    unsubscribe link) is never asked, and nothing is ever recorded for an
+    account that did not answer.
+  - The dialog is not shown while the account must first accept updated
+    terms, set up a second sign-in step or choose a workspace, on account
+    settings, or on the workspace creation page.
+  - Only a browser session can answer: API keys and OAuth bearer tokens get
+    `403`, and there is no prompt over MCP.
+  - `announcement_prompt_seen_at` is on the `users` row and is deleted with
+    the account; the same sign-in creating a new account later is asked again.
 - **Sign-up.** The answer is recorded only when the sign-up creates the
   account: an unchecked box records "no", a page that did not show the box
   records nothing, an existing account keeps its answer.
@@ -1144,6 +1170,18 @@ for them. The server records every answer; it sends no announcement itself.
 - **Outside production** the development default `API_KEY_SECRET` is public,
   so anyone could forge an unsubscribe link for a known account (it can only
   turn announcement emails off). Production refuses that default at startup.
+- **Migration `f92_3264_announcement_prompt`** adds
+  `users.announcement_prompt_seen_at` (`TIMESTAMP NULL`, no backfill: every
+  existing account reads "not closed yet") and adds `prompt` to the CHECK on
+  `announcement_email_consents.source`. Run it before starting the new code;
+  the previous release keeps working against the migrated schema. The
+  `ADD COLUMN` is metadata-only and takes a brief `ACCESS EXCLUSIVE` lock on
+  `users`, then, after a commit, the CHECK is replaced on
+  `announcement_email_consents` (never both at once) and validated in a
+  transaction of its own. Its downgrade keeps the answers given in the prompt
+  and records them as `settings`, restores the three-source CHECK and drops
+  the column, so accounts that had closed the prompt would be asked again
+  after a later upgrade.
 
 ## Service notices over MCP (Issue #2762)
 
