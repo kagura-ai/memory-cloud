@@ -61,6 +61,7 @@ from utils.geo_location import extract_near_filter, extract_within_filter
 from utils.hashing import sha256_hex
 from utils.logger import get_logger
 from utils.observed_at import parse_observed_bound
+from utils.resource_field_filter import extract_resource_field_filter
 from utils.sparse_vector import build_query_sparse_vector
 from utils.synonyms import expand_query_tokens
 from utils.tag_normalize import TAG_GROUPS_FILTER_KEY
@@ -618,7 +619,8 @@ def _build_search_filter(
         context_id: Single context ID or list of context IDs (Issue #81: cross-context recall)
         user_id: User ID (isolation, skipped for shared contexts)
         is_shared_context: If True, skip user_id filter
-        filters: Optional metadata filters (scope, type, importance, tags, date ranges)
+        filters: Optional metadata filters (scope, type, importance, tags, date
+            ranges, geo, and the public search's resource field filter)
         owner_ids: ``user_id`` plus the accounts linked to it (#1784). When
             given, the private filter matches any of them instead of
             ``user_id`` alone.
@@ -692,6 +694,17 @@ def _build_search_filter(
                         )
                     ),
                 )
+            )
+        # #3261: the public search's field filter (``utils.resource_field_filter``)
+        # — one MatchAny per field on the public projection ``metadata.<field>``
+        # that ResourceIndexer writes: values OR, fields AND. Points without the
+        # key (memories, chunk points) are excluded by must semantics. A
+        # malformed value raises ValueError (fail closed).
+        resource_fields = extract_resource_field_filter(filters)
+        if resource_fields is not None:
+            conditions.extend(
+                FieldCondition(key=f"metadata.{name}", match=MatchAny(any=values))
+                for name, values in resource_fields.items()
             )
 
     return Filter(must=conditions) if conditions else None
