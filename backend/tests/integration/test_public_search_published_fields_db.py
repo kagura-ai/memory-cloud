@@ -41,11 +41,12 @@ from db.qdrant import (
     add_memory_to_qdrant,
     ensure_kagura_memories_collection,
 )
-from db.vector_store import reset_vector_store
+from db.vector_store import get_active_store, reset_vector_store
 from models.auth import Context, User, Workspace, WorkspaceMember, WorkspaceRole
 from models.memory import Memory
 from models.resource import Resource, ResourceSchema
 from services.memory_service import build_memory_point
+from services.public_search_filters import SearchFilterRefusedError
 from services.resource_indexer import (
     build_resource_point,
     project_resource_payload,
@@ -83,7 +84,7 @@ def _definitions(*, cost: str) -> list[dict[str, Any]]:
     return [
         {"name": "external_id", "classification": "public"},
         {"name": "title", "description": "Title", "index_hint": "fulltext"},
-        {"name": "brand", "classification": "public", "index_hint": "facet"},
+        {"name": "brand", "type": "text", "classification": "public", "index_hint": "facet"},
         {
             "name": "cost",
             "description": "Unit cost",
@@ -277,7 +278,9 @@ async def published(db_session, collection) -> SimpleNamespace:
     )
 
 
-async def _search(published: SimpleNamespace, search_mode: str):
+async def _search(
+    published: SimpleNamespace, search_mode: str, filters: dict[str, Any] | None = None
+):
     embed = MagicMock()
     embed.embed_with_usage = AsyncMock(return_value=(list(_VECTOR), 0))
     with (
@@ -293,7 +296,9 @@ async def _search(published: SimpleNamespace, search_mode: str):
     ):
         return await public_search(
             context_id=published.context.id,
-            request=PublicSearchRequest(query="Trail shoe", limit=10, search_mode=search_mode),
+            request=PublicSearchRequest(
+                query="Trail shoe", limit=10, search_mode=search_mode, filters=filters
+            ),
             api_key=None,
             db=published.db,
         )
@@ -345,3 +350,129 @@ async def test_the_search_returns_the_document_with_its_public_fields_only(
         "supplier",
     ):
         assert value not in text
+
+
+async def _add_other_resource_document(published: SimpleNamespace) -> Memory:
+    """A document of another resource, written into the same context.
+
+    Its fields match the filter below; it is not a document of the resource
+    the context publishes.
+    """
+    db = published.db
+    other_slug = f"other-{uuid4().hex[:8]}"
+    fields = {"external_id": "sku-77", "title": "Trail shoe", "brand": "Acme", "cost": 1111}
+    projected = project_resource_payload(fields, _definitions(cost="public"))
+    content = resource_document_text(projected, "sku-77")
+    row = Memory(
+        id=uuid4(),
+        workspace_id=published.workspace.id,
+        context_id=published.context.id,
+        user_id=published.owner,
+        summary=f"[{other_slug}] sku-77 v1",
+        context_summary=content,
+        content=json.dumps(fields),
+        type="resource_data",
+        scope="persistent",
+        client="resource-indexer",
+        source="resource_ingest",
+        importance=0.5,
+        embedding_status="success",
+        tags=["sale"],
+        details={"resource_id": other_slug, "doc_id": "sku-77", "version": 1},
+        summary_embedding_id=resource_point_id(other_slug, "sku-77", 1),
+    )
+    db.add(row)
+    await db.flush()
+    point = build_resource_point(
+        context=published.context,
+        resource_id=other_slug,
+        doc_id="sku-77",
+        version=1,
+        content=content,
+        projected=projected,
+        embedding=_VECTOR,
+        updated_at=datetime(2026, 11, 1, tzinfo=UTC),
+        memory_id=row.id,
+        tags=["sale"],
+        memory_type="resource_data",
+        context_summary=content,
+    )
+    vectors: dict[str, Any] = point.vector  # type: ignore[assignment]
+    sparse = vectors[KAGURA_MEMORIES_BM25_VECTOR_NAME]
+    await add_memory_to_qdrant(
+        user_id=published.owner,
+        memory_id=point.id,  # type: ignore[arg-type]
+        vector=vectors[KAGURA_MEMORIES_VECTOR_NAME],
+        payload=dict(point.payload or {}),
+        workspace_id=str(published.workspace.id),
+        context_id=str(published.context.id),
+        sparse_indices=list(sparse.indices),
+        sparse_values=list(sparse.values),
+        collection_name=published.collection,
+    )
+    return row
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("search_mode", SEARCH_MODES)
+async def test_a_filtered_search_returns_the_published_documents_public_fields_only(
+    published, search_mode: str
+) -> None:
+    """Field filters and the published-fields view together.
+
+    A filter on a public facet field keeps the published resource's document
+    and returns it with the public fields of the latest schema only. A row of
+    another resource in the same context matches the filter and is not
+    returned; the member's note matches no filter. A field the latest schema
+    no longer classifies as public is refused, although the stored point
+    still carries it.
+    """
+    if get_active_store() is not None:
+        # Filters need the Qdrant vector store.
+        with pytest.raises(SearchFilterRefusedError) as refused:
+            await _search(published, search_mode, {"brand": "Acme"})
+        assert refused.value.details["reason"] == "filters_not_supported"
+        return
+
+    other = await _add_other_resource_document(published)
+    # Unfiltered, the other resource's document is not returned either.
+    unfiltered = (await _search(published, search_mode)).model_dump()
+    assert [r["memory_id"] for r in unfiltered["results"]] == [str(published.doc.id)]
+
+    response = await _search(published, search_mode, {"brand": ["Acme"]})
+
+    body = response.model_dump()
+    assert [r["memory_id"] for r in body["results"]] == [str(published.doc.id)]
+    assert body["count"] == 1
+    assert body["schema_version"] == 2
+    (result,) = body["results"]
+    metadata = result["metadata"]
+    assert set(metadata) == PUBLISHED_KEYS
+    assert metadata["doc_id"] == "sku-9"
+    assert metadata["resource_id"] == published.context.resource_id
+    assert metadata["metadata"] == {
+        "external_id": "sku-9",
+        "title": "Trail shoe",
+        "brand": "Acme",
+        "price": 9900,
+    }
+    assert metadata["facets"] == {"brand": "Acme"}
+    assert metadata["sortable"] == {"price": 9900}
+    assert result["content"] == "Title: Trail shoe"
+    text = json.dumps(body["results"])
+    for value in ("4321", "1111", "sku-77", str(other.id), "supplier", published.owner):
+        assert value not in text
+
+    # A value no published document has: no results.
+    none = (await _search(published, search_mode, {"brand": "Other"})).model_dump()
+    assert none["results"] == []
+    assert none["count"] == 0
+
+    # ``cost`` is stored on the point but not public in the latest schema.
+    with pytest.raises(SearchFilterRefusedError) as refused:
+        await _search(published, search_mode, {"cost": "4321"})
+    assert refused.value.details == {
+        "field": "filters.cost",
+        "reason": "filter_field_not_filterable",
+        "filterable_fields": ["brand"],
+    }
