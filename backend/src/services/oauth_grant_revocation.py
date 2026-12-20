@@ -241,6 +241,37 @@ class DisconnectedGrant:
     grant_settings: int
 
 
+async def has_pending_approval(db: AsyncSession, user_id: str, client_id: str) -> bool:
+    """Whether the user approved the app and it has not collected its token yet.
+
+    True for an unexpired authorization code of the pair (consented, not yet
+    exchanged) or an unexpired device code the user approved (not yet
+    polled). Neither shows in the user's grant list, which counts tokens and
+    settings rows only, yet both are ended by :func:`revoke_user_client_grants`.
+    """
+    now = utcnow()
+    code = (
+        select(OAuth2AuthorizationCode.id)
+        .where(
+            OAuth2AuthorizationCode.user_id == user_id,
+            OAuth2AuthorizationCode.client_id == client_id,
+            OAuth2AuthorizationCode.expires_at > now,
+        )
+        .exists()
+    )
+    device = (
+        select(OAuth2DeviceCode.id)
+        .where(
+            OAuth2DeviceCode.user_id == user_id,
+            OAuth2DeviceCode.client_id == client_id,
+            OAuth2DeviceCode.authorized_at.is_not(None),
+            OAuth2DeviceCode.expires_at > now,
+        )
+        .exists()
+    )
+    return bool(await db.scalar(select(or_(code, device))))
+
+
 async def revoke_user_client_grants(
     db: AsyncSession, user_id: str, client_id: str
 ) -> DisconnectedGrant:

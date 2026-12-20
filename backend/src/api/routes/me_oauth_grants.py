@@ -6,8 +6,10 @@ default context — a context-scoped tool called over a bearer token of that
 client without ``context_id`` runs in it (``?context=`` on the URL wins).
 ``PUT .../{client_id}/default-context`` sets it, ``DELETE`` clears it; the
 consent page offers the same choice when the app is authorized.
-``DELETE .../{client_id}`` disconnects the app: the caller's own tokens and
-pending codes for it are revoked and its settings row deleted (#3262).
+``DELETE .../{client_id}`` disconnects the app: the caller's own tokens,
+pending authorization codes and approved device codes for it and its settings
+row are deleted (#3262). An approval the app has not collected yet (a pending
+code, a device code not yet polled) is not listed but can be disconnected.
 
 Session-only, like API key management: an API key or another app's OAuth
 token must not list the user's apps or re-point another app's default. Only
@@ -34,7 +36,7 @@ from services.credential_default_context import (
     readable_context_name,
     set_grant_default_context,
 )
-from services.oauth_grant_revocation import revoke_user_client_grants
+from services.oauth_grant_revocation import has_pending_approval, revoke_user_client_grants
 from utils import get_user_id
 from utils.exceptions import NotFoundException
 from utils.logger import get_logger
@@ -194,17 +196,24 @@ async def disconnect_oauth_grant(
 ) -> None:
     """Disconnect one OAuth app from the caller's account (#3262).
 
-    Revokes the caller's access and refresh tokens for the app, deletes the
-    caller's pending authorization and device codes for it and the grant's
-    settings (its default context). The app keeps working for everyone else;
-    connecting it again needs a new consent. Any app the caller holds a grant
-    for, including a deployment-defined client.
+    Deletes the caller's access and refresh tokens for the app, the caller's
+    pending authorization and device codes for it and the grant's settings
+    (its default context). The app keeps working for everyone else;
+    connecting it again needs a new consent, which counts as a new
+    authorization. Any app the caller holds a grant for, including a
+    deployment-defined client, or has approved without collecting its token
+    yet (a pending authorization code, an approved device code not yet
+    polled).
 
     Raises:
-        NotFoundException: The caller has no grant for ``client_id`` (404).
+        NotFoundException: The caller has no grant, pending authorization
+            code or approved device code for ``client_id`` (404).
     """
     user_id = get_user_id(user)
-    await _own_grant(db, user_id, client_id)
+    if not await list_grants(
+        db, user_id=user_id, client_id=client_id
+    ) and not await has_pending_approval(db, user_id, client_id):
+        raise NotFoundException("OAuth grant")
     revoked = await revoke_user_client_grants(db, user_id, client_id)
     await db.commit()
     logger.info(

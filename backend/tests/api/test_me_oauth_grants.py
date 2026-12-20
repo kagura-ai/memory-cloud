@@ -220,11 +220,31 @@ async def test_disconnect_revokes_the_callers_grant_of_that_app():
 
 
 @pytest.mark.asyncio
+async def test_disconnect_of_an_approval_not_yet_collected():
+    """#3262: an app approved but without a token yet (a pending authorization
+    code or an approved device code of the caller) is disconnected too."""
+    db = _db()
+    revoke = AsyncMock()
+    pending = AsyncMock(return_value=True)
+    with (
+        patch(f"{MODULE}.list_grants", new=AsyncMock(return_value=[])),
+        patch(f"{MODULE}.has_pending_approval", new=pending),
+        patch(f"{MODULE}.revoke_user_client_grants", new=revoke),
+    ):
+        assert await disconnect_oauth_grant(client_id="client-1", user=USER, db=db) is None
+
+    pending.assert_awaited_once_with(db, "user-1", "client-1")
+    revoke.assert_awaited_once_with(db, "user-1", "client-1")
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_disconnect_of_a_grant_the_caller_does_not_hold_is_404():
     db = _db()
     revoke = AsyncMock()
     with (
         patch(f"{MODULE}.list_grants", new=AsyncMock(return_value=[])),
+        patch(f"{MODULE}.has_pending_approval", new=AsyncMock(return_value=False)),
         patch(f"{MODULE}.revoke_user_client_grants", new=revoke),
         pytest.raises(MemoryCloudException) as exc,
     ):

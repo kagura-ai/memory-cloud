@@ -1002,3 +1002,102 @@ async def test_a_user_disconnects_their_own_grant(world, sync_factory, test_db, 
         again = await asyncio.to_thread(_connect, browser, client)
     assert _authorized_notices(browser) == 1
     assert await _mcp_user(again["access_token"]) == (world.a, None, None)
+
+
+async def test_an_approval_not_yet_collected_can_be_disconnected(
+    world, sync_factory, test_db, monkeypatch
+):
+    """An app the caller approved but that has not collected its token yet (a
+    pending authorization code, an approved device code) is something to
+    disconnect: the codes go, and a later exchange or poll gets no token.
+    Another user's approval of the same app stays."""
+    from datetime import timedelta
+
+    from api.routes.me_oauth_grants import disconnect_oauth_grant
+    from utils.datetime import utcnow
+
+    client = await _deployment_client(world, monkeypatch, "client_secret_post")
+    verifier = secrets.token_urlsafe(48)
+    with _Browser(world.a, sync_factory, monkeypatch, []) as browser:
+        code = await asyncio.to_thread(_code, browser, client, verifier)
+
+    # A device-flow app (the deployment client has no device grant).
+    device_app = SimpleNamespace(
+        id=f"oauth_device-{world.tag}", secret="device-secret", method="client_secret_post"
+    )
+    device_codes = {world.a: f"dc-a-{world.tag}", world.b: f"dc-b-{world.tag}"}
+    async with world.factory() as s:
+        s.add(
+            OAuth2Client(
+                client_id=device_app.id,
+                client_secret_hash=_digest(device_app.secret),
+                client_name="Device App",
+                owner_id=world.a,
+                workspace_id=world.wa,
+                redirect_uris=[],
+                grant_types=["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],
+                response_types=[],
+                scope="memory:read",
+                token_endpoint_auth_method="client_secret_post",
+            )
+        )
+        await s.flush()
+        for user_id, device_code in device_codes.items():
+            s.add(
+                OAuth2DeviceCode(
+                    device_code=device_code,
+                    user_code=secrets.token_hex(4).upper(),
+                    client_id=device_app.id,
+                    user_id=user_id,
+                    scope="memory:read",
+                    expires_at=utcnow() + timedelta(minutes=10),
+                    authorized_at=utcnow(),
+                )
+            )
+        await s.commit()
+
+    try:
+        async with world.factory() as s:
+            assert await list_grants(s, user_id=world.a) == []  # nothing listed yet
+            assert await disconnect_oauth_grant(client.id, {"user_id": world.a}, s) is None
+        async with world.factory() as s:
+            assert await disconnect_oauth_grant(device_app.id, {"user_id": world.a}, s) is None
+
+        def _poll(user_id: str):
+            return _token(
+                browser,
+                device_app,
+                {
+                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                    "device_code": device_codes[user_id],
+                },
+            )
+
+        with _Browser(world.a, sync_factory, monkeypatch, []) as browser:
+            exchanged = await asyncio.to_thread(
+                _token, browser, client, _exchange_form(code, verifier)
+            )
+            polled_a = await asyncio.to_thread(_poll, world.a)
+            polled_b = await asyncio.to_thread(_poll, world.b)
+        assert exchanged.status_code == 400, exchanged.text
+        assert "access_token" not in exchanged.json()
+        assert polled_a.status_code == 400, polled_a.text
+        assert "access_token" not in polled_a.json()
+        assert polled_b.status_code == 200, polled_b.text  # B's approval stays
+        assert await _token_rows(world, world.a) == 0
+
+        # Nothing left to disconnect: 404 again.
+        from utils.exceptions import MemoryCloudException
+
+        for client_id in (client.id, device_app.id):
+            async with world.factory() as s:
+                with pytest.raises(MemoryCloudException) as excinfo:
+                    await disconnect_oauth_grant(client_id, {"user_id": world.a}, s)
+            assert excinfo.value.status_code == 404
+    finally:
+        async with world.factory() as s:
+            await s.execute(
+                delete(OAuth2DeviceCode).where(OAuth2DeviceCode.client_id == device_app.id)
+            )
+            await s.execute(delete(OAuth2Token).where(OAuth2Token.client_id == device_app.id))
+            await s.commit()
