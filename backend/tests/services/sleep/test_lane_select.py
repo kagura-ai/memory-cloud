@@ -905,7 +905,7 @@ async def test_a_row_whose_call_raises_on_two_nights_is_never_settled() -> None:
     assert out["stored"][cands[0].memory_id][0] is False
 
     poison = replace(cands[0], tried=True)
-    for _night in (2, 3):
+    for _ in range(2):  # nights 2 and 3
         _phase, _c, llm, out = await _run_poisoned(
             calls=20, cands=[poison], prior_tally=(0, 1), mode="raise"
         )

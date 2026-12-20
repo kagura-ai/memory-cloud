@@ -12,6 +12,7 @@ type cannot be silently skipped by ``rollback_sleep_run``.
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
 
 from mcp_server.tools.sleep import _UNDO_HANDLERS, NOT_UNDONE_ACTION_TYPES
@@ -151,15 +152,13 @@ def test_a_question_is_undone_and_an_eviction_is_not() -> None:
 
 
 def test_an_unresolvable_expression_fails(tmp_path, monkeypatch) -> None:
-    import tests.services.sleep.test_undo_coverage as me
-
     (tmp_path / "phase.py").write_text(
         "async def f(reporter, kind):\n    await reporter.add_action(1, 'p', kind)\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(me, "SLEEP_SRC", tmp_path)
+    monkeypatch.setattr(sys.modules[__name__], "SLEEP_SRC", tmp_path)
     try:
-        me._resolved()
+        _resolved()
     except AssertionError as exc:
         assert "phase.py" in str(exc)
     else:  # pragma: no cover
