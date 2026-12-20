@@ -842,6 +842,59 @@ async def test_a_yes_with_the_questions_off_is_not_open(world: TurnWorld) -> Non
     assert items[0]["status"] == "not_open"
 
 
+async def test_a_no_with_the_questions_off_is_not_open(world: TurnWorld) -> None:
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    async with world.maker() as db:
+        config = await ContextSearchConfigRepository(db).create_or_get(ctx)
+        config.sleep_lane_questions = False
+        await db.commit()
+    items = await _answer(world, owner, ctx, [(mem, "no")])
+    assert items[0]["status"] == "not_open"
+    assert (await _decision(world, mem)).state == "asked"
+
+
+async def test_a_no_in_a_context_no_longer_private_is_refused(world: TurnWorld) -> None:
+    from models.auth import Context
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    await world.execute(update(Context).where(Context.id == ctx).values(is_private=False))
+    items = await _answer(world, owner, ctx, [(mem, "no")])
+    assert items[0]["status"] == "not_private"
+    assert (await _decision(world, mem)).state == "asked"
+
+
+async def test_a_yes_while_another_writer_holds_the_pick_lock_is_busy(world: TurnWorld) -> None:
+    """A yes holds the context's pick lock exclusively: while a pass's picks
+    (or another yes) hold it, the yes answers ``busy`` at once and the lane
+    never takes two rows into one free row. A no needs it only shared."""
+    import time
+
+    from sqlalchemy import text as sql
+
+    owner, _ws, ctx = await _setup(world, rows=1)
+    yes = await _asked(world, ctx, "The user may be vegetarian")
+    no = await _asked(world, ctx, "The user may cycle")
+    async with world.maker() as holder:
+        await holder.execute(
+            sql("SELECT pg_advisory_xact_lock_shared(hashtextextended(:k, 0))"),
+            {"k": f"lane_picks:{ctx}"},
+        )
+        started = time.monotonic()
+        with _vector_store():
+            items = await _answer(world, owner, ctx, [(yes, "yes"), (no, "no")])
+        elapsed = time.monotonic() - started
+        await holder.rollback()
+    assert {i["memory_id"]: i["status"] for i in items} == {
+        str(yes): "busy",
+        str(no): "recorded",
+    }
+    assert elapsed < 2
+    assert await _types(world, [yes]) == {yes: ("preference", 1)}
+    assert (await _decision(world, yes)).state == "asked"
+
+
 async def test_a_row_another_session_holds_answers_busy_at_once(world: TurnWorld) -> None:
     import time
 
@@ -1337,3 +1390,37 @@ async def test_a_held_claim_lock_stamps_nothing(world: TurnWorld) -> None:
             )
         await holder.rollback()
     assert won == set()
+
+
+async def test_a_claim_skips_a_ledger_row_another_transaction_holds(world: TurnWorld) -> None:
+    """The delivery stamp never waits on a ledger row (a rollback or a pass
+    holds it until its commit): that row is not stamped nor placed, the
+    others are, at once."""
+    import asyncio
+    import time
+
+    from services.lane_questions import claim_deliveries, read_for_bootstrap
+
+    owner, _ws, ctx = await _setup(world)
+    held = await _asked(world, ctx, "The user may like jazz", used=2)
+    free = await _asked(world, ctx, "The user may like tea")
+    async with world.maker() as db:
+        found = await read_for_bootstrap(db, user_id=owner, context_id=ctx)
+    ids = {q.memory_id: q.decision_id for q in found}
+    assert set(ids) == {held, free}
+    async with world.maker() as holder:
+        await holder.execute(
+            select(SleepLaneDecision.id).where(SleepLaneDecision.id == ids[held]).with_for_update()
+        )
+        started = time.monotonic()
+        async with world.maker() as db:
+            won = await asyncio.wait_for(
+                claim_deliveries(db, user_id=owner, decision_ids=list(ids.values())),
+                timeout=10,
+            )
+        elapsed = time.monotonic() - started
+        await holder.rollback()
+    assert won == {ids[free]}
+    assert elapsed < 2
+    assert (await _decision(world, held)).asked_count == 0
+    assert (await _decision(world, free)).asked_count == 1

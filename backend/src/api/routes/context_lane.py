@@ -181,7 +181,8 @@ class LaneAnswerOutcome(BaseModel):
     status: str = Field(
         description="recorded, unconfirmed (confirmed_by_user was not true), not_open (no "
         "open question about the memory, or the job is off), no_room (a yes would put the "
-        "lane over a cap; the question stays), busy (a Sleep run holds the memory; retry), "
+        "lane over a cap; the question stays), busy (a Sleep run or another yes holds the "
+        "memory or the lane; retry), "
         "binding_type_filter (an agent binding's type filter would read the memory "
         "differently as 'fact'), not_private, not_writable or failed"
     )

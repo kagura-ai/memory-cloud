@@ -61,7 +61,22 @@ The ledger's writers, and the locks each takes (nothing else writes it):
   first (:func:`lock_memories`), then per action the ledger row. It does not
   undo a ``lane_evict``: the evicted row keeps its old type and the ledger
   stays as the later passes left it (a pass may pick the row again on its
-  own judgement);
+  own judgement); and of ``lane_ask`` actions (#3245 job 2): per action the
+  memory row (``FOR KEY SHARE``), then the ledger row;
+* the ``lane_select`` phase's questions (step E.5, ``lane_select``'s
+  ``_ask``): ledger-only (a ``judged`` row becomes ``asked``) under the
+  context's pick lock held shared; it locks no memory row, as the phase's
+  other ledger-only writes;
+* ``services.lane_questions.answer`` (the ``lane_questions`` tool and its
+  REST twin): for each answer, in memory id order, the memory row then its
+  ledger row, both ``NOWAIT``, then the context's pick lock tried
+  (exclusive for a yes, shared for a no). The answers of one call so
+  interleave memory and ledger rows (memory, ledger, memory, ledger); that
+  is safe only because none of these waits: a held lock answers ``busy``;
+* ``services.lane_questions.claim_deliveries`` (``bootstrap``'s delivery
+  stamp): ledger rows only, the ones no other transaction holds
+  (``SKIP LOCKED``), under a per-person try-lock and ``lock_timeout`` 1 s /
+  ``statement_timeout`` 2 s; no memory row, and it never waits on a row;
 * :func:`erase_subject` (account erasure, user deletion): the caller has
   locked the subject's memories (erasure) or deleted them (user deletion,
   whose ledger rows cascade) before it.
@@ -70,8 +85,10 @@ Deleting a memory row or a context deletes its ledger rows, and deleting
 a Sleep report clears the ``judged_report_id`` naming it (foreign key
 actions). Read without a lock: a session rollback that restores ``fact``
 (:func:`sleep_fact_prior`; it never writes or locks the ledger), a context
-merge (:func:`managed_prior_types`), the Sleep run's listing ``EXISTS`` and
-``get_context_info``.
+merge (:func:`managed_prior_types`), the Sleep run's listing ``EXISTS``,
+``get_context_info`` and the questions' reads
+(``services.lane_questions``: ``read_open``, ``read_for_bootstrap``,
+``open_count``).
 """
 
 from __future__ import annotations
@@ -154,7 +171,8 @@ CAUSE_ERASURE = "erasure"
 
 # The per-context lock between a pick and a withdrawal (a transaction-level
 # advisory lock on ``lane_picks:<context id>``). A write that makes a row
-# ``fact`` holds it shared, without waiting, and then checks that the context
+# ``fact`` holds it shared (a person's yes to a question exclusively, so two
+# yeses never fill the same room), without waiting, and then checks that the context
 # is still private with the lane on; :func:`withdraw` takes it exclusively
 # before it reads the ledger. Either the withdrawal finds the lock free (no
 # run holds uncommitted picks: it sees every committed one and takes it
@@ -185,7 +203,7 @@ def _pick_lock_key(context_id: UUID) -> str:
     return f"{_PICK_LOCK_PREFIX}{context_id}"
 
 
-async def hold_pick_writes(db: AsyncSession, context_id: UUID) -> bool:
+async def hold_pick_writes(db: AsyncSession, context_id: UUID, *, exclusive: bool = False) -> bool:
     """Hold the context's pick lock shared until the transaction ends.
 
     Never waits on the lock (the Sleep run holds row locks of its earlier
@@ -194,11 +212,17 @@ async def hold_pick_writes(db: AsyncSession, context_id: UUID) -> bool:
     then writes no pick. After ``True`` the caller re-reads whether the
     context is still private with the lane on (a withdrawal that committed
     before is visible to the next statement).
+
+    ``exclusive``: held exclusively instead (a person's yes to a question,
+    ``services.lane_questions``): no other yes and no pass's picks hold it
+    meanwhile, so the lane's size the caller reads next stays its own until
+    it commits; ``False`` also when a pass holds it.
     """
     key = _pick_lock_key(context_id)
+    sql = _TRY_EXCLUSIVE_SQL if exclusive else _TRY_SHARED_SQL
     delay = PICK_LOCK_BACKOFF_SECONDS
     for attempt in range(PICK_LOCK_TRIES):
-        if (await db.execute(_TRY_SHARED_SQL, {"key": key})).scalar():
+        if (await db.execute(sql, {"key": key})).scalar():
             return True
         if attempt + 1 < PICK_LOCK_TRIES:
             await asyncio.sleep(delay)

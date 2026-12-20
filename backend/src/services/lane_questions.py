@@ -26,11 +26,16 @@ For each answer, in memory-id order, the memory row and then its ledger row
 are locked ``NOWAIT`` (``lane_picks``' lock order; a row a Sleep run holds
 answers ``busy`` at once), each answer in a savepoint of its own:
 
+* either answer: only while the context is still private to the caller
+  with the lane and the questions job on and the caller can write there
+  (the context's pick lock held, without waiting, and the state read again,
+  ``lane_select.pick_gate_reason``; ``not_open`` while the job is off,
+  ``not_private`` / ``not_writable`` otherwise). A yes holds the pick lock
+  exclusively (``busy`` while a pass's picks or another yes hold it), so
+  two writers never fill the same room; a no holds it shared;
 * no: ledger state ``declined`` and the answer columns (never asked or
   picked again);
-* yes: only while the context is still private to the caller with the lane
-  and the questions job on (the pick lock held shared and the state read
-  again, ``lane_select.pick_gate_reason``), no binding's type filter answers
+* yes: only while no binding's type filter answers
   differently for the row's type and for ``fact``, and the row fits the
   lane's caps as the lane reads them now (``no_room`` otherwise; the
   question stays open): the guarded retype ``lane_picks.pick`` and the
@@ -285,6 +290,11 @@ async def read_for_bootstrap(db: AsyncSession, *, user_id: str, context_id: UUID
 # two contexts) claim one after the other, so the window check sees the
 # first one's claim.
 _CLAIM_LOCK_SQL = text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))")
+# The claim's bound, as the service notices' claim
+# (``mcp_notice_service.claim_notice_deliveries``): set first in its
+# transaction, so a session start never waits long on the database.
+_CLAIM_LOCK_TIMEOUT_SQL = text("SET LOCAL lock_timeout = '1s'")
+_CLAIM_STATEMENT_TIMEOUT_SQL = text("SET LOCAL statement_timeout = '2s'")
 
 
 async def claim_deliveries(
@@ -292,28 +302,40 @@ async def claim_deliveries(
 ) -> set[UUID]:
     """Stamp the delivery of the given questions; the ids stamped.
 
-    Takes the person's claim lock without waiting (another bootstrap of the
-    person claiming: nothing is stamped), then one ``UPDATE``: ``asked_count
-    + 1`` and ``last_asked_at = now`` for each id that is still open,
-    delivered fewer than :data:`MAX_DELIVERIES` times, about the caller's
-    memory, while no question of the caller was delivered in the last
-    :data:`DELIVERY_WINDOW_HOURS` (read after the lock: a claim committed
-    since is seen). Commits. The caller places only the ids returned.
+    Bounded first (``lock_timeout`` 1 s, ``statement_timeout`` 2 s for the
+    transaction), then takes the person's claim lock without waiting
+    (another bootstrap of the person claiming: nothing is stamped), then one
+    ``UPDATE``: ``asked_count + 1`` and ``last_asked_at = now`` for each id
+    that is still open, delivered fewer than :data:`MAX_DELIVERIES` times,
+    about the caller's memory, while no question of the caller was
+    delivered in the last :data:`DELIVERY_WINDOW_HOURS` (read after the
+    lock: a claim committed since is seen). A ledger row another
+    transaction holds (a pass, a rollback, an answer, a withdrawal) is
+    skipped, never waited for (``SKIP LOCKED``): it is not stamped, and the
+    caller does not place it. A ledger-only writer: it locks no memory row.
+    Commits. The caller places only the ids returned.
     """
     if not decision_ids:
         return set()
+    await db.execute(_CLAIM_LOCK_TIMEOUT_SQL)
+    await db.execute(_CLAIM_STATEMENT_TIMEOUT_SQL)
     key = f"lane_questions:{user_id}"
     if not (await db.execute(_CLAIM_LOCK_SQL, {"key": key})).scalar():
         await db.rollback()
         return set()
     now = utcnow()
     cutoff = now - timedelta(hours=DELIVERY_WINDOW_HOURS)
+    free = (
+        select(SleepLaneDecision.id)
+        .where(SleepLaneDecision.id.in_(list(decision_ids)))
+        .with_for_update(skip_locked=True)
+    )
     won = (
         (
             await db.execute(
                 update(SleepLaneDecision)
                 .where(
-                    SleepLaneDecision.id.in_(list(decision_ids)),
+                    SleepLaneDecision.id.in_(free),
                     SleepLaneDecision.state == lane_picks.STATE_ASKED,
                     SleepLaneDecision.expires_at > now,
                     SleepLaneDecision.asked_count < MAX_DELIVERIES,
@@ -583,12 +605,13 @@ async def _answer_one(
         # The text changed since the question was asked: it was about
         # other words (the next pass withdraws it).
         raise _NotOpenError
+    reason = await _job_gate(db, user_id=user_id, context_id=context_id, yes=value == ANSWER_YES)
+    if reason:
+        return reason
     if value == ANSWER_NO:
         await _mark_answered(db, decision.id, state=lane_picks.STATE_DECLINED, values=answered)
         return RECORDED
-    reason = await _yes_gate(
-        db, user_id=user_id, context_id=context_id, memory_type=memory.type, memory=memory
-    )
+    reason = await _yes_fits(db, user_id=user_id, context_id=context_id, memory=memory)
     if reason:
         return reason
     firm = via == VIA_WEB
@@ -618,33 +641,38 @@ async def _answer_one(
     return RECORDED
 
 
-async def _yes_gate(
-    db: AsyncSession, *, user_id: str, context_id: UUID, memory_type: str, memory: Any
-) -> str:
-    """``""`` when a yes may retype the row now, else why not: the context's
-    pick lock held shared (``busy`` when a withdrawal holds it), the context
-    still the caller's private one with the lane and the questions job on
-    and the caller able to write there (``lane_select.pick_gate_reason``),
-    no binding's type filter crossed, and room in the lane's caps."""
-    from models.auth import Context
-    from models.config import ContextSearchConfig
-    from services.sleep.lane_select import (
-        REASON_QUESTIONS_OFF,
-        lane_room,
-        pick_gate_reason,
-        row_chars,
-    )
+async def _job_gate(db: AsyncSession, *, user_id: str, context_id: UUID, yes: bool) -> str:
+    """``""`` when an answer may be recorded now, else why not, for a yes
+    and a no alike: the context's pick lock held (``busy`` when another
+    writer holds it), then the context still the caller's private one with
+    the lane and the questions job on (``not_open`` while the job is off)
+    and the caller able to write there (``lane_select.pick_gate_reason``).
+
+    A yes holds the lock exclusively: two yeses in one context, or a yes and
+    a pass's picks (which hold it shared until the run commits), never read
+    the lane's size side by side, so a yes never takes room another writer
+    took meanwhile. A no changes no type and holds it shared."""
+    from services.sleep.lane_select import REASON_QUESTIONS_OFF, pick_gate_reason
     from utils.exceptions import LockBusyError
 
-    if not await lane_picks.hold_pick_writes(db, context_id):
+    if not await lane_picks.hold_pick_writes(db, context_id, exclusive=yes):
         raise LockBusyError(lane_picks.LANE_LOCK_BUSY_MESSAGE)
     reason = await pick_gate_reason(db, user_id=user_id, context_id=context_id, questions=True)
     if reason == REASON_QUESTIONS_OFF:
         raise _NotOpenError
-    if reason:
-        return reason
+    return reason
+
+
+async def _yes_fits(db: AsyncSession, *, user_id: str, context_id: UUID, memory: Any) -> str:
+    """``""`` when a yes may retype the row (after :func:`_job_gate`), else
+    why not: no binding's type filter crossed, and room in the lane's caps
+    as the lane reads them now."""
+    from models.auth import Context
+    from models.config import ContextSearchConfig
+    from services.sleep.lane_select import lane_room, row_chars
+
     filters = await lane_picks.binding_type_filters(db, context_id)
-    if lane_picks.binding_conflict(filters, memory_type):
+    if lane_picks.binding_conflict(filters, memory.type):
         return BINDING_TYPE_FILTER
     context = await db.get(Context, context_id)
     search_config = (
