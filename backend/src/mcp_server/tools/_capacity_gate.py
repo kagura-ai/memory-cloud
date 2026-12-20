@@ -94,6 +94,8 @@ CAPACITY_LOCK_BLOCKED_TOOLS: frozenset[str] = frozenset(
         "update_search_config",
         # Restores memories a sleep run consolidated — it adds data back.
         "rollback_sleep_run",
+        # #3245: Sleep's questions show memory text; a yes retypes a memory.
+        "lane_questions",
         # #2044: un-forgets and restores earlier values — adds data back, and
         # its dry run lists the session's memories (parity with the above).
         "rollback_session",
@@ -196,6 +198,7 @@ CAPACITY_LOCK_RESOLVER_GATED_TOOLS: frozenset[str] = frozenset(
         "get_sleep_history",
         "get_sleep_report",
         "get_state",
+        "lane_questions",
         "list_edges",
         "merge_contexts",
         "recall_nearby",

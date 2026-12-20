@@ -89,21 +89,36 @@ def notices_off_in_url(query_string: bytes | str | None) -> bool:
     return False
 
 
-def notice_delivery_allowed(user_id: str) -> bool:
-    """The delivery gate (see the module docstring). Reads per-request state only; no I/O."""
+def person_request(user_id: str) -> bool:
+    """The per-request half of the delivery gate, shared by the service notices
+    and Sleep's questions (``_questions``, #3245): the request came through MCP
+    authentication with the person's own credential (a session cookie, an OAuth
+    token, or their own API key that is neither agent-bound nor a connector
+    key), the URL is not the google/microsoft view, no agent scope is set, the
+    credential is not a connector key, and the user id is not an
+    ``operator:`` / ``public:`` principal. Reads per-request state only; no I/O.
+    """
     from auth.agent_scope import get_agent_scope
     from auth.system_admin_mode import OPERATOR_PRINCIPAL_PREFIX
     from mcp_server.auth import get_mcp_connector_credential, get_mcp_notice_eligible
     from mcp_server.tools._google_profile import google_mode_active
-    from mcp_server.tools._helpers import get_mcp_tool_view_query
 
     return (
-        mcp_notices_enabled()
-        and get_mcp_notice_eligible()
+        get_mcp_notice_eligible()
         and not google_mode_active()
         and get_agent_scope() is None
         and not get_mcp_connector_credential()
         and not user_id.startswith((OPERATOR_PRINCIPAL_PREFIX, _PUBLIC_PRINCIPAL_PREFIX))
+    )
+
+
+def notice_delivery_allowed(user_id: str) -> bool:
+    """The delivery gate (see the module docstring). Reads per-request state only; no I/O."""
+    from mcp_server.tools._helpers import get_mcp_tool_view_query
+
+    return (
+        mcp_notices_enabled()
+        and person_request(user_id)
         and not notices_off_in_url(get_mcp_tool_view_query())
     )
 

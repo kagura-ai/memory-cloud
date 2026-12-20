@@ -2237,6 +2237,15 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "is in sleep_jobs_state"
         ),
     )
+    # Issue #3245: experimental Sleep job 2.
+    sleep_lane_questions: bool = Field(
+        default=False,
+        description=(
+            "Experimental: Sleep asks the user about memories it is unsure belong in "
+            "the user facts lane; a yes retypes the memory to 'fact' within the lane's "
+            "caps. Off by default; whether it runs is in sleep_jobs_state"
+        ),
+    )
     # Issue #3245: experimental Sleep job 3 (off by default).
     sleep_topic_bundles: Literal["off", "timeline", "qa"] = Field(
         default="off",
@@ -2344,13 +2353,15 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
         default=None,
         description=(
             "Why each experimental Sleep job switch (sleep_lane_picker, "
-            "sleep_topic_bundles) does or does not take effect, keyed by the switch: "
+            "sleep_lane_questions, sleep_topic_bundles) does or does not take effect, "
+            "keyed by the switch: "
             "off (the switch is off), deployment_off (SLEEP_EXPERIMENTAL_JOBS_ENABLED is "
             "off), sleep_off (a Sleep run would not reach the job: sleep_mode is not "
             "full, Sleep is suspended by the plan or the workspace, or the context is "
             "sync-managed), lane_off (user_facts_lane is off), not_private (the context "
             "is not private to its creator, or a live share key reads it), not_writable "
-            "(the creator cannot write there) — these three for the lane picker only — "
+            "(the creator cannot write there) — these three for the lane picker and the "
+            "questions only — "
             "or on; null when it could not be determined"
         ),
     )
@@ -2470,6 +2481,21 @@ class ContextSearchConfigUpdate(BaseModel):
         "(sleep_jobs_state says why not). Changing it takes the context owner or a "
         "workspace owner/admin with the person's own credential (403 for an editor, or "
         "for an agent-bound, delegated or connector key); a reset keeps it",
+    )
+    # Issue #3245: optional (default-preserving via exclude_unset in the repo).
+    sleep_lane_questions: bool = Field(
+        default=False,
+        description="Experimental: Sleep asks the user, at a session start (bootstrap) and "
+        "through the lane_questions tool or GET /lane-questions, about memories whose "
+        "judgement is unsure (and, while sleep_lane_picker is off, about the likely ones "
+        "too); a yes retypes the memory to 'fact' within the lane's caps, a no is never "
+        "asked again. Works with or without sleep_lane_picker; to judge, the summary and "
+        "the start of the content of this context's memories are sent to the Sleep "
+        "model. Runs only where the deployment enables the experimental jobs, in a "
+        "private context with no live share key and the lane on (sleep_jobs_state says "
+        "why not). Changing it takes the context owner or a workspace owner/admin with "
+        "the person's own credential (403 for an editor, or for an agent-bound, "
+        "delegated or connector key); a reset keeps it",
     )
     # Issue #3245: optional (default-preserving via exclude_unset in the repo).
     sleep_topic_bundles: Literal["off", "timeline"] = Field(

@@ -3280,6 +3280,7 @@
           "semantic_weight": {},
           "sleep_jobs_state": {},
           "sleep_lane_picker": {},
+          "sleep_lane_questions": {},
           "sleep_topic_bundles": {},
           "updated_at": {},
           "use_rerank": {},
@@ -3360,6 +3361,10 @@
             "type": "number"
           },
           "sleep_lane_picker": {
+            "default": false,
+            "type": "boolean"
+          },
+          "sleep_lane_questions": {
             "default": false,
             "type": "boolean"
           },
@@ -7136,6 +7141,84 @@
         ],
         "type": "object"
       },
+      "LaneAnswerItem": {
+        "properties": {
+          "answer": {
+            "enum": [
+              "yes",
+              "no"
+            ],
+            "type": "string"
+          },
+          "memory_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer",
+          "memory_id"
+        ],
+        "type": "object"
+      },
+      "LaneAnswerOutcome": {
+        "properties": {
+          "answer": {
+            "enum": [
+              "yes",
+              "no"
+            ],
+            "type": "string"
+          },
+          "memory_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer",
+          "memory_id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "LaneAnswersRequest": {
+        "properties": {
+          "answers": {
+            "items": {
+              "$ref": "#/components/schemas/LaneAnswerItem"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "type": "array"
+          },
+          "confirmed_by_user": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "answers"
+        ],
+        "type": "object"
+      },
+      "LaneAnswersResponse": {
+        "properties": {
+          "answered": {
+            "items": {
+              "$ref": "#/components/schemas/LaneAnswerOutcome"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "answered"
+        ],
+        "type": "object"
+      },
       "LaneDecisionItem": {
         "properties": {
           "answered_via": {},
@@ -7190,6 +7273,32 @@
           "last_outcome",
           "last_probe_at",
           "last_success_at"
+        ],
+        "type": "object"
+      },
+      "LaneQuestionItem": {
+        "properties": {
+          "about": {},
+          "asked_at": {},
+          "expires_at": {},
+          "memory_id": {},
+          "question": {}
+        },
+        "required": [
+          "about",
+          "memory_id",
+          "question"
+        ],
+        "type": "object"
+      },
+      "LaneQuestionsResponse": {
+        "properties": {
+          "count": {},
+          "questions": {}
+        },
+        "required": [
+          "count",
+          "questions"
         ],
         "type": "object"
       },
@@ -29130,6 +29239,124 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LaneRevertResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "contexts"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/lane-questions": {
+      "get": {
+        "operationId": "list_lane_questions_api_v1_contexts__context_id__lane_questions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaneQuestionsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "contexts"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/lane-questions/answers": {
+      "post": {
+        "operationId": "answer_lane_questions_api_v1_contexts__context_id__lane_questions_answers_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LaneAnswersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LaneAnswersResponse"
                 }
               }
             }

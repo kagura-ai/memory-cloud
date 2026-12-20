@@ -475,6 +475,7 @@ def _build_registry() -> dict[str, Any]:
     from mcp_server.tools.sleep import (
         handle_get_sleep_history,
         handle_get_sleep_report,
+        handle_lane_questions,
         handle_rollback_sleep_run,
     )
     from mcp_server.tools.state import handle_get_state, handle_set_state
@@ -528,6 +529,7 @@ def _build_registry() -> dict[str, Any]:
         "get_sleep_history": handle_get_sleep_history,
         "get_sleep_report": handle_get_sleep_report,
         "rollback_sleep_run": handle_rollback_sleep_run,
+        "lane_questions": handle_lane_questions,  # #3245
         "rollback_session": handle_rollback_session,  # #2044
         "setup_resource": handle_setup_resource,
         "setup_connector": handle_setup_connector,

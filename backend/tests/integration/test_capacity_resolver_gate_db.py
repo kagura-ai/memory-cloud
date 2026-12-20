@@ -199,6 +199,7 @@ def _args(tool: str, ctx, second) -> dict:
         "feedback": {"context_id": c, "memory_id": str(uuid4()), "helpful": True},
         "get_sleep_history": {"context_id": c},
         "get_state": {"context_id": c},
+        "lane_questions": {"context_id": c},
         "list_edges": {"context_id": c, "memory_id": str(uuid4())},
         "merge_contexts": {"source_context_id": c, "target_context_id": str(second.id)},
         "recall_nearby": {"context_id": c, "lat": 35.0, "lon": 139.0},

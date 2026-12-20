@@ -426,12 +426,12 @@ Which revision a client negotiates is the client's choice; a quick check is the 
 
 ## List fewer tools
 
-By default `tools/list` returns the 22 core tools (≈ 43k characters of JSON); the whole registry is 74 tools (≈ 111k). A client that puts every schema into the model's context when a session starts pays for the list in each session, so the default is the small one; `describe_tools` names the rest from inside a session, and `?profile=full` lists them for a client that needs them. To change what is listed, add a query parameter to the endpoint URL your client already stores:
+By default `tools/list` returns the 22 core tools (≈ 43k characters of JSON); the whole registry is 75 tools (≈ 111k). A client that puts every schema into the model's context when a session starts pays for the list in each session, so the default is the small one; `describe_tools` names the rest from inside a session, and `?profile=full` lists them for a client that needs them. To change what is listed, add a query parameter to the endpoint URL your client already stores:
 
 | URL suffix | `tools/list` returns |
 |---|---|
 | *(none)* or `?profile=core` | The 22 core memory and context tools (incl. `restore_memory`, `create_edge`, `create_context`, `update_context`, `delete_context`, `guide`, `describe_tools`, `list`, `changes_since`, `bootstrap`; `explore` is opt-in) — the default, ≈ 43k characters |
-| `?profile=full` | Everything — 74 tools, ≈ 111k characters |
+| `?profile=full` | Everything — 75 tools, ≈ 111k characters |
 | `?profile=google` | For Google's connected apps: the core tools without `describe_tools` and `guide`, descriptions that name no other tool, a read-only `recall` (no learning writes) and server instructions without a guardrail digest — see [Google Connected Apps](google-connected-apps.md) |
 | `?profile=microsoft` | For Microsoft 365 Copilot: an alias of `?profile=google` (the same list, text and read-only `recall`) — see [Microsoft 365 Copilot](microsoft-365-copilot.md) |
 | `?profile=write` | The four write tools (`remember`, `remember_batch`, `update_memory`, `forget`), ≈ 12k characters — for an agent that only saves memories ([below](#an-agent-that-only-writes)) |
@@ -457,6 +457,8 @@ Restart or reconnect the client afterwards so it lists tools again. A typo in `p
 `?guardrails=` lives in the same URL. `?guardrails=<context_id>` adds a digest of that context's tool guardrails to the server instructions; `?guardrails=off` switches both server-side guardrail lanes off — the instructions digest and the `get_context_info.guardrails` block — which is the setting for a client whose plugin hooks already deliver guardrails at the tool call. A value that is neither `off` nor a context id is ignored: the instructions stay at the base text and `get_context_info.guardrails` stays on. Rules and caps: [MCP Tools › Server instructions](mcp-tools.md#server-instructions).
 
 `?context=<context_id>` lives in the same query (`…/mcp?profile=full&context=<context_id>`). It names the connection's default context: a context-scoped tool called without `context_id` runs in it, an explicit `context_id` still wins, and the server instructions name the context (with its guardrail digest unless `?guardrails=` says otherwise), so the model can skip `list_contexts` at session start. The default is checked like an explicit id — a context the credential cannot use is refused with `context_not_found` and `context_source: "url"`, and `delete_context` and the other tools that change a context itself always need the explicit id. Like `?guardrails=`, a connector configured with one shared credential sends every conversation to that context. Changing the URL of an OAuth entry needs a new sign-in (see the Claude Code note below) — set the default on the app's grant instead ([Which URL?](#which-url)). Rules: [MCP Tools › Default context](mcp-tools.md#default-context--context).
+
+`?notices=off` lives in the same query too (`…/mcp?profile=full&notices=off`). It marks a connection nobody reads: `bootstrap` then carries neither [service notices](mcp-tools.md#service-notices--notices) nor [Sleep's questions](mcp-tools.md#sleeps-questions--questions), and spends none of either, so they stay for the person's own sessions. Put it on the URL of a scheduled or unattended agent (a cron job, a CI run, a headless `claude -p`) that uses the person's own credential.
 
 > This changes what is **listed**, not what can be **called** — it is not an access control. See [MCP Tools Reference › Tool Profiles](mcp-tools.md#tool-profiles) for the exact rules and the core tool set.
 >

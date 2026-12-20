@@ -53,15 +53,36 @@ The ledger's writers, and the locks each takes (nothing else writes it):
   memory row outside the write set, which is locked before them;
 * :func:`withdraw`, for the privacy exits (contexts ``PUT``,
   ``update_context``, a share key, a connector write target), the revert
-  route and the binding type writes (:func:`withdraw_binding_conflicts`):
-  the pick lock exclusive, then the memory rows ``FOR NO KEY UPDATE`` in id
+  route and the binding type writes (:func:`withdraw_binding_conflicts`,
+  which also withdraws the open questions the new filter crosses): the
+  pick lock exclusive, then the memory rows ``FOR NO KEY UPDATE`` in id
   order, then their ledger rows ``FOR UPDATE``;
 * ``rollback_sleep_run``'s undo of ``lane_pick`` actions
   (``mcp_server.tools.sleep``): the memory rows of every pick of the run
   first (:func:`lock_memories`), then per action the ledger row. It does not
   undo a ``lane_evict``: the evicted row keeps its old type and the ledger
   stays as the later passes left it (a pass may pick the row again on its
-  own judgement);
+  own judgement); and of ``lane_ask`` actions (#3245 job 2): per action the
+  memory row (``FOR NO KEY UPDATE``, locked up front with the run's other
+  lane rows), then the ledger row;
+* the ``lane_select`` phase's questions (step E.5, ``lane_select``'s
+  ``_ask``): ledger-only (a ``judged`` row becomes ``asked``) under the
+  context's pick lock held shared; it locks no memory row, as the phase's
+  other ledger-only writes;
+* ``services.lane_questions.answer`` (the ``lane_questions`` tool and its
+  REST twin): for each answer, in memory id order, the memory row then its
+  ledger row, both ``NOWAIT``, then the context's pick lock tried
+  (exclusive for a yes, shared for a no). The answers of one call so
+  interleave memory and ledger rows (memory, ledger, memory, ledger); that
+  is safe only because none of these waits: a held lock answers ``busy``.
+  The rest of an answer's lock waits (a yes's retype, the related-index
+  rows :func:`drop_related_indexes` deletes) run under
+  :data:`LANE_LOCK_TIMEOUT` (:func:`bounded_lock_wait`), below
+  ``deadlock_timeout``, and answer ``busy`` past it;
+* ``services.lane_questions.claim_deliveries`` (``bootstrap``'s delivery
+  stamp): ledger rows only, the ones no other transaction holds
+  (``SKIP LOCKED``), under a per-person try-lock and ``lock_timeout`` 1 s /
+  ``statement_timeout`` 2 s; no memory row, and it never waits on a row;
 * :func:`erase_subject` (account erasure, user deletion): the caller has
   locked the subject's memories (erasure) or deleted them (user deletion,
   whose ledger rows cascade) before it.
@@ -70,8 +91,10 @@ Deleting a memory row or a context deletes its ledger rows, and deleting
 a Sleep report clears the ``judged_report_id`` naming it (foreign key
 actions). Read without a lock: a session rollback that restores ``fact``
 (:func:`sleep_fact_prior`; it never writes or locks the ledger), a context
-merge (:func:`managed_prior_types`), the Sleep run's listing ``EXISTS`` and
-``get_context_info``.
+merge (:func:`managed_prior_types`), the Sleep run's listing ``EXISTS``,
+``get_context_info`` and the questions' reads
+(``services.lane_questions``: ``read_open``, ``read_for_bootstrap``,
+``open_count``).
 """
 
 from __future__ import annotations
@@ -154,7 +177,8 @@ CAUSE_ERASURE = "erasure"
 
 # The per-context lock between a pick and a withdrawal (a transaction-level
 # advisory lock on ``lane_picks:<context id>``). A write that makes a row
-# ``fact`` holds it shared, without waiting, and then checks that the context
+# ``fact`` holds it shared (a person's yes to a question exclusively, so two
+# yeses never fill the same room), without waiting, and then checks that the context
 # is still private with the lane on; :func:`withdraw` takes it exclusively
 # before it reads the ledger. Either the withdrawal finds the lock free (no
 # run holds uncommitted picks: it sees every committed one and takes it
@@ -185,7 +209,7 @@ def _pick_lock_key(context_id: UUID) -> str:
     return f"{_PICK_LOCK_PREFIX}{context_id}"
 
 
-async def hold_pick_writes(db: AsyncSession, context_id: UUID) -> bool:
+async def hold_pick_writes(db: AsyncSession, context_id: UUID, *, exclusive: bool = False) -> bool:
     """Hold the context's pick lock shared until the transaction ends.
 
     Never waits on the lock (the Sleep run holds row locks of its earlier
@@ -194,11 +218,17 @@ async def hold_pick_writes(db: AsyncSession, context_id: UUID) -> bool:
     then writes no pick. After ``True`` the caller re-reads whether the
     context is still private with the lane on (a withdrawal that committed
     before is visible to the next statement).
+
+    ``exclusive``: held exclusively instead (a person's yes to a question,
+    ``services.lane_questions``): no other yes and no pass's picks hold it
+    meanwhile, so the lane's size the caller reads next stays its own until
+    it commits; ``False`` also when a pass holds it.
     """
     key = _pick_lock_key(context_id)
+    sql = _TRY_EXCLUSIVE_SQL if exclusive else _TRY_SHARED_SQL
     delay = PICK_LOCK_BACKOFF_SECONDS
     for attempt in range(PICK_LOCK_TRIES):
-        if (await db.execute(_TRY_SHARED_SQL, {"key": key})).scalar():
+        if (await db.execute(sql, {"key": key})).scalar():
             return True
         if attempt + 1 < PICK_LOCK_TRIES:
             await asyncio.sleep(delay)
@@ -305,7 +335,7 @@ def hidden_by_supersedes(memory: Any = Memory) -> ColumnElement[bool]:
     )
 
 
-def pickable(user_id: str) -> list[ColumnElement[bool]]:
+def pickable(user_id: str, *, awaiting_embedding: bool = False) -> list[ColumnElement[bool]]:
     """The conditions on a ``memories`` row for Sleep to pick it.
 
     The author's own live row, not erasure-suppressed, embedded (a digest to
@@ -316,12 +346,21 @@ def pickable(user_id: str) -> list[ColumnElement[bool]]:
     (:func:`moved_off_fact_by_another`). The
     candidate fetch and the guarded UPDATE both use it, so a row that became
     one of these since the fetch is never written.
+
+    ``awaiting_embedding``: the same conditions, but the row waiting for a
+    re-embed (``embedding_status`` in :data:`AWAITING_EMBEDDING`) instead of
+    embedded: a row pickable once its embedding is done
+    (:func:`awaits_embedding`).
     """
     return [
         Memory.user_id == user_id,
         Memory.deleted_at.is_(None),
         Memory.embedding_suppressed_at.is_(None),
-        Memory.embedding_status == "success",
+        (
+            Memory.embedding_status.in_(AWAITING_EMBEDDING)
+            if awaiting_embedding
+            else Memory.embedding_status == "success"
+        ),
         Memory.embedded_text_digest.is_not(None),
         not_pinned_predicate(),
         not_tool_triggered_predicate(),
@@ -332,6 +371,36 @@ def pickable(user_id: str) -> list[ColumnElement[bool]]:
         ~hidden_by_supersedes(Memory),
         ~moved_off_fact_by_another(Memory),
     ]
+
+
+# The ``embedding_status`` values of a row waiting for its (re-)embed: the
+# embedding sweep will move it to ``success`` (or ``failed``) by itself. A
+# ``failed`` row waits for nothing (an admin retry is a new write).
+AWAITING_EMBEDDING: tuple[str, ...] = ("pending", "processing")
+
+
+async def awaits_embedding(
+    db: AsyncSession,
+    *,
+    memory_id: UUID,
+    user_id: str,
+    version: int,
+    old_type: str,
+    digest: str,
+) -> bool:
+    """Whether the row :func:`pick` just refused would be picked but for a
+    re-embed it is waiting for: the guarded UPDATE's conditions with
+    ``awaiting_embedding`` (:func:`pickable`). One read, no lock."""
+    found = await db.execute(
+        select(Memory.id).where(
+            Memory.id == memory_id,
+            Memory.version == version,
+            Memory.type == old_type,
+            Memory.embedded_text_digest == digest,
+            *pickable(user_id, awaiting_embedding=True),
+        )
+    )
+    return found.scalar_one_or_none() is not None
 
 
 def moved_off_fact_by_another(memory: Any = Memory) -> ColumnElement[bool]:
@@ -388,6 +457,8 @@ async def pick(
     old_type: str,
     digest: str,
     report_id: UUID | None,
+    writer: str = REVISION_WRITER_SLEEP,
+    actor_user_id: str = SLEEP_REVISION_ACTOR,
 ) -> int | None:
     """Retype one row to ``fact``, guarded, and log it. Returns the new version.
 
@@ -399,6 +470,12 @@ async def pick(
     :func:`pickable` asked for ``success``), so the embedding sweep rewrites
     its vector payload from the row; the caller's :class:`TypeSync` for
     :func:`sync_types_after_commit` after the commit is the fast path.
+
+    ``writer`` / ``actor_user_id`` name who the revision is by: Sleep's
+    pick, and a yes to a question relayed over MCP or an API credential
+    (Sleep-managed), are ``sleep`` / :data:`SLEEP_REVISION_ACTOR`; a yes
+    given in the web UI is the person's (``api``, their id, not a revert:
+    ``services.lane_questions``).
     """
     row = (
         await db.execute(
@@ -428,6 +505,9 @@ async def pick(
         version=row.version,
         prior_type=old_type,
         report_id=report_id,
+        writer=writer,
+        actor_user_id=actor_user_id,
+        lane_revert=False,
     )
     await drop_related_indexes(db, memory_id)
     return int(row.version)
@@ -579,7 +659,12 @@ class TypeSync:
 
 
 async def sync_types_after_commit(
-    db: AsyncSession, items: Sequence[TypeSync], *, event_prefix: str, reason: str
+    db: AsyncSession,
+    items: Sequence[TypeSync],
+    *,
+    event_prefix: str,
+    reason: str,
+    lock_timeout: str | None = None,
 ) -> None:
     """Patch the vector payload ``type`` of rows a lane write retyped.
 
@@ -595,6 +680,10 @@ async def sync_types_after_commit(
     (:func:`pick`, :func:`put_back`), so a patch that never runs (the
     process stopped after the commit) is repaired by the embedding sweep.
     Nothing to do without items: no statement. Never raises.
+
+    ``lock_timeout``: the longest the ``FOR SHARE`` read of a group waits on
+    a row another transaction holds (``services.payload_sync``); past it the
+    group is not patched and its rows stay queued. ``None``: no bound.
     """
     if not items:
         return
@@ -651,6 +740,7 @@ async def sync_types_after_commit(
         plan=plan,
         apply=apply,
         on_failure=RequeueEmbeddingOnFailure(event_prefix, reason=reason),
+        lock_timeout=lock_timeout,
     )
 
 
@@ -765,7 +855,9 @@ async def withdraw(
     route: the person, writer ``api``). With ``conflicting_with`` (a
     binding's type filter, :func:`withdraw_binding_conflicts`) only the
     Sleep-managed rows that filter answers differently for, for their old
-    type and for ``fact``, are taken; open questions stay.
+    type and for ``fact``, are taken, and the open questions it answers
+    differently for, for their memory's type and for ``fact`` (a yes to
+    them would be refused).
 
     Raises:
         LockBusyError: a Sleep run (or another withdrawal) held the lock or
@@ -777,7 +869,10 @@ async def withdraw(
     result = Withdrawal()
     wanted: ColumnElement[bool] = or_(sleep_managed(), SleepLaneDecision.state == STATE_ASKED)
     if conflicting_with is not None:
-        wanted = and_(sleep_managed(), _conflicts(conflicting_with))
+        wanted = or_(
+            and_(sleep_managed(), _conflicts(conflicting_with)),
+            _question_conflicts(conflicting_with),
+        )
     if not jobs_enabled():
         held = await db.scalar(
             select(exists().where(SleepLaneDecision.context_id == context_id, wanted))
@@ -882,6 +977,21 @@ async def withdraw(
 MARK_CHUNK = 1000
 
 
+def _question_conflicts(allowed: frozenset[str]) -> ColumnElement[bool]:
+    """An open question whose memory's type the filter answers differently
+    for than ``fact`` (:func:`binding_conflict`): a yes to it would be
+    refused, so it is withdrawn with the picks the filter crosses."""
+    memory = aliased(Memory)
+    if USER_FACTS_TYPE in allowed:
+        crossed = memory.type.not_in(sorted(allowed))
+    else:
+        crossed = memory.type.in_(sorted(allowed))
+    return and_(
+        SleepLaneDecision.state == STATE_ASKED,
+        exists().where(memory.id == SleepLaneDecision.memory_id, crossed),
+    )
+
+
 def _conflicts(allowed: frozenset[str]) -> ColumnElement[bool]:
     """:func:`binding_conflict` for one filter, on the ledger's ``prior_type``:
     the filter answers differently for the old type and for ``fact``."""
@@ -898,7 +1008,8 @@ async def withdraw_binding_conflicts(
 ) -> Withdrawal:
     """Take back the Sleep-managed picks of ``context_id`` that a binding's
     new type filter answers differently for (:func:`binding_conflict`): a
-    pick never changes what a bound agent may read (#3245).
+    pick never changes what a bound agent may read (#3245). The open
+    questions it crosses are withdrawn too (a yes to them would be refused).
 
     Called in the transaction that writes a binding's ``allowed_memory_types``
     (``AgentBindingService.create_binding`` / ``update_binding``), after the
@@ -906,7 +1017,7 @@ async def withdraw_binding_conflicts(
     type of any pick nor ``fact`` (``[]``): nothing can conflict, no
     statement. Otherwise :func:`withdraw` with ``cause`` ``binding_filter``:
     with the deployment switch off one indexed read of the ledger and no lock
-    when no pick conflicts; with it on the pick lock and the rows are waited
+    when no pick or open question conflicts; with it on the pick lock and the rows are waited
     for at most :data:`LANE_LOCK_TIMEOUT` (the binding writers hold no
     workspace row), then 409 with ``Retry-After``. A Sleep run that already
     holds the pick lock re-reads the bindings before its first pick

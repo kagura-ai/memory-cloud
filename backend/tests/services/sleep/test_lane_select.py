@@ -226,6 +226,10 @@ def _cand(p: float, chars: int = 100, memory_type: str = "preference") -> ls.Can
         (0.95, True, [frozenset({"fact", "preference"})], ls.Room(0, 0, 2, None), "pick"),
         (0.95, True, [], ls.Room(2, 0, 2, None), "cap_rows"),
         (0.95, True, [], ls.Room(1, 950, 3, 1000), "cap_chars"),
+        # #3245 job 2: the room an open question holds is not picked into.
+        (0.95, True, [], ls.Room(1, 0, 2, None, 1, 0), "cap_rows"),
+        (0.95, True, [], ls.Room(0, 0, 2, 1000, 1, 950), "cap_chars"),
+        (0.95, True, [], ls.Room(0, 0, 2, None, 1, 0), "pick"),
     ],
 )
 def test_decide(p, picker_on, filters, room, outcome) -> None:
@@ -248,6 +252,32 @@ def test_plan_picks_decides_as_the_write_block_and_leaves_the_room_unchanged() -
     assert planned == {first.memory_id, second.memory_id}
     assert (room.rows, room.chars) == (0, 0)
     assert ls.plan_picks([first], picker_on=False, filters=[], room=room) == set()
+
+
+def test_open_questions_hold_room_the_picks_do_not_take() -> None:
+    """#3245 job 2: with one free row held by an open question, no pick is
+    planned; a question asked holds its room without growing the lane."""
+    likely = _cand(0.95)
+    held = ls.Room(1, 0, 2, None, 1, 100)
+    assert ls.plan_picks([likely], picker_on=True, filters=[], room=held) == set()
+    room = ls.Room(0, 0, 2, None)
+    room.hold(100)
+    assert (room.rows, room.chars, room.held_rows, room.held_chars) == (0, 0, 1, 100)
+    assert room.fits(100) is None
+    room.hold(100)
+    assert room.fits(100) == "cap_rows"
+
+
+def test_open_questions_are_the_asked_rows_not_settled_or_past_expiry() -> None:
+    now = NOW
+    open_row = _row(state="asked", expires_at=now + timedelta(days=1))
+    settled = _row(state="asked", expires_at=now + timedelta(days=1))
+    expired = _row(state="asked", expires_at=now)
+    judged = _row(state="judged")
+    found = ls.open_questions(
+        [open_row, settled, expired, judged], settled={settled.decision_id}, now=now
+    )
+    assert found == [open_row]
 
 
 # ---------------------------------------------------------------- prompt
@@ -916,3 +946,130 @@ async def test_retries_stop_at_the_calls_left() -> None:
     reasons = out["result"].details["no_action_reasons"]
     assert reasons["not_judged_budget"] == 7 and reasons["no_verdict"] == 1
     assert not reasons.get("judge_failed")
+
+
+# ------------------------------------------------- questions (#3245 job 2)
+
+
+@pytest.mark.parametrize(
+    ("kw", "needs"),
+    [
+        # Questions alone: a call can lead to a question.
+        ({"picker_on": False, "questions_on": True}, True),
+        # The context holds as many open questions as it may: no call.
+        ({"picker_on": False, "questions_on": True, "open_questions": 10}, False),
+        ({"picker_on": False, "questions_on": True, "open_questions": 9}, True),
+        # A question needs room in the lane as a pick does.
+        ({"picker_on": False, "questions_on": True, "rows": 2}, False),
+        ({"picker_on": False, "questions_on": True, "has_llm": False}, False),
+        ({"picker_on": False, "questions_on": True, "private": False}, False),
+        # Both on, the questions full: the picker still makes a call.
+        ({"questions_on": True, "open_questions": 10}, True),
+    ],
+)
+def test_preflight_needs_model_with_questions(kw, needs) -> None:
+    assert _pf(**kw).needs_model is needs
+
+
+def _cand(p: float, **kw) -> ls.Candidate:
+    base = {
+        "memory_id": uuid4(),
+        "memory_type": "preference",
+        "version": 1,
+        "digest": "d1",
+        "chars": 100,
+        "p": p,
+        "reason": "preference",
+        "decision_id": uuid4(),
+    }
+    base.update(kw)
+    return ls.Candidate(**base)
+
+
+def _room(rows: int = 0, max_rows: int = 2, chars: int = 0, max_chars: int | None = None):
+    return ls.Room(rows, chars, max_rows, max_chars)
+
+
+@pytest.mark.parametrize(
+    ("p", "picker_on", "kw", "outcome"),
+    [
+        # The unsure band, picker on or off.
+        (0.4, True, {}, "ask"),
+        (0.79, True, {}, "ask"),
+        (0.6, False, {}, "ask"),
+        # Below the band: never asked.
+        (0.39, True, {}, "below_threshold"),
+        (0.39, False, {}, "below_threshold"),
+        # A likely row: picked while the picker is on, asked while it is off
+        # (nothing enters the lane without a yes).
+        (0.8, True, {}, "below_threshold"),
+        (0.95, False, {}, "ask"),
+        # A binding whose filter a yes would cross: not asked.
+        (0.6, True, {"filters": [frozenset({"fact"})]}, "binding_type_filter"),
+        # Ten open questions already.
+        (0.6, True, {"open_count": 10}, "questions_full"),
+        (0.6, True, {"open_count": 9}, "ask"),
+        # A yes would put the lane over a cap: not asked.
+        (0.6, True, {"room": _room(rows=2)}, "cap_rows"),
+        (0.6, True, {"room": _room(chars=950, max_chars=1000)}, "cap_chars"),
+    ],
+)
+def test_decide_question(p, picker_on, kw, outcome) -> None:
+    args = {"filters": [], "room": _room(), "open_count": 0}
+    args.update(kw)
+    assert ls.decide_question(_cand(p), picker_on=picker_on, **args) == outcome
+
+
+def test_question_value_prefers_used_and_unsure_rows() -> None:
+    # Most unsure (p 0.5) is worth the most; the floor keeps a sure row above 0.
+    assert ls.question_value(0.5, 0) == pytest.approx(1.0)
+    assert ls.question_value(0.9, 0) == pytest.approx(0.2)
+    assert ls.question_value(1.0, 0) == pytest.approx(0.2)
+    # Use multiplies it.
+    assert ls.question_value(0.6, 4) == pytest.approx(5 * 0.8)
+    assert ls.question_value(0.6, 4) > ls.question_value(0.5, 0)
+
+
+@pytest.mark.parametrize(
+    ("row", "ledger"),
+    [
+        # An open question whose text changed since: withdrawn (asked again
+        # only after it is judged again).
+        ({"state": "asked", "memory_type": "note", "memory_digest": "d2"}, ("withdrawn", None)),
+        # An open question that holds: nothing.
+        ({"state": "asked", "memory_type": "note", "expires_at": NOW + timedelta(days=1)}, None),
+        # A forgotten row's question: withdrawn (it can be neither delivered
+        # nor answered, and would hold a place among the open questions).
+        ({"state": "asked", "memory_type": "note", "memory_live": False}, ("withdrawn", None)),
+        # One whose row Sleep may no longer pick (pinned, a guardrail, hidden
+        # by a supersedes edge, validly marked): withdrawn too.
+        ({"state": "asked", "memory_type": "note", "pickable": False}, ("withdrawn", None)),
+        # One waiting for a re-embed (pending or processing: not pickable
+        # for that moment only): kept.
+        (
+            {"state": "asked", "memory_type": "note", "pickable": False, "reembedding": True},
+            None,
+        ),
+        # One whose embedding failed (not waiting for anything): withdrawn,
+        # as any other row Sleep may not pick.
+        (
+            {"state": "asked", "memory_type": "note", "pickable": False, "reembedding": False},
+            ("withdrawn", None),
+        ),
+    ],
+)
+def test_reconcile_open_questions(row, ledger) -> None:
+    r = _row(**{"pickable": True, **row})
+    plan = ls.plan_reconcile([r], lane_ready=True, filters=[], now=NOW)
+    assert plan.ledger.get(r.decision_id) == ledger
+    assert plan.evictions == []
+
+
+def test_reconcile_withdraws_a_question_a_binding_filter_crosses() -> None:
+    """A yes could not be recorded once a binding's type filter answers
+    differently for the row's type and for ``fact``: the question goes."""
+    r = _row(state="asked", memory_type="note", pickable=True)
+    plan = ls.plan_reconcile([r], lane_ready=True, filters=[frozenset({"note"})], now=NOW)
+    assert plan.ledger[r.decision_id] == ("withdrawn", None)
+    kept = ls.plan_reconcile([r], lane_ready=True, filters=[frozenset({"note", "fact"})], now=NOW)
+    assert r.decision_id not in kept.ledger

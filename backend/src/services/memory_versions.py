@@ -341,6 +341,7 @@ def record_sleep_retype(
     report_id: UUID | None = None,
     writer: str = REVISION_WRITER_SLEEP,
     actor_user_id: str = SLEEP_REVISION_ACTOR,
+    lane_revert: bool | None = None,
 ) -> None:
     """One ``updated`` revision for a retype Sleep's lane picker wrote (#3245).
 
@@ -353,12 +354,18 @@ def record_sleep_retype(
     Unlike ``record_revision`` it does not stamp the memory's last writer and
     writes no operation-history row: the retype is not an edit by anyone.
     Account erasure writes the same event with ``writer='erasure'`` and its
-    pseudonym as the actor.
+    pseudonym as the actor. ``lane_revert``: mark the revision as the
+    person's revert (:data:`PRIOR_LANE_REVERT_KEY`); by default every
+    ``api`` revision written here is one. A person's yes to a question given
+    in the web UI (``services.lane_questions``) is ``api`` and passes
+    ``False``: their own retype, like an edit.
     """
     prior: dict[str, Any] = {"type": prior_type}
     if report_id is not None:
         prior[PRIOR_SLEEP_REPORT_KEY] = str(report_id)
-    if writer == REVISION_WRITER_API:
+    if lane_revert is None:
+        lane_revert = writer == REVISION_WRITER_API
+    if lane_revert:
         # The person's revert (the only ``api`` writer here): marked so a
         # session rollback tells it from an edit (``lane_retype_revision``).
         prior[PRIOR_LANE_REVERT_KEY] = True
