@@ -1041,3 +1041,129 @@ async def test_rest_another_member_sees_and_answers_nothing(world: TurnWorld) ->
     assert r.status_code in (403, 404) or r.json()["count"] == 0
     assert owner
     assert (await _decision(world, mem)).state == "asked"
+
+
+# ------------------------------------------------------- the MCP tool, rollback
+
+
+async def _tool(world: TurnWorld, owner: str, args: dict[str, Any], *, own: bool = True):
+    import json
+    from unittest.mock import AsyncMock, patch
+
+    from mcp_server.tools.sleep import handle_lane_questions
+    from tests.integration.test_3245_lane_select_db import _credential
+
+    async with world.maker() as db:
+
+        async def _get_db():
+            yield db
+
+        with (
+            patch("db.base.get_db", new=_get_db),
+            patch("mcp_server.tools.sleep._log_tool_usage", new=AsyncMock()),
+            _vector_store(),
+            _credential(own),
+        ):
+            response = await handle_lane_questions(args, owner, None)
+    return json.loads(response[0].text)
+
+
+async def test_the_tool_lists_and_records_a_relayed_answer(world: TurnWorld) -> None:
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    listed = await _tool(world, owner, {"context_id": str(ctx)})
+    assert listed["status"] == "success" and listed["count"] == 1
+    assert listed["questions"][0]["memory_id"] == str(mem)
+    assert listed["context_id"] == str(ctx)
+
+    unconfirmed = await _tool(
+        world,
+        owner,
+        {"context_id": str(ctx), "answers": [{"memory_id": str(mem), "answer": "yes"}]},
+    )
+    assert unconfirmed["answered"] == [
+        {"memory_id": str(mem), "answer": "yes", "status": "unconfirmed"}
+    ]
+    assert "never answer for them" in unconfirmed["help"]
+    assert (await _decision(world, mem)).state == "asked"
+
+    recorded = await _tool(
+        world,
+        owner,
+        {
+            "context_id": str(ctx),
+            "answers": [{"memory_id": str(mem), "answer": "yes"}],
+            "confirmed_by_user": True,
+        },
+    )
+    assert recorded["answered"][0]["status"] == "recorded" and "help" not in recorded
+    decision = await _decision(world, mem)
+    assert (decision.state, decision.answered_via) == ("confirmed", "mcp")
+
+
+@pytest.mark.parametrize("answers", [None, [{"memory_id": "x", "answer": "no"}]])
+async def test_the_tool_refuses_a_credential_not_the_persons_own(world: TurnWorld, answers) -> None:
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    args: dict[str, Any] = {"context_id": str(ctx)}
+    if answers is not None:
+        args.update(answers=[{"memory_id": str(mem), "answer": "no"}], confirmed_by_user=True)
+    reply = await _tool(world, owner, args, own=False)
+    assert reply["status"] == "error" and reply["error"] == "permission_denied"
+    assert reply["reason"] == "own_credential_required"
+    assert (await _decision(world, mem)).state == "asked"
+
+
+async def test_the_tool_validates_its_answers(world: TurnWorld) -> None:
+    owner, _ws, ctx = await _setup(world)
+    for answers in ([], [{"memory_id": "nope", "answer": "yes"}], [{"answer": "maybe"}]):
+        reply = await _tool(world, owner, {"context_id": str(ctx), "answers": answers})
+        assert reply["error"] == "validation_error" and reply["argument"] == "answers"
+    reply = await _tool(world, owner, {"context_id": str(ctx), "confirmed_by_user": "yes"})
+    assert reply["argument"] == "confirmed_by_user"
+
+
+async def test_rollback_withdraws_the_runs_open_questions_and_keeps_answers(
+    world: TurnWorld,
+) -> None:
+    """``lane_ask`` is undone: an open question the run asked becomes
+    ``withdrawn`` (not asked again until its text changes); an answered one
+    stands with the retype its yes made; one a later run asked is not this
+    run's."""
+    from tests.integration.test_3245_lane_select_db import _rollback
+
+    owner, ws, ctx = await _setup(world)
+    open_one = await _row(world, ctx, "The user may be vegetarian")
+    answered = await _row(world, ctx, "The user may cycle")
+    judge = FakeJudge({"The user may be vegetarian": 0.6, "The user may cycle": 0.6})
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, judge)
+    assert {a.action_type for a in await _actions(world, report.id)} == {"lane_ask"}
+    with _vector_store():
+        items = await _answer(world, owner, ctx, [(answered, "yes")])
+    assert items[0]["status"] == "recorded"
+
+    result = await _rollback(world, owner, report.id)
+    summary = result["rollback_summary"]
+    assert summary["lane_questions_withdrawn"] == 1 and summary["lane_answers_kept"] == 1
+    assert summary["errors"] == []
+    assert (await _decision(world, open_one)).state == "withdrawn"
+    assert (await _decision(world, answered)).state == "confirmed"
+    assert (await _types(world, [answered]))[answered][0] == "fact"
+    # Not asked again while the text is the same.
+    with _vector_store():
+        report2 = await _run(world, owner, ws, ctx, FakeJudge({}))
+    assert await _actions(world, report2.id) == []
+    assert (await _decision(world, open_one)).state == "withdrawn"
+
+
+async def test_another_credential_cannot_roll_back_a_run_that_asked(world: TurnWorld) -> None:
+    from tests.integration.test_3245_lane_select_db import _rollback
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _row(world, ctx, "The user may be vegetarian")
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({"The user may be vegetarian": 0.6}))
+    result = await _rollback(world, owner, report.id, own=False)
+    assert result["error"] == "permission_denied"
+    assert (await _decision(world, mem)).state == "asked"

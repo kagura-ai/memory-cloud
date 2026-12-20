@@ -2,7 +2,7 @@
 
 See [MCP Client Setup](mcp-clients.md) for connecting a client, and [Core Concepts](concepts.md) for the memory model behind these tools.
 
-74 tools across 14 categories. Workspace roles: **Owner** > Admin > Member > **Viewer** (read-only). Context roles: **Owner** > Editor > Viewer. Private contexts are visible only to the creator. Members may be restricted to specific contexts via allowlist.
+75 tools across 14 categories. Workspace roles: **Owner** > Admin > Member > **Viewer** (read-only). Context roles: **Owner** > Editor > Viewer. Private contexts are visible only to the creator. Members may be restricted to specific contexts via allowlist.
 
 ## Tool Profiles
 
@@ -11,7 +11,7 @@ See [MCP Client Setup](mcp-clients.md) for connecting a client, and [Core Concep
 | Endpoint URL | `tools/list` returns | Approx. size |
 |--------------|----------------------|--------------|
 | `/mcp` (or `?profile=core`) | The 22 core tools — the default: `remember`, `remember_batch`, `update_memory`, `recall`, `reference`, `recall_upcoming`, `load_pinned`, `forget`, `restore_memory`, `create_edge`, `get_context_info`, `list_contexts`, `list_tags`, `create_context`, `update_context`, `delete_context`, `feedback`, `guide`, `describe_tools`, `list`, `changes_since`, `bootstrap` | ≈ 43k chars |
-| `/mcp?profile=full` | All 74 tools | ≈ 110k chars (about 2.7× the default) |
+| `/mcp?profile=full` | All 75 tools | ≈ 110k chars (about 2.7× the default) |
 | `/mcp?profile=google` | The core tools without `describe_tools` and `guide`, with prose that names no other tool and a read-only `recall` — for Google's connected apps ([below](#the-google-profile)) | ≈ 36k chars |
 | `/mcp?profile=microsoft` | The same list as `profile=google` (an alias) — for Microsoft 365 Copilot ([below](#the-google-profile)) | ≈ 36k chars |
 | `/mcp?profile=write` | The four write tools: `remember`, `remember_batch`, `update_memory`, `forget` — for an agent that only saves memories ([below](#an-agent-that-only-writes)) | ≈ 12k chars |
@@ -99,7 +99,7 @@ Every definition in `tools/list` carries a human-readable `title` and the standa
 
 | Class | Tools |
 |-------|-------|
-| Destructive, safe to repeat | `create_edge`, `update_edge`, `delete_edge`, `update_context`, `delete_context`, `update_search_config`, `rollback_sleep_run`, `delete_file`, `update_agent`, `delete_agent`, `update_agent_binding`, `unbind_agent_context`, `secret_revoke_grant` |
+| Destructive, safe to repeat | `create_edge`, `update_edge`, `delete_edge`, `update_context`, `delete_context`, `update_search_config`, `rollback_sleep_run`, `lane_questions`, `delete_file`, `update_agent`, `delete_agent`, `update_agent_binding`, `unbind_agent_context`, `secret_revoke_grant` |
 | Destructive, not idempotent | `recall`, `get_agent_bootstrap` (learning writes, below), `update_memory` (`external_id` mode replaces the memory each call), `forget` (`query` mode deletes the next top-k), `merge_contexts`, `ingest_events`, `set_state` (`ttl_seconds` restarts the expiry each call), `secret_put`, `rollback_session` (each call continues an unfinished rollback) |
 | Additive writes | `remember`, `remember_batch`, `feedback`, `record_measurement`, `create_context`, `setup_resource`, `setup_connector`, `analyze_context`, `init_file_upload`, `complete_file_upload` (idempotent), `restore_memory` (idempotent), `register_agent`, `bind_agent_context`, `secret_register_pubkey` |
 | Read-only | The other 38 tools |

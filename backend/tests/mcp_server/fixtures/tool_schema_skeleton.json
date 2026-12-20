@@ -1155,6 +1155,47 @@
     }
   },
   {
+    "name": "lane_questions",
+    "inputSchema": {
+      "type": "object",
+      "required": [],
+      "properties": {
+        "context_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "answers": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "required": [
+              "memory_id",
+              "answer"
+            ],
+            "properties": {
+              "memory_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "answer": {
+                "type": "string",
+                "enum": [
+                  "yes",
+                  "no"
+                ]
+              }
+            }
+          }
+        },
+        "confirmed_by_user": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "rollback_session",
     "inputSchema": {
       "type": "object",

@@ -132,6 +132,7 @@ def test_the_scan_sees_the_known_writers() -> None:
         "undo_merge",
         "lane_pick",
         "lane_evict",
+        "lane_ask",
         "bundle_write",
         "bundle_drop",
     } <= written
@@ -140,6 +141,13 @@ def test_the_scan_sees_the_known_writers() -> None:
 def test_the_exempt_set_is_not_also_undone() -> None:
     assert NOT_UNDONE_ACTION_TYPES == {"purge", "undo_merge", "lane_evict", "bundle_drop"}
     assert not NOT_UNDONE_ACTION_TYPES & set(_UNDO_HANDLERS)
+
+
+def test_a_question_is_undone_and_an_eviction_is_not() -> None:
+    """#3245: ``lane_ask`` is undone (an open question the run asked is
+    withdrawn, an answered one stands); ``lane_evict`` is left in place."""
+    assert "lane_ask" in _UNDO_HANDLERS
+    assert "lane_evict" in NOT_UNDONE_ACTION_TYPES
 
 
 def test_an_unresolvable_expression_fails(tmp_path, monkeypatch) -> None:

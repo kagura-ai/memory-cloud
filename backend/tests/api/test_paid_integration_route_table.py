@@ -210,6 +210,7 @@ PAID_INTEGRATION_MCP_TOOLS: dict[str, str] = {
     "guide": NONE,
     "ingest_events": NONE,
     "init_file_upload": NONE,
+    "lane_questions": NONE,
     "list": NONE,
     "list_agent_bindings": NONE,
     "list_agents": NONE,

@@ -5740,6 +5740,10 @@
       "title": "自動整理を取り消す",
       "description": "完了したSleepの処理を元に戻します。"
     },
+    "lane_questions": {
+      "title": "Sleepからの質問",
+      "description": "あなたの記憶についてのSleepの質問を一覧し、回答を記録します。"
+    },
     "rollback_session": {
       "title": "セッションの変更を戻す",
       "description": "指定したセッションや期間の変更を確認して戻します。"
