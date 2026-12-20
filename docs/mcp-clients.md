@@ -306,7 +306,7 @@ A deployment registered in Google's connected apps program lists its app's redir
 
 ## Microsoft 365 Copilot
 
-Microsoft 365 Copilot connects through a static confidential OAuth client (its DCR needs a client secret, which this server's DCR does not issue): an operator account creates the client with the redirect URI `https://teams.microsoft.com/api/platform/v1.0/oAuthRedirect`, registers it in the Teams developer portal, and the plugin uses `https://example.com/mcp?profile=microsoft`. Users of any workspace sign in through that one client; their refresh tokens rotate like every other client's. Step by step, with the tools Copilot asks to confirm and the validation targets: [Microsoft 365 Copilot](microsoft-365-copilot.md).
+Microsoft 365 Copilot connects through a static confidential OAuth client (its DCR needs a client secret, which this server's DCR does not issue): the operator defines it in the deployment's `OAUTH_DEPLOYMENT_CLIENTS` setting with Microsoft's redirect URI (it belongs to no user and no workspace), registers it in the Teams developer portal, and the plugin uses `https://example.com/mcp?profile=microsoft`. Users of any workspace sign in through that one client; their refresh tokens rotate like every other client's. Step by step, with the tools Copilot asks to confirm and the validation targets: [Microsoft 365 Copilot](microsoft-365-copilot.md).
 
 ## Gemini CLI
 

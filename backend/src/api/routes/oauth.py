@@ -70,6 +70,7 @@ from starlette.requests import ClientDisconnect
 
 from auth.consent_csrf import consent_csrf_token, consent_csrf_valid
 from auth.dependencies import SessionUser, require_admin
+from auth.deployment_clients import deployment_check
 from auth.google_connected_apps import (
     GOOGLE_CONNECTED_APPS_PROVIDER,
     is_google_connected_apps_redirect_uri,
@@ -202,6 +203,9 @@ async def preload_form(request: Request) -> Request:
 logger = get_logger(__name__)
 
 router = APIRouter(prefix="/oauth", tags=["oauth2-server"])
+
+# RFC 8628 §3.4 grant type of the device code at the token endpoint.
+_DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 
 # Per-IP rate limit for /device/audit-unauth (#779). Generous because legitimate
 # users routinely land on /device unauthenticated; the cap is to bound log spam
@@ -1315,8 +1319,10 @@ async def get_oauth2_client(
                 )
 
             # SECURITY: Check owner (Issue #93-3)
+            # An ownerless client (DCR, the built-in CLI client, a
+            # deployment-defined client, #3262) has no owner to match.
             current_user_id = get_current_user_id(request)
-            if client.owner_id != current_user_id:
+            if client.owner_id is None or client.owner_id != current_user_id:
                 raise AuthorizationError(message="You are not allowed to access this client")
 
             # Decrypt secret if visible + owner
@@ -1512,7 +1518,7 @@ async def hide_oauth2_client_secret(
 
             # SECURITY: Check owner
             current_user_id = get_current_user_id(request)
-            if client.owner_id != current_user_id:
+            if client.owner_id is None or client.owner_id != current_user_id:
                 raise AuthorizationError(message="Only owner can hide OAuth2 client secret")
 
             # Hide secret
@@ -1593,7 +1599,7 @@ async def regenerate_oauth2_client_secret(
 
             # SECURITY: Check owner (Issue #93-3)
             current_user_id = get_current_user_id(request)
-            if client.owner_id != current_user_id:
+            if client.owner_id is None or client.owner_id != current_user_id:
                 raise AuthorizationError(
                     message="You are not allowed to regenerate this client's secret"
                 )
@@ -2915,7 +2921,7 @@ _LOGGED_GRANT_TYPES = frozenset(
         "authorization_code",
         "refresh_token",
         "client_credentials",
-        "urn:ietf:params:oauth:grant-type:device_code",
+        _DEVICE_CODE_GRANT_TYPE,
     }
 )
 
@@ -3352,8 +3358,10 @@ async def device_authorize(request: Request) -> DeviceAuthorizationResponse | JS
     refused body still counts. A missing or unsupported Content-Type, a
     malformed body or a missing ``client_id`` returns 400 ``invalid_request``,
     an oversized body returns 413 ``invalid_request``, an unknown ``client_id``
-    returns 400 ``invalid_client``, an admin-managed client registered without a
-    memory scope returns 400 ``invalid_scope`` and a failure to store the grant
+    returns 400 ``invalid_client``, a deployment-defined client (#3262, whose
+    grant types exclude the device grant) returns 400 ``unauthorized_client``,
+    an admin-managed client registered without a memory scope returns 400
+    ``invalid_scope`` and a failure to store the grant
     returns 500 ``server_error``, all in the RFC 6749 §5.2 error shape.
 
     The granted scope follows ``granted_scope`` (#1686), as at ``/authorize``.
@@ -3393,6 +3401,16 @@ async def device_authorize(request: Request) -> DeviceAuthorizationResponse | JS
                 # unknown client ``invalid_client``.
                 return rfc6749_error_response(
                     error="invalid_client", description="Unknown client_id"
+                )
+            # #3262: a deployment-defined client's grant types are the code
+            # and refresh grants only (a removed one has none), so it gets no
+            # user code. Other clients are not checked here, as before.
+            if deployment_check(client).governed and not client.check_grant_type(
+                _DEVICE_CODE_GRANT_TYPE
+            ):
+                return rfc6749_error_response(
+                    error="unauthorized_client",
+                    description="This client may not use the device authorization grant.",
                 )
 
             # The /authorize rule (#1686): requested ∩ registered ∩ defined, or the
@@ -3826,7 +3844,7 @@ def _authenticate_endpoint_client(
     client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
     if client is None:
         return _invalid_client_response("Client authentication failed.")
-    if client.token_endpoint_auth_method == "none":  # noqa: S105 — not a credential
+    if client.is_public_client():
         if not allow_public:
             return _invalid_client_response(
                 "This endpoint requires a confidential client's credentials."

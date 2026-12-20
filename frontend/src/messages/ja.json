@@ -2195,7 +2195,13 @@
     "defaultContext": "デフォルトコンテキスト",
     "defaultContextFor": "{name} のデフォルトコンテキスト",
     "saved": "デフォルトコンテキストを保存しました",
-    "cleared": "デフォルトコンテキストを解除しました"
+    "cleared": "デフォルトコンテキストを解除しました",
+    "disconnect": "接続を解除",
+    "disconnectFor": "{name} の接続を解除",
+    "disconnectTitle": "このアプリの接続を解除しますか？",
+    "disconnectDescription": "{name} はあなたのアカウントにアクセスできなくなります。あなたに発行されたトークンはすぐに無効になります。再び使うには、もう一度接続してサインインしてください。このアプリの他のユーザーには影響しません。",
+    "disconnectConfirm": "接続を解除",
+    "disconnected": "{name} の接続を解除しました"
   },
   "defaultContext": {
     "none": "デフォルトコンテキストなし",
