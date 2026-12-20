@@ -2757,7 +2757,9 @@ The keys:
   secret and its digest with
   `python3 -c 'import hashlib,secrets; s=secrets.token_urlsafe(32); print(s); print(hashlib.sha256(s.encode()).hexdigest())'`
   (first line: the secret, for the client; second line: the digest, for this
-  setting).
+  setting). Use a generated value like this one (32 random bytes): the server
+  sees only the unsalted digest, so a chosen word or passphrase can be guessed
+  from it.
 - `scope`: space-separated scopes from `openid memory:read memory:write
   memory:admin memory:delete offline_access` with at least one `memory:`
   scope. Default `openid memory:read memory:write memory:delete
@@ -2798,7 +2800,14 @@ that run is written; so does a database error during this step.
   give the client its new secret. Nothing is written to the database.
 - **Changing name, redirect URIs, method or scope.** Edit the entry and
   restart; the stored row is updated, and users who consent afterwards get the
-  new-authorization email once.
+  new-authorization email once. A narrower `scope` applies to every token
+  issued afterwards: a code exchange or a refresh keeps only the scopes of the
+  user's grant that the entry still lists, a refresh that asks for any other
+  scope gets `invalid_scope`, and a grant left with no `memory:` scope gets
+  `invalid_grant` until the user connects again. Access tokens issued before
+  the restart keep their scope until they expire (`3600` s). A wider `scope`
+  does not widen existing grants: a user gets the added scopes by connecting
+  again.
 - **Removing a client.** Delete its entry and restart. Sign-ins, code
   exchanges, refreshes, revocation and introspection through it stop at once;
   access tokens already issued run out within their hour (`3600` s). The
