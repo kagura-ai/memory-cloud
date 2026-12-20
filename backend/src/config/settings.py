@@ -23,6 +23,7 @@ from config.google_connected_apps import (
 from config.google_connected_apps import (
     parse_verification_tokens as parse_google_connected_apps_verification_tokens,
 )
+from config.oauth_deployment_clients import DeploymentClient, parse_deployment_clients
 from config.retention import (
     AUDIT_LOG_MIN_RETENTION_DAYS,
     AUDIT_TRAIL_MAX_RETENTION_DAYS,
@@ -379,6 +380,34 @@ class Settings(BaseSettings):
         return parse_google_connected_apps_verification_tokens(
             self.google_connected_apps_verification_tokens
         )
+
+    # #3262: OAuth clients defined by the deployment, owned by no user and no
+    # workspace (config/oauth_deployment_clients.py). JSON array; empty (the
+    # default) defines none and adds no work anywhere. A malformed value
+    # refuses startup; the error names entry and key, never a value.
+    oauth_deployment_clients: str = Field(
+        default="",
+        description=(
+            "JSON array of deployment-defined OAuth clients (#3262), each "
+            '{"client_id", "client_name", "redirect_uris", "client_secret_sha256"'
+            '[, "token_endpoint_auth_method"][, "scope"]}. Static confidential '
+            "clients owned by no user or workspace: exact https redirect URIs, "
+            "client_secret_post (default) or client_secret_basic, and the SHA-256 "
+            "hex digest of the secret (never the secret). Empty defines none."
+        ),
+    )
+
+    @field_validator("oauth_deployment_clients")
+    @classmethod
+    def _validate_oauth_deployment_clients(cls, value: str) -> str:
+        """Refuse a malformed or half-defined client at startup."""
+        parse_deployment_clients(value)
+        return value
+
+    @property
+    def oauth_deployment_client_list(self) -> tuple[DeploymentClient, ...]:
+        """Parsed ``oauth_deployment_clients`` (cached per raw value)."""
+        return parse_deployment_clients(self.oauth_deployment_clients)
 
     oauth_device_code_retention_seconds: int = Field(
         default=3600,
