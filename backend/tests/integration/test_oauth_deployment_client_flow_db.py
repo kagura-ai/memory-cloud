@@ -676,6 +676,81 @@ async def test_a_rotation_and_a_removal_in_the_settings(world, sync_factory, tes
         assert back.status_code == 200, back.text
 
 
+async def test_a_narrowed_scope_applies_to_codes_and_refreshes(
+    world, sync_factory, test_db, monkeypatch
+):
+    """The entry's scope caps every token issued after the restart.
+
+    A refresh keeps only the scopes the entry still lists, a requested scope
+    outside it is refused, and a grant with no memory scope left must be
+    authorized again. A code issued before the change is exchanged under the
+    new scope too.
+    """
+    every = "memory:read memory:write memory:delete"
+    client = await _deployment_client(world, monkeypatch, "client_secret_post")
+    _configure(monkeypatch, client, scope=every)
+    await sync_deployment_clients_at_startup(world.factory)
+
+    def _introspected(browser: _Browser, access_token: str) -> dict:
+        response = browser.post(
+            "/api/v1/oauth/introspect",
+            data={"token": access_token, "client_id": client.id, "client_secret": client.secret},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    with _Browser(world.a, sync_factory, monkeypatch, []) as browser:
+        verifier = secrets.token_urlsafe(48)
+        code = await asyncio.to_thread(_code, browser, client, verifier, scope=every)
+        exchanged = await asyncio.to_thread(_token, browser, client, _exchange_form(code, verifier))
+        assert exchanged.status_code == 200, exchanged.text
+        tokens = exchanged.json()
+        assert tokens["scope"] == every
+        pending_verifier = secrets.token_urlsafe(48)
+        pending = await asyncio.to_thread(_code, browser, client, pending_verifier, scope=every)
+
+        # The operator makes the client read-only and restarts.
+        _configure(monkeypatch, client, scope="memory:read")
+        await sync_deployment_clients_at_startup(world.factory)
+
+        late = await asyncio.to_thread(
+            _token, browser, client, _exchange_form(pending, pending_verifier)
+        )
+        assert late.status_code == 200, late.text
+        assert late.json()["scope"] == "memory:read"
+
+        refreshed = await asyncio.to_thread(_refresh, browser, client, tokens["refresh_token"])
+        assert refreshed.status_code == 200, refreshed.text
+        narrowed = refreshed.json()
+        assert narrowed["scope"] == "memory:read"
+        seen = await asyncio.to_thread(_introspected, browser, narrowed["access_token"])
+        assert seen["active"] is True
+        assert seen["scope"] == "memory:read"
+
+        # A scope the entry no longer lists cannot be asked back.
+        wider = await asyncio.to_thread(
+            _token,
+            browser,
+            client,
+            {
+                "grant_type": "refresh_token",
+                "refresh_token": narrowed["refresh_token"],
+                "scope": "memory:write memory:delete",
+            },
+        )
+        assert wider.status_code == 400, wider.text
+        assert wider.json()["error"] == "invalid_scope"
+
+        # No memory scope of the grant left: the user authorizes again.
+        _configure(monkeypatch, client, scope="memory:write")
+        await sync_deployment_clients_at_startup(world.factory)
+        stale = await asyncio.to_thread(_refresh, browser, client, narrowed["refresh_token"])
+        assert stale.status_code == 400, stale.text
+        assert stale.json()["error"] == "invalid_grant"
+        again = await asyncio.to_thread(_connect, browser, client)
+        assert again["scope"] == "memory:write"
+
+
 ACTING_ADMIN = "dep-client-admin"
 
 

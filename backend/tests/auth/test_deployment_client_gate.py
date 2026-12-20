@@ -14,12 +14,14 @@ import secrets
 import uuid
 
 import pytest
+from authlib.oauth2.rfc6749.errors import InvalidGrantError, InvalidScopeError
 
 from auth.deployment_clients import (
     DEPLOYMENT_PROVIDER,
     DEPLOYMENT_SECRET_PLACEHOLDER,
     deployment_check,
 )
+from auth.oauth2_server import deployment_scope_cap
 from auth.oauth_scope import client_registered_scope
 from config.settings import get_settings
 from models.auth import OAuth2Client
@@ -188,6 +190,28 @@ def test_the_scope_comes_from_the_settings(monkeypatch):
     assert client_registered_scope(row) == "memory:read offline_access"
     # Today's rule: no grantable memory scope requested -> the registered one.
     assert row.get_allowed_scope("memory:write memory:admin") == "memory:read offline_access"
+
+
+def test_a_token_from_a_grant_keeps_only_the_entry_scope(monkeypatch):
+    """A code exchange or refresh after the entry narrowed keeps what is left."""
+    _configure(monkeypatch, _entry(scope="openid memory:read"))
+    row = _row()
+    grant = "openid memory:read memory:write memory:delete offline_access"
+    assert deployment_scope_cap(row, grant, requested=False) == "openid memory:read"
+    assert deployment_scope_cap(row, "memory:read", requested=True) == "memory:read"
+    with pytest.raises(InvalidScopeError):
+        deployment_scope_cap(row, "memory:write memory:delete", requested=True)
+    with pytest.raises(InvalidGrantError):
+        deployment_scope_cap(row, "openid memory:write offline_access", requested=False)
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_an_ordinary_client_token_scope_is_not_capped(monkeypatch, configured):
+    if configured:
+        _configure(monkeypatch, _entry(scope="memory:read"))
+    row = _ordinary()
+    assert deployment_scope_cap(row, "memory:read memory:write", requested=False) is None
+    assert deployment_scope_cap(row, "memory:write", requested=True) is None
 
 
 # ------------------------------------------------------------- refused rows
