@@ -22,8 +22,9 @@ size, a known ``record_type``, only the kind's fields plus ``record_type`` and
 reads no installation's stored schema: a kind's fields are the union over
 every registered schema version (``registered_kinds``). Any other row, and a
 product, FAQ or page row whose label is empty, keeps its stored values. Every
-value shown comes from the row's own ``content``, which ``reference`` already
-returns for that row.
+value shown comes from the row's own ``content``, which ``reference`` returns
+for that row (a feed installation's schema classifies every record field as
+public; ``reference`` returns a row's public fields only).
 
 ``feed_content_column`` is the SQL twin of the row gate for statements that do
 not load the row; its value goes through ``parse_feed_record`` as well.

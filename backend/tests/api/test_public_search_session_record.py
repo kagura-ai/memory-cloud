@@ -130,6 +130,7 @@ class _Rig:
             patch.object(route, "ensure_not_capacity_locked", self.capacity),
             patch.object(route, "SearchService", self.search),
             patch.object(route, "log_usage", self.log_usage),
+            patch.object(route, "get_latest_schema", AsyncMock(return_value=None)),
             TestClient(app) as client,
         ):
             if cookie:
@@ -202,9 +203,11 @@ def test_a_resource_point_hit_answers_the_row_memory_id() -> None:
     """#2953: the point id of a resource document is not the row's id.
 
     #3035: the row is answered once, at its first position, when the
-    read of the returned rows finds it live in the context.
+    read of the returned rows finds it live in the context's published
+    resource.
     """
     rig = _Rig(None)
+    rig.context.resource_id = "catalog"
     point_id, row_id = str(uuid4()), str(uuid4())
     rig.search.return_value.hybrid_search = AsyncMock(
         return_value=[
@@ -212,7 +215,18 @@ def test_a_resource_point_hit_answers_the_row_memory_id() -> None:
             {"id": row_id, "score": 0.5, "payload": {"summary": "written memory"}},
         ]
     )
-    rig.filter_rows.append(SimpleNamespace(id=UUID(row_id), resource_doc_id="doc-1"))
+    rig.filter_rows.append(
+        SimpleNamespace(
+            id=UUID(row_id),
+            resource_doc_id="doc-1",
+            resource_id="catalog",
+            resource_version=1,
+            summary="[catalog] doc-1 v1",
+            type="resource_data",
+            tags=[],
+            updated_at=None,
+        )
+    )
     response = rig.post(cookie=False)
     assert response.status_code == 200, response.text
     ids = [r["memory_id"] for r in response.json()["results"]]

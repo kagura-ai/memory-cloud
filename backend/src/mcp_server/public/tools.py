@@ -17,6 +17,7 @@ predicate drops are dropped.
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
@@ -56,8 +57,10 @@ from mcp_server.tools._helpers import _dumps, _error_response
 from mcp_server.tools.memory import _reference_page, _ReferenceOffsetError
 from models.llm_call_log import LLMCallLog
 from models.memory import Memory, NeuralMemoryEdge
+from models.resource import ResourceSchema
 from models.schemas import SUMMARY_MAX_LENGTH
 from services.guardrail_digest import cut_summary
+from services.resource_indexer import public_field_names
 from utils.datetime import to_utc_iso
 from utils.hybrid_weights import REQUEST_WEIGHTS_FUSION, validate_hybrid_weights
 from utils.logger import get_logger
@@ -244,6 +247,46 @@ def _project(memory: Memory, score: float | None = None) -> dict[str, Any]:
     return item
 
 
+def _public_document(content: str | None, field_definitions: list[dict[str, Any]] | None) -> str:
+    """The document a row holds, reduced to the fields published under ``field_definitions``.
+
+    A resource row's ``content`` is the document as it was ingested, every
+    field of it. Only the fields the resource's latest schema classifies as
+    public (``public_field_names``, the rule the indexer projects with) are
+    kept, in the document's order, as a JSON object. A row whose content is
+    not a JSON object, or a resource without a schema, has no public content
+    (``""``).
+    """
+    if not content or not field_definitions:
+        return ""
+    try:
+        document = json.loads(content)
+    except (ValueError, RecursionError):
+        return ""
+    if not isinstance(document, dict):
+        return ""
+    public = public_field_names(field_definitions)
+    return json.dumps(
+        {name: value for name, value in document.items() if name in public},
+        ensure_ascii=False,
+    )
+
+
+async def _latest_field_definitions(
+    db: AsyncSession, endpoint: ServingEndpoint
+) -> list[dict[str, Any]] | None:
+    """The field definitions of the published resource's latest schema, if it has one."""
+    definitions = (
+        await db.execute(
+            select(ResourceSchema.field_definitions)
+            .where(ResourceSchema.resource_pk == endpoint.resource_pk)
+            .order_by(ResourceSchema.schema_version.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return definitions if isinstance(definitions, list) else None
+
+
 def _not_found(memory_id: UUID) -> list[TextContent]:
     return _error_response(
         "memory_not_found",
@@ -361,7 +404,12 @@ async def public_recall(endpoint: ServingEndpoint, args: dict[str, Any]) -> Publ
 
 
 async def public_reference(endpoint: ServingEndpoint, args: dict[str, Any]) -> PublicToolResult:
-    """Read one public entry, paging its content."""
+    """Read one public entry, paging its public content.
+
+    ``content`` is the document's public fields under the resource's latest
+    schema (``_public_document``), never the stored row content as such;
+    ``content_offset`` counts in that text.
+    """
     memory_id = _memory_id_arg(args)
     offset = args.get("content_offset")
     if offset is None:
@@ -374,14 +422,13 @@ async def public_reference(endpoint: ServingEndpoint, args: dict[str, Any]) -> P
         memory = (
             await db.execute(select(Memory).where(Memory.id == memory_id, public_rows(endpoint)))
         ).scalar_one_or_none()
-    if memory is None:
-        return PublicToolResult(_not_found(memory_id), "invalid_request", result_count=0)
+        if memory is None:
+            return PublicToolResult(_not_found(memory_id), "invalid_request", result_count=0)
+        content = _public_document(memory.content, await _latest_field_definitions(db, endpoint))
     head = _project(memory)
     remaining = max_chars - len(_dumps({"status": "success", "memory": head}))
     try:
-        page = _reference_page(
-            "content", memory.content or "", offset, remaining, progress=offset > 0
-        )
+        page = _reference_page("content", content, offset, remaining, progress=offset > 0)
     except _ReferenceOffsetError as exc:
         return PublicToolResult(exc.to_response(), "invalid_request", result_count=0)
     return PublicToolResult(

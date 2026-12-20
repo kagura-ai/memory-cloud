@@ -34,6 +34,8 @@ from mcp_server.public.publication import load_serving_endpoint
 from models.memory import Memory, NeuralMemoryEdge
 from models.public_mcp import PublicMcpEndpoint
 from models.public_mcp_usage import PublicMcpDocKey
+from models.resource import ResourceSchema
+from models.sync_feed_schemas import SCHEMA_V2
 from services import observability_documents
 from services.observability_documents import resolve_doc_keys, resolve_public_documents
 from services.observability_scope import ScopedResource
@@ -190,6 +192,15 @@ async def published(world: World) -> dict[str, Any]:
     ids: dict[str, UUID] = {}
     now = utcnow()
     async with w.factory() as s:
+        # The feed installation's stored schema: every record field public.
+        s.add(
+            ResourceSchema(
+                resource_pk=w.resource_pk["a1"],
+                resource_id=w.slugs["a1"],
+                schema_version=1,
+                field_definitions=SCHEMA_V2.stored_definitions(),
+            )
+        )
         rows = {name: _row(w, name, *spec[:3]) for name, spec in ROWS.items()}
         # One document with two rows: the newer one is what recall shows.
         rows["twin_old"] = _row(
@@ -323,6 +334,38 @@ async def test_reference_and_explore_on_real_rows(published, monkeypatch) -> Non
         ("doc-plain", LABEL),
         ("doc-edited", LABEL),
     ]
+
+
+async def test_reference_content_follows_the_latest_schema(published, monkeypatch) -> None:
+    """``reference`` pages only the fields the resource's latest schema classifies as public."""
+    w: World = published["world"]
+    ids: dict[str, UUID] = published["ids"]
+    narrowed = [
+        {**definition, "classification": "internal"}
+        if definition["name"] == "answer"
+        else definition
+        for definition in SCHEMA_V2.stored_definitions()
+    ]
+    async with w.factory() as s:
+        s.add(
+            ResourceSchema(
+                resource_pk=w.resource_pk["a1"],
+                resource_id=w.slugs["a1"],
+                schema_version=2,
+                field_definitions=narrowed,
+            )
+        )
+        await s.commit()
+        endpoint = await load_serving_endpoint(s, published["public_id"])
+    assert endpoint is not None
+    async with _sessions(w, monkeypatch):
+        ref = await tools.public_reference(endpoint, {"memory_id": str(ids["faq"])})
+        plain = await tools.public_reference(endpoint, {"memory_id": str(ids["plain"])})
+    memory = json.loads(ref.content[0].text)["memory"]
+    assert json.loads(memory["content"]) == {k: v for k, v in FAQ.items() if k != "answer"}
+    assert FAQ["answer"] not in ref.content[0].text
+    # A row whose content is not a JSON document has no public content.
+    assert json.loads(plain.content[0].text)["memory"]["content"] == ""
 
 
 async def test_a_review_is_marked_on_reference_and_explore_with_or_without_a_label(

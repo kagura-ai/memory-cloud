@@ -33,6 +33,7 @@ from fastapi import HTTPException
 from api.routes import public_search as route
 from api.routes.public_search import PublicSearchRequest, public_search
 from models.auth import Context, Workspace
+from models.sync_feed_schemas import SCHEMA_V2
 from utils.exceptions import APIKeyError, AuthorizationError, NotFoundException
 
 OWNER_ID = "owner-user"
@@ -108,7 +109,8 @@ class _Rig:
     """The route with every gate and service patched; only the db is real-ish."""
 
     def __init__(self, *, plan: str = "pro", context: Any = None) -> None:
-        self.context = context if context is not None else _context()
+        # A context that publishes a resource: only its documents are served.
+        self.context = context if context is not None else _context(resource_id="catalog")
         self.workspace = Workspace(
             id=self.context.workspace_id, name="w", plan_name=plan, owner_user_id=OWNER_ID
         )
@@ -120,6 +122,9 @@ class _Rig:
         self.attribution = AsyncMock(return_value=None)
         self.bound_bucket = AsyncMock()
         self.anon_bucket = AsyncMock(return_value=True)
+        # The resource's latest schema; ``None``: the resource has none.
+        self.schema: Any = None
+        self.schema_lookup = AsyncMock(side_effect=lambda *_a, **_k: self.schema)
 
     async def _search(self, **_kwargs: Any) -> list[dict[str, Any]]:
         self.db.calls.append("search")
@@ -150,6 +155,7 @@ class _Rig:
             patch.object(route, "ensure_slot_active", AsyncMock()),
             patch.object(route, "SearchService", self.search),
             patch.object(route, "log_usage", self.log_usage),
+            patch.object(route, "get_latest_schema", self.schema_lookup),
         ):
             return await public_search(
                 context_id=self.context.id,
@@ -276,10 +282,23 @@ def _hit(memory_id: str, *, point_id: str | None = None, score: float = 0.5) -> 
     return {"id": point_id or memory_id, "score": score, "payload": payload}
 
 
-def _row(memory_id: str, doc_id: str | None = None) -> SimpleNamespace:
+def _row(memory_id: str, doc_id: str | None = None, **overrides: Any) -> SimpleNamespace:
+    """A row the read returns: one of the published resource's documents."""
+    from datetime import datetime
     from uuid import UUID
 
-    return SimpleNamespace(id=UUID(memory_id), resource_doc_id=doc_id)
+    fields: dict[str, Any] = {
+        "id": UUID(memory_id),
+        "resource_doc_id": doc_id,
+        "resource_id": "catalog",
+        "resource_version": 1,
+        "summary": f"[catalog] {doc_id} v1",
+        "type": "resource_data",
+        "tags": [],
+        "updated_at": datetime(2026, 11, 2),
+    }
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
 
 
 def _ids(response: Any) -> list[str]:
@@ -336,12 +355,26 @@ async def test_rows_the_read_does_not_return_are_dropped(bound: bool) -> None:
     assert _event(logs, "public_search_completed")["result_count"] == 1
 
 
-def _indexed_record(memory_id: str, record: dict[str, str]) -> dict[str, Any]:
-    """A hit on the point the resource indexer writes for one version-2 feed record."""
+def _schema(definitions: list[dict[str, Any]], version: int = 1) -> SimpleNamespace:
+    """A resource schema row: its field definitions and version."""
+    return SimpleNamespace(field_definitions=definitions, schema_version=version)
+
+
+def _indexed_record(
+    memory_id: str,
+    record: dict[str, Any],
+    definitions: list[dict[str, Any]] | None = None,
+    **row_metadata: Any,
+) -> dict[str, Any]:
+    """A hit on the point the resource indexer writes for one record.
+
+    ``definitions`` is the schema the point was indexed with (default: the
+    version-2 feed schema); ``row_metadata`` the row's tags / type /
+    context_summary / location the indexer copies onto the point.
+    """
     from datetime import UTC, datetime
     from uuid import UUID
 
-    from models.sync_feed_schemas import SCHEMA_V2
     from services.resource_indexer import (
         ResourceIndexer,
         build_resource_point,
@@ -351,7 +384,7 @@ def _indexed_record(memory_id: str, record: dict[str, str]) -> dict[str, Any]:
     projected = ResourceIndexer._project_payload(
         None,  # type: ignore[arg-type]  # the projection reads no instance state
         record,
-        SimpleNamespace(field_definitions=SCHEMA_V2.stored_definitions()),  # type: ignore[arg-type]
+        _schema(definitions or SCHEMA_V2.stored_definitions()),  # type: ignore[arg-type]
     )
     point = build_resource_point(
         context=SimpleNamespace(workspace_id=uuid4(), id=uuid4(), created_by=uuid4()),  # type: ignore[arg-type]
@@ -363,8 +396,9 @@ def _indexed_record(memory_id: str, record: dict[str, str]) -> dict[str, Any]:
         embedding=[0.1] * 8,
         updated_at=datetime(2026, 11, 1, tzinfo=UTC),
         memory_id=UUID(memory_id),
+        **row_metadata,
     )
-    return {"id": str(point.id), "score": 0.5, "payload": point.payload}
+    return {"id": str(point.id), "score": 0.5, "payload": dict(point.payload or {})}
 
 
 @pytest.mark.asyncio
@@ -384,10 +418,11 @@ async def test_a_review_row_carries_its_kind_in_the_result_metadata() -> None:
             },
         ),
     ]
-    rig.db.rows = [_row(review), _row(product)]
+    rig.db.rows = [_row(review, "r-1"), _row(product, "sku-1")]
+    rig.schema = _schema(SCHEMA_V2.stored_definitions())
     response = await rig.run()
     assert _ids(response) == [review, product]
-    kinds = [result.metadata["metadata"]["record_type"] for result in response.results]
+    kinds = [r["metadata"]["metadata"]["record_type"] for r in response.model_dump()["results"]]
     assert kinds == ["review", "product"]
 
 
@@ -407,12 +442,15 @@ async def test_the_read_is_one_statement_in_a_savepoint_scoped_to_the_context() 
         "memories.id IN",
         "memories.workspace_id =",
         "memories.context_id =",
+        "memories.resource_id =",
         "memories.deleted_at IS NULL",
     ):
         assert column in sql
     params = compiled.params
     assert rig.context.workspace_id in params.values()
     assert rig.context.id in params.values()
+    # Only the rows of the context's published resource.
+    assert rig.context.resource_id in params.values()
 
 
 @pytest.mark.asyncio
@@ -462,7 +500,8 @@ async def test_no_read_when_the_search_returned_nothing() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bound", [False, True])
-async def test_a_failed_read_serves_the_de_duplicated_results_unfiltered(bound: bool) -> None:
+async def test_a_failed_read_returns_no_results(bound: bool) -> None:
+    """Without the read nothing tells a published document from another row."""
     rig = _Rig()
     _caller(rig, bound)
     ids = [str(uuid4()) for _ in range(4)]
@@ -470,7 +509,8 @@ async def test_a_failed_read_serves_the_de_duplicated_results_unfiltered(bound: 
     rig.db.execute_error = RuntimeError("connection reset: secret-dsn-text")
     with structlog.testing.capture_logs() as logs:
         response = await rig.run(limit=3)
-    assert _ids(response) == ids[:3]
+    assert response.results == []
+    assert response.count == 0
     assert response.status == "success"
     warning = _event(logs, "public_search_filter_unread")
     assert warning["log_level"] == "warning"
@@ -478,8 +518,7 @@ async def test_a_failed_read_serves_the_de_duplicated_results_unfiltered(bound: 
     assert warning["error_type"] == "RuntimeError"
     assert "secret-dsn-text" not in repr(logs)
     assert "savepoint_rollback" in rig.db.calls
-    # The repeat was still dropped.
-    assert _event(logs, "public_search_completed")["results_dropped"] == 1
+    assert _event(logs, "public_search_completed")["results_dropped"] == 5
 
 
 # ---------------------------------------------------------------------------
@@ -788,3 +827,323 @@ def test_a_bad_weight_pair_is_refused_at_the_schema(extra) -> None:
 
     with pytest.raises(ValidationError):
         PublicSearchRequest(query="q", **extra)
+
+
+# ---------------------------------------------------------------------------
+# Only the published resource's documents, only their public fields
+# ---------------------------------------------------------------------------
+
+SEARCH_MODES = ("hybrid", "semantic", "keyword")
+
+# The result metadata a published document answers with, and nothing else.
+PUBLISHED_KEYS = {
+    "doc_id",
+    "resource_id",
+    "version",
+    "updated_at",
+    "type",
+    "tags",
+    "facets",
+    "sortable",
+    "metadata",
+}
+
+
+def _definitions(*, cost: str = "public") -> list[dict[str, Any]]:
+    """A product schema; ``cost`` is the classification of its ``cost`` field."""
+    return [
+        {"name": "external_id", "classification": "public"},
+        {"name": "title", "description": "Title", "index_hint": "fulltext"},
+        {"name": "brand", "classification": "public", "index_hint": "facet"},
+        {
+            "name": "cost",
+            "description": "Unit cost",
+            "classification": cost,
+            "index_hint": "fulltext,facet,sort",
+        },
+        {"name": "price", "classification": "public", "index_hint": "sort"},
+    ]
+
+
+PRODUCT = {
+    "external_id": "sku-9",
+    "title": "Trail shoe",
+    "brand": "Acme",
+    "cost": 4321,
+    "price": 9900,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search_mode", SEARCH_MODES)
+async def test_a_document_answers_with_its_published_fields_only(search_mode: str) -> None:
+    rig = _Rig()
+    doc = str(uuid4())
+    rig.hits = [
+        _indexed_record(
+            doc,
+            PRODUCT,
+            _definitions(),
+            tags=["sale"],
+            memory_type="resource_data",
+            context_summary="Title: Trail shoe",
+            location={"lat": 35.0, "lon": 139.0},
+        )
+    ]
+    stored = rig.hits[0]["payload"]
+    # The point stores more than a public reader may see.
+    for key in ("user_id", "workspace_id", "context_id", "indexed_at", "point_id_source"):
+        assert key in stored
+    rig.db.rows = [_row(doc, "sku-9", tags=["sale"])]
+    rig.schema = _schema(_definitions())
+
+    response = await rig.run(search_mode=search_mode)
+
+    (result,) = response.model_dump()["results"]
+    assert result["memory_id"] == doc
+    assert set(result["metadata"]) == PUBLISHED_KEYS
+    assert result["metadata"]["doc_id"] == "sku-9"
+    assert result["metadata"]["resource_id"] == "catalog"
+    assert result["metadata"]["version"] == 1
+    assert result["metadata"]["tags"] == ["sale"]
+    assert result["metadata"]["type"] == "resource_data"
+    assert result["metadata"]["facets"] == {"brand": "Acme", "cost": 4321}
+    assert result["metadata"]["sortable"] == {"cost": 4321, "price": 9900}
+    assert result["metadata"]["metadata"] == PRODUCT
+    assert result["content"] == stored["content"]
+    body = response.model_dump_json()
+    for value in (
+        stored["user_id"],
+        stored["workspace_id"],
+        stored["context_id"],
+        stored["point_id_source"],
+        "context_summary",
+        "139.0",
+        "indexed_at",
+        "_tokens",
+    ):
+        assert value not in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("search_mode", SEARCH_MODES)
+async def test_a_field_a_newer_schema_made_non_public_is_not_served(search_mode: str) -> None:
+    rig = _Rig()
+    doc = str(uuid4())
+    # Indexed while ``cost`` was public; the point keeps it.
+    rig.hits = [_indexed_record(doc, PRODUCT, _definitions())]
+    stored = rig.hits[0]["payload"]
+    assert stored["metadata"]["cost"] == 4321
+    assert stored["facets"]["cost"] == 4321
+    assert stored["sortable"]["cost"] == 4321
+    assert "Unit cost: 4321" in stored["content"]
+    rig.db.rows = [_row(doc, "sku-9")]
+    rig.schema = _schema(_definitions(cost="internal"), version=2)
+
+    response = await rig.run(search_mode=search_mode)
+
+    (result,) = response.model_dump()["results"]
+    assert "cost" not in result["metadata"]["metadata"]
+    assert "cost" not in result["metadata"]["facets"]
+    assert "cost" not in result["metadata"]["sortable"]
+    assert result["metadata"]["metadata"] == {
+        "external_id": "sku-9",
+        "title": "Trail shoe",
+        "brand": "Acme",
+        "price": 9900,
+    }
+    assert result["content"] == "Title: Trail shoe"
+    assert "4321" not in response.model_dump_json()
+    assert response.schema_version == 2
+
+
+@pytest.mark.asyncio
+async def test_a_resource_without_a_schema_serves_no_fields() -> None:
+    rig = _Rig()
+    doc = str(uuid4())
+    rig.hits = [_indexed_record(doc, PRODUCT, _definitions())]
+    rig.db.rows = [_row(doc, "sku-9")]
+    rig.schema = None
+
+    response = await rig.run()
+
+    (result,) = response.model_dump()["results"]
+    assert result["metadata"]["metadata"] == {}
+    assert result["metadata"]["facets"] == {}
+    assert result["metadata"]["sortable"] == {}
+    assert result["content"] == "Document ID: sku-9"
+
+
+@pytest.mark.asyncio
+async def test_a_row_whose_point_has_no_document_fields_answers_with_its_summary() -> None:
+    """A row of the resource whose point carries a memory's payload, not a document's."""
+    rig = _Rig()
+    row_id = str(uuid4())
+    rig.hits = [
+        {
+            "id": row_id,
+            "score": 0.7,
+            "payload": {
+                "summary": "stored summary",
+                "content": "the stored body",
+                "content_tokens": "the stored body",
+                "summary_tokens": "stored summary",
+                "importance": 0.9,
+                "scope": "persistent",
+                "client": "cli",
+                "user_id": "member-1",
+                "workspace_id": str(rig.context.workspace_id),
+                "context_summary": "ctx summary",
+            },
+        }
+    ]
+    rig.db.rows = [_row(row_id, "doc-7", summary="[catalog] doc-7 v1")]
+    rig.schema = _schema(_definitions())
+
+    response = await rig.run()
+
+    (result,) = response.model_dump()["results"]
+    assert result["content"] == "[catalog] doc-7 v1"
+    assert set(result["metadata"]) == PUBLISHED_KEYS
+    assert result["metadata"]["metadata"] == {}
+    body = response.model_dump_json()
+    for value in ("the stored body", "member-1", "ctx summary", "importance", "_tokens"):
+        assert value not in body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [False, True])
+async def test_a_public_context_without_a_resource_returns_no_results(bound: bool) -> None:
+    """As on public MCP, where only a resource can be published: nothing is served."""
+    rig = _Rig(context=_context(resource_id=None))
+    _caller(rig, bound)
+    a = str(uuid4())
+    rig.hits = [_hit(a)]
+    rig.db.rows = [_row(a, resource_id=None)]
+
+    response = await rig.run()
+
+    assert response.results == []
+    assert response.count == 0
+    assert response.resource_id is None
+    # No row is read: nothing could be served.
+    assert "execute" not in rig.db.calls
+    rig.schema_lookup.assert_not_awaited()
+
+
+def test_the_result_metadata_is_a_closed_model() -> None:
+    from api.routes.public_search import PublicSearchResultMetadata
+
+    assert set(PublicSearchResultMetadata.model_fields) == PUBLISHED_KEYS
+    with pytest.raises(ValueError):
+        PublicSearchResultMetadata(user_id="u")  # type: ignore[call-arg]
+
+
+# ----------------------------------------------------------------------------
+# /info: the published resource's public field definitions only
+# ----------------------------------------------------------------------------
+
+
+def _info_db(resource_id: str | None = "catalog"):
+    workspace_id = uuid4()
+    context = SimpleNamespace(
+        id=uuid4(),
+        workspace_id=workspace_id,
+        is_public=True,
+        resource_id=resource_id,
+        name="pub",
+        display_name=None,
+        description=None,
+        created_at=None,
+        deleted_at=None,
+    )
+    workspace = Workspace(id=workspace_id, name="w", plan_name="pro", owner_user_id=OWNER_ID)
+
+    async def _get(model, _id):
+        return {Context: context, Workspace: workspace}[model]
+
+    db = MagicMock()
+    db.get = AsyncMock(side_effect=_get)
+    return db, context
+
+
+INFO_DEFINITIONS = [
+    {
+        "name": "title",
+        "type": "text",
+        "description": "Product title",
+        "index_hint": "fulltext,vector",
+        "example": "Trail shoe",
+        "required": True,
+        "owner_note": "an arbitrary stored key",
+    },
+    {"name": "price", "type": "number", "classification": "public", "unit": "JPY"},
+    {
+        "name": "supplier_margin",
+        "type": "number",
+        "classification": "confidential",
+        "description": "Negotiated margin with ACME",
+        "example": "0.42",
+        "enum_values": ["ACME", "Globex"],
+    },
+    {"name": "buyer_email", "type": "text", "classification": "pii", "description": "Buyer"},
+    {"name": "sku_cost", "type": "number", "classification": "internal", "description": "Cost"},
+]
+
+
+@pytest.mark.asyncio
+async def test_info_lists_only_the_public_field_definitions() -> None:
+    from datetime import datetime
+
+    from api.routes.public_search import get_public_context_info
+
+    db, context = _info_db()
+    schema = SimpleNamespace(
+        schema_version=3,
+        field_definitions=INFO_DEFINITIONS,
+        updated_at=datetime(2026, 11, 1, 9, 0, 0),
+    )
+    with patch.object(route, "get_latest_schema", AsyncMock(return_value=schema)):
+        body = await get_public_context_info(context_id=context.id, api_key=None, db=db)
+    assert body["schema"]["version"] == 3
+    assert body["schema"]["field_definitions"] == [
+        {
+            "name": "title",
+            "type": "text",
+            "description": "Product title",
+            "index_hint": "fulltext,vector",
+            "example": "Trail shoe",
+            "required": True,
+        },
+        {"name": "price", "type": "number", "classification": "public", "unit": "JPY"},
+    ]
+    text = repr(body)
+    for withheld in (
+        "supplier_margin",
+        "ACME",
+        "0.42",
+        "Globex",
+        "buyer_email",
+        "sku_cost",
+        "owner_note",
+        "confidential",
+        "pii",
+        "internal",
+    ):
+        assert withheld not in text, withheld
+
+
+@pytest.mark.asyncio
+async def test_info_keeps_a_feed_schema_whole() -> None:
+    from datetime import datetime
+
+    from api.routes.public_search import get_public_context_info
+
+    db, context = _info_db()
+    definitions = SCHEMA_V2.stored_definitions()
+    schema = SimpleNamespace(
+        schema_version=2, field_definitions=definitions, updated_at=datetime(2026, 11, 1)
+    )
+    with patch.object(route, "get_latest_schema", AsyncMock(return_value=schema)):
+        body = await get_public_context_info(context_id=context.id, api_key=None, db=db)
+    assert body["schema"]["field_definitions"] == definitions

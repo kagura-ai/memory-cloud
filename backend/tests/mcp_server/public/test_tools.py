@@ -21,6 +21,7 @@ from mcp_server.public import tools
 from mcp_server.public.publication import ServingEndpoint
 from mcp_server.public.tools import PublicArgumentError
 from models.memory import Memory
+from models.sync_feed_schemas import SCHEMA_V2
 
 ENDPOINT = ServingEndpoint(
     id=uuid4(),
@@ -342,10 +343,30 @@ async def test_recall_caps(args, session, search) -> None:
 # reference
 # ----------------------------------------------------------------------------
 
+# The published resource's latest field definitions (``body`` and ``name``
+# public, the others not; ``public`` is the default classification).
+DEFINITIONS = [
+    {"name": "body", "type": "text", "index_hint": "fulltext"},
+    {"name": "name", "type": "text", "classification": "public"},
+    {"name": "cost_price", "type": "number", "classification": "confidential"},
+    {"name": "email", "type": "text", "classification": "pii"},
+    {"name": "note", "type": "text", "classification": "internal"},
+]
+
+
+def _doc(**fields: Any) -> str:
+    return json.dumps(fields, ensure_ascii=False)
+
+
+def _queue_reference(session, memory: Memory, definitions=DEFINITIONS) -> None:
+    """One reference read: the row, then the resource's latest field definitions."""
+    session.queue.append([memory])
+    session.queue.append([definitions] if definitions is not None else [])
+
 
 async def test_reference_projection_is_exact(session) -> None:
-    m = _memory(content="hello world")
-    session.queue.append([m])
+    m = _memory(content=_doc(body="hello world"))
+    _queue_reference(session, m)
     result = await tools.public_reference(ENDPOINT, {"memory_id": str(m.id)})
     body = _body(result)
     assert set(body) == {"status", "memory"}
@@ -364,7 +385,7 @@ async def test_reference_projection_is_exact(session) -> None:
         "content_truncated",
         "content_next_offset",
     }
-    assert body["memory"]["content"] == "hello world"
+    assert json.loads(body["memory"]["content"]) == {"body": "hello world"}
     assert body["memory"]["content_truncated"] is False
     assert "internal" not in result.content[0].text  # details never leave
     _assert_predicate(session.statements[0])
@@ -373,15 +394,15 @@ async def test_reference_projection_is_exact(session) -> None:
 
 
 async def test_reference_pages_content_and_continues(session) -> None:
-    text = "".join(chr(ord("a") + i % 26) for i in range(30_000))
+    text = _doc(body="".join(chr(ord("a") + i % 26) for i in range(30_000)))
     m = _memory(content=text)
-    session.queue.append([m])
+    _queue_reference(session, m)
     first = _body(await tools.public_reference(ENDPOINT, {"memory_id": str(m.id)}))["memory"]
     assert first["content_truncated"] is True
     nxt = first["content_next_offset"]
     assert 0 < nxt < len(text)
     assert first["content"] == text[:nxt]
-    session.queue.append([m])
+    _queue_reference(session, m)
     second = await tools.public_reference(
         ENDPOINT, {"memory_id": str(m.id), "content_offset": nxt, "max_chars": 40_000}
     )
@@ -389,19 +410,94 @@ async def test_reference_pages_content_and_continues(session) -> None:
     assert page["content"] == text[nxt:]
     assert page["content_truncated"] is False
     assert second.continuation is True
-    # Every page re-reads through the predicate.
-    assert len(session.statements) == 2
-    for stmt in session.statements:
+    # Every page re-reads the row through the predicate, then the schema.
+    assert len(session.statements) == 4
+    for stmt in session.statements[::2]:
         _assert_predicate(stmt)
 
 
+async def test_reference_content_holds_only_the_public_fields(session) -> None:
+    m = _memory(
+        content=_doc(
+            name="Trail shoe",
+            cost_price=41.5,
+            email="buyer@example.test",
+            note="Supplier ACME",
+            undeclared="Not in the schema",
+            body="A light shoe.",
+        )
+    )
+    _queue_reference(session, m)
+    result = await tools.public_reference(ENDPOINT, {"memory_id": str(m.id)})
+    memory = _body(result)["memory"]
+    assert json.loads(memory["content"]) == {"name": "Trail shoe", "body": "A light shoe."}
+    assert memory["content_total_chars"] == len(memory["content"])
+    text = result.content[0].text
+    for withheld in ("cost_price", "41.5", "buyer@example.test", "ACME", "undeclared"):
+        assert withheld not in text, withheld
+
+
+async def test_reference_reads_the_latest_schema_of_the_published_resource(session) -> None:
+    m = _memory(content=_doc(name="Trail shoe"))
+    _queue_reference(session, m)
+    await tools.public_reference(ENDPOINT, {"memory_id": str(m.id)})
+    sql = _sql(session.statements[1])
+    assert "resource_schemas.field_definitions" in sql
+    assert "resource_schemas.resource_pk = " in sql
+    assert "ORDER BY resource_schemas.schema_version DESC" in sql
+    params = session.statements[1].compile().params
+    assert ENDPOINT.resource_pk in params.values()
+
+
+async def test_reference_offset_counts_in_the_public_content(session) -> None:
+    m = _memory(content=_doc(cost_price=1234567, name="ab"))
+    public = _doc(name="ab")
+    _queue_reference(session, m)
+    result = await tools.public_reference(
+        ENDPOINT, {"memory_id": str(m.id), "content_offset": len(public) - 3}
+    )
+    assert _body(result)["memory"]["content"] == public[-3:]
+    _queue_reference(session, m)
+    past = await tools.public_reference(
+        ENDPOINT, {"memory_id": str(m.id), "content_offset": len(public) + 1}
+    )
+    assert _body(past)["content_total_chars"] == len(public)
+
+
+@pytest.mark.parametrize(
+    ("content", "definitions"),
+    [
+        ("A plain text, not a document.", DEFINITIONS),
+        ('["a", "list"]', DEFINITIONS),
+        ("{not json", DEFINITIONS),
+        (None, DEFINITIONS),
+        (_doc(name="Trail shoe"), None),  # the resource has no schema
+        (_doc(name="Trail shoe"), []),
+    ],
+)
+async def test_reference_without_a_projectable_document_returns_no_content(
+    content, definitions, session
+) -> None:
+    m = _memory(content=content)
+    _queue_reference(session, m, definitions)
+    result = await tools.public_reference(ENDPOINT, {"memory_id": str(m.id)})
+    memory = _body(result)["memory"]
+    assert memory["content"] == ""
+    assert memory["content_total_chars"] == 0
+    assert memory["summary"] == "A product"
+    assert result.result_count == 1
+
+
 async def test_reference_offset_past_the_end(session) -> None:
-    m = _memory(content="short")
-    session.queue.append([m])
-    result = await tools.public_reference(ENDPOINT, {"memory_id": str(m.id), "content_offset": 6})
+    m = _memory(content=_doc(body="short"))
+    _queue_reference(session, m)
+    total = len(_doc(body="short"))
+    result = await tools.public_reference(
+        ENDPOINT, {"memory_id": str(m.id), "content_offset": total + 1}
+    )
     body = _body(result)
     assert body["error"] == "invalid_argument"
-    assert body["content_total_chars"] == 5
+    assert body["content_total_chars"] == total
     assert result.outcome == "invalid_request"
 
 
@@ -417,6 +513,8 @@ async def test_reference_miss_is_one_message(session) -> None:
         "help": "Use a memory_id returned by recall or explore on this endpoint.",
     }
     assert getattr(result.content, "is_error", False) is True
+    # A miss reads no schema.
+    assert len(session.statements) == 1
 
 
 @pytest.mark.parametrize(
@@ -625,6 +723,8 @@ async def test_get_context_info_omits_empty_text() -> None:
 # ----------------------------------------------------------------------------
 
 FEED_LABEL = "[catalog] sync:0f3a v1"
+# A feed installation's stored field definitions: every record field public.
+FEED_DEFINITIONS = SCHEMA_V2.stored_definitions()
 PRODUCT_RECORD = {
     "record_type": "product",
     "external_id": "sku-9",
@@ -733,7 +833,7 @@ async def test_recall_feed_label_is_cut_and_fits_from_the_projection(session, se
 
 async def test_reference_head_carries_the_record_and_content_is_stored(session) -> None:
     row = _feed_row(PRODUCT_RECORD)
-    session.queue.append([row])
+    _queue_reference(session, row, FEED_DEFINITIONS)
     memory = _body(await tools.public_reference(ENDPOINT, {"memory_id": str(row.id)}))["memory"]
     assert (memory["summary"], memory["type"], memory["source_url"]) == (
         "Trail shoe",
@@ -837,7 +937,7 @@ async def test_recall_and_reference_mark_a_review_with_or_without_a_label(sessio
         "https://example.com/source",
     )
     assert set(second) == set(first) == RECALL_ITEM_KEYS
-    session.queue.append([untitled])
+    _queue_reference(session, untitled, FEED_DEFINITIONS)
     memory = _body(await tools.public_reference(ENDPOINT, {"memory_id": str(untitled.id)}))[
         "memory"
     ]
