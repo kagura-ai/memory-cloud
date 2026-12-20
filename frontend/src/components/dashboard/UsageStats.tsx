@@ -28,6 +28,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { Brain, Zap, TrendingUp, XCircle, Moon, Briefcase } from "lucide-react";
 import type {
+  DailyLimitResets,
   PlanLimits,
   QuotaUsage,
   SleepContextsUsage,
@@ -38,6 +39,7 @@ import {
 } from "@/lib/api/workspaces";
 import { useWorkspace } from "@/contexts/WorkspaceContext";
 import { isPlanTier, planLabelFromEnv } from "@/lib/utils/planLabel";
+import { DailyLimitResetCard } from "./DailyLimitResetCard";
 import { QuotaOverview } from "./QuotaOverview";
 import { QuotaWarning } from "@/components/common/QuotaWarning";
 
@@ -72,6 +74,7 @@ interface UsageCurrentData {
   memory_usage: UsageStatus;
   daily_api_usage: UsageStatus;
   weekly_api_usage: UsageStatus;
+  daily_limit_resets?: DailyLimitResets; // #3260: absent unless the workspace has resets
 }
 
 export interface UsageStatsRef {
@@ -169,6 +172,12 @@ export const UsageStats = forwardRef<UsageStatsRef, UsageStatsProps>(
 
     return (
       <div className={"space-y-6 " + (className ?? "")}>
+        {currentUsage.daily_limit_resets && (
+          <DailyLimitResetCard
+            resets={currentUsage.daily_limit_resets}
+            onUsed={fetchAllStats}
+          />
+        )}
         {currentUsage.quota_usage?.length ? (
           <QuotaOverview meters={currentUsage.quota_usage} />
         ) : (

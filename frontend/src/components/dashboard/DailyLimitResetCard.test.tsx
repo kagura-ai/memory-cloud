@@ -1,0 +1,185 @@
+/**
+ * DailyLimitResetCard — daily creation limit resets on the usage tab (#3260).
+ *
+ * Shows the resets left and when they expire. The button is enabled only for
+ * an owner or admin while a reset can be used (`can_use`), asks for
+ * confirmation, and reports the outcome in a toast: success, or the reason
+ * of a `409 RESET-001` refusal. UsageStats renders it only when the usage
+ * payload carries `daily_limit_resets`.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { DailyLimitResets } from "@/lib/api/usage";
+import en from "@/messages/en.json";
+import ja from "@/messages/ja.json";
+
+vi.mock("next-intl", () => ({
+  useTranslations: () => (k: string, values?: Record<string, unknown>) =>
+    values
+      ? `${k}(${Object.entries(values)
+          .map(([name, v]) => `${name}=${String(v)}`)
+          .join(",")})`
+      : k,
+  useLocale: () => "en",
+}));
+
+const mockToast = vi.fn();
+vi.mock("@/hooks/use-toast", () => ({
+  useToast: () => ({ toast: mockToast }),
+}));
+
+vi.mock("@/contexts/AuthContext", () => ({
+  useAuth: () => ({ user: { timezone: "UTC" } }),
+}));
+
+let role: string | undefined = "owner";
+vi.mock("@/contexts/WorkspaceContext", () => ({
+  useWorkspace: () => ({
+    currentWorkspace: { id: "ws-1", current_user_role: role },
+  }),
+}));
+
+const mockPost = vi.fn();
+vi.mock("@/lib/api/workspaces", () => ({
+  postDailyLimitReset: (...a: unknown[]) => mockPost(...a),
+}));
+
+import { ApiError } from "@/lib/api/base";
+import { DailyLimitResetCard } from "./DailyLimitResetCard";
+
+function resets(overrides: Partial<DailyLimitResets> = {}): DailyLimitResets {
+  return {
+    resets_left: 3,
+    resets_total: 3,
+    amount: 20,
+    expires_at: "2026-09-25T12:00:00Z",
+    extra_today: 0,
+    can_use: true,
+    ...overrides,
+  };
+}
+
+const button = () => screen.getByRole("button", { name: "useButton" });
+
+beforeEach(() => {
+  role = "owner";
+  mockToast.mockReset();
+  mockPost.mockReset();
+});
+afterEach(cleanup);
+
+describe("DailyLimitResetCard", () => {
+  it("shows the resets left and when they expire", () => {
+    render(<DailyLimitResetCard resets={resets({ resets_left: 2 })} />);
+    expect(screen.getByText("left(left=2,total=3)")).toBeTruthy();
+    expect(screen.getByText(/^expires\(date=09\/25\/2026/)).toBeTruthy();
+    expect(screen.getByText("description(amount=20)")).toBeTruthy();
+    expect(screen.queryByText(/^extraToday/)).toBeNull();
+  });
+
+  it("names today's extra allowance", () => {
+    render(<DailyLimitResetCard resets={resets({ extra_today: 20 })} />);
+    expect(screen.getByText("extraToday(amount=20)")).toBeTruthy();
+  });
+
+  it.each(["owner", "admin"])("is enabled for an %s at the limit", (r) => {
+    role = r;
+    render(<DailyLimitResetCard resets={resets()} />);
+    expect((button() as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each(["member", "viewer", undefined])("is disabled for role %s", (r) => {
+    role = r;
+    render(<DailyLimitResetCard resets={resets()} />);
+    expect((button() as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("adminOnly")).toBeTruthy();
+  });
+
+  it("is disabled before the limit is reached and when none are left", () => {
+    render(<DailyLimitResetCard resets={resets({ can_use: false })} />);
+    expect((button() as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("notAtLimit")).toBeTruthy();
+    cleanup();
+    render(<DailyLimitResetCard resets={resets({ resets_left: 0, can_use: false })} />);
+    expect((button() as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("noneLeft")).toBeTruthy();
+  });
+
+  it("asks before using one, then reports the new limit and reloads", async () => {
+    const onUsed = vi.fn();
+    mockPost.mockResolvedValue({
+      resets_left: 2,
+      resets_total: 3,
+      amount: 20,
+      expires_at: "2026-09-25T12:00:00Z",
+      memories_per_day: 70,
+      memories_created_today: 50,
+    });
+    render(<DailyLimitResetCard resets={resets()} onUsed={onUsed} />);
+
+    fireEvent.click(button());
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(screen.getByText("confirmDescription(amount=20,left=2)")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "confirmAction" }));
+
+    await waitFor(() => expect(onUsed).toHaveBeenCalled());
+    expect(mockPost).toHaveBeenCalledWith("ws-1");
+    expect(mockToast).toHaveBeenCalledWith({
+      title: "usedTitle",
+      description: "usedDescription(amount=20,limit=70,left=2)",
+    });
+  });
+
+  it("does nothing when the confirmation is cancelled", () => {
+    render(<DailyLimitResetCard resets={resets()} />);
+    fireEvent.click(button());
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }));
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["not_offered", "refusedNotOffered"],
+    ["window_ended", "refusedWindowEnded"],
+    ["none_left", "refusedNoneLeft"],
+    ["not_at_limit", "refusedNotAtLimit"],
+  ])("reports a %s refusal in a destructive toast", async (reason, key) => {
+    const onUsed = vi.fn();
+    mockPost.mockRejectedValue(
+      new ApiError({ error: "RESET-001", message: "refused", status: 409, details: { reason } }),
+    );
+    render(<DailyLimitResetCard resets={resets()} onUsed={onUsed} />);
+    fireEvent.click(button());
+    fireEvent.click(screen.getByRole("button", { name: "confirmAction" }));
+
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith({
+        title: "failedTitle",
+        description: key,
+        variant: "destructive",
+      }),
+    );
+    expect(onUsed).toHaveBeenCalled();
+  });
+
+  it("reports any other failure generically", async () => {
+    mockPost.mockRejectedValue(new Error("network"));
+    render(<DailyLimitResetCard resets={resets()} />);
+    fireEvent.click(button());
+    fireEvent.click(screen.getByRole("button", { name: "confirmAction" }));
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ description: "failed" })),
+    );
+  });
+});
+
+describe("daily limit reset messages", () => {
+  it("exist in en and ja with the same keys", () => {
+    const enKeys = Object.keys(en.usageStats.dailyLimitResets).sort();
+    expect(Object.keys(ja.usageStats.dailyLimitResets).sort()).toEqual(enKeys);
+    expect(en.operationHistory.operations.workspace.daily_limit_reset).toBeTruthy();
+    expect(ja.operationHistory.operations.workspace.daily_limit_reset).toBeTruthy();
+    expect(en.operationHistory.types.workspace).toBeTruthy();
+    expect(ja.operationHistory.types.workspace).toBeTruthy();
+  });
+});

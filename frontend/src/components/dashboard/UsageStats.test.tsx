@@ -46,6 +46,7 @@ vi.mock("@/lib/api/workspaces", () => ({
     mockGetWorkspaceUsageHistory(...a),
   getWorkspaceUsageBreakdown: (...a: unknown[]) =>
     mockGetWorkspaceUsageBreakdown(...a),
+  postDailyLimitReset: vi.fn(),
 }));
 
 // Translator returns the key plus the `addon` var and the `count`/`limit`
@@ -419,6 +420,37 @@ describe("UsageStats — memories created today line", () => {
 
     await screen.findByText("memories");
     expect(screen.queryByText(/memoriesCreatedToday/)).not.toBeInTheDocument();
+  });
+});
+
+// ---------- Daily limit resets (#3260) ---------------------------------------
+
+describe("UsageStats — daily limit resets", () => {
+  it("renders the resets card when the payload carries daily_limit_resets", async () => {
+    mockGetWorkspaceUsageCurrent.mockResolvedValue(
+      makeCurrentResponse({
+        daily_limit_resets: {
+          resets_left: 2,
+          resets_total: 3,
+          amount: 20,
+          expires_at: "2026-09-25T12:00:00Z",
+          extra_today: 0,
+          can_use: false,
+        },
+      }),
+    );
+    render(<UsageStats />);
+
+    await screen.findByText("memories");
+    expect(screen.getByTestId("daily-limit-resets")).toBeInTheDocument();
+  });
+
+  it("renders no resets card when the key is absent (feature off)", async () => {
+    mockGetWorkspaceUsageCurrent.mockResolvedValue(makeCurrentResponse());
+    render(<UsageStats />);
+
+    await screen.findByText("memories");
+    expect(screen.queryByTestId("daily-limit-resets")).not.toBeInTheDocument();
   });
 });
 

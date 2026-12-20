@@ -110,6 +110,33 @@ export interface QuotaUsage {
   creation_included?: boolean;
 }
 
+/**
+ * #3260: the workspace's daily creation limit resets. Present in
+ * `/workspace/usage/current` only while the workspace has resets it can use.
+ */
+export interface DailyLimitResets {
+  resets_left: number;
+  resets_total: number;
+  /** Creations one reset adds to the current UTC day. */
+  amount: number;
+  /** When the resets can no longer be used (UTC). */
+  expires_at: string;
+  /** Creations the resets used today added to today's allowance. */
+  extra_today: number;
+  /** A reset is left and today's creations have reached today's allowance. */
+  can_use: boolean;
+}
+
+/** #3260: the answer of `POST /workspaces/{id}/daily-limit-resets`. */
+export interface DailyLimitResetResult {
+  resets_left: number;
+  resets_total: number;
+  amount: number;
+  expires_at: string;
+  memories_per_day: number;
+  memories_created_today: number;
+}
+
 export interface UsageCurrentResponse {
   quota_usage?: QuotaUsage[];
   plan: PlanLimits;
@@ -119,6 +146,7 @@ export interface UsageCurrentResponse {
   weekly_api_usage: UsageStatus;
   memories_today_usage?: UsageStatus | null; // Issue #1549 (optional: additive field)
   capacity_lock?: CapacityLock | null; // Issue #1941 (optional: additive field)
+  daily_limit_resets?: DailyLimitResets; // #3260: absent unless the workspace has resets
 }
 
 export interface DailyUsage {

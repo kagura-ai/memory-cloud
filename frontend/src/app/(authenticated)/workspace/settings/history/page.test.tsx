@@ -261,6 +261,19 @@ describe("workspace operation history", () => {
     expect(screen.queryByText("member-id", { exact: true })).not.toBeInTheDocument();
   });
 
+  it("shows a daily limit reset use with the creations it added (#3260)", async () => {
+    const data = response("workspace-one");
+    Object.assign(data.items[0], {
+      operation: "workspace.daily_limit_reset", target_type: "workspace", count: 20,
+      changed_fields: [], context_id: null, agent_id: null, surface: "web",
+    });
+    state.get.mockResolvedValueOnce(data);
+    render(<HistoryView workspaceId="workspace-one" />);
+    expect(await screen.findByText("operations.workspace.daily_limit_reset")).toBeInTheDocument();
+    expect(screen.getByText("resetAmount:20")).toBeInTheDocument();
+    expect(screen.queryByText("count:20")).not.toBeInTheDocument();
+  });
+
   it("labels the actor filter as an exact user ID", async () => {
     render(<HistoryView workspaceId="workspace-one" />);
     await screen.findByText("visible-target");

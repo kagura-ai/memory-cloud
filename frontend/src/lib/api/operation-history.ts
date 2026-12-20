@@ -6,6 +6,8 @@ export const HISTORY_OPERATIONS = [
   "member.invited", "member.added", "member.removed", "member.role_changed", "member.access_changed",
   "credential.issued", "credential.updated", "credential.revoked", "integration.created", "integration.updated",
   "integration.deleted", "sleep.completed", "sleep.failed", "sleep.undo",
+  // #3260: count = the creations the reset added to the day.
+  "workspace.daily_limit_reset",
 ] as const;
 
 export interface HistoryItem {

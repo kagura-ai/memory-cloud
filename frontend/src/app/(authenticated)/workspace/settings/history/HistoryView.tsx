@@ -140,7 +140,7 @@ export function HistoryView({ workspaceId }: { workspaceId: string }) {
             </div>
           ))}
           {select("operation", HISTORY_OPERATIONS, value => t(`operations.${value}`))}
-          {select("target_type", ["memory", "context", "member", "credential", "integration", "sleep"], value => t(`types.${value}`))}
+          {select("target_type", ["memory", "context", "member", "credential", "integration", "sleep", "workspace"], value => t(`types.${value}`))}
           {select("outcome", ["success", "failure"], value => t(`outcomes.${value}`))}
         </div>
         <div className="flex flex-wrap gap-2">
@@ -180,7 +180,9 @@ export function HistoryView({ workspaceId }: { workspaceId: string }) {
                       <TableCell role="cell" className="block min-w-0 p-0 align-top xl:table-cell xl:p-2">
                         {mobileLabel("operation")}
                         {t(`operations.${item.operation}`)}
-                        {item.count > 1 && <div className="text-xs">{t("count", { count: item.count })}</div>}
+                        {item.operation === "workspace.daily_limit_reset"
+                          ? <div className="text-xs">{t("resetAmount", { count: item.count })}</div>
+                          : item.count > 1 && <div className="text-xs">{t("count", { count: item.count })}</div>}
                         {item.changed_fields.length > 0 && <div className="max-w-52 break-words text-xs text-muted-foreground">{item.changed_fields.map(field => t(`fields.${field}`)).join(", ")}</div>}
                       </TableCell>
                       <TableCell role="cell" className="block min-w-0 whitespace-normal p-0 align-top [overflow-wrap:anywhere] xl:table-cell xl:max-w-64 xl:p-2">

@@ -2620,7 +2620,29 @@
     "quotaNoPercentage": "Usage percentage does not apply",
     "quotaBonus": "Includes +{amount} extra",
     "includesInvitations": "Includes unexpired invitations.",
-    "perKeyHelp": "This limit applies separately to each key."
+    "perKeyHelp": "This limit applies separately to each key.",
+    "dailyLimitResets": {
+      "title": "Daily limit resets",
+      "left": "{left} of {total} left",
+      "expires": "Can be used until {date}",
+      "description": "A reset adds {amount} creations to today's daily limit (UTC). The total memory limit of the plan still applies.",
+      "extraToday": "Resets used today added {amount} creations.",
+      "useButton": "Use a reset",
+      "adminOnly": "Only a workspace owner or admin can use a reset.",
+      "noneLeft": "No resets left.",
+      "notAtLimit": "A reset can be used once today's creations reach the daily limit.",
+      "confirmTitle": "Use a daily limit reset?",
+      "confirmDescription": "Today's daily limit grows by {amount} creations until midnight UTC. {left, plural, =0 {No resets will be left.} one {# reset will be left.} other {# resets will be left.}}",
+      "confirmAction": "Use a reset",
+      "usedTitle": "Reset used",
+      "usedDescription": "Today's daily limit is now {limit} (+{amount}). {left, plural, =0 {No resets left.} one {# reset left.} other {# resets left.}}",
+      "failedTitle": "The reset was not used",
+      "failed": "The reset could not be used. Try again later.",
+      "refusedNotOffered": "This workspace has no daily limit resets.",
+      "refusedWindowEnded": "The period for using daily limit resets has ended.",
+      "refusedNoneLeft": "All daily limit resets have been used.",
+      "refusedNotAtLimit": "Today's creations have not reached the daily limit yet."
+    }
   },
   "memoryOverview": {
     "failedToLoad": "Failed to load memory overview",
@@ -6000,6 +6022,8 @@
       "credential": "Credential",
       "integration": "Integration",
       "sleep": "Sleep"
+    ,
+      "workspace": "Workspace"
     },
     "outcomes": {
       "success": "Success",
@@ -6047,8 +6071,12 @@
         "completed": "Sleep completed",
         "failed": "Sleep failed",
         "undo": "Sleep changes undone"
+      },
+      "workspace": {
+        "daily_limit_reset": "Daily limit reset used"
       }
     },
+    "resetAmount": "+{count} creations today",
     "fields": {
       "content": "Content",
       "summary": "Summary",
