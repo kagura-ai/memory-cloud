@@ -2748,8 +2748,9 @@ The keys:
   equal one of them character for character; no wildcard, prefix or loopback
   port rule applies.
 - `token_endpoint_auth_method`: `client_secret_post` (default) or
-  `client_secret_basic`. Only the configured method is accepted at the token,
-  revocation and introspection endpoints.
+  `client_secret_basic`. The token endpoint accepts only the configured
+  method; revocation and introspection accept the secret by either method, as
+  for every confidential client.
 - `client_secret_sha256`: the SHA-256 hex digest of the client secret (64
   lowercase hex characters). The secret itself is never configured: the server
   compares the digest of what the client sends with this value. Generate a
@@ -2763,7 +2764,8 @@ The keys:
   offline_access`, the default of a client created on the credentials page.
 
 The grant types (`authorization_code`, `refresh_token`) and the response type
-(`code`) are fixed. PKCE works as for every confidential client: optional,
+(`code`) are fixed; the device authorization endpoint answers the client
+`unauthorized_client`. PKCE works as for every confidential client: optional,
 `S256` only, verified when the authorization request sent a challenge. Tokens,
 refresh-token rotation, resource indicators, consent and the
 `oauth_token_issued` audit rows are those of any client; the audit rows name the
@@ -2800,7 +2802,11 @@ that run is written; so does a database error during this step.
 - **Removing a client.** Delete its entry and restart. Sign-ins, code
   exchanges, refreshes, revocation and introspection through it stop at once;
   access tokens already issued run out within their hour (`3600` s). The
-  stored row and the users' Connected apps entries stay.
+  stored row and the users' Connected apps entries stay, and so do the stored
+  refresh tokens: removing a client revokes no grant. Configuring the same
+  `client_id` again later makes those refresh tokens usable again with the
+  configured secret, without the users consenting again. To start without
+  the earlier grants, give the client a new `client_id`.
 
 ## Supersede suggestions and k-NN seeding: log events (Issue #2023)
 
