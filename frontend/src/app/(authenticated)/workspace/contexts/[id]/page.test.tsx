@@ -70,8 +70,22 @@ vi.mock("@/components/contexts/SettingsTabPanel", () => ({
   SettingsTabPanel: () => <div data-testid="settings-panel" />,
 }));
 vi.mock("@/components/contexts/SearchSettingsSection", () => ({
-  SearchSettingsSection: ({ storeTurnsEnabled }: { storeTurnsEnabled?: boolean }) => (
-    <div data-testid="search-settings" data-store-turns={String(storeTurnsEnabled)} />
+  SearchSettingsSection: ({
+    storeTurnsEnabled,
+    sleepMode,
+    isPrivate,
+    isPublic,
+  }: {
+    storeTurnsEnabled?: boolean;
+    sleepMode?: string;
+    isPrivate?: boolean;
+    isPublic?: boolean;
+  }) => (
+    <div
+      data-testid="search-settings"
+      data-store-turns={String(storeTurnsEnabled)}
+      data-sleep-jobs-inputs={`${sleepMode}|${isPrivate}|${isPublic}`}
+    />
   ),
 }));
 // #3091: the section's own behaviour is covered in StoreTurnsSection.test.tsx.
@@ -489,6 +503,19 @@ describe("ContextDetailPage — store_turns (#3091)", () => {
       screen.getByTestId("search-settings").getAttribute("data-store-turns"),
     ).toBe("true");
     expect(mockGetStoreTurns).toHaveBeenCalledWith("ctx-1");
+  });
+
+  it("tells the search settings what the Sleep jobs' state reads (#3245)", async () => {
+    setupWithRole("owner", "settings");
+    mockGetContext.mockResolvedValue({
+      ...makeContext(),
+      sleep_mode: "skip",
+      is_private: false,
+      is_public: true,
+    });
+    render(<ContextDetailPage />);
+    const search = await screen.findByTestId("search-settings");
+    expect(search.getAttribute("data-sleep-jobs-inputs")).toBe("skip|false|true");
   });
 
   it("keeps the protection section (lock and delete) last (#3144)", async () => {

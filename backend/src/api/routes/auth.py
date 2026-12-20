@@ -91,6 +91,7 @@ from services import sign_in_records
 from services.account_linking_service import AccountLinkingService
 from services.announcement_consent_service import (
     SignupAnnouncementConsent,
+    announcement_prompt_version,
     resolve_signup_consent,
 )
 from services.beta_invite_service import BETA_INVITE_TOKEN_PATTERN
@@ -2923,6 +2924,14 @@ async def get_current_user_info(
             # WORKSPACE_SLOT_SUSPENSION=enforce (no statement runs then).
             "workspace_selection_required": (
                 await owner_selection_required(db, user_id) if user_id else False
+            ),
+            # Issue #3264: non-null when this account is to be asked once about
+            # announcement emails (the feature is on, it never answered and has
+            # not closed the prompt); the web UI sends this version back with
+            # the answer (POST /me/announcement-emails/prompt). No statement
+            # runs while ANNOUNCEMENT_EMAILS_ENABLED is off.
+            "announcement_prompt_version": (
+                await announcement_prompt_version(db, db_user) if db_user else None
             ),
             # Issue #3162: REQUIRE_MFA_FOR_PASSWORD. The web UI shows the
             # set-up page while ``mfa_enrolment_required``; all false while the

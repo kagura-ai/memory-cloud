@@ -10,7 +10,15 @@
  */
 
 export type PhaseName =
-  "edgeDiscovery" | "dedup" | "importance" | "consolidation" | "reindex";
+  | "edgeDiscovery"
+  | "dedup"
+  | "importance"
+  | "consolidation"
+  | "reindex"
+  // #3245: the experimental Sleep jobs, nested in the importance and the
+  // consolidation results.
+  | "laneSelect"
+  | "topicBundle";
 
 export interface NarrativePhaseResult {
   success: boolean;
@@ -246,6 +254,34 @@ export function buildPhaseNarrative(
         },
       };
     }
+    case "laneSelect": {
+      const judged = num(d, "judged") ?? 0;
+      const picked = num(d, "picked") ?? 0;
+      const asked = num(d, "asked") ?? 0;
+      const evicted = num(d, "evicted") ?? 0;
+      if (judged === 0 && picked === 0 && asked === 0 && evicted === 0) {
+        return { key: "detail.narrative.phases.laneSelect.empty", values: {} };
+      }
+      return {
+        key: "detail.narrative.phases.laneSelect.success",
+        values: { judged, picked, asked, evicted },
+      };
+    }
+    case "topicBundle": {
+      const written = num(d, "bundles_written") ?? 0;
+      const dropped = num(d, "bundles_dropped") ?? 0;
+      const added = num(d, "members_added") ?? 0;
+      if (written === 0 && dropped === 0 && added === 0) {
+        return {
+          key: "detail.narrative.phases.topicBundle.empty",
+          values: {},
+        };
+      }
+      return {
+        key: "detail.narrative.phases.topicBundle.success",
+        values: { written, dropped, added },
+      };
+    }
     case "reindex": {
       const message = str(d, "message");
       if (message === "no_memories_to_reindex") {
@@ -277,6 +313,9 @@ const BUDGET_PHASE_LABEL_KEYS: Record<string, string> = {
   importance_reeval: "budget.phases.importance",
   consolidation: "budget.phases.consolidation",
   supersede_apply: "budget.phases.supersedeApply",
+  // #3245: the experimental Sleep jobs.
+  lane_select: "budget.phases.laneSelect",
+  topic_bundle: "budget.phases.topicBundle",
 };
 
 /** The label key of a budget-limited phase name, or null to show it raw. */
@@ -284,6 +323,55 @@ export function budgetPhaseLabelKey(phase: string): string | null {
   return Object.prototype.hasOwnProperty.call(BUDGET_PHASE_LABEL_KEYS, phase)
     ? BUDGET_PHASE_LABEL_KEYS[phase]
     : null;
+}
+
+/**
+ * #3245: the message key of the action types of the experimental Sleep jobs.
+ * Any other type has no label and is shown as it is.
+ */
+const ACTION_TYPE_LABEL_KEYS: Record<string, string> = {
+  lane_pick: "detail.actionTypes.lanePick",
+  lane_evict: "detail.actionTypes.laneEvict",
+  lane_ask: "detail.actionTypes.laneAsk",
+  bundle_write: "detail.actionTypes.bundleWrite",
+  bundle_drop: "detail.actionTypes.bundleDrop",
+};
+
+/** The label key of an action type, or null to show it raw. */
+export function actionTypeLabelKey(type: string): string | null {
+  return Object.prototype.hasOwnProperty.call(ACTION_TYPE_LABEL_KEYS, type)
+    ? ACTION_TYPE_LABEL_KEYS[type]
+    : null;
+}
+
+function isPhaseShape(value: unknown): value is NarrativePhaseResult {
+  if (!value || typeof value !== "object") return false;
+  return typeof (value as Record<string, unknown>).success === "boolean";
+}
+
+/**
+ * #3245: a phase result the reporter nests in another phase's column
+ * (`importance_result.lane_select`, `consolidation_result.topic_bundle`), or
+ * null when it is absent or not in the phase shape.
+ */
+export function nestedPhaseResult(
+  parent: object | null | undefined,
+  key: string,
+): NarrativePhaseResult | null {
+  if (!parent) return null;
+  const nested = (parent as Record<string, unknown>)[key];
+  return isPhaseShape(nested) ? nested : null;
+}
+
+/**
+ * #3245: a phase column's own result, or null when it holds only nested
+ * results (a run of one nested phase stores `{lane_select: {...}}` in the
+ * importance column: the importance phase itself did not run).
+ */
+export function ownPhaseResult<T extends object>(
+  result: T | null | undefined,
+): T | null {
+  return result && isPhaseShape(result) ? result : null;
 }
 
 export interface BudgetNoteLine {

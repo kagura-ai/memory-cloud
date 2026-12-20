@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  actionTypeLabelKey,
   budgetPhaseLabelKey,
   buildBudgetCutNote,
   buildBudgetNote,
   buildHeadline,
   buildJudgeFailureNote,
   buildPhaseNarrative,
+  nestedPhaseResult,
+  ownPhaseResult,
   type NarrativePhaseResult,
 } from "./sleep-narrative";
 
@@ -404,5 +407,90 @@ describe("buildBudgetCutNote (#3019)", () => {
         }),
       ),
     ).toBeNull();
+  });
+});
+
+describe("experimental Sleep job phases (#3245)", () => {
+  it("labels the two phase names", () => {
+    expect(budgetPhaseLabelKey("lane_select")).toBe("budget.phases.laneSelect");
+    expect(budgetPhaseLabelKey("topic_bundle")).toBe(
+      "budget.phases.topicBundle",
+    );
+  });
+
+  it.each([
+    ["lane_pick", "detail.actionTypes.lanePick"],
+    ["lane_evict", "detail.actionTypes.laneEvict"],
+    ["lane_ask", "detail.actionTypes.laneAsk"],
+    ["bundle_write", "detail.actionTypes.bundleWrite"],
+    ["bundle_drop", "detail.actionTypes.bundleDrop"],
+  ])("labels the action type %s", (type, key) => {
+    expect(actionTypeLabelKey(type)).toBe(key);
+  });
+
+  it("has no label for another action type", () => {
+    expect(actionTypeLabelKey("merge")).toBeNull();
+    expect(actionTypeLabelKey("toString")).toBeNull();
+  });
+
+  it("builds the lane selection narrative", () => {
+    const n = buildPhaseNarrative(
+      "laneSelect",
+      phase({ details: { judged: 5, picked: 2, asked: 1, evicted: 1 } }),
+    );
+    expect(n).toEqual({
+      key: "detail.narrative.phases.laneSelect.success",
+      values: { judged: 5, picked: 2, asked: 1, evicted: 1 },
+    });
+  });
+
+  it("says when the lane selection had nothing to judge", () => {
+    expect(
+      buildPhaseNarrative("laneSelect", phase({ details: { judged: 0 } }))?.key,
+    ).toBe("detail.narrative.phases.laneSelect.empty");
+  });
+
+  it("builds the topic bundle narrative", () => {
+    const n = buildPhaseNarrative(
+      "topicBundle",
+      phase({
+        details: { bundles_written: 3, bundles_dropped: 1, members_added: 9 },
+      }),
+    );
+    expect(n).toEqual({
+      key: "detail.narrative.phases.topicBundle.success",
+      values: { written: 3, dropped: 1, added: 9 },
+    });
+  });
+
+  it("says when no bundle changed", () => {
+    expect(buildPhaseNarrative("topicBundle", phase({}))?.key).toBe(
+      "detail.narrative.phases.topicBundle.empty",
+    );
+  });
+
+  it("reads a nested phase result only in the phase shape", () => {
+    const lane = phase({ details: { judged: 1 } });
+    expect(
+      nestedPhaseResult({ success: true, lane_select: lane }, "lane_select"),
+    ).toBe(lane);
+    expect(nestedPhaseResult(null, "lane_select")).toBeNull();
+    expect(nestedPhaseResult(undefined, "lane_select")).toBeNull();
+    expect(nestedPhaseResult({ success: true }, "lane_select")).toBeNull();
+    expect(
+      nestedPhaseResult({ lane_select: "broken" }, "lane_select"),
+    ).toBeNull();
+    expect(
+      nestedPhaseResult({ lane_select: { details: {} } }, "lane_select"),
+    ).toBeNull();
+  });
+
+  it("reads a parent holding only nested phases as not run", () => {
+    // A run of lane_select alone stores {lane_select: {...}} in the
+    // importance column: the importance phase itself did not run.
+    expect(ownPhaseResult({ lane_select: phase() })).toBeNull();
+    const own = { ...phase(), lane_select: phase() };
+    expect(ownPhaseResult(own)).toBe(own);
+    expect(ownPhaseResult(null)).toBeNull();
   });
 });

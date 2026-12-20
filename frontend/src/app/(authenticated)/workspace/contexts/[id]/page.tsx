@@ -412,6 +412,9 @@ function ScopedContextDetail() {
                 storeTurnsEnabled={
                   storeTurns.status?.enabled ?? context.store_turns === true
                 }
+                sleepMode={context.sleep_mode}
+                isPrivate={context.is_private}
+                isPublic={context.is_public}
               />
               </fieldset>
               {/* #3144: turn storage sits with the search settings that read it;

@@ -1,6 +1,8 @@
 /**
  * Account settings → Emails (#2761): load, error, toggle on/off, 409 refetch,
- * hidden while not offered and off, kept while not offered but on.
+ * hidden while not offered and off, kept while not offered but on; a saved
+ * answer reloads the signed-in user while it still carries the one-time
+ * prompt (#3264), so the prompt does not open on the next page.
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -29,9 +31,11 @@ vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: mockToast }),
 }));
 vi.mock("@/i18n", () => ({ useLocale: () => ({ locale: "en" }) }));
-vi.mock("@/contexts/AuthContext", () => ({
-  useAuth: () => ({ user: { id: "u1", timezone: "UTC" } }),
-}));
+const auth: {
+  user: { id: string; timezone: string; announcement_prompt_version?: string | null };
+  refetchUser: ReturnType<typeof vi.fn>;
+} = { user: { id: "u1", timezone: "UTC" }, refetchUser: vi.fn() };
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => auth }));
 const stableT = (k: string, v?: Record<string, unknown>) =>
   v ? `${k}:${JSON.stringify(v)}` : k;
 vi.mock("next-intl", () => ({ useTranslations: () => stableT }));
@@ -51,6 +55,8 @@ beforeEach(() => {
   mockGet.mockReset();
   mockSet.mockReset();
   mockToast.mockReset();
+  auth.user = { id: "u1", timezone: "UTC" };
+  auth.refetchUser = vi.fn().mockResolvedValue(null);
 });
 
 describe("AnnouncementEmailSettings", () => {
@@ -106,6 +112,37 @@ describe("AnnouncementEmailSettings", () => {
 
     await waitFor(() => expect(mockSet).toHaveBeenCalledWith(false, "2026-11"));
     expect(mockToast).toHaveBeenCalledWith({ title: "savedOff" });
+    expect(auth.refetchUser).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "a saved answer (%s) takes the one-time prompt off the signed-in user",
+    async (value) => {
+      auth.user = { ...auth.user, announcement_prompt_version: "2026-11" };
+      mockGet.mockResolvedValue({ ...OFF, announcement_emails: !value });
+      mockSet.mockResolvedValue({
+        ...OFF,
+        announcement_emails: value,
+        answered: true,
+        source: "settings",
+        recorded: true,
+      });
+      render(<AnnouncementEmailSettings />);
+      fireEvent.click(await screen.findByRole("switch", { name: "toggle" }));
+
+      await waitFor(() => expect(auth.refetchUser).toHaveBeenCalledTimes(1));
+    },
+  );
+
+  it("a failed save does not reload the user", async () => {
+    auth.user = { ...auth.user, announcement_prompt_version: "2026-11" };
+    mockGet.mockResolvedValue(OFF);
+    mockSet.mockRejectedValue(new FakeApiError(500));
+    render(<AnnouncementEmailSettings />);
+    fireEvent.click(await screen.findByRole("switch", { name: "toggle" }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(auth.refetchUser).not.toHaveBeenCalled();
   });
 
   it("reloads on 409 and says why", async () => {

@@ -2,7 +2,9 @@
  * Tests for the first-run onboarding card (Issue #952).
  *
  * Covers the trigger gating (the part with real logic) and the in-app
- * create→save→recall happy path that delivers the "value moment".
+ * create→save→recall happy path that delivers the "value moment"; and that
+ * the guide holds the announcement-email question closed while it is open or
+ * deciding (#3264).
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -88,6 +90,7 @@ vi.mock("@/hooks/useSystemFeatures", () => ({
 }));
 
 import { OnboardingCard } from "./OnboardingCard";
+import { useAnnouncementPromptHeld } from "@/components/account/announcementPromptHold";
 import { ApiError } from "@/lib/api/base";
 import en from "@/messages/en.json";
 import ja from "@/messages/ja.json";
@@ -127,6 +130,61 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   Reflect.deleteProperty(navigator, "languages");
+});
+
+function HoldProbe() {
+  return <span data-testid="prompt-hold">{useAnnouncementPromptHeld() ? "held" : "free"}</span>;
+}
+
+const holdState = () => screen.getByTestId("prompt-hold").textContent;
+
+describe("OnboardingCard and the announcement-email question (#3264)", () => {
+  it("holds it while deciding and while open, and releases it on close", async () => {
+    let resolveContexts: (value: unknown) => void = () => undefined;
+    mockGetContexts.mockReturnValueOnce(new Promise(resolve => (resolveContexts = resolve)));
+    render(<><OnboardingCard /><HoldProbe /></>);
+
+    expect(holdState()).toBe("held");
+    resolveContexts({ contexts: [], total: 0 });
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(holdState()).toBe("held");
+
+    fireEvent.click(screen.getByRole("button", { name: "dismiss" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(holdState()).toBe("free");
+  });
+
+  it("releases it when the guide decides not to open", async () => {
+    mockGetContexts.mockResolvedValue({ contexts: [{ id: "existing" }], total: 1 });
+    render(<><OnboardingCard /><HoldProbe /></>);
+
+    await waitFor(() => expect(mockGetContexts).toHaveBeenCalledOnce());
+    await waitFor(() => expect(holdState()).toBe("free"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("holds it while the workspace loads", () => {
+    mockUseWorkspace.mockReturnValue({ currentWorkspace: null, currentWorkspaceId: null, loading: true });
+    render(<><OnboardingCard /><HoldProbe /></>);
+
+    expect(holdState()).toBe("held");
+  });
+
+  it("does not hold it for a member who never gets the guide", () => {
+    setWorkspace("member");
+    render(<><OnboardingCard /><HoldProbe /></>);
+
+    expect(holdState()).toBe("free");
+  });
+
+  it("releases it on unmount", () => {
+    const view = render(<><OnboardingCard /><HoldProbe /></>);
+    expect(holdState()).toBe("held");
+
+    view.rerender(<HoldProbe />);
+
+    expect(holdState()).toBe("free");
+  });
 });
 
 describe("OnboardingCard trigger gating", () => {

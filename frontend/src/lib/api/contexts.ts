@@ -228,9 +228,42 @@ export interface ContextSearchConfig {
   // #3095: the context's stored user-fact mark setting. Optional — a backend
   // predating it omits it, and the checkbox is then not shown.
   user_fact_mark?: ContextUserFactMark;
+  // #3245: the caps of the user facts lane. Optional — a backend predating
+  // them omits both, and the inputs are then hidden (nothing is sent).
+  /** Rows per recall, 1-20; null is the default (two). */
+  user_facts_lane_rows?: number | null;
+  /** Characters of memory text per recall, 500-20000; null is no cap. */
+  user_facts_lane_chars?: number | null;
+  // #3245: the experimental Sleep job switches, as STORED. Optional — a
+  // backend predating them omits them, and the card is then hidden.
+  sleep_lane_picker?: boolean;
+  sleep_lane_questions?: boolean;
+  /** `qa` may be read but is never written over REST. */
+  sleep_topic_bundles?: SleepTopicBundles;
+  /** Why each job switch does or does not take effect. A switch stored off
+   * always reads `off`; null when the server could not tell. */
+  sleep_jobs_state?: Partial<Record<SleepJobField, SleepJobState>> | null;
   created_at: string;
   updated_at: string;
 }
+
+/** #3245: the experimental Sleep job switches of a context. */
+export type SleepJobField =
+  "sleep_lane_picker" | "sleep_lane_questions" | "sleep_topic_bundles";
+
+/** #3245: whether a job switch takes effect, and why not. `lane_off`,
+ * `not_private` and `not_writable` apply to the two lane jobs only. */
+export type SleepJobState =
+  | "off"
+  | "deployment_off"
+  | "sleep_off"
+  | "lane_off"
+  | "not_private"
+  | "not_writable"
+  | "on";
+
+/** #3245: the topic bundle job's setting (`qa` is read-only over REST). */
+export type SleepTopicBundles = "off" | "timeline" | "qa";
 
 /** Why the content chunk toggle cannot be turned on, or the chunks are inactive. */
 export type ContentChunksDisabledReason =
@@ -265,6 +298,15 @@ export interface ContextSearchConfigUpdate {
   user_facts_lane?: boolean;
   /** #3095: sent only when the user changed it (optional on the server). */
   user_fact_mark?: ContextUserFactMark;
+  /** #3245: sent only when changed; an explicit null clears the cap. */
+  user_facts_lane_rows?: number | null;
+  /** #3245: sent only when changed; an explicit null clears the cap. */
+  user_facts_lane_chars?: number | null;
+  /** #3245: the experimental Sleep jobs, sent only when changed. */
+  sleep_lane_picker?: boolean;
+  sleep_lane_questions?: boolean;
+  /** #3245: `qa` is refused on write. */
+  sleep_topic_bundles?: Exclude<SleepTopicBundles, "qa">;
 }
 
 /**

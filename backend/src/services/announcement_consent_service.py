@@ -10,8 +10,17 @@ explicit, recorded answer:
 - Every answer is a row in ``announcement_email_consents`` (append-only; the
   newest row is the current answer). Sources: ``signup`` (the unchecked-by-
   default sign-up checkbox, new accounts only), ``settings`` (the toggle in
-  account settings) and ``unsubscribe_link`` (the link in an announcement
-  email, see ``auth/announcement_unsubscribe.py``).
+  account settings), ``unsubscribe_link`` (the link in an announcement
+  email, see ``auth/announcement_unsubscribe.py``) and ``prompt`` (#3264).
+- The one-time prompt (#3264): while the feature is on, a web session of an
+  account with no consent row that has not closed the prompt yet is asked once
+  (:func:`announcement_prompt_version`, read by ``/auth/me``). Its answer is
+  recorded with :func:`record_prompt_outcome`: "yes" and "no" append a row
+  with source ``prompt`` while the account has none; a prompt still on screen
+  after an answer elsewhere records only a "no" that withdraws a "yes";
+  closing it without an answer appends nothing. Every outcome sets
+  ``users.announcement_prompt_seen_at``, so the prompt is not shown again on
+  any device. Nothing is ever recorded for an account that did not answer.
 - The wording version is a code constant, bumped in the same change as the
   consent copy in the message catalogs.
 
@@ -35,9 +44,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Final
+from typing import Final, Literal, get_args
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.announcement_unsubscribe import (
@@ -53,6 +62,7 @@ from models.announcement_consent import (
 )
 from models.auth import User
 from models.erasure import STATUS_COOLING_OFF, STATUS_IN_PROGRESS, STATUS_PENDING, ErasureRequest
+from utils.datetime import utcnow
 from utils.exceptions import NotFoundException
 
 __all__ = [
@@ -61,21 +71,30 @@ __all__ = [
     "AnnouncementRecipient",
     "ConsentRecordResult",
     "ConsentState",
+    "PromptAnswer",
+    "PromptOutcome",
     "SignupAnnouncementConsent",
     "announcement_emails_enabled",
+    "announcement_prompt_version",
     "apply_unsubscribe",
     "current_announcement_consent",
     "current_consent_wording_version",
     "new_consent_row",
     "record_announcement_consent",
+    "record_prompt_outcome",
     "resolve_signup_consent",
     "select_announcement_recipients",
 ]
 
-# The version of the consent copy (``announcementEmails.optIn`` and
-# ``profile.announcementEmails.*`` in the message catalogs). Bump it in the
-# same change as the copy; a "yes" records the version the person saw.
+# The version of the consent copy (``announcementEmails.optIn``,
+# ``announcementEmails.prompt.*`` and ``profile.announcementEmails.*`` in the
+# message catalogs). Bump it in the same change as the copy; a "yes" records
+# the version the person saw.
 ANNOUNCEMENT_CONSENT_WORDING_VERSION: Final = "2026-11"
+
+# What the one-time prompt reports: an answer, or closed without one (#3264).
+PromptAnswer = Literal["yes", "no", "dismissed"]
+_PROMPT_ANSWERS: Final = frozenset(get_args(PromptAnswer))
 
 # Erasure requests in these states exclude a user from announcements.
 _ACTIVE_ERASURE_STATUSES: Final = (STATUS_PENDING, STATUS_COOLING_OFF, STATUS_IN_PROGRESS)
@@ -202,6 +221,29 @@ class ConsentRecordResult:
     recorded: bool
 
 
+async def _append(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    value: bool,
+    source: AnnouncementConsentSource,
+    wording_version: str | None,
+) -> ConsentState:
+    """Append one row and return it as the newest answer. Flushes."""
+    row = new_consent_row(
+        user_id=user_id, value=value, source=source, wording_version=wording_version
+    )
+    session.add(row)
+    await session.flush()
+    await session.refresh(row, attribute_names=["recorded_at"])
+    return ConsentState(
+        value=row.value,
+        source=row.source,
+        wording_version=row.wording_version,
+        recorded_at=row.recorded_at,
+    )
+
+
 async def _append_if_changed(
     session: AsyncSession,
     *,
@@ -213,8 +255,8 @@ async def _append_if_changed(
     """Append a row unless the newest one already says the same.
 
     "The same": the same value and, for a "yes", the same wording version (a
-    "yes" to newer copy is recorded again). The caller holds the users-row
-    lock. Flushes; never commits.
+    "yes" to newer copy is recorded again). A "no" stores no wording version.
+    The caller holds the users-row lock. Flushes; never commits.
     """
     current = await current_announcement_consent(session, user_id)
     unchanged = current is not None and current.value == value
@@ -223,24 +265,14 @@ async def _append_if_changed(
     if unchanged and current is not None:
         return ConsentRecordResult(state=current, recorded=False)
 
-    row = new_consent_row(
+    state = await _append(
+        session,
         user_id=user_id,
         value=value,
         source=source,
         wording_version=wording_version if value else None,
     )
-    session.add(row)
-    await session.flush()
-    await session.refresh(row, attribute_names=["recorded_at"])
-    return ConsentRecordResult(
-        state=ConsentState(
-            value=row.value,
-            source=row.source,
-            wording_version=row.wording_version,
-            recorded_at=row.recorded_at,
-        ),
-        recorded=True,
-    )
+    return ConsentRecordResult(state=state, recorded=True)
 
 
 async def record_announcement_consent(
@@ -275,6 +307,102 @@ async def record_announcement_consent(
     return await _append_if_changed(
         session, user_id=user_id, value=value, source=source, wording_version=wording_version
     )
+
+
+async def announcement_prompt_version(session: AsyncSession, user: User) -> str | None:
+    """The wording version when this account should be asked once, else ``None``.
+
+    Non-``None`` only while the feature is on, the account has not closed the
+    prompt (``announcement_prompt_seen_at`` is NULL) and it has no consent row
+    at all (an answer from sign-up, settings or the link means it was asked).
+    No statement runs while the feature is off or once the prompt was closed;
+    otherwise one ``EXISTS`` on the ``(user_id, id)`` index. That includes an
+    account that answered elsewhere and never saw the prompt: the stamp
+    records only the prompt, so such an account keeps paying this lookup.
+    """
+    version = current_consent_wording_version()
+    if version is None or user.announcement_prompt_seen_at is not None:
+        return None
+    answered = await session.scalar(
+        select(exists().where(AnnouncementEmailConsent.user_id == user.user_id))
+    )
+    return None if answered else version
+
+
+@dataclass(frozen=True)
+class PromptOutcome:
+    """What :func:`record_prompt_outcome` did.
+
+    Attributes:
+        state: The user's newest answer after the call (``None`` when the
+            prompt was closed without an answer and none was ever recorded).
+        recorded: True when a consent row was written.
+    """
+
+    state: ConsentState | None
+    recorded: bool
+
+
+async def record_prompt_outcome(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    answer: PromptAnswer,
+    wording_version: str | None,
+) -> PromptOutcome:
+    """Record how the one-time prompt was closed. Flushes; the caller commits.
+
+    ``yes`` / ``no`` append a row with source ``prompt`` while the account has
+    no consent row. A prompt still on screen after an answer from sign-up,
+    settings, the link or another tab's prompt records a ``no`` only when it
+    withdraws a current "yes" (a refusal always takes effect, as turning the
+    setting off and the unsubscribe link do); any other late answer records
+    nothing and reports the current one. A "no" keeps ``wording_version``
+    (the copy the prompt showed; ``None`` when the caller could not confirm it
+    was the current copy). ``dismissed`` writes no consent row. Every outcome
+    sets ``users.announcement_prompt_seen_at`` if it is not set yet (the first
+    close wins), so the prompt is not shown again.
+
+    Whether a "yes" may be recorded (feature on, current wording) is the
+    caller's check. Serialized per user by the same ``users`` row lock as
+    :func:`record_announcement_consent`.
+
+    Raises:
+        ValueError: An unknown ``answer``, or ``yes`` without a
+            ``wording_version``.
+        NotFoundException: No ``users`` row (the account is gone).
+    """
+    if answer not in _PROMPT_ANSWERS:
+        raise ValueError(f"unknown prompt answer: {answer!r}")
+    if answer != "dismissed":
+        _check_row(answer == "yes", "prompt", wording_version)
+    locked = await session.scalar(
+        select(User.user_id).where(User.user_id == user_id).with_for_update()
+    )
+    if locked is None:
+        raise NotFoundException("User", user_id)
+
+    current = await current_announcement_consent(session, user_id)
+    # A first answer, or a "no" that withdraws a "yes" given meanwhile.
+    records = answer != "dismissed" and (current is None or (answer == "no" and current.value))
+    if not records:
+        outcome = PromptOutcome(state=current, recorded=False)
+    else:
+        state = await _append(
+            session,
+            user_id=user_id,
+            value=answer == "yes",
+            source="prompt",
+            wording_version=wording_version,
+        )
+        outcome = PromptOutcome(state=state, recorded=True)
+
+    await session.execute(
+        update(User)
+        .where(User.user_id == user_id, User.announcement_prompt_seen_at.is_(None))
+        .values(announcement_prompt_seen_at=utcnow())
+    )
+    return outcome
 
 
 async def apply_unsubscribe(session: AsyncSession, claim: UnsubscribeClaim) -> bool:
