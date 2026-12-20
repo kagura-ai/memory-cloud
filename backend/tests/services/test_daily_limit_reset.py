@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from typing import NoReturn
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -85,17 +86,28 @@ async def _details(workspace, owner=None, *, used_today: int) -> dict:
     )
 
 
+def _not_read(name: str) -> property:
+    def read(_self: object) -> NoReturn:
+        raise AssertionError(f"read {name} while daily limit resets are off")
+
+    return property(read)
+
+
 class _NoResetColumns:
-    """A workspace whose reset columns must not be read (the feature is off)."""
+    """A workspace whose reset columns must not be read (the feature is off).
+
+    Reading one fails the test; any other attribute it does not set is
+    missing (``AttributeError``), as on any object."""
+
+    daily_limit_reset_extra = _not_read("daily_limit_reset_extra")
+    daily_limit_reset_last_used_at = _not_read("daily_limit_reset_last_used_at")
+    owner_user_id = _not_read("owner_user_id")
 
     def __init__(self, limit: int) -> None:
         self.id = uuid4()
         self.plan_name = "free"
         self.effective_memories_per_day = limit
         self.addon_memories_per_day_bonus = 0
-
-    def __getattr__(self, name: str):
-        raise AssertionError(f"read {name} while daily limit resets are off")
 
 
 # --- eligibility ------------------------------------------------------------------
