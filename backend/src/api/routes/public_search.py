@@ -42,7 +42,7 @@ from models.resource import ResourceSchema
 from models.schemas import RecallHybridWeights
 from services.capacity_lock import ensure_not_capacity_locked
 from services.plan_suspension import ensure_public_serving_allowed
-from services.public_search_filters import resolve_public_filters
+from services.public_search_filters import SearchFilterRefusedError, resolve_public_filters
 from services.public_search_usage import (
     NULL_RECORD,
     SearchRecord,
@@ -70,7 +70,6 @@ from utils.exceptions import (
     PublicUsageBudgetUnavailableError,
     RateLimitError,
     TemporarilyUnavailableError,
-    ValidationError,
 )
 from utils.hybrid_weights import validate_hybrid_weights
 from utils.logger import get_logger
@@ -933,7 +932,7 @@ async def public_search(
         search_filters: dict[str, Any] | None = None
         if request.filters:
             if get_active_store() is not None:
-                raise ValidationError(
+                raise SearchFilterRefusedError(
                     "Search filters are not supported on this server",
                     field="filters",
                     reason="filters_not_supported",

@@ -34,6 +34,18 @@ from utils.resource_field_filter import is_filter_field_name
 FEED_RECORD_KIND_FIELD = "record_type"
 
 
+class SearchFilterRefusedError(ValidationError):
+    """A refused ``filters`` of the public search (422 ``VAL-001``).
+
+    An expected refusal of client input, so the API's exception handler logs
+    it as a warning. Its message names no field: the handler logs the message,
+    and the request line records only the number of filter fields, never
+    their names. The refused field is in ``details.field``.
+    """
+
+    log_level = "warning"
+
+
 def _qualifies(definition: Mapping[str, Any], *, feed_kind: bool) -> bool:
     if definition.get("classification", "public") != "public":
         return False
@@ -88,7 +100,7 @@ def resolve_public_filters(
         ``utils.resource_field_filter.RESOURCE_FIELDS_FILTER_KEY``.
 
     Raises:
-        ValidationError: 422 ``VAL-001`` naming the first field (in name
+        SearchFilterRefusedError: 422 ``VAL-001`` naming the first field (in name
             order) that is not filterable, with ``reason``
             ``filter_field_not_filterable`` and the sorted
             ``filterable_fields``. An unknown and a non-public field get the
@@ -98,8 +110,9 @@ def resolve_public_filters(
     resolved: dict[str, list[str]] = {}
     for name in sorted(filters):
         if name not in allowed:
-            raise ValidationError(
-                f"Field '{name}' cannot be used as a search filter in this context",
+            raise SearchFilterRefusedError(
+                "A field in filters cannot be used as a search filter in this context "
+                "(see details.field)",
                 field=f"filters.{name}",
                 reason="filter_field_not_filterable",
                 filterable_fields=sorted(allowed),

@@ -19,6 +19,8 @@ every gate patched, as ``test_public_search_results.py`` does:
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -145,8 +147,8 @@ class _Rig:
         )
         return self
 
-    async def run(self, **extra: Any):
-        bound = self.attribution.return_value is not None
+    @contextmanager
+    def patched(self) -> Iterator[None]:
         with (
             patch.object(route, "check_pre_auth_rate_limit", AsyncMock()),
             patch.object(route, "_resolve_public_attribution", self.attribution),
@@ -160,6 +162,11 @@ class _Rig:
             patch.object(route, "get_active_store", lambda: self.store),
             patch.object(route, "log_usage", AsyncMock()),
         ):
+            yield
+
+    async def run(self, **extra: Any):
+        bound = self.attribution.return_value is not None
+        with self.patched():
             return await public_search(
                 context_id=self.context.id,
                 request=PublicSearchRequest.model_validate({"query": "q", "limit": 3, **extra}),
@@ -289,7 +296,8 @@ def test_the_bounds_themselves_are_accepted() -> None:
     assert PublicSearchRequest.model_validate({"query": "q", "filters": filters}).filters
 
 
-def test_a_bad_shape_over_http_is_val_001_without_the_input() -> None:
+def _http_app(db: Any = None) -> FastAPI:
+    """The route behind the API's own exception handlers, on ``db``."""
     from api.main import memory_cloud_exception_handler, request_validation_exception_handler
 
     app = FastAPI()
@@ -297,10 +305,15 @@ def test_a_bad_shape_over_http_is_val_001_without_the_input() -> None:
     app.add_exception_handler(MemoryCloudException, memory_cloud_exception_handler)  # type: ignore[arg-type]
     app.include_router(route.router, prefix="/api/v1")
 
-    async def _no_db():
-        yield None
+    async def _db():
+        yield db
 
-    app.dependency_overrides[get_db] = _no_db
+    app.dependency_overrides[get_db] = _db
+    return app
+
+
+def test_a_bad_shape_over_http_is_val_001_without_the_input() -> None:
+    app = _http_app()
     marker = "MARKER-3261-value"
     with TestClient(app) as client:
         r = client.post(
@@ -354,6 +367,45 @@ async def test_a_field_that_is_not_filterable_is_one_refusal(
     bucket.assert_awaited_once()
     # A context without a resource reads no schema.
     assert rig.db.calls.count("schema") == (0 if resource_id is None else 1)
+
+
+@pytest.mark.parametrize(
+    ("store", "filters", "details"),
+    [
+        (
+            None,
+            {"MARKER-3261-name": "x"},
+            {
+                "field": "filters.MARKER-3261-name",
+                "reason": "filter_field_not_filterable",
+                "filterable_fields": ["lang", "record_type"],
+            },
+        ),
+        (object(), {"lang": "en"}, {"field": "filters", "reason": "filters_not_supported"}),
+    ],
+)
+def test_a_refused_filter_over_http_is_the_documented_body_and_a_warning(
+    store: Any, filters: dict[str, Any], details: dict[str, Any]
+) -> None:
+    """The 422 body the docs promise, logged as a client refusal: at warning
+    level and without the caller's field name (the request line counts the
+    fields and names none)."""
+    rig = _Rig()
+    rig.store = store
+    with rig.patched(), structlog.testing.capture_logs() as logs:
+        with TestClient(_http_app(rig.db)) as client:
+            r = client.post(
+                f"/api/v1/public/{rig.context.id}/search",
+                json={"query": "q", "limit": 3, "filters": filters},
+            )
+    assert r.status_code == 422
+    body = r.json()
+    assert body["error"] == "VAL-001"
+    assert body["details"] == details
+    assert "search" not in rig.db.calls and "charge" not in rig.db.calls
+    (line,) = [e for e in logs if e["event"] == "exception_occurred"]
+    assert line["log_level"] == "warning"
+    assert "MARKER-3261" not in json.dumps(logs, default=str)
 
 
 @pytest.mark.asyncio

@@ -131,7 +131,10 @@ def test_an_unknown_private_or_missing_field_is_one_refusal(schema):
     assert err.details["reason"] == "filter_field_not_filterable"
     expected = sorted(filterable_fields(schema))
     assert err.details["filterable_fields"] == expected
-    assert "lang" in err.message
+    # A client refusal: a warning, and the message names no field, so the
+    # caller's text stays out of the handler's log line.
+    assert err.log_level == "warning"
+    assert "lang" not in err.message
 
 
 def test_the_first_refused_field_in_name_order_is_reported():
