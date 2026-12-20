@@ -111,17 +111,22 @@ export interface QuotaUsage {
 }
 
 /**
- * #3260: the workspace's daily creation limit resets. Present in
- * `/workspace/usage/current` only while the workspace has resets it can use.
+ * #3260: the daily creation limit resets usable in the workspace. They are
+ * the workspace owner's: one count across every workspace the owner owns,
+ * usable for a set number of days after the owner registered. Present in
+ * `/workspace/usage/current` only while the owner is inside that window and
+ * the workspace's plan is listed.
  */
 export interface DailyLimitResets {
+  /** Resets the workspace owner can still use (shared by their workspaces). */
   resets_left: number;
+  /** Resets an account gets in total. */
   resets_total: number;
   /** Creations one reset adds to the current UTC day. */
   amount: number;
-  /** When the resets can no longer be used (UTC). */
+  /** When the resets can no longer be used (UTC): days after the owner registered. */
   expires_at: string;
-  /** Creations the resets used today added to today's allowance. */
+  /** Creations the resets used today in this workspace added to today's allowance. */
   extra_today: number;
   /** A reset is left and today's creations have reached today's allowance. */
   can_use: boolean;

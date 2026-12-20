@@ -4,7 +4,9 @@
  * Daily creation limit resets (#3260).
  *
  * Shown on the usage tab only while the workspace has resets
- * (`daily_limit_resets` in `/workspace/usage/current`). An owner or admin can
+ * (`daily_limit_resets` in `/workspace/usage/current`). The resets and their
+ * window are the workspace owner's account's, shared by every workspace the
+ * owner owns; the card shows what is left of them. An owner or admin can
  * use one once today's creations have reached today's allowance; the server
  * applies the same rule (session only, owner or admin) and stays the
  * authority. A use adds the configured amount to the current UTC day only,
