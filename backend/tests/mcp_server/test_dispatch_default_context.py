@@ -44,7 +44,8 @@ from mcp_server.tools._helpers import (
 DEFAULT = uuid4()
 URL = DefaultContextSelection("url", DEFAULT)
 
-# The 30 tools whose context_id left ``required``, plus recall (never had it).
+# The 30 tools whose context_id left ``required``, plus recall (never had it),
+# plus lane_questions (#3245, never had it).
 DEFAULTED = {
     "remember",
     "remember_batch",
@@ -64,6 +65,7 @@ DEFAULTED = {
     "get_context_info",
     "list_tags",
     "get_sleep_history",
+    "lane_questions",
     "rollback_session",
     "analyze_context",
     "list_analyses",

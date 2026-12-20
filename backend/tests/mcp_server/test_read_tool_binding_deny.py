@@ -63,6 +63,9 @@ UNAUDITED_READ_SITES = {
     ("sleep.py", "handle_get_sleep_history"),
     ("sleep.py", "_authorize_report_read"),
     ("sleep.py", "_authorize_report_rollback"),
+    # #3245: Sleep's questions are for the person's own credential only (an
+    # agent-bound key is refused after the resolver), so no binding applies.
+    ("sleep.py", "handle_lane_questions"),
     # The caller's own key metadata, not memory rows (#2918: the named
     # context is resolved for the slot refusal only).
     ("api_keys.py", "handle_describe_binding"),

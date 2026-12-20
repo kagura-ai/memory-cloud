@@ -391,9 +391,9 @@ The v0.49.0 milestone shipped the registry, context-level bindings, agent-bound 
 
 ## MCP Tools
 
-Kagura Memory Cloud exposes 74 tools via the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/), grouped into 14 categories.
+Kagura Memory Cloud exposes 75 tools via the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/), grouped into 14 categories.
 
-**Tool profiles.** `tools/list` answers with the 22-tool `core` profile unless the MCP URL asks for more: `?profile=full` lists all 74, `?add_tools=<name,...>` adds tools to a profile, `?tools=<name,...>` picks an exact set, and `?profile=google` / `?profile=microsoft` serve the core set shaped for Google connected apps and Microsoft 365 Copilot (#2773, #2778). `?profile=write` lists only `remember`, `remember_batch`, `update_memory` and `forget`, for an agent that only saves memories (#3107). A profile only changes what is listed — every tool stays callable. The core set is `remember`, `remember_batch`, `update_memory`, `recall`, `reference`, `recall_upcoming`, `load_pinned`, `forget`, `restore_memory`, `create_edge`, `get_context_info`, `list_contexts`, `list_tags`, `create_context`, `update_context`, `delete_context`, `feedback`, `guide`, `describe_tools`, `list`, `changes_since` and `bootstrap` (`backend/src/mcp_server/tools/_profiles.py`). `describe_tools` and `guide` are how a client finds and learns the tools it does not list.
+**Tool profiles.** `tools/list` answers with the 22-tool `core` profile unless the MCP URL asks for more: `?profile=full` lists all 75, `?add_tools=<name,...>` adds tools to a profile, `?tools=<name,...>` picks an exact set, and `?profile=google` / `?profile=microsoft` serve the core set shaped for Google connected apps and Microsoft 365 Copilot (#2773, #2778). `?profile=write` lists only `remember`, `remember_batch`, `update_memory` and `forget`, for an agent that only saves memories (#3107). A profile only changes what is listed — every tool stays callable. The core set is `remember`, `remember_batch`, `update_memory`, `recall`, `reference`, `recall_upcoming`, `load_pinned`, `forget`, `restore_memory`, `create_edge`, `get_context_info`, `list_contexts`, `list_tags`, `create_context`, `update_context`, `delete_context`, `feedback`, `guide`, `describe_tools`, `list`, `changes_since` and `bootstrap` (`backend/src/mcp_server/tools/_profiles.py`). `describe_tools` and `guide` are how a client finds and learns the tools it does not list.
 
 | Category | Tools | Purpose |
 |----------|-------|---------|
@@ -408,7 +408,7 @@ Kagura Memory Cloud exposes 74 tools via the [Model Context Protocol (MCP)](http
 | Analyses (Memory Analysis) | 5 | `analyze_context`, `list_analyses`, `get_analysis`, `get_active_analysis`, `get_cluster` — large-scale qualitative clustering (Owner + Pro plan; per-run size cap `ANALYSIS_MAX_MEMORY_COUNT`, default 10,000 memories — preview and start reject over-cap contexts with a 422 naming the limit) |
 | Resources | 6 | `setup_resource`, `setup_connector`, `list_resource_tokens`, `ingest_events`, `get_resource_impact`, `get_resource_schema` — external data ingestion + connector provisioning |
 | Secrets | 5 | `secret_register_pubkey`, `secret_put`, `secret_get`, `secret_list`, `secret_revoke_grant` — zero-knowledge secret store (age ciphertext; server never decrypts) |
-| Sleep Maintenance | 3 | `get_sleep_history`, `get_sleep_report`, `rollback_sleep_run` — background consolidation observability |
+| Sleep Maintenance | 4 | `get_sleep_history`, `get_sleep_report`, `rollback_sleep_run`, `lane_questions` — background consolidation observability; Sleep's questions about the user facts lane (experimental) |
 | Usage | 1 | `get_usage` — workspace quota and usage queries |
 | API-Key Bindings | 2 | `list_my_bindings`, `describe_binding` — introspect public-bound API keys (read-only, owner-scoped) |
 

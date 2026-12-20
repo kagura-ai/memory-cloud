@@ -130,6 +130,9 @@ TOOL_ANNOTATIONS: dict[str, dict[str, Any]] = {
     "get_sleep_report": _read("Get Sleep Report"),
     # A rolled-back report is refused, so a repeat changes nothing.
     "rollback_sleep_run": _destructive("Roll Back Sleep Run", idempotent=True),
+    # #3245: a yes overwrites a memory's type (the update_memory class); a
+    # repeated answer finds the question answered and changes nothing.
+    "lane_questions": _destructive("Answer Lane Questions", idempotent=True),
     # #2044: a repeat continues an unfinished rollback (cap, failed items),
     # so it can change more; a finished one is refused.
     "rollback_session": _destructive("Roll Back Session", idempotent=False),
