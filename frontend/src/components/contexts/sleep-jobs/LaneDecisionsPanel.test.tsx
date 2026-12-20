@@ -234,6 +234,28 @@ describe("revert all", () => {
     expect(revertButton().hasAttribute("disabled")).toBe(true);
   });
 
+  it("after a confirmed revert the focus lands on the lane heading", async () => {
+    renderWith({ picked: PICKED, confirmed: [RELAYED], truncated: false });
+    revertButton().focus();
+    await confirmRevert(true);
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("heading", { name: "lane.title" }),
+      ),
+    );
+  });
+
+  it("a cancelled dialog gives the focus back to Revert all", async () => {
+    renderWith({ picked: PICKED, confirmed: [], truncated: false });
+    revertButton().focus();
+    fireEvent.click(revertButton());
+    await screen.findByText("revert.title");
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }));
+    await waitFor(() => expect(document.activeElement).toBe(revertButton()));
+    expect(mockRevert).not.toHaveBeenCalled();
+  });
+
   it("a 409 says try again shortly and changes nothing", async () => {
     mockRevert.mockRejectedValue(
       Object.assign(new Error("busy"), { status: 409 }),

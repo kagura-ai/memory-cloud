@@ -12,7 +12,7 @@
  * edit) is never touched.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { Undo2 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
@@ -85,6 +85,10 @@ export function LaneDecisionsPanel({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [includeRelayed, setIncludeRelayed] = useState(false);
   const [reverting, setReverting] = useState(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  /** The dialog closed through its Revert button. */
+  const confirmedRevert = useRef(false);
 
   const date = (at: string | null) =>
     at ? formatDateTime(at, user?.timezone, locale) : null;
@@ -100,6 +104,7 @@ export function LaneDecisionsPanel({
   };
 
   const revert = async () => {
+    confirmedRevert.current = true;
     setDialogOpen(false);
     setReverting(true);
     try {
@@ -178,7 +183,12 @@ export function LaneDecisionsPanel({
 
   return (
     <section aria-labelledby="sleep-lane-title" className="space-y-3">
-      <h3 id="sleep-lane-title" className="text-sm font-semibold">
+      <h3
+        ref={headingRef}
+        id="sleep-lane-title"
+        tabIndex={-1}
+        className="text-sm font-semibold focus:outline-none"
+      >
         {t("lane.title")}
       </h3>
       {rows !== null && (
@@ -244,6 +254,7 @@ export function LaneDecisionsPanel({
       )}
       <div className="flex flex-wrap items-center gap-2">
         <Button
+          ref={triggerRef}
           type="button"
           variant="outline"
           size="sm"
@@ -260,7 +271,17 @@ export function LaneDecisionsPanel({
       </div>
 
       <AlertDialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent
+          onCloseAutoFocus={(event) => {
+            // After a revert "Revert all" is disabled while it runs, and stays
+            // so once nothing is left to revert: the focus goes to the lane
+            // heading instead of being dropped. A cancel returns to the button.
+            event.preventDefault();
+            if (confirmedRevert.current) headingRef.current?.focus();
+            else triggerRef.current?.focus();
+            confirmedRevert.current = false;
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>{t("revert.title")}</AlertDialogTitle>
             <AlertDialogDescription>{t("revert.body")}</AlertDialogDescription>
