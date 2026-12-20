@@ -172,6 +172,11 @@ export type SystemFeatures = Record<string, boolean> & {
    * embedded LanceDB store). Absent ⇒ off.
    */
   content_chunks?: boolean;
+  /**
+   * #3245: this deployment runs the experimental Sleep jobs
+   * (`SLEEP_EXPERIMENTAL_JOBS_ENABLED`). Absent ⇒ off.
+   */
+  sleep_experimental_jobs?: boolean;
 };
 
 export interface SystemInfo {

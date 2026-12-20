@@ -107,6 +107,9 @@ export interface SleepReportDetailResponse {
   report: SleepReportDetail;
   actions: SleepActionItem[];
   action_count: number;
+  /** #3245: lane picker actions left out of this read (shown only to the
+   * report's own user); null or absent when none were. */
+  lane_select_actions_withheld?: number | null;
 }
 
 export interface SleepRunResponse {
