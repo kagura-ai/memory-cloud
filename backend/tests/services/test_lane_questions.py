@@ -63,3 +63,37 @@ async def test_read_open_reads_nothing_with_the_deployment_switch_off(monkeypatc
     assert await lq.read_open(db, user_id="u-1", context_id=uuid4()) == []
     assert await lq.open_count(db, user_id="u-1", context_id=uuid4()) == 0
     assert db.mock_calls == []
+
+
+@pytest.mark.asyncio
+async def test_get_context_info_reads_nothing_for_the_questions_with_the_switch_off(
+    monkeypatch,
+) -> None:
+    """With the deployment switch off, a stored ``sleep_lane_questions`` adds
+    no statement to get_context_info: no lane stats of its own, and its job
+    state reads ``deployment_off`` from no read."""
+    from types import SimpleNamespace
+
+    from mcp_server.auth import set_mcp_notice_eligible
+    from mcp_server.tools.context import _sleep_jobs_fields, _user_facts_lane_stats
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", False)
+    config = SimpleNamespace(
+        user_facts_lane=True,
+        user_facts_lane_rows=None,
+        user_facts_lane_chars=None,
+        sleep_lane_picker=False,
+        sleep_lane_questions=True,
+        sleep_topic_bundles="off",
+    )
+    context = SimpleNamespace(id=uuid4(), workspace_id=uuid4(), is_private=True)
+    db = MagicMock()
+    set_mcp_notice_eligible(True)
+    try:
+        assert await _user_facts_lane_stats(db, "u-1", context, config) is None
+        assert await _sleep_jobs_fields(db, context, config) == {
+            "sleep_jobs": {"sleep_lane_questions": "deployment_off"}
+        }
+    finally:
+        set_mcp_notice_eligible(False)
+    assert db.mock_calls == []

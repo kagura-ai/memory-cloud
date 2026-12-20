@@ -44,8 +44,10 @@ from services.sleep_jobs_policy import (
     SLEEP_LANE_PICKER,
     SLEEP_LANE_QUESTIONS,
     SLEEP_TOPIC_BUNDLES,
+    STATE_DEPLOYMENT_OFF,
     STATE_OFF,
     job_states,
+    jobs_enabled,
     stored_switch,
 )
 from services.user_fact_mark_policy import reported_mark_state, stored_mark_setting
@@ -149,12 +151,21 @@ async def reported_sleep_jobs_state(
     """``sleep_jobs_state`` (#3245): ``sleep_jobs_policy.job_states`` for the
     switches this API exposes.
 
-    No statement while each of them is off (each reads ``off``); otherwise the
-    context and its workspace are read in a savepoint, and a failed read
-    answers null, as ``user_fact_mark_state`` does.
+    No statement while each of them is off (each reads ``off``) or while the
+    deployment switch is off (each switch that is on reads
+    ``deployment_off``); otherwise the context and its workspace are read in
+    a savepoint, and a failed read answers null, as ``user_fact_mark_state``
+    does.
     """
     if all(stored_switch(config, name) in (False, "off") for name in _REST_JOB_SWITCHES):
         return dict.fromkeys(_REST_JOB_SWITCHES, STATE_OFF)
+    if not jobs_enabled():
+        return {
+            name: STATE_OFF
+            if stored_switch(config, name) in (False, "off")
+            else STATE_DEPLOYMENT_OFF
+            for name in _REST_JOB_SWITCHES
+        }
     from models.auth import Context, Workspace
 
     try:

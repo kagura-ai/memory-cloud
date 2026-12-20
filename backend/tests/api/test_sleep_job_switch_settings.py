@@ -40,6 +40,13 @@ class _WithSwitches(ContextSearchConfigUpdate):
     sleep_topic_bundles: str | None = None
 
 
+@pytest.fixture
+def jobs_on(monkeypatch):
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", True)
+
+
 def _switches(picker=False, questions=False, bundles="off", **caps) -> SimpleNamespace:
     return SimpleNamespace(
         sleep_lane_picker=picker,
@@ -343,7 +350,23 @@ async def test_sleep_jobs_state_reads_nothing_while_the_switch_is_off():
 
 
 @pytest.mark.asyncio
-async def test_sleep_jobs_state_is_the_runs_answer_for_the_exposed_switches():
+async def test_sleep_jobs_state_reads_nothing_while_the_deployment_switch_is_off():
+    """#3245 PR 5: with SLEEP_EXPERIMENTAL_JOBS_ENABLED off a switch that is on
+    reads deployment_off (what job_states would answer) and nothing is read."""
+    from api.routes.context_search_config import reported_sleep_jobs_state
+
+    db = MagicMock()
+    state = await reported_sleep_jobs_state(db, uuid4(), _switches(questions=True))
+    assert state == {
+        "sleep_lane_picker": "off",
+        "sleep_lane_questions": "deployment_off",
+        "sleep_topic_bundles": "off",
+    }
+    db.get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_sleep_jobs_state_is_the_runs_answer_for_the_exposed_switches(jobs_on):
     from unittest.mock import AsyncMock
 
     from api.routes.context_search_config import reported_sleep_jobs_state
@@ -373,7 +396,7 @@ async def test_sleep_jobs_state_is_the_runs_answer_for_the_exposed_switches():
 
 
 @pytest.mark.asyncio
-async def test_sleep_jobs_state_is_null_when_a_read_fails():
+async def test_sleep_jobs_state_is_null_when_a_read_fails(jobs_on):
     from unittest.mock import AsyncMock
 
     from api.routes.context_search_config import reported_sleep_jobs_state

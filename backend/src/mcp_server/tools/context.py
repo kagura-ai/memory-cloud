@@ -105,6 +105,7 @@ async def _user_facts_lane_stats(
     from services.sleep_jobs_policy import (
         SLEEP_LANE_PICKER,
         SLEEP_LANE_QUESTIONS,
+        jobs_enabled,
         own_credential,
         stored_switch,
     )
@@ -112,9 +113,10 @@ async def _user_facts_lane_stats(
 
     caps = stored_lane_caps(search_config)
     # #3245: also while the lane picker or the questions are on (their picks,
-    # answers and questions are counted below).
+    # answers and questions are counted below). The questions only while the
+    # deployment runs the jobs: with it off they add no statement.
     picker = stored_switch(search_config, SLEEP_LANE_PICKER) is True
-    questions = stored_switch(search_config, SLEEP_LANE_QUESTIONS) is True
+    questions = jobs_enabled() and stored_switch(search_config, SLEEP_LANE_QUESTIONS) is True
     if caps.rows is None and caps.chars is None and not picker and not questions:
         return None
     from auth.agent_scope import get_agent_scope
@@ -207,11 +209,14 @@ async def _sleep_typed_counts(db: Any, user_id: str, context_id: Any) -> dict[st
 async def _sleep_jobs_fields(db: Any, context: Any, search_config: Any) -> dict[str, Any]:
     """``context.search_config.sleep_jobs`` (#3245): why each lane job switch
     (the picker, the questions) does or does not take effect, each only while
-    it is on; nothing on a failed read."""
+    it is on; nothing on a failed read. With the deployment switch off each
+    reads ``deployment_off`` and nothing is read."""
     from services.sleep_jobs_policy import (
         SLEEP_LANE_PICKER,
         SLEEP_LANE_QUESTIONS,
+        STATE_DEPLOYMENT_OFF,
         job_states,
+        jobs_enabled,
         stored_switch,
     )
 
@@ -222,6 +227,8 @@ async def _sleep_jobs_fields(db: Any, context: Any, search_config: Any) -> dict[
     ]
     if not shown:
         return {}
+    if not jobs_enabled():
+        return {"sleep_jobs": dict.fromkeys(shown, STATE_DEPLOYMENT_OFF)}
     from models.auth import Workspace
 
     try:
