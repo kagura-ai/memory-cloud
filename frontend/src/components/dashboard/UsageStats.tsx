@@ -118,7 +118,6 @@ export const UsageStats = forwardRef<UsageStatsRef, UsageStatsProps>(
 
         if (request !== requestId.current) return;
         setLoadedWorkspaceId(workspaceId);
-        if (workspaceId) onQuotasLoaded?.(workspaceId, current.quota_usage ?? []);
         setCurrentUsage(current);
         setError(null);
       } catch (err) {
@@ -129,6 +128,23 @@ export const UsageStats = forwardRef<UsageStatsRef, UsageStatsProps>(
         if (request === requestId.current) setIsLoading(false);
       }
     };
+
+    // The parent's quota summary follows the shared answer, so a refresh made
+    // elsewhere (a reset used in the sidebar or on this tab) reaches it too.
+    // Every read, this component's own included, publishes there; each answer
+    // is handed over once.
+    const onQuotasLoadedRef = useRef(onQuotasLoaded);
+    onQuotasLoadedRef.current = onQuotasLoaded;
+    const reportedUsage = useRef<UsageCurrentData | null>(null);
+    useEffect(() => {
+      if (!currentWorkspaceId || !sharedUsage) return;
+      if (reportedUsage.current === sharedUsage) return;
+      reportedUsage.current = sharedUsage;
+      onQuotasLoadedRef.current?.(
+        currentWorkspaceId,
+        sharedUsage.quota_usage ?? [],
+      );
+    }, [currentWorkspaceId, sharedUsage]);
 
     // Expose refresh function to parent via ref
     useImperativeHandle(ref, () => ({

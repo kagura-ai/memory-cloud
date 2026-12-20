@@ -18,7 +18,7 @@
  * check), without depending on layout.
  */
 
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UsageStats } from "./UsageStats";
@@ -502,6 +502,36 @@ describe("UsageStats — daily limit resets", () => {
     });
     expect(screen.getByText(/^extraToday/)).toBeInTheDocument();
     expect(mockGetWorkspaceUsageCurrent).toHaveBeenCalledTimes(2);
+  });
+
+  it("hands the parent the new meters when a newer shared answer lands", async () => {
+    const meter = (used: number, limit: number) => ({
+      id: "memories_per_day",
+      used,
+      limit,
+      bonus: 0,
+      unit: "count" as const,
+      scope: "workspace" as const,
+      period: "day" as const,
+    });
+    const onQuotasLoaded = vi.fn();
+    mockGetWorkspaceUsageCurrent.mockResolvedValueOnce(
+      makeCurrentResponse({ quota_usage: [meter(20, 20)] }),
+    );
+    render(<UsageStats onQuotasLoaded={onQuotasLoaded} />);
+    await waitFor(() => expect(onQuotasLoaded).toHaveBeenCalled());
+    expect(onQuotasLoaded).toHaveBeenCalledTimes(1);
+    expect(onQuotasLoaded).toHaveBeenLastCalledWith("ws-1", [meter(20, 20)]);
+
+    // A reset used from the sidebar refreshes the shared read only.
+    mockGetWorkspaceUsageCurrent.mockResolvedValueOnce(
+      makeCurrentResponse({ quota_usage: [meter(20, 40)] }),
+    );
+    await act(async () => {
+      await loadUsageCurrent("ws-1", { force: true });
+    });
+    expect(onQuotasLoaded).toHaveBeenCalledTimes(2);
+    expect(onQuotasLoaded).toHaveBeenLastCalledWith("ws-1", [meter(20, 40)]);
   });
 
   it("renders no resets card when the key is absent (feature off)", async () => {
