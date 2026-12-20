@@ -1471,8 +1471,9 @@ reset / set-up do not work.
 **Security-change notifications (Issue #1752).** After a password is set,
 changed, reset or removed, a Google / GitHub identity is linked or unlinked, an
 OAuth / MCP client is authorized (by consent when it grants something new — a
-first authorization, a broader scope, or a client changed since the last grant
-— and by device-flow approval every time), an API key is created or regenerated
+first authorization, a first one since the user disconnected the app under
+Connected apps, a broader scope, or a client changed since the last grant — and
+by device-flow approval every time), an API key is created or regenerated
 (connector write keys included), an administrator revokes the member's API key
 or OAuth app secret, an OAuth client is registered or its secret
 regenerated, a provider sign-in changes the account's email address (the
