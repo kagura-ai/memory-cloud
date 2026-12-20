@@ -559,3 +559,64 @@ describe("Sleep jobs state after a context change", () => {
     },
   );
 });
+
+// #3245: on a deployment that does not run the jobs, the card shown for a
+// switch stored on stays shown once the last one is saved off, so the picks
+// Sleep made stay reversible from it until the person leaves the page.
+describe("Sleep jobs card kept after the last switch is saved off", () => {
+  const STORED_ON = {
+    ...JOBS,
+    sleep_lane_picker: true,
+    sleep_jobs_state: {
+      sleep_lane_picker: "deployment_off",
+      sleep_lane_questions: "off",
+      sleep_topic_bundles: "off",
+    },
+  };
+
+  beforeEach(() => {
+    mockInfo.features = { byok: false, sleep_experimental_jobs: false };
+  });
+
+  it("keeps the lane panel and Revert all, and nothing can be turned on", async () => {
+    mockGetConfig.mockResolvedValue(STORED_ON);
+    render(<SearchSettingsSection contextId="ctx-1" />);
+    await waitFor(() => expect(card()).toBeTruthy());
+
+    mockGetConfig.mockResolvedValue({
+      ...JOBS,
+      updated_at: "2026-01-02T00:00:00Z",
+    });
+    mockUpdateConfig.mockResolvedValue({});
+    fireEvent.click(picker());
+    await save();
+    await waitFor(() => expect(mockGetConfig).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(saveBar()).toBeNull());
+
+    expect(card()).toBeTruthy();
+    expect(screen.getByRole("button", { name: "revert.button" })).toBeTruthy();
+    expect(picker().getAttribute("aria-checked")).toBe("false");
+    expect(picker().hasAttribute("disabled")).toBe(true);
+    expect(
+      screen
+        .getByRole("switch", { name: "questions.label" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(bundlesSelect().disabled).toBe(true);
+    expect(stateOf("sleep_lane_picker")).toBe("state.deployment_off");
+  });
+
+  it("forgets it when the page moves to another context", async () => {
+    mockGetConfig.mockResolvedValue(STORED_ON);
+    const view = render(<SearchSettingsSection contextId="ctx-1" />);
+    await waitFor(() => expect(card()).toBeTruthy());
+
+    mockGetConfig.mockResolvedValue({ ...JOBS, context_id: "ctx-2" });
+    view.rerender(<SearchSettingsSection contextId="ctx-2" />);
+    await waitFor(() => expect(mockGetConfig).toHaveBeenCalledWith("ctx-2"));
+    await waitFor(() =>
+      expect(screen.getByText("hybridSearchWeights")).toBeTruthy(),
+    );
+    expect(card()).toBeNull();
+  });
+});

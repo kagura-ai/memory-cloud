@@ -72,6 +72,8 @@ interface SleepJobsSectionProps {
   dirty: Partial<Record<SleepJobField, boolean>>;
   saving: boolean;
   onChange: (patch: SleepJobEdits) => void;
+  /** /system/info says the deployment does not run the jobs. */
+  deploymentOff?: boolean;
   /**
    * Read the stored config again: an answer was refused for a change of the
    * context (`not_private`, `not_writable`) the state should show.
@@ -99,6 +101,23 @@ function isOn(value: boolean | SleepTopicBundles | undefined): boolean {
   return value === true || value === "timeline" || value === "qa";
 }
 
+type JobStates = NonNullable<ContextSearchConfig["sleep_jobs_state"]>;
+
+/**
+ * A switch stored off reads `off`, which says nothing of the deployment:
+ * where /system/info says it does not run the jobs, it reads
+ * `deployment_off`, so the card kept after the last switch was saved off
+ * offers nothing to turn on.
+ */
+function withDeploymentOff(states: JobStates): JobStates {
+  return Object.fromEntries(
+    Object.entries(states).map(([field, state]) => [
+      field,
+      state === "off" ? "deployment_off" : state,
+    ]),
+  ) as JobStates;
+}
+
 export function SleepJobsSection({
   contextId,
   config,
@@ -107,10 +126,12 @@ export function SleepJobsSection({
   dirty,
   saving,
   onChange,
+  deploymentOff = false,
   onStateStale,
 }: SleepJobsSectionProps) {
   const t = useTranslations("sleepJobs");
-  const states = config.sleep_jobs_state ?? null;
+  const stored = config.sleep_jobs_state ?? null;
+  const states = deploymentOff && stored ? withDeploymentOff(stored) : stored;
 
   // The lists below: read on mount and after each save (the stored config's
   // `updated_at` changes), when the server's state changes (the context
@@ -118,9 +139,9 @@ export function SleepJobsSection({
   // answer.
   const reloadKey = [
     config.updated_at,
-    states?.sleep_lane_picker,
-    states?.sleep_lane_questions,
-    states?.sleep_topic_bundles,
+    stored?.sleep_lane_picker,
+    stored?.sleep_lane_questions,
+    stored?.sleep_topic_bundles,
   ].join("|");
   const laneShown =
     config.sleep_lane_picker !== undefined ||

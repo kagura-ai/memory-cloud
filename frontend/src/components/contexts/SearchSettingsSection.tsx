@@ -365,14 +365,25 @@ export function SearchSettingsSection({
   }, [storeTurnsEnabled, refreshConfig]);
 
   // ── #3245: the experimental Sleep jobs ──
-  // Where the server reports the switches and their state, and either the
-  // deployment runs the jobs (an older backend omits the flag: off) or a
-  // switch is stored on (it then reads `deployment_off`): picks made while
-  // the deployment ran them stay reversible (the lane routes work whatever
-  // the deployment switch says), and that switch can still be turned off.
-  // The others read the same `deployment_off`, so they cannot be turned on.
-  // Read from the loaded config: a context that never used the jobs costs
-  // no request.
+  // Shown where the server reports the switches and their state, and either
+  // the deployment runs the jobs (an older backend omits the flag: off), a
+  // switch is stored on (it then reads `deployment_off`), or the card was
+  // shown for this context since the page opened it (until the person
+  // leaves the page or it moves to another context). All of it is read from
+  // the loaded config: a context that never used the jobs costs no request.
+  // On a deployment that does not run the jobs the lane routes still work:
+  // the picks Sleep made are reversible from this screen while the card is
+  // shown (so after the last switch is saved off, until the person leaves),
+  // and over the REST route (`POST .../lane-decisions/revert`) otherwise. A
+  // switch stored on can be turned off here and none turned on (see
+  // `deploymentOff` below).
+  const deploymentRunsJobs = systemFeatures?.sleep_experimental_jobs === true;
+  const sleepJobsReported =
+    config !== null &&
+    config.sleep_jobs_state !== undefined &&
+    (config.sleep_lane_picker !== undefined ||
+      config.sleep_lane_questions !== undefined ||
+      config.sleep_topic_bundles !== undefined);
   const sleepJobsStoredOn =
     config !== null &&
     (config.sleep_lane_picker === true ||
@@ -380,13 +391,23 @@ export function SearchSettingsSection({
       config.sleep_topic_bundles === "timeline" ||
       config.sleep_topic_bundles === "qa" ||
       Object.values(config.sleep_jobs_state ?? {}).includes("deployment_off"));
+  // The context the card was shown for (another context's id once the page
+  // moves on, which resets it). Set while rendering, from the config of
+  // this context only, so no effect runs for it.
+  const [sleepJobsShownFor, setSleepJobsShownFor] = useState<string | null>(
+    null,
+  );
   const sleepJobsShown =
-    (systemFeatures?.sleep_experimental_jobs === true || sleepJobsStoredOn) &&
-    config !== null &&
-    config.sleep_jobs_state !== undefined &&
-    (config.sleep_lane_picker !== undefined ||
-      config.sleep_lane_questions !== undefined ||
-      config.sleep_topic_bundles !== undefined);
+    sleepJobsReported &&
+    (deploymentRunsJobs ||
+      sleepJobsStoredOn ||
+      sleepJobsShownFor === contextId);
+  if (
+    sleepJobsShown &&
+    sleepJobsShownFor !== contextId &&
+    config?.context_id === contextId
+  )
+    setSleepJobsShownFor(contextId);
 
   // #3245: the jobs' state reads the context's Sleep mode and privacy, which
   // the context settings above save. While the card is shown, read the
@@ -1561,6 +1582,7 @@ export function SearchSettingsSection({
             onChange={(patch: SleepJobEdits) =>
               setEditedConfig({ ...editedConfig, ...patch })
             }
+            deploymentOff={systemFeatures !== null && !deploymentRunsJobs}
             onStateStale={rereadConfig}
           />
         )}
