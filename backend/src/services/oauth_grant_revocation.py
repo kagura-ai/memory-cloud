@@ -233,7 +233,7 @@ async def revoke_client_grants(db: AsyncSession, client_id: str) -> RevokedGrant
 
 @dataclass(frozen=True)
 class DisconnectedGrant:
-    """What ending one user's grant of one app removed or revoked."""
+    """What ending one user's grant of one app removed."""
 
     authorization_codes: int
     device_codes: int
@@ -246,11 +246,17 @@ async def revoke_user_client_grants(
 ) -> DisconnectedGrant:
     """End one user's grant of one OAuth app (the user's Disconnect, #3262).
 
-    The user's pending authorization and device codes for the app are
-    deleted, the user's access and refresh tokens it was issued are revoked
-    (the rows stay, as in a reset) and the user's settings row for the app
-    (its default context) is deleted. Other users' grants of the app and the
-    user's grants of other apps are untouched; so is the app itself.
+    The user's pending authorization and device codes for the app, the
+    access and refresh tokens it was issued for the user and the user's
+    settings row for the app (its default context) are deleted. Other users'
+    grants of the app and the user's grants of other apps are untouched; so
+    is the app itself.
+
+    The token rows are deleted rather than revoked (a reset or an
+    administrator's revocation keeps them): nothing of the pair is left, so a
+    later consent to the app counts as a new authorization
+    (:func:`services.security_notification_service.is_new_client_authorization`)
+    and its notice is sent again.
 
     Same lock order as :func:`revoke_oauth_grants`: ``users FOR UPDATE`` (the
     one user), then the codes, the device codes and the tokens, so a consent
@@ -258,7 +264,7 @@ async def revoke_user_client_grants(
     waits and is covered by the next statement. Nothing commits here.
 
     Returns:
-        The rows deleted or revoked, per table.
+        The rows deleted, per table.
     """
     await db.execute(select(User.user_id).where(User.user_id == user_id).with_for_update())
     codes = await db.execute(
@@ -272,21 +278,9 @@ async def revoke_user_client_grants(
             OAuth2DeviceCode.user_id == user_id, OAuth2DeviceCode.client_id == client_id
         )
     )
-    now = utcnow()
     tokens = await db.execute(
-        update(OAuth2Token)
-        .where(
-            OAuth2Token.user_id == user_id,
-            OAuth2Token.client_id == client_id,
-            or_(
-                OAuth2Token.access_token_revoked_at.is_(None),
-                OAuth2Token.refresh_token_revoked_at.is_(None),
-            ),
-        )
-        .values(
-            revoked=True,
-            access_token_revoked_at=func.coalesce(OAuth2Token.access_token_revoked_at, now),
-            refresh_token_revoked_at=func.coalesce(OAuth2Token.refresh_token_revoked_at, now),
+        delete(OAuth2Token).where(
+            OAuth2Token.user_id == user_id, OAuth2Token.client_id == client_id
         )
     )
     settings = await db.execute(

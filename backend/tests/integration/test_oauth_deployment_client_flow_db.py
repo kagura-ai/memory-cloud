@@ -209,8 +209,8 @@ class _Browser:
         ]
 
     def __enter__(self) -> _Browser:
-        for p in self.patches:
-            p.start()
+        started = [p.start() for p in self.patches]
+        self.notices = started[-1]  # schedule_security_notification
         from api.main import app
 
         self.api = TestClient(app, base_url="https://testserver")
@@ -338,6 +338,17 @@ async def _token_rows(world, user_id: str) -> int:
                 )
             ).all()
         )
+
+
+def _authorized_notices(browser: _Browser) -> int:
+    """How many new-authorization notices the browser's consents scheduled."""
+    from services.security_notification_service import SecurityEvent
+
+    return sum(
+        1
+        for call in browser.notices.call_args_list
+        if call.kwargs.get("event") == SecurityEvent.OAUTH_CLIENT_AUTHORIZED
+    )
 
 
 def _assert_invalid_client(response) -> None:
@@ -896,6 +907,8 @@ async def test_a_user_disconnects_their_own_grant(world, sync_factory, test_db, 
     with _Browser(world.a, sync_factory, monkeypatch, []) as browser:
         a_tokens = await asyncio.to_thread(_connect, browser, client)
         await asyncio.to_thread(_code, browser, client, None)  # a pending code
+    # The first consent is new; the second, same scope, is not.
+    assert _authorized_notices(browser) == 1
     with _Browser(world.b, sync_factory, monkeypatch, []) as browser:
         b_tokens = await asyncio.to_thread(_connect, browser, client)
 
@@ -970,6 +983,10 @@ async def test_a_user_disconnects_their_own_grant(world, sync_factory, test_db, 
     assert [row.user_id for row in settings] == [world.b]
     assert client_row is not None
     assert await _mcp_user(b_tokens["access_token"]) == (world.b, None, None)
+    # A's token rows for the app are gone, so no earlier grant of the pair is
+    # left; B's stay.
+    assert await _token_rows(world, world.a) == 0
+    assert await _token_rows(world, world.b) == 1
 
     async with world.factory() as s:
         with pytest.raises(MemoryCloudException) as excinfo:
@@ -978,3 +995,10 @@ async def test_a_user_disconnects_their_own_grant(world, sync_factory, test_db, 
     async with world.factory() as s:
         with pytest.raises(MemoryCloudException):
             await disconnect_oauth_grant(other_client, {"user_id": world.b}, s)
+
+    # Connecting again after the disconnect is a new authorization: the
+    # new-authorization notice goes out again.
+    with _Browser(world.a, sync_factory, monkeypatch, []) as browser:
+        again = await asyncio.to_thread(_connect, browser, client)
+    assert _authorized_notices(browser) == 1
+    assert await _mcp_user(again["access_token"]) == (world.a, None, None)
