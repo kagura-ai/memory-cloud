@@ -63,6 +63,7 @@ let mockInfo: { features: Record<string, boolean> } | null = {
   features: { byok: false },
 };
 vi.mock("@/hooks/useSystemFeatures", () => ({
+  isSystemInfoUnavailable: () => false,
   useSystemFeatures: () => mockInfo?.features ?? null,
   useSystemInfo: () => mockInfo,
 }));

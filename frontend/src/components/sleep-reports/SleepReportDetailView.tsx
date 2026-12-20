@@ -38,12 +38,16 @@ import {
   formatRelativeTime,
 } from "@/lib/utils/datetime";
 import {
+  actionTypeLabelKey,
   buildHeadline,
   buildJudgeFailureNote,
   budgetPhaseLabelKey,
   buildBudgetCutNote,
   buildBudgetNote,
   buildPhaseNarrative,
+  nestedPhaseResult,
+  ownPhaseResult,
+  type NarrativePhaseResult,
   type PhaseName,
 } from "@/lib/utils/sleep-narrative";
 import {
@@ -125,16 +129,32 @@ export function SleepReportDetailView({
   const [showMetadata, setShowMetadata] = useState(false);
 
   const { report, actions, action_count } = detail;
+  const laneActionsWithheld = detail.lane_select_actions_withheld ?? 0;
 
+  // #3245: the experimental Sleep jobs are nested in the importance and the
+  // consolidation columns; a column holding only a nested result is a phase
+  // that did not run itself. Their cards are shown only when they ran.
+  const laneSelect = nestedPhaseResult(report.importance_result, "lane_select");
+  const topicBundle = nestedPhaseResult(
+    report.consolidation_result,
+    "topic_bundle",
+  );
   const phaseResults: {
     key: PhaseName;
-    result: typeof report.edge_discovery_result;
+    result: (NarrativePhaseResult & { llm_calls?: number }) | null;
   }[] = [
     { key: "edgeDiscovery", result: report.edge_discovery_result },
     { key: "dedup", result: report.dedup_result },
-    { key: "importance", result: report.importance_result },
-    { key: "consolidation", result: report.consolidation_result },
+    { key: "importance", result: ownPhaseResult(report.importance_result) },
+    {
+      key: "consolidation",
+      result: ownPhaseResult(report.consolidation_result),
+    },
     { key: "reindex", result: report.reindex_result },
+    ...(laneSelect ? [{ key: "laneSelect" as const, result: laneSelect }] : []),
+    ...(topicBundle
+      ? [{ key: "topicBundle" as const, result: topicBundle }]
+      : []),
   ];
 
   // #2219: an analysis row records the LLM spend of a Memory Analysis run
@@ -165,6 +185,11 @@ export function SleepReportDetailView({
   const phaseLabel = (phase: string) => {
     const key = budgetPhaseLabelKey(phase);
     return key ? t(key) : phase;
+  };
+  // #3245: the action types of the experimental Sleep jobs; others raw.
+  const actionTypeLabel = (type: string) => {
+    const key = actionTypeLabelKey(type);
+    return key ? t(key) : type;
   };
 
   const relativeStarted = formatRelativeTime(report.started_at, locale);
@@ -354,7 +379,8 @@ export function SleepReportDetailView({
                     </div>
                     {result && (
                       <div className="text-xs text-gray-400 dark:text-gray-500 tabular-nums">
-                        {result.llm_calls > 0 && `${result.llm_calls} LLM`}
+                        {(result.llm_calls ?? 0) > 0 &&
+                          `${result.llm_calls} LLM`}
                       </div>
                     )}
                   </summary>
@@ -381,6 +407,18 @@ export function SleepReportDetailView({
               </CardTitle>
             </CardHeader>
             <CardContent>
+              {/* #3245: the lane picker's actions are shown only to the
+                  report's own user; say why the log is shorter. */}
+              {laneActionsWithheld > 0 && (
+                <p
+                  data-testid="sleep-report-lane-withheld"
+                  className="mb-3 text-xs text-gray-500 dark:text-gray-400"
+                >
+                  {t("detail.laneActionsWithheld", {
+                    count: laneActionsWithheld,
+                  })}
+                </p>
+              )}
               {actions.length === 0 ? (
                 <div className="text-center py-6">
                   <Clock className="h-8 w-8 text-gray-300 dark:text-gray-600 mx-auto mb-2" />
@@ -407,10 +445,10 @@ export function SleepReportDetailView({
                       {actions.map((action) => (
                         <TableRow key={action.id}>
                           <TableCell className="text-xs">
-                            {action.phase}
+                            {phaseLabel(action.phase)}
                           </TableCell>
                           <TableCell className="text-xs font-medium">
-                            {action.action_type}
+                            {actionTypeLabel(action.action_type)}
                           </TableCell>
                           <TableCell className="font-mono text-xs break-all max-w-[180px]">
                             {action.memory_id || "-"}

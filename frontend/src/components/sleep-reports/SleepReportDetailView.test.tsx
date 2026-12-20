@@ -37,7 +37,10 @@ vi.mock("next/link", () => ({
   }) => <a href={href}>{children}</a>,
 }));
 
-function detail(overrides: Partial<SleepReportDetail>): SleepReportDetailResponse {
+function detail(
+  overrides: Partial<SleepReportDetail>,
+  extra: Partial<SleepReportDetailResponse> = {},
+): SleepReportDetailResponse {
   return {
     report: {
       id: "r-1",
@@ -69,13 +72,17 @@ function detail(overrides: Partial<SleepReportDetail>): SleepReportDetailRespons
     },
     actions: [],
     action_count: 0,
+    ...extra,
   };
 }
 
-function renderDetail(overrides: Partial<SleepReportDetail>) {
+function renderDetail(
+  overrides: Partial<SleepReportDetail>,
+  extra: Partial<SleepReportDetailResponse> = {},
+) {
   return render(
     <SleepReportDetailView
-      detail={detail(overrides)}
+      detail={detail(overrides, extra)}
       backHref="/admin/sleep-reports"
       backLabel="back"
     />,
@@ -204,5 +211,117 @@ describe("SleepReportDetailView — budget-limited phases (#3019)", () => {
     });
 
     expect(screen.queryByTestId("sleep-report-budget-note")).toBeNull();
+  });
+});
+
+describe("SleepReportDetailView — experimental Sleep jobs (#3245)", () => {
+  const PHASE = {
+    success: true,
+    skipped: false,
+    skip_reason: null,
+    error: null,
+    llm_calls: 0,
+    memories_processed: 0,
+  };
+
+  it("shows the lane selection and topic bundle cards from the nested results", () => {
+    renderDetail({
+      importance_result: {
+        ...PHASE,
+        details: { candidates: 2, updated: 1 },
+        lane_select: {
+          ...PHASE,
+          llm_calls: 1,
+          details: { judged: 4, picked: 1, asked: 1, evicted: 0 },
+        },
+      } as unknown as SleepReportDetail["importance_result"],
+      consolidation_result: {
+        topic_bundle: {
+          ...PHASE,
+          details: { bundles_written: 2, bundles_dropped: 0, members_added: 5 },
+        },
+      } as unknown as SleepReportDetail["consolidation_result"],
+    });
+
+    expect(screen.getByText("detail.laneSelect")).toBeInTheDocument();
+    expect(
+      screen.getByText(/^detail\.narrative\.phases\.laneSelect\.success:/),
+    ).toHaveTextContent('"judged":4');
+    expect(screen.getByText("detail.topicBundle")).toBeInTheDocument();
+    expect(
+      screen.getByText(/^detail\.narrative\.phases\.topicBundle\.success:/),
+    ).toHaveTextContent('"written":2');
+    // The importance phase ran itself; the consolidation column holds only
+    // the nested result, so that phase did not.
+    expect(
+      screen.getByText(/^detail\.narrative\.phases\.importance\.success:/),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("detail.noResults")).toHaveLength(4);
+  });
+
+  it("shows neither card without the nested results", () => {
+    renderDetail({});
+    expect(screen.queryByText("detail.laneSelect")).toBeNull();
+    expect(screen.queryByText("detail.topicBundle")).toBeNull();
+  });
+
+  it("labels the phases and the new action types, and keeps other types raw", () => {
+    renderDetail(
+      {},
+      {
+        action_count: 3,
+        actions: [
+          {
+            id: 1,
+            phase: "lane_select",
+            action_type: "lane_pick",
+            memory_id: "m-1",
+            target_id: null,
+            details: null,
+            created_at: "2026-11-01T00:00:30Z",
+          },
+          {
+            id: 2,
+            phase: "topic_bundle",
+            action_type: "bundle_drop",
+            memory_id: null,
+            target_id: null,
+            details: null,
+            created_at: "2026-11-01T00:00:31Z",
+          },
+          {
+            id: 3,
+            phase: "some_phase",
+            action_type: "some_action",
+            memory_id: null,
+            target_id: null,
+            details: null,
+            created_at: "2026-11-01T00:00:32Z",
+          },
+        ],
+      },
+    );
+    expect(screen.getByText("budget.phases.laneSelect")).toBeInTheDocument();
+    expect(
+      screen.getByText("detail.actionTypes.lanePick"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("budget.phases.topicBundle")).toBeInTheDocument();
+    expect(
+      screen.getByText("detail.actionTypes.bundleDrop"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("some_phase")).toBeInTheDocument();
+    expect(screen.getByText("some_action")).toBeInTheDocument();
+  });
+
+  it("says how many lane actions were withheld", () => {
+    renderDetail({}, { lane_select_actions_withheld: 3 });
+    expect(screen.getByTestId("sleep-report-lane-withheld")).toHaveTextContent(
+      'detail.laneActionsWithheld:{"count":3}',
+    );
+  });
+
+  it("says nothing when none were withheld", () => {
+    renderDetail({}, { lane_select_actions_withheld: null });
+    expect(screen.queryByTestId("sleep-report-lane-withheld")).toBeNull();
   });
 });

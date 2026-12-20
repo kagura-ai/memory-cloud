@@ -90,6 +90,7 @@ vi.mock("@/contexts/WorkspaceContext", () => ({
 
 const mockInfo = { features: { byok: false } };
 vi.mock("@/hooks/useSystemFeatures", () => ({
+  isSystemInfoUnavailable: () => false,
   useSystemFeatures: () => mockInfo.features,
   useSystemInfo: () => mockInfo,
 }));

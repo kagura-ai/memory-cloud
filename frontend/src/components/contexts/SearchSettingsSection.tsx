@@ -64,12 +64,21 @@ import {
   type ExternalAPIKey,
 } from "@/lib/api/external-keys";
 import { apiClient } from "@/lib/api/base";
+import type { SleepMode } from "@/lib/types/context";
 import { useToast } from "@/hooks/use-toast";
-import { useSystemFeatures, useSystemInfo } from "@/hooks/useSystemFeatures";
+import {
+  isSystemInfoUnavailable,
+  useSystemFeatures,
+  useSystemInfo,
+} from "@/hooks/useSystemFeatures";
 import { useFeatureGate } from "@/hooks/useFeatureGate";
 import { FeatureGateNotice } from "@/components/common/FeatureGateNotice";
 import { UnsavedChangesBar } from "@/components/contexts/UnsavedChangesBar";
 import { SearchPurposeSelect } from "@/components/contexts/SearchPurposeSelect";
+import {
+  SleepJobsSection,
+  type SleepJobEdits,
+} from "@/components/contexts/SleepJobsSection";
 import {
   PRESET_SEARCH_PURPOSES,
   SEARCH_PURPOSE_PRESETS,
@@ -112,8 +121,9 @@ const SELF_HOSTED_MODELS = [
  * The fields the save bar stages (#2159). The content chunk switch is not
  * among them: it saves as soon as it is confirmed. The
  * first six are also the fields the PUT body requires; `fusion` (#2980),
- * `user_facts_lane` (#3014) and `user_fact_mark` (#3095) are optional on the
- * server and sent only when they changed.
+ * `user_facts_lane` (#3014), `user_fact_mark` (#3095), the lane's two caps
+ * and the experimental Sleep job switches (#3245) are optional on the server
+ * and sent only when they changed.
  */
 const STAGED_FIELDS = [
   "semantic_weight",
@@ -125,10 +135,30 @@ const STAGED_FIELDS = [
   "fusion",
   "user_facts_lane",
   "user_fact_mark",
+  "user_facts_lane_rows",
+  "user_facts_lane_chars",
+  "sleep_lane_picker",
+  "sleep_lane_questions",
+  "sleep_topic_bundles",
 ] as const;
 type StagedField = (typeof STAGED_FIELDS)[number];
 type StagedEdits = Partial<Pick<ContextSearchConfigUpdate, StagedField>>;
 type ToggleField = "content_chunks_enabled";
+
+/** #3245: the ranges the server accepts for the lane's two caps. */
+const LANE_CAPS = {
+  user_facts_lane_rows: { min: 1, max: 20 },
+  user_facts_lane_chars: { min: 500, max: 20000 },
+} as const;
+type LaneCapField = keyof typeof LANE_CAPS;
+
+/** #3245: a staged cap the server would refuse (null clears it, so it is
+ * valid; NaN is text the input could not parse). */
+function capOutOfRange(field: LaneCapField, value: number | null | undefined) {
+  if (value === undefined || value === null) return false;
+  const { min, max } = LANE_CAPS[field];
+  return !Number.isInteger(value) || value < min || value > max;
+}
 
 const DEFAULT_RERANKER_MODELS: Record<string, string> = {
   voyage: "rerank-2",
@@ -144,14 +174,26 @@ interface SearchSettingsSectionProps {
    * controls are locked with a hint.
    */
   storeTurnsEnabled?: boolean;
+  /**
+   * #3245: the context's fields the experimental Sleep jobs' state
+   * (`sleep_jobs_state`) is read from, saved by the context settings above
+   * this section. The config is read again when one of them changes.
+   */
+  sleepMode?: SleepMode;
+  isPrivate?: boolean;
+  isPublic?: boolean;
 }
 
 export function SearchSettingsSection({
   contextId,
   storeTurnsEnabled = false,
+  sleepMode,
+  isPrivate,
+  isPublic,
 }: SearchSettingsSectionProps) {
   const t = useTranslations("searchSettings");
   const tStoreTurns = useTranslations("contexts.storeTurns");
+  const tJobs = useTranslations("sleepJobs");
   const tCommon = useTranslations("common");
   const format = useFormatter();
 
@@ -208,8 +250,9 @@ export function SearchSettingsSection({
     const edited = editedConfig[key];
     if (edited === undefined) return false;
     const stored = config[key];
+    // A staged NaN (#3245: a cap the input could not parse) differs.
     return typeof edited === "number" && typeof stored === "number"
-      ? Math.abs(edited - stored) > 1e-6
+      ? !(Math.abs(edited - stored) <= 1e-6)
       : edited !== stored;
   };
   const dirtyFields: StagedField[] = STAGED_FIELDS.filter((key) =>
@@ -219,6 +262,22 @@ export function SearchSettingsSection({
   const fusionDirty = dirtyFields.includes("fusion");
   const userFactsDirty = dirtyFields.includes("user_facts_lane");
   const userFactMarkDirty = dirtyFields.includes("user_fact_mark");
+  const laneRowsDirty = dirtyFields.includes("user_facts_lane_rows");
+  const laneCharsDirty = dirtyFields.includes("user_facts_lane_chars");
+  const pickerDirty = dirtyFields.includes("sleep_lane_picker");
+  const questionsDirty = dirtyFields.includes("sleep_lane_questions");
+  const bundlesDirty = dirtyFields.includes("sleep_topic_bundles");
+  // #3245: a typed cap is staged as typed (clamping while typing would turn a
+  // "5" on its way to 500 into 500), so Save waits for a valid one.
+  const laneRowsInvalid = capOutOfRange(
+    "user_facts_lane_rows",
+    editedConfig.user_facts_lane_rows,
+  );
+  const laneCharsInvalid = capOutOfRange(
+    "user_facts_lane_chars",
+    editedConfig.user_facts_lane_chars,
+  );
+  const capsInvalid = laneRowsInvalid || laneCharsInvalid;
 
   const providerLabel = (provider: string) =>
     provider === "voyage"
@@ -283,6 +342,19 @@ export function SearchSettingsSection({
     }
   }, [contextId]);
 
+  // #3245: read the stored config again for a state the server computes
+  // from outside this form (the Sleep jobs' state). Unlike `refreshConfig`
+  // (also the Discard), the staged edits are kept.
+  const rereadConfig = useCallback(
+    (): Promise<void> =>
+      contextId
+        ? getContextSearchConfig(contextId).then(setConfig, () => {
+            // Silent: the card keeps the state it showed.
+          })
+        : Promise.resolve(),
+    [contextId],
+  );
+
   useEffect(() => {
     Promise.all([loadConfig(), loadTelemetry()]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -296,6 +368,71 @@ export function SearchSettingsSection({
     storeTurnsWasEnabled.current = storeTurnsEnabled;
   }, [storeTurnsEnabled, refreshConfig]);
 
+  // ── #3245: the experimental Sleep jobs ──
+  // Shown where the server reports the switches and their state, and either
+  // the deployment runs the jobs (an older backend omits the flag: off), a
+  // switch is stored on (it then reads `deployment_off`), or the card was
+  // shown for this context since the page opened it (until the person
+  // leaves the page or it moves to another context). All of it is read from
+  // the loaded config: a context that never used the jobs costs no request.
+  // On a deployment that does not run the jobs the lane routes still work:
+  // the picks Sleep made are reversible from this screen while the card is
+  // shown (so after the last switch is saved off, until the person leaves),
+  // and over the REST route (`POST .../lane-decisions/revert`) otherwise. A
+  // switch stored on can be turned off here and none turned on (see
+  // `deploymentOff` below).
+  const deploymentRunsJobs = systemFeatures?.sleep_experimental_jobs === true;
+  // /system/info loaded and says the deployment does not run the jobs. Not
+  // while it loads, nor after it failed (its features then read `{}`): a
+  // transport failure says nothing of the deployment switch.
+  const deploymentSaysJobsOff =
+    systemInfo !== null &&
+    !isSystemInfoUnavailable(systemInfo) &&
+    !deploymentRunsJobs;
+  const sleepJobsReported =
+    config !== null &&
+    config.sleep_jobs_state !== undefined &&
+    (config.sleep_lane_picker !== undefined ||
+      config.sleep_lane_questions !== undefined ||
+      config.sleep_topic_bundles !== undefined);
+  const sleepJobsStoredOn =
+    config !== null &&
+    (config.sleep_lane_picker === true ||
+      config.sleep_lane_questions === true ||
+      config.sleep_topic_bundles === "timeline" ||
+      config.sleep_topic_bundles === "qa" ||
+      Object.values(config.sleep_jobs_state ?? {}).includes("deployment_off"));
+  // The context the card was shown for (another context's id once the page
+  // moves on, which resets it). Set while rendering, from the config of
+  // this context only, so no effect runs for it.
+  const [sleepJobsShownFor, setSleepJobsShownFor] = useState<string | null>(
+    null,
+  );
+  const sleepJobsShown =
+    sleepJobsReported &&
+    (deploymentRunsJobs ||
+      sleepJobsStoredOn ||
+      sleepJobsShownFor === contextId);
+  if (
+    sleepJobsShown &&
+    sleepJobsShownFor !== contextId &&
+    config?.context_id === contextId
+  )
+    setSleepJobsShownFor(contextId);
+
+  // #3245: the jobs' state reads the context's Sleep mode and privacy, which
+  // the context settings above save. While the card is shown, read the
+  // config again when one of them changes (the staged edits are kept); a
+  // new context is read by the load above.
+  const sleepJobsInputs = `${sleepMode}|${isPrivate}|${isPublic}`;
+  const sleepJobsInputsWere = useRef({ contextId, inputs: sleepJobsInputs });
+  useEffect(() => {
+    const was = sleepJobsInputsWere.current;
+    sleepJobsInputsWere.current = { contextId, inputs: sleepJobsInputs };
+    if (was.contextId !== contextId || was.inputs === sleepJobsInputs) return;
+    if (sleepJobsShown) void rereadConfig();
+  }, [contextId, sleepJobsInputs, sleepJobsShown, rereadConfig]);
+
   // Issue #1167: probe external keys only once the byok flag resolves enabled
   // (kept out of the effect above so a late flag resolution doesn't re-fire
   // the config/telemetry loads). #1580: the keys only feed the reranker card,
@@ -305,7 +442,7 @@ export function SearchSettingsSection({
   }, [byokEnabled, rerankingDisabledByDeployment, loadExternalKeys]);
 
   const handleSave = useCallback(async () => {
-    if (!contextId || !config || !isDirty) return;
+    if (!contextId || !config || !isDirty || capsInvalid) return;
 
     try {
       setSaving(true);
@@ -340,6 +477,35 @@ export function SearchSettingsSection({
         editedConfig.user_fact_mark !== config.user_fact_mark
           ? { user_fact_mark: editedConfig.user_fact_mark }
           : {}),
+        // #3245: the lane's caps only when they changed; a staged null (an
+        // emptied input) is sent and clears the cap.
+        ...(config.user_facts_lane_rows !== undefined &&
+        editedConfig.user_facts_lane_rows !== undefined &&
+        editedConfig.user_facts_lane_rows !== config.user_facts_lane_rows
+          ? { user_facts_lane_rows: editedConfig.user_facts_lane_rows }
+          : {}),
+        ...(config.user_facts_lane_chars !== undefined &&
+        editedConfig.user_facts_lane_chars !== undefined &&
+        editedConfig.user_facts_lane_chars !== config.user_facts_lane_chars
+          ? { user_facts_lane_chars: editedConfig.user_facts_lane_chars }
+          : {}),
+        // #3245: the experimental Sleep jobs only when they changed. A
+        // stored `qa` cannot be staged, so it is never sent back.
+        ...(config.sleep_lane_picker !== undefined &&
+        editedConfig.sleep_lane_picker !== undefined &&
+        editedConfig.sleep_lane_picker !== config.sleep_lane_picker
+          ? { sleep_lane_picker: editedConfig.sleep_lane_picker }
+          : {}),
+        ...(config.sleep_lane_questions !== undefined &&
+        editedConfig.sleep_lane_questions !== undefined &&
+        editedConfig.sleep_lane_questions !== config.sleep_lane_questions
+          ? { sleep_lane_questions: editedConfig.sleep_lane_questions }
+          : {}),
+        ...(config.sleep_topic_bundles !== undefined &&
+        editedConfig.sleep_topic_bundles !== undefined &&
+        editedConfig.sleep_topic_bundles !== config.sleep_topic_bundles
+          ? { sleep_topic_bundles: editedConfig.sleep_topic_bundles }
+          : {}),
       };
 
       const saved = await updateContextSearchConfig(contextId, updateData);
@@ -372,6 +538,7 @@ export function SearchSettingsSection({
     contextId,
     config,
     isDirty,
+    capsInvalid,
     editedConfig,
     t,
     tCommon,
@@ -478,6 +645,31 @@ export function SearchSettingsSection({
       (editedConfig[key] as ContextSearchConfig[K] | undefined) ??
       (config?.[key] as ContextSearchConfig[K])
     );
+  };
+
+  // #3245: a staged null (an emptied cap) is a value, so `getCurrentValue`
+  // (which falls back on `??`) cannot read the caps.
+  const capValue = (key: LaneCapField): number | null =>
+    editedConfig[key] !== undefined
+      ? (editedConfig[key] ?? null)
+      : (config?.[key] ?? null);
+
+  // Text a number input cannot parse ("20,000", "10k", "5e") reads as an
+  // empty value with `validity.badInput` set: it is staged as NaN (invalid,
+  // so Save waits), not as an emptied field, which clears the cap. Read on
+  // `input` too: React's onChange skips an event whose value stays "" (such
+  // text typed into an empty field, or the field emptied after it).
+  const handleCapInput = (key: LaneCapField, input: HTMLInputElement) => {
+    const trimmed = input.value.trim();
+    setEditedConfig({
+      ...editedConfig,
+      [key]:
+        input.validity?.badInput === true
+          ? Number.NaN
+          : trimmed === ""
+            ? null
+            : Number(trimmed),
+    });
   };
 
   if (loading) {
@@ -642,6 +834,11 @@ export function SearchSettingsSection({
     ...(fusionDirty ? [t("unsavedFieldFusion")] : []),
     ...(userFactsDirty ? [t("unsavedFieldUserFacts")] : []),
     ...(userFactMarkDirty ? [t("unsavedFieldUserFactMark")] : []),
+    ...(laneRowsDirty ? [t("unsavedFieldLaneRows")] : []),
+    ...(laneCharsDirty ? [t("unsavedFieldLaneChars")] : []),
+    ...(pickerDirty ? [tJobs("unsaved.picker")] : []),
+    ...(questionsDirty ? [tJobs("unsaved.questions")] : []),
+    ...(bundlesDirty ? [tJobs("unsaved.bundles")] : []),
   ];
   // #2980: what `auto` resolves to now (server-computed for the stored
   // config), named only while the stored choice is auto and neither the
@@ -673,6 +870,50 @@ export function SearchSettingsSection({
   // A toggle save and a staged-fields save must not race: the toggle body
   // carries the stored values, which would undo a save landing first.
   const toggleSaving = pendingToggle !== null;
+
+  // #3245: one cap input with its helper, and an error line while the typed
+  // value is out of range (tied to the input by aria-describedby).
+  const renderCapInput = (
+    key: LaneCapField,
+    label: string,
+    help: string,
+    placeholder: string,
+    invalid: boolean,
+    error: string,
+  ) => {
+    const value = capValue(key);
+    const helpId = `${key}-help`;
+    const errorId = `${key}-error`;
+    return (
+      <div className="space-y-2 pl-4">
+        <Label htmlFor={key}>{label}</Label>
+        <Input
+          id={key}
+          type="number"
+          inputMode="numeric"
+          step="1"
+          min={LANE_CAPS[key].min}
+          max={LANE_CAPS[key].max}
+          value={value === null || Number.isNaN(value) ? "" : value}
+          placeholder={placeholder}
+          onChange={(e) => handleCapInput(key, e.currentTarget)}
+          onInput={(e) => handleCapInput(key, e.currentTarget)}
+          disabled={saving}
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? `${helpId} ${errorId}` : helpId}
+          className="max-w-[12rem] font-mono"
+        />
+        <p id={helpId} className="text-sm text-muted-foreground">
+          {help}
+        </p>
+        {invalid && (
+          <p id={errorId} className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+      </div>
+    );
+  };
 
   const getProviderDescription = () => {
     if (selfHostedAvailable && hasVoyageKey && hasCohereKey)
@@ -862,8 +1103,22 @@ export function SearchSettingsSection({
                         ...editedConfig,
                         user_facts_lane: checked,
                         // #3095: turning the lane off drops a staged change of
-                        // the user-fact mark checkbox.
-                        ...(checked ? {} : { user_fact_mark: undefined }),
+                        // the user-fact mark checkbox; #3245: and of the caps.
+                        ...(checked
+                          ? {}
+                          : {
+                              user_fact_mark: undefined,
+                              user_facts_lane_rows: undefined,
+                              user_facts_lane_chars: undefined,
+                              // #3245: a lane job staged on cannot take
+                              // effect without the lane.
+                              ...(editedConfig.sleep_lane_picker === true
+                                ? { sleep_lane_picker: undefined }
+                                : {}),
+                              ...(editedConfig.sleep_lane_questions === true
+                                ? { sleep_lane_questions: undefined }
+                                : {}),
+                            }),
                       })
                     }
                     disabled={saving || storeTurnsEnabled}
@@ -900,6 +1155,30 @@ export function SearchSettingsSection({
                       </div>
                     </div>
                   )}
+                {/* #3245: the lane's caps, shown only by a backend that
+                    reports them and only while the lane is on in the form. */}
+                {getCurrentValue("user_facts_lane") === true && (
+                  <>
+                    {config.user_facts_lane_rows !== undefined &&
+                      renderCapInput(
+                        "user_facts_lane_rows",
+                        t("userFactsLane.rowsLabel"),
+                        t("userFactsLane.rowsHelp"),
+                        t("userFactsLane.rowsPlaceholder"),
+                        laneRowsInvalid,
+                        t("userFactsLane.rowsInvalid"),
+                      )}
+                    {config.user_facts_lane_chars !== undefined &&
+                      renderCapInput(
+                        "user_facts_lane_chars",
+                        t("userFactsLane.charsLabel"),
+                        t("userFactsLane.charsHelp"),
+                        t("userFactsLane.charsPlaceholder"),
+                        laneCharsInvalid,
+                        t("userFactsLane.charsInvalid"),
+                      )}
+                  </>
+                )}
               </div>
             )}
 
@@ -1293,6 +1572,32 @@ export function SearchSettingsSection({
           </CardContent>
         </Card>
 
+        {/* #3245: the experimental Sleep jobs, the last card, so the save
+            bar below stays last in the focus order. */}
+        {sleepJobsShown && (
+          <SleepJobsSection
+            contextId={contextId}
+            config={config}
+            values={{
+              sleep_lane_picker: getCurrentValue("sleep_lane_picker"),
+              sleep_lane_questions: getCurrentValue("sleep_lane_questions"),
+              sleep_topic_bundles: getCurrentValue("sleep_topic_bundles"),
+            }}
+            laneOn={getCurrentValue("user_facts_lane") === true}
+            dirty={{
+              sleep_lane_picker: pickerDirty,
+              sleep_lane_questions: questionsDirty,
+              sleep_topic_bundles: bundlesDirty,
+            }}
+            saving={saving}
+            onChange={(patch: SleepJobEdits) =>
+              setEditedConfig({ ...editedConfig, ...patch })
+            }
+            deploymentOff={deploymentSaysJobsOff}
+            onStateStale={rereadConfig}
+          />
+        )}
+
         {/* Save bar for the staged fields (#2159): in the flow after the
             last card (so it is also last in the focus order), sticking to
             the bottom of the viewport while the section is scrolled — not a
@@ -1303,7 +1608,9 @@ export function SearchSettingsSection({
           open={isDirty}
           data-testid="search-settings-save-bar"
           message={
-            cannotSave
+            capsInvalid
+              ? t("userFactsLane.capsInvalid")
+              : cannotSave
               ? t("providerUnavailableCannotSave")
               : t("unsavedFields", {
                   fields: format.list(dirtyNames, {
@@ -1319,7 +1626,9 @@ export function SearchSettingsSection({
           onSave={handleSave}
           saving={saving}
           discardDisabled={saving || toggleSaving}
-          saveDisabled={saving || toggleSaving || !!cannotSave}
+          saveDisabled={
+            saving || toggleSaving || !!cannotSave || capsInvalid
+          }
         />
       </div>
 

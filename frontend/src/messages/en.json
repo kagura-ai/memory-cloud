@@ -2870,7 +2870,16 @@
       "markNotInPlan": "This workspace's current plan does not include the user-fact mark. The lane returns fact memories only, and no memory text is sent to the judge model.",
       "markLabel": "Judge this context's memories for the user-fact mark",
       "markDescription": "When checked, the text of this context's memories is sent to the deployment's judge model, and the lane also returns your own memories it found to be about you. When unchecked, no memory text is sent for the mark and the lane returns fact memories only. Marks already stored are kept.",
-      "markNotStored": "The user-fact mark setting was not stored. Reload the page and save it again."
+      "markNotStored": "The user-fact mark setting was not stored. Reload the page and save it again.",
+      "rowsLabel": "Rows per recall",
+      "rowsHelp": "1 to 20. Leave empty for the default, two.",
+      "rowsPlaceholder": "2 (default)",
+      "rowsInvalid": "Enter a whole number from 1 to 20, or leave it empty.",
+      "charsLabel": "Characters per recall",
+      "charsHelp": "500 to 20,000 characters of memory text. Leave empty for no limit.",
+      "charsPlaceholder": "No limit",
+      "charsInvalid": "Enter a whole number from 500 to 20,000, or leave it empty.",
+      "capsInvalid": "Cannot save: the lane rows must be 1 to 20 and the characters 500 to 20,000."
     },
     "fusion": {
       "label": "Fusion",
@@ -2945,7 +2954,9 @@
       "documentsGuidance": "for documents, manuals and FAQs. Semantic {semantic} / keyword {keyword}, fusion auto.",
       "customGuidance": "for mixed content, or values you tuned yourself: set the weights and the fusion below.",
       "settingsHint": "Choosing a purpose fills the weights and the fusion below as unsaved changes. Every value stays editable."
-    }
+    },
+    "unsavedFieldLaneRows": "lane rows",
+    "unsavedFieldLaneChars": "lane characters"
   },
   "externalKeys": {
     "title": "External API Keys",
@@ -3743,6 +3754,14 @@
             "reindex": {
               "success": "Reindexed {count, plural, one {# memory} other {# memories}}{failed, plural, =0 {} other {, {failed} failed}}",
               "empty": "Nothing to reindex"
+            },
+            "laneSelect": {
+              "success": "Judged {judged, plural, one {# memory} other {# memories}}: {picked} picked, {asked} asked, {evicted} taken back",
+              "empty": "Nothing to judge"
+            },
+            "topicBundle": {
+              "success": "{written, plural, one {# bundle} other {# bundles}} written, {dropped} removed, {added, plural, one {# memory} other {# memories}} added",
+              "empty": "No bundle changed"
             }
           },
           "headlineAnalysis": "Memory Analysis spend: {calls, plural, one {# LLM call} other {# LLM calls}}, {tokens} tokens",
@@ -3750,7 +3769,17 @@
           "budgetCut": "Stopped with work left when its budget ran out: {phases}",
           "budgetCutPhase": "Stopped when its budget ran out; the rest waits for a later run"
         },
-        "analysisNoPhases": "This row records the LLM spend of a Memory Analysis run (cluster labeling). None of the Sleep phases ran, and the labeling phase keeps no per-phase result here: the clusters are on the analysis itself."
+        "analysisNoPhases": "This row records the LLM spend of a Memory Analysis run (cluster labeling). None of the Sleep phases ran, and the labeling phase keeps no per-phase result here: the clusters are on the analysis itself.",
+        "laneSelect": "Lane selection (experimental)",
+        "topicBundle": "Topic bundles (experimental)",
+        "laneActionsWithheld": "{count, plural, one {# lane selection action is} other {# lane selection actions are}} not listed: they are shown only to the report's own user.",
+        "actionTypes": {
+          "lanePick": "Picked for the lane",
+          "laneEvict": "Pick taken back",
+          "laneAsk": "Question asked",
+          "bundleWrite": "Bundle written",
+          "bundleDrop": "Bundle removed"
+        }
       },
       "pagination": {
         "showing": "Showing {from}-{to} of {total}",
@@ -3777,7 +3806,9 @@
           "dedup": "Deduplication",
           "importance": "Importance Re-evaluation",
           "consolidation": "Consolidation",
-          "supersedeApply": "Supersede links"
+          "supersedeApply": "Supersede links",
+          "laneSelect": "Lane selection",
+          "topicBundle": "Topic bundles"
         }
       }
     },
@@ -6288,5 +6319,130 @@
   "turnstile": {
     "verificationFailed": "We could not confirm the verification. Please try again.",
     "loadFailed": "The verification could not be loaded. Check your connection or any content blocker, then reload the page."
+  },
+  "sleepJobs": {
+    "title": "Sleep jobs",
+    "description": "Optional jobs Sleep runs for this context. All are off by default, and they may change or be removed in a later release.",
+    "experimentalBadge": "Experimental",
+    "unsavedBadge": "Unsaved",
+    "unsaved": {
+      "picker": "Sleep selects lane memories",
+      "questions": "Sleep asks about lane memories",
+      "bundles": "topic bundles"
+    },
+    "picker": {
+      "label": "Let Sleep select memories for the user facts lane",
+      "helper": "The summary and the start of the content of this context's memories are sent to the Sleep model. Sleep changes the type of the memories it selects to fact, within the lane's limits; their text stays as it is, and you can revert the picks below."
+    },
+    "questions": {
+      "label": "Let Sleep ask about memories for the user facts lane",
+      "helper": "The summary and the start of the content of this context's memories are sent to the Sleep model. Sleep asks you about memories that may belong in the lane, at the start of a session and below: the ones it is unsure of, or every likely one while it does not select memories itself. A yes changes the memory's type to fact; a memory you answer no for is not asked about again."
+    },
+    "bundles": {
+      "label": "Topic bundles",
+      "helper": "Sleep groups this context's memories by topic using their stored vectors; no memory text is sent to a model for this. A recall may return one group beside a matching memory, to the memories' author only.",
+      "off": "Off",
+      "timeline": "Timeline",
+      "qa": "Q&A"
+    },
+    "state": {
+      "on": "On. Runs with the next Sleep run.",
+      "afterSave": "Whether this job runs is shown after you save.",
+      "deployment_off": "This deployment does not run the experimental Sleep jobs, so this setting has no effect.",
+      "sleep_off": "Sleep does not reach this job here: the context's Sleep mode is not Full, Sleep is paused for the workspace, or the context is managed by a sync.",
+      "lane_off": "Needs the user facts lane. Turn it on in the search settings above.",
+      "not_private": "Runs only in a context that only its creator reads: not shared, not public and without an active share key. To use it, stop sharing the context and revoke its share keys.",
+      "not_writable": "The context's creator cannot write to this context now, so Sleep changes nothing here.",
+      "unknown": "Whether this job runs could not be determined. Reload the page."
+    },
+    "lane": {
+      "title": "User facts lane",
+      "caps": "The lane returns up to {rows, plural, one {# row} other {# rows}} per recall.",
+      "capsChars": "At most {chars, number} characters of memory text.",
+      "noCharsCap": "No character limit.",
+      "capsLine": "{caps} {chars}",
+      "counts": "Picked by Sleep: {picked} · Confirmed: {confirmed} · Open questions: {asked}",
+      "truncated": "Only the first {count} of each are shown.",
+      "emptyTitle": "No picks yet",
+      "empty": "Memories Sleep picks for the lane, and the ones you confirm, are listed here after a Sleep run."
+    },
+    "picked": {
+      "title": "Picked by Sleep",
+      "none": "Sleep has picked no memory in this context.",
+      "was": "was {type}",
+      "at": "picked {date}"
+    },
+    "reasons": {
+      "constraint": "A lasting constraint",
+      "risk": "A risk to keep in mind",
+      "preference": "A lasting preference",
+      "circumstance": "A lasting circumstance",
+      "event_or_task": "An event or a task",
+      "temporary": "Temporary",
+      "not_about_user": "Not about you",
+      "unclear": "Unclear"
+    },
+    "confirmed": {
+      "title": "Confirmed",
+      "none": "No confirmed memories.",
+      "firm": "Stays until you change the memory's type yourself.",
+      "relayed": "Relayed by a client; \"Revert all\" can take it back."
+    },
+    "via": {
+      "web": "Answered here",
+      "mcp": "Relayed by a connected client",
+      "rest": "Relayed over the API",
+      "edit": "Your own edit of the memory",
+      "other": "Answered via {via}"
+    },
+    "revert": {
+      "button": "Revert all",
+      "title": "Revert Sleep's picks?",
+      "body": "Every memory Sleep picked in this context gets its previous type back, and Sleep's open questions here are withdrawn. Answers you gave here and memories you retyped yourself keep their type.",
+      "includeRelayed": "Also take back the yes answers a client relayed ({count})",
+      "includeRelayedUncounted": "Also take back the yes answers a client relayed (not all are listed here)",
+      "confirm": "Revert",
+      "done": "{reverted, plural, =0 {No memory type was changed.} one {# memory got its previous type back.} other {# memories got their previous type back.}}",
+      "withdrawn": "The open questions were withdrawn.",
+      "kept": "{kept, plural, one {# relayed answer was kept.} other {# relayed answers were kept.}}",
+      "busy": "Sleep is working on this context. Try again shortly.",
+      "failed": "The picks could not be reverted."
+    },
+    "ask": {
+      "title": "Sleep's questions",
+      "emptyTitle": "No open questions",
+      "empty": "Sleep's questions about your memories are listed here after a Sleep run.",
+      "yes": "Yes",
+      "no": "No",
+      "yesFor": "Yes: {about}",
+      "noFor": "No: {about}",
+      "openUntil": "Open until {date}"
+    },
+    "answer": {
+      "recorded": "Answer recorded.",
+      "notRecorded": "Answer not recorded",
+      "busy": "Sleep is working on this memory. Try again shortly.",
+      "not_open": "This question is no longer open.",
+      "no_room": "The lane is full, so a yes cannot be added. Raise the lane's row or character limit, then answer again.",
+      "binding_type_filter": "An agent's type filter would read this memory differently as fact.",
+      "not_private": "The context is no longer read by its creator only. Questions can be answered only while it is not shared, not public and has no active share key.",
+      "not_writable": "You cannot write to this context now.",
+      "failed": "The answer could not be recorded."
+    },
+    "loadFailed": "Could not load this list. {reason}",
+    "retry": "Try again",
+    "openMemory": "Open memory {id}",
+    "bundlesList": {
+      "title": "Topic bundles",
+      "emptyTitle": "No topic bundles yet",
+      "empty": "Bundles Sleep builds from your memories here are listed after a Sleep run with topic bundles set to Timeline.",
+      "current": "Current",
+      "stale": "Stale",
+      "staleHint": "A memory in it changed, so a recall does not return it until the next Sleep run rebuilds it.",
+      "range": "{from} to {to}",
+      "items": "{count, plural, one {# memory} other {# memories}}",
+      "builtAt": "Built {date}",
+      "loadMore": "Load more"
+    }
   }
 }
