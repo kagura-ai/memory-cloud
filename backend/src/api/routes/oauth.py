@@ -1315,8 +1315,10 @@ async def get_oauth2_client(
                 )
 
             # SECURITY: Check owner (Issue #93-3)
+            # An ownerless client (DCR, the built-in CLI client, a
+            # deployment-defined client, #3262) has no owner to match.
             current_user_id = get_current_user_id(request)
-            if client.owner_id != current_user_id:
+            if client.owner_id is None or client.owner_id != current_user_id:
                 raise AuthorizationError(message="You are not allowed to access this client")
 
             # Decrypt secret if visible + owner
@@ -1512,7 +1514,7 @@ async def hide_oauth2_client_secret(
 
             # SECURITY: Check owner
             current_user_id = get_current_user_id(request)
-            if client.owner_id != current_user_id:
+            if client.owner_id is None or client.owner_id != current_user_id:
                 raise AuthorizationError(message="Only owner can hide OAuth2 client secret")
 
             # Hide secret
@@ -1593,7 +1595,7 @@ async def regenerate_oauth2_client_secret(
 
             # SECURITY: Check owner (Issue #93-3)
             current_user_id = get_current_user_id(request)
-            if client.owner_id != current_user_id:
+            if client.owner_id is None or client.owner_id != current_user_id:
                 raise AuthorizationError(
                     message="You are not allowed to regenerate this client's secret"
                 )
