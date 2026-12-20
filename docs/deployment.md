@@ -1106,10 +1106,12 @@ for them. The server records every answer; it sends no announcement itself.
   `announcement_prompt_version` (the wording version) for such an account and
   `null` otherwise.
   - "Yes" and "no" each write one row with source `prompt` and the current
-    wording version (`POST /api/v1/me/announcement-emails/prompt`), only
-    while the account has no row: a dialog still on screen after an answer
-    given elsewhere (account settings, another tab) writes nothing, and the
-    earlier answer stays.
+    wording version (`POST /api/v1/me/announcement-emails/prompt`) while the
+    account has no row. A dialog still on screen after an answer given
+    elsewhere (account settings, another tab) records a "no" only when it
+    withdraws a "yes", as turning the setting off does; a late "yes", or a
+    "no" when the answer already is "no", writes nothing and the earlier
+    answer stays.
   - If the wording changed while the dialog was open, "yes" is refused and
     the dialog offers a reload (which shows the current wording) in place of
     the two answers.

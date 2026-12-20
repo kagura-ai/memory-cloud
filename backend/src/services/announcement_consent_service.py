@@ -16,11 +16,11 @@ explicit, recorded answer:
   account with no consent row that has not closed the prompt yet is asked once
   (:func:`announcement_prompt_version`, read by ``/auth/me``). Its answer is
   recorded with :func:`record_prompt_outcome`: "yes" and "no" append a row
-  with source ``prompt`` while the account has none (a prompt still on screen
-  after an answer elsewhere changes nothing); closing it without an answer
-  appends nothing. Every outcome sets ``users.announcement_prompt_seen_at``,
-  so the prompt is not shown again on any device. Nothing is ever recorded
-  for an account that did not answer.
+  with source ``prompt`` while the account has none; a prompt still on screen
+  after an answer elsewhere records only a "no" that withdraws a "yes";
+  closing it without an answer appends nothing. Every outcome sets
+  ``users.announcement_prompt_seen_at``, so the prompt is not shown again on
+  any device. Nothing is ever recorded for an account that did not answer.
 - The wording version is a code constant, bumped in the same change as the
   consent copy in the message catalogs.
 
@@ -352,14 +352,16 @@ async def record_prompt_outcome(
 ) -> PromptOutcome:
     """Record how the one-time prompt was closed. Flushes; the caller commits.
 
-    ``yes`` / ``no`` append a row with source ``prompt`` only while the account
-    has no consent row: the prompt is for an account that never answered, so a
-    prompt still on screen after an answer from sign-up, settings, the link or
-    another tab's prompt records nothing and reports that answer. A "no"
-    keeps ``wording_version`` (the copy the prompt showed; ``None`` when the
-    caller could not confirm it was the current copy). ``dismissed`` writes no
-    consent row. Every outcome sets ``users.announcement_prompt_seen_at`` if it
-    is not set yet (the first close wins), so the prompt is not shown again.
+    ``yes`` / ``no`` append a row with source ``prompt`` while the account has
+    no consent row. A prompt still on screen after an answer from sign-up,
+    settings, the link or another tab's prompt records a ``no`` only when it
+    withdraws a current "yes" (a refusal always takes effect, as turning the
+    setting off and the unsubscribe link do); any other late answer records
+    nothing and reports the current one. A "no" keeps ``wording_version``
+    (the copy the prompt showed; ``None`` when the caller could not confirm it
+    was the current copy). ``dismissed`` writes no consent row. Every outcome
+    sets ``users.announcement_prompt_seen_at`` if it is not set yet (the first
+    close wins), so the prompt is not shown again.
 
     Whether a "yes" may be recorded (feature on, current wording) is the
     caller's check. Serialized per user by the same ``users`` row lock as
@@ -381,7 +383,9 @@ async def record_prompt_outcome(
         raise NotFoundException("User", user_id)
 
     current = await current_announcement_consent(session, user_id)
-    if answer == "dismissed" or current is not None:
+    # A first answer, or a "no" that withdraws a "yes" given meanwhile.
+    records = answer != "dismissed" and (current is None or (answer == "no" and current.value))
+    if not records:
         outcome = PromptOutcome(state=current, recorded=False)
     else:
         state = await _append(

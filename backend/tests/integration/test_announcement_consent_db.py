@@ -408,6 +408,15 @@ async def _close(db: AsyncSession, user: User, answer: str, version: str | None 
     return result
 
 
+async def _all_recipients(db: AsyncSession) -> set[str]:
+    picked: set[str] = set()
+    after = None
+    while page := await svc.select_announcement_recipients(db, after_user_id=after):
+        picked.update(r.user_id for r in page)
+        after = page[-1].user_id
+    return picked
+
+
 async def _prompt_flag(db: AsyncSession, user_id: str) -> str | None:
     db.expire_all()
     account = (await db.execute(select(User).where(User.user_id == user_id))).scalar_one()
@@ -463,22 +472,39 @@ async def test_the_first_close_keeps_its_time(db_session: AsyncSession, make_use
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_the_prompt_records_only_a_first_answer(db_session: AsyncSession, make_users) -> None:
+async def test_a_late_prompt_yes_changes_nothing(db_session: AsyncSession, make_users) -> None:
+    user = await make_users()
+
+    assert (await _close(db_session, user, "no")).recorded is True
+    # A second tab that still shows the prompt: a "yes" there overrides nothing.
+    other_tab = await _close(db_session, user, "yes")
+    assert (await _close(db_session, user, "no")).recorded is False
+
+    assert other_tab.recorded is False and other_tab.state is not None
+    assert other_tab.state.value is False
+    assert await _history(db_session, user.user_id) == [(False, "prompt", V)]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_late_prompt_no_withdraws_a_yes(db_session: AsyncSession, make_users) -> None:
     user = await make_users()
 
     assert (await _close(db_session, user, "yes")).recorded is True
     assert (await _close(db_session, user, "yes")).recorded is False
-    # A second tab that still shows the prompt changes nothing.
+    # A second tab that still shows the prompt: a "no" there always counts.
     other_tab = await _close(db_session, user, "no")
 
-    assert other_tab.recorded is False and other_tab.state is not None
-    assert other_tab.state.value is True
-    assert await _history(db_session, user.user_id) == [(True, "prompt", V)]
+    assert other_tab.recorded is True and other_tab.state is not None
+    assert other_tab.state.value is False and other_tab.state.source == "prompt"
+    assert await _history(db_session, user.user_id) == [
+        (True, "prompt", V),
+        (False, "prompt", V),
+    ]
 
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
-    ("setting", "prompt_answer"), [(True, "no"), (True, "yes"), (False, "yes")]
+    ("setting", "prompt_answer"), [(True, "yes"), (False, "yes"), (False, "no")]
 )
 async def test_a_settings_answer_first_means_no_prompt_and_no_new_row(
     db_session: AsyncSession, make_users, enabled, setting, prompt_answer
@@ -488,13 +514,36 @@ async def test_a_settings_answer_first_means_no_prompt_and_no_new_row(
 
     assert await _prompt_flag(db_session, user.user_id) is None
     # A prompt still on screen (loaded before the settings change) answering
-    # afterwards writes nothing and reports the settings answer.
+    # afterwards writes nothing and reports the settings answer, unless it
+    # withdraws a "yes" (below).
     late = await _close(db_session, user, prompt_answer)
 
     assert late.recorded is False and late.state is not None
     assert late.state.value is setting and late.state.source == "settings"
     assert [row[:2] for row in await _history(db_session, user.user_id)] == [(setting, "settings")]
     assert await _stamp(db_session, user.user_id) is not None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_late_prompt_no_after_a_settings_yes_is_recorded(
+    db_session: AsyncSession, make_users, enabled, monkeypatch
+) -> None:
+    """A refusal always counts: a prompt still on screen withdraws a "yes"
+    given meanwhile in account settings, and the account stops receiving."""
+    monkeypatch.setattr(get_settings(), "frontend_url", "https://app.example.com")
+    user = await make_users()
+    await _set(db_session, user, True)
+    assert user.user_id in await _all_recipients(db_session)
+
+    late = await _close(db_session, user, "no")
+
+    assert late.recorded is True and late.state is not None
+    assert late.state.value is False and late.state.source == "prompt"
+    assert [row[:2] for row in await _history(db_session, user.user_id)] == [
+        (True, "settings"),
+        (False, "prompt"),
+    ]
+    assert user.user_id not in await _all_recipients(db_session)
 
 
 @pytest.mark.asyncio(loop_scope="session")

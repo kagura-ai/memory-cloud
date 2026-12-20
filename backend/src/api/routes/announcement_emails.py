@@ -114,7 +114,7 @@ class AnnouncementEmailsResponse(TZAwareBaseModel):
         announcement_emails: The current answer (false when never answered).
         answered: Whether the user ever answered.
         source: Where the current answer came from (``signup``, ``settings``,
-            ``unsubscribe_link``), null when never answered.
+            ``unsubscribe_link``, ``prompt``), null when never answered.
         recorded_at: When the current answer was recorded.
         wording_version: The consent copy version to send back when turning it
             on; null while the deployment does not offer the emails.
@@ -160,7 +160,7 @@ class AnnouncementPromptResponse(TZAwareBaseModel):
 
     Attributes:
         recorded: Whether a consent row was written (false for ``dismissed``
-            and when the account had already answered).
+            and for a late answer that changes nothing).
         announcement_emails: The current answer (false when never answered).
         answered: Whether the user ever answered.
         source: Where the current answer came from, null when never answered.
@@ -311,10 +311,11 @@ async def close_announcement_prompt(
     """Record how the one-time announcement-email prompt was closed (#3264).
 
     ``yes`` and ``no`` append an answer with source ``prompt`` while the account
-    has none (an answer given elsewhere first stays, and the response reports
-    it); a ``no`` names the wording version when the request carries the
-    current one. ``dismissed`` records no answer. Every
-    outcome marks the prompt as seen, so it is not shown again on any device.
+    has none. After an answer given elsewhere, a ``no`` still withdraws a
+    "yes"; any other late answer records nothing and the response reports the
+    current one. A ``no`` names the wording version when the request carries
+    the current one. ``dismissed`` records no answer. Every outcome marks the
+    prompt as seen, so it is not shown again on any device.
 
     Raises:
         HTTPException(409): ``yes`` while the deployment does not offer the
