@@ -292,8 +292,9 @@ def test_system_info_directory_links_are_null_when_unset(info_with, field, env, 
     body = info_with().json()
     assert body[field] is None
     with_url = info_with(**{field: url}).json()
-    assert with_url.pop(field) == url
-    body.pop(field)
+    assert with_url[field] == url
+    del with_url[field]
+    del body[field]
     assert with_url == body
 
 
