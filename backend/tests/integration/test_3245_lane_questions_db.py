@@ -414,3 +414,493 @@ async def test_off_the_questions_switch_nothing_is_asked(world: TurnWorld) -> No
             )
         ).scalars()
         assert list(kinds) == []
+
+
+# ------------------------------------------------------ reading, answering
+
+
+async def _asked(
+    world: TurnWorld,
+    ctx: UUID,
+    summary: str,
+    *,
+    p: float = 0.6,
+    used: int = 0,
+    expires_in: timedelta = timedelta(days=30),
+    **fields: Any,
+) -> UUID:
+    """A ``preference`` row with an open question about it."""
+    mem = await _row(world, ctx, summary, access_count=used, **fields)
+    async with world.maker() as db:
+        row = await db.get(Memory, mem)
+        assert row is not None
+        now = utcnow()
+        db.add(
+            SleepLaneDecision(
+                memory_id=mem,
+                workspace_id=row.workspace_id,
+                context_id=ctx,
+                text_digest=row.embedded_text_digest,
+                p=p,
+                reason="preference",
+                judged_at=now,
+                prompt_version=1,
+                state="asked",
+                asked_at=now,
+                expires_at=now + expires_in,
+            )
+        )
+        await db.commit()
+    return mem
+
+
+async def _read(world: TurnWorld, owner: str, ctx: UUID) -> list[Any]:
+    from services.lane_questions import read_open
+
+    async with world.maker() as db:
+        return await read_open(db, user_id=owner, context_id=ctx)
+
+
+async def _answer(
+    world: TurnWorld,
+    owner: str,
+    ctx: UUID,
+    answers: list[tuple[UUID, str]],
+    *,
+    confirmed: bool = True,
+    via: str = "mcp",
+) -> list[dict[str, str]]:
+    from services.lane_questions import Answer, answer
+
+    async with world.maker() as db:
+        result = await answer(
+            db,
+            user_id=owner,
+            context_id=ctx,
+            answers=[Answer(m, a) for m, a in answers],
+            confirmed_by_user=confirmed,
+            via=via,
+            client="api_key" if via != "web" else "web",
+        )
+    return result.items
+
+
+async def _decision(world: TurnWorld, mem: UUID) -> SleepLaneDecision:
+    async with world.maker() as db:
+        row = await db.scalar(select(SleepLaneDecision).where(SleepLaneDecision.memory_id == mem))
+        assert row is not None
+        return row
+
+
+async def _revisions(world: TurnWorld, mem: UUID) -> list[Any]:
+    from models.memory import MemoryRevision
+
+    async with world.maker() as db:
+        return list(
+            (
+                await db.execute(
+                    select(MemoryRevision)
+                    .where(MemoryRevision.memory_id == mem)
+                    .order_by(MemoryRevision.version)
+                )
+            ).scalars()
+        )
+
+
+async def test_read_open_lists_answerable_questions_by_value(world: TurnWorld) -> None:
+    from models.auth import User
+
+    owner, ws, ctx = await _setup(world)
+    low = await _asked(world, ctx, "The user may like jazz", p=0.9)
+    high = await _asked(world, ctx, "The user may be vegetarian", p=0.5, used=3)
+    mid = await _asked(world, ctx, "The user may cycle", p=0.5)
+    other = await world.user("laneq-other")
+    await world.member(ws, other)
+    await _asked(world, ctx, "Another author's row", user_id=other)
+    await _asked(world, ctx, "An expired one", expires_in=timedelta(minutes=-1))
+    gone = await _asked(world, ctx, "A forgotten one")
+    await world.execute(update(Memory).where(Memory.id == gone).values(deleted_at=utcnow()))
+    edited = await _asked(world, ctx, "A rewritten one")
+    await world.execute(
+        update(Memory).where(Memory.id == edited).values(embedded_text_digest="x" * 32)
+    )
+    typed = await _asked(world, ctx, "Typed fact since")
+    await world.execute(update(Memory).where(Memory.id == typed).values(type="fact"))
+
+    questions = await _read(world, owner, ctx)
+    assert [q.memory_id for q in questions] == [high, mid, low]
+    item = questions[0].item()
+    assert set(item) == {"memory_id", "question", "about", "asked_at", "expires_at"}
+    assert item["about"] == "The user may be vegetarian"
+    assert item["question"].startswith("Is this a lasting fact about you")
+    assert item["asked_at"].endswith("Z")
+
+    # The person's UI language picks the sentence.
+    await world.execute(update(User).where(User.user_id == owner).values(locale="ja"))
+    assert (await _read(world, owner, ctx))[0].question.startswith("これは")
+    # Nobody else sees them.
+    assert await _read(world, other, ctx) == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"sleep_lane_questions": False},
+        {"user_facts_lane": False},
+    ],
+)
+async def test_read_open_is_empty_with_the_job_or_the_lane_off(world: TurnWorld, change) -> None:
+    owner, _ws, ctx = await _setup(world)
+    await _asked(world, ctx, "The user may be vegetarian")
+    async with world.maker() as db:
+        config = await ContextSearchConfigRepository(db).create_or_get(ctx)
+        for key, value in change.items():
+            setattr(config, key, value)
+        await db.commit()
+    assert await _read(world, owner, ctx) == []
+
+
+async def test_read_open_is_empty_outside_a_private_context_or_with_a_share_key(
+    world: TurnWorld,
+) -> None:
+    from models.auth import Context, ShareKey
+
+    owner, _ws, ctx = await _setup(world)
+    await _asked(world, ctx, "The user may be vegetarian")
+    assert len(await _read(world, owner, ctx)) == 1
+    async with world.maker() as db:
+        db.add(
+            ShareKey(
+                key_hash=uuid4().hex + uuid4().hex,
+                key_prefix="sk_test",
+                name=f"k-{uuid4().hex[:6]}",
+                user_id=owner,
+                context_id=ctx,
+                expires_at=utcnow() + timedelta(days=7),
+            )
+        )
+        await db.commit()
+    assert await _read(world, owner, ctx) == []
+    async with world.maker() as db:
+        await db.execute(ShareKey.__table__.delete().where(ShareKey.context_id == ctx))
+        await db.execute(update(Context).where(Context.id == ctx).values(is_private=False))
+        await db.commit()
+    assert await _read(world, owner, ctx) == []
+
+
+async def test_read_open_reads_nothing_with_the_deployment_switch_off(
+    world: TurnWorld, monkeypatch
+) -> None:
+    from config.settings import get_settings
+
+    owner, _ws, ctx = await _setup(world)
+    await _asked(world, ctx, "The user may be vegetarian")
+    monkeypatch.setattr(get_settings(), "sleep_experimental_jobs_enabled", False)
+    assert await _read(world, owner, ctx) == []
+
+
+async def test_a_relayed_yes_retypes_the_row_and_stays_sleep_managed(world: TurnWorld) -> None:
+    from api.correlation import CorrelationContext, set_correlation
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    set_correlation(CorrelationContext(trace_id="t" * 32, span_id="s" * 16, session_id="sess-1"))
+    try:
+        with _vector_store() as store:
+            items = await _answer(world, owner, ctx, [(mem, "yes")])
+    finally:
+        set_correlation(None)
+    assert items == [{"memory_id": str(mem), "answer": "yes", "status": "recorded"}]
+    assert await _types(world, [mem]) == {mem: ("fact", 2)}
+    decision = await _decision(world, mem)
+    assert (decision.state, decision.answer, decision.answered_via) == ("confirmed", "yes", "mcp")
+    assert decision.answered_by == owner and decision.answered_client == "api_key"
+    assert decision.answered_session_id == "sess-1" and decision.answered_agent_id is None
+    assert decision.prior_type == "preference" and decision.answered_at is not None
+    # Sleep's revision: a relayed yes stays revocable.
+    revisions = await _revisions(world, mem)
+    assert [(r.writer, r.actor_user_id, r.prior) for r in revisions[-1:]] == [
+        ("sleep", "sleep_maintenance", {"type": "preference"})
+    ]
+    assert {c.kwargs["memory_id"] for c in store.await_args_list} == {mem}
+    assert store.await_args_list[0].kwargs["payload_updates"] == {"type": "fact"}
+    # The revert route's withdrawal takes it back with include_relayed only.
+    from services import lane_picks
+
+    async with world.maker() as db:
+        kept = await lane_picks.withdraw(
+            db, ctx, cause="revert", user_id=owner, include_relayed=False, wait=True
+        )
+        await db.commit()
+    assert kept.kept == 1 and (await _types(world, [mem]))[mem][0] == "fact"
+    async with world.maker() as db:
+        taken = await lane_picks.withdraw(
+            db, ctx, cause="revert", user_id=owner, include_relayed=True, wait=True
+        )
+        await db.commit()
+    assert taken.reverted == 1 and (await _types(world, [mem]))[mem][0] == "preference"
+
+
+async def test_a_web_yes_is_the_persons_own(world: TurnWorld) -> None:
+    from services import lane_picks
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    with _vector_store():
+        items = await _answer(world, owner, ctx, [(mem, "yes")], via="web")
+    assert items[0]["status"] == "recorded"
+    decision = await _decision(world, mem)
+    assert (decision.state, decision.answered_via) == ("confirmed", "web")
+    revision = (await _revisions(world, mem))[-1]
+    # The person's retype: writer api, their id, not marked as a revert.
+    assert (revision.writer, revision.actor_user_id) == ("api", owner)
+    assert revision.prior == {"type": "preference"}
+    # Firm: no withdrawal takes it back.
+    async with world.maker() as db:
+        result = await lane_picks.withdraw(
+            db, ctx, cause="revert", user_id=owner, include_relayed=True, wait=True
+        )
+        await db.commit()
+    assert result.reverted == 0 and (await _types(world, [mem]))[mem] == ("fact", 2)
+
+
+async def test_a_no_is_recorded_and_never_asked_or_picked_again(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world, picker=True)
+    mem = await _asked(world, ctx, "The user may be vegetarian", p=0.6)
+    items = await _answer(world, owner, ctx, [(mem, "no")])
+    assert items[0]["status"] == "recorded"
+    decision = await _decision(world, mem)
+    assert (decision.state, decision.answer) == ("declined", "no")
+    assert await _types(world, [mem]) == {mem: ("preference", 1)}
+    # Repeating it: not open any more.
+    again = await _answer(world, owner, ctx, [(mem, "no"), (mem, "yes")])
+    assert again == [{"memory_id": str(mem), "answer": "no", "status": "not_open"}]
+    # A later pass (even a sure judgement) leaves it alone.
+    with _vector_store():
+        report = await _run(world, owner, ws, ctx, FakeJudge({"The user may be vegetarian": 0.99}))
+    assert await _actions(world, report.id) == []
+    assert (await _decision(world, mem)).state == "declined"
+
+
+async def test_without_confirmed_by_user_nothing_is_recorded(world: TurnWorld) -> None:
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    items = await _answer(world, owner, ctx, [(mem, "yes")], confirmed=False)
+    assert items == [{"memory_id": str(mem), "answer": "yes", "status": "unconfirmed"}]
+    assert (await _decision(world, mem)).state == "asked"
+    assert await _types(world, [mem]) == {mem: ("preference", 1)}
+
+
+async def test_only_the_memorys_author_may_answer(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    other = await world.user("laneq-other")
+    await world.member(ws, other)
+    items = await _answer(world, other, ctx, [(mem, "yes")])
+    assert items[0]["status"] == "not_open"
+    assert (await _decision(world, mem)).state == "asked"
+
+
+async def test_a_yes_that_would_pass_a_cap_is_no_room_and_the_question_stays(
+    world: TurnWorld,
+) -> None:
+    owner, _ws, ctx = await _setup(world, rows=1)
+    await _row(world, ctx, "The user is left-handed", type="fact")
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    items = await _answer(world, owner, ctx, [(mem, "yes")])
+    assert items[0]["status"] == "no_room"
+    assert (await _decision(world, mem)).state == "asked"
+    assert await _types(world, [mem]) == {mem: ("preference", 1)}
+
+
+async def test_a_binding_a_yes_would_cross_refuses_the_yes(world: TurnWorld) -> None:
+    from models.agent import Agent, AgentContextBinding
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    async with world.maker() as db:
+        agent = Agent(
+            id=uuid4(),
+            workspace_id=ws,
+            name=f"agent-{uuid4().hex[:6]}",
+            owner_user_id=owner,
+            status="active",
+            enforcement_mode="enforce",
+        )
+        db.add(agent)
+        await db.flush()
+        db.add(
+            AgentContextBinding(
+                id=uuid4(),
+                agent_id=agent.id,
+                context_id=ctx,
+                created_by=owner,
+                allowed_memory_types=["preference"],
+            )
+        )
+        await db.commit()
+    items = await _answer(world, owner, ctx, [(mem, "yes")])
+    assert items[0]["status"] == "binding_type_filter"
+    assert (await _decision(world, mem)).state == "asked"
+
+
+async def test_a_yes_in_a_context_no_longer_private_is_refused(world: TurnWorld) -> None:
+    from models.auth import Context
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    await world.execute(update(Context).where(Context.id == ctx).values(is_private=False))
+    items = await _answer(world, owner, ctx, [(mem, "yes")])
+    assert items[0]["status"] == "not_private"
+    assert await _types(world, [mem]) == {mem: ("preference", 1)}
+
+
+async def test_a_yes_with_the_questions_off_is_not_open(world: TurnWorld) -> None:
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    async with world.maker() as db:
+        config = await ContextSearchConfigRepository(db).create_or_get(ctx)
+        config.sleep_lane_questions = False
+        await db.commit()
+    items = await _answer(world, owner, ctx, [(mem, "yes")])
+    assert items[0]["status"] == "not_open"
+
+
+async def test_a_row_another_session_holds_answers_busy_at_once(world: TurnWorld) -> None:
+    import time
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    other = await _asked(world, ctx, "The user may cycle")
+    async with world.maker() as holder:
+        await holder.execute(select(Memory.id).where(Memory.id == mem).with_for_update())
+        started = time.monotonic()
+        with _vector_store():
+            items = await _answer(world, owner, ctx, [(mem, "yes"), (other, "no")])
+        elapsed = time.monotonic() - started
+        await holder.rollback()
+    assert {i["memory_id"]: i["status"] for i in items} == {
+        str(mem): "busy",
+        str(other): "recorded",
+    }
+    assert elapsed < 2
+    assert (await _decision(world, mem)).state == "asked"
+    assert (await _decision(world, other)).state == "declined"
+
+
+async def test_a_failing_ledger_write_leaves_the_type_too(world: TurnWorld) -> None:
+    """The retype and the ledger change commit together: a failure after the
+    retype rolls both back (``failed``)."""
+    from unittest.mock import patch
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    with (
+        _vector_store() as store,
+        patch(
+            "services.lane_questions._mark_answered",
+            side_effect=RuntimeError("ledger down"),
+        ),
+    ):
+        items = await _answer(world, owner, ctx, [(mem, "yes")])
+    assert items[0]["status"] == "failed"
+    assert await _types(world, [mem]) == {mem: ("preference", 1)}
+    assert (await _decision(world, mem)).state == "asked"
+    assert [r.writer for r in await _revisions(world, mem)] == []
+    store.assert_not_awaited()
+
+
+async def test_privacy_exits_and_a_share_key_withdraw_open_questions(world: TurnWorld) -> None:
+    """The base branch's withdrawal (``lane_picks.withdraw``) takes open
+    questions with the picks: making the context shared, and minting a
+    share key for it."""
+    from tests.integration.test_3245_lane_leave_private_db import _client, _principal
+
+    owner, _ws, ctx = await _setup(world)
+    first = await _asked(world, ctx, "The user may be vegetarian")
+    async with _client(world, _principal(owner)) as c:
+        r = await c.post("/api/v1/config/share-keys", json={"name": "k", "context_id": str(ctx)})
+        assert r.status_code == 201, r.text
+    assert (await _decision(world, first)).state == "withdrawn"
+
+    owner2, _ws2, ctx2 = await _setup(world)
+    second = await _asked(world, ctx2, "The user may cycle")
+    async with _client(world, _principal(owner2)) as c:
+        r = await c.put(f"/api/v1/contexts/{ctx2}", json={"is_private": False})
+        assert r.status_code == 200, r.text
+    assert (await _decision(world, second)).state == "withdrawn"
+
+
+async def test_a_binding_write_keeps_open_questions_until_the_next_pass(world: TurnWorld) -> None:
+    """A binding's type filter takes back the picks it crosses at once
+    (``withdraw_binding_conflicts``); an open question stays (a yes is refused
+    meanwhile) and the next pass withdraws it."""
+    from services import lane_picks
+
+    owner, ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    async with world.maker() as db:
+        result = await lane_picks.withdraw_binding_conflicts(db, ctx, ["preference"])
+        await db.commit()
+    assert result.questions_withdrawn == 0
+    assert (await _decision(world, mem)).state == "asked"
+
+
+async def test_erasure_deletes_the_subjects_questions(world: TurnWorld) -> None:
+    from services import lane_picks
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    async with world.maker() as db:
+        counts = await lane_picks.erase_subject(db, owner, actor_user_id="erased-pseudonym")
+        await db.commit()
+    assert counts["lane_decisions_deleted"] == 1
+    async with world.maker() as db:
+        assert (
+            await db.scalar(select(SleepLaneDecision).where(SleepLaneDecision.memory_id == mem))
+        ) is None
+
+
+@pytest.mark.parametrize("credential", ["own", "delegated", "connector", "agent"])
+async def test_get_context_info_counts_open_questions_for_the_own_credential(
+    world: TurnWorld, credential: str
+) -> None:
+    from auth.agent_scope import AgentScope, set_agent_scope
+    from auth.credential_delegation import set_credential_connector, set_credential_delegated
+    from mcp_server.auth import set_mcp_notice_eligible
+    from mcp_server.tools.context import _sleep_jobs_fields, _user_facts_lane_stats
+    from models.auth import Context
+    from models.config import ContextSearchConfig
+
+    owner, ws, ctx = await _setup(world, rows=None)
+    await _asked(world, ctx, "The user may be vegetarian")
+    await _asked(world, ctx, "The user may cycle")
+    await _asked(world, ctx, "An expired one", expires_in=timedelta(minutes=-1))
+    set_mcp_notice_eligible(credential == "own")
+    set_credential_delegated(credential == "delegated")
+    set_credential_connector(credential == "connector")
+    if credential == "agent":
+        set_agent_scope(AgentScope(agent_id=uuid4(), enforcement_mode="enforce", workspace_id=ws))
+    try:
+        async with world.maker() as db:
+            context = await db.get(Context, ctx)
+            config = await db.scalar(
+                select(ContextSearchConfig).where(ContextSearchConfig.context_id == ctx)
+            )
+            stats = await _user_facts_lane_stats(db, owner, context, config)
+            jobs = await _sleep_jobs_fields(db, context, config)
+    finally:
+        set_mcp_notice_eligible(False)
+        set_credential_delegated(False)
+        set_credential_connector(False)
+        set_agent_scope(None)
+    assert jobs == {"sleep_jobs": {"sleep_lane_questions": "on"}}
+    if credential == "agent":
+        assert stats is None
+        return
+    # No cap is set: the questions job being on is what lists the lane.
+    assert stats is not None and stats["max_rows"] == 2
+    if credential == "own":
+        assert stats["questions_open"] == 2
+    else:
+        assert "questions_open" not in stats

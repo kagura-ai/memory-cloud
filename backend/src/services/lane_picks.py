@@ -388,6 +388,8 @@ async def pick(
     old_type: str,
     digest: str,
     report_id: UUID | None,
+    writer: str = REVISION_WRITER_SLEEP,
+    actor_user_id: str = SLEEP_REVISION_ACTOR,
 ) -> int | None:
     """Retype one row to ``fact``, guarded, and log it. Returns the new version.
 
@@ -399,6 +401,12 @@ async def pick(
     :func:`pickable` asked for ``success``), so the embedding sweep rewrites
     its vector payload from the row; the caller's :class:`TypeSync` for
     :func:`sync_types_after_commit` after the commit is the fast path.
+
+    ``writer`` / ``actor_user_id`` name who the revision is by: Sleep's
+    pick, and a yes to a question relayed over MCP or an API credential
+    (Sleep-managed), are ``sleep`` / :data:`SLEEP_REVISION_ACTOR`; a yes
+    given in the web UI is the person's (``api``, their id, not a revert:
+    ``services.lane_questions``).
     """
     row = (
         await db.execute(
@@ -428,6 +436,9 @@ async def pick(
         version=row.version,
         prior_type=old_type,
         report_id=report_id,
+        writer=writer,
+        actor_user_id=actor_user_id,
+        lane_revert=False,
     )
     await drop_related_indexes(db, memory_id)
     return int(row.version)
