@@ -4,7 +4,9 @@
  * The sidebar card and the usage tab read one `/workspace/usage/current`
  * answer: the hook joins a read already in flight (the capacity banner's),
  * asks nothing once an answer is there, re-reads on focus only while the
- * workspace has resets, and a use from either card updates both.
+ * workspace has resets (a focus within a minute of the last answer schedules
+ * that read for when the minute is over), and a use from either card updates
+ * both.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -153,6 +155,46 @@ describe("useDailyLimitResets — requests", () => {
       window.dispatchEvent(new Event("focus"));
     });
     expect(mockGetUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it("a focus within the minute schedules one read for when the answer turns a minute old", async () => {
+    vi.useFakeTimers();
+    mockGetUsage.mockResolvedValue(usage(resets()));
+    await loadUsageCurrent("ws-1");
+    renderHook(() => useDailyLimitResets());
+    await act(async () => {
+      vi.advanceTimersByTime(20_000);
+      window.dispatchEvent(new Event("focus"));
+      // A second focus does not add a second timer.
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(mockGetUsage).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      vi.advanceTimersByTime(FOCUS_REFRESH_MIN_MS - 20_000 - 1);
+    });
+    expect(mockGetUsage).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      vi.advanceTimersByTime(2);
+    });
+    expect(mockGetUsage).toHaveBeenCalledTimes(2);
+    // One read per focus, no polling.
+    await act(async () => {
+      vi.advanceTimersByTime(FOCUS_REFRESH_MIN_MS * 5);
+    });
+    expect(mockGetUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it("a blur cancels the scheduled read", async () => {
+    vi.useFakeTimers();
+    mockGetUsage.mockResolvedValue(usage(resets()));
+    await loadUsageCurrent("ws-1");
+    renderHook(() => useDailyLimitResets());
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      window.dispatchEvent(new Event("blur"));
+      vi.advanceTimersByTime(FOCUS_REFRESH_MIN_MS * 2);
+    });
+    expect(mockGetUsage).toHaveBeenCalledTimes(1);
   });
 
   it("reports the total memory limit from the same answer", async () => {

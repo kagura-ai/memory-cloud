@@ -12,7 +12,13 @@
  * `resets` is `null` until the payload is known and whenever it carries no
  * `daily_limit_resets` (feature off, plan not listed, window ended); callers
  * render nothing from `null`. Re-reads when the window regains focus, at most
- * once a minute, and only while the workspace has resets.
+ * once a minute, and only while the workspace has resets: a focus within a
+ * minute of the last answer schedules that read for when the minute is over
+ * (one per focus, cancelled by a blur), so a person who comes back right
+ * after their agent reached the limit sees the Use button without another
+ * focus. No polling: the sidebar adds no request of its own per page load.
+ * A delete re-reads through the capacity banner (`CAPACITY_REFRESH_EVENT`),
+ * which publishes to the same shared answer.
  */
 
 import { useCallback, useEffect } from "react";
@@ -21,6 +27,7 @@ import type { DailyLimitResets } from "@/lib/api/usage";
 import {
   loadUsageCurrent,
   refreshUsageCurrentIfStale,
+  usageCurrentFetchedAt,
   usageCurrentFor,
   useUsageCurrent,
 } from "@/lib/usageCurrentStore";
@@ -52,14 +59,33 @@ export function useDailyLimitResets(): UseDailyLimitResets {
 
   useEffect(() => {
     if (!currentWorkspaceId || !hasResets) return;
-    const onFocus = () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cancel = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+    };
+    const read = () => {
+      timer = undefined;
       refreshUsageCurrentIfStale(
         currentWorkspaceId,
         FOCUS_REFRESH_MIN_MS,
       ).catch(() => undefined);
     };
+    const onFocus = () => {
+      cancel();
+      const fetchedAt = usageCurrentFetchedAt(currentWorkspaceId);
+      const wait =
+        fetchedAt === null ? 0 : fetchedAt + FOCUS_REFRESH_MIN_MS - Date.now();
+      if (wait <= 0) read();
+      else timer = setTimeout(read, wait);
+    };
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    window.addEventListener("blur", cancel);
+    return () => {
+      cancel();
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", cancel);
+    };
   }, [currentWorkspaceId, hasResets]);
 
   const refresh = useCallback(async () => {
