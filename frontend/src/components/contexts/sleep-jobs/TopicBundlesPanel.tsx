@@ -9,6 +9,7 @@
 
 import { useCallback, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
+import { ChevronRight } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { InlineSpinner } from "@/components/common/LoadingState";
@@ -113,8 +114,12 @@ export function TopicBundlesPanel({
           <ul className="space-y-2">
             {bundles.map((bundle) => (
               <li key={bundle.bundle_id} className="rounded-md border">
-                <details>
-                  <summary className="flex cursor-pointer flex-wrap items-center gap-2 px-3 py-2 text-sm">
+                <details className="group">
+                  <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-3 py-2 text-sm">
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90"
+                    />
                     <span className="font-medium">
                       {range(bundle) ?? bundle.bundle_id}
                     </span>

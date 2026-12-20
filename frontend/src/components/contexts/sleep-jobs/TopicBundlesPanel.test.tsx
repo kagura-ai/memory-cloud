@@ -96,6 +96,23 @@ describe("topic bundles", () => {
     expect(mockList).toHaveBeenCalledWith("ctx-1", { limit: 20 });
   });
 
+  it("each bundle row shows a chevron that turns when it opens", async () => {
+    mockList.mockResolvedValue(page([bundle("b1", true)]));
+    const { container } = render(
+      <TopicBundlesPanel contextId="ctx-1" reloadKey="k1" />,
+    );
+    await screen.findByText("bundlesList.current");
+    const details = container.querySelector("details");
+    const summary = details?.querySelector("summary");
+    // A flex summary has no native marker: the chevron replaces it.
+    expect(summary?.className).toContain("list-none");
+    const chevron = summary?.querySelector("svg.lucide-chevron-right");
+    expect(chevron).not.toBeNull();
+    expect(chevron?.getAttribute("aria-hidden")).toBe("true");
+    expect(chevron?.getAttribute("class")).toContain("group-open:rotate-90");
+    expect(details?.className).toContain("group");
+  });
+
   it("Load more passes the cursor and appends", async () => {
     mockList
       .mockResolvedValueOnce(page([bundle("b1", true)], "b1"))
