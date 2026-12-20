@@ -113,7 +113,7 @@ export function useLaneLists(
   return useSleepList(enabled ? fetcher : null, reloadKey);
 }
 
-/** Sleep's open questions; read only while the questions job runs. */
+/** Sleep's open questions; read only where the route lists them. */
 export function useLaneQuestions(
   contextId: string,
   enabled: boolean,

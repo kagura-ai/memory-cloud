@@ -35,6 +35,7 @@ import type {
   ContextSearchConfig,
   ContextSearchConfigUpdate,
   SleepJobField,
+  SleepJobState,
   SleepTopicBundles,
 } from "@/lib/api/contexts";
 import { ExperimentalBadge } from "./sleep-jobs/ExperimentalBadge";
@@ -73,6 +74,22 @@ interface SleepJobsSectionProps {
   onChange: (patch: SleepJobEdits) => void;
 }
 
+/**
+ * The states of a questions switch stored on in which the route lists no
+ * question (GET lane-questions: the deployment switch on, the lane on, the
+ * context private to its creator). It lists them whatever the Sleep mode and
+ * whether the creator can still write there (an answer then reads
+ * `not_writable`), so questions asked before a `sleep_off` or a
+ * `not_writable` stay listed and answerable here; `sleep_off` also hides the
+ * lane's state, and an unknown state is read too: the route decides.
+ */
+const UNLISTED_QUESTION_STATES = new Set<SleepJobState | undefined>([
+  "off",
+  "deployment_off",
+  "lane_off",
+  "not_private",
+]);
+
 function isOn(value: boolean | SleepTopicBundles | undefined): boolean {
   return value === true || value === "timeline" || value === "qa";
 }
@@ -95,11 +112,13 @@ export function SleepJobsSection({
   const laneShown =
     config.sleep_lane_picker !== undefined ||
     config.sleep_lane_questions !== undefined;
-  // Questions exist only while the stored job runs (the route answers an
-  // empty list otherwise), so they are read only then.
-  const questionsOn = states?.sleep_lane_questions === "on";
+  // The questions are read, and shown, wherever the route lists them: the
+  // switch stored on and none of the states the route lists none in.
+  const questionsListed =
+    config.sleep_lane_questions === true &&
+    !UNLISTED_QUESTION_STATES.has(states?.sleep_lane_questions);
   const lane = useLaneLists(contextId, laneShown, reloadKey);
-  const questions = useLaneQuestions(contextId, questionsOn, reloadKey);
+  const questions = useLaneQuestions(contextId, questionsListed, reloadKey);
   // A revert or a yes retypes memories, which changes the bundles holding
   // them (their member types, and whether they are current), so the bundle
   // list is read again too.
@@ -220,7 +239,7 @@ export function SleepJobsSection({
               lane={lane}
               onChanged={reloadAfterLaneChange}
             />
-            {questionsOn && (
+            {questionsListed && (
               <LaneQuestionsPanel
                 contextId={contextId}
                 questions={questions}

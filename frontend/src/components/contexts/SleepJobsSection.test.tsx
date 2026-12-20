@@ -402,19 +402,67 @@ describe("lists", () => {
     expect(screen.queryByText("bundlesList.title")).toBeNull();
   });
 
-  it("does not read the questions unless the job runs", async () => {
-    renderWith({
-      sleep_lane_questions: true,
-      sleep_jobs_state: {
-        sleep_lane_picker: "off",
-        sleep_lane_questions: "not_private",
-        sleep_topic_bundles: "off",
-      },
-    });
-    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(3));
-    expect(mockListQuestions).not.toHaveBeenCalled();
-    expect(screen.queryByText("ask.title")).toBeNull();
-  });
+  // The route lists the questions while the switch is stored on with the
+  // deployment switch on, the lane on and the context private to its
+  // creator, whatever the Sleep mode and whether the creator can still write
+  // there (lane_questions._job_on).
+  it.each([
+    [false, "off"],
+    [true, "deployment_off"],
+    [true, "lane_off"],
+    [true, "not_private"],
+  ] as const)(
+    "does not read the questions when stored %s and reading %s",
+    async (stored, state) => {
+      renderWith({
+        sleep_lane_questions: stored,
+        sleep_jobs_state: {
+          sleep_lane_picker: "off",
+          sleep_lane_questions: state,
+          sleep_topic_bundles: "off",
+        },
+      });
+      await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(3));
+      expect(mockListQuestions).not.toHaveBeenCalled();
+      expect(screen.queryByText("ask.title")).toBeNull();
+    },
+  );
+
+  it.each([["on"], ["sleep_off"], ["not_writable"], [null]] as const)(
+    "reads and lists the questions of a switch stored on reading %s",
+    async (state) => {
+      mockListQuestions.mockResolvedValue({
+        questions: [
+          {
+            memory_id: "m-1",
+            question: "Is this about you?",
+            about: "Lives in Kyoto",
+            asked_at: null,
+            expires_at: null,
+          },
+        ],
+        count: 1,
+      });
+      renderWith({
+        sleep_lane_questions: true,
+        sleep_jobs_state:
+          state === null
+            ? null
+            : {
+                sleep_lane_picker: "off",
+                sleep_lane_questions: state,
+                sleep_topic_bundles: "off",
+              },
+      });
+      expect(await screen.findByText("Lives in Kyoto")).toBeTruthy();
+      expect(mockListQuestions).toHaveBeenCalledWith("ctx-1");
+      expect(
+        screen.getByRole("button", {
+          name: "ask.yesFor(about=Lives in Kyoto)",
+        }),
+      ).toBeTruthy();
+    },
+  );
 
   it("Revert all can withdraw questions left while the questions job is off", async () => {
     mockListDecisions.mockImplementation(
@@ -430,31 +478,6 @@ describe("lists", () => {
     const button = screen.getByRole("button", { name: "revert.button" });
     await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
     expect(mockListQuestions).not.toHaveBeenCalled();
-  });
-
-  it("reads and lists the questions while the job runs", async () => {
-    mockListQuestions.mockResolvedValue({
-      questions: [
-        {
-          memory_id: "m-1",
-          question: "Is this about you?",
-          about: "Lives in Kyoto",
-          asked_at: null,
-          expires_at: null,
-        },
-      ],
-      count: 1,
-    });
-    renderWith({
-      sleep_lane_questions: true,
-      sleep_jobs_state: {
-        sleep_lane_picker: "off",
-        sleep_lane_questions: "on",
-        sleep_topic_bundles: "off",
-      },
-    });
-    expect(await screen.findByText("Lives in Kyoto")).toBeTruthy();
-    expect(mockListQuestions).toHaveBeenCalledWith("ctx-1");
   });
 
   it("reads the lists again after a save", async () => {
