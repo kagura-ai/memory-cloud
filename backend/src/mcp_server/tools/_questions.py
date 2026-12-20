@@ -29,7 +29,10 @@ them (the service notices' pattern, ``_notices``):
    failure or a read slower than 2 s gives none.
 3. :func:`fit_questions`: whole items within ``max_chars // 8`` (the
    provenance counts); the block's size comes off the lane budget before the
-   build.
+   build. An item carries no ``asked_at`` and its ``expires_at`` to the whole
+   second, so at ``max_chars`` 5,000 (the plugin's session start) one
+   question with a full summary head fits with room for some escaped
+   characters (quotes, line breaks) in it.
 4. :func:`claim_questions`: after the reply is otherwise built, the fitted
    questions' delivery is stamped in a session of its own
    (``lane_questions.claim_deliveries``: the person's claim lock, then one
@@ -103,7 +106,7 @@ async def read_question_items(
     except Exception:
         logger.warning("lane_questions_read_failed", exc_info=True)
         return []
-    return [(q.decision_id, q.item()) for q in found]
+    return [(q.decision_id, q.item(with_asked_at=False)) for q in found]
 
 
 def _block(items: list[dict[str, Any]]) -> dict[str, Any]:

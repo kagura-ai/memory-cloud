@@ -657,6 +657,8 @@ async def test_read_open_lists_answerable_questions_by_value(world: TurnWorld) -
     assert item["about"] == "The user may be vegetarian"
     assert item["question"].startswith("Is this a lasting fact about you")
     assert item["asked_at"].endswith("Z")
+    # To the whole second (a stored time carries microseconds).
+    assert "." not in item["asked_at"] and "." not in item["expires_at"]
 
     # The person's UI language picks the sentence.
     await world.execute(update(User).where(User.user_id == owner).values(locale="ja"))

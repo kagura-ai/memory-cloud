@@ -11,7 +11,7 @@ The handler runs with the database, the lanes and the services stubbed, as in
   (read from the loaded context row); when it is false no question query
   runs and the reply is byte-identical to the baseline;
 - the shape ``questions: {provenance, items: [{memory_id, question, about,
-  asked_at, expires_at}]}`` right after ``notices`` (or ``status``), in both
+  expires_at}]}`` right after ``notices`` (or ``status``), in both
   formats; absent when nothing was claimed, on a read or claim failure;
 - items are whole within an eighth of ``max_chars`` and their room comes off
   the lane budget; only fitted ids are claimed and only claimed ids placed;
@@ -50,8 +50,9 @@ from tests.mcp_server.test_bootstrap_notices import (
 from utils.response_budget import json_chars
 
 CTX = uuid.UUID(CONTEXT_FIELDS["context_id"])
-ASKED = datetime(2026, 12, 19, 3, 0, tzinfo=UTC)
-EXPIRES = datetime(2027, 1, 18, 3, 0, tzinfo=UTC)
+# As stored: ``utcnow()`` carries microseconds.
+ASKED = datetime(2026, 12, 19, 3, 0, 0, 123456, tzinfo=UTC)
+EXPIRES = datetime(2027, 1, 18, 3, 0, 0, 123456, tzinfo=UTC)
 
 
 def _question(about: str = "The user may be vegetarian") -> Question:
@@ -235,8 +236,9 @@ async def test_the_block_follows_status_in_both_formats(
     assert keys[:2] == ["status", "questions"]
     block = reply["questions"]
     assert block["provenance"] == questions_mod.QUESTIONS_PROVENANCE
-    assert block["items"] == [found[0].item()]
-    assert set(block["items"][0]) == {"memory_id", "question", "about", "asked_at", "expires_at"}
+    assert block["items"] == [found[0].item(with_asked_at=False)]
+    assert set(block["items"][0]) == {"memory_id", "question", "about", "expires_at"}
+    assert block["items"][0]["expires_at"] == "2027-01-18T03:00:00Z"
     assert reply["format"] == reply_format
     assert json_chars({"questions": block}) <= max_chars // 8
     # The read got the context the call opens; the claim the fitted ids.
@@ -276,9 +278,14 @@ async def test_only_what_fits_an_eighth_is_claimed_and_placed(jobs, notices_flag
 @pytest.mark.asyncio
 async def test_one_full_question_fits_the_session_start_budget(jobs, notices_flag):
     """The plugin's session start asks for 5,000 characters: one question with
-    a full 160-character head fits its eighth, and the lanes still answer."""
+    a full 160-character head fits its eighth (times as stored, with
+    microseconds; some characters JSON escapes), and the lanes still
+    answer."""
     set_mcp_notice_eligible(True)
-    found = [_question("x" * 160), _question("y" * 160)]
+    head = ('The user said "' + "x" * 60 + '"\n') * 2
+    head = (head + "z" * 160)[:160]
+    assert len(head) == 160
+    found = [_question(head), _question("y" * 160)]
     text, stubs = await _ask(Stubs(found), args={"max_chars": 5_000})
     reply = json.loads(text)
     assert [i["memory_id"] for i in reply["questions"]["items"]] == [str(found[0].memory_id)]
@@ -315,7 +322,9 @@ async def test_the_blocks_room_comes_off_the_lane_budget(jobs, notices_flag):
             )
         )
         await _run(args={"max_chars": 20_000}, build=build, context=_context())
-    block, _ = questions_mod.fit_questions([(found[0].decision_id, found[0].item())], 20_000)
+    block, _ = questions_mod.fit_questions(
+        [(found[0].decision_id, found[0].item(with_asked_at=False))], 20_000
+    )
     assert seen["max_chars"] == 20_000 - json_chars(block)
 
 

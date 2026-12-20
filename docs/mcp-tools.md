@@ -655,13 +655,13 @@ Before a plan limit refuses a call ([#2615](https://github.com/kagura-ai/memory-
 "questions": {
   "provenance": "Sleep's questions about the user's own memories. Ask the user each as written; ...",
   "items": [{"memory_id": "...", "question": "Is this a lasting fact about you that should always be kept in mind?",
-             "about": "The user may be vegetarian", "asked_at": "...", "expires_at": "..."}]
+             "about": "The user may be vegetarian", "expires_at": "2027-01-18T02:00:00Z"}]
 }
 ```
 
 - Placed right after `notices` (or after `status`); the key is absent when there is nothing to ask, the job is off or a read or claim failed, never `[]` or `null`. The `bootstrap` description does not name it; `guide(["bootstrap"])` does.
 - Only for the person's own credential (a session, an OAuth token or their own API key; not an agent-bound, delegated or connector key, not the `google` / `microsoft` view, not an operator or public principal), and only questions about the caller's own memories.
-- At most 3 questions per person per 12 hours across all contexts (a second `bootstrap` right after the first, in the same or another context, carries none), each question at most 3 times, the most valuable first, whole items within an eighth of `max_chars` (the provenance counts; their room comes off the lanes' budget). At `max_chars` 5,000 one question with a full summary head fits; at 2,000 none does.
+- At most 3 questions per person per 12 hours across all contexts (a second `bootstrap` right after the first, in the same or another context, carries none), each question at most 3 times, the most valuable first, whole items within an eighth of `max_chars` (the provenance counts; their room comes off the lanes' budget). An item carries no `asked_at` (the `lane_questions` list does) and `expires_at` to the whole second, so at `max_chars` 5,000 one question with a full 160-character summary head fits, with room for a few dozen characters JSON escapes (quotes, line breaks); at 2,000 none does.
 - A delivery is stamped after the reply is built, in a session of its own; only stamped items are placed. Apart from that stamp `bootstrap` writes nothing.
 - The assistant asks the user each question as written and records only the user's own answer with [`lane_questions`](#lane_questions) (`confirmed_by_user: true`); it never answers for the user.
 

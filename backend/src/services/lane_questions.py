@@ -177,15 +177,24 @@ class Question:
     asked_at: datetime | None
     expires_at: datetime | None
 
-    def item(self) -> dict[str, Any]:
-        """The reply item (no ids but the memory's)."""
-        return {
+    def item(self, *, with_asked_at: bool = True) -> dict[str, Any]:
+        """The reply item (no ids but the memory's), its times to the whole
+        second. ``with_asked_at=False`` (``bootstrap``'s item, which must fit
+        an eighth of the session start's budget) leaves ``asked_at`` out."""
+        item: dict[str, Any] = {
             "memory_id": str(self.memory_id),
             "question": self.question,
             "about": self.about,
-            "asked_at": to_utc_iso(self.asked_at),
-            "expires_at": to_utc_iso(self.expires_at),
         }
+        if with_asked_at:
+            item["asked_at"] = _to_second(self.asked_at)
+        item["expires_at"] = _to_second(self.expires_at)
+        return item
+
+
+def _to_second(at: datetime | None) -> str | None:
+    """``to_utc_iso`` to the whole second (a stored time carries microseconds)."""
+    return to_utc_iso(at.replace(microsecond=0) if at is not None else None)
 
 
 def _select_questions(user_id: str) -> Any:
