@@ -7,7 +7,9 @@
  * without `context_id` runs in it (`?context=` on the URL wins). Set with
  * `PUT …/default-context`, cleared with `DELETE`. Disconnect ends the user's
  * own grant of one app (`DELETE /api/v1/me/oauth/grants/{client_id}`, #3262):
- * its tokens for the user are revoked; other users keep theirs.
+ * the user's token rows for that app are deleted (with any pending
+ * approval and its default context), so connecting it again is a new
+ * authorization; other users keep theirs.
  *
  * Grants are per user, not per workspace, so the list does not change with
  * the workspace switcher; the contexts offered are the current workspace's
