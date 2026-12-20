@@ -2631,6 +2631,7 @@
       "adminOnly": "Only a workspace owner or admin can use a reset.",
       "noneLeft": "No resets left.",
       "notAtLimit": "A reset can be used once today's creations reach the daily limit.",
+      "memoryLimitReached": "The workspace is at its total memory limit, so a reset would not help. Delete memories first.",
       "confirmTitle": "Use a daily limit reset?",
       "confirmDescription": "Today's daily limit grows by {amount} creations until midnight UTC. {left, plural, =0 {No resets will be left.} one {# reset will be left.} other {# resets will be left.}}",
       "confirmAction": "Use a reset",
@@ -2643,6 +2644,7 @@
       "refusedNoneLeft": "All daily limit resets have been used.",
       "refusedNotAtLimit": "Today's creations have not reached the daily limit yet.",
       "refusedOverLimit": "Today's creations are more than one reset above the daily limit, so a reset would not help today.",
+      "refusedMemoryLimit": "The workspace is at its total memory limit, so a reset would not help. Delete memories first.",
       "timeLeft": "{hours} h {minutes} min of the current UTC day are left."
     }
   },

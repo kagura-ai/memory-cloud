@@ -176,6 +176,9 @@ export const UsageStats = forwardRef<UsageStatsRef, UsageStatsProps>(
           <DailyLimitResetCard
             resets={currentUsage.daily_limit_resets}
             onUsed={fetchAllStats}
+            atMemoryLimit={
+              currentUsage.usage.memory_count >= currentUsage.plan.memory_limit
+            }
           />
         )}
         {currentUsage.quota_usage?.length ? (

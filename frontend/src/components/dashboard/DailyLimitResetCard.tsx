@@ -41,6 +41,8 @@ export interface DailyLimitResetCardProps {
   resets: DailyLimitResets;
   /** Called after a successful use, to reload the usage numbers. */
   onUsed?: () => void | Promise<void>;
+  /** The workspace is at its total memory limit, so a reset would not help. */
+  atMemoryLimit?: boolean;
 }
 
 type RefusalReason =
@@ -48,7 +50,8 @@ type RefusalReason =
   | "window_ended"
   | "none_left"
   | "not_at_limit"
-  | "over_limit";
+  | "over_limit"
+  | "memory_limit_reached";
 
 function refusalReason(err: unknown): RefusalReason | null {
   if (!(err instanceof ApiError) || err.error !== "RESET-001") return null;
@@ -57,7 +60,8 @@ function refusalReason(err: unknown): RefusalReason | null {
     reason === "window_ended" ||
     reason === "none_left" ||
     reason === "not_at_limit" ||
-    reason === "over_limit"
+    reason === "over_limit" ||
+    reason === "memory_limit_reached"
     ? reason
     : null;
 }
@@ -72,7 +76,11 @@ export function minutesLeftInUtcDay(now: Date): number {
   return Math.max(0, Math.floor((midnight - now.getTime()) / 60_000));
 }
 
-export function DailyLimitResetCard({ resets, onUsed }: DailyLimitResetCardProps) {
+export function DailyLimitResetCard({
+  resets,
+  onUsed,
+  atMemoryLimit = false,
+}: DailyLimitResetCardProps) {
   const t = useTranslations("usageStats.dailyLimitResets");
   const tCommon = useTranslations("common");
   const locale = useLocale();
@@ -100,6 +108,8 @@ export function DailyLimitResetCard({ resets, onUsed }: DailyLimitResetCardProps
         return t("refusedNotAtLimit");
       case "over_limit":
         return t("refusedOverLimit");
+      case "memory_limit_reached":
+        return t("refusedMemoryLimit");
       default:
         return t("failed");
     }
@@ -174,6 +184,8 @@ export function DailyLimitResetCard({ resets, onUsed }: DailyLimitResetCardProps
           <p className="text-xs text-muted-foreground">{t("adminOnly")}</p>
         ) : resets.resets_left === 0 ? (
           <p className="text-xs text-muted-foreground">{t("noneLeft")}</p>
+        ) : !resets.can_use && atMemoryLimit ? (
+          <p className="text-xs text-muted-foreground">{t("memoryLimitReached")}</p>
         ) : !resets.can_use ? (
           <p className="text-xs text-muted-foreground">{t("notAtLimit")}</p>
         ) : null}

@@ -106,6 +106,13 @@ describe("DailyLimitResetCard", () => {
     expect(screen.getByText("noneLeft")).toBeTruthy();
   });
 
+  it("says the total memory limit blocks it when the workspace is at that limit", () => {
+    render(<DailyLimitResetCard resets={resets({ can_use: false })} atMemoryLimit />);
+    expect((button() as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("memoryLimitReached")).toBeTruthy();
+    expect(screen.queryByText("notAtLimit")).toBeNull();
+  });
+
   it("asks before using one, then reports the new limit and reloads", async () => {
     const onUsed = vi.fn();
     mockPost.mockResolvedValue({
@@ -144,6 +151,7 @@ describe("DailyLimitResetCard", () => {
     ["none_left", "refusedNoneLeft"],
     ["not_at_limit", "refusedNotAtLimit"],
     ["over_limit", "refusedOverLimit"],
+    ["memory_limit_reached", "refusedMemoryLimit"],
   ])("reports a %s refusal in a destructive toast", async (reason, key) => {
     const onUsed = vi.fn();
     mockPost.mockRejectedValue(

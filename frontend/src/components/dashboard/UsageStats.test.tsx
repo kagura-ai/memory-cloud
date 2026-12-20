@@ -445,6 +445,31 @@ describe("UsageStats — daily limit resets", () => {
     expect(screen.getByTestId("daily-limit-resets")).toBeInTheDocument();
   });
 
+  it("tells the card when the workspace is at its total memory limit", async () => {
+    mockUseWorkspace.mockReturnValue({
+      currentWorkspaceId: "ws-1",
+      currentWorkspace: { id: "ws-1", current_user_role: "owner" },
+    });
+    mockGetWorkspaceUsageCurrent.mockResolvedValue(
+      makeCurrentResponse({
+        plan: makePlan({ memory_limit: 42 }),
+        usage: makeUsage({ memory_count: 42 }),
+        daily_limit_resets: {
+          resets_left: 2,
+          resets_total: 3,
+          amount: 20,
+          expires_at: "2026-09-25T12:00:00Z",
+          extra_today: 0,
+          can_use: false,
+        },
+      }),
+    );
+    render(<UsageStats />);
+
+    await screen.findByTestId("daily-limit-resets");
+    expect(screen.getByText(/memoryLimitReached/)).toBeInTheDocument();
+  });
+
   it("renders no resets card when the key is absent (feature off)", async () => {
     mockGetWorkspaceUsageCurrent.mockResolvedValue(makeCurrentResponse());
     render(<UsageStats />);
