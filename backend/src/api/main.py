@@ -1029,7 +1029,7 @@ from api.routes import (  # noqa: E402
     context_topic_bundles,  # Issue #3245: the topic bundles Sleep built (experimental)
     contexts,
     cost_aggregation,  # Issue #472: cost aggregation API (admin + workspace-scoped)
-    daily_limit_resets,  # #3260: daily creation limit resets for new workspaces
+    daily_limit_resets,  # #3260: daily creation limit resets
     email_signup,  # Issue #1734: email + password sign-up (ENABLE_EMAIL_SIGNUP)
     external_keys,
     feedback,  # Issue #888: retrieval feedback signal
@@ -1185,7 +1185,7 @@ app.include_router(invitations.router, prefix="/api/v1")
 
 # Workspace Plan routes (Issue #164 - User Management拡張)
 app.include_router(workspace_plan.router, prefix="/api/v1")
-# #3260: daily creation limit resets for new workspaces
+# #3260: daily creation limit resets
 app.include_router(daily_limit_resets.router, prefix="/api/v1")
 
 # Member Credentials routes (Migration 034 - Zero-knowledge credential management)

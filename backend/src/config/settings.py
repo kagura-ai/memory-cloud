@@ -3537,10 +3537,12 @@ class Settings(BaseSettings):
         default=None,
         description="Override PROMAX plan memories created/day (Issue #1549; default 10000)",
     )
-    # #3260: daily creation limit resets for new workspaces
-    # (``services.daily_limit_reset``). A person in the workspace may raise the
-    # current UTC day's ``memories_per_day`` allowance by AMOUNT, at most COUNT
-    # times, during the first DAYS days of the workspace, on the PLANS listed.
+    # #3260: daily creation limit resets (``services.daily_limit_reset``). A
+    # workspace owner or admin may raise the current UTC day's
+    # ``memories_per_day`` allowance by AMOUNT in a workspace on the PLANS
+    # listed; the workspace OWNER's account may be counted at most COUNT uses
+    # in total, across every workspace it owns or has owned, during the first
+    # DAYS days after that account was created.
     # COUNT 0 (default): the feature is off. Ceilings: the day's extra
     # allowance is a 32-bit column that holds up to COUNT x AMOUNT (at most
     # 10**9 here), and the window end must stay a valid date (100 years).
@@ -3549,8 +3551,8 @@ class Settings(BaseSettings):
         ge=0,
         le=1_000,
         description=(
-            "Daily creation limit resets a new workspace gets (#3260); 0 (default) "
-            "turns the feature off"
+            "Daily creation limit resets an account gets in total, across every "
+            "workspace it owns (#3260); 0 (default) turns the feature off"
         ),
     )
     daily_limit_reset_amount: int | None = Field(
@@ -3567,9 +3569,9 @@ class Settings(BaseSettings):
         ge=1,
         le=36_500,
         description=(
-            "Days after a workspace's creation during which its daily limit "
-            "resets can be used (#3260); required when DAILY_LIMIT_RESET_COUNT "
-            "is above 0"
+            "Days after the workspace owner's registration (account creation) "
+            "during which the owner's daily limit resets can be used (#3260); "
+            "required when DAILY_LIMIT_RESET_COUNT is above 0"
         ),
     )
     daily_limit_reset_plans: str = Field(

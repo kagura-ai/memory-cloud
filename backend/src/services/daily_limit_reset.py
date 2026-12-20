@@ -1,27 +1,46 @@
-"""Daily creation limit resets for new workspaces (#3260).
+"""Daily creation limit resets (#3260).
 
 A workspace may raise the current UTC day's ``memories_per_day`` allowance by
-``DAILY_LIMIT_RESET_AMOUNT`` creations, at most ``DAILY_LIMIT_RESET_COUNT``
-times, during the first ``DAILY_LIMIT_RESET_DAYS`` days after it was created,
-while its plan is one of ``DAILY_LIMIT_RESET_PLANS``. A reset is used only by
-a person (``POST /api/v1/workspaces/{workspace_id}/daily-limit-resets``, the
-button on the usage screen), never automatically, and only while today's count
-is at today's allowance: it has reached it and is less than one amount above
-it (``usable_at``), so a reset is neither spent early nor spent on a day it
-would add nothing to.
+``DAILY_LIMIT_RESET_AMOUNT`` creations. The resets belong to the workspace's
+OWNER (``Workspace.owner_user_id``): an account may use at most
+``DAILY_LIMIT_RESET_COUNT`` of them in total, across every workspace it owns
+or has owned, during the first ``DAILY_LIMIT_RESET_DAYS`` days after the
+account was created (``users.created_at``), each in a workspace whose plan is
+one of ``DAILY_LIMIT_RESET_PLANS``. Deleting and re-creating a workspace, or
+creating another one, therefore starts no fresh window and no fresh count. A
+reset is used only by a person
+(``POST /api/v1/workspaces/{workspace_id}/daily-limit-resets``, the button on
+the usage screen: a workspace owner or admin), never automatically, and only
+while today's count is at today's allowance: it has reached it and is less
+than one amount above it (``usable_at``), so a reset is neither spent early
+nor spent on a day it would add nothing to. A use by an admin is counted on
+the owner's account.
 
-Storage (``Workspace`` columns, no ``addon_`` prefix, never touched by the
-add-on machinery): ``daily_limit_resets_used``, ``daily_limit_reset_extra``
-(the creations the resets used on one UTC day added to that day) and
-``daily_limit_reset_last_used_at`` (that day). The extra allowance applies
-while that day is today and never carries over. It lives in PostgreSQL next
-to the count, so a Redis flush does not lose it; a flush only restarts the
-day's count at 0, as it already does for every workspace.
+Storage (no ``addon_`` prefix, never touched by the add-on machinery):
+
+* ``users.daily_limit_resets_used``: the resets the account has used;
+* ``workspaces.daily_limit_reset_extra``: the creations the resets used on
+  one UTC day in this workspace added to that day, and
+  ``workspaces.daily_limit_reset_last_used_at``: that day.
+
+The extra allowance applies while that day is today and never carries over.
+It lives in PostgreSQL next to the count, so a Redis flush does not lose it;
+a flush only restarts the day's count at 0, as it already does for every
+workspace.
+
+Ownership transfer: the resets are always read through the CURRENT
+``owner_user_id``. After a transfer the workspace follows the new owner's
+window and count; the old owner's count is unchanged (nothing is handed back
+or handed over). An extra allowance a use under the previous owner added to
+today stays for the rest of that UTC day.
 
 Rules:
 
 * With ``DAILY_LIMIT_RESET_COUNT`` = 0 (default) nothing here reads a column
-  or runs a statement: every helper returns before touching the row.
+  or runs a statement: every helper returns before touching a row.
+* The write gate reads only the workspace row it already loads (today's
+  extra). The owner's row is read only by the readouts, the use and a
+  daily-limit refusal of a workspace the feature applies to (one ``SELECT``).
 * The plan's total ``memory_limit`` still applies, and a tier whose daily
   limit is 0 (it cannot create memories) gets no resets. A workspace at its
   total memory limit cannot use one (``memory_limit_reached``): its writes
@@ -30,22 +49,21 @@ Rules:
   by its own gate on its own key; a reset does not change it.
 * Plan and window are checked when a reset is used and when the readouts
   show the remaining ones: a workspace that moves to a plan not listed loses
-  the remaining resets until it moves back. The window follows the workspace
-  (its ``created_at``), not its owner.
+  the remaining resets until it moves back.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, NoReturn
 from uuid import UUID
 
 from sqlalchemy import Date, and_, case, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import get_settings
-from models.auth import Workspace
+from models.auth import User, Workspace
 from services.memory_counts import count_live_memories
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import DailyLimitResetRefusedError
@@ -112,41 +130,88 @@ class ResetStatus:
         return self.window_open
 
 
-def reset_status(workspace: Workspace, now: datetime) -> ResetStatus | None:
-    """The workspace's resets, or ``None`` when it has none at all.
+@dataclass(frozen=True)
+class OwnerResets:
+    """The workspace owner's side of the resets (their ``users`` row)."""
+
+    user_id: str
+    registered_at: datetime  # naive UTC: ``users.created_at``
+    used: int
+
+
+def applies_to(workspace: Workspace) -> bool:
+    """The feature is on and the workspace's plan and daily limit qualify.
+
+    Reads no column of the workspace while the feature is off."""
+    settings = get_settings()
+    if settings.daily_limit_reset_count <= 0:
+        return False
+    if workspace.plan_name not in settings.daily_limit_reset_plan_keys:
+        return False
+    return workspace.effective_memories_per_day > 0
+
+
+async def load_owner(db: AsyncSession, owner_user_id: str) -> OwnerResets | None:
+    """The owner's registration time and resets used (one ``SELECT``), or
+    ``None`` when no account holds that id."""
+    row = (
+        await db.execute(
+            select(User.created_at, User.daily_limit_resets_used).where(
+                User.user_id == owner_user_id
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    registered_at, used = row
+    return OwnerResets(
+        user_id=owner_user_id,
+        registered_at=registered_at if isinstance(registered_at, datetime) else utcnow(),
+        used=_int(used),
+    )
+
+
+def reset_status(
+    workspace: Workspace, owner: OwnerResets | None, now: datetime
+) -> ResetStatus | None:
+    """The resets usable in the workspace, or ``None`` when it has none at all.
 
     ``None``: the feature is off, the workspace's plan is not listed in
-    ``DAILY_LIMIT_RESET_PLANS``, or its daily limit is 0. Past the window
+    ``DAILY_LIMIT_RESET_PLANS``, its daily limit is 0, or its owner's account
+    is not found. The window and the count are the owner's
+    (``owner.registered_at``, ``owner.used``). Past the window
     ``window_open`` is False and ``left`` is 0. A configured count below what
     was already used reads 0 left, never negative.
     """
+    if owner is None or not applies_to(workspace):
+        return None
     settings = get_settings()
     total = settings.daily_limit_reset_count
-    if total <= 0:
-        return None
-    if workspace.plan_name not in settings.daily_limit_reset_plan_keys:
-        return None
     base = workspace.effective_memories_per_day
-    if base <= 0:
-        return None
     # Both are set when the count is above 0 (the settings refuse otherwise).
     amount = settings.daily_limit_reset_amount or 0
     days = settings.daily_limit_reset_days or 0
-    created_at = workspace.created_at if isinstance(workspace.created_at, datetime) else now
-    expires_at = created_at + timedelta(days=days)
+    expires_at = owner.registered_at + timedelta(days=days)
     window_open = now < expires_at
-    used = _int(workspace.daily_limit_resets_used)
     extra = extra_today(workspace, now.date())
     return ResetStatus(
         total=total,
-        used=used,
-        left=max(0, total - used) if window_open else 0,
+        used=owner.used,
+        left=max(0, total - owner.used) if window_open else 0,
         amount=amount,
         expires_at=expires_at,
         window_open=window_open,
         daily_limit=base + extra,
         extra_today=extra,
     )
+
+
+async def status_for(db: AsyncSession, workspace: Workspace, now: datetime) -> ResetStatus | None:
+    """``reset_status`` with the owner read from the database. No statement
+    runs (and no column is read) unless the feature applies to the workspace."""
+    if not applies_to(workspace):
+        return None
+    return reset_status(workspace, await load_owner(db, workspace.owner_user_id), now)
 
 
 def at_limit(status: ResetStatus, used_today: int) -> bool:
@@ -177,10 +242,14 @@ def _utc_day_sql() -> Any:
     return cast(func.timezone("UTC", func.clock_timestamp()), Date)
 
 
-def refusal_details(workspace: Workspace, now: datetime, *, used_today: int) -> dict[str, Any]:
+async def refusal_details(
+    db: AsyncSession, workspace: Workspace, now: datetime, *, used_today: int
+) -> dict[str, Any]:
     """The keys the daily-limit refusal gains while the feature applies to the
     workspace: ``resets_left`` and ``reset_hint``. Empty otherwise, so the
-    refusal is unchanged when the feature is off (no column is read then).
+    refusal is unchanged when the feature is off (no column is read and no
+    statement runs then). While it applies, the owner's row is read here,
+    once: only a refused request pays for it, never an allowed write.
 
     ``used_today`` is the day's count before the refused request. The hint
     says to use a reset only when the use route would accept one now; a
@@ -188,11 +257,11 @@ def refusal_details(workspace: Workspace, now: datetime, *, used_today: int) -> 
     today) is told when a reset becomes usable instead."""
     if not resets_offered():
         return {}
-    status = reset_status(workspace, now)
+    status = await status_for(db, workspace, now)
     if status is None or not status.available:
         return {}
     if status.left <= 0:
-        hint = "This workspace has no daily limit resets left."
+        hint = "The workspace owner has no daily limit resets left."
     elif used_today < status.daily_limit:
         hint = (
             f"{status.left} daily limit reset(s) left. One can be used once today's "
@@ -244,20 +313,50 @@ def _refuse_unless_usable(status: ResetStatus | None) -> ResetStatus:
     return status
 
 
+class _Lost(Exception):
+    """A guarded UPDATE matched no row (rolls the savepoint back)."""
+
+    def __init__(self, row: str) -> None:
+        super().__init__(row)
+        self.row = row
+
+
 async def use_daily_limit_reset(
     db: AsyncSession, workspace_id: UUID, *, actor_user_id: str
 ) -> ResetUse:
-    """Use one reset of ``workspace_id`` (the caller has authorized the person).
+    """Use one reset in ``workspace_id`` (the caller has authorized the person),
+    counted on the workspace owner's account.
 
-    One guarded ``UPDATE ... RETURNING``: it adds one reset to the used count
-    only while fewer than the configured count are used AND today's extra
-    allowance is still the one the at-limit check read, so concurrent uses
-    can neither spend more resets than the workspace has nor add two amounts
-    for one reached limit. The UPDATE also requires the database's current
-    UTC day to be the day the checks read, so a use whose UPDATE lands after
-    midnight (it may wait for the workspace row lock of an in-flight write)
-    is refused instead of being credited to a day that has ended. Does not
-    commit; the caller records the use and commits.
+    Two guarded ``UPDATE ... RETURNING`` statements in one savepoint, in the
+    lock order workspace row, then the owner's ``users`` row:
+
+    1. the workspace: today's extra allowance grows by one amount only while
+       it is still the one the at-limit check read, the owner is still the
+       one whose window and count were checked, and the database's current
+       UTC day is the day the checks read (a use whose UPDATE lands after
+       midnight, after waiting for the workspace row lock of an in-flight
+       write, is refused instead of being credited to a day that has ended);
+    2. the owner: the used count grows by one only while it is below the
+       configured count.
+
+    So concurrent uses, in one workspace or in several workspaces of one
+    owner, can neither spend more resets than the owner has nor add two
+    amounts for one reached limit. When the second UPDATE matches nothing
+    (another workspace of the owner took the last reset), the savepoint is
+    rolled back, so the first does not stick.
+
+    Lock order: the workspace row (the first UPDATE takes it ``FOR NO KEY
+    UPDATE``), then the owner's ``users`` row (``FOR NO KEY UPDATE``), each
+    held to the caller's commit. It is the order ``delete_workspace`` and the
+    invitation accept take; every path that holds a ``users`` row takes
+    workspace rows ``NOWAIT`` (the global lock order of
+    ``tests/integration/test_erasure_lock_order_db.py``), so it never waits
+    on the workspace row this holds. A memory write holds its creator's users
+    row only ``FOR KEY SHARE``, which does not conflict with ``FOR NO KEY
+    UPDATE``. An ownership transfer locks the workspace row ``FOR UPDATE``
+    first, so it waits for a use in flight (and the use's owner guard refuses
+    a use that read the owner before a transfer committed). Does not commit;
+    the caller records the use and commits.
 
     No lock is held while Redis is read: the day's counter briefly includes
     the reservation of a write that is about to be refused and refunded
@@ -279,7 +378,8 @@ async def use_daily_limit_reset(
     workspace = await _load(db, workspace_id)
     if workspace is None:
         raise DailyLimitResetRefusedError("not_offered")
-    status = _refuse_unless_usable(reset_status(workspace, now))
+    owner_user_id = workspace.owner_user_id
+    status = _refuse_unless_usable(await status_for(db, workspace, now))
 
     # Read-only GET; 0 when Redis is unavailable (writes fail open then, so a
     # reset would add nothing).
@@ -308,58 +408,55 @@ async def use_daily_limit_reset(
         cast(Workspace.daily_limit_reset_last_used_at, Date) == today,
     )
     extra_today_sql = case((last_day_is_today, Workspace.daily_limit_reset_extra), else_=0)
-    row = (
-        await db.execute(
-            update(Workspace)
-            .where(
-                Workspace.id == workspace_id,
-                Workspace.deleted_at.is_(None),
-                Workspace.daily_limit_resets_used < status.total,
-                extra_today_sql == status.extra_today,
-                _utc_day_sql() == today,
-            )
-            .values(
-                daily_limit_resets_used=Workspace.daily_limit_resets_used + 1,
-                daily_limit_reset_extra=extra_today_sql + status.amount,
-                daily_limit_reset_last_used_at=now,
-            )
-            .returning(Workspace.daily_limit_resets_used, Workspace.daily_limit_reset_extra)
-            # "fetch": a Workspace already in this session takes the new values.
-            .execution_options(synchronize_session="fetch")
-        )
-    ).one_or_none()
-    if row is None:
-        # Another use landed between the read and the UPDATE: either it took
-        # the last reset, or it already raised today's allowance. Or the UTC
-        # day ended meanwhile: the new day has its own count and allowance.
-        workspace = await _load(db, workspace_id)
-        current = reset_status(workspace, now) if workspace is not None else None
-        _refuse_unless_usable(current)
-        db_today = (await db.execute(select(_utc_day_sql()))).scalar_one()
-        if db_today != today and workspace is not None:
-            raise DailyLimitResetRefusedError(
-                "not_at_limit",
-                used_today=await QuotaService(db).count_memories_created_today(
-                    workspace_id, today=db_today
-                ),
-                limit=memories_per_day_today(workspace, db_today),
-            )
-        raise DailyLimitResetRefusedError(
-            "not_at_limit",
-            used_today=used_today,
-            limit=current.daily_limit if current is not None else status.daily_limit,
-        )
+    try:
+        async with db.begin_nested():
+            extra = (
+                await db.execute(
+                    update(Workspace)
+                    .where(
+                        Workspace.id == workspace_id,
+                        Workspace.deleted_at.is_(None),
+                        Workspace.owner_user_id == owner_user_id,
+                        extra_today_sql == status.extra_today,
+                        _utc_day_sql() == today,
+                    )
+                    .values(
+                        daily_limit_reset_extra=extra_today_sql + status.amount,
+                        daily_limit_reset_last_used_at=now,
+                    )
+                    .returning(Workspace.daily_limit_reset_extra)
+                    # "fetch": a Workspace already in this session takes the new values.
+                    .execution_options(synchronize_session="fetch")
+                )
+            ).scalar_one_or_none()
+            if extra is None:
+                raise _Lost("workspace")
+            resets_used = (
+                await db.execute(
+                    update(User)
+                    .where(
+                        User.user_id == owner_user_id,
+                        User.daily_limit_resets_used < status.total,
+                    )
+                    .values(daily_limit_resets_used=User.daily_limit_resets_used + 1)
+                    .returning(User.daily_limit_resets_used)
+                    .execution_options(synchronize_session="fetch")
+                )
+            ).scalar_one_or_none()
+            if resets_used is None:
+                raise _Lost("owner")
+    except _Lost as lost:
+        await _refuse_lost_race(db, workspace_id, now, today, used_today, status, lost.row)
 
-    resets_used, extra = int(row[0]), int(row[1])
     after = ResetStatus(
         total=status.total,
-        used=resets_used,
-        left=max(0, status.total - resets_used),
+        used=int(resets_used),
+        left=max(0, status.total - int(resets_used)),
         amount=status.amount,
         expires_at=status.expires_at,
         window_open=True,
-        daily_limit=status.daily_limit - status.extra_today + extra,
-        extra_today=extra,
+        daily_limit=status.daily_limit - status.extra_today + int(extra),
+        extra_today=int(extra),
     )
     logger.info(
         "daily_limit_reset_used",
@@ -369,3 +466,42 @@ async def use_daily_limit_reset(
         resets_left=after.left,
     )
     return ResetUse(status=after, used_today=used_today)
+
+
+async def _refuse_lost_race(
+    db: AsyncSession,
+    workspace_id: UUID,
+    now: datetime,
+    today: date,
+    used_today: int,
+    status: ResetStatus,
+    row: str,
+) -> NoReturn:
+    """Refuse a use whose guarded UPDATE matched nothing, with the reason as
+    it is now. Always raises ``DailyLimitResetRefusedError``.
+
+    ``owner``: another use (in another workspace of the owner) took the last
+    reset. ``workspace``: another use already raised today's allowance, the
+    workspace changed owner, or the UTC day ended meanwhile (the new day has
+    its own count and allowance)."""
+    from services.quota_service import QuotaService
+
+    workspace = await _load(db, workspace_id)
+    current = await status_for(db, workspace, now) if workspace is not None else None
+    _refuse_unless_usable(current)
+    if row == "owner":
+        raise DailyLimitResetRefusedError("none_left", resets_left=0)
+    db_today = (await db.execute(select(_utc_day_sql()))).scalar_one()
+    if db_today != today and workspace is not None:
+        raise DailyLimitResetRefusedError(
+            "not_at_limit",
+            used_today=await QuotaService(db).count_memories_created_today(
+                workspace_id, today=db_today
+            ),
+            limit=memories_per_day_today(workspace, db_today),
+        )
+    raise DailyLimitResetRefusedError(
+        "not_at_limit",
+        used_today=used_today,
+        limit=current.daily_limit if current is not None else status.daily_limit,
+    )

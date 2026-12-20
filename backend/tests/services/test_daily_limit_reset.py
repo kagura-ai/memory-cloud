@@ -1,5 +1,5 @@
-"""Daily creation limit resets for new workspaces (#3260): eligibility, today's
-allowance and the refusal fields, without a database. The settings are in
+"""Daily creation limit resets (#3260): eligibility (the owner's window and
+count), today's allowance and the refusal fields, without a database. The settings are in
 ``tests/config/test_daily_limit_reset_settings.py``.
 
 The use route, its atomicity and the day boundary against PostgreSQL are in
@@ -45,16 +45,44 @@ def resets_off(monkeypatch: pytest.MonkeyPatch):
 def _workspace(**overrides) -> SimpleNamespace:
     values = {
         "id": uuid4(),
+        "owner_user_id": "owner-1",
         "plan_name": "free",
         "effective_memories_per_day": 50,
         "addon_memories_per_day_bonus": 0,
-        "created_at": NOW - timedelta(days=1),
-        "daily_limit_resets_used": 0,
+        # A workspace far older than the window: only the owner's
+        # registration decides it.
+        "created_at": NOW - timedelta(days=400),
         "daily_limit_reset_extra": 0,
         "daily_limit_reset_last_used_at": None,
     }
     values.update(overrides)
     return SimpleNamespace(**values)
+
+
+def _owner(*, used: int = 0, age: timedelta = timedelta(days=1)) -> daily_limit_reset.OwnerResets:
+    return daily_limit_reset.OwnerResets(user_id="owner-1", registered_at=NOW - age, used=used)
+
+
+def _status(workspace, owner=None):
+    return daily_limit_reset.reset_status(  # type: ignore[arg-type]
+        workspace, owner if owner is not None else _owner(), NOW
+    )
+
+
+def _db_owner(owner: daily_limit_reset.OwnerResets | None) -> MagicMock:
+    """A session whose only statement is the owner's ``SELECT``."""
+    db = MagicMock()
+    result = MagicMock()
+    result.one_or_none.return_value = None if owner is None else (owner.registered_at, owner.used)
+    db.execute = AsyncMock(return_value=result)
+    return db
+
+
+async def _details(workspace, owner=None, *, used_today: int) -> dict:
+    db = _db_owner(owner if owner is not None else _owner())
+    return await daily_limit_reset.refusal_details(  # type: ignore[arg-type]
+        db, workspace, NOW, used_today=used_today
+    )
 
 
 class _NoResetColumns:
@@ -74,44 +102,58 @@ class _NoResetColumns:
 
 
 class TestResetStatus:
-    def test_off_means_no_status_and_no_column_read(self, resets_off) -> None:
+    async def test_off_means_no_status_no_column_read_and_no_statement(self, resets_off) -> None:
         ws = _NoResetColumns(50)
-        assert daily_limit_reset.reset_status(ws, NOW) is None  # type: ignore[arg-type]
+        db = _db_owner(_owner())
+        assert daily_limit_reset.reset_status(ws, _owner(), NOW) is None  # type: ignore[arg-type]
+        assert await daily_limit_reset.status_for(db, ws, NOW) is None  # type: ignore[arg-type]
         assert daily_limit_reset.extra_today(ws, TODAY) == 0  # type: ignore[arg-type]
         assert daily_limit_reset.memories_per_day_today(ws, TODAY) == 50  # type: ignore[arg-type]
-        assert daily_limit_reset.refusal_details(ws, NOW, used_today=50) == {}  # type: ignore[arg-type]
+        assert await daily_limit_reset.refusal_details(db, ws, NOW, used_today=50) == {}  # type: ignore[arg-type]
+        assert db.execute.await_count == 0
 
-    def test_a_new_workspace_on_a_listed_plan_has_every_reset(self, resets_on) -> None:
-        ws = _workspace()
-        status = daily_limit_reset.reset_status(ws, NOW)  # type: ignore[arg-type]
+    def test_a_new_owner_on_a_listed_plan_has_every_reset(self, resets_on) -> None:
+        owner = _owner()
+        status = _status(_workspace(), owner)
         assert status is not None
         assert (status.total, status.used, status.left, status.amount) == (3, 0, 3, 20)
         assert status.window_open and status.available
-        assert status.expires_at == ws.created_at + timedelta(days=7)
+        # The owner's registration, not the workspace's creation.
+        assert status.expires_at == owner.registered_at + timedelta(days=7)
         assert (status.daily_limit, status.extra_today) == (50, 0)
 
     def test_a_plan_not_listed_has_none(self, resets_on) -> None:
-        assert daily_limit_reset.reset_status(_workspace(plan_name="pro"), NOW) is None  # type: ignore[arg-type]
+        assert _status(_workspace(plan_name="pro")) is None
+
+    def test_an_owner_not_found_has_none(self, resets_on) -> None:
+        assert daily_limit_reset.reset_status(_workspace(), None, NOW) is None  # type: ignore[arg-type]
+
+    async def test_a_plan_not_listed_reads_no_owner(self, resets_on) -> None:
+        db = _db_owner(_owner())
+        assert await daily_limit_reset.status_for(db, _workspace(plan_name="pro"), NOW) is None  # type: ignore[arg-type]
+        assert db.execute.await_count == 0
 
     def test_a_tier_that_cannot_create_gets_none(self, resets_on) -> None:
         ws = _workspace(effective_memories_per_day=0)
-        assert daily_limit_reset.reset_status(ws, NOW) is None  # type: ignore[arg-type]
+        assert _status(ws) is None
         assert daily_limit_reset.memories_per_day_today(ws, TODAY) == 0  # type: ignore[arg-type]
 
-    def test_the_window_ends_at_exactly_the_configured_days(self, resets_on) -> None:
-        inside = _workspace(created_at=NOW - timedelta(days=7) + timedelta(microseconds=1))
-        edge = _workspace(created_at=NOW - timedelta(days=7))
-        open_status = daily_limit_reset.reset_status(inside, NOW)  # type: ignore[arg-type]
-        closed = daily_limit_reset.reset_status(edge, NOW)  # type: ignore[arg-type]
+    def test_the_window_ends_at_exactly_the_configured_days_after_registration(
+        self, resets_on
+    ) -> None:
+        inside = _owner(age=timedelta(days=7) - timedelta(microseconds=1))
+        edge = _owner(age=timedelta(days=7))
+        # A workspace created just now does not reopen the owner's window.
+        fresh = _workspace(created_at=NOW)
+        open_status = _status(fresh, inside)
+        closed = _status(fresh, edge)
         assert open_status is not None and open_status.window_open and open_status.left == 3
         assert closed is not None and not closed.window_open and closed.left == 0
         assert not closed.available
 
     def test_used_resets_count_down_and_never_below_zero(self, resets_on) -> None:
         for used, left in ((1, 2), (3, 0), (5, 0)):
-            status = daily_limit_reset.reset_status(  # type: ignore[arg-type]
-                _workspace(daily_limit_resets_used=used), NOW
-            )
+            status = _status(_workspace(), _owner(used=used))
             assert status is not None and status.left == left, used
 
     def test_todays_extra_applies_on_its_day_only(self, resets_on) -> None:
@@ -121,10 +163,10 @@ class TestResetStatus:
         )
         assert daily_limit_reset.memories_per_day_today(today, TODAY) == 90  # type: ignore[arg-type]
         assert daily_limit_reset.memories_per_day_today(yesterday, TODAY) == 50  # type: ignore[arg-type]
-        status = daily_limit_reset.reset_status(today, NOW)  # type: ignore[arg-type]
+        status = _status(today)
         assert status is not None and (status.daily_limit, status.extra_today) == (90, 40)
 
-    def test_the_longest_window_and_largest_amount_do_not_overflow(
+    async def test_the_longest_window_and_largest_amount_do_not_overflow(
         self, resets_on, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """At the settings' ceilings the window's end is a valid date, so the
@@ -132,16 +174,14 @@ class TestResetStatus:
         settings = get_settings()
         monkeypatch.setattr(settings, "daily_limit_reset_days", 36_500)
         monkeypatch.setattr(settings, "daily_limit_reset_amount", 1_000_000)
-        status = daily_limit_reset.reset_status(_workspace(), NOW)  # type: ignore[arg-type]
+        status = _status(_workspace())
         assert status is not None and status.window_open
         assert status.expires_at == NOW - timedelta(days=1) + timedelta(days=36_500)
-        details = daily_limit_reset.refusal_details(_workspace(), NOW, used_today=50)  # type: ignore[arg-type]
+        details = await _details(_workspace(), used_today=50)
         assert details["resets_left"] == 3
 
     def test_window_ended_refusal_names_the_end_in_utc(self, resets_on) -> None:
-        status = daily_limit_reset.reset_status(  # type: ignore[arg-type]
-            _workspace(created_at=NOW - timedelta(days=8)), NOW
-        )
+        status = _status(_workspace(), _owner(age=timedelta(days=8)))
         assert status is not None
         with pytest.raises(DailyLimitResetRefusedError) as caught:
             daily_limit_reset._refuse_unless_usable(status)
@@ -157,7 +197,7 @@ class TestUsableAt:
         [(49, False), (50, True), (69, True), (70, False), (120, False)],
     )
     def test_the_count_must_be_at_the_limit(self, resets_on, used_today, usable) -> None:
-        status = daily_limit_reset.reset_status(_workspace(), NOW)  # type: ignore[arg-type]
+        status = _status(_workspace())
         assert status is not None
         assert daily_limit_reset.usable_at(status, used_today) is usable
 
@@ -166,9 +206,7 @@ class TestUsableAt:
         assert daily_limit_reset.at_memory_limit(memory_count, 100) is at_limit
 
     def test_none_left_is_never_usable(self, resets_on) -> None:
-        status = daily_limit_reset.reset_status(  # type: ignore[arg-type]
-            _workspace(daily_limit_resets_used=3), NOW
-        )
+        status = _status(_workspace(), _owner(used=3))
         assert status is not None and not daily_limit_reset.usable_at(status, 50)
 
 
@@ -176,9 +214,9 @@ class TestUsableAt:
 
 
 class TestRefusalDetails:
-    def test_resets_left_and_how_to_use_one(self, resets_on) -> None:
-        ws = _workspace(daily_limit_resets_used=1)
-        details = daily_limit_reset.refusal_details(ws, NOW, used_today=50)  # type: ignore[arg-type]
+    async def test_resets_left_and_how_to_use_one(self, resets_on) -> None:
+        ws = _workspace()
+        details = await _details(ws, _owner(used=1), used_today=50)
         assert details["resets_left"] == 2
         hint = details["reset_hint"]
         assert hint.startswith("2 daily limit reset(s) left")
@@ -187,54 +225,59 @@ class TestRefusalDetails:
         assert "Usage tab of the dashboard" in hint
         assert f"/api/v1/workspaces/{ws.id}/daily-limit-resets in that session" in hint
 
-    def test_below_the_limit_the_hint_does_not_offer_a_use(self, resets_on) -> None:
+    async def test_below_the_limit_the_hint_does_not_offer_a_use(self, resets_on) -> None:
         """A batch crossing the allowance is refused below it: the use route
         would answer not_at_limit, so the hint says when a reset is usable."""
         ws = _workspace()
-        details = daily_limit_reset.refusal_details(ws, NOW, used_today=40)  # type: ignore[arg-type]
+        details = await _details(ws, used_today=40)
         assert details["resets_left"] == 3
         hint = details["reset_hint"]
         assert "once today's creations reach the limit (50)" in hint
         assert "10 creation(s) remain today" in hint
         assert "/daily-limit-resets" not in hint and "Usage tab" not in hint
 
-    def test_far_above_the_limit_the_hint_does_not_offer_a_use(self, resets_on) -> None:
-        details = daily_limit_reset.refusal_details(  # type: ignore[arg-type]
-            _workspace(), NOW, used_today=120
-        )
+    async def test_far_above_the_limit_the_hint_does_not_offer_a_use(self, resets_on) -> None:
+        details = await _details(_workspace(), used_today=120)
         assert details["resets_left"] == 3
         assert "would not help today" in details["reset_hint"]
         assert "/daily-limit-resets" not in details["reset_hint"]
 
-    def test_none_left(self, resets_on) -> None:
-        details = daily_limit_reset.refusal_details(  # type: ignore[arg-type]
-            _workspace(daily_limit_resets_used=3), NOW, used_today=50
-        )
+    async def test_none_left(self, resets_on) -> None:
+        details = await _details(_workspace(), _owner(used=3), used_today=50)
         assert details == {
             "resets_left": 0,
-            "reset_hint": "This workspace has no daily limit resets left.",
+            "reset_hint": "The workspace owner has no daily limit resets left.",
         }
 
     @pytest.mark.parametrize(
-        "workspace",
+        ("workspace", "owner"),
         [
-            _workspace(plan_name="pro"),
-            _workspace(created_at=NOW - timedelta(days=8)),
-            _workspace(effective_memories_per_day=0),
+            (_workspace(plan_name="pro"), _owner()),
+            (_workspace(created_at=NOW), _owner(age=timedelta(days=8))),
+            (_workspace(effective_memories_per_day=0), _owner()),
         ],
-        ids=["plan-not-listed", "window-ended", "zero-floor"],
+        ids=["plan-not-listed", "owner-window-ended", "zero-floor"],
     )
-    def test_nothing_when_the_feature_does_not_apply(self, resets_on, workspace) -> None:
-        assert daily_limit_reset.refusal_details(workspace, NOW, used_today=50) == {}  # type: ignore[arg-type]
+    async def test_nothing_when_the_feature_does_not_apply(
+        self, resets_on, workspace, owner
+    ) -> None:
+        assert await _details(workspace, owner, used_today=50) == {}
+
+    async def test_nothing_when_the_owner_is_not_found(self, resets_on) -> None:
+        db = _db_owner(None)
+        assert await daily_limit_reset.refusal_details(db, _workspace(), NOW, used_today=50) == {}  # type: ignore[arg-type]
 
 
 # --- the write gate ----------------------------------------------------------------
 
 
-def _db_returning(workspace) -> MagicMock:
+def _db_returning(workspace, owner: daily_limit_reset.OwnerResets | None = None) -> MagicMock:
+    """The gate's workspace ``SELECT``, then (on a refusal only) the owner's."""
     db = MagicMock()
     result = MagicMock()
     result.scalar_one_or_none.return_value = workspace
+    owner = owner if owner is not None else _owner()
+    result.one_or_none.return_value = (owner.registered_at, owner.used)
     db.execute = AsyncMock(return_value=result)
     return db
 
@@ -262,6 +305,8 @@ class TestWriteGate:
         assert "reset_hint" not in caught.value.details
 
     async def test_todays_extra_raises_the_gate(self, resets_on, frozen_clock) -> None:
+        """An allowed write runs no new statement: the extra is on the
+        workspace row the gate already reads, and the owner is not read."""
         ws = _workspace(daily_limit_reset_extra=20, daily_limit_reset_last_used_at=NOW)
         db = _db_returning(ws)
         with patch("services.quota_service.incrby_counter", new=AsyncMock(return_value=70)):
@@ -282,8 +327,8 @@ class TestWriteGate:
         assert caught.value.details["limit"] == 50
 
     async def test_the_refusal_names_the_resets_left(self, resets_on, frozen_clock) -> None:
-        ws = _workspace(daily_limit_resets_used=1)
-        db = _db_returning(ws)
+        ws = _workspace()
+        db = _db_returning(ws, _owner(used=1))
         incrby = AsyncMock(side_effect=[51, 50])
         with patch("services.quota_service.incrby_counter", new=incrby):
             with pytest.raises(QuotaExceededError) as caught:
@@ -297,9 +342,22 @@ class TestWriteGate:
             50,
             50,
         )
-        # ... and gains the two keys.
+        # ... and gains the two keys, for one more statement: the owner's row.
         assert details["resets_left"] == 2
         assert "/daily-limit-resets" in details["reset_hint"]
+        assert db.execute.await_count == 2
+
+    async def test_a_refusal_on_a_plan_not_listed_reads_no_owner(
+        self, resets_on, frozen_clock
+    ) -> None:
+        ws = _workspace(plan_name="pro")
+        db = _db_returning(ws)
+        incrby = AsyncMock(side_effect=[51, 50])
+        with patch("services.quota_service.incrby_counter", new=incrby):
+            with pytest.raises(QuotaExceededError) as caught:
+                await QuotaService(db).check_memories_per_day(ws.id, raise_on_exceeded=True)
+        assert "resets_left" not in caught.value.details
+        assert db.execute.await_count == 1
 
     async def test_a_batch_crossing_the_limit_is_not_told_to_use_a_reset(
         self, resets_on, frozen_clock

@@ -469,11 +469,9 @@ async def get_workspace_usage_current(
         reset_extra = daily_limit_reset.extra_today(workspace, today)
         if effective_memories_per_day > 0:
             effective_memories_per_day += reset_extra
-        resets = (
-            daily_limit_reset.reset_status(workspace, now)
-            if daily_limit_reset.resets_offered()
-            else None
-        )
+        # The owner's window and count: one SELECT of the owner's row, only
+        # while the feature applies to this workspace.
+        resets = await daily_limit_reset.status_for(db, workspace, now)
 
         # Issue #65: Single conditional aggregation query replaces 8 sequential COUNTs
         # 7 calendar days: today and the 6 days before it, as get_context_stats (#2748).

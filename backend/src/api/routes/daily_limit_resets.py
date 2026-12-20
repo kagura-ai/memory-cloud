@@ -2,7 +2,10 @@
 
 ``POST /api/v1/workspaces/{workspace_id}/daily-limit-resets`` adds the
 configured amount to the workspace's ``memories_per_day`` allowance for the
-current UTC day (``services.daily_limit_reset``). It is the act of a person:
+current UTC day (``services.daily_limit_reset``). The reset is counted on the
+workspace OWNER's account, whoever presses the button, and the window is the
+owner's (the days after their account was created). It is the act of a
+person:
 
 * **session only** (``SessionUser``): API keys and OAuth tokens, agent-bound
   ones included, are refused with 403 like the other plan actions (the
@@ -47,10 +50,22 @@ router = APIRouter(tags=["workspace-plan"])
 class DailyLimitResetResult(TZAwareBaseModel):
     """The workspace's resets and today's allowance after a use."""
 
-    resets_left: int = Field(..., description="Resets this workspace can still use")
-    resets_total: int = Field(..., description="Resets a new workspace gets")
+    resets_left: int = Field(
+        ...,
+        description=(
+            "Resets the workspace owner can still use (one count across every "
+            "workspace they own or have owned)"
+        ),
+    )
+    resets_total: int = Field(..., description="Resets an account gets in total")
     amount: int = Field(..., description="Creations this reset added to the current UTC day")
-    expires_at: datetime = Field(..., description="When the resets can no longer be used (UTC)")
+    expires_at: datetime = Field(
+        ...,
+        description=(
+            "When the resets can no longer be used (UTC): the configured number "
+            "of days after the workspace owner's account was created"
+        ),
+    )
     memories_per_day: int = Field(
         ..., description="Today's creation allowance, the resets used today included"
     )
@@ -76,7 +91,11 @@ async def use_daily_limit_reset(
     user: SessionUser,
     db: AsyncSession = Depends(get_db),
 ) -> DailyLimitResetResult:
-    """Use one daily creation limit reset of the workspace.
+    """Use one daily creation limit reset in the workspace.
+
+    The reset is counted on the workspace owner's account (one count across
+    every workspace they own or have owned), within the configured days after
+    the owner's account was created.
 
     Allowed while today's creations are at today's allowance (reached, and
     less than one reset above it) and the workspace is below its total memory

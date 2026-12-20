@@ -930,8 +930,9 @@ class DailyLimitResetRefusedError(MemoryCloudException):
 
     ``details.reason``: ``not_offered`` (no resets for this workspace: the
     deployment does not offer them, or not on its plan), ``window_ended`` (the
-    days after the workspace's creation during which they can be used are
-    over), ``none_left`` (all were used), ``not_at_limit`` (today's count
+    days after the workspace owner's account was created during which they
+    can be used are over), ``none_left`` (the owner has used all of them,
+    across every workspace they own or have owned), ``not_at_limit`` (today's count
     has not reached today's allowance, so a reset would add nothing yet) or
     ``over_limit`` (today's count is more than one amount above today's
     allowance, so a reset would add nothing usable today) or
@@ -943,8 +944,10 @@ class DailyLimitResetRefusedError(MemoryCloudException):
 
     _MESSAGES: ClassVar[dict[str, str]] = {
         "not_offered": "This workspace has no daily limit resets.",
-        "window_ended": "The period in which this workspace could use daily limit resets has ended.",
-        "none_left": "This workspace has used all of its daily limit resets.",
+        "window_ended": (
+            "The period in which the workspace owner could use daily limit resets has ended."
+        ),
+        "none_left": "The workspace owner has used all of their daily limit resets.",
         "not_at_limit": (
             "Today's creations have not reached the daily limit yet. "
             "A reset can be used once the limit is reached."

@@ -239,14 +239,30 @@ class QuotaUsage(BaseModel):
 
 
 class DailyLimitResets(TZAwareBaseModel):
-    """The workspace's daily creation limit resets (#3260)."""
+    """The daily creation limit resets usable in the workspace (#3260). They
+    are the workspace owner's: one count across every workspace the owner
+    owns or has owned, usable for a set number of days after the owner's
+    account was created."""
 
-    resets_left: int = Field(..., description="Resets this workspace can still use")
-    resets_total: int = Field(..., description="Resets a new workspace gets")
+    resets_left: int = Field(
+        ...,
+        description=(
+            "Resets the workspace owner can still use (one count across every "
+            "workspace they own or have owned)"
+        ),
+    )
+    resets_total: int = Field(..., description="Resets an account gets in total")
     amount: int = Field(..., description="Creations one reset adds to the current UTC day")
-    expires_at: datetime = Field(..., description="When the resets can no longer be used (UTC)")
+    expires_at: datetime = Field(
+        ...,
+        description=(
+            "When the resets can no longer be used (UTC): the configured number "
+            "of days after the workspace owner's account was created"
+        ),
+    )
     extra_today: int = Field(
-        ..., description="Creations the resets used today added to today's allowance"
+        ...,
+        description="Creations the resets used today in this workspace added to today's allowance",
     )
     can_use: bool = Field(
         ...,
@@ -287,8 +303,9 @@ class UsageCurrentResponse(BaseModel):
     daily_limit_resets: DailyLimitResets | None = Field(
         default=None,
         description=(
-            "Present only while this workspace is inside its daily creation limit "
-            "reset window on a listed plan, also with 0 resets left (#3260)"
+            "Present only while the workspace's owner is inside their daily creation "
+            "limit reset window and the workspace is on a listed plan, also with 0 "
+            "resets left (#3260)"
         ),
     )
 

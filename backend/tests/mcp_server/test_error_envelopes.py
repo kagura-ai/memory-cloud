@@ -299,12 +299,16 @@ class TestRememberQuotaExceededEnvelope:
         now = datetime(2026, 9, 18, 12, 0, 0)
         workspace = SimpleNamespace(
             id=uuid4(),
+            owner_user_id="owner-1",
             plan_name="free",
             effective_memories_per_day=50,
-            created_at=now - timedelta(days=1),
-            daily_limit_resets_used=0,
             daily_limit_reset_extra=0,
             daily_limit_reset_last_used_at=None,
+        )
+        # The owner's row (registered a day ago, no reset used yet).
+        owner_db = MagicMock()
+        owner_db.execute = AsyncMock(
+            return_value=MagicMock(one_or_none=MagicMock(return_value=(now - timedelta(days=1), 0)))
         )
         exc = QuotaExceededError(
             "Daily memory-creation quota exceeded.",
@@ -312,7 +316,7 @@ class TestRememberQuotaExceededEnvelope:
             limit=50,
             used_today=40,
             requested=20,
-            **daily_limit_reset.refusal_details(workspace, now, used_today=40),  # type: ignore[arg-type]
+            **await daily_limit_reset.refusal_details(owner_db, workspace, now, used_today=40),  # type: ignore[arg-type]
         )
 
         payload, _db, _log_usage = await self._remember_raising(exc)
