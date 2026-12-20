@@ -5,7 +5,9 @@
  * Cursor, custom clients…), from `GET /api/v1/me/oauth/grants`, each with its MCP
  * default context: a context-scoped tool called over that app's token
  * without `context_id` runs in it (`?context=` on the URL wins). Set with
- * `PUT …/default-context`, cleared with `DELETE`.
+ * `PUT …/default-context`, cleared with `DELETE`. Disconnect ends the user's
+ * own grant of one app (`DELETE /api/v1/me/oauth/grants/{client_id}`, #3262):
+ * its tokens for the user are revoked; other users keep theirs.
  *
  * Grants are per user, not per workspace, so the list does not change with
  * the workspace switcher; the contexts offered are the current workspace's
@@ -16,15 +18,26 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { Plug } from "lucide-react";
+import { Loader2, Plug, Unplug } from "lucide-react";
 import { Section } from "@/components/common/Section";
 import { ErrorBanner } from "@/components/common/ErrorBanner";
 import { TableLoadingState } from "@/components/common/LoadingState";
 import { EmptyState } from "@/components/ui/empty-state";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import {
   clearOAuthGrantDefaultContext,
+  disconnectOAuthGrant,
   listOAuthGrants,
   setOAuthGrantDefaultContext,
 } from "@/lib/api/oauth-grants";
@@ -49,6 +62,11 @@ export function ConnectedAppsSection() {
   // the translator and re-fetch on every render.
   const [error, setError] = useState<string | null>(null);
   const contexts = useWorkspaceContextOptions();
+  // The grant awaiting the Disconnect confirmation, and whether it is in flight.
+  const [disconnectTarget, setDisconnectTarget] = useState<OAuthGrant | null>(
+    null,
+  );
+  const [disconnecting, setDisconnecting] = useState(false);
 
   const isMountedRef = useRef(true);
   useEffect(() => {
@@ -90,7 +108,9 @@ export function ConnectedAppsSection() {
         };
       }
       setGrants((prev) =>
-        (prev ?? []).map((g) => (g.client_id === grant.client_id ? updated : g)),
+        (prev ?? []).map((g) =>
+          g.client_id === grant.client_id ? updated : g,
+        ),
       );
       toast({
         title: tCommon("success"),
@@ -103,6 +123,32 @@ export function ConnectedAppsSection() {
         variant: "destructive",
       });
       throw err;
+    }
+  };
+
+  const confirmDisconnect = async () => {
+    const grant = disconnectTarget;
+    if (!grant) return;
+    setDisconnecting(true);
+    try {
+      await disconnectOAuthGrant(grant.client_id);
+      if (!isMountedRef.current) return;
+      setGrants((prev) =>
+        (prev ?? []).filter((g) => g.client_id !== grant.client_id),
+      );
+      setDisconnectTarget(null);
+      toast({
+        title: tCommon("success"),
+        description: t("disconnected", { name: grant.client_name }),
+      });
+    } catch (err: unknown) {
+      toast({
+        title: tCommon("error"),
+        description: err instanceof Error ? err.message : String(err),
+        variant: "destructive",
+      });
+    } finally {
+      if (isMountedRef.current) setDisconnecting(false);
     }
   };
 
@@ -178,13 +224,62 @@ export function ConnectedAppsSection() {
                   )}
                   options={contexts}
                   onSave={(contextId) => saveDefault(grant, contextId)}
-                  ariaLabel={t("defaultContextFor", { name: grant.client_name })}
+                  ariaLabel={t("defaultContextFor", {
+                    name: grant.client_name,
+                  })}
                 />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setDisconnectTarget(grant)}
+                  aria-label={t("disconnectFor", { name: grant.client_name })}
+                >
+                  <Unplug className="h-4 w-4 mr-1" aria-hidden="true" />
+                  {t("disconnect")}
+                </Button>
               </div>
             </li>
           ))}
         </ul>
       )}
+      <AlertDialog
+        open={disconnectTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !disconnecting) setDisconnectTarget(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("disconnectTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {disconnectTarget
+                ? t("disconnectDescription", {
+                    name: disconnectTarget.client_name,
+                  })
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={disconnecting}>
+              {tCommon("cancel")}
+            </AlertDialogCancel>
+            {/* A regular Button keeps the dialog open while the request runs. */}
+            <Button
+              variant="destructive"
+              onClick={() => void confirmDisconnect()}
+              disabled={disconnecting}
+            >
+              {disconnecting && (
+                <Loader2
+                  className="h-4 w-4 mr-1 animate-spin"
+                  aria-hidden="true"
+                />
+              )}
+              {t("disconnectConfirm")}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Section>
   );
 }

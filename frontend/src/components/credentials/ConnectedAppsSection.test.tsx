@@ -12,10 +12,12 @@ import type { OAuthGrant } from "@/lib/types/oauth-grant";
 const mockList = vi.fn();
 const mockSet = vi.fn();
 const mockClear = vi.fn();
+const mockDisconnect = vi.fn();
 vi.mock("@/lib/api/oauth-grants", () => ({
   listOAuthGrants: (...a: unknown[]) => mockList(...a),
   setOAuthGrantDefaultContext: (...a: unknown[]) => mockSet(...a),
   clearOAuthGrantDefaultContext: (...a: unknown[]) => mockClear(...a),
+  disconnectOAuthGrant: (...a: unknown[]) => mockDisconnect(...a),
 }));
 
 const mockGetContexts = vi.fn();
@@ -24,7 +26,8 @@ vi.mock("@/lib/api/contexts", () => ({
 }));
 
 vi.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
+  useTranslations: () => (key: string, values?: Record<string, string>) =>
+    values?.name ? `${key}:${values.name}` : key,
   useLocale: () => "en",
 }));
 
@@ -107,7 +110,7 @@ describe("ConnectedAppsSection (#2129)", () => {
     expect(within(rows[0]).getByText("memory:read")).toBeInTheDocument();
     expect(within(rows[0]).getByText("memory:write")).toBeInTheDocument();
     const select = within(rows[0]).getByLabelText(
-      "defaultContextFor",
+      "defaultContextFor:Claude",
     ) as HTMLSelectElement;
     await waitFor(() => expect(select.value).toBe(CTX_A));
 
@@ -115,7 +118,7 @@ describe("ConnectedAppsSection (#2129)", () => {
     // No scopes and no live token → em-dashes, and no default set.
     expect(within(rows[1]).getAllByText("—")).toHaveLength(2);
     expect(
-      (within(rows[1]).getByLabelText("defaultContextFor") as HTMLSelectElement)
+      (within(rows[1]).getByLabelText("defaultContextFor:Cursor") as HTMLSelectElement)
         .value,
     ).toBe("");
     // Loaded once — re-renders do not re-fetch (a re-fetch would overwrite
@@ -131,7 +134,7 @@ describe("ConnectedAppsSection (#2129)", () => {
     render(<ConnectedAppsSection />);
 
     const select = (await screen.findByLabelText(
-      "defaultContextFor",
+      "defaultContextFor:Claude",
     )) as HTMLSelectElement;
     await waitFor(() =>
       expect(within(select).getByText("beta")).toBeInTheDocument(),
@@ -164,7 +167,7 @@ describe("ConnectedAppsSection (#2129)", () => {
     );
     expect(mockSet).not.toHaveBeenCalled();
     const select = screen.getByLabelText(
-      "defaultContextFor",
+      "defaultContextFor:Claude",
     ) as HTMLSelectElement;
     await waitFor(() => expect(select.value).toBe(""));
     expect(mockToast).toHaveBeenCalledWith(
@@ -180,7 +183,7 @@ describe("ConnectedAppsSection (#2129)", () => {
     render(<ConnectedAppsSection />);
 
     const select = (await screen.findByLabelText(
-      "defaultContextFor",
+      "defaultContextFor:Claude",
     )) as HTMLSelectElement;
     await waitFor(() => expect(select.value).toBe(CTX_A));
     fireEvent.change(select, { target: { value: "" } });
@@ -201,7 +204,7 @@ describe("ConnectedAppsSection (#2129)", () => {
     render(<ConnectedAppsSection />);
 
     const select = (await screen.findByLabelText(
-      "defaultContextFor",
+      "defaultContextFor:Claude",
     )) as HTMLSelectElement;
     await waitFor(() =>
       expect(select.value).toBe("55555555-5555-4555-8555-555555555555"),
@@ -215,7 +218,7 @@ describe("ConnectedAppsSection (#2129)", () => {
     render(<ConnectedAppsSection />);
 
     const select = (await screen.findByLabelText(
-      "defaultContextFor",
+      "defaultContextFor:Claude",
     )) as HTMLSelectElement;
     await waitFor(() =>
       expect(within(select).getByText("Alpha")).toBeInTheDocument(),
@@ -232,5 +235,74 @@ describe("ConnectedAppsSection (#2129)", () => {
       ),
     );
     expect(select.value).toBe(CTX_A);
+  });
+
+  describe("Disconnect (#3262)", () => {
+    it("asks first, then disconnects and removes the app from the list", async () => {
+      mockList.mockResolvedValue([
+        grant(),
+        grant({ client_id: "client-other", client_name: "Other" }),
+      ]);
+      mockDisconnect.mockResolvedValue(undefined);
+      render(<ConnectedAppsSection />);
+
+      fireEvent.click(await screen.findByLabelText("disconnectFor:Claude"));
+      // Nothing is sent before the confirmation.
+      expect(mockDisconnect).not.toHaveBeenCalled();
+      const dialog = await screen.findByRole("alertdialog");
+      expect(
+        within(dialog).getByText("disconnectDescription:Claude"),
+      ).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByText("disconnectConfirm"));
+
+      await waitFor(() =>
+        expect(mockDisconnect).toHaveBeenCalledWith("client-claude"),
+      );
+      await waitFor(() =>
+        expect(screen.queryByText("Claude")).not.toBeInTheDocument(),
+      );
+      expect(screen.getByText("Other")).toBeInTheDocument();
+      expect(mockToast).toHaveBeenCalledWith(
+        expect.objectContaining({ description: "disconnected:Claude" }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+      );
+    });
+
+    it("cancelling sends nothing", async () => {
+      mockList.mockResolvedValue([grant()]);
+      render(<ConnectedAppsSection />);
+
+      fireEvent.click(await screen.findByLabelText("disconnectFor:Claude"));
+      const dialog = await screen.findByRole("alertdialog");
+      fireEvent.click(within(dialog).getByText("cancel"));
+
+      await waitFor(() =>
+        expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument(),
+      );
+      expect(mockDisconnect).not.toHaveBeenCalled();
+      expect(screen.getByText("Claude")).toBeInTheDocument();
+    });
+
+    it("reports a failure and keeps the app listed", async () => {
+      mockList.mockResolvedValue([grant()]);
+      mockDisconnect.mockRejectedValue(new Error("OAuth grant not found"));
+      render(<ConnectedAppsSection />);
+
+      fireEvent.click(await screen.findByLabelText("disconnectFor:Claude"));
+      const dialog = await screen.findByRole("alertdialog");
+      fireEvent.click(within(dialog).getByText("disconnectConfirm"));
+
+      await waitFor(() =>
+        expect(mockToast).toHaveBeenCalledWith(
+          expect.objectContaining({
+            variant: "destructive",
+            description: "OAuth grant not found",
+          }),
+        ),
+      );
+      expect(screen.getAllByText("Claude").length).toBeGreaterThan(0);
+    });
   });
 });
