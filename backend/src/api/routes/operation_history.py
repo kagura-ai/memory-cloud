@@ -84,7 +84,7 @@ async def get_operation_history(
     agent_id: UUID | None = None,
     operation: str | None = Query(None, max_length=40),
     target_type: str | None = Query(
-        None, pattern="^(memory|context|member|credential|integration|sleep)$"
+        None, pattern="^(memory|context|member|credential|integration|sleep|workspace)$"
     ),
     outcome: str | None = Query(None, pattern="^(success|failure|denied)$"),
     since: TimeFilter = None,

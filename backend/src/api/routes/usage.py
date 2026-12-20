@@ -9,14 +9,16 @@ a library: the response models and ``calculate_usage_status`` /
 ``workspace.py`` imports. It registers no routes.
 """
 
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import get_settings
+from models.api_base import TZAwareBaseModel
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -56,7 +58,11 @@ class PlanLimits(BaseModel):
     public_calls_per_day: int = Field(default=0, description="Public REST API daily limit")
     public_calls_per_week: int = Field(default=0, description="Public REST API weekly limit")
     memories_per_day: int = Field(
-        default=0, description="Memories that may be created per UTC day (Issue #1549)"
+        default=0,
+        description=(
+            "Memories that may be created this UTC day (Issue #1549), daily limit "
+            "resets used today included (#3260)"
+        ),
     )
 
 
@@ -232,6 +238,25 @@ class QuotaUsage(BaseModel):
     )
 
 
+class DailyLimitResets(TZAwareBaseModel):
+    """The workspace's daily creation limit resets (#3260)."""
+
+    resets_left: int = Field(..., description="Resets this workspace can still use")
+    resets_total: int = Field(..., description="Resets a new workspace gets")
+    amount: int = Field(..., description="Creations one reset adds to the current UTC day")
+    expires_at: datetime = Field(..., description="When the resets can no longer be used (UTC)")
+    extra_today: int = Field(
+        ..., description="Creations the resets used today added to today's allowance"
+    )
+    can_use: bool = Field(
+        ...,
+        description=(
+            "A reset can be used now: one is left and today's creations have "
+            "reached today's allowance"
+        ),
+    )
+
+
 class UsageCurrentResponse(BaseModel):
     """Current usage vs limits response."""
 
@@ -256,6 +281,22 @@ class UsageCurrentResponse(BaseModel):
             "saving are paused until it is cleaned up or re-subscribed (#1941)"
         ),
     )
+    # #3260: present only while the workspace has daily limit resets.
+    daily_limit_resets: DailyLimitResets | None = Field(
+        default=None,
+        description=(
+            "Present only while this workspace has daily creation limit resets it can use (#3260)"
+        ),
+    )
+
+    # No return annotation: an annotated one would replace the model's
+    # serialization schema (and so the OpenAPI document) with that type.
+    @model_serializer(mode="wrap")
+    def _omit_absent_resets(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("daily_limit_resets") is None:
+            data.pop("daily_limit_resets", None)
+        return data
 
 
 class DailyUsage(BaseModel):

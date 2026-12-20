@@ -4047,6 +4047,44 @@
         ],
         "type": "object"
       },
+      "DailyLimitResetResult": {
+        "properties": {
+          "amount": {},
+          "expires_at": {},
+          "memories_created_today": {},
+          "memories_per_day": {},
+          "resets_left": {},
+          "resets_total": {}
+        },
+        "required": [
+          "amount",
+          "expires_at",
+          "memories_created_today",
+          "memories_per_day",
+          "resets_left",
+          "resets_total"
+        ],
+        "type": "object"
+      },
+      "DailyLimitResets": {
+        "properties": {
+          "amount": {},
+          "can_use": {},
+          "expires_at": {},
+          "extra_today": {},
+          "resets_left": {},
+          "resets_total": {}
+        },
+        "required": [
+          "amount",
+          "can_use",
+          "expires_at",
+          "extra_today",
+          "resets_left",
+          "resets_total"
+        ],
+        "type": "object"
+      },
       "DailyMemoryCount": {
         "properties": {
           "count": {
@@ -16239,6 +16277,16 @@
           "daily_api_usage": {
             "$ref": "#/components/schemas/UsageStatus"
           },
+          "daily_limit_resets": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DailyLimitResets"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "memories_today_usage": {
             "anyOf": [
               {
@@ -19150,6 +19198,7 @@
                       "terms.accepted",
                       "user.signed_up",
                       "user_deleted",
+                      "workspace.daily_limit_reset_used",
                       "workspace_invitation_accepted",
                       "workspace_invitation_created",
                       "workspace_invitation_revoked",
@@ -41085,6 +41134,62 @@
         ]
       }
     },
+    "/api/v1/workspaces/{workspace_id}/daily-limit-resets": {
+      "post": {
+        "operationId": "use_daily_limit_reset_api_v1_workspaces__workspace_id__daily_limit_resets_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DailyLimitResetResult"
+                }
+              }
+            }
+          },
+          "403": {},
+          "409": {},
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "workspace-plan"
+        ]
+      }
+    },
     "/api/v1/workspaces/{workspace_id}/invitations": {
       "get": {
         "operationId": "list_invitations_api_v1_workspaces__workspace_id__invitations_get",
@@ -42542,7 +42647,7 @@
             "schema": {
               "anyOf": [
                 {
-                  "pattern": "^(memory|context|member|credential|integration|sleep)$",
+                  "pattern": "^(memory|context|member|credential|integration|sleep|workspace)$",
                   "type": "string"
                 },
                 {

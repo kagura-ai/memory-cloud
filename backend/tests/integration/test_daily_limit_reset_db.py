@@ -1,0 +1,441 @@
+"""Daily creation limit resets for new workspaces (#3260), against PostgreSQL.
+
+Covers the use route (``POST /api/v1/workspaces/{id}/daily-limit-resets``):
+who may use one, the at-limit rule, the window and the count, atomicity under
+concurrency and the UTC day boundary; the write gate refusing and then
+allowing after a use; the refusal fields on REST; the usage readout; and the
+off state. The Redis day counter is replaced by an in-memory one (the code
+under test reads it through ``services.quota_service``), so no Redis is
+needed. Placeholder configuration: 2 resets of 20 for 7 days on ``free`` and ``pro``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import timedelta
+from typing import get_type_hints
+from uuid import UUID
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from api.routes.daily_limit_resets import use_daily_limit_reset
+from api.routes.workspace import get_workspace_usage_current
+from auth.dependencies import require_session_auth
+from config.plan_tiers import get_plan_tier
+from config.settings import get_settings
+from models.auth import AuditLog, Workspace, WorkspaceMember, WorkspaceRole
+from models.operation_history import OperationHistory
+from services import daily_limit_reset
+from services.quota_service import QuotaService
+from utils.datetime import utcnow
+from utils.exceptions import AuthorizationError, DailyLimitResetRefusedError, QuotaExceededError
+
+from ._admin_helpers import make_user, make_workspace
+
+# A workspace on ``pro`` (members need a tier with seats); its daily limit.
+BASE = get_plan_tier("pro").memories_per_day
+AMOUNT = 20
+
+
+class FakeDayCounter:
+    """The Redis day counter, in memory (``get_cache`` / ``incrby_counter``)."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, int] = {}
+        self.barrier: asyncio.Barrier | None = None
+
+    async def get_cache(self, key: str):
+        if self.barrier is not None:
+            await self.barrier.wait()
+        value = self.values.get(key)
+        return None if value is None else str(value)
+
+    async def incrby_counter(self, key: str, amount: int, ttl: int | None = None) -> int:
+        self.values[key] = self.values.get(key, 0) + amount
+        return self.values[key]
+
+    def set_today(self, workspace_id: UUID, count: int) -> None:
+        self.values[f"quota:workspace:{workspace_id}:memories:{utcnow().date().isoformat()}"] = (
+            count
+        )
+
+
+@pytest.fixture
+def counter(monkeypatch: pytest.MonkeyPatch) -> FakeDayCounter:
+    fake = FakeDayCounter()
+    monkeypatch.setattr("services.quota_service.get_cache", fake.get_cache)
+    monkeypatch.setattr("services.quota_service.incrby_counter", fake.incrby_counter)
+    return fake
+
+
+@pytest.fixture
+def resets_on(monkeypatch: pytest.MonkeyPatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "daily_limit_reset_count", 2)
+    monkeypatch.setattr(settings, "daily_limit_reset_amount", AMOUNT)
+    monkeypatch.setattr(settings, "daily_limit_reset_days", 7)
+    monkeypatch.setattr(settings, "daily_limit_reset_plans", "free,pro")
+    return settings
+
+
+class World:
+    def __init__(self, ws: UUID, owner: str, admin: str, member: str) -> None:
+        self.ws, self.owner, self.admin, self.member = ws, owner, admin, member
+
+    def user(self, user_id: str) -> dict:
+        return {"user_id": user_id, "sub": user_id, "email": f"{user_id}@test.invalid"}
+
+
+@pytest_asyncio.fixture
+async def world(db_session: AsyncSession) -> World:
+    owner, admin, member = make_user(), make_user(), make_user()
+    db_session.add_all([owner, admin, member])
+    await db_session.flush()
+    ws = make_workspace(owner_user_id=owner.user_id, plan_name="pro")
+    db_session.add(ws)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            WorkspaceMember(workspace_id=ws.id, user_id=owner.user_id, role=WorkspaceRole.OWNER),
+            WorkspaceMember(workspace_id=ws.id, user_id=admin.user_id, role=WorkspaceRole.ADMIN),
+            WorkspaceMember(workspace_id=ws.id, user_id=member.user_id, role=WorkspaceRole.MEMBER),
+        ]
+    )
+    await db_session.commit()
+    return World(ws.id, owner.user_id, admin.user_id, member.user_id)
+
+
+async def _row(db: AsyncSession, workspace_id: UUID) -> Workspace:
+    return (
+        await db.execute(
+            select(Workspace)
+            .where(Workspace.id == workspace_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+
+
+async def _use(db: AsyncSession, world: World, user_id: str):
+    return await use_daily_limit_reset(world.ws, user=world.user(user_id), db=db)
+
+
+async def _refused(db: AsyncSession, world: World, user_id: str) -> DailyLimitResetRefusedError:
+    with pytest.raises(DailyLimitResetRefusedError) as caught:
+        await _use(db, world, user_id)
+    await db.rollback()
+    assert caught.value.status_code == 409 and caught.value.error_code == "RESET-001"
+    return caught.value
+
+
+# --- who may use one ------------------------------------------------------------------
+
+
+def test_the_route_takes_a_browser_session_only() -> None:
+    """API keys and OAuth tokens, agent-bound ones included, are refused by
+    ``require_session_auth`` before the handler runs."""
+    hint = get_type_hints(use_daily_limit_reset, include_extras=True)["user"]
+    dependency = hint.__metadata__[0].dependency
+    assert dependency is require_session_auth
+
+
+async def test_owner_and_admin_may_use_one_a_member_may_not(
+    db_session, world, counter, resets_on
+) -> None:
+    counter.set_today(world.ws, BASE)
+    with pytest.raises(AuthorizationError):
+        await _use(db_session, world, world.member)
+    await db_session.rollback()
+    assert (await _row(db_session, world.ws)).daily_limit_resets_used == 0
+
+    result = await _use(db_session, world, world.admin)
+    assert (result.resets_left, result.amount, result.memories_per_day) == (1, AMOUNT, BASE + 20)
+
+    counter.set_today(world.ws, BASE + AMOUNT)
+    result = await _use(db_session, world, world.owner)
+    assert (result.resets_left, result.memories_per_day) == (0, BASE + 2 * AMOUNT)
+
+
+# --- the at-limit rule, the count and the window -------------------------------------
+
+
+async def test_a_reset_needs_the_limit_reached(db_session, world, counter, resets_on) -> None:
+    counter.set_today(world.ws, BASE - 1)
+    refused = await _refused(db_session, world, world.owner)
+    assert refused.details["reason"] == "not_at_limit"
+    assert (refused.details["used_today"], refused.details["limit"]) == (BASE - 1, BASE)
+    row = await _row(db_session, world.ws)
+    assert (row.daily_limit_resets_used, row.daily_limit_reset_extra) == (0, 0)
+
+
+async def test_the_count_goes_down_then_none_are_left(
+    db_session, world, counter, resets_on
+) -> None:
+    counter.set_today(world.ws, BASE)
+    first = await _use(db_session, world, world.owner)
+    assert first.resets_left == 1
+    # The allowance grew, so a second use waits for the new limit.
+    assert (await _refused(db_session, world, world.owner)).details["reason"] == "not_at_limit"
+
+    counter.set_today(world.ws, BASE + AMOUNT)
+    assert (await _use(db_session, world, world.owner)).resets_left == 0
+
+    counter.set_today(world.ws, BASE + 2 * AMOUNT)
+    refused = await _refused(db_session, world, world.owner)
+    assert refused.details["reason"] == "none_left"
+
+    row = await _row(db_session, world.ws)
+    assert (row.daily_limit_resets_used, row.daily_limit_reset_extra) == (2, 2 * AMOUNT)
+    assert row.daily_limit_reset_last_used_at is not None
+
+
+@pytest.mark.parametrize(
+    ("age", "usable"),
+    [(timedelta(days=7) - timedelta(minutes=1), True), (timedelta(days=7), False)],
+    ids=["one-minute-before-the-end", "exactly-7-days"],
+)
+async def test_the_window_ends_after_the_configured_days(
+    db_session, world, counter, resets_on, monkeypatch, age, usable
+) -> None:
+    now = utcnow()
+    monkeypatch.setattr(daily_limit_reset, "utcnow", lambda: now)
+    row = await _row(db_session, world.ws)
+    row.created_at = now - age
+    await db_session.commit()
+    counter.set_today(world.ws, BASE)
+    if usable:
+        assert (await _use(db_session, world, world.owner)).resets_left == 1
+    else:
+        refused = await _refused(db_session, world, world.owner)
+        assert refused.details["reason"] == "window_ended"
+
+
+async def test_a_plan_not_listed_is_not_offered(db_session, world, counter, resets_on) -> None:
+    row = await _row(db_session, world.ws)
+    row.plan_name = "basic"
+    await db_session.commit()
+    counter.set_today(world.ws, 10_000)
+    assert (await _refused(db_session, world, world.owner)).details["reason"] == "not_offered"
+
+
+async def test_off_refuses_every_use(db_session, world, counter) -> None:
+    assert get_settings().daily_limit_reset_count == 0
+    counter.set_today(world.ws, BASE)
+    assert (await _refused(db_session, world, world.owner)).details["reason"] == "not_offered"
+
+
+# --- the day boundary ----------------------------------------------------------------
+
+
+async def test_yesterdays_extra_allowance_does_not_carry_over(
+    db_session, world, counter, resets_on
+) -> None:
+    row = await _row(db_session, world.ws)
+    row.daily_limit_resets_used = 1
+    row.daily_limit_reset_extra = AMOUNT
+    row.daily_limit_reset_last_used_at = utcnow() - timedelta(days=1)
+    await db_session.commit()
+
+    # Today's allowance is the plan's again, so the gate refuses at BASE ...
+    counter.set_today(world.ws, BASE)
+    with pytest.raises(QuotaExceededError) as caught:
+        await QuotaService(db_session).check_memories_per_day(world.ws, raise_on_exceeded=True)
+    assert caught.value.details["limit"] == BASE
+    assert caught.value.details["resets_left"] == 1
+    await db_session.rollback()
+
+    # ... and a use today adds one amount to today, not to yesterday's.
+    result = await _use(db_session, world, world.owner)
+    assert (result.resets_left, result.memories_per_day) == (0, BASE + AMOUNT)
+    row = await _row(db_session, world.ws)
+    assert row.daily_limit_reset_extra == AMOUNT
+    assert row.daily_limit_reset_last_used_at.date() == utcnow().date()
+
+
+# --- atomicity -----------------------------------------------------------------------
+
+
+async def _concurrent_uses(async_engine, world: World, counter: FakeDayCounter, n: int):
+    maker = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
+    # Every attempt reads the day's count before any of them updates the row.
+    counter.barrier = asyncio.Barrier(n)
+
+    async def attempt():
+        async with maker() as session:
+            try:
+                return await _use(session, world, world.owner)
+            except DailyLimitResetRefusedError as e:
+                await session.rollback()
+                return e
+
+    try:
+        return await asyncio.gather(*(attempt() for _ in range(n)))
+    finally:
+        counter.barrier = None
+
+
+async def test_concurrent_uses_cannot_spend_more_than_are_left(
+    db_session, world, counter, resets_on, monkeypatch, async_engine
+) -> None:
+    monkeypatch.setattr(get_settings(), "daily_limit_reset_count", 1)
+    counter.set_today(world.ws, BASE)
+
+    results = await _concurrent_uses(async_engine, world, counter, 4)
+
+    used = [r for r in results if not isinstance(r, DailyLimitResetRefusedError)]
+    refused = [r for r in results if isinstance(r, DailyLimitResetRefusedError)]
+    assert len(used) == 1 and len(refused) == 3
+    assert {r.details["reason"] for r in refused} <= {"none_left", "not_at_limit"}
+    row = await _row(db_session, world.ws)
+    assert (row.daily_limit_resets_used, row.daily_limit_reset_extra) == (1, AMOUNT)
+
+
+async def test_concurrent_uses_add_one_amount_for_one_reached_limit(
+    db_session, world, counter, resets_on, async_engine
+) -> None:
+    counter.set_today(world.ws, BASE)
+
+    results = await _concurrent_uses(async_engine, world, counter, 2)
+
+    used = [r for r in results if not isinstance(r, DailyLimitResetRefusedError)]
+    refused = [r for r in results if isinstance(r, DailyLimitResetRefusedError)]
+    assert len(used) == 1 and len(refused) == 1
+    assert refused[0].details["reason"] == "not_at_limit"
+    row = await _row(db_session, world.ws)
+    assert (row.daily_limit_resets_used, row.daily_limit_reset_extra) == (1, AMOUNT)
+
+
+# --- the write gate, the refusal and the records ---------------------------------------
+
+
+async def test_the_gate_refuses_then_allows_after_a_use(
+    db_session, world, counter, resets_on
+) -> None:
+    counter.set_today(world.ws, BASE)
+    quota = QuotaService(db_session)
+    with pytest.raises(QuotaExceededError) as caught:
+        await quota.check_memories_per_day(world.ws, raise_on_exceeded=True)
+    details = caught.value.details
+    assert (details["quota_type"], details["limit"], details["used_today"]) == (
+        "memories_per_day",
+        BASE,
+        BASE,
+    )
+    assert details["resets_left"] == 2
+    assert f"/api/v1/workspaces/{world.ws}/daily-limit-resets" in details["reset_hint"]
+
+    # REST: the exception handler answers the details whole.
+    from api.main import memory_cloud_exception_handler
+
+    response = await memory_cloud_exception_handler(_request(), caught.value)
+    body = json.loads(response.body)
+    assert response.status_code == 429 and body["error"] == "QUOTA-001"
+    assert body["details"]["resets_left"] == 2 and "reset_hint" in body["details"]
+    await db_session.rollback()
+
+    await _use(db_session, world, world.owner)
+
+    assert await quota.check_memories_per_day(world.ws, count=AMOUNT) == (True, None)
+    with pytest.raises(QuotaExceededError) as caught:
+        await quota.check_memories_per_day(world.ws, raise_on_exceeded=True)
+    assert caught.value.details["limit"] == BASE + AMOUNT
+    assert caught.value.details["resets_left"] == 1
+    await db_session.rollback()
+
+    # Recorded: the operation history (who, when, amount) and the audit trail.
+    events = (
+        (
+            await db_session.execute(
+                select(OperationHistory).where(OperationHistory.workspace_id == world.ws)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [(e.operation, e.target_type, e.actor_user_id, e.count) for e in events] == [
+        ("workspace.daily_limit_reset", "workspace", world.owner, AMOUNT)
+    ]
+    audit = (
+        (
+            await db_session.execute(
+                select(AuditLog).where(
+                    AuditLog.action == "workspace.daily_limit_reset_used",
+                    AuditLog.user_id == world.owner,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(audit) == 1
+    assert audit[0].resource == f"workspace:{world.ws}"
+    assert audit[0].user_metadata["amount"] == AMOUNT
+    assert audit[0].user_metadata["resets_left"] == 1
+
+
+def _request():
+    from starlette.requests import Request
+
+    return Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+
+
+async def test_the_refusal_is_unchanged_when_off(db_session, world, counter) -> None:
+    counter.set_today(world.ws, BASE)
+    with pytest.raises(QuotaExceededError) as caught:
+        await QuotaService(db_session).check_memories_per_day(world.ws, raise_on_exceeded=True)
+    assert "resets_left" not in caught.value.details
+    assert "reset_hint" not in caught.value.details
+    await db_session.rollback()
+
+
+# --- the usage readout ---------------------------------------------------------------
+
+
+async def _usage(db: AsyncSession, world: World, user_id: str) -> dict:
+    user = {"user_id": user_id, "current_workspace_id": world.ws}
+    response = await get_workspace_usage_current(user=user, db=db)
+    return response.model_dump(mode="json")
+
+
+async def test_usage_shows_the_resets_and_todays_allowance(
+    db_session, world, counter, resets_on
+) -> None:
+    counter.set_today(world.ws, BASE - 5)
+    body = await _usage(db_session, world, world.member)
+    resets = body["daily_limit_resets"]
+    assert (resets["resets_left"], resets["resets_total"], resets["amount"]) == (2, 2, AMOUNT)
+    assert resets["can_use"] is False and resets["extra_today"] == 0
+    assert resets["expires_at"].endswith("Z")
+
+    counter.set_today(world.ws, BASE)
+    assert (await _usage(db_session, world, world.member))["daily_limit_resets"]["can_use"]
+
+    await _use(db_session, world, world.owner)
+    body = await _usage(db_session, world, world.member)
+    assert body["plan"]["memories_per_day"] == BASE + AMOUNT
+    assert body["memories_today_usage"]["limit"] == BASE + AMOUNT
+    assert body["daily_limit_resets"]["resets_left"] == 1
+    assert body["daily_limit_resets"]["extra_today"] == AMOUNT
+    assert body["daily_limit_resets"]["can_use"] is False
+    daily = next(m for m in body["quota_usage"] if m["id"] == "memories_daily")
+    # The reset is not an add-on: the meter's bonus leaves it out.
+    assert (daily["limit"], daily["bonus"]) == (BASE + AMOUNT, 0)
+
+
+async def test_usage_has_no_new_key_when_off(db_session, world, counter) -> None:
+    counter.set_today(world.ws, BASE)
+    body = await _usage(db_session, world, world.owner)
+    assert "daily_limit_resets" not in body
+    assert body["plan"]["memories_per_day"] == BASE
+
+
+async def test_usage_has_no_key_once_the_window_ended(
+    db_session, world, counter, resets_on
+) -> None:
+    row = await _row(db_session, world.ws)
+    row.created_at = utcnow() - timedelta(days=8)
+    await db_session.commit()
+    assert "daily_limit_resets" not in await _usage(db_session, world, world.owner)
