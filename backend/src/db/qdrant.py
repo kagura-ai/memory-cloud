@@ -707,7 +707,10 @@ def _build_search_filter(
         # #3261: the public search's field filter (``utils.resource_field_filter``)
         # — one MatchAny per field on the public projection ``metadata.<field>``
         # that ResourceIndexer writes: values OR, fields AND. Points without the
-        # key (memories, chunk points) are excluded by must semantics. A
+        # key (memories that are not resource rows) are excluded by must
+        # semantics. A resource row's content chunk points copy its payload,
+        # ``metadata`` included, so they match as their row does; the dense
+        # search collapses them to the row (``collapse_chunk_hits``). A
         # malformed value raises ValueError (fail closed).
         resource_fields = extract_resource_field_filter(filters)
         if resource_fields is not None:

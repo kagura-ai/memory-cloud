@@ -101,3 +101,21 @@ def test_lance_without_the_key_is_unchanged():
 
 def test_recall_strips_the_key_from_a_caller():
     assert RESOURCE_FIELDS_FILTER_KEY in INTERNAL_RECALL_FILTER_KEYS
+
+
+def test_a_chunk_point_of_a_resource_row_carries_the_filtered_key():
+    """Chunk points copy their row's payload, ``metadata`` included, so a field
+    filter matches them too; the dense search collapses them to their row."""
+    from utils.content_chunks import build_chunk_payload
+
+    row = {
+        "workspace_id": WS,
+        "context_id": CTX,
+        "metadata": {"record_type": "faq", "lang": "en"},
+        "summary_tokens": "t",
+    }
+    chunk = build_chunk_payload(
+        row, memory_id="33333333-3333-4333-8333-333333333333", chunk_index=0, chunk_text="x"
+    )
+    assert chunk["metadata"] == {"record_type": "faq", "lang": "en"}
+    assert "summary_tokens" not in chunk
