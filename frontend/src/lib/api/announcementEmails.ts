@@ -7,7 +7,9 @@
  *        not offered or the wording changed, 429 when changed too often
  *   POST /api/v1/me/announcement-emails/prompt     (session only, #3264)
  *        { answer: "yes" | "no" | "dismissed", wording_version } → how the
- *        one-time prompt was closed; "dismissed" records no answer
+ *        one-time prompt was closed; "dismissed" records no answer. A "yes"
+ *        is refused with 409 ANNOUNCE-001 when not offered and 409
+ *        ANNOUNCE-002 when the wording changed
  *   POST /api/v1/announcement-emails/unsubscribe   { token } (no auth)
  *        → always { status: "accepted" }; 429 after many invalid tokens
  */

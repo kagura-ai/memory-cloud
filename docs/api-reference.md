@@ -2610,7 +2610,8 @@ Issue #3264. Session cookie only. How the one-time prompt was closed. `yes` and 
 
 | Status | When |
 |---|---|
-| `409` | `yes` while `ANNOUNCEMENT_EMAILS_ENABLED` is off, or with a `wording_version` other than the current one; `no` and `dismissed` always work |
+| `409 ANNOUNCE-001` | `yes` while `ANNOUNCEMENT_EMAILS_ENABLED` is off; `no` and `dismissed` always work |
+| `409 ANNOUNCE-002` | `yes` with a `wording_version` other than the current one (the page loaded before the wording changed) |
 | `422` | an `answer` other than `yes`, `no`, `dismissed` |
 | `429` | `yes` past the limit shared with `PUT` (20 requests that turn them on in an hour); `no` and `dismissed` are not counted and never refused |
 | `401` / `403` | no session / an API key or bearer token instead of a session |

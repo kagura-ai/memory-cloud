@@ -20,7 +20,8 @@ and the session cookie is ``SameSite=Lax``.
   Every outcome marks the prompt as seen for the account (the web UI learns
   whether to show it from ``announcement_prompt_version`` on ``/auth/me``).
   ``yes`` has the PUT's rules (feature on, current wording, the same per-user
-  limit); ``no`` and ``dismissed`` are never refused or counted. Not offered
+  limit), refused with 409 ``ANNOUNCE-001`` (not offered) or ``ANNOUNCE-002``
+  (stale wording); ``no`` and ``dismissed`` are never refused or counted. Not offered
   to API keys or OAuth bearer tokens, so neither agents nor MCP clients can
   answer it.
 
@@ -75,7 +76,12 @@ from services.announcement_consent_service import (
     record_announcement_consent,
     record_prompt_outcome,
 )
-from utils.exceptions import RateLimitError, RedisError
+from utils.exceptions import (
+    AnnouncementEmailsNotOfferedError,
+    AnnouncementEmailsWordingStaleError,
+    RateLimitError,
+    RedisError,
+)
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -318,8 +324,10 @@ async def close_announcement_prompt(
     prompt as seen, so it is not shown again on any device.
 
     Raises:
-        HTTPException(409): ``yes`` while the deployment does not offer the
-            emails, or with a wording version other than the current one.
+        AnnouncementEmailsNotOfferedError: 409 ``ANNOUNCE-001``, ``yes`` while
+            the deployment does not offer the emails.
+        AnnouncementEmailsWordingStaleError: 409 ``ANNOUNCE-002``, ``yes`` with
+            a wording version other than the current one.
         RateLimitError(429): ``yes`` past the per-user limit shared with the
             settings toggle. ``no`` and ``dismissed`` are never counted or
             refused.
@@ -331,9 +339,9 @@ async def close_announcement_prompt(
     stored_version: str | None = None
     if answer == "yes":
         if version is None:
-            raise HTTPException(status_code=409, detail=_NOT_OFFERED)
+            raise AnnouncementEmailsNotOfferedError()
         if payload.wording_version != version:
-            raise HTTPException(status_code=409, detail=_STALE_WORDING)
+            raise AnnouncementEmailsWordingStaleError()
         if await _over_limit(
             f"announce_pref_user:{user_id}", _PREF_CHANGES_PER_USER, _PREF_WINDOW_SECONDS
         ):

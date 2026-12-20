@@ -20,8 +20,10 @@
  *   browser before it is sent and the note is dropped once the server has
  *   it: a close the server never got keeps the prompt closed here and is
  *   sent again on the next page load.
- * - A 409 for changed wording leaves only a reload: the sentence on screen is
- *   the old one, so neither answer may be sent with the new version.
+ * - A 409 for changed wording (`ANNOUNCE-002`) leaves only a reload: the
+ *   sentence on screen is the old one, so neither answer may be sent with the
+ *   new version. A 409 because the deployment stopped offering the emails
+ *   (`ANNOUNCE-001`) closes the prompt: there is nothing left to answer.
  *
  * Not shown while another step holds the account (updated terms, second-step
  * set-up, a pending workspace choice), on account settings (the same setting
@@ -56,6 +58,9 @@ const PROFILE_PATH = "/profile";
 const CONNECTORS_PATH = "/workspace/integrations/connectors";
 
 type Answer = "yes" | "no";
+
+/** The 409 a "yes" gets when the deployment does not offer the emails. */
+const NOT_OFFERED = "ANNOUNCE-001";
 
 /** A close this browser has not yet confirmed with the server. */
 function closedKey(userId: string) {
@@ -170,10 +175,14 @@ export function AnnouncementEmailsPrompt() {
       void refetchUser();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        setStale(true);
-        setError(t("prompt.stale"));
-        // The deployment may have stopped offering them: the refetched user
-        // then carries no version and the prompt closes.
+        if (err.error === NOT_OFFERED) {
+          // Nothing left to answer; the refetched user carries no version.
+          setClosedFor(user.id);
+          toast({ title: t("prompt.notOffered") });
+        } else {
+          setStale(true);
+          setError(t("prompt.stale"));
+        }
         void refetchUser();
       } else {
         setError(t("prompt.failed"));

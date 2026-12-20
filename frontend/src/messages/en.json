@@ -5296,6 +5296,7 @@
       "savedNo": "You will not receive announcement emails.",
       "failed": "Your answer could not be saved. Please try again.",
       "stale": "The wording of this question has changed. Reload the page to see the current wording.",
+      "notOffered": "Announcement emails are not sent at the moment, so no answer was recorded.",
       "reload": "Reload"
     },
     "unsubscribe": {

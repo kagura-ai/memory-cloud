@@ -30,9 +30,11 @@ vi.mock("@/lib/api/announcementEmails", () => ({
 const { FakeApiError } = vi.hoisted(() => {
   class FakeApiError extends Error {
     readonly status: number;
-    constructor(status: number) {
+    readonly error?: string;
+    constructor(status: number, error?: string) {
       super("fake");
       this.status = status;
+      this.error = error;
     }
   }
   return { FakeApiError };
@@ -363,8 +365,8 @@ describe("AnnouncementEmailsPrompt: answering and closing", () => {
     expect(mockClose).not.toHaveBeenCalled();
   });
 
-  it("a 409 shows the stale message inside the dialog and reloads the user", async () => {
-    mockClose.mockRejectedValue(new FakeApiError(409));
+  it("a stale-wording 409 shows the stale message inside the dialog and reloads the user", async () => {
+    mockClose.mockRejectedValue(new FakeApiError(409, "ANNOUNCE-002"));
     renderPrompt();
 
     fireEvent.click(yes());
@@ -375,8 +377,8 @@ describe("AnnouncementEmailsPrompt: answering and closing", () => {
     expect(mockToast).not.toHaveBeenCalled();
   });
 
-  it("after a 409 only a reload is offered, never an answer to the old sentence", async () => {
-    mockClose.mockRejectedValue(new FakeApiError(409));
+  it("after a stale-wording 409 only a reload is offered, never an answer to the old sentence", async () => {
+    mockClose.mockRejectedValue(new FakeApiError(409, "ANNOUNCE-002"));
     // The refetched user carries the new wording version.
     auth.refetchUser = vi.fn().mockImplementation(async () => {
       auth.user = account({ announcement_prompt_version: "2026-12" });
@@ -405,6 +407,29 @@ describe("AnnouncementEmailsPrompt: answering and closing", () => {
     } finally {
       Object.defineProperty(window, "location", { configurable: true, value: original });
     }
+  });
+
+  it("a 409 without a known code is treated as changed wording", async () => {
+    mockClose.mockRejectedValue(new FakeApiError(409));
+    renderPrompt();
+
+    fireEvent.click(yes());
+
+    expect(await screen.findByText(en.announcementEmails.prompt.stale)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: en.announcementEmails.prompt.reload })).toBeInTheDocument();
+  });
+
+  it("a not-offered 409 closes the prompt with a note and reloads the user", async () => {
+    mockClose.mockRejectedValue(new FakeApiError(409, "ANNOUNCE-001"));
+    renderPrompt();
+
+    fireEvent.click(yes());
+
+    await waitFor(() => expect(dialog()).not.toBeInTheDocument());
+    expect(mockToast).toHaveBeenCalledWith({ title: en.announcementEmails.prompt.notOffered });
+    expect(auth.refetchUser).toHaveBeenCalled();
+    expect(screen.queryByText(en.announcementEmails.prompt.stale)).toBeNull();
+    expect(mockClose).toHaveBeenCalledTimes(1);
   });
 
   it("another failure shows an error inside the dialog and enables the buttons again", async () => {

@@ -51,7 +51,12 @@ from services.announcement_consent_service import (
     ConsentState,
     PromptOutcome,
 )
-from utils.exceptions import RateLimitError, RedisError
+from utils.exceptions import (
+    AnnouncementEmailsNotOfferedError,
+    AnnouncementEmailsWordingStaleError,
+    RateLimitError,
+    RedisError,
+)
 
 USER = {"user_id": "u1", "email": "u@example.test"}
 WHEN = datetime(2026, 11, 12, 9, 0, tzinfo=UTC)
@@ -632,21 +637,23 @@ class TestPrompt:
 
     @pytest.mark.asyncio
     async def test_yes_while_disabled_is_409(self, disabled, outcome, no_limit) -> None:
-        with pytest.raises(HTTPException) as exc:
+        with pytest.raises(AnnouncementEmailsNotOfferedError) as exc:
             await routes.close_announcement_prompt(_prompt("yes"), USER, db=_db())
 
         assert exc.value.status_code == 409
-        assert "not offered" in exc.value.detail
+        assert exc.value.error_code == "ANNOUNCE-001"
+        assert "not offered" in exc.value.message
         outcome.assert_not_awaited()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("version", [None, "2020-01"])
     async def test_yes_with_stale_wording_is_409(self, enabled, outcome, no_limit, version) -> None:
-        with pytest.raises(HTTPException) as exc:
+        with pytest.raises(AnnouncementEmailsWordingStaleError) as exc:
             await routes.close_announcement_prompt(_prompt("yes", version), USER, db=_db())
 
         assert exc.value.status_code == 409
-        assert "Reload" in exc.value.detail
+        assert exc.value.error_code == "ANNOUNCE-002"
+        assert "Reload" in exc.value.message
         outcome.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -712,6 +719,40 @@ class TestPrompt:
             "recorded_at": "2026-11-12T09:00:00Z",
         }
         assert bad.status_code == 422
+
+    @pytest.mark.parametrize(
+        ("switch", "version", "code", "phrase"),
+        [
+            ("disabled", V, "ANNOUNCE-001", "not offered"),
+            ("enabled", "2020-01", "ANNOUNCE-002", "Reload"),
+        ],
+    )
+    def test_refused_yes_has_the_canonical_body(
+        self, request, switch, version, code, phrase, outcome, no_limit
+    ) -> None:
+        request.getfixturevalue(switch)
+
+        async def _get_db():
+            yield _db()
+
+        async def _user():
+            return dict(USER)
+
+        app.dependency_overrides[get_db] = _get_db
+        app.dependency_overrides[require_session_auth] = _user
+        try:
+            client = TestClient(app)
+            response = client.post(PROMPT_URL, json={"answer": "yes", "wording_version": version})
+        finally:
+            app.dependency_overrides.pop(get_db, None)
+            app.dependency_overrides.pop(require_session_auth, None)
+
+        assert response.status_code == 409, response.text
+        body = response.json()
+        assert body["error"] == code
+        assert phrase in body["message"]
+        assert body["details"] == {}
+        outcome.assert_not_awaited()
 
     def test_session_only(self) -> None:
         client = TestClient(app)
