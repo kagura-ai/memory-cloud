@@ -1,9 +1,10 @@
 "use client";
 
 /**
- * The shared states of a Sleep job list (#3245): a fixed-height placeholder
- * while the first read runs (so the card does not jump), an inline error
- * with a retry button, and an empty state.
+ * The shared states of a Sleep job list (#3245): a placeholder while the
+ * first read runs, as tall as the compact empty state (the most common
+ * first answer), so the card does not jump, and an inline error with a
+ * retry button.
  */
 
 import { useTranslations } from "next-intl";
@@ -13,7 +14,11 @@ import { Button } from "@/components/ui/button";
 import { errorText } from "./useSleepJobLists";
 
 export function ListLoading() {
-  return <LoadingState lines={2} />;
+  return (
+    <div className="min-h-[200px]">
+      <LoadingState lines={2} />
+    </div>
+  );
 }
 
 export function ListError({
@@ -27,7 +32,7 @@ export function ListError({
   return (
     <div className="space-y-2">
       <ErrorBanner
-        className="mb-0"
+        className="!mb-0"
         error={t("loadFailed", { reason: errorText(error, "") }).trim()}
       />
       <Button type="button" variant="outline" size="sm" onClick={onRetry}>
