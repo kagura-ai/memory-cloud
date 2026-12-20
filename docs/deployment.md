@@ -1165,7 +1165,9 @@ still goes by email as a service notice.
   `?profile=google` / `?profile=microsoft` view, the anonymous public
   endpoint or a share key, never in `get_agent_bootstrap` or any tool but
   `bootstrap`. A connection whose MCP URL carries `?notices=off` (a headless
-  job nobody reads) gets none, so it does not use them up.
+  job nobody reads) gets none, so it does not use them up; the same flag turns
+  Sleep's experimental questions off on that connection, so it is the setting
+  for every scheduled or unattended agent.
 - **Once per user.** A notice is delivered at most once per person across all
   their clients: the server records the delivery when it places the notice in
   a reply, in the same statement that checks the notice is still live and the
