@@ -6320,8 +6320,8 @@
     "experimentalBadge": "Experimental",
     "unsavedBadge": "Unsaved",
     "unsaved": {
-      "picker": "Sleep lane picker",
-      "questions": "Sleep questions",
+      "picker": "Sleep selects lane memories",
+      "questions": "Sleep asks about lane memories",
       "bundles": "topic bundles"
     },
     "picker": {
@@ -6329,8 +6329,8 @@
       "helper": "The summary and the start of the content of this context's memories are sent to the Sleep model. Sleep changes the type of the memories it selects to fact, within the lane's limits; their text stays as it is, and you can revert the picks below."
     },
     "questions": {
-      "label": "Let Sleep ask when it is unsure",
-      "helper": "The summary and the start of the content of this context's memories are sent to the Sleep model. Where it is unsure, Sleep asks you at the start of a session and below; a yes changes the memory's type to fact, and a no is not asked again."
+      "label": "Let Sleep ask about memories for the user facts lane",
+      "helper": "The summary and the start of the content of this context's memories are sent to the Sleep model. Sleep asks you about memories that may belong in the lane, at the start of a session and below: the ones it is unsure of, or every likely one while it does not select memories itself. A yes changes the memory's type to fact; a memory you answer no for is not asked about again."
     },
     "bundles": {
       "label": "Topic bundles",
@@ -6345,7 +6345,7 @@
       "deployment_off": "This deployment does not run the experimental Sleep jobs, so this setting has no effect.",
       "sleep_off": "Sleep does not reach this job here: the context's Sleep mode is not Full, Sleep is paused for the workspace, or the context is managed by a sync.",
       "lane_off": "Needs the user facts lane. Turn it on in the search settings above.",
-      "not_private": "Runs only in a context that only its creator reads: not shared, not public and without an active share key.",
+      "not_private": "Runs only in a context that only its creator reads: not shared, not public and without an active share key. To use it, stop sharing the context and revoke its share keys.",
       "not_writable": "The context's creator cannot write to this context now, so Sleep changes nothing here.",
       "unknown": "Whether this job runs could not be determined. Reload the page."
     },
@@ -6418,7 +6418,7 @@
       "not_open": "This question is no longer open.",
       "no_room": "The lane is full, so a yes cannot be added. Raise the lane's row or character limit, then answer again.",
       "binding_type_filter": "An agent's type filter would read this memory differently as fact.",
-      "not_private": "The context is no longer read by its creator only.",
+      "not_private": "The context is no longer read by its creator only. Questions can be answered only while it is not shared, not public and has no active share key.",
       "not_writable": "You cannot write to this context now.",
       "failed": "The answer could not be recorded."
     },
