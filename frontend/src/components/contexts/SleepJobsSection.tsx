@@ -179,6 +179,7 @@ export function SleepJobsSection({
             helper={t("bundles.helper")}
             line={bundles.line}
             dirty={dirty.sleep_topic_bundles === true}
+            stacked
             control={(describedBy) => (
               <Select
                 value={bundlesValue}
@@ -191,7 +192,6 @@ export function SleepJobsSection({
               >
                 <SelectTrigger
                   id="sleep_topic_bundles"
-                  className="w-36"
                   aria-describedby={describedBy}
                 >
                   <SelectValue />

@@ -4,7 +4,10 @@
  * One experimental Sleep job control (#3245): its label, the Experimental
  * badge, an unsaved badge while staged, one helper line, and a state line
  * that says whether it runs (an icon AND text, never colour alone). The
- * control is passed in and gets `aria-describedby` for the two lines.
+ * control is passed in and gets `aria-describedby` for the two lines. A
+ * switch sits beside the label; a `stacked` control (a select) goes under
+ * it, as the search settings' fusion select does, so it never squeezes the
+ * helper into a narrow column on a phone.
  */
 
 import type { ReactNode } from "react";
@@ -23,6 +26,8 @@ interface SleepJobControlProps {
   line: StateLine | null;
   dirty: boolean;
   control: (describedBy: string) => ReactNode;
+  /** The control goes under the label instead of beside it. */
+  stacked?: boolean;
 }
 
 function LineIcon({ line }: { line: StateLine }) {
@@ -53,33 +58,48 @@ export function SleepJobControl({
   line,
   dirty,
   control,
+  stacked = false,
 }: SleepJobControlProps) {
   const t = useTranslations("sleepJobs");
   const helperId = `${id}-helper`;
   const stateId = `${id}-state`;
   const describedBy = line ? `${helperId} ${stateId}` : helperId;
+  const labelRow = (
+    <div className="flex flex-wrap items-center gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      <ExperimentalBadge />
+      {dirty && (
+        <Badge
+          variant="outline"
+          className="border-amber-500 text-amber-700 dark:text-amber-400"
+        >
+          {t("unsavedBadge")}
+        </Badge>
+      )}
+    </div>
+  );
+  const helperLine = (
+    <p id={helperId} className="text-sm text-muted-foreground">
+      {helper}
+    </p>
+  );
   return (
     <div className="space-y-2">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Label htmlFor={id}>{label}</Label>
-            <ExperimentalBadge />
-            {dirty && (
-              <Badge
-                variant="outline"
-                className="border-amber-500 text-amber-700 dark:text-amber-400"
-              >
-                {t("unsavedBadge")}
-              </Badge>
-            )}
+      {stacked ? (
+        <>
+          {labelRow}
+          {control(describedBy)}
+          {helperLine}
+        </>
+      ) : (
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            {labelRow}
+            {helperLine}
           </div>
-          <p id={helperId} className="text-sm text-muted-foreground">
-            {helper}
-          </p>
+          <div className="shrink-0">{control(describedBy)}</div>
         </div>
-        <div className="shrink-0">{control(describedBy)}</div>
-      </div>
+      )}
       {/* Mounted while empty, so a change of state is announced. Visually
           hidden while empty, not display:none: a hidden live region is out
           of the accessibility tree and its first text would not be read. */}

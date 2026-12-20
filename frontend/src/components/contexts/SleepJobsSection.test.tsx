@@ -202,6 +202,22 @@ describe("job controls", () => {
     expect(onChange).toHaveBeenCalledWith({ sleep_topic_bundles: "timeline" });
   });
 
+  it("stacks the bundles select under its label, as the fusion select", () => {
+    // Beside the helper it squeezed the helper into a narrow column on a
+    // phone; the switches stay beside theirs.
+    renderWith({});
+    const helper = screen.getByText("bundles.helper");
+    expect(
+      bundles().compareDocumentPosition(helper) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const pickerHelper = screen.getByText("picker.helper");
+    expect(
+      picker().compareDocumentPosition(pickerHelper) &
+        Node.DOCUMENT_POSITION_PRECEDING,
+    ).toBeTruthy();
+  });
+
   it("shows a stored qa without offering it", () => {
     renderWith({
       sleep_topic_bundles: "qa",
