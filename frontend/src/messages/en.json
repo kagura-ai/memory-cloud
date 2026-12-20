@@ -5289,7 +5289,7 @@
   "announcementEmails": {
     "optIn": "Send me occasional emails about new features and announcements (optional). You can change this any time in account settings.",
     "prompt": {
-      "title": "Announcement emails",
+      "question": "Get announcement emails?",
       "yes": "Yes, send them",
       "no": "No, thanks",
       "closeNote": "If you close this without choosing, no answer is recorded and this question is not shown again.",

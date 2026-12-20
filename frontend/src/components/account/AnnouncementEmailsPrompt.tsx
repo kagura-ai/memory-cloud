@@ -31,7 +31,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
+import { Mail } from "lucide-react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -39,7 +40,6 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -91,6 +91,7 @@ export function AnnouncementEmailsPrompt() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const t = useTranslations("announcementEmails");
+  const locale = useLocale();
   const tSettings = useTranslations("profile.announcementEmails");
   const { toast } = useToast();
   // The account whose prompt was closed in this page load (another account
@@ -190,24 +191,45 @@ export function AnnouncementEmailsPrompt() {
         if (!next) dismiss();
       }}
     >
+      {/* The panel takes focus (so Enter picks nothing) but draws no ring:
+          the buttons and the close button keep theirs. */}
       <DialogContent
         ref={contentRef}
         tabIndex={-1}
         data-testid="announcement-emails-prompt"
+        // The page's lang may not follow the UI language: tagging the panel
+        // lets Japanese wrap between phrases (auto-phrase) and be read in
+        // the right voice.
+        lang={locale}
+        className="w-[calc(100%-2rem)] gap-6 rounded-lg p-6 [word-break:auto-phrase] focus:outline-none sm:max-w-md sm:p-8"
         onOpenAutoFocus={(event) => {
           // Focus the dialog itself, so Enter on arrival picks no answer.
           event.preventDefault();
           contentRef.current?.focus();
         }}
       >
-        <DialogHeader>
-          <DialogTitle>{t("prompt.title")}</DialogTitle>
+        <DialogHeader className="items-start gap-3 space-y-0 text-left">
+          <span
+            aria-hidden="true"
+            data-testid="announcement-emails-prompt-icon"
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-brand-green-100 text-brand-green-700 dark:bg-brand-green-500/15 dark:text-brand-green-300"
+          >
+            <Mail className="h-6 w-6" />
+          </span>
+          <DialogTitle className="text-lg leading-snug sm:text-xl">
+            {t("prompt.question")}
+          </DialogTitle>
           {/* Both sentences describe the dialog: what closing it does is
-              read out on open with the question. */}
+              read out on open with the question. The sentence agreed to is
+              body text; the close note is the small print under a hairline. */}
           <DialogDescription asChild>
-            <div className="space-y-2">
-              <p>{t("optIn")}</p>
-              <p>{t("prompt.closeNote")}</p>
+            <div className="w-full space-y-4">
+              <p className="text-pretty text-base leading-relaxed text-foreground">
+                {t("optIn")}
+              </p>
+              <p className="text-pretty border-t pt-4 text-xs leading-relaxed text-muted-foreground">
+                {t("prompt.closeNote")}
+              </p>
             </div>
           </DialogDescription>
         </DialogHeader>
@@ -216,41 +238,47 @@ export function AnnouncementEmailsPrompt() {
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         )}
-        <DialogFooter className="gap-2 sm:gap-0">
-          {stale ? (
+        {stale ? (
+          <Button
+            ref={reloadRef}
+            type="button"
+            size="lg"
+            className="h-11 w-full sm:h-10"
+            onClick={() => window.location.reload()}
+            data-testid="announcement-emails-prompt-reload"
+          >
+            {t("prompt.reload")}
+          </Button>
+        ) : (
+          // Two equal answers: same variant and size, one row on wide
+          // screens; stacked like other dialogs' footers on narrow ones.
+          <div className="flex flex-col-reverse gap-3 sm:grid sm:grid-cols-2">
             <Button
-              ref={reloadRef}
               type="button"
-              onClick={() => window.location.reload()}
-              data-testid="announcement-emails-prompt-reload"
+              variant="outline"
+              size="lg"
+              className="h-11 w-full px-4 sm:h-10"
+              disabled={submitting !== null}
+              aria-busy={submitting === "no"}
+              onClick={() => void answer("no")}
+              data-testid="announcement-emails-prompt-no"
             >
-              {t("prompt.reload")}
+              {t("prompt.no")}
             </Button>
-          ) : (
-            <>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={submitting !== null}
-                aria-busy={submitting === "no"}
-                onClick={() => void answer("no")}
-                data-testid="announcement-emails-prompt-no"
-              >
-                {t("prompt.no")}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={submitting !== null}
-                aria-busy={submitting === "yes"}
-                onClick={() => void answer("yes")}
-                data-testid="announcement-emails-prompt-yes"
-              >
-                {t("prompt.yes")}
-              </Button>
-            </>
-          )}
-        </DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              className="h-11 w-full px-4 sm:h-10"
+              disabled={submitting !== null}
+              aria-busy={submitting === "yes"}
+              onClick={() => void answer("yes")}
+              data-testid="announcement-emails-prompt-yes"
+            >
+              {t("prompt.yes")}
+            </Button>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );

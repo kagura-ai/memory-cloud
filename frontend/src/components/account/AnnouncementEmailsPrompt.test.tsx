@@ -113,7 +113,9 @@ describe("AnnouncementEmailsPrompt: when it shows", () => {
   it("shows for an account the server asks about", () => {
     renderPrompt();
     expect(dialog()).toBeInTheDocument();
-    expect(dialog()).toHaveAccessibleName(en.announcementEmails.prompt.title);
+    expect(dialog()).toHaveAccessibleName(
+      en.announcementEmails.prompt.question,
+    );
     // The question, then what closing it does, both read out on open.
     expect(dialog()).toHaveAccessibleDescription(
       `${en.announcementEmails.optIn} ${en.announcementEmails.prompt.closeNote}`,
@@ -147,6 +149,32 @@ describe("AnnouncementEmailsPrompt: when it shows", () => {
     nav.search = search;
     renderPrompt();
     expect(dialog()).not.toBeInTheDocument();
+  });
+});
+
+describe("AnnouncementEmailsPrompt: layout", () => {
+  it("draws no focus ring around the dialog itself", () => {
+    renderPrompt();
+    const content = screen.getByTestId("announcement-emails-prompt");
+    expect(content).toHaveFocus();
+    // The dialog takes focus so Enter picks nothing; the ring belongs on
+    // the buttons, not on the whole panel.
+    expect(content).toHaveClass("focus:outline-none");
+  });
+
+  it("gives both answers the same look and size", () => {
+    renderPrompt();
+    expect(yes().className).toBe(no().className);
+    expect(yes()).toHaveClass("w-full");
+  });
+
+  it("asks a question as its title, with a decorative mail icon", () => {
+    renderPrompt("ja");
+    expect(dialog()).toHaveAccessibleName(
+      ja.announcementEmails.prompt.question,
+    );
+    const icon = screen.getByTestId("announcement-emails-prompt-icon");
+    expect(icon).toHaveAttribute("aria-hidden", "true");
   });
 });
 
