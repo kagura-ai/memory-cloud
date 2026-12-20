@@ -1167,3 +1167,97 @@ async def test_another_credential_cannot_roll_back_a_run_that_asked(world: TurnW
     result = await _rollback(world, owner, report.id, own=False)
     assert result["error"] == "permission_denied"
     assert (await _decision(world, mem)).state == "asked"
+
+
+# ------------------------------------------------------- bootstrap delivery
+
+
+async def _deliver(world: TurnWorld, owner: str, ctx: UUID) -> list[UUID]:
+    from services.lane_questions import claim_deliveries, read_for_bootstrap
+
+    async with world.maker() as db:
+        found = await read_for_bootstrap(db, user_id=owner, context_id=ctx)
+    async with world.maker() as db:
+        won = await claim_deliveries(db, user_id=owner, decision_ids=[q.decision_id for q in found])
+    return [q.memory_id for q in found if q.decision_id in won]
+
+
+async def test_bootstrap_delivers_three_per_person_per_twelve_hours(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    mems = [await _asked(world, ctx, f"The user may like {i}", used=i) for i in range(5)]
+    first = await _deliver(world, owner, ctx)
+    # The three most valuable (most used, same p).
+    assert first == [mems[4], mems[3], mems[2]]
+    for mem in first:
+        decision = await _decision(world, mem)
+        assert decision.asked_count == 1 and decision.last_asked_at is not None
+    # Right after: none, in the same context or in another of the person's.
+    assert await _deliver(world, owner, ctx) == []
+    ctx2 = await world.context(ws, owner, sleep_mode="full")
+    async with world.maker() as db:
+        config = await ContextSearchConfigRepository(db).create_or_get(ctx2)
+        config.user_facts_lane = True
+        config.sleep_lane_questions = True
+        await db.commit()
+    await _asked(world, ctx2, "The user may like tea")
+    assert await _deliver(world, owner, ctx2) == []
+
+    # Thirteen hours on: delivered again, each question at most three times.
+    async def _later() -> None:
+        await world.execute(
+            update(SleepLaneDecision)
+            .where(SleepLaneDecision.last_asked_at.is_not(None))
+            .where(SleepLaneDecision.context_id.in_([ctx, ctx2]))
+            .values(last_asked_at=SleepLaneDecision.last_asked_at - timedelta(hours=13))
+        )
+
+    await _later()
+    assert await _deliver(world, owner, ctx) == [mems[4], mems[3], mems[2]]
+    await _later()
+    assert await _deliver(world, owner, ctx) == [mems[4], mems[3], mems[2]]
+    await _later()
+    # Three deliveries each: the other two now.
+    assert await _deliver(world, owner, ctx) == [mems[1], mems[0]]
+
+
+async def test_a_claim_after_another_claim_stamps_nothing(world: TurnWorld) -> None:
+    """Two bootstraps read at once: the second claim sees the first one's
+    stamp under the person's claim lock and places nothing."""
+    from services.lane_questions import claim_deliveries, read_for_bootstrap
+
+    owner, _ws, ctx = await _setup(world)
+    await _asked(world, ctx, "The user may like jazz")
+    async with world.maker() as db:
+        first = await read_for_bootstrap(db, user_id=owner, context_id=ctx)
+    async with world.maker() as db:
+        second = await read_for_bootstrap(db, user_id=owner, context_id=ctx)
+    ids = [q.decision_id for q in first]
+    async with world.maker() as db:
+        assert await claim_deliveries(db, user_id=owner, decision_ids=ids) == set(ids)
+    async with world.maker() as db:
+        assert (
+            await claim_deliveries(db, user_id=owner, decision_ids=[q.decision_id for q in second])
+            == set()
+        )
+
+
+async def test_a_held_claim_lock_stamps_nothing(world: TurnWorld) -> None:
+    from sqlalchemy import text as sql
+
+    from services.lane_questions import claim_deliveries, read_for_bootstrap
+
+    owner, _ws, ctx = await _setup(world)
+    await _asked(world, ctx, "The user may like jazz")
+    async with world.maker() as db:
+        found = await read_for_bootstrap(db, user_id=owner, context_id=ctx)
+    async with world.maker() as holder:
+        await holder.execute(
+            sql("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+            {"k": f"lane_questions:{owner}"},
+        )
+        async with world.maker() as db:
+            won = await claim_deliveries(
+                db, user_id=owner, decision_ids=[q.decision_id for q in found]
+            )
+        await holder.rollback()
+    assert won == set()

@@ -11,7 +11,7 @@ Two guards:
 
 * **Wording** — every tool and parameter description, ``SERVER_INSTRUCTIONS_BASE``,
   ``KAGURA_MEMORY_INSTRUCTIONS`` and the service notices' frame
-  (``NOTICES_PROVENANCE``, #2762) are scanned for phrasings that told the
+  (``NOTICES_PROVENANCE``, #2762, and ``QUESTIONS_PROVENANCE``, #3245) are scanned for phrasings that told the
   model to follow stored content (the pre-#1682 texts are the fixtures). The
   patterns are narrow on purpose: ``recall``'s "Omit to follow the context's
   search config" and ``explore``'s "Follow only these edge types" describe
@@ -44,6 +44,7 @@ import pytest
 from mcp_server.tools import get_tool_definitions
 from mcp_server.tools._constants import KAGURA_MEMORY_INSTRUCTIONS
 from mcp_server.tools._notices import NOTICES_PROVENANCE
+from mcp_server.tools._questions import QUESTIONS_PROVENANCE
 from mcp_server.tools.guide import GUIDE_TOPICS
 from mcp_server.transport import SERVER_INSTRUCTIONS_BASE, default_context_instructions
 
@@ -334,6 +335,8 @@ def _static_texts() -> list[tuple[str, str]]:
     texts.append(("KAGURA_MEMORY_INSTRUCTIONS", KAGURA_MEMORY_INSTRUCTIONS))
     # #2762: the frame that travels with administrator-written notices.
     texts.append(("NOTICES_PROVENANCE", NOTICES_PROVENANCE))
+    # #3245: the frame of Sleep's questions in the bootstrap reply.
+    texts.append(("QUESTIONS_PROVENANCE", QUESTIONS_PROVENANCE))
     return texts
 
 
