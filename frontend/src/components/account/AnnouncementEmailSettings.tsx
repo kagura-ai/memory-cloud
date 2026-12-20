@@ -49,7 +49,7 @@ export function AnnouncementEmailSettings({
   const tCommon = useTranslations("common");
   const { toast } = useToast();
   const { locale } = useLocale();
-  const { user } = useAuth();
+  const { user, refetchUser } = useAuth();
   const [setting, setSetting] = useState<AnnouncementEmailsSetting | null>(
     null,
   );
@@ -102,6 +102,10 @@ export function AnnouncementEmailSettings({
       );
       setSetting(updated);
       toast({ title: value ? t("saved") : t("savedOff") });
+      // #3264: the signed-in user read before this answer still offers the
+      // one-time prompt; reload it so the prompt does not open on the next
+      // page of this tab.
+      if (user?.announcement_prompt_version) void refetchUser();
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         // The wording changed (or the deployment stopped offering them):

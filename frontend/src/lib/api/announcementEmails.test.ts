@@ -4,7 +4,7 @@
  * Pins the wire contract of `GET/PUT /api/v1/me/announcement-emails` and the
  * unsubscribe route: the paths, the methods, and that turning it off always
  * sends `wording_version: null` (turning off must never fail on a stale
- * version).
+ * version), and the one-time prompt's POST (#3264).
  */
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
@@ -22,6 +22,7 @@ vi.mock("./base", () => ({
 }));
 
 import {
+  closeAnnouncementPrompt,
   getAnnouncementEmails,
   setAnnouncementEmails,
   unsubscribeAnnouncementEmails,
@@ -81,5 +82,32 @@ describe("unsubscribeAnnouncementEmails", () => {
       "/api/v1/announcement-emails/unsubscribe",
       { token: "tok" },
     );
+  });
+});
+
+describe("closeAnnouncementPrompt", () => {
+  it.each(["yes", "no"] as const)(
+    "POSTs the answer %s with the version the prompt showed",
+    async (answer) => {
+      mockPost.mockResolvedValue({ recorded: true });
+
+      await closeAnnouncementPrompt(answer, "2026-11");
+
+      expect(mockPost).toHaveBeenCalledWith(`${PATH}/prompt`, {
+        answer,
+        wording_version: "2026-11",
+      });
+    },
+  );
+
+  it("POSTs a dismissal without a version", async () => {
+    mockPost.mockResolvedValue({ recorded: false });
+
+    await closeAnnouncementPrompt("dismissed", "2026-11");
+
+    expect(mockPost).toHaveBeenCalledWith(`${PATH}/prompt`, {
+      answer: "dismissed",
+      wording_version: null,
+    });
   });
 });

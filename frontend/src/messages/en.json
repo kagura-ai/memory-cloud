@@ -5319,6 +5319,17 @@
   },
   "announcementEmails": {
     "optIn": "Send me occasional emails about new features and announcements (optional). You can change this any time in account settings.",
+    "prompt": {
+      "question": "Get announcement emails?",
+      "yes": "Yes, send them",
+      "no": "No, thanks",
+      "closeNote": "If you close this without choosing, no answer is recorded and this question is not shown again.",
+      "savedNo": "You will not receive announcement emails.",
+      "failed": "Your answer could not be saved. Please try again.",
+      "stale": "The wording of this question has changed. Reload the page to see the current wording.",
+      "notOffered": "Announcement emails are not sent at the moment, so no answer was recorded.",
+      "reload": "Reload"
+    },
     "unsubscribe": {
       "title": "Unsubscribe from announcement emails",
       "message": "Stop receiving occasional emails about new features and announcements. Emails about your account are not affected.",

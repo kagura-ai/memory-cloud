@@ -925,6 +925,35 @@ class McpNoticeDailyLimitError(MemoryCloudException):
         )
 
 
+class AnnouncementEmailsNotOfferedError(MemoryCloudException):
+    """The one-time prompt's ``yes`` while the deployment does not offer
+    announcement emails (409 ``ANNOUNCE-001``, #3264)."""
+
+    log_level = "warning"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Announcement emails are not offered on this deployment.",
+            status_code=409,
+            error_code="ANNOUNCE-001",
+        )
+
+
+class AnnouncementEmailsWordingStaleError(MemoryCloudException):
+    """The one-time prompt's ``yes`` with a wording version other than the
+    current one (409 ``ANNOUNCE-002``, #3264); reload to see the current wording."""
+
+    log_level = "warning"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The announcement email wording has changed since this page was loaded. "
+            "Reload to see the current wording.",
+            status_code=409,
+            error_code="ANNOUNCE-002",
+        )
+
+
 class DailyLimitResetRefusedError(MemoryCloudException):
     """A daily creation limit reset cannot be used now (409 ``RESET-001``, #3260).
 

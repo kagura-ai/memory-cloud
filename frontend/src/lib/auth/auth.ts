@@ -79,6 +79,11 @@ export interface User {
   mfa_enrolment_required?: boolean;
   mfa_enforced?: boolean;
   mfa_password_removal_allowed?: boolean;
+  // Issue #3264: non-null when this account is to be asked once about
+  // announcement emails (the deployment offers them, the account never
+  // answered and has not closed the prompt); the version to send back with
+  // the answer. Absent on an older backend: no prompt.
+  announcement_prompt_version?: string | null;
 }
 
 /**

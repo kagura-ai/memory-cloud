@@ -2553,6 +2553,7 @@ Session cookie only. Records that the signed-in user accepts the current terms v
 Issue #2761. Whether the person wants announcement emails (new features, product news). Service notices (invitations, password, security, capacity, erasure) never depend on it. See [Announcement email consent](deployment.md#announcement-email-consent-issue-2761) for the operator view.
 
 - `GET /api/v1/auth/{google,github}/login?announcement_emails=<true|false>&announcement_consent_version=<version>` — the answer to the unchecked-by-default sign-up checkbox, bound to the OAuth state. Recorded (source `signup`) only when the sign-in creates the account and only with the current version from `/system/info`; ignored while `ANNOUNCEMENT_EMAILS_ENABLED` is off, for any other value, and when the request's `Sec-Fetch-Site` is `cross-site` or `none`; a `true` answer is recorded only when the callback runs in the browser that called this URL (its sign-in nonce cookie). It never blocks a sign-in.
+- `GET /api/v1/auth/me` → `user.announcement_prompt_version` (Issue #3264): the current consent wording version when the web UI should ask this account once (`ANNOUNCEMENT_EMAILS_ENABLED` is on, the account has no recorded answer and has not closed the prompt), `null` otherwise. See [POST /api/v1/me/announcement-emails/prompt](#post-apiv1meannouncement-emailsprompt).
 
 ### GET /api/v1/me/announcement-emails
 
@@ -2571,7 +2572,7 @@ Session cookie only.
 }
 ```
 
-`offered` is `false` while `ANNOUNCEMENT_EMAILS_ENABLED` is off. `answered` is `false` (and `source` / `recorded_at` `null`) when the user never answered. `wording_version` is the current consent wording to send back when turning the emails on (`null` while not offered).
+`offered` is `false` while `ANNOUNCEMENT_EMAILS_ENABLED` is off. `answered` is `false` (and `source` / `recorded_at` `null`) when the user never answered. `source` is `signup`, `settings`, `unsubscribe_link` or `prompt` (the one-time prompt, below). `wording_version` is the current consent wording to send back when turning the emails on (`null` while not offered).
 
 ### PUT /api/v1/me/announcement-emails
 
@@ -2586,6 +2587,35 @@ Session cookie only. Records a new answer with source `settings`; an unchanged a
 | `409` | turning them on while `ANNOUNCEMENT_EMAILS_ENABLED` is off, or with a `wording_version` other than the current one (the page loaded before the wording changed); turning them off always works |
 | `429` | more than 20 `PUT` requests that turn them on in an hour (an unchanged answer counts too); a request that turns them off is not counted and never refused |
 | `401` / `403` | no session / an API key or bearer token instead of a session |
+
+### POST /api/v1/me/announcement-emails/prompt
+
+Issue #3264. Session cookie only. How the one-time prompt was closed. `yes` and `no` record an answer with source `prompt` while the account has none. When it already answered elsewhere (e.g. in account settings or another tab), a `no` still withdraws a "yes"; any other late answer writes nothing and the response reports the current answer with `recorded: false`. A `no` names `wording_version` when it is the current one, and stores none otherwise. `dismissed` (closed without choosing) records no answer. Every outcome marks the prompt as seen for the account (`users.announcement_prompt_seen_at`, set once), so `/auth/me` reports `announcement_prompt_version: null` from then on.
+
+**Request:** `{"answer": "yes" | "no" | "dismissed", "wording_version": "2026-11"}` (`wording_version` is the `announcement_prompt_version` from `/auth/me`; needed for `yes`)
+
+**Response (200):**
+
+```json
+{
+  "recorded": true,
+  "announcement_emails": true,
+  "answered": true,
+  "source": "prompt",
+  "recorded_at": "2026-12-01T10:00:00Z"
+}
+```
+
+`recorded` is `false` for `dismissed` and for a late answer that changes nothing. The other fields are the current answer, as in `GET`.
+
+| Status | When |
+|---|---|
+| `409 ANNOUNCE-001` | `yes` while `ANNOUNCEMENT_EMAILS_ENABLED` is off; `no` and `dismissed` always work |
+| `409 ANNOUNCE-002` | `yes` with a `wording_version` other than the current one (the page loaded before the wording changed) |
+| `422` | an `answer` other than `yes`, `no`, `dismissed` |
+| `429` | `yes` past the limit shared with `PUT` (20 requests that turn them on in an hour); `no` and `dismissed` are not counted and never refused |
+| `401` / `403` | no session / an API key or bearer token instead of a session |
+| `404` | the account no longer exists |
 
 ### POST /api/v1/announcement-emails/unsubscribe/{token}
 

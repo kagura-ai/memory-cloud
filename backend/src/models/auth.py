@@ -179,6 +179,10 @@ class User(Base):
     # address is not linked to it automatically (``ensure_user`` refuses with
     # ``email_in_use``); connecting a provider from Profile still works.
     provider_auto_link_blocked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Issue #3264: when this account closed the one-time prompt about
+    # announcement emails, with an answer or without one (naive UTC). Set
+    # once; while it is set the prompt is not shown again.
+    announcement_prompt_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(
