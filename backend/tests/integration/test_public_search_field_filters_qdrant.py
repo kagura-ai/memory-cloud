@@ -61,6 +61,8 @@ _SCHEMA = SimpleNamespace(
         {"name": "record_type", "type": "text", "index_hint": ""},
         {"name": "lang", "type": "text", "index_hint": "facet"},
         {"name": "note", "type": "text", "classification": "internal", "index_hint": "facet"},
+        # Declared text, but nothing checks a written value against the type.
+        {"name": "year", "type": "text", "index_hint": "facet"},
     ]
 )
 # doc_id -> (record_type, lang); every title shares the query word.
@@ -295,3 +297,48 @@ async def test_a_memory_id_of_another_context_is_never_returned(seeded) -> None:
         docs = await _docs(seeded, mode, {"record_type": ["faq"], "lang": ["en"]})
         assert docs == {"f1"}
         assert "x1" not in docs
+
+
+async def test_a_value_stored_as_a_number_never_matches_its_string(
+    seeded, qdrant: AsyncQdrantClient
+) -> None:
+    """Values match as strings only: a declared-text field written as a JSON
+    number keeps the number in ``metadata`` and is not matched by its digits
+    (the request takes strings only)."""
+    context = seeded["context"]
+    await qdrant.upsert(
+        seeded["collection"],
+        points=[
+            _resource_point(
+                context, "y1", {"title": "widget page y1", "record_type": "page", "year": 2024}, 11
+            ),
+            _resource_point(
+                context,
+                "y2",
+                {"title": "widget page y2", "record_type": "page", "year": "2024"},
+                12,
+            ),
+        ],
+        wait=True,
+    )
+    with patch(
+        "services.search_service.resolve_routing_from_config",
+        lambda *_a, **_k: (seeded["collection"], _Embed()),
+    ):
+        hits = await SearchService(seeded["db"]).hybrid_search(
+            query="widget",
+            user_id=_OWNER,
+            workspace_id=str(context.workspace_id),
+            context_id=str(context.id),
+            k=20,
+            use_rerank=False,
+            search_mode="hybrid",
+        )
+    years = {
+        str(p.get("doc_id")): (p.get("metadata") or {}).get("year")
+        for p in ((h.get("payload") or {}) for h in hits)
+        if str(p.get("doc_id")) in {"y1", "y2"}
+    }
+    assert years == {"y1": 2024, "y2": "2024"}
+    for mode in _MODES:
+        assert await _docs(seeded, mode, {"year": ["2024"]}) == {"y2"}, mode
