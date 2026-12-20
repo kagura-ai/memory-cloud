@@ -142,6 +142,12 @@ describe("lists", () => {
     renderWith(lists({ picked: PICKED, confirmed: [FIRM] }));
     expect(screen.getByText(/lane\.caps\(rows=2\)/)).toBeTruthy();
     expect(screen.getByText(/lane\.capsChars\(chars=4000\)/)).toBeTruthy();
+    // One message joins the two sentences (no space after a Japanese "。").
+    expect(
+      screen.getByText(
+        "lane.capsLine(caps=lane.caps(rows=2),chars=lane.capsChars(chars=4000))",
+      ),
+    ).toBeTruthy();
     expect(
       screen.getByText("lane.counts(picked=2,confirmed=1,asked=0)"),
     ).toBeTruthy();

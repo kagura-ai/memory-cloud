@@ -6360,6 +6360,7 @@
       "caps": "The lane returns up to {rows, plural, one {# row} other {# rows}} per recall.",
       "capsChars": "At most {chars, number} characters of memory text.",
       "noCharsCap": "No character limit.",
+      "capsLine": "{caps} {chars}",
       "counts": "Picked by Sleep: {picked} · Confirmed: {confirmed} · Open questions: {asked}",
       "truncated": "Only the first {count} of each are shown.",
       "emptyTitle": "No picks yet",

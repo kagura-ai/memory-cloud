@@ -6360,6 +6360,7 @@
       "caps": "レーンは 1 回の recall で最大 {rows} 件を返します。",
       "capsChars": "メモリ本文は最大 {chars, number} 文字です。",
       "noCharsCap": "文字数の上限はありません。",
+      "capsLine": "{caps}{chars}",
       "counts": "Sleep が選定: {picked} 件 · 確認済み: {confirmed} 件 · 未回答の質問: {asked} 件",
       "truncated": "それぞれ先頭の {count} 件だけを表示しています。",
       "emptyTitle": "選定はまだありません",

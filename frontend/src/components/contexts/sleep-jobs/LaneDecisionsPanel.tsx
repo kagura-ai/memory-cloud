@@ -156,6 +156,12 @@ export function LaneDecisionsPanel({
       ? null
       : (config.user_facts_lane_rows ?? DEFAULT_LANE_ROWS);
   const chars = config.user_facts_lane_chars;
+  const charsText =
+    chars === undefined
+      ? null
+      : chars === null
+        ? t("lane.noCharsCap")
+        : t("lane.capsChars", { chars });
 
   const reasonLabel = (reason: string) =>
     REASONS.has(reason) ? t(`reasons.${reason}`) : reason;
@@ -217,11 +223,14 @@ export function LaneDecisionsPanel({
       </h3>
       {rows !== null && (
         <p className="text-sm text-muted-foreground">
-          {t("lane.caps", { rows })}{" "}
-          {chars !== undefined &&
-            (chars === null
-              ? t("lane.noCharsCap")
-              : t("lane.capsChars", { chars }))}
+          {/* One message joins the sentences: English puts a space between
+              them, Japanese none after its "。". */}
+          {charsText === null
+            ? t("lane.caps", { rows })
+            : t("lane.capsLine", {
+                caps: t("lane.caps", { rows }),
+                chars: charsText,
+              })}
         </p>
       )}
       {lane.error !== null && lane.data === null ? (
