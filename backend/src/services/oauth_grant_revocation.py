@@ -43,7 +43,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.expression import Executable
 
-from models.auth import OAuth2AuthorizationCode, OAuth2DeviceCode, OAuth2Token, User
+from models.auth import (
+    OAuth2AuthorizationCode,
+    OAuth2DeviceCode,
+    OAuth2Token,
+    OAuthGrantSetting,
+    User,
+)
 from models.oidc import OIDCGrant
 from utils.datetime import utcnow
 
@@ -222,4 +228,100 @@ async def revoke_client_grants(db: AsyncSession, client_id: str) -> RevokedGrant
         authorization_codes=_rowcount(codes),
         device_codes=_rowcount(devices),
         tokens=_rowcount(tokens),
+    )
+
+
+@dataclass(frozen=True)
+class DisconnectedGrant:
+    """What ending one user's grant of one app removed."""
+
+    authorization_codes: int
+    device_codes: int
+    tokens: int
+    grant_settings: int
+
+
+async def has_pending_approval(db: AsyncSession, user_id: str, client_id: str) -> bool:
+    """Whether the user approved the app and it has not collected its token yet.
+
+    True for an unexpired authorization code of the pair (consented, not yet
+    exchanged) or an unexpired device code the user approved (not yet
+    polled). Neither shows in the user's grant list, which counts tokens and
+    settings rows only, yet both are ended by :func:`revoke_user_client_grants`.
+    """
+    now = utcnow()
+    code = (
+        select(OAuth2AuthorizationCode.id)
+        .where(
+            OAuth2AuthorizationCode.user_id == user_id,
+            OAuth2AuthorizationCode.client_id == client_id,
+            OAuth2AuthorizationCode.expires_at > now,
+        )
+        .exists()
+    )
+    device = (
+        select(OAuth2DeviceCode.id)
+        .where(
+            OAuth2DeviceCode.user_id == user_id,
+            OAuth2DeviceCode.client_id == client_id,
+            OAuth2DeviceCode.authorized_at.is_not(None),
+            OAuth2DeviceCode.expires_at > now,
+        )
+        .exists()
+    )
+    return bool(await db.scalar(select(or_(code, device))))
+
+
+async def revoke_user_client_grants(
+    db: AsyncSession, user_id: str, client_id: str
+) -> DisconnectedGrant:
+    """End one user's grant of one OAuth app (the user's Disconnect, #3262).
+
+    The user's pending authorization and device codes for the app, the
+    access and refresh tokens it was issued for the user and the user's
+    settings row for the app (its default context) are deleted. Other users'
+    grants of the app and the user's grants of other apps are untouched; so
+    is the app itself.
+
+    The token rows are deleted rather than revoked (a reset or an
+    administrator's revocation keeps them): nothing of the pair is left, so a
+    later consent to the app counts as a new authorization
+    (:func:`services.security_notification_service.is_new_client_authorization`)
+    and its notice is sent again.
+
+    Same lock order as :func:`revoke_oauth_grants`: ``users FOR UPDATE`` (the
+    one user), then the codes, the device codes and the tokens, so a consent
+    or refresh in flight for this user either lands first and is covered or
+    waits and is covered by the next statement. Nothing commits here.
+
+    Returns:
+        The rows deleted, per table.
+    """
+    await db.execute(select(User.user_id).where(User.user_id == user_id).with_for_update())
+    codes = await db.execute(
+        delete(OAuth2AuthorizationCode).where(
+            OAuth2AuthorizationCode.user_id == user_id,
+            OAuth2AuthorizationCode.client_id == client_id,
+        )
+    )
+    devices = await db.execute(
+        delete(OAuth2DeviceCode).where(
+            OAuth2DeviceCode.user_id == user_id, OAuth2DeviceCode.client_id == client_id
+        )
+    )
+    tokens = await db.execute(
+        delete(OAuth2Token).where(
+            OAuth2Token.user_id == user_id, OAuth2Token.client_id == client_id
+        )
+    )
+    settings = await db.execute(
+        delete(OAuthGrantSetting).where(
+            OAuthGrantSetting.user_id == user_id, OAuthGrantSetting.client_id == client_id
+        )
+    )
+    return DisconnectedGrant(
+        authorization_codes=_rowcount(codes),
+        device_codes=_rowcount(devices),
+        tokens=_rowcount(tokens),
+        grant_settings=_rowcount(settings),
     )

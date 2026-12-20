@@ -659,7 +659,12 @@ class TypeSync:
 
 
 async def sync_types_after_commit(
-    db: AsyncSession, items: Sequence[TypeSync], *, event_prefix: str, reason: str
+    db: AsyncSession,
+    items: Sequence[TypeSync],
+    *,
+    event_prefix: str,
+    reason: str,
+    lock_timeout: str | None = None,
 ) -> None:
     """Patch the vector payload ``type`` of rows a lane write retyped.
 
@@ -675,6 +680,10 @@ async def sync_types_after_commit(
     (:func:`pick`, :func:`put_back`), so a patch that never runs (the
     process stopped after the commit) is repaired by the embedding sweep.
     Nothing to do without items: no statement. Never raises.
+
+    ``lock_timeout``: the longest the ``FOR SHARE`` read of a group waits on
+    a row another transaction holds (``services.payload_sync``); past it the
+    group is not patched and its rows stay queued. ``None``: no bound.
     """
     if not items:
         return
@@ -731,6 +740,7 @@ async def sync_types_after_commit(
         plan=plan,
         apply=apply,
         on_failure=RequeueEmbeddingOnFailure(event_prefix, reason=reason),
+        lock_timeout=lock_timeout,
     )
 
 

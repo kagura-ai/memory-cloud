@@ -258,3 +258,55 @@ async def test_get_hides_the_secret_once_the_visibility_window_closed() -> None:
         )
     assert response.plaintext_secret is None
     assert response.is_visible is False
+
+
+# --------------------------------------------------------------------------- #
+# #3262: every client route refuses an ownerless client by an explicit guard,
+# not by ``None != user_id``. A deployment-defined client is such a client.
+# --------------------------------------------------------------------------- #
+
+
+async def _call(handler: str, user_id: str) -> object:
+    request = _request_as(user_id)
+    if handler == "get":
+        return await get_oauth2_client(request=request, client_id="oauth_abc123", user=None)
+    if handler == "update":
+        return await update_oauth2_client(
+            request=request,
+            client_id="oauth_abc123",
+            data=OAuth2ClientUpdateRequest(redirect_uris=["https://attacker.example/cb"]),
+            user=None,
+        )
+    if handler == "hide":
+        return await hide_oauth2_client_secret(request=request, client_id="oauth_abc123", user=None)
+    if handler == "regenerate":
+        return await regenerate_oauth2_client_secret(
+            request=request,
+            background_tasks=SimpleNamespace(add_task=lambda *a, **k: None),
+            client_id="oauth_abc123",
+            user=None,
+        )
+    return await delete_oauth2_client(request=request, client_id="oauth_abc123", user=None)
+
+
+@pytest.mark.parametrize("handler", ["get", "update", "hide", "regenerate", "delete"])
+@pytest.mark.parametrize("provider", ["custom", "deployment"])
+@pytest.mark.parametrize("caller_id", [_OTHER, None])
+@pytest.mark.asyncio
+async def test_every_client_route_refuses_an_ownerless_client(
+    handler: str, provider: str, caller_id: str | None
+) -> None:
+    """Even a caller id that compared equal to ``None`` would be refused."""
+    client = _make_client(owner_id=None)
+    client.provider = provider
+    before = dict(vars(client))
+    session = _FakeSession(client)
+    with (
+        patch.object(oauth_routes, "get_sync_session", return_value=session),
+        patch.object(oauth_routes, "get_current_user_id", return_value=caller_id),
+    ):
+        with pytest.raises(AuthorizationError):
+            await _call(handler, _OTHER)
+    assert session.committed is False
+    assert session.deleted is None
+    assert vars(client) == before

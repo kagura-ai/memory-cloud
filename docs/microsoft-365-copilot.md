@@ -1,6 +1,6 @@
 # Microsoft 365 Copilot: the `microsoft` Tool Profile and OAuth Client
 
-This page describes how the Remote MCP server is connected to Microsoft 365 Copilot as a plugin or connector with OAuth 2.0 ([#2778](https://github.com/kagura-ai/memory-cloud/issues/2778), [#3167](https://github.com/kagura-ai/memory-cloud/issues/3167)): the MCP URL to register, the OAuth client to create and who should own it, the Teams developer portal registration, the app package and how to build it, the check with a user of a second workspace, which tools Copilot asks the user to confirm, and the validation targets with how to measure them. It describes the code; it makes no compliance claim. The publisher-side steps (Partner Center enrollment, verification) happen outside this repository.
+This page describes how the Remote MCP server is connected to Microsoft 365 Copilot as a plugin or connector with OAuth 2.0 ([#2778](https://github.com/kagura-ai/memory-cloud/issues/2778), [#3167](https://github.com/kagura-ai/memory-cloud/issues/3167)): the MCP URL to register, the deployment-defined OAuth client and how it is configured, the Teams developer portal registration, the app package and how to build it, the check with a user of a second workspace, which tools Copilot asks the user to confirm, and the validation targets with how to measure them. It describes the code; it makes no compliance claim. The publisher-side steps (Partner Center enrollment, verification) happen outside this repository.
 
 ## 1. MCP URL
 
@@ -15,35 +15,46 @@ https://example.com/mcp?profile=microsoft
 
 ## 2. The OAuth client
 
-Microsoft's dynamic client registration needs a client secret ("DCR without a client secret isn't supported yet"), and this server's DCR registers public clients only, so the Microsoft client is a **static confidential client**. Create it as a custom OAuth app on the credentials page, or with the API:
+Microsoft's dynamic client registration needs a client secret ("DCR without a client secret isn't supported yet"), and this server's DCR registers public clients only, so the Microsoft client is a **static confidential client**. It is a **deployment-defined client** ([#3262](https://github.com/kagura-ai/memory-cloud/issues/3262)): the server's configuration defines it, and it belongs to no user and no workspace. The setting is described in [Deployment › Deployment-defined OAuth clients](deployment.md#deployment-defined-oauth-clients-issue-3262).
 
-```http
-POST /api/v1/oauth/clients
-Content-Type: application/json
+1. Generate the client secret and its SHA-256 digest:
 
-{
-  "client_name": "Microsoft 365 Copilot",
-  "redirect_uris": ["https://teams.microsoft.com/api/platform/v1.0/oAuthRedirect"]
-}
-```
+   ```bash
+   python3 -c 'import hashlib,secrets; s=secrets.token_urlsafe(32); print(s); print(hashlib.sha256(s.encode()).hexdigest())'
+   ```
 
-The response carries `client_id` and `client_secret`. The secret is shown once (and stays visible for 10 minutes), so copy it into the Teams developer portal (below) straight away.
+   The first line is the client secret: it goes into the Teams developer portal (section 3) and nowhere else. The second line, the digest, goes into the setting. The server is given only the digest and stores neither.
+
+2. Add the client to `OAUTH_DEPLOYMENT_CLIENTS` (one JSON array; the client ID is your choice, 3 to 48 letters, digits, `.`, `_` or `-`, not starting with `oauth_`):
+
+   ```bash
+   OAUTH_DEPLOYMENT_CLIENTS='[{"client_id":"example-copilot-connector","client_name":"Microsoft 365 Copilot","redirect_uris":["https://teams.microsoft.com/api/platform/v1.0/oAuthRedirect"],"token_endpoint_auth_method":"client_secret_post","client_secret_sha256":"<the digest from step 1>"}]'
+   ```
+
+3. Restart the API. At startup it writes the client into `oauth_clients` as a system row with no owner and no workspace; a malformed value, or a client ID that another stored client already has, stops the start with a message naming the entry.
 
 - **Redirect URI.** Exactly `https://teams.microsoft.com/api/platform/v1.0/oAuthRedirect`, the one URI Microsoft uses for every plugin. Matching is exact: another path, a trailing slash, a query, another host or `http` is refused at `/authorize`.
-- **Client authentication.** The client is created for `client_secret_post` (the secret in the token request body). `client_secret_basic` (HTTP Basic) works too when the client is created with `"token_endpoint_auth_method": "client_secret_basic"` (API only). The server accepts only the client's current method, so if the token exchange fails with `invalid_client` although the secret is right, switch the method with `PUT /api/v1/oauth/clients/<client_id>` and `{"token_endpoint_auth_method": "client_secret_basic"}` (or back to `client_secret_post`); the client ID and secret stay the same, so the Teams registration needs no change.
-- **Who can sign in.** Any user of any workspace. The authorize and token endpoints check only the client, its secret and the redirect URI; the token is the signing-in user's, and their tool calls run with their own roles in their own workspaces. The client's own account and workspace grant nothing.
+- **Client authentication.** `client_secret_post` (the secret in the token request body) or `client_secret_basic` (HTTP Basic), as set in `token_endpoint_auth_method` (default `client_secret_post`). The token endpoint accepts only the configured method, so if the token exchange fails with `invalid_client` although the secret is right, set the other method in the setting and restart; the client ID and secret stay the same, so the Teams registration needs no change.
+- **Scope.** Without a `scope` key the client gets `openid memory:read memory:write memory:delete offline_access`; the portal's scope (section 3) asks for a part of it.
+- **Who can sign in.** Any user of any workspace. The authorize and token endpoints check only the client, its secret and the redirect URI; the token is the signing-in user's, and their tool calls run with their own roles in their own workspaces.
 
-### Who should own the client
+### The client belongs to the deployment
 
-The client belongs to the account that created it (`owner_id`) and to that account's workspace at the time (`workspace_id`). That account edits it; that workspace's owner (and its admins, when the account is a member or viewer there) can also revoke its secret or delete it from the member's credentials. Revoking issues no new secret and ends every sign-in through the client (its tokens are revoked); only the owning account generates a new secret. Create it from an **operator account** (a shared, role-owned account, not a personal one) that owns the workspace it is created in, so that no other member can revoke or delete it:
+No account and no workspace own the client. It appears in no credentials list or OAuth apps list, and no API edits it, rotates or revokes its secret, or deletes it; deleting an account or a workspace, or removing a member from a workspace, leaves it and every other user's connection as they are. Each user's own grant is listed under **Connected apps** in that user's settings, where the user can disconnect it.
 
-- Deleting the owning account, deleting that workspace, or removing the account from that workspace (which deletes its credentials there) deletes the client, and every Copilot user's connection stops working.
-- Regenerating the secret stops token refreshes for every user until the new secret is in the Teams registration.
-- Changing the redirect URI to anything else breaks sign-in.
+Changes are operator steps, made in the setting and applied at the next restart:
+
+- **Rotating the secret.** Generate a new secret and digest (step 1), put the digest in the setting, restart, and enter the new secret in the Teams registration. Until the registration has the new secret, token exchanges and refreshes fail with `invalid_client`. A rotation changes nothing in the database.
+- **Changing the name, redirect URIs, scope or method.** Edit the entry and restart. The server updates the stored client, and each user who consents again afterwards receives the new-authorization email once. A narrower scope applies at each user's next code exchange or refresh: the new token keeps only the scopes the entry still lists, and a user whose grant has no `memory:` scope left signs in again. Access tokens issued before the restart keep their scope until they expire, within the hour. A wider scope reaches a user at their next sign-in, not at a refresh.
+- **Removing the client.** Delete the entry and restart. Sign-ins, code exchanges, refreshes, revocation and introspection through the client stop at once; access tokens already issued run out within their hour. The stored client, the users' Connected apps entries and their refresh tokens stay: removing the client revokes no grant, and configuring the same `client_id` again makes those refresh tokens usable again without the users consenting again. To start without the earlier grants, use a new `client_id`.
+
+### A client created from an account
+
+Before #3262 this guide created the Microsoft client as a custom OAuth app of an operator account (`POST /api/v1/oauth/clients`). Such a client keeps working as it is. To move to the deployment-defined client: define it with a new client ID and secret (an `oauth_...` ID cannot be configured), create a new OAuth client registration with them in the Teams developer portal, build the app package with the new registration ID (section 4) and publish it. Once users have signed in through the new client, the owning account deletes the old one, which ends its tokens.
 
 ### Refresh tokens
 
-Every refresh returns a new refresh token, and the previous one stops working (refresh-token rotation, RFC 6819 §5.2.2.3). Microsoft's token store keeps the newest token; Microsoft's documentation does not forbid rotation. (Google's connected-apps program does, which is why [#2773](https://github.com/kagura-ai/memory-cloud/issues/2773) keeps refresh tokens for Google's client only; see [MCP Client Setup › Google connected apps](mcp-clients.md#google-connected-apps).) A user who signs out of the agent in Copilot clears only Microsoft's stored token. The grant on this server ends when the client calls `/revoke`, when the user's password is reset (which revokes every OAuth/MCP grant) or when the account is erased; the Connected apps list in Settings shows the grant but has no per-app revoke.
+Every refresh returns a new refresh token, and the previous one stops working (refresh-token rotation, RFC 6819 §5.2.2.3). Microsoft's token store keeps the newest token; Microsoft's documentation does not forbid rotation. (Google's connected-apps program does, which is why [#2773](https://github.com/kagura-ai/memory-cloud/issues/2773) keeps refresh tokens for Google's client only; see [MCP Client Setup › Google connected apps](mcp-clients.md#google-connected-apps).) A user who signs out of the agent in Copilot clears only Microsoft's stored token. The grant on this server ends when the user disconnects the app under **Connected apps** in Settings (their tokens and pending codes for the client are deleted; connecting again sends the new-authorization email again), when the client calls `/revoke`, when the user's password is reset (which revokes every OAuth/MCP grant) or when the account is erased.
 
 ## 3. Teams developer portal: OAuth client registration
 
@@ -55,8 +66,8 @@ In the Teams developer portal, **Tools → OAuth client registration → New OAu
 | Base URL | The MCP URL of the plugin manifest: `https://example.com/mcp?profile=microsoft` |
 | Restrict usage by org | **Any Microsoft 365 organization** for a listing; **My organization only** while testing in one tenant |
 | Restrict usage by app | **Any Teams app** (Microsoft: a registration bound to one Teams app ID makes every MCP tool call fail with `404`) |
-| Client ID | `client_id` from step 2 |
-| Client secret | `client_secret` from step 2 |
+| Client ID | The `client_id` of the setting (section 2) |
+| Client secret | The secret generated in section 2 (not its digest) |
 | Authorization endpoint | `https://example.com/api/v1/oauth/authorize` |
 | Token endpoint | `https://example.com/api/v1/oauth/token` |
 | Refresh endpoint | `https://example.com/api/v1/oauth/token` (the same endpoint) |
@@ -85,7 +96,7 @@ To try the package in one tenant before the listing, register the OAuth client i
 
 ## 5. Test with a user of a second workspace
 
-The client belongs to the operator account; everyone else signs in through it. Before submitting, check that path with a test account that is **not** a member of the operator's workspace:
+The client belongs to the deployment, and every user signs in through it. Before submitting, check that path with a test account that is **not** a member of the operator's workspace:
 
 1. Create the test account and let it create its own workspace, with one context and a memory or two.
 2. In Microsoft 365 Copilot (the tenant where the package is installed), sign in to the connector with the test account. The consent page names the client; after approval, Copilot holds a token for the test account.
@@ -93,7 +104,7 @@ The client belongs to the operator account; everyone else signs in through it. B
 4. Ask Copilot to save a note. Copilot asks first; after approval, the memory appears in the test account's workspace in the web UI.
 5. Leave the connection for longer than an access token lives (one hour) and ask again: the call works, because Microsoft's token store refreshed the token. Each refresh issues a new refresh token (rotation).
 
-If the token exchange or a refresh fails with `invalid_client` although the client ID and secret are right, Microsoft sends the secret the other way than the client is registered for: switch `token_endpoint_auth_method` with `PUT /api/v1/oauth/clients/<client_id>` (section 2). `backend/tests/integration/test_oauth_cross_workspace_client_db.py` pins the token part of steps 2, 3 and 5 on PostgreSQL for both authentication methods: the test account gets a token, a read-only call lists only its own contexts, and the refresh token rotates. It does not save a note or look at the consent page, so step 4 and the consent page check stay manual.
+If the token exchange or a refresh fails with `invalid_client` although the client ID and secret are right, Microsoft sends the secret the other way than the client is configured for: set the other `token_endpoint_auth_method` in the setting and restart (section 2). `backend/tests/integration/test_oauth_deployment_client_flow_db.py` pins steps 2, 3 and 5 on PostgreSQL for users of two workspaces and both authentication methods: the consent page names the client, each user gets their own token, a read-only call lists only that user's contexts, and the refresh token rotates. It does not save a note, so step 4 stays manual.
 
 ## 6. Tools Copilot asks to confirm
 
@@ -125,6 +136,12 @@ Microsoft's validation guidelines for agents ask for the following; whether they
 - `backend/src/mcp_server/tools/_google_profile.py` — the shared prose overrides, `recall` annotations, instructions and reply scrub.
 - `backend/tests/mcp_server/test_microsoft_profile.py` — the alias equals the google view on every path (list, both transports, instructions, replies, `recall`'s learning switch), the annotations Copilot checks, and the no-redirect paths.
 - `backend/tests/api/test_oauth_microsoft_redirect_uri.py` — the exact Teams redirect URI.
+- `backend/src/config/oauth_deployment_clients.py`, `backend/src/auth/deployment_clients.py`, `backend/src/services/oauth_deployment_clients.py` — the `OAUTH_DEPLOYMENT_CLIENTS` setting, the checks of a deployment-defined client against it, and the startup step that writes its system row.
+- `backend/tests/config/test_oauth_deployment_clients_settings.py` — what the setting accepts and refuses; refusals never repeat a value.
+- `backend/tests/auth/test_deployment_client_gate.py` — the secret, exact redirect URIs, method, grant types and scope of a deployment-defined client come from the setting; a stored client never answers for a configured ID.
+- `backend/tests/integration/test_oauth_deployment_client_sync_db.py` — on PostgreSQL: the system row, restarts that write nothing, collisions that stop the start.
+- `backend/tests/integration/test_oauth_deployment_client_flow_db.py` — on PostgreSQL: users of two workspaces authorize the client, call tools as themselves and refresh with rotation, with either client authentication method; exact redirect URIs, wrong secrets, rotation, removal and re-addition in the setting, the device authorization endpoint's refusal, the client's survival of a member's removal, a workspace's deletion and an account's erasure or deletion, disconnecting a grant, and the secret in no log line or response.
+- `backend/tests/api/test_oauth_deployment_client_immutable.py` — the client is in no list and every route that changes OAuth clients refuses it.
 - `backend/tests/integration/test_oauth_cross_workspace_client_db.py` — on PostgreSQL: a client created by one account is authorized by a user of another workspace, whose calls run as that user and whose refresh token rotates, with either client authentication method.
 - `integrations/microsoft-365/` — the app package source, icons, listing drafts and build; `backend/tests/test_m365_package.py` runs the build offline and holds the listing's tool table to the `microsoft` profile.
 

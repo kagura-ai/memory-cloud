@@ -34,3 +34,13 @@ export async function clearOAuthGrantDefaultContext(
 ): Promise<void> {
   return apiClient.delete<void>(defaultContextPath(clientId));
 }
+
+/**
+ * Disconnect one app from the user's account (#3262): the user's tokens for
+ * it are revoked and the grant's setting removed. 404 when there is no grant.
+ */
+export async function disconnectOAuthGrant(clientId: string): Promise<void> {
+  return apiClient.delete<void>(
+    `/api/v1/me/oauth/grants/${encodeURIComponent(clientId)}`,
+  );
+}

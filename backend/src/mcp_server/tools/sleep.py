@@ -1532,6 +1532,12 @@ async def handle_lane_questions(
                 db, user_id, "lane_questions", start_time, 200, context_id, workspace_id
             )
             await db.commit()
+            # The answers are committed: the payload patch runs after the
+            # timed section, as ``rollback_sleep_run``'s, so a slow vector
+            # store or a row a Sleep run holds never turns a recorded answer
+            # into a timeout. Best effort and bounded; the retype re-queued
+            # the rows for embedding, which repairs a patch that did not run.
+            await lane_questions.sync_answer_payloads(db, result)
             extra: dict[str, Any] = {}
             if not confirmed:
                 extra["help"] = _LANE_ANSWERS_UNCONFIRMED_HELP

@@ -33,7 +33,10 @@ it deletes) is bounded by ``lane_picks.LANE_LOCK_TIMEOUT`` and answers
   with the lane and the questions job on and the caller can write there
   (the context's pick lock held, without waiting, and the state read again,
   ``lane_select.pick_gate_reason``; ``not_open`` while the job is off,
-  ``not_private`` / ``not_writable`` otherwise). A yes holds the pick lock
+  ``not_private`` / ``not_writable`` otherwise), and while it is not
+  feed-managed (``sync_managed_guard.assert_context_mutable``, the fence of
+  every ordinary writer: ``not_writable``; the questions of such a context
+  are not listed, delivered or counted either). A yes holds the pick lock
   exclusively (``busy`` while a pass's picks or another yes hold it), so
   two writers never fill the same room; a no holds it shared;
 * no: ledger state ``declined`` and the answer columns (never asked or
@@ -53,9 +56,10 @@ it deletes) is bounded by ``lane_picks.LANE_LOCK_TIMEOUT`` and answers
   ``sleep``), Sleep may evict it over a cap, a privacy exit withdraws it
   and the revert route takes it back with ``include_relayed``.
 
-The vector payloads of the rows a yes retyped are patched after the commit
-(``lane_picks.sync_types_after_commit``); the retype also re-queued them for
-embedding.
+The vector payloads of the rows a yes retyped are patched after the commit,
+by the caller, after its own bounded section (:func:`sync_answer_payloads`,
+best effort); the retype also re-queued them for embedding, which repairs a
+patch that did not run.
 """
 
 from __future__ import annotations
@@ -135,12 +139,13 @@ def _value() -> Any:
 def _job_on(user_id: str) -> Any:
     """The context of the ledger row is the caller's, private to them with no
     live share key (``turn_store.turn_restore_allowed_clause``), with the
-    lane and the questions job on."""
+    lane and the questions job on, and not feed-managed (:func:`_unmanaged`)."""
     from models.auth import Context
     from models.config import ContextSearchConfig
     from services.turn_store import turn_restore_allowed_clause
 
     return and_(
+        _unmanaged(),
         exists().where(
             Context.id == SleepLaneDecision.context_id,
             Context.created_by == user_id,
@@ -153,6 +158,19 @@ def _job_on(user_id: str) -> Any:
         ),
         turn_restore_allowed_clause(SleepLaneDecision.context_id),
     )
+
+
+def _unmanaged() -> Any:
+    """The context of the ledger row is not feed-managed
+    (``sync_managed_guard.mutable_context_clause``): in a ``feed`` or
+    ``stopping`` context every ordinary writer is refused and an answer is
+    ``not_writable`` (:func:`_job_gate`), so its questions are not listed,
+    delivered or counted either. Nothing withdraws them there (Sleep does
+    not run in a managed context): they are listed again if the context
+    goes back to ``manual``, while they have not expired."""
+    from services.sync_managed_guard import mutable_context_clause
+
+    return mutable_context_clause(SleepLaneDecision.context_id)
 
 
 def answerable(user_id: str, now: datetime) -> list[Any]:
@@ -373,8 +391,9 @@ async def claim_deliveries(
 
 async def open_count(db: AsyncSession, *, user_id: str, context_id: UUID) -> int:
     """How many answerable questions about ``user_id``'s memories
-    ``context_id`` holds (``get_context_info``'s ``questions_open``). One
-    count; nothing (and no statement) while the deployment switch is off."""
+    ``context_id`` holds (``get_context_info``'s ``questions_open``), none
+    while it is feed-managed (:func:`_unmanaged`). One count; nothing (and
+    no statement) while the deployment switch is off."""
     from services.sleep_jobs_policy import jobs_enabled
 
     if not jobs_enabled():
@@ -388,6 +407,7 @@ async def open_count(db: AsyncSession, *, user_id: str, context_id: UUID) -> int
             .where(
                 SleepLaneDecision.context_id == context_id,
                 *answerable(user_id, now),
+                _unmanaged(),
             )
         )
         or 0
@@ -418,6 +438,29 @@ class AnswerResult:
         return sum(1 for item in self.items if item["status"] == RECORDED)
 
 
+async def sync_answer_payloads(db: AsyncSession, result: AnswerResult) -> None:
+    """Patch the vector payload ``type`` of the rows :func:`answer` retyped,
+    after its commit, in the same session. Best effort: never raises, and
+    the patch's ``FOR SHARE`` read waits at most ``lane_picks.
+    LANE_LOCK_TIMEOUT`` on a row a Sleep run (or an edit) holds.
+
+    Nothing is lost when it does not run: the retype (``lane_picks.pick``)
+    put the row back in the embedding queue in the answer's own transaction
+    (``embedding_status`` ``pending``, ``lane_picks._requeue_values``), and
+    the embedding sweep's upsert rewrites the whole payload from the row. A
+    read that times out leaves the row queued (``lane_answer_payload_read_
+    failed`` in the log); a failed patch re-queues it (``RequeueEmbedding
+    OnFailure``). This is the fast path only. No yes recorded: no
+    statement."""
+    await lane_picks.sync_types_after_commit(
+        db,
+        result.type_syncs,
+        event_prefix="lane_answer_payload",
+        reason="lane_answer",
+        lock_timeout=lane_picks.LANE_LOCK_TIMEOUT,
+    )
+
+
 class _NotOpenError(Exception):
     """The question is not open any more (or never was the caller's)."""
 
@@ -432,8 +475,12 @@ async def answer(
     via: str,
     client: str | None = None,
 ) -> AnswerResult:
-    """Record the person's answers (see the module docstring), commit, then
-    patch the vector payloads of the rows a yes retyped.
+    """Record the person's answers (see the module docstring) and commit.
+
+    The vector payloads of the rows a yes retyped are not patched here: the
+    caller runs :func:`sync_answer_payloads` with the result after its own
+    bounded section (the MCP tool's timeout), so an answer committed is
+    always reported as recorded, however slow the patch.
 
     ``via``: ``mcp``, ``rest`` or ``web`` (a browser session: a firm yes).
     ``client``: the credential kind the answer came through, recorded as
@@ -476,9 +523,6 @@ async def answer(
                 syncs=result.type_syncs,
             )
     await db.commit()
-    await lane_picks.sync_types_after_commit(
-        db, result.type_syncs, event_prefix="lane_answer_payload", reason="lane_answer"
-    )
     result.items = [
         {"memory_id": str(m), "answer": wanted[m], "status": outcomes[m]} for m in wanted
     ]
@@ -679,7 +723,13 @@ async def _job_gate(db: AsyncSession, *, user_id: str, context_id: UUID, yes: bo
     and a no alike: the context's pick lock held (``busy`` when another
     writer holds it), then the context still the caller's private one with
     the lane and the questions job on (``not_open`` while the job is off)
-    and the caller able to write there (``lane_select.pick_gate_reason``).
+    and the caller able to write there (``lane_select.pick_gate_reason``),
+    then not feed-managed (``sync_managed_guard.assert_context_mutable``,
+    the fence every ordinary writer takes, held shared until the commit so
+    the context cannot become managed meanwhile): ``not_writable`` in a
+    ``feed`` or ``stopping`` context, ``busy`` while its mode is changing.
+    A no writes only the ledger, but it follows the yes: the question is
+    not listed there either (:func:`_unmanaged`).
 
     A yes holds the lock exclusively: two yeses in one context, or a yes and
     a pass's picks (which hold it shared until the run commits), never read
@@ -693,7 +743,18 @@ async def _job_gate(db: AsyncSession, *, user_id: str, context_id: UUID, yes: bo
     reason = await pick_gate_reason(db, user_id=user_id, context_id=context_id, questions=True)
     if reason == REASON_QUESTIONS_OFF:
         raise _NotOpenError
-    return reason
+    if reason:
+        return reason
+    from services import sync_managed_guard
+    from utils.exceptions import ManagedDataLockedError
+
+    try:
+        # A mode change in flight raises ``SyncLockBusyError``, a
+        # ``LockBusyError``: ``busy``.
+        await sync_managed_guard.assert_context_mutable(db, context_id)
+    except ManagedDataLockedError:
+        return NOT_WRITABLE
+    return ""
 
 
 async def _yes_fits(db: AsyncSession, *, user_id: str, context_id: UUID, memory: Any) -> str:

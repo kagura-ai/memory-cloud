@@ -858,12 +858,15 @@ def is_new_client_authorization(
     Used for authorization-code consent (device-flow approvals notify every
     time). Called before the new grant is written. Earlier grants of the pair
     are its ``oauth_tokens`` rows, revoked or not (rows are only deleted with
-    the client or the account, so they remember every past grant), its
+    the client, the account or the user's Disconnect of the app, so they
+    remember every past grant until then; expiry, rotation, ``/revoke``, a
+    password reset or an administrator's revocation keep them), its
     ``oauth_authorization_codes`` rows (consented, not yet exchanged) and its
     ``oauth_device_codes`` rows with ``authorized_at`` set. The consent is new
     when:
 
-    - no earlier grant exists;
+    - no earlier grant exists (none ever, or the user disconnected the app
+      since, #3262);
     - the scope it grants (the client's rule applied to the requested scope)
       includes a scope no earlier grant carried; or
     - the client row changed after the latest earlier grant

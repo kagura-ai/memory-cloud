@@ -222,7 +222,8 @@ async def list_lane_questions(
     agent-bound, delegated or connector key); refused while the workspace is
     over its capacity (the items carry memory text). Questions about the
     caller's own memories only, while the context is private to them with
-    the lane and ``sleep_lane_questions`` on; empty otherwise.
+    the lane and ``sleep_lane_questions`` on and is not feed-managed; empty
+    otherwise.
     """
     await PermissionService(db).check_context_access(
         user["user_id"],
@@ -253,7 +254,10 @@ async def answer_lane_questions(
     never asked again. An answer in a browser session is firm; one sent with
     an API key or an OAuth token is relayed and stays revocable (Sleep may
     take it back over a cap, and ``lane-decisions/revert`` with
-    ``include_relayed`` does).
+    ``include_relayed`` does). In a feed-managed context every answer is
+    ``not_writable``. The answers are reported once committed; the vector
+    payloads are patched after that, best effort (the retype re-queued the
+    memory for embedding).
     """
     await PermissionService(db).check_context_access(
         user["user_id"],
@@ -273,6 +277,10 @@ async def answer_lane_questions(
         via=via,
         client=client,
     )
+    # Committed: the payload patch after it, as the revert route's. Best
+    # effort (never raises, its row-lock wait bounded); the retype re-queued
+    # the rows for embedding, which repairs a patch that did not run.
+    await lane_questions.sync_answer_payloads(db, result)
     return LaneAnswersResponse(
         answered=[LaneAnswerOutcome.model_validate(item) for item in result.items]
     )

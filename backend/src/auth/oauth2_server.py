@@ -62,6 +62,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
+from auth.deployment_clients import deployment_check
 from auth.google_connected_apps import keeps_refresh_token
 from auth.mcp_resource import is_same_mcp_resource, mcp_resource_identifier
 from auth.oauth_scope import client_registered_scope, granted_scope
@@ -213,6 +214,42 @@ def settle_audience(requested: str | None, bound: str | None) -> str | None:
 def _raise_if_no_scope(scope: str) -> None:
     if not scope:
         raise InvalidScopeError(description="This client is registered without a memory scope.")
+
+
+def deployment_scope_cap(client: OAuth2Client, scope: str | None, *, requested: bool) -> str | None:
+    """The scope a deployment-defined client's new token may carry (#3262).
+
+    A deployment client's scope is its settings entry's, so a token issued
+    from a code or a refresh token keeps only the scopes of that grant the
+    entry still lists: narrowing the entry and restarting narrows every token
+    issued afterwards, not only new consents.
+
+    Args:
+        client: The authenticated client.
+        scope: The scope the token would carry: the grant's, or the one the
+            refresh request asked for (already within the grant's).
+        requested: The request named ``scope`` itself.
+
+    Returns:
+        ``None`` for any other client (its token's scope is not changed);
+        otherwise the kept scopes, space-separated, in the grant's order.
+
+    Raises:
+        InvalidScopeError: ``requested`` and no memory scope is left.
+        InvalidGrantError: No memory scope of the grant is left; the user
+            authorizes the client again.
+    """
+    if not deployment_check(client).governed:
+        return None
+    allowed = set(client_registered_scope(client).split())
+    kept = [item for item in dict.fromkeys((scope or "").split()) if item in allowed]
+    if any(item.startswith("memory:") for item in kept):
+        return " ".join(kept)
+    if requested:
+        raise InvalidScopeError(description="The requested scope is not allowed for this client.")
+    raise InvalidGrantError(
+        description="The scope of this grant is not allowed for this client; authorize again."
+    )
 
 
 def check_code_challenge(payload: Any, client: OAuth2Client, required: bool) -> None:
@@ -675,6 +712,10 @@ class _ResourceBoundGrant:
     #: Audience of the token being issued; ``None`` issues it without one.
     token_resource: str | None = None
 
+    #: Scope of the token being issued when it differs from the grant's
+    #: (:func:`deployment_scope_cap`); ``None`` keeps the grant's.
+    token_scope: str | None = None
+
     def save_token(self, token: dict[str, Any]) -> None:
         grant = cast(Any, self)
         save_token(
@@ -771,6 +812,9 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         self.token_resource = settle_audience(
             requested_resource(self.request.payload), code.resource
         )
+        self.token_scope = deployment_scope_cap(
+            cast(OAuth2Client, self.request.client), code.get_scope(), requested=False
+        )
 
     def generate_token(
         self,
@@ -785,6 +829,8 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
             expires_in = self.TOKEN_EXPIRES_IN
         if grant_type is None:
             grant_type = self.GRANT_TYPE
+        if self.token_scope is not None:
+            scope = self.token_scope
         return _generate_token_with_expiry(grant_type, client, expires_in, scope)
 
     def save_authorization_code(self, code: str, request: OAuth2Request) -> OAuth2AuthorizationCode:
@@ -1021,6 +1067,12 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
             requested_resource(self.request.payload), credential.resource
         )
         self.keep_refresh_token = keeps_refresh_token(self.request.client)
+        requested = self.request.payload.scope
+        self.token_scope = deployment_scope_cap(
+            cast(OAuth2Client, self.request.client),
+            requested or credential.get_scope(),
+            requested=bool(requested),
+        )
 
     def issue_token(self, user: Any, refresh_token: OAuth2Token) -> dict[str, Any]:
         """Issue the new token; a kept refresh token is echoed back (#2773).
@@ -1048,6 +1100,8 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
             expires_in = self.TOKEN_EXPIRES_IN
         if grant_type is None:
             grant_type = self.GRANT_TYPE
+        if self.token_scope is not None:
+            scope = self.token_scope
         return _generate_token_with_expiry(grant_type, client, expires_in, scope)
 
     def authenticate_refresh_token(self, refresh_token: str) -> OAuth2Token | None:
