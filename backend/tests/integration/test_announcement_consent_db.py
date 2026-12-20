@@ -44,6 +44,7 @@ from models.announcement_consent import AnnouncementEmailConsent
 from models.auth import User
 from models.erasure import ErasureRequest
 from services import announcement_consent_service as svc
+from services.user_deletion_service import delete_user_rows
 from utils.datetime import utcnow
 from utils.exceptions import NotFoundException
 from utils.hashing import sha256_hex
@@ -575,8 +576,12 @@ async def test_prompt_state_goes_with_the_account(db_session: AsyncSession, enab
     await _close(db_session, old, "no")
     assert await _stamp(db_session, user_id) is not None
 
-    await db_session.execute(text("DELETE FROM users WHERE user_id = :uid"), {"uid": user_id})
+    # The account deletion every erasure path ends in.
+    await delete_user_rows(db_session, user_id)
     await db_session.commit()
+    assert (
+        await db_session.execute(select(func.count()).where(User.user_id == user_id))
+    ).scalar_one() == 0
     db_session.expunge_all()
     assert await _history(db_session, user_id) == []
 
