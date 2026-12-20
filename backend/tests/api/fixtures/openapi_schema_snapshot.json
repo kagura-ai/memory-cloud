@@ -16404,6 +16404,16 @@
           },
           "weekly_api_usage": {
             "$ref": "#/components/schemas/UsageStatus"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

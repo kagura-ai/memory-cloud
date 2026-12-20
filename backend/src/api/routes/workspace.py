@@ -536,6 +536,7 @@ async def get_workspace_usage_current(
 
         # Build response with aggregated data and effective limits (base + addons)
         response = UsageCurrentResponse(
+            workspace_id=str(workspace_id),
             capacity_lock=lock_info,
             plan=PlanLimits(
                 plan_name=workspace.plan_name,

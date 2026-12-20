@@ -279,6 +279,13 @@ class DailyLimitResets(TZAwareBaseModel):
 class UsageCurrentResponse(BaseModel):
     """Current usage vs limits response."""
 
+    # #3260: the answer follows the caller's current workspace, which another
+    # tab or client of the same account can change; a client that keeps
+    # answers per workspace compares this with the workspace it asked for.
+    workspace_id: str | None = Field(
+        default=None,
+        description="The workspace these numbers are for: the caller's current workspace",
+    )
     quota_usage: list[QuotaUsage] = Field(
         default_factory=list,
         description="All plan quota meters, with effective limits including addons",

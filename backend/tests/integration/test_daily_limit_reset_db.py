@@ -1040,6 +1040,9 @@ async def test_usage_shows_the_resets_and_todays_allowance(
 ) -> None:
     counter.set_today(world.ws, BASE - 5)
     body = await _usage(db_session, world, world.member)
+    # The workspace the numbers are for (the caller's current one), so a
+    # client keeping answers per workspace can tell another one's apart.
+    assert body["workspace_id"] == str(world.ws)
     resets = body["daily_limit_resets"]
     assert (resets["resets_left"], resets["resets_total"], resets["amount"]) == (2, 2, AMOUNT)
     assert resets["can_use"] is False and resets["extra_today"] == 0
