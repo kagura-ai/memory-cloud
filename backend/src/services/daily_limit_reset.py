@@ -65,6 +65,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import get_settings
 from models.auth import User, Workspace
+from services.erasure_write_guard import account_ids, refuse_gone_actor
 from services.memory_counts import count_live_memories
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import DailyLimitResetRefusedError
@@ -360,12 +361,17 @@ async def use_daily_limit_reset(
     rolled back, so the first does not stick.
 
     Lock order: the workspace row (the first UPDATE takes it ``FOR NO KEY
-    UPDATE``), then the owner's ``users`` row (``FOR NO KEY UPDATE``), each
-    held to the caller's commit. It is the order ``delete_workspace`` and the
-    invitation accept take; every path that holds a ``users`` row takes
-    workspace rows ``NOWAIT`` (the global lock order of
-    ``tests/integration/test_erasure_lock_order_db.py``), so it never waits
-    on the workspace row this holds. A memory write holds its creator's users
+    UPDATE``), then the owner's and the acting account's ``users`` rows in
+    one statement in ``user_id`` order (``FOR NO KEY UPDATE``), each held to
+    the caller's commit. The acting account's row is the erasure fence of
+    ``services.erasure_write_guard`` for the audit row and the operation
+    history event the caller writes: taken after the live workspace row the
+    use waits on, as ``hold_acting_admin`` places it, and a gone actor is
+    refused (``ActingAdminGoneError``, nothing is spent). It is the order
+    ``delete_workspace`` and the invitation accept take; every path that
+    holds a ``users`` row takes workspace rows ``NOWAIT`` (the global lock
+    order of ``tests/integration/test_erasure_lock_order_db.py``), so it
+    never waits on the workspace row this holds. A memory write holds its creator's users
     row only ``FOR KEY SHARE``, which does not conflict with ``FOR NO KEY
     UPDATE``. An ownership transfer locks the workspace row ``FOR UPDATE``
     first, so it waits for a use in flight (and the use's owner guard refuses
@@ -384,6 +390,7 @@ async def use_daily_limit_reset(
         DailyLimitResetRefusedError: ``not_offered`` / ``window_ended`` /
             ``none_left`` / ``not_at_limit`` / ``over_limit`` /
             ``memory_limit_reached``.
+        ActingAdminGoneError: the acting account is gone (401).
     """
     from services.quota_service import QuotaService
 
@@ -445,6 +452,22 @@ async def use_daily_limit_reset(
             ).scalar_one_or_none()
             if extra is None:
                 raise _Lost("workspace")
+            # The acting account is recorded (audit row, operation history):
+            # its users row and the owner's, in one statement in user_id
+            # order (FOR NO KEY UPDATE, the owner's row is updated next), so
+            # an erasure of either either committed first (a gone actor is
+            # refused) or waits for this commit and rewrites what it wrote.
+            locked = set(
+                (
+                    await db.execute(
+                        select(User.user_id)
+                        .where(User.user_id.in_({owner_user_id} | account_ids(actor_user_id)))
+                        .order_by(User.user_id)
+                        .with_for_update(key_share=True)
+                    )
+                ).scalars()
+            )
+            refuse_gone_actor(actor_user_id, locked)
             resets_used = (
                 await db.execute(
                     update(User)

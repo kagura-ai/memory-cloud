@@ -16,12 +16,14 @@ import asyncio
 import json
 from datetime import datetime, time, timedelta
 from typing import get_type_hints
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
 import pytest_asyncio
 from fastapi import Response
-from sqlalchemy import select
+from sqlalchemy import delete, func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from api.routes.daily_limit_resets import use_daily_limit_reset
@@ -35,7 +37,12 @@ from models.operation_history import OperationHistory
 from services import daily_limit_reset
 from services.quota_service import QuotaService
 from utils.datetime import utcnow
-from utils.exceptions import AuthorizationError, DailyLimitResetRefusedError, QuotaExceededError
+from utils.exceptions import (
+    ActingAdminGoneError,
+    AuthorizationError,
+    DailyLimitResetRefusedError,
+    QuotaExceededError,
+)
 
 from ._admin_helpers import make_user, make_workspace
 
@@ -500,6 +507,116 @@ async def test_a_use_whose_day_ended_before_its_update_is_refused(
     row = await _row(db_session, world.ws)
     assert (await _used(db_session, world.owner), row.daily_limit_reset_extra) == (0, 0)
     assert row.daily_limit_reset_last_used_at is None
+
+
+# --- the acting account and an account erasure ------------------------------------------
+
+
+async def _records(db: AsyncSession, world: World) -> tuple[int, int]:
+    """The use's audit rows and operation history events in the world's workspace."""
+    audits = (
+        await db.execute(
+            select(func.count())
+            .select_from(AuditLog)
+            .where(
+                AuditLog.action == "workspace.daily_limit_reset_used",
+                AuditLog.resource == f"workspace:{world.ws}",
+            )
+        )
+    ).scalar_one()
+    events = (
+        await db.execute(
+            select(func.count())
+            .select_from(OperationHistory)
+            .where(OperationHistory.workspace_id == world.ws)
+        )
+    ).scalar_one()
+    return audits, events
+
+
+async def _remove_account(db: AsyncSession, user_id: str) -> None:
+    """The account's rows gone, as an erasure or a deletion leaves them."""
+    await db.execute(delete(WorkspaceMember).where(WorkspaceMember.user_id == user_id))
+    await db.execute(delete(User).where(User.user_id == user_id))
+
+
+async def test_a_use_by_an_account_gone_since_it_was_authorized_is_refused(
+    db_session, world, counter, resets_on, monkeypatch
+) -> None:
+    """The admin passed the permission check before their account was erased:
+    nothing is spent and no row records their id (401, as every write that
+    records an acting account refuses one that is gone)."""
+    from services.permission_service import PermissionService
+
+    counter.set_today(world.ws, BASE)
+    monkeypatch.setattr(PermissionService, "check_workspace_admin", AsyncMock())
+    await _remove_account(db_session, world.admin)
+    await db_session.commit()
+
+    with pytest.raises(ActingAdminGoneError) as caught:
+        await _use(db_session, world, world.admin)
+    await db_session.rollback()
+
+    assert caught.value.status_code == 401
+    row = await _row(db_session, world.ws)
+    assert (await _used(db_session, world.owner), row.daily_limit_reset_extra) == (0, 0)
+    assert await _records(db_session, world) == (0, 0)
+
+
+async def test_a_use_waits_for_an_erasure_of_the_acting_account_and_is_refused(
+    db_session, world, counter, resets_on, async_engine
+) -> None:
+    """An erasure holds its subject's ``users`` row from its first step. The
+    use, holding the workspace row, waits on the acting admin's row (the
+    erasure takes workspace rows ``NOWAIT``, so it never waits back) and
+    finds the account gone once the erasure commits."""
+    counter.set_today(world.ws, BASE)
+    maker = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
+    pids: dict[str, int] = {}
+
+    async with maker() as erasure:
+        await erasure.execute(select(User.id).where(User.user_id == world.admin).with_for_update())
+
+        async def use():
+            async with maker() as session:
+                pids["use"] = await session.scalar(text("SELECT pg_backend_pid()"))
+                try:
+                    return await _use(session, world, world.admin)
+                except ActingAdminGoneError as e:
+                    await session.rollback()
+                    return e
+
+        task = asyncio.create_task(use())
+
+        async def blocked() -> None:
+            while True:
+                if "use" in pids:
+                    async with maker() as observer:
+                        if await observer.scalar(
+                            text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"),
+                            {"pid": pids["use"]},
+                        ):
+                            return
+                await asyncio.sleep(0.02)
+
+        await asyncio.wait_for(blocked(), 15)
+        # The use holds the workspace row while it waits: the erasure's
+        # NOWAIT lock of it fails (it reschedules), so neither waits on the other.
+        with pytest.raises(DBAPIError):
+            async with erasure.begin_nested():
+                await erasure.execute(
+                    select(Workspace.id)
+                    .where(Workspace.id == world.ws)
+                    .with_for_update(nowait=True)
+                )
+        await _remove_account(erasure, world.admin)
+        await erasure.commit()
+
+    result = await asyncio.wait_for(task, 15)
+    assert isinstance(result, ActingAdminGoneError)
+    row = await _row(db_session, world.ws)
+    assert (await _used(db_session, world.owner), row.daily_limit_reset_extra) == (0, 0)
+    assert await _records(db_session, world) == (0, 0)
 
 
 # --- atomicity -----------------------------------------------------------------------
