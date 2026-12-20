@@ -49,6 +49,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql.elements import ColumnElement
 
+from auth.deployment_clients import deployment_check
 from auth.mcp_scopes import DCR_DEFAULT_SCOPE
 from auth.oauth_scope import client_registered_scope, granted_scope
 from auth.workspace_roles import (
@@ -57,6 +58,7 @@ from auth.workspace_roles import (
     ContextRole,
     WorkspaceRole,
 )
+from config.oauth_deployment_clients import DEPLOYMENT_GRANT_TYPES, DEPLOYMENT_RESPONSE_TYPES
 from db.base import Base
 from db.constraint_names import CONTEXT_MEMBERS_CONTEXT_USER_UNIQUE
 from models.json_types import NullableJSON, NullableJSONB
@@ -1091,6 +1093,10 @@ class OAuth2Client(Base):
         Returns:
             First redirect URI or None
         """
+        gate = deployment_check(self)
+        if gate.governed:
+            # #3262: a deployment client's URIs come from its settings entry.
+            return gate.entry.redirect_uris[0] if gate.entry is not None else None
         if self.redirect_uris and len(self.redirect_uris) > 0:
             return self.redirect_uris[0]
         return None
@@ -1103,12 +1109,18 @@ class OAuth2Client(Base):
         dynamic callback URLs (Issue #207). Exact matching is preserved for
         patterns without ``*``.
 
+        A deployment-defined client (#3262) matches its settings entry's URIs
+        character for character only: no wildcard, no loopback port relaxation.
+
         Args:
             redirect_uri: Redirect URI to validate
 
         Returns:
             True if redirect_uri matches any registered pattern
         """
+        gate = deployment_check(self)
+        if gate.governed:
+            return gate.entry is not None and redirect_uri in gate.entry.redirect_uris
         return any_redirect_uri_matches(self.redirect_uris, redirect_uri)
 
     def has_client_secret(self) -> bool:
@@ -1130,11 +1142,18 @@ class OAuth2Client(Base):
             secret: Client secret to validate
 
         Returns:
-            True if secret matches stored hash
+            True if secret matches stored hash (for a deployment-defined
+            client, #3262: the digest in its settings entry; the row stores
+            none)
         """
         import hashlib
 
         secret_hash = hashlib.sha256(secret.encode()).hexdigest()
+        gate = deployment_check(self)
+        if gate.governed:
+            return gate.entry is not None and secrets.compare_digest(
+                secret_hash, gate.entry.client_secret_sha256
+            )
         return secrets.compare_digest(secret_hash, self.client_secret_hash)
 
     def check_token_endpoint_auth_method(self, method: str) -> bool:
@@ -1146,8 +1165,12 @@ class OAuth2Client(Base):
             method: Authentication method (e.g., "client_secret_post")
 
         Returns:
-            True if method matches registered method
+            True if method matches registered method (for a
+            deployment-defined client, #3262: its settings entry's method)
         """
+        gate = deployment_check(self)
+        if gate.governed:
+            return gate.entry is not None and method == gate.entry.token_endpoint_auth_method
         return method == self.token_endpoint_auth_method
 
     def check_endpoint_auth_method(self, method: str, endpoint: str) -> bool:
@@ -1162,7 +1185,7 @@ class OAuth2Client(Base):
         Returns:
             True if method matches registered method
         """
-        if endpoint == "token":
+        if endpoint == "token" or deployment_check(self).governed:
             return self.check_token_endpoint_auth_method(method)
         # For other endpoints, allow if it matches token endpoint method
         return method == self.token_endpoint_auth_method
@@ -1176,8 +1199,12 @@ class OAuth2Client(Base):
             response_type: Response type (e.g., "code")
 
         Returns:
-            True if response_type is in registered response_types
+            True if response_type is in registered response_types (for a
+            deployment-defined client, #3262: the fixed ``code``)
         """
+        gate = deployment_check(self)
+        if gate.governed:
+            return gate.entry is not None and response_type in DEPLOYMENT_RESPONSE_TYPES
         return response_type in self.response_types
 
     def check_grant_type(self, grant_type: str) -> bool:
@@ -1189,8 +1216,12 @@ class OAuth2Client(Base):
             grant_type: Grant type (e.g., "authorization_code")
 
         Returns:
-            True if grant_type is in registered grant_types
+            True if grant_type is in registered grant_types (for a
+            deployment-defined client, #3262: the fixed code and refresh grants)
         """
+        gate = deployment_check(self)
+        if gate.governed:
+            return gate.entry is not None and grant_type in DEPLOYMENT_GRANT_TYPES
         return grant_type in self.grant_types
 
     def get_allowed_scope(self, scope: str | None) -> str | None:
@@ -1207,9 +1238,25 @@ class OAuth2Client(Base):
 
         Returns:
             The granted scope, or ``None`` when nothing can be granted (Authlib
-            answers ``invalid_scope``).
+            answers ``invalid_scope``). A deployment-defined client (#3262)
+            works from its settings entry's scope.
         """
+        gate = deployment_check(self)
+        if gate.governed:
+            if gate.entry is None:
+                return None
+            return granted_scope(scope, gate.entry.scope) or None
         return granted_scope(scope, client_registered_scope(self)) or None
+
+    def is_public_client(self) -> bool:
+        """Whether the client authenticates by ``client_id`` alone (method ``none``).
+
+        Never for a row the deployment rule governs (#3262): its method comes
+        from the settings and is never ``none``.
+        """
+        if deployment_check(self).governed:
+            return False
+        return self.token_endpoint_auth_method == "none"  # noqa: S105 — not a credential
 
 
 class OAuthGrantSetting(Base):

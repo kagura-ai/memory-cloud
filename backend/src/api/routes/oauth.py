@@ -3826,7 +3826,7 @@ def _authenticate_endpoint_client(
     client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
     if client is None:
         return _invalid_client_response("Client authentication failed.")
-    if client.token_endpoint_auth_method == "none":  # noqa: S105 — not a credential
+    if client.is_public_client():
         if not allow_public:
             return _invalid_client_response(
                 "This endpoint requires a confidential client's credentials."

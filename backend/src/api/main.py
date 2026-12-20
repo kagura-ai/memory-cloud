@@ -158,6 +158,13 @@ async def lifespan(app: FastAPI):
 
     await assert_slot_tables_ready()
 
+    # #3262: write the OAUTH_DEPLOYMENT_CLIENTS clients into oauth_clients as
+    # marked system rows. A client id held by another client refuses to start;
+    # with the setting empty (default) there is no database access.
+    from services.oauth_deployment_clients import sync_deployment_clients_at_startup
+
+    await sync_deployment_clients_at_startup()
+
     # Migrations are managed by Alembic: `alembic upgrade head`
 
     # Initialize auth routes (Issue #13, #31)
