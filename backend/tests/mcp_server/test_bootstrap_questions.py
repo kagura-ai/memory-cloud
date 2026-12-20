@@ -210,22 +210,35 @@ async def test_the_block_comes_after_the_notices(jobs, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_only_what_fits_an_eighth_is_claimed_and_placed(jobs, notices_flag):
-    """At 5,000 characters the eighth is 625: a question with a full 160-character
+    """At 4,000 characters the eighth is 500: a question with a full 160-character
     head does not fit beside the provenance and is skipped, a shorter one after
     it is placed; the lanes keep the rest."""
     set_mcp_notice_eligible(True)
     long = _question("x" * 160)
     short = [_question(f"Likes {i}") for i in range(3)]
     found = [long, *short]
-    text, stubs = await _ask(Stubs(found), args={"max_chars": 5_000})
+    text, stubs = await _ask(Stubs(found), args={"max_chars": 4_000})
     reply = json.loads(text)
     block = reply.get("questions")
     claimed = stubs.claim.await_args.kwargs["decision_ids"]
-    assert block is not None and json_chars({"questions": block}) <= 5_000 // 8
+    assert block is not None and json_chars({"questions": block}) <= 4_000 // 8
     assert long.decision_id not in claimed and claimed[0] == short[0].decision_id
     assert [i["memory_id"] for i in block["items"]] == [
         str(q.memory_id) for q in found if q.decision_id in claimed
     ]
+    assert reply["status"] == "success" and "components" in reply
+
+
+@pytest.mark.asyncio
+async def test_one_full_question_fits_the_session_start_budget(jobs, notices_flag):
+    """The plugin's session start asks for 5,000 characters: one question with
+    a full 160-character head fits its eighth, and the lanes still answer."""
+    set_mcp_notice_eligible(True)
+    found = [_question("x" * 160), _question("y" * 160)]
+    text, stubs = await _ask(Stubs(found), args={"max_chars": 5_000})
+    reply = json.loads(text)
+    assert [i["memory_id"] for i in reply["questions"]["items"]] == [str(found[0].memory_id)]
+    assert json_chars({"questions": reply["questions"]}) <= 5_000 // 8
     assert reply["status"] == "success" and "components" in reply
 
 
