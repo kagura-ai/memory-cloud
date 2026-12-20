@@ -26,8 +26,14 @@ async def build_workspace_quota_usage(
     user_id: str,
     usage: CurrentUsage,
     plan: PlanLimits,
+    *,
+    daily_reset_extra: int = 0,
 ) -> list[QuotaUsage]:
     """Return aggregate counts only, scoped to the already-authenticated workspace.
+
+    ``daily_reset_extra`` is the part of ``plan.memories_per_day`` that daily
+    limit resets used today added (#3260): it is not an add-on, so the meter's
+    ``bonus`` leaves it out.
 
     Pending invitations occupy member slots at invite time. Regular resource
     tokens use the mint gate's canonical population, excluding connector tokens.
@@ -106,7 +112,7 @@ async def build_workspace_quota_usage(
             id="memories_daily",
             used=usage.memories_created_today,
             limit=plan.memories_per_day,
-            bonus=max(0, plan.memories_per_day - tier.memories_per_day),
+            bonus=max(0, plan.memories_per_day - daily_reset_extra - tier.memories_per_day),
             period="day",
         ),
         QuotaUsage(

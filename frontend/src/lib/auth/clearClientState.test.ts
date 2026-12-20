@@ -16,6 +16,14 @@ import {
   hasApplicationReturn,
   rememberApplicationReturn,
 } from "@/lib/navigation/applicationReturn";
+import type { UsageCurrentResponse } from "@/lib/api/usage";
+
+const mockGetUsage = vi.fn();
+vi.mock("@/lib/api/workspaces", () => ({
+  getWorkspaceUsageCurrent: (...a: unknown[]) => mockGetUsage(...a),
+}));
+
+import { loadUsageCurrent, usageCurrentFor } from "@/lib/usageCurrentStore";
 
 beforeEach(() => {
   localStorage.clear();
@@ -36,6 +44,30 @@ describe("clearIdentityScopedClientState", () => {
     expect(takeSelectionPrompt("alice")).toBe(true);
     expect(sessionStorage.getItem("unrelated")).toBe("kept");
     sessionStorage.clear();
+  });
+
+  it("forgets the shared workspace usage answer and a read still in flight (#3260)", async () => {
+    // Another member of the same workspace signing in next in this tab must
+    // not see the previous account's answer (it carries account figures).
+    mockGetUsage.mockResolvedValueOnce({
+      workspace_id: "ws-1",
+      usage: { memory_count: 1 },
+    } as unknown as UsageCurrentResponse);
+    await loadUsageCurrent("ws-1");
+    let finish!: (v: UsageCurrentResponse) => void;
+    mockGetUsage.mockReturnValueOnce(
+      new Promise<UsageCurrentResponse>((r) => {
+        finish = r;
+      }),
+    );
+    const read = loadUsageCurrent("ws-1", { force: true });
+
+    clearIdentityScopedClientState();
+    expect(usageCurrentFor("ws-1")).toBeNull();
+
+    finish({ workspace_id: "ws-1", usage: { memory_count: 2 } } as unknown as UsageCurrentResponse);
+    await read;
+    expect(usageCurrentFor("ws-1")).toBeNull();
   });
 
   it("drops the workspace preselect", () => {

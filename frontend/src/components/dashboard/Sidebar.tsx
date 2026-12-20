@@ -57,6 +57,9 @@ import { LogOut, UserCircle, Menu, ChevronDown, AlertTriangle, Info, ExternalLin
 import { WorkspaceSwitcher } from "@/components/workspaces/WorkspaceSwitcher";
 import { InviteFriendCard } from "@/components/beta-invites/InviteFriendCard";
 import { BetaInviteDialog } from "@/components/beta-invites/BetaInviteDialog";
+import { useDailyLimitResets } from "@/hooks/useDailyLimitResets";
+import { DailyLimitResetSidebarCard } from "./DailyLimitResetSidebarCard";
+import { useDailyLimitResetAction } from "./DailyLimitResetDialog";
 
 const mobileQuery = "(max-width: 767px)";
 function watchViewport(notify: () => void) {
@@ -203,6 +206,16 @@ export function Sidebar() {
   const openInviteDialog = () => {
     setInviteDialogOpen(true);
     // The mobile drawer (z-[70]) would sit on top of the dialog (z-50).
+    setIsOpen(false);
+  };
+
+  // #3260: daily limit resets. Reads the usage answer the capacity banner
+  // already asks for (no request of its own); renders nothing without resets.
+  // The dialog lives outside the drawer, like the invite dialog.
+  const dailyResets = useDailyLimitResets();
+  const dailyResetAction = useDailyLimitResetAction(dailyResets.resets, dailyResets.refresh);
+  const openDailyResetDialog = () => {
+    dailyResetAction.requestUse();
     setIsOpen(false);
   };
 
@@ -634,6 +647,15 @@ export function Sidebar() {
         })}
       </nav>
 
+      {/* Daily limit resets (#3260) — renders nothing until the usage is known */}
+      <DailyLimitResetSidebarCard
+        resets={dailyResets.resets}
+        atMemoryLimit={dailyResets.atMemoryLimit}
+        canManage={dailyResetAction.canManage}
+        busy={dailyResetAction.busy}
+        onUse={openDailyResetDialog}
+      />
+
       {/* Invite a friend (#1582) — renders nothing until the summary is known */}
       {betaInvitesEnabled && (
         <InviteFriendCard
@@ -960,6 +982,8 @@ export function Sidebar() {
           {sidebarContent}
         </aside>
       )}
+
+      {dailyResetAction.dialog}
 
       {betaInvitesEnabled && (
         <BetaInviteDialog

@@ -2620,7 +2620,38 @@
     "quotaNoPercentage": "利用率の対象外",
     "quotaBonus": "追加枠 +{amount}",
     "includesInvitations": "期限内の招待も枠に含みます。",
-    "perKeyHelp": "キーごとに適用される上限です。"
+    "perKeyHelp": "キーごとに適用される上限です。",
+    "dailyLimitResets": {
+      "title": "1 日の上限のリセット",
+      "left": "残り {left} 回 / {total} 回",
+      "expires": "{date} まで使えます",
+      "description": "リセットすると、今日の 1 日の作成上限が {amount} 件増えます。プランのメモリー総数の上限は変わりません。",
+      "extraToday": "今日使ったリセットで {amount} 件増えています。",
+      "useButton": "リセットを使う",
+      "adminOnly": "リセットを使えるのはワークスペースのオーナーと管理者だけです。",
+      "noneLeft": "リセットは残っていません。",
+      "notAtLimit": "今日の作成数が 1 日の上限に達すると、リセットを使えます。",
+      "memoryLimitReached": "ワークスペースのメモリー数が全体の上限に達しているため、リセットしても作成できません。先にメモリーを削除してください。",
+      "confirmTitle": "1 日の上限をリセットしますか？",
+      "confirmDescription": "今日の 1 日の上限が {amount} 件増えます。{left, plural, =0 {リセットは残りません。} other {リセットは残り # 回になります。}}",
+      "confirmAction": "リセットを使う",
+      "usedTitle": "リセットを使いました",
+      "usedDescription": "今日の 1 日の上限は {limit} 件になりました(+{amount})。{left, plural, =0 {リセットは残っていません。} other {リセットは残り # 回です。}}",
+      "failedTitle": "リセットは使われませんでした",
+      "failed": "リセットを使えませんでした。しばらくしてからもう一度お試しください。",
+      "refusedNotOffered": "このワークスペースには 1 日の上限のリセットがありません。",
+      "refusedWindowEnded": "ワークスペースのオーナーが 1 日の上限のリセットを使える期間は終わりました。",
+      "refusedNoneLeft": "ワークスペースのオーナーは 1 日の上限のリセットをすべて使いました。",
+      "refusedNotAtLimit": "今日の作成数はまだ 1 日の上限に達していません。",
+      "refusedOverLimit": "今日の作成数が 1 日の上限をリセット 1 回分より多く超えているため、今日はリセットしても作成できません。",
+      "refusedMemoryLimit": "ワークスペースのメモリー数が全体の上限に達しているため、リセットしても作成できません。先にメモリーを削除してください。",
+      "timeLeft": "あと {hours, plural, =0 {} other {# 時間 }}{minutes} 分で通常の上限に戻ります。",
+      "sharedNote": "リセットはワークスペースのオーナーのアカウントのもので、オーナーのすべてのワークスペースで回数を共有します。",
+      "sidebarLeft": "残り {left} 回({date} まで)",
+      "sidebarLeftShort": "残り {left} 回",
+      "sidebarAtLimit": "今日の 1 日の上限に達しました。リセット 1 回で {amount} 件増やせます。",
+      "sidebarUse": "使う"
+    }
   },
   "memoryOverview": {
     "failedToLoad": "メモリー概要の読み込みに失敗しました",
@@ -6003,7 +6034,8 @@
       "member": "メンバー",
       "credential": "認証情報",
       "integration": "連携設定",
-      "sleep": "Sleep"
+      "sleep": "Sleep",
+      "workspace": "ワークスペース"
     },
     "outcomes": {
       "success": "成功",
@@ -6051,8 +6083,12 @@
         "completed": "Sleep が完了",
         "failed": "Sleep が失敗",
         "undo": "Sleep の変更を取り消し"
+      },
+      "workspace": {
+        "daily_limit_reset": "1 日の上限のリセットを使用"
       }
     },
+    "resetAmount": "その日の作成 +{count} 件",
     "fields": {
       "content": "本文",
       "summary": "要約",

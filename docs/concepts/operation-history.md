@@ -38,6 +38,7 @@ logs remain independent and active on every tier.
 | Credentials | Member API-key issue/rotation/revocation; workspace/public-context keys revoked, deleted or regenerated from personal key settings; member OAuth-client rotation/removal; workspace OAuth clients from personal settings (create, edit with the changed field names, secret regeneration as revoke + issue, delete); resource management grants (issue, revocation); resource-token issue/revocation, including automatic context-change revocation; share-key and observation-credential issue/rotation/revocation; connector KMC key rotation |
 | Integrations | Connector provisioning, runtime/settings changes, credential refresh and deletion; public MCP endpoint publication, edits and unpublication |
 | Sleep | Completion/failure with processed-memory count; undo/rollback summaries linked to the existing report |
+| Workspace | A daily creation limit reset used ([#3260](https://github.com/kagura-ai/memory-cloud/issues/3260)): the person, the time and, as the count, the creations it added to the day. The same use also writes an audit row on every plan |
 
 Sleep records a summary rather than one history row per maintenance revision.
 The existing SleepAction log powers undo; the Sleep report provides the

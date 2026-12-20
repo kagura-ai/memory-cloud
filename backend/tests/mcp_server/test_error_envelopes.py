@@ -245,6 +245,86 @@ class TestRememberQuotaExceededEnvelope:
         assert payload["message"].startswith("Workspace ")
         assert log_usage.await_args.args[4] == 429
 
+    @pytest.mark.asyncio
+    async def test_daily_refusal_names_the_daily_limit_resets_left(self):
+        """#3260: while the workspace has daily limit resets the refusal gains
+        ``resets_left`` and ``reset_hint``; message, error and help stay."""
+        from utils.exceptions import QuotaExceededError
+
+        message = (
+            "Daily memory-creation quota exceeded. Limit: 50/day (free plan), "
+            "created today: 50, requested: 1. Resets at 2026-09-19T00:00:00Z."
+        )
+        hint = (
+            "2 daily limit reset(s) left: a workspace owner or admin, signed in to the web "
+            "app, can use one on the Usage tab of the dashboard "
+            "(POST /api/v1/workspaces/w/daily-limit-resets in that session)."
+        )
+        exc = QuotaExceededError(
+            message,
+            quota_type="memories_per_day",
+            limit=50,
+            used_today=50,
+            requested=1,
+            resets_at="2026-09-19T00:00:00Z",
+            resets_left=2,
+            reset_hint=hint,
+        )
+
+        payload, _db, log_usage = await self._remember_raising(exc)
+
+        assert payload["error"] == "quota_exceeded"
+        assert payload["message"] == message
+        assert (payload["resets_left"], payload["reset_hint"]) == (2, hint)
+        assert log_usage.await_args.args[4] == 429
+
+    @pytest.mark.asyncio
+    async def test_a_batch_refused_below_the_limit_is_not_told_to_use_a_reset(self, monkeypatch):
+        """#3260: 40 of 50 created, an atomic batch of 20 is refused below the
+        allowance, where the use route answers not_at_limit: the envelope's
+        hint says when a reset becomes usable, not how to use one now."""
+        from datetime import datetime, timedelta
+        from types import SimpleNamespace
+        from uuid import uuid4
+
+        from config.settings import get_settings
+        from services import daily_limit_reset
+        from utils.exceptions import QuotaExceededError
+
+        settings = get_settings()
+        monkeypatch.setattr(settings, "daily_limit_reset_count", 3)
+        monkeypatch.setattr(settings, "daily_limit_reset_amount", 20)
+        monkeypatch.setattr(settings, "daily_limit_reset_days", 7)
+        monkeypatch.setattr(settings, "daily_limit_reset_plans", "free")
+        now = datetime(2026, 9, 18, 12, 0, 0)
+        workspace = SimpleNamespace(
+            id=uuid4(),
+            owner_user_id="owner-1",
+            plan_name="free",
+            effective_memories_per_day=50,
+            daily_limit_reset_extra=0,
+            daily_limit_reset_last_used_at=None,
+        )
+        # The owner's row (registered a day ago, no reset used yet).
+        owner_db = MagicMock()
+        owner_db.execute = AsyncMock(
+            return_value=MagicMock(one_or_none=MagicMock(return_value=(now - timedelta(days=1), 0)))
+        )
+        exc = QuotaExceededError(
+            "Daily memory-creation quota exceeded.",
+            quota_type="memories_per_day",
+            limit=50,
+            used_today=40,
+            requested=20,
+            **await daily_limit_reset.refusal_details(owner_db, workspace, now, used_today=40),  # type: ignore[arg-type]
+        )
+
+        payload, _db, _log_usage = await self._remember_raising(exc)
+
+        assert payload["resets_left"] == 3
+        assert "/daily-limit-resets" not in payload["reset_hint"]
+        assert "10 creation(s) remain today" in payload["reset_hint"]
+
 
 class TestDispatchResponseModelErrorsStayLoud:
     @pytest.mark.asyncio

@@ -925,6 +925,53 @@ class McpNoticeDailyLimitError(MemoryCloudException):
         )
 
 
+class DailyLimitResetRefusedError(MemoryCloudException):
+    """A daily creation limit reset cannot be used now (409 ``RESET-001``, #3260).
+
+    ``details.reason``: ``not_offered`` (no resets for this workspace: the
+    deployment does not offer them, or not on its plan), ``window_ended`` (the
+    days after the workspace owner's account was created during which they
+    can be used are over), ``none_left`` (the owner has used all of them,
+    across every workspace they own or have owned), ``not_at_limit`` (today's count
+    has not reached today's allowance, so a reset would add nothing yet) or
+    ``over_limit`` (today's count is more than one amount above today's
+    allowance, so a reset would add nothing usable today) or
+    ``memory_limit_reached`` (the workspace is at its total memory limit,
+    which refuses every write first).
+    """
+
+    log_level = "info"
+
+    _MESSAGES: ClassVar[dict[str, str]] = {
+        "not_offered": "This workspace has no daily limit resets.",
+        "window_ended": (
+            "The period in which the workspace owner could use daily limit resets has ended."
+        ),
+        "none_left": "The workspace owner has used all of their daily limit resets.",
+        "not_at_limit": (
+            "Today's creations have not reached the daily limit yet. "
+            "A reset can be used once the limit is reached."
+        ),
+        "over_limit": (
+            "Today's creations are more than one reset above the daily limit, "
+            "so a reset would not help today."
+        ),
+        "memory_limit_reached": (
+            "The workspace is at its total memory limit, so a reset would not help. "
+            "Delete memories first."
+        ),
+    }
+
+    def __init__(self, reason: str, **details: Any) -> None:
+        super().__init__(
+            self._MESSAGES[reason],
+            status_code=409,
+            error_code="RESET-001",
+            reason=reason,
+            **details,
+        )
+
+
 # Workspace Slot Bonus Errors (Issue #676 — admin slot bonus UI)
 
 

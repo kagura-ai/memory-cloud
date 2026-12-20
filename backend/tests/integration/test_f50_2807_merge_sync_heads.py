@@ -10,12 +10,11 @@ from sqlalchemy import insert, inspect, select, text
 from sqlalchemy.orm import Session
 
 from alembic import command
-from models.auth import User
 from models.public_usage_budget import PublicUsageBudget
 from models.resource import Resource, ResourceEvent
 from models.sync_feed import SyncChunk, SyncFeed, SyncIndexOutbox, SyncRecord, SyncRun
 from models.sync_installation import SyncInstallation, SyncService
-from tests.integration._legacy_context import insert_context, insert_workspace
+from tests.integration._legacy_context import insert_context, insert_user, insert_workspace
 from tests.integration.test_alembic_migrations import (
     _alembic_at_test_db,
     _get_alembic_config,
@@ -50,7 +49,7 @@ def _seed_common(engine):
         now=utcnow(),
     )
     with Session(engine) as db, db.begin():
-        db.add(User(user_id=ids.uid, email=ids.uid + "@example.test"))
+        insert_user(db, user_id=ids.uid, email=ids.uid + "@example.test")
         db.flush()
         insert_workspace(db, id=ids.wid, name="Preserved workspace", owner_user_id=ids.uid)
         db.add(
@@ -162,7 +161,7 @@ def _seed_budget(engine, ids):
 def _assert_preserved(engine, ids, *, sync, budget):
     with Session(engine) as db:
         assert (
-            db.scalar(select(User).where(User.user_id == ids.uid)).email
+            db.scalar(text("SELECT email FROM users WHERE user_id = :id"), {"id": ids.uid})
             == ids.uid + "@example.test"
         )
         assert (

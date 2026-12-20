@@ -139,6 +139,8 @@ OPERATIONS = frozenset(
         "sleep.completed",
         "sleep.failed",
         "sleep.undo",
+        # #3260: a daily creation limit reset was used (count = the amount).
+        "workspace.daily_limit_reset",
     }
 )
 SAFE_FIELDS = frozenset(

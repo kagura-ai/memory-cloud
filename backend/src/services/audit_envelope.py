@@ -513,6 +513,11 @@ def _per_action() -> dict[str, dict[str, Kind]]:
             "bytes_released": "int",
             "aborted": "bool",
         },
+        "workspace.daily_limit_reset_used": {
+            **_WORKSPACE_ACTION,
+            "amount": "int",
+            "resets_left": "int",
+        },
         "context.store_turns_enabled": dict(_TURN),
         "context.store_turns_disabled": dict(_TURN),
         "context.turn_retention_changed": dict(_TURN),
