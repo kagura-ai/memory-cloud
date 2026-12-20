@@ -10,8 +10,9 @@
   verified, not ``@local``, with no active erasure request; nobody while the
   feature is off; keyset-paged; each recipient carries working opt-out links;
 - the rows go with the user (FK CASCADE);
-- #3264, the one-time prompt: "yes" / "no" append one ``prompt`` row (only on
-  change), closing without an answer appends none; every outcome stamps
+- #3264, the one-time prompt: "yes" / "no" append one ``prompt`` row while the
+  account has none (a later prompt answer, from another tab or after an answer
+  in settings, writes nothing), closing without an answer appends none; every outcome stamps
   ``users.announcement_prompt_seen_at`` once (the first close keeps its
   time) and takes the offer off ``/auth/me``; any consent row means no
   prompt; parallel answers append one row; a closed prompt never makes a
@@ -462,32 +463,38 @@ async def test_the_first_close_keeps_its_time(db_session: AsyncSession, make_use
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_prompt_answers_append_only_on_change(db_session: AsyncSession, make_users) -> None:
+async def test_the_prompt_records_only_a_first_answer(db_session: AsyncSession, make_users) -> None:
     user = await make_users()
 
     assert (await _close(db_session, user, "yes")).recorded is True
     assert (await _close(db_session, user, "yes")).recorded is False
-    changed = await _close(db_session, user, "no")
+    # A second tab that still shows the prompt changes nothing.
+    other_tab = await _close(db_session, user, "no")
 
-    assert changed.recorded is True and changed.state is not None
-    assert changed.state.value is False
-    assert await _history(db_session, user.user_id) == [
-        (True, "prompt", V),
-        (False, "prompt", V),
-    ]
+    assert other_tab.recorded is False and other_tab.state is not None
+    assert other_tab.state.value is True
+    assert await _history(db_session, user.user_id) == [(True, "prompt", V)]
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    ("setting", "prompt_answer"), [(True, "no"), (True, "yes"), (False, "yes")]
+)
 async def test_a_settings_answer_first_means_no_prompt_and_no_new_row(
-    db_session: AsyncSession, make_users, enabled
+    db_session: AsyncSession, make_users, enabled, setting, prompt_answer
 ) -> None:
     user = await make_users()
-    await _set(db_session, user, True)
+    await _set(db_session, user, setting)
 
     assert await _prompt_flag(db_session, user.user_id) is None
-    # A stale tab answering the same afterwards writes nothing.
-    assert (await _close(db_session, user, "yes")).recorded is False
-    assert await _history(db_session, user.user_id) == [(True, "settings", V)]
+    # A prompt still on screen (loaded before the settings change) answering
+    # afterwards writes nothing and reports the settings answer.
+    late = await _close(db_session, user, prompt_answer)
+
+    assert late.recorded is False and late.state is not None
+    assert late.state.value is setting and late.state.source == "settings"
+    assert [row[:2] for row in await _history(db_session, user.user_id)] == [(setting, "settings")]
+    assert await _stamp(db_session, user.user_id) is not None
 
 
 @pytest.mark.asyncio(loop_scope="session")

@@ -2568,7 +2568,7 @@ Session cookie only. Records a new answer with source `settings`; an unchanged a
 
 ### POST /api/v1/me/announcement-emails/prompt
 
-Issue #3264. Session cookie only. How the one-time prompt was closed. `yes` and `no` record an answer with source `prompt` (an answer equal to the current one writes nothing); a `no` names `wording_version` when it is the current one, and stores none otherwise. `dismissed` (closed without choosing) records no answer. Every outcome marks the prompt as seen for the account (`users.announcement_prompt_seen_at`, set once), so `/auth/me` reports `announcement_prompt_version: null` from then on.
+Issue #3264. Session cookie only. How the one-time prompt was closed. `yes` and `no` record an answer with source `prompt` while the account has none (when it already answered elsewhere, e.g. in account settings or another tab, nothing is written and the response reports that answer with `recorded: false`); a `no` names `wording_version` when it is the current one, and stores none otherwise. `dismissed` (closed without choosing) records no answer. Every outcome marks the prompt as seen for the account (`users.announcement_prompt_seen_at`, set once), so `/auth/me` reports `announcement_prompt_version: null` from then on.
 
 **Request:** `{"answer": "yes" | "no" | "dismissed", "wording_version": "2026-11"}` (`wording_version` is the `announcement_prompt_version` from `/auth/me`; needed for `yes`)
 

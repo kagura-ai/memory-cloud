@@ -16,10 +16,11 @@ explicit, recorded answer:
   account with no consent row that has not closed the prompt yet is asked once
   (:func:`announcement_prompt_version`, read by ``/auth/me``). Its answer is
   recorded with :func:`record_prompt_outcome`: "yes" and "no" append a row
-  with source ``prompt``; closing it without an answer appends nothing. Every
-  outcome sets ``users.announcement_prompt_seen_at``, so the prompt is not
-  shown again on any device. Nothing is ever recorded for an account that did
-  not answer.
+  with source ``prompt`` while the account has none (a prompt still on screen
+  after an answer elsewhere changes nothing); closing it without an answer
+  appends nothing. Every outcome sets ``users.announcement_prompt_seen_at``,
+  so the prompt is not shown again on any device. Nothing is ever recorded
+  for an account that did not answer.
 - The wording version is a code constant, bumped in the same change as the
   consent copy in the message catalogs.
 
@@ -220,6 +221,29 @@ class ConsentRecordResult:
     recorded: bool
 
 
+async def _append(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    value: bool,
+    source: AnnouncementConsentSource,
+    wording_version: str | None,
+) -> ConsentState:
+    """Append one row and return it as the newest answer. Flushes."""
+    row = new_consent_row(
+        user_id=user_id, value=value, source=source, wording_version=wording_version
+    )
+    session.add(row)
+    await session.flush()
+    await session.refresh(row, attribute_names=["recorded_at"])
+    return ConsentState(
+        value=row.value,
+        source=row.source,
+        wording_version=row.wording_version,
+        recorded_at=row.recorded_at,
+    )
+
+
 async def _append_if_changed(
     session: AsyncSession,
     *,
@@ -227,15 +251,12 @@ async def _append_if_changed(
     value: bool,
     source: AnnouncementConsentSource,
     wording_version: str | None,
-    keep_version_when_off: bool = False,
 ) -> ConsentRecordResult:
     """Append a row unless the newest one already says the same.
 
     "The same": the same value and, for a "yes", the same wording version (a
-    "yes" to newer copy is recorded again). A "no" stores no wording version
-    unless ``keep_version_when_off`` (an answer to a question that showed the
-    copy, like the sign-up checkbox). The caller holds the users-row lock.
-    Flushes; never commits.
+    "yes" to newer copy is recorded again). A "no" stores no wording version.
+    The caller holds the users-row lock. Flushes; never commits.
     """
     current = await current_announcement_consent(session, user_id)
     unchanged = current is not None and current.value == value
@@ -244,24 +265,14 @@ async def _append_if_changed(
     if unchanged and current is not None:
         return ConsentRecordResult(state=current, recorded=False)
 
-    row = new_consent_row(
+    state = await _append(
+        session,
         user_id=user_id,
         value=value,
         source=source,
-        wording_version=wording_version if value or keep_version_when_off else None,
+        wording_version=wording_version if value else None,
     )
-    session.add(row)
-    await session.flush()
-    await session.refresh(row, attribute_names=["recorded_at"])
-    return ConsentRecordResult(
-        state=ConsentState(
-            value=row.value,
-            source=row.source,
-            wording_version=row.wording_version,
-            recorded_at=row.recorded_at,
-        ),
-        recorded=True,
-    )
+    return ConsentRecordResult(state=state, recorded=True)
 
 
 async def record_announcement_consent(
@@ -305,7 +316,9 @@ async def announcement_prompt_version(session: AsyncSession, user: User) -> str 
     prompt (``announcement_prompt_seen_at`` is NULL) and it has no consent row
     at all (an answer from sign-up, settings or the link means it was asked).
     No statement runs while the feature is off or once the prompt was closed;
-    otherwise one ``EXISTS`` on the ``(user_id, id)`` index.
+    otherwise one ``EXISTS`` on the ``(user_id, id)`` index. That includes an
+    account that answered elsewhere and never saw the prompt: the stamp
+    records only the prompt, so such an account keeps paying this lookup.
     """
     version = current_consent_wording_version()
     if version is None or user.announcement_prompt_seen_at is not None:
@@ -339,8 +352,10 @@ async def record_prompt_outcome(
 ) -> PromptOutcome:
     """Record how the one-time prompt was closed. Flushes; the caller commits.
 
-    ``yes`` / ``no`` append a row with source ``prompt`` unless the newest row
-    already says the same (as :func:`record_announcement_consent`); a "no"
+    ``yes`` / ``no`` append a row with source ``prompt`` only while the account
+    has no consent row: the prompt is for an account that never answered, so a
+    prompt still on screen after an answer from sign-up, settings, the link or
+    another tab's prompt records nothing and reports that answer. A "no"
     keeps ``wording_version`` (the copy the prompt showed; ``None`` when the
     caller could not confirm it was the current copy). ``dismissed`` writes no
     consent row. Every outcome sets ``users.announcement_prompt_seen_at`` if it
@@ -365,20 +380,18 @@ async def record_prompt_outcome(
     if locked is None:
         raise NotFoundException("User", user_id)
 
-    if answer == "dismissed":
-        outcome = PromptOutcome(
-            state=await current_announcement_consent(session, user_id), recorded=False
-        )
+    current = await current_announcement_consent(session, user_id)
+    if answer == "dismissed" or current is not None:
+        outcome = PromptOutcome(state=current, recorded=False)
     else:
-        result = await _append_if_changed(
+        state = await _append(
             session,
             user_id=user_id,
             value=answer == "yes",
             source="prompt",
             wording_version=wording_version,
-            keep_version_when_off=True,
         )
-        outcome = PromptOutcome(state=result.state, recorded=result.recorded)
+        outcome = PromptOutcome(state=state, recorded=True)
 
     await session.execute(
         update(User)
