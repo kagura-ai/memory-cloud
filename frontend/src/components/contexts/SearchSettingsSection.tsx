@@ -147,7 +147,8 @@ const LANE_CAPS = {
 } as const;
 type LaneCapField = keyof typeof LANE_CAPS;
 
-/** #3245: a staged cap the server would refuse (null clears it, so it is valid). */
+/** #3245: a staged cap the server would refuse (null clears it, so it is
+ * valid; NaN is text the input could not parse). */
 function capOutOfRange(field: LaneCapField, value: number | null | undefined) {
   if (value === undefined || value === null) return false;
   const { min, max } = LANE_CAPS[field];
@@ -233,8 +234,9 @@ export function SearchSettingsSection({
     const edited = editedConfig[key];
     if (edited === undefined) return false;
     const stored = config[key];
+    // A staged NaN (#3245: a cap the input could not parse) differs.
     return typeof edited === "number" && typeof stored === "number"
-      ? Math.abs(edited - stored) > 1e-6
+      ? !(Math.abs(edited - stored) <= 1e-6)
       : edited !== stored;
   };
   const dirtyFields: StagedField[] = STAGED_FIELDS.filter((key) =>
@@ -558,11 +560,21 @@ export function SearchSettingsSection({
       ? (editedConfig[key] ?? null)
       : (config?.[key] ?? null);
 
-  const handleCapChange = (key: LaneCapField, raw: string) => {
-    const trimmed = raw.trim();
+  // Text a number input cannot parse ("20,000", "10k", "5e") reads as an
+  // empty value with `validity.badInput` set: it is staged as NaN (invalid,
+  // so Save waits), not as an emptied field, which clears the cap. Read on
+  // `input` too: React's onChange skips an event whose value stays "" (such
+  // text typed into an empty field, or the field emptied after it).
+  const handleCapInput = (key: LaneCapField, input: HTMLInputElement) => {
+    const trimmed = input.value.trim();
     setEditedConfig({
       ...editedConfig,
-      [key]: trimmed === "" ? null : Number(trimmed),
+      [key]:
+        input.validity?.badInput === true
+          ? Number.NaN
+          : trimmed === ""
+            ? null
+            : Number(trimmed),
     });
   };
 
@@ -790,7 +802,8 @@ export function SearchSettingsSection({
           max={LANE_CAPS[key].max}
           value={value === null || Number.isNaN(value) ? "" : value}
           placeholder={placeholder}
-          onChange={(e) => handleCapChange(key, e.target.value)}
+          onChange={(e) => handleCapInput(key, e.currentTarget)}
+          onInput={(e) => handleCapInput(key, e.currentTarget)}
           disabled={saving}
           aria-invalid={invalid || undefined}
           aria-describedby={invalid ? `${helpId} ${errorId}` : helpId}

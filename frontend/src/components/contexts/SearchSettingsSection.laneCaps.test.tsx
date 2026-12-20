@@ -258,6 +258,51 @@ describe("user facts lane caps", () => {
     expect(mockUpdateConfig).not.toHaveBeenCalled();
   });
 
+  // Text a number input cannot parse ("20,000", "10k", "5e", "-") reads as
+  // an empty value with `validity.badInput` set. jsdom keeps most such text
+  // as the value and never sets the flag, so both are stubbed as a browser
+  // reports them.
+  function typeInto(input: HTMLInputElement, value: string, badInput: boolean) {
+    Object.defineProperty(input, "validity", {
+      configurable: true,
+      value: { badInput, valid: !badInput },
+    });
+    fireEvent.input(input, { target: { value } });
+  }
+  function typeUnparsable(input: HTMLInputElement) {
+    typeInto(input, "", true);
+  }
+
+  it.each([["chars"], ["rows"]])(
+    "%s text the input cannot parse blocks Save instead of clearing the cap",
+    async (which) => {
+      // The chars are stored (the value changes from "4000" to ""), the rows
+      // are not (the value stays "").
+      await renderWith(CAPS);
+      const input = which === "rows" ? rowsInput() : charsInput();
+      typeUnparsable(input);
+      expect(await screen.findByText("userFactsLane.capsInvalid")).toBeTruthy();
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      const button = screen.getByRole("button", { name: "saveChanges" });
+      expect(button.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(button);
+      expect(mockUpdateConfig).not.toHaveBeenCalled();
+    },
+  );
+
+  it("emptying the field after text it cannot parse clears the cap", async () => {
+    await renderWith(CAPS);
+    typeUnparsable(charsInput());
+    expect(await screen.findByText("userFactsLane.capsInvalid")).toBeTruthy();
+    typeInto(charsInput(), "", false);
+    await waitFor(() =>
+      expect(screen.queryByText("userFactsLane.capsInvalid")).toBeNull(),
+    );
+    expect(charsInput().hasAttribute("aria-invalid")).toBe(false);
+    const body = await save();
+    expect(body).toEqual({ ...STORED_FIELDS, user_facts_lane_chars: null });
+  });
+
   it("typing a cap back to its stored value clears the bar", async () => {
     await renderWith(CAPS);
     fireEvent.change(charsInput(), { target: { value: "5000" } });
