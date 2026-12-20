@@ -6536,9 +6536,9 @@ allowance grows by a set number of creations. Off by default.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `DAILY_LIMIT_RESET_COUNT` | `0` | Resets a new workspace gets. `0` turns the feature off: no reply carries a new key, the write path reads nothing new, the web UI shows nothing. Negative refuses to boot. |
-| `DAILY_LIMIT_RESET_AMOUNT` | unset | Creations one reset adds to the current UTC day's allowance, at least 1. Required when the count is above 0 (refuses to boot otherwise). |
-| `DAILY_LIMIT_RESET_DAYS` | unset | Days after the workspace's creation during which its resets can be used, at least 1. Required when the count is above 0. |
+| `DAILY_LIMIT_RESET_COUNT` | `0` | Resets a new workspace gets, at most 1000. `0` turns the feature off: no reply carries a new key, the write path reads nothing new, the web UI shows nothing. Negative or above 1000 refuses to boot. |
+| `DAILY_LIMIT_RESET_AMOUNT` | unset | Creations one reset adds to the current UTC day's allowance, 1 to 1,000,000. Required when the count is above 0 (refuses to boot otherwise). |
+| `DAILY_LIMIT_RESET_DAYS` | unset | Days after the workspace's creation during which its resets can be used, 1 to 36,500. Required when the count is above 0. |
 | `DAILY_LIMIT_RESET_PLANS` | `free` | Comma-separated plan keys (`free`, `basic`, `pro`, `promax`) whose workspaces get resets. An unknown key refuses to boot. |
 
 Example (placeholder values: 3 resets of 20 creations, usable during the first 7 days, on the
@@ -6563,7 +6563,12 @@ Rules the server keeps:
   on a day whose count is already further above the allowance (after the allowance dropped
   during the day, for example on a plan change), where it would add nothing usable. While
   Redis is unreachable the day's count reads 0 and a use is refused; writes are not held back
-  then (the daily limit fails open).
+  then (the daily limit fails open). A workspace at its total memory limit cannot use one either:
+  that limit refuses its writes first. A use whose `UPDATE` lands after midnight UTC is refused
+  (`not_at_limit`), so a reset is never credited to a day that has ended. The day's count is read
+  without a lock, so in the milliseconds a refused write's reservation sits in the counter before
+  its refund a use can pass the check a little early; the day's allowance still grows by exactly
+  one amount.
 - **Today only.** The amount is added to the current UTC day; it does not carry over. Several
   resets on one day add up. The day's extra allowance is stored on the workspace row in
   PostgreSQL, so a Redis flush does not lose it (a flush restarts the day's count at 0, as
