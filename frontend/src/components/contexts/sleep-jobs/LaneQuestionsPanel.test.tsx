@@ -197,7 +197,7 @@ describe("questions", () => {
     );
   });
 
-  it("disables the buttons while the call runs", async () => {
+  it("marks the buttons unavailable while the call runs, keeping the focus", async () => {
     let resolve: (s: string) => void = () => {};
     mockAnswer.mockReturnValue(
       new Promise<string>((r) => {
@@ -205,10 +205,97 @@ describe("questions", () => {
       }),
     );
     renderWith([Q]);
+    yes().focus();
     fireEvent.click(yes());
-    await waitFor(() => expect(yes().hasAttribute("disabled")).toBe(true));
-    expect(no().hasAttribute("disabled")).toBe(true);
+    await waitFor(() =>
+      expect(yes().getAttribute("aria-disabled")).toBe("true"),
+    );
+    expect(no().getAttribute("aria-disabled")).toBe("true");
+    // aria-disabled, not disabled: the pressed button keeps the focus.
+    expect(yes().hasAttribute("disabled")).toBe(false);
+    expect(document.activeElement).toBe(yes());
+    // A second press while the call runs sends nothing.
+    fireEvent.click(no());
+    expect(mockAnswer).toHaveBeenCalledTimes(1);
     resolve("busy");
-    await waitFor(() => expect(yes().hasAttribute("disabled")).toBe(false));
+    await waitFor(() =>
+      expect(yes().hasAttribute("aria-disabled")).toBe(false),
+    );
+    expect(document.activeElement).toBe(yes());
+  });
+});
+
+describe("focus after an answer", () => {
+  const QS: LaneQuestion[] = ["a", "b", "c"].map((id) => ({
+    ...Q,
+    memory_id: `m-${id}`,
+    about: `About ${id}`,
+  }));
+
+  /** Renders the list; onAnswered re-renders it without `gone`. */
+  function renderAnswering(list: LaneQuestion[], gone: string) {
+    const props = (data: LaneQuestion[]) => ({
+      contextId: "ctx-1",
+      questions: { data, error: null, loading: false, reload: vi.fn() },
+    });
+    const view = render(
+      <LaneQuestionsPanel {...props(list)} onAnswered={onAnswered} />,
+    );
+    onAnswered.mockImplementation(async () => {
+      view.rerender(
+        <LaneQuestionsPanel
+          {...props(list.filter((q) => q.memory_id !== gone))}
+          onAnswered={onAnswered}
+        />,
+      );
+    });
+  }
+
+  function yesFor(about: string) {
+    return screen.getByRole("button", { name: `ask.yesFor(about=${about})` });
+  }
+
+  it("moves to the question that took the answered one's place", async () => {
+    mockAnswer.mockResolvedValue("recorded");
+    renderAnswering(QS, "m-b");
+    yesFor("About b").focus();
+    fireEvent.click(yesFor("About b"));
+    await waitFor(() => expect(document.activeElement).toBe(yesFor("About c")));
+  });
+
+  it("moves to the last question when the last one was answered", async () => {
+    mockAnswer.mockResolvedValue("not_open");
+    renderAnswering(QS, "m-c");
+    yesFor("About c").focus();
+    fireEvent.click(yesFor("About c"));
+    await waitFor(() => expect(document.activeElement).toBe(yesFor("About b")));
+  });
+
+  it("moves to the heading when no question is left", async () => {
+    mockAnswer.mockResolvedValue("recorded");
+    renderAnswering([QS[0]], "m-a");
+    yesFor("About a").focus();
+    fireEvent.click(yesFor("About a"));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("heading", { name: "ask.title" }),
+      ),
+    );
+  });
+
+  it("leaves the focus alone when it went elsewhere during the call", async () => {
+    mockAnswer.mockResolvedValue("recorded");
+    renderAnswering(QS, "m-b");
+    const outside = document.createElement("button");
+    document.body.appendChild(outside);
+    try {
+      fireEvent.click(yesFor("About b"));
+      outside.focus();
+      await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+      await waitFor(() => expect(screen.queryByText("About b")).toBeNull());
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
   });
 });

@@ -8,9 +8,14 @@
  * user (the server records a browser session as `web`, a firm answer). Each
  * answer status gets its own message; `busy` and `no_room` leave the
  * question open to answer again.
+ *
+ * While a call runs the buttons are aria-disabled, not disabled, so the
+ * pressed one keeps the focus. When the answered question leaves the list,
+ * the focus moves to the question in its place (else the last one, else the
+ * heading), so a keyboard user carries on from here.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
@@ -36,6 +41,9 @@ const RELOAD = new Set([
   "not_writable",
 ]);
 
+/** A button marked unavailable (aria-disabled) while an answer is sent. */
+const UNAVAILABLE = "aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
+
 interface LaneQuestionsPanelProps {
   contextId: string;
   questions: SleepList<LaneQuestion[]>;
@@ -54,8 +62,19 @@ export function LaneQuestionsPanel({
   const { user } = useAuth();
   const { toast } = useToast();
   const [pending, setPending] = useState<string | null>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const yesButtons = useRef(new Map<string, HTMLButtonElement>());
+  /** The question last answered and its place, until its call ended. */
+  const answered = useRef<{ memoryId: string; index: number } | null>(null);
 
-  const answer = async (question: LaneQuestion, value: LaneAnswer) => {
+  const answer = async (
+    question: LaneQuestion,
+    index: number,
+    value: LaneAnswer,
+  ) => {
+    if (pending !== null) return;
+    answered.current = { memoryId: question.memory_id, index };
     setPending(question.memory_id);
     try {
       const status = await answerLaneQuestion(
@@ -96,9 +115,40 @@ export function LaneQuestionsPanel({
 
   const list = questions.data;
 
+  useEffect(() => {
+    // After the call ended (and the list it re-read is in).
+    const target = answered.current;
+    if (pending !== null || target === null) return;
+    answered.current = null;
+    if (list === null || list.some((q) => q.memory_id === target.memoryId))
+      return;
+    // Only when the focus is still here (or was dropped with the row).
+    const active = document.activeElement;
+    if (
+      active !== null &&
+      active !== document.body &&
+      !sectionRef.current?.contains(active)
+    )
+      return;
+    const next = list[Math.min(target.index, list.length - 1)];
+    (next
+      ? yesButtons.current.get(next.memory_id)
+      : headingRef.current
+    )?.focus();
+  }, [pending, list]);
+
   return (
-    <section aria-labelledby="sleep-questions-title" className="space-y-3">
-      <h3 id="sleep-questions-title" className="text-sm font-semibold">
+    <section
+      ref={sectionRef}
+      aria-labelledby="sleep-questions-title"
+      className="space-y-3"
+    >
+      <h3
+        ref={headingRef}
+        id="sleep-questions-title"
+        tabIndex={-1}
+        className="text-sm font-semibold focus:outline-none"
+      >
         {t("ask.title")}
       </h3>
       {questions.error !== null ? (
@@ -116,7 +166,7 @@ export function LaneQuestionsPanel({
         />
       ) : (
         <ul className="divide-y">
-          {list.map((q) => {
+          {list.map((q, index) => {
             const busy = pending === q.memory_id;
             return (
               <li key={q.memory_id} className="space-y-2 py-3">
@@ -137,11 +187,16 @@ export function LaneQuestionsPanel({
                 )}
                 <div className="flex items-center gap-2">
                   <Button
+                    ref={(el) => {
+                      if (el) yesButtons.current.set(q.memory_id, el);
+                      else yesButtons.current.delete(q.memory_id);
+                    }}
                     type="button"
                     size="sm"
-                    disabled={pending !== null}
+                    aria-disabled={pending !== null || undefined}
+                    className={UNAVAILABLE}
                     aria-label={t("ask.yesFor", { about: q.about })}
-                    onClick={() => void answer(q, "yes")}
+                    onClick={() => void answer(q, index, "yes")}
                   >
                     {t("ask.yes")}
                   </Button>
@@ -149,9 +204,10 @@ export function LaneQuestionsPanel({
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={pending !== null}
+                    aria-disabled={pending !== null || undefined}
+                    className={UNAVAILABLE}
                     aria-label={t("ask.noFor", { about: q.about })}
-                    onClick={() => void answer(q, "no")}
+                    onClick={() => void answer(q, index, "no")}
                   >
                     {t("ask.no")}
                   </Button>
