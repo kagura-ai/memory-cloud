@@ -5787,6 +5787,10 @@
       "title": "Undo maintenance",
       "description": "Reverse the recorded actions of a Sleep run."
     },
+    "lane_questions": {
+      "title": "Sleep's questions",
+      "description": "List Sleep's questions about your memories and record your answers."
+    },
     "rollback_session": {
       "title": "Undo session changes",
       "description": "Preview and undo writes from a session or time window."

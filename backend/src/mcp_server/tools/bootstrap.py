@@ -10,7 +10,8 @@ is the default under ``max_chars`` 10,000, so every call that was valid before
 (``max_chars`` ≥ 10,000) keeps the full shape.
 
 Service notices (#2762) travel only in this reply, for the people who turned
-them on: see ``mcp_server.tools._notices``.
+them on: see ``mcp_server.tools._notices``. So do Sleep's questions about the
+user's own memories (#3245, experimental): see ``mcp_server.tools._questions``.
 """
 
 from __future__ import annotations
@@ -250,6 +251,13 @@ async def handle_bootstrap(
         place_notices,
         read_notice_items,
     )
+    from mcp_server.tools._questions import (
+        claim_questions,
+        fit_questions,
+        place_questions,
+        questions_delivery_allowed,
+        read_question_items,
+    )
     from mcp_server.tools.context import _guardrails_field
     from services.session_bootstrap_service import SessionBootstrapService
 
@@ -306,6 +314,12 @@ async def handle_bootstrap(
             # whole into what the headroom leaves of its quarter, so the two
             # server notices together never take more than a quarter.
             deliver_notices = notice_delivery_allowed(user_id)
+            # #3245: Sleep's questions, read in the same side session only
+            # when their gate allows it (no query otherwise: not the person's
+            # own credential, not a private context they created, or a URL
+            # whose tools/list does not name lane_questions), fitted
+            # whole into an eighth of max_chars.
+            deliver_questions = questions_delivery_allowed(user_id, context)
             # #3190: end the read transaction first (nothing was written; the
             # context stays loaded), so the call does not hold this session's
             # connection while the headroom session waits for one.
@@ -319,15 +333,23 @@ async def handle_bootstrap(
                     if deliver_notices
                     else []
                 )
+                question_items = (
+                    await read_question_items(headroom_db, user_id, context_id=context_id)
+                    if deliver_questions
+                    else []
+                )
             headroom = fit_headroom(headroom, max_chars)
             notices = fit_notices(
                 notice_items, max_chars, reserved=json_chars(headroom) if headroom else 0
             )
+            questions, question_ids = fit_questions(question_items, max_chars)
             budget = envelope_budget(max_chars, reply_format, context_fields)
             if headroom:
                 budget -= json_chars(headroom)
             if notices:
                 budget -= json_chars(notices)
+            if questions:
+                budget -= json_chars(questions)
             envelope = await execute_with_timeout(
                 SessionBootstrapService(db).build(
                     user_id=user_id,
@@ -348,12 +370,16 @@ async def handle_bootstrap(
             # this session: end its transaction first (the close would roll it
             # back too), so the claim's connection is not waited for while
             # this one is held.
-            if notices:
+            if notices or questions:
                 await db.rollback()
             # #2762: the claim is the last fallible step; only what it returns
             # is placed (right after ``status``), and a failure places nothing.
             notices = await claim_notices(db, user_id, notices, workspace_id=notice_workspace_id)
+            # #3245: the same for the questions (stamped one after the other,
+            # each in a session of its own; right after the notices).
+            questions = await claim_questions(db, user_id, questions, question_ids)
             envelope = place_notices(envelope, notices)
+            envelope = place_questions(envelope, questions)
             envelope.update(context_fields)
             envelope.update(headroom)
             # #3165 (§4.3): one access-event row for the session start, with the

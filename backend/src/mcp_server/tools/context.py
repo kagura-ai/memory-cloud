@@ -94,24 +94,39 @@ async def _user_facts_lane_stats(
     when either is passed. ``picked`` / ``confirmed`` (what Sleep's lane
     picker wrote) only for the person's own credential
     (``get_mcp_notice_eligible``), like every other read of the picker's
-    output. A failed read leaves the key out.
+    output. ``questions_open`` (job 2: the open questions about the caller's
+    memories here, ``services.lane_questions.open_count``) while the
+    questions job is on, for the person's own credential too
+    (``get_mcp_notice_eligible`` and ``own_credential``), when there are any.
+    A failed read leaves the key out.
     """
     if getattr(search_config, "user_facts_lane", False) is not True:
         return None
-    from services.sleep_jobs_policy import SLEEP_LANE_PICKER, stored_switch
+    from services.sleep_jobs_policy import (
+        SLEEP_LANE_PICKER,
+        SLEEP_LANE_QUESTIONS,
+        jobs_enabled,
+        own_credential,
+        stored_switch,
+    )
     from services.user_facts_lane import USER_FACTS_ROWS, stored_lane_caps
 
     caps = stored_lane_caps(search_config)
-    # #3245: also while the lane picker is on (its picks are counted below).
+    # #3245: also while the lane picker or the questions are on (their picks,
+    # answers and questions are counted below). The questions only while the
+    # deployment runs the jobs: with it off they add no statement.
     picker = stored_switch(search_config, SLEEP_LANE_PICKER) is True
-    if caps.rows is None and caps.chars is None and not picker:
+    questions = jobs_enabled() and stored_switch(search_config, SLEEP_LANE_QUESTIONS) is True
+    if caps.rows is None and caps.chars is None and not picker and not questions:
         return None
     from auth.agent_scope import get_agent_scope
     from mcp_server.auth import get_mcp_notice_eligible
 
     if get_agent_scope() is not None:
         return None
-    ledger_counts = picker and get_mcp_notice_eligible()
+    eligible = get_mcp_notice_eligible()
+    ledger_counts = (picker or questions) and eligible
+    count_questions = questions and eligible and own_credential()
     from services.memory_counts import lane_size
     from services.search_service import own_author_ids
     from services.user_fact_mark_policy import MARK_SETTING_OFF, stored_mark_setting
@@ -139,6 +154,11 @@ async def _user_facts_lane_stats(
             sleep_typed = (
                 await _sleep_typed_counts(db, user_id, context.id) if ledger_counts else {}
             )
+            questions_open = 0
+            if count_questions:
+                from services.lane_questions import open_count
+
+                questions_open = await open_count(db, user_id=user_id, context_id=context.id)
     except Exception as exc:  # noqa: BLE001 — informational only
         logger.warning(
             "user_facts_lane_size_failed context_id=%s error_class=%s",
@@ -157,6 +177,9 @@ async def _user_facts_lane_stats(
         out["over_cap"] = True
     # #3245: the caller's rows Sleep's lane picker typed fact, when there are any.
     out.update({key: count for key, count in sleep_typed.items() if count})
+    # #3245 job 2: the open questions about the caller's memories, when any.
+    if questions_open:
+        out["questions_open"] = questions_open
     return out
 
 
@@ -184,12 +207,28 @@ async def _sleep_typed_counts(db: Any, user_id: str, context_id: Any) -> dict[st
 
 
 async def _sleep_jobs_fields(db: Any, context: Any, search_config: Any) -> dict[str, Any]:
-    """``context.search_config.sleep_jobs`` (#3245): why each built job switch
-    does or does not take effect, only while one is on; nothing on a failed read."""
-    from services.sleep_jobs_policy import SLEEP_LANE_PICKER, job_states, stored_switch
+    """``context.search_config.sleep_jobs`` (#3245): why each lane job switch
+    (the picker, the questions) does or does not take effect, each only while
+    it is on; nothing on a failed read. With the deployment switch off each
+    reads ``deployment_off`` and nothing is read."""
+    from services.sleep_jobs_policy import (
+        SLEEP_LANE_PICKER,
+        SLEEP_LANE_QUESTIONS,
+        STATE_DEPLOYMENT_OFF,
+        job_states,
+        jobs_enabled,
+        stored_switch,
+    )
 
-    if stored_switch(search_config, SLEEP_LANE_PICKER) is not True:
+    shown = [
+        name
+        for name in (SLEEP_LANE_PICKER, SLEEP_LANE_QUESTIONS)
+        if stored_switch(search_config, name) is True
+    ]
+    if not shown:
         return {}
+    if not jobs_enabled():
+        return {"sleep_jobs": dict.fromkeys(shown, STATE_DEPLOYMENT_OFF)}
     from models.auth import Workspace
 
     try:
@@ -203,7 +242,7 @@ async def _sleep_jobs_fields(db: Any, context: Any, search_config: Any) -> dict[
             type(exc).__name__,
         )
         return {}
-    return {"sleep_jobs": {SLEEP_LANE_PICKER: states[SLEEP_LANE_PICKER]}}
+    return {"sleep_jobs": {name: states[name] for name in shown}}
 
 
 async def _topic_bundle_stats(

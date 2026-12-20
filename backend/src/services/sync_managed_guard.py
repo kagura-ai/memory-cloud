@@ -1,9 +1,10 @@
 """Transaction fences shared by every ordinary writer and feed mode transition."""
 
 from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import ColumnElement, and_, exists, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncSessionTransaction
 
 from config.settings import get_settings
@@ -125,6 +126,23 @@ async def assert_context_mutable(db: AsyncSession, context_id: UUID | str | None
     fence = await target_fence(db, parsed)
     if fence.state not in (None, "manual"):
         raise ManagedDataLockedError(fence.state)
+
+
+def mutable_context_clause(context_id: Any) -> ColumnElement[bool]:
+    """SQL twin of :func:`assert_context_mutable` for a read: whether the
+    context (a column or a value) is unmanaged or ``manual`` now
+    (:attr:`TargetFence.state`). A filter, never a fence: a writer still
+    calls :func:`assert_context_mutable`."""
+    managed = exists().where(
+        SyncManagedTarget.context_id == context_id, SyncManagedTarget.mode != "manual"
+    )
+    if not get_settings().sync_managed_enabled:
+        return ~managed
+    retained = and_(
+        ~exists().where(SyncManagedTarget.context_id == context_id),
+        exists().where(SyncInstallation.context_id == context_id),
+    )
+    return and_(~managed, ~retained)
 
 
 async def assert_memory_mutable(db: AsyncSession, memory: Memory) -> None:

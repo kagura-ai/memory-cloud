@@ -23,6 +23,7 @@ from mcp_server.tools._helpers import (
     _resolve_context_for_read,
     _resolve_context_id,
     _success_response,
+    execute_with_timeout,
 )
 from models.memory import DELETED_BY_SLEEP_ARCHIVE, DELETED_BY_SLEEP_MERGE
 from models.sleep import budget_limited_phases
@@ -101,6 +102,17 @@ def _lane_details_allowed() -> bool:
     from mcp_server.auth import get_mcp_notice_eligible
 
     return get_mcp_notice_eligible()
+
+
+def _mcp_answer_client() -> str:
+    """``answered_client`` of an answer relayed over MCP: the kind of
+    credential the request authenticated with (``oauth``, ``api_key`` or
+    ``session``, as the MCP auth seam recorded it), ``unknown`` otherwise,
+    as the REST twin records an OAuth token and an API key."""
+    from auth.history_principal import get_history_principal
+
+    kind = get_history_principal().kind
+    return kind if kind in ("oauth", "api_key", "session") else "unknown"
 
 
 _ANALYSIS_REPORT_NOTE = (
@@ -943,6 +955,70 @@ async def _undo_lane_pick(db: Any, action: Any, ctx: _RollbackCtx, summary: dict
     _bump(summary, "lane_picks_reversed")
 
 
+async def _undo_lane_ask(db: Any, action: Any, ctx: _RollbackCtx, summary: dict[str, Any]) -> None:
+    """#3245 job 2: withdraw a question the run asked, while it is still open.
+
+    Only while the ledger row is still ``asked`` by this run (its
+    ``applied_report_id``) and the memory is the caller's: it becomes
+    ``withdrawn`` (not asked again until the memory's text changes, as a
+    rolled-back pick), ``lane_questions_withdrawn``. An answered question
+    stands, the person's answer and the retype a yes made included
+    (``lane_answers_kept``); one expired or withdrawn since is left too
+    (``lane_questions_kept``). Ledger only: the memory's type was never
+    changed by the question. Locks the memory row, then the ledger row
+    (``lane_picks``' lock order; the rollback locked the run's lane rows up
+    front).
+    """
+    from sqlalchemy import update
+
+    from models.memory import Memory
+    from models.sleep import SleepLaneDecision
+    from services import lane_picks
+
+    decision_id = (action.details or {}).get("decision_id")
+    if not (action.memory_id and decision_id):
+        return
+    if (
+        await db.scalar(
+            select(Memory.id)
+            .where(Memory.id == action.memory_id, Memory.user_id == ctx.user_id)
+            .with_for_update(key_share=True)
+        )
+        is None
+    ):
+        _bump(summary, "lane_questions_kept")
+        return
+    row = (
+        await db.execute(
+            select(SleepLaneDecision.id, SleepLaneDecision.state, SleepLaneDecision.answer)
+            .where(
+                SleepLaneDecision.id == UUID(str(decision_id)),
+                SleepLaneDecision.memory_id == action.memory_id,
+            )
+            .with_for_update()
+        )
+    ).one_or_none()
+    if row is None:
+        _bump(summary, "lane_questions_kept")
+        return
+    withdrawn = await db.execute(
+        update(SleepLaneDecision)
+        .where(
+            SleepLaneDecision.id == row.id,
+            SleepLaneDecision.state == lane_picks.STATE_ASKED,
+            SleepLaneDecision.applied_report_id == action.report_id,
+        )
+        .values(state=lane_picks.STATE_WITHDRAWN, updated_at=func.now())
+        .returning(SleepLaneDecision.id)
+    )
+    if withdrawn.scalar_one_or_none() is not None:
+        _bump(summary, "lane_questions_withdrawn")
+    elif row.answer is not None:
+        _bump(summary, "lane_answers_kept")
+    else:
+        _bump(summary, "lane_questions_kept")
+
+
 # Action type → undoer. An action type absent from this table is skipped
 # silently, which is the pre-existing behaviour of the if/elif chain this
 # replaces — ``undo_merge`` rows (written by the per-merge undo onto the same
@@ -959,6 +1035,8 @@ _UNDO_HANDLERS = {
     "apply_supersede": undo_apply_supersede,
     # #3245: the lane picker's picks.
     "lane_pick": _undo_lane_pick,
+    # #3245 job 2: the questions the lane phase asked.
+    "lane_ask": _undo_lane_ask,
     # #3245: the topic bundles the experimental phase wrote or repaired.
     "bundle_write": undo_bundle_write,
 }
@@ -1324,6 +1402,146 @@ async def handle_rollback_sleep_run(
                 status="rolled_back",
                 rollback_summary=rollback_summary,
             )
+        except _ContextNotFoundError as e:
+            await db.rollback()
+            return e.to_response()
+        except Exception:
+            await db.rollback()
+            raise
+
+    return _error_response("db_error", "Database unavailable.")
+
+
+# #3245 job 2: Sleep's questions about the user facts lane
+# (``services.lane_questions``). The person's own credential only, for the
+# listing too (it shows the memories' text, the rule of the lane actions
+# above); questions about the caller's own memories only.
+_LANE_QUESTIONS_REFUSED = (
+    "Sleep's questions are listed and answered only with the person's own credential "
+    "(not an agent-bound, delegated or connector key)."
+)
+_LANE_QUESTIONS_HELP = "Ask with your own account or your own API key."
+_LANE_ANSWERS_UNCONFIRMED_HELP = (
+    "Nothing was recorded. Put each question to the user as written and send only the "
+    "user's own yes or no, with confirmed_by_user=true; never answer for them."
+)
+
+
+def _lane_answers(raw: Any) -> list[Any] | str:
+    """The parsed ``answers`` argument, or the validation message."""
+    from services.lane_questions import ANSWERS, MAX_ANSWERS, Answer
+
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_ANSWERS:
+        return f"answers must be a list of 1 to {MAX_ANSWERS} items."
+    out = []
+    for item in raw:
+        if not isinstance(item, dict) or item.get("answer") not in ANSWERS:
+            return "each answer needs memory_id and answer ('yes' or 'no')."
+        try:
+            memory_id = UUID(str(item.get("memory_id")))
+        except ValueError:
+            return "each answer's memory_id must be a memory UUID."
+        out.append(Answer(memory_id, item["answer"]))
+    return out
+
+
+async def handle_lane_questions(
+    args: dict[str, Any], user_id: str, workspace_id: UUID | None
+) -> list[TextContent]:
+    """List Sleep's open questions about the caller's memories, or record the
+    person's answers (#3245 job 2).
+
+    Without ``answers``: the answerable questions in value order (at most
+    10). With ``answers`` and ``confirmed_by_user: true``: each answer
+    through ``services.lane_questions.answer`` (channel ``mcp``: a relayed
+    yes, Sleep-managed). Without ``confirmed_by_user`` nothing is recorded.
+    Refused for an agent-bound, delegated or connector credential.
+    """
+    from db.base import get_db
+    from mcp_server.tools._helpers import _context_response_fields
+    from services import lane_questions
+    from services.sleep_jobs_policy import own_credential
+
+    answers: list[Any] | None = None
+    if args.get("answers") is not None:
+        parsed = _lane_answers(args.get("answers"))
+        if isinstance(parsed, str):
+            return _error_response("validation_error", parsed, argument="answers")
+        answers = parsed
+    confirmed = args.get("confirmed_by_user", False)
+    if not isinstance(confirmed, bool):
+        return _error_response(
+            "validation_error",
+            "confirmed_by_user must be a boolean.",
+            argument="confirmed_by_user",
+        )
+
+    # After the context is resolved (a context the caller cannot reach
+    # answers not-found whatever the credential), before anything is read.
+    own = _lane_details_allowed() and own_credential()
+    refused = _error_response(
+        "permission_denied",
+        _LANE_QUESTIONS_REFUSED,
+        reason=_LANE_WITHHELD_REASON,
+        help=_LANE_QUESTIONS_HELP,
+    )
+    start_time = time.time()
+    async for db in get_db():
+        context_id: UUID | None = None
+        try:
+            context_id = _resolve_context_id(args["context_id"])
+            if answers is None:
+                context = await _resolve_context_for_read(db, user_id, context_id)
+                if not own:
+                    await db.rollback()
+                    return refused
+                fields = _context_response_fields(context)
+                found = await execute_with_timeout(
+                    lane_questions.read_open(db, user_id=user_id, context_id=context_id),
+                    operation_name="lane_questions",
+                )
+                await _log_tool_usage(
+                    db, user_id, "lane_questions", start_time, 200, context_id, workspace_id
+                )
+                await db.commit()
+                return _success_response(
+                    questions=[q.item() for q in found], count=len(found), **fields
+                )
+            context = await _resolve_context(
+                db, user_id, context_id, write_role="answer Sleep's questions"
+            )
+            if not own:
+                await db.rollback()
+                return refused
+            fields = _context_response_fields(context)
+            # The tool's timeout (``TOOL_TIMEOUTS``) bounds the call as a
+            # whole; each answer's lock waits are bounded far below it.
+            result = await execute_with_timeout(
+                lane_questions.answer(
+                    db,
+                    user_id=user_id,
+                    context_id=context_id,
+                    answers=answers,
+                    confirmed_by_user=confirmed,
+                    via=lane_questions.VIA_MCP,
+                    client=_mcp_answer_client(),
+                ),
+                operation_name="lane_questions",
+            )
+            await _log_tool_usage(
+                db, user_id, "lane_questions", start_time, 200, context_id, workspace_id
+            )
+            await db.commit()
+            # The answers are committed: the payload patch runs after the
+            # timed section, as ``rollback_sleep_run``'s, so a slow vector
+            # store or a row a Sleep run holds never turns a recorded answer
+            # into a timeout. Best effort and bounded; the retype re-queued
+            # the rows for embedding, which repairs a patch that did not run.
+            await lane_questions.sync_answer_payloads(db, result)
+            extra: dict[str, Any] = {}
+            if not confirmed:
+                extra["help"] = _LANE_ANSWERS_UNCONFIRMED_HELP
+            return _success_response(answered=result.items, **extra, **fields)
         except _ContextNotFoundError as e:
             await db.rollback()
             return e.to_response()
