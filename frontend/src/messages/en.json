@@ -2195,7 +2195,13 @@
     "defaultContext": "Default context",
     "defaultContextFor": "Default context for {name}",
     "saved": "Default context saved",
-    "cleared": "Default context cleared"
+    "cleared": "Default context cleared",
+    "disconnect": "Disconnect",
+    "disconnectFor": "Disconnect {name}",
+    "disconnectTitle": "Disconnect this app?",
+    "disconnectDescription": "{name} loses access to your account: its tokens for you are revoked now. To use it again, connect it and sign in again. Other users of the app are not affected.",
+    "disconnectConfirm": "Disconnect",
+    "disconnected": "{name} disconnected"
   },
   "defaultContext": {
     "none": "No default context",

@@ -1471,8 +1471,9 @@ reset / set-up do not work.
 **Security-change notifications (Issue #1752).** After a password is set,
 changed, reset or removed, a Google / GitHub identity is linked or unlinked, an
 OAuth / MCP client is authorized (by consent when it grants something new — a
-first authorization, a broader scope, or a client changed since the last grant
-— and by device-flow approval every time), an API key is created or regenerated
+first authorization, a first one since the user disconnected the app under
+Connected apps, a broader scope, or a client changed since the last grant — and
+by device-flow approval every time), an API key is created or regenerated
 (connector write keys included), an administrator revokes the member's API key
 or OAuth app secret, an OAuth client is registered or its secret
 regenerated, a provider sign-in changes the account's email address (the
@@ -2720,6 +2721,102 @@ token or with the current access token), when the user's password is reset, or
 when the account is erased. A revocation that arrives while a refresh of the
 same token is running still ends the link: it waits for that refresh and then
 revokes the refresh token and the access token the refresh just issued.
+
+## Deployment-defined OAuth clients (Issue #3262)
+
+A deployment-defined OAuth client is a static confidential client that the
+deployment's configuration defines and that belongs to no user and no
+workspace. Every user of the deployment signs in through it with their own
+account. Use it for a client that the whole deployment shares, such as the
+[Microsoft 365 Copilot](microsoft-365-copilot.md#2-the-oauth-client)
+connector. Empty (the default) defines none, and nothing changes.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `OAUTH_DEPLOYMENT_CLIENTS` | *(empty)* | JSON array, one object per client. Required keys: `client_id`, `client_name`, `redirect_uris`, `client_secret_sha256`; optional: `token_endpoint_auth_method`, `scope`. Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
+
+The keys:
+
+- `client_id`: 3 to 48 characters of `A-Z a-z 0-9 . _ -`, starting with a letter
+  or digit. It must not start with `oauth_`, the prefix of every client ID the
+  server generates, and must be unique among the entries (compared
+  case-insensitively).
+- `client_name`: 1 to 100 characters, shown on the consent page and under
+  Connected apps.
+- `redirect_uris`: 1 to 10 `https://` URIs with a host, at most 512
+  characters each, without user info, fragment, `*`, whitespace, backslash or
+  non-ASCII characters, none listed twice. A request's `redirect_uri` must
+  equal one of them character for character; no wildcard, prefix or loopback
+  port rule applies.
+- `token_endpoint_auth_method`: `client_secret_post` (default) or
+  `client_secret_basic`. The token endpoint accepts only the configured
+  method; revocation and introspection accept the secret by either method, as
+  for every confidential client.
+- `client_secret_sha256`: the SHA-256 hex digest of the client secret (64
+  lowercase hex characters). The secret itself is never configured: the server
+  compares the digest of what the client sends with this value. Generate a
+  secret and its digest with
+  `python3 -c 'import hashlib,secrets; s=secrets.token_urlsafe(32); print(s); print(hashlib.sha256(s.encode()).hexdigest())'`
+  (first line: the secret, for the client; second line: the digest, for this
+  setting). Use a generated value like this one (32 random bytes): the server
+  sees only the unsalted digest, so a chosen word or passphrase can be guessed
+  from it.
+- `scope`: space-separated scopes from `openid memory:read memory:write
+  memory:admin memory:delete offline_access` with at least one `memory:`
+  scope. Default `openid memory:read memory:write memory:delete
+  offline_access`, the default of a client created on the credentials page.
+
+The grant types (`authorization_code`, `refresh_token`) and the response type
+(`code`) are fixed; the device authorization endpoint answers the client
+`unauthorized_client`. PKCE works as for every confidential client: optional,
+`S256` only, verified when the authorization request sent a challenge. Tokens,
+refresh-token rotation, resource indicators, consent and the
+`oauth_token_issued` audit rows are those of any client; the audit rows name the
+client by its `client_id`.
+
+Example (placeholders only):
+
+```bash
+OAUTH_DEPLOYMENT_CLIENTS='[{"client_id":"example-connector","client_name":"Example Connector","redirect_uris":["https://client.example/callback"],"token_endpoint_auth_method":"client_secret_post","client_secret_sha256":"<64 lowercase hex characters>"}]'
+```
+
+At startup the API writes each configured client into `oauth_clients` as a
+system row: provider `deployment`, no owner, no workspace, and a placeholder
+instead of a secret hash (the database holds nothing derived from the secret).
+The row exists for the tokens and settings that refer to the client; the
+secret, redirect URIs, method, grant types and scope are checked against the
+setting of the running process. Workers starting together take turns (a
+transaction advisory lock). A client ID that a stored client already has
+(an account's client, a registered client) stops the start, and nothing of
+that run is written; so does a database error during this step.
+
+- **No API changes the client.** It appears in no credentials or OAuth apps
+  list; the client routes (`/api/v1/oauth/clients/{client_id}` and its
+  `hide`, `regenerate-secret` and `DELETE`) answer `403`, and the member
+  credential routes cannot address it. Deleting an account or a workspace, or
+  removing a member, leaves it in place. Each user's own grant is listed
+  under Connected apps, where the user can disconnect it
+  (`DELETE /api/v1/me/oauth/grants/{client_id}`).
+- **Rotating the secret.** Put the new digest in the setting and restart, then
+  give the client its new secret. Nothing is written to the database.
+- **Changing name, redirect URIs, method or scope.** Edit the entry and
+  restart; the stored row is updated, and users who consent afterwards get the
+  new-authorization email once. A narrower `scope` applies to every token
+  issued afterwards: a code exchange or a refresh keeps only the scopes of the
+  user's grant that the entry still lists, a refresh that asks for any other
+  scope gets `invalid_scope`, and a grant left with no `memory:` scope gets
+  `invalid_grant` until the user connects again. Access tokens issued before
+  the restart keep their scope until they expire (`3600` s). A wider `scope`
+  does not widen existing grants: a user gets the added scopes by connecting
+  again.
+- **Removing a client.** Delete its entry and restart. Sign-ins, code
+  exchanges, refreshes, revocation and introspection through it stop at once;
+  access tokens already issued run out within their hour (`3600` s). The
+  stored row and the users' Connected apps entries stay, and so do the stored
+  refresh tokens: removing a client revokes no grant. Configuring the same
+  `client_id` again later makes those refresh tokens usable again with the
+  configured secret, without the users consenting again. To start without
+  the earlier grants, give the client a new `client_id`.
 
 ## Supersede suggestions and k-NN seeding: log events (Issue #2023)
 

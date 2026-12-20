@@ -2045,6 +2045,7 @@ malformed. Errors use the RFC 6749 §5.2 body
 | Condition | Status | `error` |
 |---|---|---|
 | Unknown `client_id` | `400` | `invalid_client` |
+| A [deployment-defined client](deployment.md#deployment-defined-oauth-clients-issue-3262) (its grant types are `authorization_code` and `refresh_token` only) | `400` | `unauthorized_client` |
 | An admin-managed client registered without a `memory:*` scope | `400` | `invalid_scope` |
 | Missing `client_id`, malformed body, `client_id` or `scope` sent twice | `400` | `invalid_request` |
 | No `Content-Type`, or any other one (for example `text/plain` or `multipart/form-data`) | `400` | `invalid_request` |
@@ -2138,6 +2139,10 @@ Sets the grant's default (`null` clears it) and returns the grant in the shape a
 #### DELETE /api/v1/me/oauth/grants/{client_id}/default-context
 
 Clears the grant's default. `204 No Content`.
+
+#### DELETE /api/v1/me/oauth/grants/{client_id}
+
+Disconnects the app from the caller's account ([#3262](https://github.com/kagura-ai/memory-cloud/issues/3262)): the caller's access and refresh tokens for the client, the caller's pending authorization codes and approved device codes for it and the grant's setting (its default context) are deleted, so a code exchange or device poll that comes later gets no token. Other users' grants of the same app, the caller's grants of other apps and the client itself are unchanged; connecting again needs a new consent, which counts as a new authorization (the new-authorization email is sent again). Works for every client the caller holds a grant for, a deployment-defined client included, and for an app the caller approved that has not collected its token yet (a pending authorization code or an approved device code, which the list above does not show). `204 No Content`; `404` when the caller holds no grant, pending code or approved device code for `client_id`.
 
 ---
 

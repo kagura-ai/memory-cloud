@@ -778,6 +778,83 @@ class TestFirstClientAuthorization:
         await db_session.commit()
         assert await _is_first(db_session, oauth_rows) is False
 
+    async def test_a_consent_after_the_users_disconnect_is_new_again(
+        self, db_session: AsyncSession, oauth_rows
+    ) -> None:
+        """#3262: the user's Disconnect of the app ends every earlier grant of
+        the pair, so consenting to it again is a new authorization."""
+        from services.oauth_grant_revocation import revoke_user_client_grants
+
+        db_session.add(_token(oauth_rows, scope="memory:read"))
+        db_session.add(_token(oauth_rows, scope="memory:read", revoked=True))  # an older one
+        db_session.add(
+            OAuth2AuthorizationCode(
+                code=f"code-{uuid4().hex}",
+                client_id=oauth_rows["client_id"],
+                user_id=oauth_rows["user_id"],
+                redirect_uri="https://cb.example/cb",
+                scope="memory:read",
+                expires_at=utcnow() + timedelta(minutes=10),
+            )
+        )
+        await db_session.commit()
+        assert await _is_first(db_session, oauth_rows) is False
+
+        await revoke_user_client_grants(db_session, oauth_rows["user_id"], oauth_rows["client_id"])
+        await db_session.commit()
+        assert await _is_first(db_session, oauth_rows) is True
+
+    async def test_another_users_disconnect_leaves_the_grant_counted(
+        self, db_session: AsyncSession, oauth_rows
+    ) -> None:
+        from services.oauth_grant_revocation import revoke_user_client_grants
+
+        db_session.add(_token(oauth_rows, scope="memory:read"))
+        other = User(
+            user_id=f"sn-other-{uuid4().hex[:10]}",
+            email=f"other-{uuid4().hex[:6]}@example.test",
+            name="Other",
+            role="user",
+        )
+        db_session.add(other)
+        await db_session.commit()
+        try:
+            await revoke_user_client_grants(db_session, other.user_id, oauth_rows["client_id"])
+            await db_session.commit()
+            assert await _is_first(db_session, oauth_rows) is False
+        finally:
+            await db_session.execute(delete(User).where(User.user_id == other.user_id))
+            await db_session.commit()
+
+    async def test_a_reset_revocation_still_counts(
+        self, db_session: AsyncSession, oauth_rows
+    ) -> None:
+        """A password reset (or any revocation other than the user's
+        Disconnect) keeps the token rows, so the grant still counts."""
+        from services.oauth_grant_revocation import revoke_oauth_grants
+
+        db_session.add(_token(oauth_rows, scope="memory:read"))
+        await db_session.commit()
+        await revoke_oauth_grants(db_session, oauth_rows["user_id"])
+        await db_session.commit()
+        assert await _is_first(db_session, oauth_rows) is False
+
+    async def test_expired_and_rotated_tokens_still_count(
+        self, db_session: AsyncSession, oauth_rows
+    ) -> None:
+        stamp = utcnow() - timedelta(days=2)
+        db_session.add(
+            _token(
+                oauth_rows,
+                scope="memory:read",
+                expires_in=60,
+                access_token_revoked_at=stamp,
+                refresh_token_revoked_at=stamp,
+            )
+        )
+        await db_session.commit()
+        assert await _is_first(db_session, oauth_rows) is False
+
     async def test_unknown_client_fails_toward_notifying(
         self, db_session: AsyncSession, oauth_rows
     ) -> None:

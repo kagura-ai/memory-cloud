@@ -32112,6 +32112,51 @@
         ]
       }
     },
+    "/api/v1/me/oauth/grants/{client_id}": {
+      "delete": {
+        "operationId": "disconnect_oauth_grant_api_v1_me_oauth_grants__client_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "me-oauth"
+        ]
+      }
+    },
     "/api/v1/me/oauth/grants/{client_id}/default-context": {
       "delete": {
         "operationId": "clear_oauth_grant_default_context_api_v1_me_oauth_grants__client_id__default_context_delete",
