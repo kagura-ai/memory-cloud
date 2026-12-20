@@ -203,7 +203,14 @@ async def test_a_run_without_actions_answers_an_empty_page(maker, world):
         )
 
     assert page.status_code == 200, page.text
-    assert page.json() == {"actions": [], "total": 0, "limit": 50, "offset": 0}
+    assert page.json() == {
+        "actions": [],
+        "total": 0,
+        "limit": 50,
+        "offset": 0,
+        # #3245: null when no lane_select action was left out of the page.
+        "lane_select_actions_withheld": None,
+    }
     assert light.json()["action_count"] == 0
 
 
