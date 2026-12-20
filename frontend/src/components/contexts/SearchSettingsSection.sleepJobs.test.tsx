@@ -86,12 +86,15 @@ vi.mock("@/contexts/WorkspaceContext", () => ({
   }),
 }));
 
-const mockInfo: { features: Record<string, boolean> } = {
+const mockInfo: { features: Record<string, boolean>; failed?: boolean } = {
   features: { byok: false },
 };
 vi.mock("@/hooks/useSystemFeatures", () => ({
   useSystemFeatures: () => mockInfo.features,
   useSystemInfo: () => mockInfo,
+  // A failed /system/info read resolves to `features: {}`, marked failed.
+  isSystemInfoUnavailable: (info: unknown) =>
+    info === mockInfo && mockInfo.failed === true,
 }));
 
 const TIERS = [
@@ -193,6 +196,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockUpdateConfig.mockResolvedValue({});
   mockInfo.features = { byok: false, sleep_experimental_jobs: true };
+  mockInfo.failed = false;
   vi.mocked(listLaneQuestions).mockResolvedValue({ questions: [], count: 0 });
 });
 
@@ -618,5 +622,63 @@ describe("Sleep jobs card kept after the last switch is saved off", () => {
       expect(screen.getByText("hybridSearchWeights")).toBeTruthy(),
     );
     expect(card()).toBeNull();
+  });
+});
+
+// #3245: only a /system/info that loaded and says the jobs do not run makes
+// the switches stored off read `deployment_off`, and only while no state the
+// server reports says the deployment runs them: a failed read (`{}`) or a
+// stale cache must not block the siblings of a switch that runs.
+describe("Sleep jobs deployment switch read from /system/info", () => {
+  const PICKER_RUNS = {
+    ...JOBS,
+    sleep_lane_picker: true,
+    sleep_jobs_state: {
+      sleep_lane_picker: "on",
+      sleep_lane_questions: "off",
+      sleep_topic_bundles: "off",
+    },
+  };
+
+  function questions(): HTMLElement {
+    return screen.getByRole("switch", { name: "questions.label" });
+  }
+
+  it("a failed /system/info read blocks nothing", async () => {
+    mockInfo.features = {};
+    mockInfo.failed = true;
+    await renderWith(PICKER_RUNS);
+    expect(card()).toBeTruthy();
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+    expect(stateOf("sleep_lane_questions")).not.toBe("state.deployment_off");
+    expect(stateOf("sleep_topic_bundles")).not.toBe("state.deployment_off");
+    expect(questions().hasAttribute("disabled")).toBe(false);
+    expect(bundlesSelect().disabled).toBe(false);
+  });
+
+  it("a stale /system/info saying off yields to a server state on", async () => {
+    mockInfo.features = { byok: false, sleep_experimental_jobs: false };
+    await renderWith(PICKER_RUNS);
+    expect(card()).toBeTruthy();
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+    expect(stateOf("sleep_lane_questions")).not.toBe("state.deployment_off");
+    expect(stateOf("sleep_topic_bundles")).not.toBe("state.deployment_off");
+    expect(questions().hasAttribute("disabled")).toBe(false);
+    expect(bundlesSelect().disabled).toBe(false);
+  });
+
+  it("a stale /system/info saying off yields to a server state sleep_off", async () => {
+    mockInfo.features = { byok: false, sleep_experimental_jobs: false };
+    await renderWith({
+      ...PICKER_RUNS,
+      sleep_jobs_state: {
+        sleep_lane_picker: "sleep_off",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "off",
+      },
+    });
+    expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off");
+    expect(stateOf("sleep_lane_questions")).toBe("state.sleep_off");
+    expect(stateOf("sleep_topic_bundles")).toBe("state.sleep_off");
   });
 });

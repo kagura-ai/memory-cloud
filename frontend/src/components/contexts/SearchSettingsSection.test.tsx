@@ -91,6 +91,7 @@ interface MockInfo {
 let mockFeatures: Record<string, boolean> | null = { byok: true };
 let mockInfo: MockInfo | null = null;
 vi.mock("@/hooks/useSystemFeatures", () => ({
+  isSystemInfoUnavailable: () => false,
   useSystemFeatures: () => mockFeatures,
   useSystemInfo: () => mockInfo,
 }));

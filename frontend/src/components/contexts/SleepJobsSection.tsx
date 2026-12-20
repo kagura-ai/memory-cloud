@@ -107,9 +107,17 @@ type JobStates = NonNullable<ContextSearchConfig["sleep_jobs_state"]>;
  * A switch stored off reads `off`, which says nothing of the deployment:
  * where /system/info says it does not run the jobs, it reads
  * `deployment_off`, so the card kept after the last switch was saved off
- * offers nothing to turn on.
+ * offers nothing to turn on. The server's states come first: any state but
+ * `off` and `deployment_off` is computed past the deployment switch, so the
+ * deployment runs the jobs whatever a stale /system/info says, and nothing
+ * is rewritten.
  */
 function withDeploymentOff(states: JobStates): JobStates {
+  const serverSaysRunning = Object.values(states).some(
+    (state) =>
+      state !== undefined && state !== "off" && state !== "deployment_off",
+  );
+  if (serverSaysRunning) return states;
   return Object.fromEntries(
     Object.entries(states).map(([field, state]) => [
       field,

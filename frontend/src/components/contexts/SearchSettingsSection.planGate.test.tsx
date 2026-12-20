@@ -53,6 +53,7 @@ const SEARCH_DEFAULTS = {
 /** #1643: `plan_page` decides whether the chunk is a link. */
 let mockPlanPage = true;
 vi.mock("@/hooks/useSystemFeatures", () => ({
+  isSystemInfoUnavailable: () => false,
   useSystemFeatures: () => ({
     byok: true,
     reranking: true,

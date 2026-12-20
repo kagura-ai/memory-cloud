@@ -66,7 +66,11 @@ import {
 import { apiClient } from "@/lib/api/base";
 import type { SleepMode } from "@/lib/types/context";
 import { useToast } from "@/hooks/use-toast";
-import { useSystemFeatures, useSystemInfo } from "@/hooks/useSystemFeatures";
+import {
+  isSystemInfoUnavailable,
+  useSystemFeatures,
+  useSystemInfo,
+} from "@/hooks/useSystemFeatures";
 import { useFeatureGate } from "@/hooks/useFeatureGate";
 import { FeatureGateNotice } from "@/components/common/FeatureGateNotice";
 import { UnsavedChangesBar } from "@/components/contexts/UnsavedChangesBar";
@@ -378,6 +382,13 @@ export function SearchSettingsSection({
   // switch stored on can be turned off here and none turned on (see
   // `deploymentOff` below).
   const deploymentRunsJobs = systemFeatures?.sleep_experimental_jobs === true;
+  // /system/info loaded and says the deployment does not run the jobs. Not
+  // while it loads, nor after it failed (its features then read `{}`): a
+  // transport failure says nothing of the deployment switch.
+  const deploymentSaysJobsOff =
+    systemInfo !== null &&
+    !isSystemInfoUnavailable(systemInfo) &&
+    !deploymentRunsJobs;
   const sleepJobsReported =
     config !== null &&
     config.sleep_jobs_state !== undefined &&
@@ -1582,7 +1593,7 @@ export function SearchSettingsSection({
             onChange={(patch: SleepJobEdits) =>
               setEditedConfig({ ...editedConfig, ...patch })
             }
-            deploymentOff={systemFeatures !== null && !deploymentRunsJobs}
+            deploymentOff={deploymentSaysJobsOff}
             onStateStale={rereadConfig}
           />
         )}
