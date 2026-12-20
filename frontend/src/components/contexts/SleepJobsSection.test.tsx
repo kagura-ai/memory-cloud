@@ -17,6 +17,7 @@ import {
   screen,
   cleanup,
   fireEvent,
+  waitFor,
   within,
 } from "@testing-library/react";
 import type { ContextSearchConfig } from "@/lib/api/contexts";
@@ -298,5 +299,88 @@ describe("job controls", () => {
   it("a switch staged on says the state follows the save", () => {
     renderWith({}, { values: { sleep_lane_questions: true } });
     expect(screen.getByText("state.afterSave")).toBeTruthy();
+  });
+});
+
+describe("lists", () => {
+  it("reads the picked and confirmed rows on mount", async () => {
+    renderWith({});
+    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(2));
+    expect(mockListDecisions).toHaveBeenCalledWith("ctx-1", {
+      state: "picked",
+      limit: 200,
+    });
+    expect(mockListDecisions).toHaveBeenCalledWith("ctx-1", {
+      state: "confirmed",
+      limit: 200,
+    });
+    expect(await screen.findByText("lane.emptyTitle")).toBeTruthy();
+  });
+
+  it("does not read the questions unless the job runs", async () => {
+    renderWith({
+      sleep_lane_questions: true,
+      sleep_jobs_state: {
+        sleep_lane_picker: "off",
+        sleep_lane_questions: "not_private",
+        sleep_topic_bundles: "off",
+      },
+    });
+    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(2));
+    expect(mockListQuestions).not.toHaveBeenCalled();
+    expect(screen.queryByText("ask.title")).toBeNull();
+  });
+
+  it("reads and lists the questions while the job runs", async () => {
+    mockListQuestions.mockResolvedValue({
+      questions: [
+        {
+          memory_id: "m-1",
+          question: "Is this about you?",
+          about: "Lives in Kyoto",
+          asked_at: null,
+          expires_at: null,
+        },
+      ],
+      count: 1,
+    });
+    renderWith({
+      sleep_lane_questions: true,
+      sleep_jobs_state: {
+        sleep_lane_picker: "off",
+        sleep_lane_questions: "on",
+        sleep_topic_bundles: "off",
+      },
+    });
+    expect(await screen.findByText("Lives in Kyoto")).toBeTruthy();
+    expect(mockListQuestions).toHaveBeenCalledWith("ctx-1");
+    // An open question alone lets "Revert all" withdraw it.
+    expect(
+      screen
+        .getByRole("button", { name: "revert.button" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  it("reads the lists again after a save", async () => {
+    const props = {
+      contextId: "ctx-1",
+      values: {},
+      laneOn: true,
+      dirty: {},
+      saving: false,
+      onChange,
+    };
+    const { rerender } = render(
+      <SleepJobsSection {...props} config={STORED} />,
+    );
+    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(2));
+    rerender(
+      <SleepJobsSection
+        {...props}
+        config={{ ...STORED, updated_at: "2026-01-02T00:00:00Z" }}
+      />,
+    );
+    await waitFor(() => expect(mockListDecisions).toHaveBeenCalledTimes(4));
   });
 });

@@ -1,0 +1,293 @@
+"use client";
+
+/**
+ * The user facts lane under Sleep's lane jobs (#3245): the lane's caps, the
+ * memories Sleep picked (reason, old type, date), the confirmed ones (how
+ * they were answered) and one "Revert all".
+ *
+ * The ledger carries no memory text, so rows show the memory id. A revert
+ * takes back every pick at once (the route has no per-row form) and
+ * withdraws the open questions; a yes a client relayed is taken back only
+ * when the person ticks it, and a firm yes (given here, or the person's own
+ * edit) is never touched.
+ */
+
+import { useState } from "react";
+import { useLocale, useTranslations } from "next-intl";
+import { Undo2 } from "lucide-react";
+import { useAuth } from "@/contexts/AuthContext";
+import { useToast } from "@/hooks/use-toast";
+import { InlineSpinner } from "@/components/common/LoadingState";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Label } from "@/components/ui/label";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import type { ContextSearchConfig } from "@/lib/api/contexts";
+import { revertLaneDecisions, type LaneDecision } from "@/lib/api/sleepJobs";
+import { formatDateTime } from "@/lib/utils/datetime";
+import { ListError, ListLoading } from "./ListStates";
+import {
+  errorStatus,
+  errorText,
+  isRelayed,
+  LANE_LIST_LIMIT,
+  type LaneLists,
+  type SleepList,
+} from "./useSleepJobLists";
+
+const REASONS = new Set([
+  "constraint",
+  "risk",
+  "preference",
+  "circumstance",
+  "event_or_task",
+  "temporary",
+  "not_about_user",
+  "unclear",
+]);
+const CHANNELS = new Set(["web", "mcp", "rest", "edit"]);
+/** The lane's default row cap (a null cap). */
+const DEFAULT_LANE_ROWS = 2;
+
+interface LaneDecisionsPanelProps {
+  contextId: string;
+  /** The STORED config (the caps). */
+  config: ContextSearchConfig;
+  lane: SleepList<LaneLists>;
+  /** Open questions a revert would withdraw. */
+  openQuestions: number;
+  /** Re-read the ledger and the questions. */
+  onChanged: () => Promise<void>;
+}
+
+export function LaneDecisionsPanel({
+  contextId,
+  config,
+  lane,
+  openQuestions,
+  onChanged,
+}: LaneDecisionsPanelProps) {
+  const t = useTranslations("sleepJobs");
+  const tCommon = useTranslations("common");
+  const locale = useLocale();
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [includeRelayed, setIncludeRelayed] = useState(false);
+  const [reverting, setReverting] = useState(false);
+
+  const date = (at: string | null) =>
+    at ? formatDateTime(at, user?.timezone, locale) : null;
+
+  const picked = lane.data?.picked ?? [];
+  const confirmed = lane.data?.confirmed ?? [];
+  const relayed = confirmed.filter(isRelayed);
+  const canRevert = picked.length + relayed.length + openQuestions > 0;
+
+  const openDialog = () => {
+    setIncludeRelayed(false);
+    setDialogOpen(true);
+  };
+
+  const revert = async () => {
+    setDialogOpen(false);
+    setReverting(true);
+    try {
+      const result = await revertLaneDecisions(
+        contextId,
+        includeRelayed && relayed.length > 0,
+      );
+      const done = t("revert.done", { reverted: result.reverted });
+      toast({
+        title: tCommon("success"),
+        description:
+          result.kept > 0
+            ? `${done} ${t("revert.kept", { kept: result.kept })}`
+            : done,
+      });
+      await onChanged();
+    } catch (err: unknown) {
+      if (errorStatus(err) === 409) {
+        // A Sleep run holds the context; nothing changed.
+        toast({ description: t("revert.busy") });
+      } else {
+        toast({
+          title: tCommon("error"),
+          description: errorText(err, t("revert.failed")),
+          variant: "destructive",
+        });
+        await onChanged();
+      }
+    } finally {
+      setReverting(false);
+    }
+  };
+
+  const rows =
+    config.user_facts_lane_rows === undefined
+      ? null
+      : (config.user_facts_lane_rows ?? DEFAULT_LANE_ROWS);
+  const chars = config.user_facts_lane_chars;
+
+  const reasonLabel = (reason: string) =>
+    REASONS.has(reason) ? t(`reasons.${reason}`) : reason;
+  const channelLabel = (via: string | null) =>
+    via && CHANNELS.has(via)
+      ? t(`via.${via}`)
+      : t("via.other", { via: via ?? "-" });
+
+  const pickedRow = (d: LaneDecision) => (
+    <li key={d.decision_id} className="space-y-0.5 py-2 text-sm">
+      <code className="break-all text-xs">{d.memory_id}</code>
+      <p>
+        {reasonLabel(d.reason)}
+        {d.prior_type && (
+          <span className="text-muted-foreground">
+            {" · "}
+            {t("picked.was", { type: d.prior_type })}
+          </span>
+        )}
+      </p>
+      {date(d.applied_at ?? d.judged_at) && (
+        <p className="text-xs text-muted-foreground">
+          {t("picked.at", { date: date(d.applied_at ?? d.judged_at) ?? "" })}
+        </p>
+      )}
+    </li>
+  );
+
+  const confirmedRow = (d: LaneDecision) => (
+    <li key={d.decision_id} className="space-y-0.5 py-2 text-sm">
+      <code className="break-all text-xs">{d.memory_id}</code>
+      <p>{channelLabel(d.answered_via)}</p>
+      <p className="text-xs text-muted-foreground">
+        {isRelayed(d) ? t("confirmed.relayed") : t("confirmed.firm")}
+      </p>
+    </li>
+  );
+
+  return (
+    <section aria-labelledby="sleep-lane-title" className="space-y-3">
+      <h3 id="sleep-lane-title" className="text-sm font-semibold">
+        {t("lane.title")}
+      </h3>
+      {rows !== null && (
+        <p className="text-sm text-muted-foreground">
+          {t("lane.caps", { rows })}{" "}
+          {chars !== undefined &&
+            (chars === null
+              ? t("lane.noCharsCap")
+              : t("lane.capsChars", { chars }))}
+        </p>
+      )}
+      {lane.error !== null && lane.data === null ? (
+        <ListError error={lane.error} onRetry={() => void lane.reload()} />
+      ) : lane.data === null ? (
+        <ListLoading />
+      ) : (
+        <>
+          {lane.error !== null && (
+            <ListError error={lane.error} onRetry={() => void lane.reload()} />
+          )}
+          <p className="text-sm">
+            {t("lane.counts", {
+              picked: picked.length,
+              confirmed: confirmed.length,
+            })}
+          </p>
+          {lane.data.truncated && (
+            <p className="text-xs text-muted-foreground">
+              {t("lane.truncated", { count: LANE_LIST_LIMIT })}
+            </p>
+          )}
+          {picked.length === 0 && confirmed.length === 0 ? (
+            <EmptyState
+              compact
+              title={t("lane.emptyTitle")}
+              description={t("lane.empty")}
+            />
+          ) : (
+            <div className="grid gap-4 md:grid-cols-2">
+              <div>
+                <h4 className="text-sm font-medium">{t("picked.title")}</h4>
+                {picked.length === 0 ? (
+                  <p className="py-2 text-sm text-muted-foreground">
+                    {t("picked.none")}
+                  </p>
+                ) : (
+                  <ul className="divide-y">{picked.map(pickedRow)}</ul>
+                )}
+              </div>
+              <div>
+                <h4 className="text-sm font-medium">{t("confirmed.title")}</h4>
+                {confirmed.length === 0 ? (
+                  <p className="py-2 text-sm text-muted-foreground">
+                    {t("confirmed.none")}
+                  </p>
+                ) : (
+                  <ul className="divide-y">{confirmed.map(confirmedRow)}</ul>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={openDialog}
+          disabled={!canRevert || reverting || lane.data === null}
+        >
+          {reverting ? (
+            <InlineSpinner className="mr-2" />
+          ) : (
+            <Undo2 className="mr-2 h-4 w-4" aria-hidden="true" />
+          )}
+          {t("revert.button")}
+        </Button>
+      </div>
+
+      <AlertDialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("revert.title")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("revert.body")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          {relayed.length > 0 && (
+            <div className="flex items-start gap-3">
+              <Checkbox
+                id="sleep-revert-relayed"
+                className="mt-0.5"
+                checked={includeRelayed}
+                onCheckedChange={(checked) =>
+                  setIncludeRelayed(checked === true)
+                }
+              />
+              <Label htmlFor="sleep-revert-relayed" className="font-normal">
+                {t("revert.includeRelayed", { count: relayed.length })}
+              </Label>
+            </div>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel>{tCommon("cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void revert()}>
+              {t("revert.confirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  );
+}

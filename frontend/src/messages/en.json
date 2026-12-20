@@ -6328,6 +6328,79 @@
       "not_private": "Runs only in a context that only its creator reads: not shared, not public and without an active share key.",
       "not_writable": "The context's creator cannot write to this context now, so Sleep changes nothing here.",
       "unknown": "Whether this job runs could not be determined. Reload the page."
-    }
+    },
+    "lane": {
+      "title": "User facts lane",
+      "caps": "The lane returns up to {rows, plural, one {# row} other {# rows}} per recall.",
+      "capsChars": "At most {chars, number} characters of memory text.",
+      "noCharsCap": "No character limit.",
+      "counts": "Picked by Sleep: {picked} · Confirmed: {confirmed}",
+      "truncated": "Only the first {count} of each are shown.",
+      "emptyTitle": "No picks yet",
+      "empty": "Memories Sleep picks for the lane, and the ones you confirm, are listed here after a Sleep run."
+    },
+    "picked": {
+      "title": "Picked by Sleep",
+      "none": "Sleep has picked no memory in this context.",
+      "was": "was {type}",
+      "at": "picked {date}"
+    },
+    "reasons": {
+      "constraint": "A lasting constraint",
+      "risk": "A risk to keep in mind",
+      "preference": "A lasting preference",
+      "circumstance": "A lasting circumstance",
+      "event_or_task": "An event or a task",
+      "temporary": "Temporary",
+      "not_about_user": "Not about you",
+      "unclear": "Unclear"
+    },
+    "confirmed": {
+      "title": "Confirmed",
+      "none": "No confirmed memories.",
+      "firm": "Stays until you change the memory's type yourself.",
+      "relayed": "Relayed by a client; \"Revert all\" can take it back."
+    },
+    "via": {
+      "web": "Answered here",
+      "mcp": "Relayed by a connected client",
+      "rest": "Relayed over the API",
+      "edit": "Your own edit of the memory",
+      "other": "Answered via {via}"
+    },
+    "revert": {
+      "button": "Revert all",
+      "title": "Revert Sleep's picks?",
+      "body": "Every memory Sleep picked in this context gets its previous type back, and Sleep's open questions here are withdrawn. Answers you gave here and memories you retyped yourself keep their type.",
+      "includeRelayed": "Also take back the yes answers a client relayed ({count})",
+      "confirm": "Revert",
+      "done": "{reverted, plural, =0 {No memory needed a change.} one {# memory got its previous type back.} other {# memories got their previous type back.}}",
+      "kept": "{kept, plural, one {# relayed answer was kept.} other {# relayed answers were kept.}}",
+      "busy": "Sleep is working on this context. Try again shortly.",
+      "failed": "The picks could not be reverted."
+    },
+    "ask": {
+      "title": "Sleep's questions",
+      "emptyTitle": "No open questions",
+      "empty": "Sleep's questions about your memories are listed here after a Sleep run.",
+      "yes": "Yes",
+      "no": "No",
+      "yesFor": "Yes: {about}",
+      "noFor": "No: {about}",
+      "openUntil": "Open until {date}"
+    },
+    "answer": {
+      "recorded": "Answer recorded.",
+      "notRecorded": "Answer not recorded",
+      "busy": "Sleep is working on this memory. Try again shortly.",
+      "not_open": "This question is no longer open.",
+      "no_room": "The lane is full, so a yes cannot be added. Raise the lane's row or character limit, then answer again.",
+      "binding_type_filter": "An agent's type filter would read this memory differently as fact.",
+      "not_private": "The context is no longer read by its creator only.",
+      "not_writable": "You cannot write to this context now.",
+      "failed": "The answer could not be recorded."
+    },
+    "loadFailed": "Could not load this list. {reason}",
+    "retry": "Try again"
   }
 }

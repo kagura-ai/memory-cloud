@@ -13,6 +13,7 @@
  * line from the server's `sleep_jobs_state` (see `sleep-jobs/jobState.ts`).
  */
 
+import { useCallback } from "react";
 import { useTranslations } from "next-intl";
 import { FlaskConical } from "lucide-react";
 import {
@@ -38,6 +39,9 @@ import type {
 } from "@/lib/api/contexts";
 import { ExperimentalBadge } from "./sleep-jobs/ExperimentalBadge";
 import { SleepJobControl } from "./sleep-jobs/SleepJobControl";
+import { LaneDecisionsPanel } from "./sleep-jobs/LaneDecisionsPanel";
+import { LaneQuestionsPanel } from "./sleep-jobs/LaneQuestionsPanel";
+import { useLaneLists, useLaneQuestions } from "./sleep-jobs/useSleepJobLists";
 import {
   blockingReason,
   controlDisabled,
@@ -73,6 +77,7 @@ function isOn(value: boolean | SleepTopicBundles | undefined): boolean {
 }
 
 export function SleepJobsSection({
+  contextId,
   config,
   values,
   laneOn,
@@ -82,6 +87,21 @@ export function SleepJobsSection({
 }: SleepJobsSectionProps) {
   const t = useTranslations("sleepJobs");
   const states = config.sleep_jobs_state ?? null;
+
+  // The lists below: read on mount and after each save (the stored config's
+  // `updated_at` changes), and after a revert or an answer.
+  const reloadKey = config.updated_at;
+  const laneShown =
+    config.sleep_lane_picker !== undefined ||
+    config.sleep_lane_questions !== undefined;
+  // Questions exist only while the stored job runs (the route answers an
+  // empty list otherwise), so they are read only then.
+  const questionsOn = states?.sleep_lane_questions === "on";
+  const lane = useLaneLists(contextId, laneShown, reloadKey);
+  const questions = useLaneQuestions(contextId, questionsOn, reloadKey);
+  const reloadLaneAndQuestions = useCallback(async () => {
+    await Promise.all([lane.reload(), questions.reload()]);
+  }, [lane, questions]);
 
   const controlState = (field: SleepJobField) => {
     const storedOn = isOn(config[field]);
@@ -185,6 +205,24 @@ export function SleepJobsSection({
               </Select>
             )}
           />
+        )}
+        {laneShown && (
+          <div className="space-y-6 border-t pt-6">
+            <LaneDecisionsPanel
+              contextId={contextId}
+              config={config}
+              lane={lane}
+              openQuestions={questionsOn ? (questions.data?.length ?? 0) : 0}
+              onChanged={reloadLaneAndQuestions}
+            />
+            {questionsOn && (
+              <LaneQuestionsPanel
+                contextId={contextId}
+                questions={questions}
+                onAnswered={reloadLaneAndQuestions}
+              />
+            )}
+          </div>
         )}
       </CardContent>
     </Card>
