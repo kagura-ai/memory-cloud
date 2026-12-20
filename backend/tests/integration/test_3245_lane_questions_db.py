@@ -19,6 +19,8 @@ Not executed in the local unit run — needs the DB container.
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -620,7 +622,7 @@ async def _answer(
     confirmed: bool = True,
     via: str = "mcp",
 ) -> list[dict[str, str]]:
-    from services.lane_questions import Answer, answer
+    from services.lane_questions import Answer, answer, sync_answer_payloads
 
     async with world.maker() as db:
         result = await answer(
@@ -632,6 +634,8 @@ async def _answer(
             via=via,
             client="api_key" if via != "web" else "web",
         )
+        # The payload patch after the commit, as the tool and the route do.
+        await sync_answer_payloads(db, result)
     return result.items
 
 
@@ -938,6 +942,150 @@ async def test_a_no_in_a_context_no_longer_private_is_refused(world: TurnWorld) 
     await world.execute(update(Context).where(Context.id == ctx).values(is_private=False))
     items = await _answer(world, owner, ctx, [(mem, "no")])
     assert items[0]["status"] == "not_private"
+    assert (await _decision(world, mem)).state == "asked"
+
+
+@contextlib.asynccontextmanager
+async def _managed(world: TurnWorld, ws: UUID, ctx: UUID, mode: str) -> AsyncIterator[None]:
+    """Make ``ctx`` feed-owned in ``mode`` (``retained``: an installation not
+    enrolled yet, which the guard reads as ``feed`` while
+    ``SYNC_MANAGED_ENABLED`` is on), as ``test_sync_edge_fence_db`` does."""
+    from sqlalchemy import delete
+
+    from models.sync_installation import SyncInstallation, SyncService
+    from models.sync_management import SyncManagedTarget
+
+    service_id = "laneq-" + uuid4().hex[:12]
+    resource_pk = uuid4()
+    async with world.maker() as db:
+        db.add(
+            SyncService(
+                service_id=service_id,
+                browser_client_id=service_id + "-browser",
+                service_client_id=service_id + "-service",
+            )
+        )
+        await db.flush()
+        installation = SyncInstallation(
+            workspace_id=ws,
+            service_id=service_id,
+            service_client_id=service_id + "-service",
+            authorization_id=uuid4(),
+            application_id="laneq",
+            operations=[],
+            resource_pk=resource_pk,
+            context_id=ctx,
+            endpoint_id=uuid4(),
+            resource_id="laneq-resource",
+        )
+        db.add(installation)
+        await db.flush()
+        if mode != "retained":
+            db.add(
+                SyncManagedTarget(
+                    installation_id=installation.id,
+                    resource_pk=resource_pk,
+                    context_id=ctx,
+                    mode=mode,
+                    generation=2 if mode == "stopping" else 1,
+                    drain_generation=1 if mode == "stopping" else None,
+                )
+            )
+        await db.commit()
+    try:
+        yield
+    finally:
+        async with world.maker() as db:
+            await db.execute(delete(SyncInstallation).where(SyncInstallation.workspace_id == ws))
+            await db.execute(delete(SyncService).where(SyncService.service_id == service_id))
+            await db.commit()
+
+
+async def _open_everywhere(world: TurnWorld, owner: str, ctx: UUID) -> tuple[int, int, int]:
+    """How many questions the listing, the bootstrap read and the
+    ``get_context_info`` count see."""
+    from services.lane_questions import open_count, read_for_bootstrap
+
+    async with world.maker() as db:
+        boot = await read_for_bootstrap(db, user_id=owner, context_id=ctx)
+        count = await open_count(db, user_id=owner, context_id=ctx)
+    return len(await _read(world, owner, ctx)), len(boot), count
+
+
+@pytest.mark.parametrize("mode", ["feed", "stopping", "retained"])
+async def test_a_feed_managed_context_lists_no_question_and_takes_no_answer(
+    world: TurnWorld, monkeypatch, mode: str
+) -> None:
+    """Questions asked while the context was unmanaged, then the context
+    became feed-managed: every ordinary writer is refused there
+    (``sync_managed_guard.assert_context_mutable``) and Sleep no longer
+    runs, so nothing withdraws them. They are not listed, delivered or
+    counted, and a yes or a no is ``not_writable`` with nothing written."""
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sync_managed_enabled", True)
+    owner, ws, ctx = await _setup(world)
+    yes = await _asked(world, ctx, "The user may be vegetarian")
+    no = await _asked(world, ctx, "The user may cycle")
+    assert await _open_everywhere(world, owner, ctx) == (2, 2, 2)
+    async with _managed(world, ws, ctx, mode):
+        assert await _open_everywhere(world, owner, ctx) == (0, 0, 0)
+        with _vector_store() as store:
+            items = await _answer(world, owner, ctx, [(yes, "yes"), (no, "no")])
+        assert {i["memory_id"]: i["status"] for i in items} == {
+            str(yes): "not_writable",
+            str(no): "not_writable",
+        }
+        store.assert_not_awaited()
+        assert await _types(world, [yes, no]) == {
+            yes: ("preference", 1),
+            no: ("preference", 1),
+        }
+        assert await _revisions(world, yes) == []
+        assert (await _decision(world, yes)).state == "asked"
+        assert (await _decision(world, no)).state == "asked"
+    # Back to unmanaged (the feed stopped and its binding is gone): open again.
+    assert await _open_everywhere(world, owner, ctx) == (2, 2, 2)
+
+
+async def test_a_manual_context_keeps_its_questions_answerable(
+    world: TurnWorld, monkeypatch
+) -> None:
+    """``manual`` is the mode an ordinary writer may write in: the questions
+    are listed and answered as in an unmanaged context."""
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "sync_managed_enabled", True)
+    owner, ws, ctx = await _setup(world)
+    yes = await _asked(world, ctx, "The user may be vegetarian")
+    no = await _asked(world, ctx, "The user may cycle")
+    async with _managed(world, ws, ctx, "manual"):
+        assert await _open_everywhere(world, owner, ctx) == (2, 2, 2)
+        with _vector_store():
+            items = await _answer(world, owner, ctx, [(yes, "yes"), (no, "no")])
+        assert {i["status"] for i in items} == {"recorded"}
+        assert (await _types(world, [yes]))[yes][0] == "fact"
+
+
+async def test_a_feed_managed_context_is_refused_over_rest_and_mcp(world: TurnWorld) -> None:
+    """The REST twin and the MCP tool share the service: an empty list and
+    ``not_writable``."""
+    owner, ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    base = f"/api/v1/contexts/{ctx}/lane-questions"
+    body = {"answers": [{"memory_id": str(mem), "answer": "yes"}], "confirmed_by_user": True}
+    async with _managed(world, ws, ctx, "feed"):
+        listed = await _http(world, _browser(owner), "GET", base)
+        with _vector_store():
+            answered = await _http(world, _browser(owner), "POST", f"{base}/answers", json=body)
+        tool_list = await _tool(world, owner, {"context_id": str(ctx)})
+        tool_answer = await _tool(world, owner, {"context_id": str(ctx), **body})
+    assert listed.status_code == 200 and listed.json()["count"] == 0
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["answered"][0]["status"] == "not_writable"
+    assert tool_list["count"] == 0
+    assert tool_answer["answered"][0]["status"] == "not_writable"
+    assert await _types(world, [mem]) == {mem: ("preference", 1)}
     assert (await _decision(world, mem)).state == "asked"
 
 
@@ -1550,6 +1698,134 @@ async def test_the_tool_answers_within_its_timeout(world: TurnWorld, monkeypatch
         )
     assert time.monotonic() - started < 2
     assert (await _decision(world, mem)).state == "asked"
+
+
+async def test_the_tool_reports_a_committed_yes_when_the_payload_patch_is_slow(
+    world: TurnWorld, monkeypatch
+) -> None:
+    """The payload patch runs after the answers committed, outside the
+    tool's timeout: a slow vector store never turns a recorded yes into a
+    timeout (a retry would then answer ``not_open``)."""
+    import asyncio
+
+    from mcp_server.tools import _constants
+    from services import lane_picks
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    monkeypatch.setitem(_constants.TOOL_TIMEOUTS, "lane_questions", 0.5)
+    real = lane_picks.sync_types_after_commit
+
+    async def slow(*args: Any, **kwargs: Any) -> None:
+        await asyncio.sleep(1.0)
+        await real(*args, **kwargs)
+
+    with patch("services.lane_picks.sync_types_after_commit", new=slow):
+        reply = await asyncio.wait_for(
+            _tool(
+                world,
+                owner,
+                {
+                    "context_id": str(ctx),
+                    "answers": [{"memory_id": str(mem), "answer": "yes"}],
+                    "confirmed_by_user": True,
+                },
+            ),
+            timeout=10,
+        )
+    assert reply["status"] == "success", reply
+    assert reply["answered"][0]["status"] == "recorded"
+    assert (await _decision(world, mem)).state == "confirmed"
+
+
+@contextlib.asynccontextmanager
+async def _row_held_after_the_commit(world: TurnWorld, mem: UUID) -> AsyncIterator[None]:
+    """Another session (a Sleep run) locks the memory row right after the
+    answers committed, before their payload patch reads it ``FOR SHARE``."""
+    from services import lane_picks
+
+    real = lane_picks.sync_types_after_commit
+    async with world.maker() as holder:
+
+        async def held(*args: Any, **kwargs: Any) -> None:
+            await holder.execute(select(Memory.id).where(Memory.id == mem).with_for_update())
+            await real(*args, **kwargs)
+
+        try:
+            with patch("services.lane_picks.sync_types_after_commit", new=held):
+                yield
+        finally:
+            await holder.rollback()
+
+
+async def _embedding_status(world: TurnWorld, mem: UUID) -> str:
+    async with world.maker() as db:
+        return str(await db.scalar(select(Memory.embedding_status).where(Memory.id == mem)))
+
+
+async def test_the_tool_reports_a_committed_yes_while_a_run_holds_the_row(
+    world: TurnWorld, monkeypatch
+) -> None:
+    """The payload patch's read waits at most half a second on a row lock;
+    the row stays queued for embedding (the retype queued it), whose upsert
+    rewrites the payload: the yes is reported recorded, at once."""
+    import asyncio
+    import time
+
+    from mcp_server.tools import _constants
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    monkeypatch.setitem(_constants.TOOL_TIMEOUTS, "lane_questions", 3.0)
+    started = time.monotonic()
+    async with _row_held_after_the_commit(world, mem):
+        reply = await asyncio.wait_for(
+            _tool(
+                world,
+                owner,
+                {
+                    "context_id": str(ctx),
+                    "answers": [{"memory_id": str(mem), "answer": "yes"}],
+                    "confirmed_by_user": True,
+                },
+            ),
+            timeout=10,
+        )
+        elapsed = time.monotonic() - started
+    assert reply["status"] == "success", reply
+    assert reply["answered"][0]["status"] == "recorded"
+    assert elapsed < 2.5
+    assert await _types(world, [mem]) == {mem: ("fact", 2)}
+    assert (await _decision(world, mem)).state == "confirmed"
+    assert await _embedding_status(world, mem) == "pending"
+
+
+async def test_rest_reports_a_committed_yes_while_a_run_holds_the_row(world: TurnWorld) -> None:
+    import asyncio
+    import time
+
+    owner, _ws, ctx = await _setup(world)
+    mem = await _asked(world, ctx, "The user may be vegetarian")
+    body = {"answers": [{"memory_id": str(mem), "answer": "yes"}], "confirmed_by_user": True}
+    started = time.monotonic()
+    async with _row_held_after_the_commit(world, mem):
+        with _vector_store():
+            r = await asyncio.wait_for(
+                _http(
+                    world,
+                    _browser(owner),
+                    "POST",
+                    f"/api/v1/contexts/{ctx}/lane-questions/answers",
+                    json=body,
+                ),
+                timeout=5,
+            )
+        elapsed = time.monotonic() - started
+    assert r.status_code == 200, r.text
+    assert r.json()["answered"][0]["status"] == "recorded"
+    assert elapsed < 2.5
+    assert await _types(world, [mem]) == {mem: ("fact", 2)}
+    assert await _embedding_status(world, mem) == "pending"
 
 
 async def test_the_tool_validates_its_answers(world: TurnWorld) -> None:

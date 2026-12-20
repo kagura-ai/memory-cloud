@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any, Generic, Protocol, TypeVar, cast
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError, InterfaceError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,6 +49,8 @@ logger = get_logger(__name__)
 
 #: Rows one payload-sync transaction holds ``FOR SHARE`` while it patches them.
 PAYLOAD_SYNC_GROUP = 50
+# ``SET LOCAL lock_timeout`` for one group's transaction (``lock_timeout``).
+_SET_LOCK_TIMEOUT_SQL = text("SELECT set_config('lock_timeout', :value, true)")
 
 ItemT = TypeVar("ItemT")
 DataT = TypeVar("DataT")
@@ -360,6 +362,7 @@ async def sync_payloads_after_commit(
     on_failure: PayloadFailurePolicy,
     columns: Sequence[Any] | None = None,
     live_only: bool = False,
+    lock_timeout: str | None = None,
 ) -> None:
     """Patch ``items``' vector payloads after the caller's commit, in groups.
 
@@ -388,6 +391,10 @@ async def sync_payloads_after_commit(
         on_failure: The failure policy.
         columns: ``share_lock_rows``' columns (None: the ``Memory`` rows).
         live_only: ``share_lock_rows``' tombstone filter.
+        lock_timeout: When given, each group's transaction sets it
+            (``SET LOCAL``) before its read, so the read waits at most that
+            long on a row another transaction holds; a read past it fails
+            like any other (``on_failure.read_failed``). None: no statement.
     """
 
     async def sync(group: Sequence[ItemT], ids: list[UUID]) -> Exception | None:
@@ -397,6 +404,8 @@ async def sync_payloads_after_commit(
         rows: dict[UUID, Any] | None = None
         if db is not None:
             try:
+                if lock_timeout is not None:
+                    await db.execute(_SET_LOCK_TIMEOUT_SQL, {"value": lock_timeout})
                 rows = await share_lock_rows(db, ids, columns=columns, live_only=live_only)
             except Exception as exc:
                 return exc
