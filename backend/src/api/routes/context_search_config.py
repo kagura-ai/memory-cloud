@@ -42,6 +42,7 @@ from services.search_diagnosis import diagnose_context, is_query_cancel
 from services.search_service import resolve_fusion
 from services.sleep_jobs_policy import (
     SLEEP_LANE_PICKER,
+    SLEEP_LANE_QUESTIONS,
     SLEEP_TOPIC_BUNDLES,
     STATE_OFF,
     job_states,
@@ -139,7 +140,7 @@ async def build_search_config_response(
 
 
 # #3245: the job switches this API exposes, in the order of the jobs.
-_REST_JOB_SWITCHES: tuple[str, ...] = (SLEEP_LANE_PICKER, SLEEP_TOPIC_BUNDLES)
+_REST_JOB_SWITCHES: tuple[str, ...] = (SLEEP_LANE_PICKER, SLEEP_LANE_QUESTIONS, SLEEP_TOPIC_BUNDLES)
 
 
 async def reported_sleep_jobs_state(

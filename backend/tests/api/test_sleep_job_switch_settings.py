@@ -19,7 +19,7 @@ from uuid import uuid4
 
 import pytest
 
-from models.schemas import ContextSearchConfigUpdate
+from models.schemas import ContextSearchConfigResponse, ContextSearchConfigUpdate
 from services.permission_service import (
     LANE_SETTINGS_FIELDS,
     SLEEP_JOB_SWITCH_FIELDS,
@@ -100,10 +100,11 @@ def test_the_gate_names_the_caps_and_the_switches():
 def test_the_released_update_model_has_the_switch_fields_of_built_jobs():
     """The REST field of a job arrives with the job's change: the lane picker's
     with its phase (#3245 PR 3), ``sleep_topic_bundles`` with the topic bundle
-    job (#3245 PR 4)."""
+    job (#3245 PR 4), ``sleep_lane_questions`` with the questions (#3245 PR 5):
+    every job switch now."""
     exposed = set(SLEEP_JOB_SWITCH_FIELDS) & set(ContextSearchConfigUpdate.model_fields)
-    assert exposed == {"sleep_lane_picker", "sleep_topic_bundles"}
-    assert "sleep_lane_questions" not in exposed
+    assert exposed == {"sleep_lane_picker", "sleep_lane_questions", "sleep_topic_bundles"}
+    assert "sleep_lane_questions" in ContextSearchConfigResponse.model_fields
 
 
 @pytest.mark.asyncio
@@ -333,7 +334,11 @@ async def test_sleep_jobs_state_reads_nothing_while_the_switch_is_off():
 
     db = MagicMock()
     state = await reported_sleep_jobs_state(db, uuid4(), _switches())
-    assert state == {"sleep_lane_picker": "off", "sleep_topic_bundles": "off"}
+    assert state == {
+        "sleep_lane_picker": "off",
+        "sleep_lane_questions": "off",
+        "sleep_topic_bundles": "off",
+    }
     db.get.assert_not_called()
 
 
@@ -363,7 +368,7 @@ async def test_sleep_jobs_state_is_the_runs_answer_for_the_exposed_switches():
         "api.routes.context_search_config.job_states", new=AsyncMock(return_value=states)
     ) as computed:
         state = await reported_sleep_jobs_state(db, context.id, _switches(picker=True))
-    assert state == {"sleep_lane_picker": "not_private", "sleep_topic_bundles": "on"}
+    assert state == states
     assert computed.await_args.args[1] is context
 
 

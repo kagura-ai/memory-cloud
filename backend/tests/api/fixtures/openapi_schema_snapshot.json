@@ -3280,6 +3280,7 @@
           "semantic_weight": {},
           "sleep_jobs_state": {},
           "sleep_lane_picker": {},
+          "sleep_lane_questions": {},
           "sleep_topic_bundles": {},
           "updated_at": {},
           "use_rerank": {},
@@ -3360,6 +3361,10 @@
             "type": "number"
           },
           "sleep_lane_picker": {
+            "default": false,
+            "type": "boolean"
+          },
+          "sleep_lane_questions": {
             "default": false,
             "type": "boolean"
           },

@@ -285,6 +285,40 @@ async def test_a_cap_change_writes_one_history_event_and_the_stored_value_none(t
     ]
 
 
+async def test_the_questions_switch_is_set_and_reported_through_the_put(turns, jobs_on):
+    """#3245 PR 5: ``sleep_lane_questions`` is a REST field: an owner's change is
+    stored, named in one history event, and its state is in the response."""
+    from api.routes.context_search_config import update_context_search_config
+
+    owner = await turns.user("jobs")
+    ws = await turns.workspace(owner)
+    ctx = await turns.context(ws, owner, sleep_mode="full")
+    await _config(turns, ctx, user_facts_lane=True)
+
+    async with turns.maker() as db:
+        response = await update_context_search_config(
+            ctx,
+            ContextSearchConfigUpdate(**_BASE, sleep_lane_questions=True),
+            {"user_id": owner},
+            db=db,
+        )
+    assert response.sleep_lane_questions is True
+    assert response.sleep_jobs_state == {
+        "sleep_lane_picker": "off",
+        "sleep_lane_questions": "on",
+        "sleep_topic_bundles": "off",
+    }
+    events = await _events(turns, ctx)
+    assert [e.changed_fields for e in events] == [["sleep_lane_questions"]]
+    async with turns.maker() as db:
+        stored = await db.scalar(
+            select(ContextSearchConfig.sleep_lane_questions).where(
+                ContextSearchConfig.context_id == ctx
+            )
+        )
+    assert stored is True
+
+
 # ---------------------------------------------------------- one-phase run
 
 
