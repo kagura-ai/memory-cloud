@@ -12,7 +12,11 @@ them (the service notices' pattern, ``_notices``):
    (``_notices.person_request``: the person's own credential, not the
    google/microsoft view, no agent scope, no connector key, no ``operator:`` /
    ``public:`` principal; and ``sleep_jobs_policy.own_credential``: not a key
-   someone else issued), an OAuth token carries the scope ``lane_questions``
+   someone else issued), the URL does not say ``?notices=off``
+   (``_notices.notices_off_in_url``, the notices' opt-out: a connection nobody
+   reads, such as a scheduled agent on the person's own key, would otherwise
+   spend each question's three deliveries and open the person's 12-hour
+   window for nobody), an OAuth token carries the scope ``lane_questions``
    needs (``memory:write``: with ``memory:read`` alone an answer could not
    be recorded, and the deliveries would be spent), the URL's ``tools/list``
    names ``lane_questions`` (``_profiles.not_listed_reason``: it is in neither
@@ -85,22 +89,27 @@ def questions_delivery_allowed(user_id: str, context: Any) -> bool:
     loaded context row only; no I/O."""
     from mcp_server.auth import get_mcp_oauth_scopes
     from mcp_server.tools._helpers import get_mcp_tool_view_query
-    from mcp_server.tools._notices import person_request
+    from mcp_server.tools._notices import notices_off_in_url, person_request
     from mcp_server.tools._profiles import not_listed_reason
     from mcp_server.tools._scopes import required_scope_for_tool
     from services.sleep_jobs_policy import jobs_enabled, own_credential
     from services.turn_store import private_by_columns
 
     scopes = get_mcp_oauth_scopes()
+    view = get_mcp_tool_view_query()
     return (
         jobs_enabled()
         and person_request(user_id)
         and own_credential()
+        # A connection nobody reads (a scheduled agent on the person's own key)
+        # would spend each question's deliveries and open the person's 12-hour
+        # window for nobody: the notices' opt-out covers both server lanes.
+        and not notices_off_in_url(view)
         and (scopes is None or required_scope_for_tool("lane_questions") in scopes)
         and getattr(context, "created_by", None) == user_id
         and private_by_columns(context)
         # Last: the only check that does registry work (the URL's tool view).
-        and not_listed_reason("lane_questions", get_mcp_tool_view_query()) is None
+        and not_listed_reason("lane_questions", view) is None
     )
 
 

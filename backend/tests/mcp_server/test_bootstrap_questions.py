@@ -7,8 +7,9 @@ The handler runs with the database, the lanes and the services stubbed, as in
 - the gate is a positive allow: the deployment switch, the person's own
   credential (the notices' per-request half, and not a delegated key), no
   google/microsoft view, no agent scope, no connector key, no ``operator:`` /
-  ``public:`` principal, a URL whose ``tools/list`` names ``lane_questions``
-  (the tool that records the answer), and a private, trusted context the
+  ``public:`` principal, a URL that does not say ``?notices=off`` (the
+  notices' opt-out for a connection nobody reads), a URL whose ``tools/list``
+  names ``lane_questions`` (the tool that records the answer), and a private, trusted context the
   caller created (read from the loaded context row); when it is false no question query
   runs and the reply is byte-identical to the baseline;
 - the shape ``questions: {provenance, items: [{memory_id, question, about,
@@ -259,6 +260,37 @@ async def test_a_connection_that_does_not_list_lane_questions_runs_no_query(
     text, stubs = await _ask(Stubs([_question()]), via=via)
     reply = json.loads(text)
     assert ("questions" in reply) is delivered
+    assert stubs.read.await_count == (1 if delivered else 0)
+    assert stubs.claim.await_count == (1 if delivered else 0)
+    if not delivered:
+        assert text == _baseline()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["handler", "dispatcher"])
+@pytest.mark.parametrize(
+    ("view", "delivered"),
+    [
+        (b"profile=full&notices=off", False),
+        (b"notices=OFF&add_tools=lane_questions", False),
+        (b"tools=bootstrap,lane_questions&notices=%20off%20", False),
+        (b"profile=full&notices=on", True),
+        (b"profile=full&notices=on&notices=off", True),
+    ],
+    ids=["full_off", "add_tools_off", "tools_off", "full_on", "first_value_wins"],
+)
+async def test_notices_off_on_the_url_silences_the_questions_too(
+    jobs, notices_flag, view, delivered, via
+):
+    """``?notices=off`` marks a connection nobody reads (a scheduled agent on
+    the person's own key): it would spend each question's deliveries and
+    open the person's 12-hour window for nobody. The same flag, parsed by the
+    same helper as the notices', turns the questions off: no read, no claim,
+    the baseline reply."""
+    set_mcp_notice_eligible(True)
+    set_mcp_tool_view_query(view)
+    text, stubs = await _ask(Stubs([_question()]), via=via)
+    assert ("questions" in json.loads(text)) is delivered
     assert stubs.read.await_count == (1 if delivered else 0)
     assert stubs.claim.await_count == (1 if delivered else 0)
     if not delivered:
