@@ -251,8 +251,9 @@ class DailyLimitResets(TZAwareBaseModel):
     can_use: bool = Field(
         ...,
         description=(
-            "A reset can be used now: one is left and today's creations have "
-            "reached today's allowance"
+            "A reset can be used now: one is left, the workspace is not "
+            "capacity-locked, and today's creations are at today's allowance "
+            "(reached, and less than one reset above it)"
         ),
     )
 
@@ -281,11 +282,12 @@ class UsageCurrentResponse(BaseModel):
             "saving are paused until it is cleaned up or re-subscribed (#1941)"
         ),
     )
-    # #3260: present only while the workspace has daily limit resets.
+    # #3260: present only while the workspace is inside its reset window.
     daily_limit_resets: DailyLimitResets | None = Field(
         default=None,
         description=(
-            "Present only while this workspace has daily creation limit resets it can use (#3260)"
+            "Present only while this workspace is inside its daily creation limit "
+            "reset window on a listed plan, also with 0 resets left (#3260)"
         ),
     )
 

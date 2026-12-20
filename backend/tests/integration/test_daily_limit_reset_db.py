@@ -19,10 +19,12 @@ from uuid import UUID
 
 import pytest
 import pytest_asyncio
+from fastapi import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from api.routes.daily_limit_resets import use_daily_limit_reset
+from api.routes.operation_history import get_operation_history
 from api.routes.workspace import get_workspace_usage_current
 from auth.dependencies import require_session_auth
 from config.plan_tiers import get_plan_tier
@@ -171,6 +173,24 @@ async def test_a_reset_needs_the_limit_reached(db_session, world, counter, reset
     assert (row.daily_limit_resets_used, row.daily_limit_reset_extra) == (0, 0)
 
 
+async def test_a_reset_that_would_not_help_today_is_refused(
+    db_session, world, counter, resets_on
+) -> None:
+    """Today's count is already one amount or more above the allowance (it
+    dropped during the day): the reset would leave every write refused."""
+    counter.set_today(world.ws, BASE + AMOUNT)
+    refused = await _refused(db_session, world, world.owner)
+    assert refused.details["reason"] == "over_limit"
+    assert (refused.details["used_today"], refused.details["limit"]) == (BASE + AMOUNT, BASE)
+    row = await _row(db_session, world.ws)
+    assert (row.daily_limit_resets_used, row.daily_limit_reset_extra) == (0, 0)
+    assert (await _usage(db_session, world, world.owner))["daily_limit_resets"]["can_use"] is False
+
+    # One below that, the reset still makes room for one creation.
+    counter.set_today(world.ws, BASE + AMOUNT - 1)
+    assert (await _use(db_session, world, world.owner)).memories_per_day == BASE + AMOUNT
+
+
 async def test_the_count_goes_down_then_none_are_left(
     db_session, world, counter, resets_on
 ) -> None:
@@ -211,6 +231,8 @@ async def test_the_window_ends_after_the_configured_days(
     else:
         refused = await _refused(db_session, world, world.owner)
         assert refused.details["reason"] == "window_ended"
+        # UTC with a Z, as every other time the API answers.
+        assert refused.details["expires_at"].endswith("Z")
 
 
 async def test_a_plan_not_listed_is_not_offered(db_session, world, counter, resets_on) -> None:
@@ -376,6 +398,32 @@ async def test_the_gate_refuses_then_allows_after_a_use(
     assert audit[0].user_metadata["resets_left"] == 1
 
 
+async def test_a_batch_refused_below_the_limit_is_not_told_to_use_a_reset(
+    db_session, world, counter, resets_on
+) -> None:
+    """A batch crossing the allowance is refused below it, where the use route
+    answers not_at_limit: the hint says when a reset becomes usable instead."""
+    counter.set_today(world.ws, BASE - 10)
+    with pytest.raises(QuotaExceededError) as caught:
+        await QuotaService(db_session).check_memories_per_day(
+            world.ws, count=AMOUNT, raise_on_exceeded=True
+        )
+    await db_session.rollback()
+    from api.main import memory_cloud_exception_handler
+
+    body = json.loads((await memory_cloud_exception_handler(_request(), caught.value)).body)
+    details = body["details"]
+    assert (details["used_today"], details["requested"], details["resets_left"]) == (
+        BASE - 10,
+        AMOUNT,
+        2,
+    )
+    assert "/daily-limit-resets" not in details["reset_hint"]
+    assert f"reach the limit ({BASE})" in details["reset_hint"]
+    # And the use route does refuse it, as the hint says.
+    assert (await _refused(db_session, world, world.owner)).details["reason"] == "not_at_limit"
+
+
 def _request():
     from starlette.requests import Request
 
@@ -423,6 +471,63 @@ async def test_usage_shows_the_resets_and_todays_allowance(
     daily = next(m for m in body["quota_usage"] if m["id"] == "memories_daily")
     # The reset is not an add-on: the meter's bonus leaves it out.
     assert (daily["limit"], daily["bonus"]) == (BASE + AMOUNT, 0)
+
+
+async def test_usage_cannot_use_one_while_capacity_locked(
+    db_session, world, counter, resets_on, monkeypatch
+) -> None:
+    """The use route refuses a capacity-locked workspace (CAPACITY-001), so
+    the readout does not offer the button."""
+    from services.capacity_lock import CapacityLock
+
+    lock = CapacityLock(
+        memory_count=10,
+        memory_limit=5,
+        over_memories=5,
+        used_bytes=0,
+        storage_limit_bytes=1,
+        over_bytes=0,
+        cleanup_url="/cleanup",
+    )
+
+    async def locked(_db, _workspace):
+        return lock
+
+    monkeypatch.setattr("services.capacity_lock.capacity_lock_state", locked)
+    counter.set_today(world.ws, BASE)
+    resets = (await _usage(db_session, world, world.owner))["daily_limit_resets"]
+    assert resets["resets_left"] == 2 and resets["can_use"] is False
+
+
+async def _history(db: AsyncSession, world: World) -> dict:
+    page = await get_operation_history(
+        world.ws,
+        {"user_id": world.owner, "current_workspace_id": world.ws},
+        Response(),
+        db,
+        query="",
+        limit=30,
+        cursor=None,
+        context_id=None,
+        actor=None,
+        agent_id=None,
+        operation=None,
+        target_type=None,
+        outcome=None,
+        since=None,
+        until=None,
+    )
+    return page.model_dump(mode="json")
+
+
+async def test_history_says_whether_resets_are_offered(db_session, world, monkeypatch) -> None:
+    """The web UI lists the reset operation and the workspace type in its
+    filters only where the key is present; it is absent while off."""
+    assert "offers_daily_limit_resets" not in await _history(db_session, world)
+    monkeypatch.setattr(get_settings(), "daily_limit_reset_count", 2)
+    monkeypatch.setattr(get_settings(), "daily_limit_reset_amount", AMOUNT)
+    monkeypatch.setattr(get_settings(), "daily_limit_reset_days", 7)
+    assert (await _history(db_session, world))["offers_daily_limit_resets"] is True
 
 
 async def test_usage_has_no_new_key_when_off(db_session, world, counter) -> None:

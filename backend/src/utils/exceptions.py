@@ -931,8 +931,10 @@ class DailyLimitResetRefusedError(MemoryCloudException):
     ``details.reason``: ``not_offered`` (no resets for this workspace: the
     deployment does not offer them, or not on its plan), ``window_ended`` (the
     days after the workspace's creation during which they can be used are
-    over), ``none_left`` (all were used) or ``not_at_limit`` (today's count
-    has not reached today's allowance, so a reset would add nothing yet).
+    over), ``none_left`` (all were used), ``not_at_limit`` (today's count
+    has not reached today's allowance, so a reset would add nothing yet) or
+    ``over_limit`` (today's count is more than one amount above today's
+    allowance, so a reset would add nothing usable today).
     """
 
     log_level = "info"
@@ -944,6 +946,10 @@ class DailyLimitResetRefusedError(MemoryCloudException):
         "not_at_limit": (
             "Today's creations have not reached the daily limit yet. "
             "A reset can be used once the limit is reached."
+        ),
+        "over_limit": (
+            "Today's creations are more than one reset above the daily limit, "
+            "so a reset would not help today."
         ),
     }
 

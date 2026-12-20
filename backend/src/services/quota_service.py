@@ -484,7 +484,7 @@ class QuotaService:
                     requested=count,
                     # #3260: ``resets_left`` / ``reset_hint`` while the
                     # workspace has daily limit resets; nothing otherwise.
-                    **daily_limit_reset.refusal_details(workspace, utcnow()),
+                    **daily_limit_reset.refusal_details(workspace, utcnow(), used_today=used_today),
                 )
             return False, error
 

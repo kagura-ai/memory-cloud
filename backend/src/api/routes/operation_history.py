@@ -5,7 +5,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import AfterValidator
+from pydantic import AfterValidator, Field, SerializerFunctionWrapHandler, model_serializer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from config.retention import operation_history_retention_days
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from models.auth import Workspace
+from services.daily_limit_reset import resets_offered
 from services.operation_history import read_history
 from services.operation_history_writer import OPERATIONS
 from services.permission_service import PermissionService
@@ -68,6 +69,24 @@ class OperationHistoryPage(TZAwareBaseModel):
     next_cursor: str | None
     # Effective retention of this workspace: older events are not returned.
     retention_days: int
+    # #3260: True only where the deployment offers daily creation limit
+    # resets; the key is left out otherwise, so the web UI lists the reset
+    # operation and the workspace target type only where they can occur.
+    offers_daily_limit_resets: bool | None = Field(
+        default=None,
+        description=(
+            "True where the deployment offers daily creation limit resets (#3260); absent otherwise"
+        ),
+    )
+
+    # No return annotation: an annotated one would replace the model's
+    # serialization schema (and so the OpenAPI document) with that type.
+    @model_serializer(mode="wrap")
+    def _omit_absent_reset_flag(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("offers_daily_limit_resets") is None:
+            data.pop("offers_daily_limit_resets", None)
+        return data
 
 
 @router.get("/workspaces/{workspace_id}/operation-history", response_model=OperationHistoryPage)
@@ -121,6 +140,7 @@ async def get_operation_history(
         raise ValidationError("Start must not be after end", field="since")
     return OperationHistoryPage(
         retention_days=retention_days,
+        offers_daily_limit_resets=True if resets_offered() else None,
         **await read_history(
             db,
             workspace_id=workspace_id,

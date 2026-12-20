@@ -5,8 +5,10 @@ A workspace may raise the current UTC day's ``memories_per_day`` allowance by
 times, during the first ``DAILY_LIMIT_RESET_DAYS`` days after it was created,
 while its plan is one of ``DAILY_LIMIT_RESET_PLANS``. A reset is used only by
 a person (``POST /api/v1/workspaces/{workspace_id}/daily-limit-resets``, the
-button on the usage screen), never automatically, and only once today's count
-has reached today's allowance, so it cannot be spent by accident.
+button on the usage screen), never automatically, and only while today's count
+is at today's allowance: it has reached it and is less than one amount above
+it (``usable_at``), so a reset is neither spent early nor spent on a day it
+would add nothing to.
 
 Storage (``Workspace`` columns, no ``addon_`` prefix, never touched by the
 add-on machinery): ``daily_limit_resets_used``, ``daily_limit_reset_extra``
@@ -42,7 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import get_settings
 from models.auth import Workspace
-from utils.datetime import utcnow
+from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import DailyLimitResetRefusedError
 from utils.logger import get_logger
 
@@ -144,23 +146,55 @@ def reset_status(workspace: Workspace, now: datetime) -> ResetStatus | None:
     )
 
 
-def refusal_details(workspace: Workspace, now: datetime) -> dict[str, Any]:
+def at_limit(status: ResetStatus, used_today: int) -> bool:
+    """Today's count is at today's allowance: it has reached it, and a reset
+    would still make room (the count is less than one amount above it).
+
+    A count further above the allowance (the allowance dropped during the
+    day: a plan change, a removed add-on) would leave the reset unusable
+    today, so it is not "at the limit"."""
+    return status.daily_limit <= used_today < status.daily_limit + status.amount
+
+
+def usable_at(status: ResetStatus, used_today: int) -> bool:
+    """A reset can be used now: one is left and today's count is at the limit."""
+    return status.left > 0 and at_limit(status, used_today)
+
+
+def refusal_details(workspace: Workspace, now: datetime, *, used_today: int) -> dict[str, Any]:
     """The keys the daily-limit refusal gains while the feature applies to the
     workspace: ``resets_left`` and ``reset_hint``. Empty otherwise, so the
-    refusal is unchanged when the feature is off (no column is read then)."""
+    refusal is unchanged when the feature is off (no column is read then).
+
+    ``used_today`` is the day's count before the refused request. The hint
+    says to use a reset only when the use route would accept one now; a
+    request refused below the allowance (a batch larger than what is left
+    today) is told when a reset becomes usable instead."""
     if not resets_offered():
         return {}
     status = reset_status(workspace, now)
     if status is None or not status.available:
         return {}
-    if status.left > 0:
+    if status.left <= 0:
+        hint = "This workspace has no daily limit resets left."
+    elif used_today < status.daily_limit:
         hint = (
-            f"{status.left} daily limit reset(s) left: a workspace owner or admin can "
-            "use one on the Usage page of the web app or with POST "
-            f"{ROUTE_TEMPLATE.format(workspace_id=workspace.id)}."
+            f"{status.left} daily limit reset(s) left. One can be used once today's "
+            f"creations reach the limit ({status.daily_limit}); "
+            f"{status.daily_limit - used_today} creation(s) remain today, so send a "
+            "smaller request first."
+        )
+    elif at_limit(status, used_today):
+        hint = (
+            f"{status.left} daily limit reset(s) left: a workspace owner or admin, "
+            "signed in to the web app, can use one on the Usage tab of the dashboard "
+            f"(POST {ROUTE_TEMPLATE.format(workspace_id=workspace.id)} in that session)."
         )
     else:
-        hint = "This workspace has no daily limit resets left."
+        hint = (
+            f"{status.left} daily limit reset(s) left, but today's creations are more "
+            "than one reset above the limit, so a reset would not help today."
+        )
     return {"resets_left": status.left, "reset_hint": hint}
 
 
@@ -188,7 +222,7 @@ def _refuse_unless_usable(status: ResetStatus | None) -> ResetStatus:
     if status is None:
         raise DailyLimitResetRefusedError("not_offered")
     if not status.window_open:
-        raise DailyLimitResetRefusedError("window_ended", expires_at=status.expires_at.isoformat())
+        raise DailyLimitResetRefusedError("window_ended", expires_at=to_utc_iso(status.expires_at))
     if status.left <= 0:
         raise DailyLimitResetRefusedError("none_left", resets_left=0)
     return status
@@ -208,7 +242,7 @@ async def use_daily_limit_reset(
 
     Raises:
         DailyLimitResetRefusedError: ``not_offered`` / ``window_ended`` /
-            ``none_left`` / ``not_at_limit``.
+            ``none_left`` / ``not_at_limit`` / ``over_limit``.
     """
     from services.quota_service import QuotaService
 
@@ -225,6 +259,12 @@ async def use_daily_limit_reset(
     if used_today < status.daily_limit:
         raise DailyLimitResetRefusedError(
             "not_at_limit", used_today=used_today, limit=status.daily_limit
+        )
+    if not at_limit(status, used_today):
+        # Further above the allowance than one amount: the reset would add
+        # nothing usable today.
+        raise DailyLimitResetRefusedError(
+            "over_limit", used_today=used_today, limit=status.daily_limit
         )
 
     last_day_is_today = and_(

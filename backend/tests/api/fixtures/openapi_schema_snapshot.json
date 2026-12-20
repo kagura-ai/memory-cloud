@@ -9506,6 +9506,7 @@
         "properties": {
           "items": {},
           "next_cursor": {},
+          "offers_daily_limit_resets": {},
           "retention_days": {},
           "total": {},
           "total_capped": {}
