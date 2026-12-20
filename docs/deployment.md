@@ -1106,8 +1106,17 @@ for them. The server records every answer; it sends no announcement itself.
   `announcement_prompt_version` (the wording version) for such an account and
   `null` otherwise.
   - "Yes" and "no" each write one row with source `prompt` and the current
-    wording version (`POST /api/v1/me/announcement-emails/prompt`).
-  - Closing the dialog without choosing writes no row.
+    wording version (`POST /api/v1/me/announcement-emails/prompt`), only
+    while the account has no row: a dialog still on screen after an answer
+    given elsewhere (account settings, another tab) writes nothing, and the
+    earlier answer stays.
+  - If the wording changed while the dialog was open, "yes" is refused and
+    the dialog offers a reload (which shows the current wording) in place of
+    the two answers.
+  - Closing the dialog without choosing writes no row. If that request does
+    not reach the server, the browser keeps a note of the close, keeps the
+    dialog closed and sends it again on the next page load; another browser
+    can show the dialog until it arrives.
   - Every outcome sets `users.announcement_prompt_seen_at`, so the prompt is
     not shown again, in the same or another browser. A later wording version
     does not ask again.
@@ -1116,7 +1125,8 @@ for them. The server records every answer; it sends no announcement itself.
     account that did not answer.
   - The dialog is not shown while the account must first accept updated
     terms, set up a second sign-in step or choose a workspace, on account
-    settings, or on the workspace creation page.
+    settings, on the workspace creation page, or while the first-run guide on
+    the dashboard is open or still deciding whether to open.
   - Only a browser session can answer: API keys and OAuth bearer tokens get
     `403`, and there is no prompt over MCP.
   - `announcement_prompt_seen_at` is on the `users` row and is deleted with
