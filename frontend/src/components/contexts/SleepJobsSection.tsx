@@ -41,6 +41,7 @@ import { ExperimentalBadge } from "./sleep-jobs/ExperimentalBadge";
 import { SleepJobControl } from "./sleep-jobs/SleepJobControl";
 import { LaneDecisionsPanel } from "./sleep-jobs/LaneDecisionsPanel";
 import { LaneQuestionsPanel } from "./sleep-jobs/LaneQuestionsPanel";
+import { TopicBundlesPanel } from "./sleep-jobs/TopicBundlesPanel";
 import { useLaneLists, useLaneQuestions } from "./sleep-jobs/useSleepJobLists";
 import {
   blockingReason,
@@ -222,6 +223,11 @@ export function SleepJobsSection({
                 onAnswered={reloadLaneAndQuestions}
               />
             )}
+          </div>
+        )}
+        {config.sleep_topic_bundles !== undefined && (
+          <div className="border-t pt-6">
+            <TopicBundlesPanel contextId={contextId} reloadKey={reloadKey} />
           </div>
         )}
       </CardContent>

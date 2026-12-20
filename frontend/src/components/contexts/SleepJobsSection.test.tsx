@@ -317,6 +317,18 @@ describe("lists", () => {
     expect(await screen.findByText("lane.emptyTitle")).toBeTruthy();
   });
 
+  it("reads the topic bundles only when the field is reported", async () => {
+    renderWith({});
+    expect(await screen.findByText("bundlesList.emptyTitle")).toBeTruthy();
+    expect(mockListBundles).toHaveBeenCalledWith("ctx-1", { limit: 20 });
+    cleanup();
+    vi.clearAllMocks();
+    renderWith({ sleep_topic_bundles: undefined });
+    await waitFor(() => expect(mockListDecisions).toHaveBeenCalled());
+    expect(mockListBundles).not.toHaveBeenCalled();
+    expect(screen.queryByText("bundlesList.title")).toBeNull();
+  });
+
   it("does not read the questions unless the job runs", async () => {
     renderWith({
       sleep_lane_questions: true,

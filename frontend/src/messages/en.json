@@ -6401,6 +6401,18 @@
       "failed": "The answer could not be recorded."
     },
     "loadFailed": "Could not load this list. {reason}",
-    "retry": "Try again"
+    "retry": "Try again",
+    "bundlesList": {
+      "title": "Topic bundles",
+      "emptyTitle": "No topic bundles yet",
+      "empty": "Bundles Sleep builds from your memories here are listed after a Sleep run with topic bundles set to Timeline.",
+      "current": "Current",
+      "stale": "Stale",
+      "staleHint": "A memory in it changed, so a recall does not return it until the next Sleep run rebuilds it.",
+      "range": "{from} to {to}",
+      "items": "{count, plural, one {# memory} other {# memories}}",
+      "builtAt": "Built {date}",
+      "loadMore": "Load more"
+    }
   }
 }

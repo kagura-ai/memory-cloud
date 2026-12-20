@@ -6401,6 +6401,18 @@
       "failed": "回答を記録できませんでした。"
     },
     "loadFailed": "一覧を読み込めませんでした。{reason}",
-    "retry": "再試行"
+    "retry": "再試行",
+    "bundlesList": {
+      "title": "トピックのまとめ",
+      "emptyTitle": "まとめはまだありません",
+      "empty": "トピックのまとめを「時系列」にすると、Sleep の実行後にここであなたのメモリから作られたまとめが表示されます。",
+      "current": "最新",
+      "stale": "更新待ち",
+      "staleHint": "含まれるメモリが変更されたため、次回の Sleep で作り直されるまで recall はこのまとめを返しません。",
+      "range": "{from}〜{to}",
+      "items": "{count} 件のメモリ",
+      "builtAt": "{date} に作成",
+      "loadMore": "さらに読み込む"
+    }
   }
 }
