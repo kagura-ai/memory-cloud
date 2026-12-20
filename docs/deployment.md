@@ -6558,9 +6558,12 @@ Rules the server keeps:
   Usage tab, never automatically. Browser session only (API keys and OAuth tokens get `403`), owner
   or admin of that workspace. Refused while the workspace is capacity-locked (`CAPACITY-001`) or
   slot-suspended (`SLOT-001`): its writes are refused anyway.
-- **Only at the limit.** A reset can be used once today's creations have reached today's
-  allowance, so it is never spent early. While Redis is unreachable the day's count reads 0
-  and a use is refused; writes are not held back then (the daily limit fails open).
+- **Only at the limit.** A reset can be used while today's creations are at today's allowance:
+  they have reached it and are less than one amount above it. So it is never spent early, nor
+  on a day whose count is already further above the allowance (after the allowance dropped
+  during the day, for example on a plan change), where it would add nothing usable. While
+  Redis is unreachable the day's count reads 0 and a use is refused; writes are not held back
+  then (the daily limit fails open).
 - **Today only.** The amount is added to the current UTC day; it does not carry over. Several
   resets on one day add up. The day's extra allowance is stored on the workspace row in
   PostgreSQL, so a Redis flush does not lose it (a flush restarts the day's count at 0, as
@@ -6573,21 +6576,32 @@ Rules the server keeps:
   to a plan not listed cannot use its remaining resets until it moves back. The window and the
   resets belong to the workspace, not its owner, and survive an ownership transfer. Lowering
   `DAILY_LIMIT_RESET_COUNT` below what a workspace used leaves it 0, never negative. A tier whose
-  `memories_per_day` is `0` (it cannot create memories) gets none.
+  `memories_per_day` is `0` (it cannot create memories) gets none. Because the resets belong to
+  the workspace, a workspace that is deleted and created again starts a new window with new
+  resets; nothing bounds them per owner.
 - **What does not change.** The plan's memory limit still applies. Stored conversation turns keep
   their own daily limit (`turns_per_day`). Connected-source indexing held back by the daily limit
   still resumes at the next UTC midnight.
 
 What the workspace sees: `GET /api/v1/workspace/usage/current` reports today's allowance in
 `plan.memories_per_day` (resets used today included; the `memories_daily` meter keeps add-ons and
-resets apart) and, only while the workspace has resets, `daily_limit_resets` (`resets_left`,
-`resets_total`, `amount`, `expires_at`, `extra_today`, `can_use`). When the daily limit refuses a
-write, the `QUOTA-001` refusal (REST `details`, the MCP `quota_exceeded` envelope) keeps its
-message, code and fields and adds `resets_left` and `reset_hint` (how to use one, or that none
-are left) while the workspace has resets; a refused item of a non-atomic `remember_batch` adds
-`resets_left` only. Each use writes an operation-history event `workspace.daily_limit_reset`
-(its `count` is the amount; stored where the plan records operation history) and an audit row
-`workspace.daily_limit_reset_used` on every plan.
+resets apart) and, only while the workspace is inside its window on a listed plan,
+`daily_limit_resets` (`resets_left`, `resets_total`, `amount`, `expires_at`, `extra_today`,
+`can_use`). When the daily limit refuses a write, the `QUOTA-001` refusal (REST `details`, the
+MCP `quota_exceeded` envelope) keeps its message, code and fields and adds `resets_left` and
+`reset_hint` while the workspace is inside its window: how to use one when a use would be
+accepted now, how many creations remain today when the request was refused below the allowance
+(a batch larger than what is left), or that none are left. A refused item of a non-atomic
+`remember_batch` adds `resets_left` only. The operation history's filters list the reset
+operation only where the deployment offers resets (`offers_daily_limit_resets` in the
+operation-history reply, absent otherwise).
+
+Records: each use writes an audit row `workspace.daily_limit_reset_used` on every plan, and an
+operation-history event `workspace.daily_limit_reset` (who, when, and as its `count` the amount)
+where the workspace's plan records operation history. Operation history is recorded only for
+the plans entitled to it, so with the default `DAILY_LIMIT_RESET_PLANS=free` the event is
+stored only when `OPERATION_HISTORY_ALL_WORKSPACES` is on; turn that on to give the workspaces
+that get resets this history too.
 
 Migration `f91_3260_daily_limit_resets` adds `daily_limit_resets_used`, `daily_limit_reset_extra`
 (both `INTEGER NOT NULL DEFAULT 0`, CHECK `>= 0`) and `daily_limit_reset_last_used_at` to
