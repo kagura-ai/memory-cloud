@@ -165,6 +165,24 @@ describe("lists", () => {
     expect(screen.getByText("confirmed.relayed")).toBeTruthy();
   });
 
+  it("each row's id links to the memory in the memories tab", () => {
+    const long = row({ memory_id: "0123456789abcdef-x/y" });
+    renderWith(lists({ picked: [long], confirmed: [FIRM] }));
+    const pickedLink = screen.getByRole("link", {
+      name: "openMemory(id=01234567)",
+    });
+    expect(pickedLink.getAttribute("href")).toBe(
+      "/workspace/contexts/ctx-1?tab=memories&memoryId=0123456789abcdef-x%2Fy",
+    );
+    // The full id stays visible as the link text.
+    expect(pickedLink.textContent).toBe("0123456789abcdef-x/y");
+    expect(
+      screen
+        .getByRole("link", { name: "openMemory(id=m-3)" })
+        .getAttribute("href"),
+    ).toBe("/workspace/contexts/ctx-1?tab=memories&memoryId=m-3");
+  });
+
   it("says when the lists are cut", () => {
     renderWith(
       lists({

@@ -6430,6 +6430,7 @@
     },
     "loadFailed": "Could not load this list. {reason}",
     "retry": "Try again",
+    "openMemory": "Open memory {id}",
     "bundlesList": {
       "title": "Topic bundles",
       "emptyTitle": "No topic bundles yet",

@@ -6430,6 +6430,7 @@
     },
     "loadFailed": "一覧を読み込めませんでした。{reason}",
     "retry": "再試行",
+    "openMemory": "メモリ {id} を開く",
     "bundlesList": {
       "title": "トピックのまとめ",
       "emptyTitle": "まとめはまだありません",

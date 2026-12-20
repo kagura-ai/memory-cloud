@@ -5,7 +5,9 @@
  * memories Sleep picked (reason, old type, date), the confirmed ones (how
  * they were answered) and one "Revert all".
  *
- * The ledger carries no memory text, so rows show the memory id. A revert
+ * The ledger carries no memory text, so rows show the memory id, linked to
+ * the memory in the context's memories tab (the deep link the history view
+ * uses). A revert
  * takes back every pick at once (the route has no per-row form) and
  * withdraws the open questions (the ledger's asked rows, whether or not the
  * questions job runs); a yes a client relayed is taken back only when the
@@ -16,6 +18,7 @@
  */
 
 import { useRef, useState } from "react";
+import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 import { Undo2 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
@@ -161,9 +164,20 @@ export function LaneDecisionsPanel({
       ? t(`via.${via}`)
       : t("via.other", { via: via ?? "-" });
 
+  /** The memory's id, linked to it in the memories tab. */
+  const memoryLink = (memoryId: string) => (
+    <Link
+      href={`/workspace/contexts/${encodeURIComponent(contextId)}?tab=memories&memoryId=${encodeURIComponent(memoryId)}`}
+      aria-label={t("openMemory", { id: memoryId.slice(0, 8) })}
+      className="break-all rounded-sm font-mono text-xs underline underline-offset-2 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {memoryId}
+    </Link>
+  );
+
   const pickedRow = (d: LaneDecision) => (
     <li key={d.decision_id} className="space-y-0.5 py-2 text-sm">
-      <code className="break-all text-xs">{d.memory_id}</code>
+      {memoryLink(d.memory_id)}
       <p>
         {reasonLabel(d.reason)}
         {d.prior_type && (
@@ -183,7 +197,7 @@ export function LaneDecisionsPanel({
 
   const confirmedRow = (d: LaneDecision) => (
     <li key={d.decision_id} className="space-y-0.5 py-2 text-sm">
-      <code className="break-all text-xs">{d.memory_id}</code>
+      {memoryLink(d.memory_id)}
       <p>{channelLabel(d.answered_via)}</p>
       <p className="text-xs text-muted-foreground">
         {isRelayed(d) ? t("confirmed.relayed") : t("confirmed.firm")}
