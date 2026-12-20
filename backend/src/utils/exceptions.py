@@ -925,6 +925,38 @@ class McpNoticeDailyLimitError(MemoryCloudException):
         )
 
 
+class DailyLimitResetRefusedError(MemoryCloudException):
+    """A daily creation limit reset cannot be used now (409 ``RESET-001``, #3260).
+
+    ``details.reason``: ``not_offered`` (no resets for this workspace: the
+    deployment does not offer them, or not on its plan), ``window_ended`` (the
+    days after the workspace's creation during which they can be used are
+    over), ``none_left`` (all were used) or ``not_at_limit`` (today's count
+    has not reached today's allowance, so a reset would add nothing yet).
+    """
+
+    log_level = "info"
+
+    _MESSAGES: ClassVar[dict[str, str]] = {
+        "not_offered": "This workspace has no daily limit resets.",
+        "window_ended": "The period in which this workspace could use daily limit resets has ended.",
+        "none_left": "This workspace has used all of its daily limit resets.",
+        "not_at_limit": (
+            "Today's creations have not reached the daily limit yet. "
+            "A reset can be used once the limit is reached."
+        ),
+    }
+
+    def __init__(self, reason: str, **details: Any) -> None:
+        super().__init__(
+            self._MESSAGES[reason],
+            status_code=409,
+            error_code="RESET-001",
+            reason=reason,
+            **details,
+        )
+
+
 # Workspace Slot Bonus Errors (Issue #676 — admin slot bonus UI)
 
 

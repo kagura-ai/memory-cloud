@@ -112,6 +112,28 @@ def test_an_item_key_remember_does_not_declare_is_refused_not_dropped():
     )
 
 
+def test_a_daily_refusal_item_keeps_the_resets_left_but_not_the_hint():
+    """#3260: the count reaches every refused item; the hint would repeat."""
+    exc = QuotaExceededError(
+        "Daily memory-creation quota exceeded.",
+        quota_type="memories_per_day",
+        resets_left=1,
+        reset_hint="1 daily limit reset(s) left: ...",
+    )
+    assert item_error(exc) == {
+        "error": "quota_exceeded",
+        "message": "Daily memory-creation quota exceeded.",
+        "resets_left": 1,
+    }
+    plain = QuotaExceededError(
+        "Daily memory-creation quota exceeded.", quota_type="memories_per_day"
+    )
+    assert item_error(plain) == {
+        "error": "quota_exceeded",
+        "message": "Daily memory-creation quota exceeded.",
+    }
+
+
 def test_item_values_get_remembers_json_string_coercion():
     request = _request_from_item({**ITEM, "tags": '["a", "b"]', "details": '{"k": 1}'}, CTX).request
     assert isinstance(request, RememberRequest)

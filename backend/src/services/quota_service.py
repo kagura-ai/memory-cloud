@@ -37,6 +37,7 @@ from models.auth import (
     WorkspaceInvitation,
     WorkspaceMember,
 )
+from services import daily_limit_reset
 from services.effective_quota_service import EffectiveQuotaService
 from services.memory_counts import (
     count_live_memories,
@@ -481,6 +482,9 @@ class QuotaService:
                     # and stays beside it; ``requested`` is quota-specific.
                     used_today=used_today,
                     requested=count,
+                    # #3260: ``resets_left`` / ``reset_hint`` while the
+                    # workspace has daily limit resets; nothing otherwise.
+                    **daily_limit_reset.refusal_details(workspace, utcnow()),
                 )
             return False, error
 
@@ -489,6 +493,7 @@ class QuotaService:
             count,
             key_for=_memories_per_day_key,
             limit_attr="effective_memories_per_day",
+            extra_for=daily_limit_reset.extra_today,
             headroom=MEMORIES_PER_DAY,
             redis_failed_event="memories_per_day_redis_failed",
             refuse=_refuse,
@@ -504,6 +509,7 @@ class QuotaService:
         key_for: Callable[[UUID, date], str],
         limit_attr: str,
         headroom: str | None,
+        extra_for: Callable[[Workspace, date], int] | None = None,
         redis_failed_event: str,
         refuse: Callable[[Workspace, int, int, str], tuple[bool, str | None]],
         raise_on_exceeded: bool,
@@ -515,7 +521,10 @@ class QuotaService:
         limit, shielded against cancellation, fail-open when Redis is down.
 
         ``key_for(workspace_id, day)`` builds the Redis key; ``limit_attr``
-        names the ``Workspace`` property of the limit; ``headroom`` is the
+        names the ``Workspace`` property of the limit; ``extra_for(workspace,
+        day)`` adds to a non-zero limit for that day (#3260: the daily limit
+        resets of the memory counter; it reads nothing while they are off);
+        ``headroom`` is the
         plan-headroom dimension to record (``None``: no reading);
         ``refuse(workspace, used_today, limit, resets_at)`` is the caller's
         refusal (it raises or returns ``(False, error)``).
@@ -537,6 +546,8 @@ class QuotaService:
         limit = getattr(workspace, limit_attr)
         today = utcnow().date()
         resets_at = next_utc_midnight_iso(today)
+        if extra_for is not None and limit > 0:
+            limit += extra_for(workspace, today)
 
         def _refuse(used_today: int) -> tuple[bool, str | None]:
             return refuse(workspace, used_today, limit, resets_at)

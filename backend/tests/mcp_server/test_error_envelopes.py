@@ -245,6 +245,38 @@ class TestRememberQuotaExceededEnvelope:
         assert payload["message"].startswith("Workspace ")
         assert log_usage.await_args.args[4] == 429
 
+    @pytest.mark.asyncio
+    async def test_daily_refusal_names_the_daily_limit_resets_left(self):
+        """#3260: while the workspace has daily limit resets the refusal gains
+        ``resets_left`` and ``reset_hint``; message, error and help stay."""
+        from utils.exceptions import QuotaExceededError
+
+        message = (
+            "Daily memory-creation quota exceeded. Limit: 50/day (free plan), "
+            "created today: 50, requested: 1. Resets at 2026-09-19T00:00:00Z."
+        )
+        hint = (
+            "2 daily limit reset(s) left: a workspace owner or admin can use one on the "
+            "Usage page of the web app or with POST /api/v1/workspaces/w/daily-limit-resets."
+        )
+        exc = QuotaExceededError(
+            message,
+            quota_type="memories_per_day",
+            limit=50,
+            used_today=50,
+            requested=1,
+            resets_at="2026-09-19T00:00:00Z",
+            resets_left=2,
+            reset_hint=hint,
+        )
+
+        payload, _db, log_usage = await self._remember_raising(exc)
+
+        assert payload["error"] == "quota_exceeded"
+        assert payload["message"] == message
+        assert (payload["resets_left"], payload["reset_hint"]) == (2, hint)
+        assert log_usage.await_args.args[4] == 429
+
 
 class TestDispatchResponseModelErrorsStayLoud:
     @pytest.mark.asyncio

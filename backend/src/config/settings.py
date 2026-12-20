@@ -3537,6 +3537,81 @@ class Settings(BaseSettings):
         default=None,
         description="Override PROMAX plan memories created/day (Issue #1549; default 10000)",
     )
+    # #3260: daily creation limit resets for new workspaces
+    # (``services.daily_limit_reset``). A person in the workspace may raise the
+    # current UTC day's ``memories_per_day`` allowance by AMOUNT, at most COUNT
+    # times, during the first DAYS days of the workspace, on the PLANS listed.
+    # COUNT 0 (default): the feature is off.
+    daily_limit_reset_count: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Daily creation limit resets a new workspace gets (#3260); 0 (default) "
+            "turns the feature off"
+        ),
+    )
+    daily_limit_reset_amount: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Creations one daily limit reset adds to the current UTC day's "
+            "allowance (#3260); required when DAILY_LIMIT_RESET_COUNT is above 0"
+        ),
+    )
+    daily_limit_reset_days: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Days after a workspace's creation during which its daily limit "
+            "resets can be used (#3260); required when DAILY_LIMIT_RESET_COUNT "
+            "is above 0"
+        ),
+    )
+    daily_limit_reset_plans: str = Field(
+        default="free",
+        description=(
+            "Comma-separated plan keys whose workspaces get daily limit resets "
+            "(#3260); default the lowest tier"
+        ),
+    )
+
+    @field_validator("daily_limit_reset_plans")
+    @classmethod
+    def _parse_daily_limit_reset_plans(cls, value: str) -> str:
+        """Comma-separated plan keys; blanks stripped, an unknown key refuses
+        startup (#3260). Normalised to the keys in tier order."""
+        names = {part.strip().lower() for part in value.split(",") if part.strip()}
+        unknown = names.difference(_PLAN_OVERRIDE_TIERS)
+        if unknown:
+            raise ValueError(
+                f"DAILY_LIMIT_RESET_PLANS names unknown plan(s) {', '.join(sorted(unknown))}; "
+                f"allowed: {', '.join(_PLAN_OVERRIDE_TIERS)}"
+            )
+        return ",".join(tier for tier in _PLAN_OVERRIDE_TIERS if tier in names)
+
+    @model_validator(mode="after")
+    def _require_daily_limit_reset_shape(self) -> "Settings":
+        """A positive DAILY_LIMIT_RESET_COUNT needs an amount, a window and at
+        least one plan (#3260); the message names the variables."""
+        if self.daily_limit_reset_count > 0:
+            missing = [
+                name
+                for name, value in (
+                    ("DAILY_LIMIT_RESET_AMOUNT", self.daily_limit_reset_amount),
+                    ("DAILY_LIMIT_RESET_DAYS", self.daily_limit_reset_days),
+                    ("DAILY_LIMIT_RESET_PLANS", self.daily_limit_reset_plans or None),
+                )
+                if value is None
+            ]
+            if missing:
+                raise ValueError("DAILY_LIMIT_RESET_COUNT above 0 requires " + ", ".join(missing))
+        return self
+
+    @property
+    def daily_limit_reset_plan_keys(self) -> frozenset[str]:
+        """The plan keys ``DAILY_LIMIT_RESET_PLANS`` names (#3260)."""
+        return frozenset(name for name in self.daily_limit_reset_plans.split(",") if name)
+
     # Issue #3091: the stored-turn pool per tier. ``None`` = follow the tier's
     # memory value (its override when set, else the code default).
     plan_free_turn_memory_limit: int | None = Field(
