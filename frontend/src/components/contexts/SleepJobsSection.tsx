@@ -112,10 +112,10 @@ export function SleepJobsSection({
   const controlState = (field: SleepJobField) => {
     const storedOn = isOn(config[field]);
     const currentOn = isOn(values[field]);
-    const reason = blockingReason(field, states?.[field], laneOn);
+    const reason = blockingReason(field, states, laneOn);
     return {
       currentOn,
-      disabled: controlDisabled(reason, currentOn, saving),
+      disabled: controlDisabled(reason, storedOn, currentOn, saving),
       line: stateLine({ field, states, laneOn, storedOn, currentOn }),
     };
   };

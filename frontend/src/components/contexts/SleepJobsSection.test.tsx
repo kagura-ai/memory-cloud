@@ -145,6 +145,10 @@ function picker() {
 function questions() {
   return screen.getByRole("switch", { name: "questions.label" });
 }
+/** The text of one control's state line. */
+function stateText(field: string) {
+  return document.getElementById(`${field}-state`)?.textContent ?? null;
+}
 function bundles() {
   return screen.getByRole("combobox", {
     name: "bundles.label",
@@ -223,7 +227,7 @@ describe("job controls", () => {
     ["not_private"],
     ["not_writable"],
   ])(
-    "a switch stored on with state %s shows the reason and can be turned off, not back on",
+    "a switch stored on with state %s shows the reason and stays operable both ways until saved",
     (state) => {
       renderWith(
         {
@@ -236,7 +240,7 @@ describe("job controls", () => {
         },
         {},
       );
-      expect(screen.getByText(`state.${state}`)).toBeTruthy();
+      expect(stateText("sleep_lane_picker")).toBe(`state.${state}`);
       expect(picker().hasAttribute("disabled")).toBe(false);
       cleanup();
       renderWith(
@@ -250,12 +254,47 @@ describe("job controls", () => {
         },
         { values: { sleep_lane_picker: false } },
       );
-      expect(screen.getByText(`state.${state}`)).toBeTruthy();
-      expect(picker().hasAttribute("disabled")).toBe(true);
+      expect(stateText("sleep_lane_picker")).toBe(`state.${state}`);
+      // Staged off by mistake: it can be put back on without discarding
+      // every other staged change.
+      expect(picker().hasAttribute("disabled")).toBe(false);
     },
   );
 
-  it("a blocked bundles setting stored on can be set off, not back on", () => {
+  it("an off lane job reads not_private from the other lane job and cannot be turned on", () => {
+    renderWith({
+      sleep_lane_picker: true,
+      sleep_jobs_state: {
+        sleep_lane_picker: "not_private",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "off",
+      },
+    });
+    expect(screen.getAllByText("state.not_private")).toHaveLength(2);
+    expect(picker().hasAttribute("disabled")).toBe(false);
+    expect(questions().hasAttribute("disabled")).toBe(true);
+    expect(questions().getAttribute("aria-describedby")).toContain(
+      "sleep_lane_questions-state",
+    );
+    expect(bundles().disabled).toBe(false);
+  });
+
+  it("sleep_off on the bundles blocks the off lane switches too", () => {
+    renderWith({
+      sleep_topic_bundles: "timeline",
+      sleep_jobs_state: {
+        sleep_lane_picker: "off",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "sleep_off",
+      },
+    });
+    expect(screen.getAllByText("state.sleep_off")).toHaveLength(3);
+    expect(picker().hasAttribute("disabled")).toBe(true);
+    expect(questions().hasAttribute("disabled")).toBe(true);
+    expect(bundles().disabled).toBe(false);
+  });
+
+  it("a blocked bundles setting stored on can be set off and back on", () => {
     const config = {
       sleep_topic_bundles: "timeline" as const,
       sleep_jobs_state: {
@@ -265,11 +304,11 @@ describe("job controls", () => {
       },
     };
     renderWith(config);
-    expect(screen.getByText("state.sleep_off")).toBeTruthy();
+    expect(stateText("sleep_topic_bundles")).toBe("state.sleep_off");
     expect(bundles().disabled).toBe(false);
     cleanup();
     renderWith(config, { values: { sleep_topic_bundles: "off" } });
-    expect(bundles().disabled).toBe(true);
+    expect(bundles().disabled).toBe(false);
   });
 
   it("the lane off in the form blocks the lane jobs, not the bundles", () => {
