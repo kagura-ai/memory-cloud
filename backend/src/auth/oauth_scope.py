@@ -6,8 +6,8 @@ requested scope and the client's registered scope (``client_registered_scope``).
 ``OAuth2Client.get_allowed_scope``, which Authlib calls while it validates an
 authorization request, delegates here too, so every path grants the same scope.
 
-This module depends only on the scope constants, so the client model can
-import it.
+This module depends only on the scope constants at import time, so the client
+model can import it.
 """
 
 from __future__ import annotations
@@ -83,6 +83,8 @@ def client_registered_scope(client: Any) -> str:
     ``memory:*`` scope this server defines is treated as registered with
     :func:`registration_scope` of that scope, the scope ``/register`` stores
     for such a request. An admin-managed client's scope is used as stored.
+    A deployment-defined client's (#3262) is its settings entry's; a row the
+    deployment rule refuses has none, so nothing is granted.
 
     Args:
         client: The OAuth client (``scope`` and ``owner_id`` are read).
@@ -90,6 +92,13 @@ def client_registered_scope(client: Any) -> str:
     Returns:
         Its registered scope, space-separated.
     """
+    # Imported here: the deployment rule reads the settings, which this
+    # module's other functions never need.
+    from auth.deployment_clients import deployment_check
+
+    gate = deployment_check(client)
+    if gate.governed:
+        return gate.entry.scope if gate.entry is not None else ""
     stored = client.scope or ""
     if getattr(client, "owner_id", None) is not None:
         return stored

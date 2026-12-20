@@ -1239,13 +1239,8 @@ class OAuth2Client(Base):
         Returns:
             The granted scope, or ``None`` when nothing can be granted (Authlib
             answers ``invalid_scope``). A deployment-defined client (#3262)
-            works from its settings entry's scope.
+            works from its settings entry's scope (``client_registered_scope``).
         """
-        gate = deployment_check(self)
-        if gate.governed:
-            if gate.entry is None:
-                return None
-            return granted_scope(scope, gate.entry.scope) or None
         return granted_scope(scope, client_registered_scope(self)) or None
 
     def is_public_client(self) -> bool:

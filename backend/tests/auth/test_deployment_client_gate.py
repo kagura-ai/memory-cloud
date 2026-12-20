@@ -20,6 +20,7 @@ from auth.deployment_clients import (
     DEPLOYMENT_SECRET_PLACEHOLDER,
     deployment_check,
 )
+from auth.oauth_scope import client_registered_scope
 from config.settings import get_settings
 from models.auth import OAuth2Client
 
@@ -183,6 +184,8 @@ def test_the_scope_comes_from_the_settings(monkeypatch):
     _configure(monkeypatch, _entry(scope="memory:read offline_access"))
     row = _row(scope="memory:read memory:write memory:admin")
     assert row.get_allowed_scope("memory:read memory:admin") == "memory:read"
+    # The rule the authorize, consent and device paths call reads it too.
+    assert client_registered_scope(row) == "memory:read offline_access"
     # Today's rule: no grantable memory scope requested -> the registered one.
     assert row.get_allowed_scope("memory:write memory:admin") == "memory:read offline_access"
 
@@ -202,6 +205,7 @@ def _assert_refuses_everything(row: OAuth2Client) -> None:
     assert not row.check_grant_type("refresh_token")
     assert not row.check_response_type("code")
     assert row.get_allowed_scope("memory:read") is None
+    assert client_registered_scope(row) == ""
     assert not row.is_public_client()
 
 
