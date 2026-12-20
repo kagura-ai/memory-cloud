@@ -30,6 +30,33 @@ class TestSettings:
         with pytest.raises(ValidationError):
             Settings(_env_file=None, **{field: 0})
 
+    @pytest.mark.parametrize(
+        ("field", "ceiling"),
+        [
+            ("daily_limit_reset_count", 1_000),
+            ("daily_limit_reset_amount", 1_000_000),
+            ("daily_limit_reset_days", 36_500),
+        ],
+    )
+    def test_each_number_has_a_ceiling(self, field: str, ceiling: int) -> None:
+        """A value past the ceiling refuses startup: the day's extra allowance
+        is a 32-bit column holding up to count x amount, and the window's end
+        must stay a valid date."""
+        complete = {
+            "daily_limit_reset_count": 3,
+            "daily_limit_reset_amount": 20,
+            "daily_limit_reset_days": 7,
+        }
+        assert getattr(Settings(_env_file=None, **{**complete, field: ceiling}), field) == ceiling
+        with pytest.raises(ValidationError, match="less than or equal"):
+            Settings(_env_file=None, **{**complete, field: ceiling + 1})
+
+    def test_the_ceilings_keep_the_extra_allowance_in_a_32_bit_column(self) -> None:
+        fields = Settings.model_fields
+        count = next(m.le for m in fields["daily_limit_reset_count"].metadata if hasattr(m, "le"))
+        amount = next(m.le for m in fields["daily_limit_reset_amount"].metadata if hasattr(m, "le"))
+        assert count * amount <= 2**31 - 1
+
     def test_a_positive_count_needs_amount_and_days(self) -> None:
         with pytest.raises(ValidationError) as caught:
             Settings(_env_file=None, daily_limit_reset_count=3)

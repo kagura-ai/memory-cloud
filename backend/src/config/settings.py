@@ -3541,10 +3541,13 @@ class Settings(BaseSettings):
     # (``services.daily_limit_reset``). A person in the workspace may raise the
     # current UTC day's ``memories_per_day`` allowance by AMOUNT, at most COUNT
     # times, during the first DAYS days of the workspace, on the PLANS listed.
-    # COUNT 0 (default): the feature is off.
+    # COUNT 0 (default): the feature is off. Ceilings: the day's extra
+    # allowance is a 32-bit column that holds up to COUNT x AMOUNT (at most
+    # 10**9 here), and the window end must stay a valid date (100 years).
     daily_limit_reset_count: int = Field(
         default=0,
         ge=0,
+        le=1_000,
         description=(
             "Daily creation limit resets a new workspace gets (#3260); 0 (default) "
             "turns the feature off"
@@ -3553,6 +3556,7 @@ class Settings(BaseSettings):
     daily_limit_reset_amount: int | None = Field(
         default=None,
         ge=1,
+        le=1_000_000,
         description=(
             "Creations one daily limit reset adds to the current UTC day's "
             "allowance (#3260); required when DAILY_LIMIT_RESET_COUNT is above 0"
@@ -3561,6 +3565,7 @@ class Settings(BaseSettings):
     daily_limit_reset_days: int | None = Field(
         default=None,
         ge=1,
+        le=36_500,
         description=(
             "Days after a workspace's creation during which its daily limit "
             "resets can be used (#3260); required when DAILY_LIMIT_RESET_COUNT "
