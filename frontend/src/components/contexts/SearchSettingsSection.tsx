@@ -309,33 +309,16 @@ export function SearchSettingsSection({
     }
   }, []);
 
-  // #3245: every read and write of the stored config (the load, a refresh,
-  // a reread, a save, a switch) takes the next number when it starts, and
-  // only the last one started may set `config`: a read started earlier (the
-  // Sleep mode or privacy reread) answering after a save, a switch or a
-  // Discard would put the values from before it back. An answer for another
-  // context is dropped too. The same rule as `useSleepList`.
-  const configSeq = useRef(0);
-  const applyConfig = useCallback(
-    (n: number, id: string, data: ContextSearchConfig | undefined) => {
-      if (n !== configSeq.current || data?.context_id !== id) return false;
-      setConfig(data);
-      return true;
-    },
-    [],
-  );
-
   const loadConfig = useCallback(async () => {
     if (!contextId) return;
-    const n = ++configSeq.current;
 
     try {
       setLoading(true);
       setError(null);
       const data = await getContextSearchConfig(contextId);
-      if (applyConfig(n, contextId, data)) setEditedConfig({});
+      setConfig(data);
+      setEditedConfig({});
     } catch (err: unknown) {
-      if (n !== configSeq.current) return;
       const errorMsg = err instanceof Error ? err.message : t("errorLoad");
       setError(errorMsg);
       toast({
@@ -346,38 +329,31 @@ export function SearchSettingsSection({
     } finally {
       setLoading(false);
     }
-  }, [contextId, t, tCommon, toast, applyConfig]);
+  }, [contextId, t, tCommon, toast]);
 
   const refreshConfig = useCallback(async () => {
     if (!contextId) return;
-    const n = ++configSeq.current;
     try {
       const data = await getContextSearchConfig(contextId);
-      if (applyConfig(n, contextId, data)) setEditedConfig({});
+      setConfig(data);
+      setEditedConfig({});
     } catch {
       // Silent refresh
     }
-  }, [contextId, applyConfig]);
-
-  // The Discard drops the staged edits at once: a later read that keeps
-  // them (the reread below) may answer in place of this one.
-  const discardEdits = useCallback(() => {
-    setEditedConfig({});
-    void refreshConfig();
-  }, [refreshConfig]);
+  }, [contextId]);
 
   // #3245: read the stored config again for a state the server computes
   // from outside this form (the Sleep jobs' state). Unlike `refreshConfig`
   // (also the Discard), the staged edits are kept.
-  const rereadConfig = useCallback(async (): Promise<void> => {
-    if (!contextId) return;
-    const n = ++configSeq.current;
-    try {
-      applyConfig(n, contextId, await getContextSearchConfig(contextId));
-    } catch {
-      // Silent: the card keeps the state it showed.
-    }
-  }, [contextId, applyConfig]);
+  const rereadConfig = useCallback(
+    (): Promise<void> =>
+      contextId
+        ? getContextSearchConfig(contextId).then(setConfig, () => {
+            // Silent: the card keeps the state it showed.
+          })
+        : Promise.resolve(),
+    [contextId],
+  );
 
   useEffect(() => {
     Promise.all([loadConfig(), loadTelemetry()]);
@@ -467,8 +443,6 @@ export function SearchSettingsSection({
 
   const handleSave = useCallback(async () => {
     if (!contextId || !config || !isDirty || capsInvalid) return;
-    // #3245: a read started before this save must not land after it.
-    const n = ++configSeq.current;
 
     try {
       setSaving(true);
@@ -535,11 +509,6 @@ export function SearchSettingsSection({
       };
 
       const saved = await updateContextSearchConfig(contextId, updateData);
-      // The PUT answers with the stored config: shown at once (unless a
-      // later read or write started), the staged edits are saved. The read
-      // below then takes over, as the latest.
-      applyConfig(n, contextId, saved);
-      setEditedConfig({});
       // #3095: a server older than the field answers 200 and drops it.
       const markNotStored =
         updateData.user_fact_mark !== undefined &&
@@ -575,7 +544,6 @@ export function SearchSettingsSection({
     tCommon,
     toast,
     refreshConfig,
-    applyConfig,
   ]);
 
   /**
@@ -590,8 +558,6 @@ export function SearchSettingsSection({
   const saveToggle = async (field: ToggleField, value: boolean) => {
     if (!contextId || !config) return;
     setPendingToggle({ field, value });
-    // #3245: a read started before this click must not land after it.
-    const n = ++configSeq.current;
     try {
       // Read the stored values right before writing them back, so a change
       // made elsewhere since this page loaded (another tab, MCP) is not
@@ -608,8 +574,7 @@ export function SearchSettingsSection({
       };
       // The PUT answers with the whole config (effective state, backfill
       // queue), so the card shows the saved state without another read.
-      const saved = await updateContextSearchConfig(contextId, body);
-      applyConfig(n, contextId, saved);
+      setConfig(await updateContextSearchConfig(contextId, body));
       toast({ title: tCommon("success"), description: t("configSaved") });
     } catch (err: unknown) {
       toast({
@@ -620,9 +585,8 @@ export function SearchSettingsSection({
       // Re-read for the reason the card shows after a refusal (403 FEAT-001
       // plan / 429 QUOTA-001 cap / 403 AUTH-101 role). The staged edits are
       // kept.
-      const reread = ++configSeq.current;
       try {
-        applyConfig(reread, contextId, await getContextSearchConfig(contextId));
+        setConfig(await getContextSearchConfig(contextId));
       } catch {
         // Silent: the stored flag still shows; the failure was toasted above.
       }
@@ -1658,7 +1622,7 @@ export function SearchSettingsSection({
           discardLabel={t("discardChanges")}
           saveLabel={t("saveChanges")}
           savingLabel={t("saving")}
-          onDiscard={discardEdits}
+          onDiscard={refreshConfig}
           onSave={handleSave}
           saving={saving}
           discardDisabled={saving || toggleSaving}
