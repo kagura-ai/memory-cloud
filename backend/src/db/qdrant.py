@@ -94,6 +94,11 @@ KAGURA_MEMORIES_BM25_VECTOR_NAME = "bm25"
 # workspace, so a per-field index would be created for names owners choose.
 RESOURCE_RECORD_TYPE_FIELD = "metadata.record_type"
 
+# The public reads' resource scope: a resource point's slug, the payload key
+# ``build_resource_point`` writes. Every public search and public MCP recall
+# matches it (``utils.resource_field_filter.RESOURCE_SCOPE_FILTER_KEY``).
+RESOURCE_SCOPE_FIELD = "resource_id"
+
 # Filter indexes added after the first collections were created, as
 # (field, schema). An existing collection receives the ones it lacks from
 # ensure_kagura_memories_collection (context creation, embedding migration)
@@ -113,6 +118,7 @@ LATE_PAYLOAD_INDEXES: tuple[tuple[str, str], ...] = (
     (CHUNK_OF_FIELD, "keyword"),  # #2015: chunk points, excluded from search
     (USER_FACT_PAYLOAD_KEY, "bool"),  # #3068: the user facts lane's marked arm
     (RESOURCE_RECORD_TYPE_FIELD, "keyword"),  # #3261: public search field filter
+    (RESOURCE_SCOPE_FIELD, "keyword"),  # public reads: the published resource's points
 )
 
 # ============================================================================
@@ -726,7 +732,7 @@ def _build_search_filter(
         resource_scope = extract_resource_scope(filters)
         if resource_scope is not None:
             conditions.append(
-                FieldCondition(key="resource_id", match=MatchValue(value=resource_scope))
+                FieldCondition(key=RESOURCE_SCOPE_FIELD, match=MatchValue(value=resource_scope))
             )
 
     return Filter(must=conditions) if conditions else None
@@ -1862,8 +1868,9 @@ async def ensure_kagura_memories_collection(
         - importance (float)
         - every ``LATE_PAYLOAD_INDEXES`` entry: tags, location, created_at,
           updated_at, observed_at, event_start, event_end, chunk_of,
-          user_fact, metadata.record_type (#3261) — an existing collection
-          receives the ones it lacks (#2729)
+          user_fact, metadata.record_type (#3261), resource_id (the public
+          reads' resource scope) — an existing collection receives the ones
+          it lacks (#2729)
 
     Args:
         embedding_dim: Embedding dimension (default: 512 for text-embedding-3-small)
@@ -2070,6 +2077,13 @@ async def ensure_kagura_memories_collection(
             field_schema="keyword",  # type: ignore[arg-type]
         )
 
+        # The public reads' resource scope (a resource point's slug)
+        await client.create_payload_index(
+            collection_name=collection_name,
+            field_name=RESOURCE_SCOPE_FIELD,
+            field_schema="keyword",  # type: ignore[arg-type]
+        )
+
         logger.info(
             "single_collection_indexes_created",
             collection=collection_name,
@@ -2095,6 +2109,7 @@ async def ensure_kagura_memories_collection(
                 CHUNK_OF_FIELD,
                 USER_FACT_PAYLOAD_KEY,
                 RESOURCE_RECORD_TYPE_FIELD,
+                RESOURCE_SCOPE_FIELD,
             ],
         )
 

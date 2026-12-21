@@ -90,6 +90,7 @@ def _info(*, quantization=None, on_disk=None, named=True, dense_quantization=Non
             "chunk_of": object(),
             "user_fact": object(),
             "metadata.record_type": object(),
+            "resource_id": object(),
         },
     )
 

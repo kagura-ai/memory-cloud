@@ -708,6 +708,7 @@ class TestEnsureCollection:
             for c in mock_client.create_payload_index.await_args_list
         }
         assert created["metadata.record_type"] == "keyword"
+        assert created["resource_id"] == "keyword"
         assert {field for field, _schema in LATE_PAYLOAD_INDEXES} <= set(created)
 
     async def test_existing_with_sparse_and_tags_returns_early(self, mock_client):
@@ -729,6 +730,7 @@ class TestEnsureCollection:
                 "chunk_of": object(),
                 "user_fact": object(),
                 "metadata.record_type": object(),
+                "resource_id": object(),
                 "scope": object(),
             },
         )
@@ -751,7 +753,8 @@ class TestEnsureCollection:
         # location (geo, #1332), the datetime range filters created_at /
         # updated_at (#78), observed_at (#2330) and the event days (#2724),
         # chunk_of (keyword, #2015), user_fact (bool, #3068) and the resource
-        # row's record kind metadata.record_type (keyword, #3261).
+        # row's record kind metadata.record_type (keyword, #3261) and the
+        # public reads' resource scope resource_id (keyword).
         created = {
             c.kwargs["field_name"]: c.kwargs["field_schema"]
             for c in mock_client.create_payload_index.await_args_list
@@ -767,6 +770,7 @@ class TestEnsureCollection:
             "chunk_of": "keyword",
             "user_fact": "bool",
             "metadata.record_type": "keyword",
+            "resource_id": "keyword",
         }
         mock_client.create_collection.assert_not_awaited()
 
