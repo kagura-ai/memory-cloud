@@ -184,6 +184,17 @@ interface SearchSettingsSectionProps {
   isPublic?: boolean;
 }
 
+/**
+ * #3245: the stored switches `sleep_jobs_state` is computed for. A reread's
+ * state is taken only where its row stores the same ones as the form.
+ */
+const SLEEP_JOBS_STATE_SWITCHES = [
+  "sleep_lane_picker",
+  "sleep_lane_questions",
+  "sleep_topic_bundles",
+  "user_facts_lane",
+] as const satisfies readonly (keyof ContextSearchConfig)[];
+
 export function SearchSettingsSection({
   contextId,
   storeTurnsEnabled = false,
@@ -348,28 +359,38 @@ export function SearchSettingsSection({
   // kept. Only `sleep_jobs_state` is taken from the answer; every editable
   // field (weights, switches, caps, toggles) stays as shown, so an answer
   // that arrives after a save, a switch or a Discard cannot put older values
-  // back into the form (the next save would send them). The answer's
-  // `updated_at` is not used to order it: it is the writing transaction's
-  // start time, not the order the writes committed in.
+  // back into the form (the next save would send them).
   //
-  // Known limitation: the answer's state was computed for the switches
-  // stored when it was read. Where those differ from the switches shown
-  // (another tab or a client changed them, or a save on this page wrote them
-  // after the answer was read), the state line can disagree with the switch
-  // shown until the next full load. Editable values are never replaced by a
-  // reread.
+  // The state is computed for the switches stored when the row was read, so
+  // it is taken only where the answer stores the switches the form shows as
+  // stored (`SLEEP_JOBS_STATE_SWITCHES`, compared with the stored config, not
+  // the staged edits). An answer that read the row before a save on this
+  // page, or after another tab or a client changed a switch, is dropped: the
+  // load or refresh that brought the shown switches carried their state. The
+  // answer's `updated_at` is not used to order it: it is the writing
+  // transaction's start time, not the order the writes committed in.
   //
-  // An answer is ignored after the page moved to another context (the id as
-  // rendered, not the answer's `context_id`, which the server may spell in
-  // another case) and when a later reread has answered already.
-  const contextIdNow = useRef(contextId);
+  // An answer is ignored after the page moved to another context, even one
+  // it came back to since: a generation bumped on every move tells the
+  // visits apart, where the id (A, then B, then A again) does not. It is
+  // also ignored when a later reread has answered already; the reread count
+  // runs across generations, so an older generation's count never holds
+  // back a newer one's first reread.
+  const contextGeneration = useRef({ contextId, value: 0 });
   useEffect(() => {
-    contextIdNow.current = contextId;
+    if (contextGeneration.current.contextId === contextId) return;
+    contextGeneration.current = {
+      contextId,
+      value: contextGeneration.current.value + 1,
+    };
   }, [contextId]);
   const rereadsStarted = useRef(0);
   const rereadShown = useRef(0);
   const rereadConfig = useCallback(async (): Promise<void> => {
     if (!contextId) return;
+    const generation = contextGeneration.current;
+    // A callback from before the page moved (or the move not yet recorded).
+    if (generation.contextId !== contextId) return;
     const reread = ++rereadsStarted.current;
     let data: ContextSearchConfig;
     try {
@@ -377,11 +398,18 @@ export function SearchSettingsSection({
     } catch {
       return; // Silent: the card keeps the state it showed.
     }
-    if (contextIdNow.current !== contextId || reread < rereadShown.current)
+    if (
+      contextGeneration.current.value !== generation.value ||
+      reread < rereadShown.current
+    )
       return;
     rereadShown.current = reread;
     setConfig((shown) => {
       if (!shown || shown.context_id !== data.context_id) return shown;
+      const switchesDiffer = SLEEP_JOBS_STATE_SWITCHES.some(
+        (field) => data[field] !== shown[field],
+      );
+      if (switchesDiffer) return shown;
       return { ...shown, sleep_jobs_state: data.sleep_jobs_state };
     });
   }, [contextId]);
