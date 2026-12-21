@@ -4557,7 +4557,7 @@
     "makePrivate": "プライベートにする",
     "makeSharedFirst": "パブリックアクセスを有効にするには、まずこのコンテキストを共有にしてください。",
     "publicContext": "パブリックコンテキスト",
-    "publicContextDesc": "外部システムがPublic REST APIで検索可能",
+    "publicContextDesc": "外部システムがPublic REST APIで公開リソースのドキュメントを検索可能",
     "unpublish": "非公開にする",
     "unpublishPending": "非公開は保留中 — 「変更を保存」をクリックして適用してください。",
     "unpublishRevokesTokens": "保存するとリソースIDも外れ、そのIDのトークンはすべて失効します。再び公開するときは新しいトークンが必要です。",

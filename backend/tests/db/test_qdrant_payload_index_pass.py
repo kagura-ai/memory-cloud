@@ -26,6 +26,8 @@ from utils.user_facts_arm import USER_FACT_PAYLOAD_KEY
 
 # #3261: the feed kind of a resource row (the public search's field filter).
 RECORD_TYPE = "metadata.record_type"
+# The public reads' resource scope: a resource point's slug.
+RESOURCE_SCOPE = "resource_id"
 
 pytestmark = pytest.mark.asyncio
 
@@ -62,12 +64,14 @@ _V0151_SCHEMA = {
     )
 }
 # The late indexes added after v0.151.0: the event dates (v0.152.0), the
-# user-fact mark (#3068) and the resource row's record kind (#3261).
+# user-fact mark (#3068), the resource row's record kind (#3261) and the
+# public reads' resource scope.
 _LATER = {
     "event_start": object(),
     "event_end": object(),
     USER_FACT_PAYLOAD_KEY: object(),
     RECORD_TYPE: object(),
+    RESOURCE_SCOPE: object(),
 }
 
 
@@ -108,13 +112,16 @@ async def test_startup_pass_adds_the_event_date_indexes_to_an_upgraded_collectio
 
     added = await ensure_payload_indexes_on_all()
 
-    assert added == {upgraded: ["event_start", "event_end", USER_FACT_PAYLOAD_KEY, RECORD_TYPE]}
+    assert added == {
+        upgraded: ["event_start", "event_end", USER_FACT_PAYLOAD_KEY, RECORD_TYPE, RESOURCE_SCOPE]
+    }
     assert _created(mock_client) == {
         upgraded: {
             "event_start": "datetime",
             "event_end": "datetime",
             USER_FACT_PAYLOAD_KEY: "bool",
             RECORD_TYPE: "keyword",
+            RESOURCE_SCOPE: "keyword",
         },
     }
     # The build is requested, not awaited: the REST client has the default
@@ -153,6 +160,7 @@ async def test_startup_pass_creates_the_same_indexes_as_the_ensure_retrofit(mock
         CHUNK_OF_FIELD,
         USER_FACT_PAYLOAD_KEY,
         RECORD_TYPE,
+        RESOURCE_SCOPE,
     }
 
 
@@ -172,7 +180,13 @@ async def test_startup_pass_continues_past_one_refused_index(mock_client):
     added = await ensure_payload_indexes_on_all()
 
     assert added == {
-        "kagura_memories": ["event_end", CHUNK_OF_FIELD, USER_FACT_PAYLOAD_KEY, RECORD_TYPE]
+        "kagura_memories": [
+            "event_end",
+            CHUNK_OF_FIELD,
+            USER_FACT_PAYLOAD_KEY,
+            RECORD_TYPE,
+            RESOURCE_SCOPE,
+        ]
     }
     attempted = [c.kwargs["field_name"] for c in mock_client.create_payload_index.await_args_list]
     assert attempted == [
@@ -181,6 +195,7 @@ async def test_startup_pass_continues_past_one_refused_index(mock_client):
         CHUNK_OF_FIELD,
         USER_FACT_PAYLOAD_KEY,
         RECORD_TYPE,
+        RESOURCE_SCOPE,
     ]
 
 
@@ -207,6 +222,7 @@ async def test_startup_pass_skips_the_collection_on_a_transport_error(mock_clien
             CHUNK_OF_FIELD,
             USER_FACT_PAYLOAD_KEY,
             RECORD_TYPE,
+            RESOURCE_SCOPE,
         ]
     }
     attempted = [
@@ -220,6 +236,7 @@ async def test_startup_pass_skips_the_collection_on_a_transport_error(mock_clien
         ("kagura_memories_b", CHUNK_OF_FIELD),
         ("kagura_memories_b", USER_FACT_PAYLOAD_KEY),
         ("kagura_memories_b", RECORD_TYPE),
+        ("kagura_memories_b", RESOURCE_SCOPE),
     ]
 
 
@@ -245,6 +262,7 @@ async def test_ensure_retrofit_does_not_fail_context_creation_on_a_refused_index
         CHUNK_OF_FIELD,
         USER_FACT_PAYLOAD_KEY,
         RECORD_TYPE,
+        RESOURCE_SCOPE,
     ]
     mock_client.create_collection.assert_not_awaited()
 
@@ -286,7 +304,13 @@ async def test_startup_pass_is_fail_soft_per_collection(mock_client):
     ]
 
     assert await ensure_payload_indexes_on_all() == {
-        "kagura_memories_b": ["event_start", "event_end", USER_FACT_PAYLOAD_KEY, RECORD_TYPE]
+        "kagura_memories_b": [
+            "event_start",
+            "event_end",
+            USER_FACT_PAYLOAD_KEY,
+            RECORD_TYPE,
+            RESOURCE_SCOPE,
+        ]
     }
 
     mock_client.get_collections.side_effect = RuntimeError("down")

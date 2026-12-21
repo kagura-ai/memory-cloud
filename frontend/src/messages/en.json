@@ -4557,7 +4557,7 @@
     "makePrivate": "Make Private",
     "makeSharedFirst": "Make this context Shared first to enable Public access.",
     "publicContext": "Public Context",
-    "publicContextDesc": "External systems can search via Public REST API",
+    "publicContextDesc": "External systems can search the published resource's documents via the Public REST API",
     "unpublish": "Unpublish",
     "unpublishPending": "Unpublish pending — click Save Changes to apply.",
     "unpublishRevokesTokens": "Saving also removes the resource ID and revokes every token of it; a later publish needs new tokens.",

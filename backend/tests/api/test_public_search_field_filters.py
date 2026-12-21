@@ -5,7 +5,8 @@
 (``services.public_search_filters``). Driven directly with a fake session and
 every gate patched, as ``test_public_search_results.py`` does:
 
-- no filter (absent, ``null``, ``{}``) is today's search, call for call;
+- no filter (absent, ``null``, ``{}``) is today's search, call for call,
+  scoped to the published resource's points (``_resource_scope``);
 - a filter reaches the search as the internal ``_resource_fields`` key, and
   the schema is loaded once, before the search;
 - the body shape is bounded by the request model (422 ``VAL-001`` with the
@@ -192,7 +193,8 @@ async def test_no_filter_is_todays_search(extra: dict[str, Any]) -> None:
     rig = _Rig()
     response = await rig.run(**extra)
     assert response.status == "success"
-    assert "filters" not in rig.search_kwargs
+    # Only the published resource's points are searched, filter or not.
+    assert rig.search_kwargs["filters"] == {"_resource_scope": "catalog"}
     assert set(rig.search_kwargs) == set(baseline.search_kwargs)
     assert rig.db.calls == baseline.db.calls
     # The schema is read once, after the search, as before.
@@ -206,6 +208,13 @@ async def test_no_filter_logs_no_filter_fields() -> None:
         await _Rig().run()
     (line,) = [e for e in logs if e["event"] == "public_search_request"]
     assert "filter_fields" not in line
+
+
+@pytest.mark.asyncio
+async def test_a_context_without_a_resource_searches_without_a_scope() -> None:
+    rig = _Rig(resource_id=None)
+    await rig.run()
+    assert "filters" not in rig.search_kwargs
 
 
 # ---------------------------------------------------------------------------
@@ -222,7 +231,8 @@ async def test_a_filter_reaches_the_search_as_the_internal_key(bound: bool) -> N
     response = await rig.run(filters={"record_type": ["page", "faq", "page"], "lang": "en"})
     assert response.status == "success"
     assert rig.search_kwargs["filters"] == {
-        "_resource_fields": {"lang": ["en"], "record_type": ["faq", "page"]}
+        "_resource_scope": "catalog",
+        "_resource_fields": {"lang": ["en"], "record_type": ["faq", "page"]},
     }
     calls = rig.db.calls
     assert calls.count("schema") == 1
@@ -234,7 +244,10 @@ async def test_a_filter_reaches_the_search_as_the_internal_key(bound: bool) -> N
 async def test_a_registered_feed_schema_filters_on_record_type() -> None:
     rig = _Rig(schema=FEED_SCHEMA)
     await rig.run(filters={"record_type": "faq"})
-    assert rig.search_kwargs["filters"] == {"_resource_fields": {"record_type": ["faq"]}}
+    assert rig.search_kwargs["filters"] == {
+        "_resource_scope": "catalog",
+        "_resource_fields": {"record_type": ["faq"]},
+    }
 
 
 @pytest.mark.asyncio

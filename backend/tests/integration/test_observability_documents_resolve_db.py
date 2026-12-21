@@ -24,6 +24,7 @@ from models.public_mcp import PublicMcpEndpoint
 from models.public_mcp_usage import PublicMcpDocKey
 from models.resource import Resource
 from services.public_mcp_usage_events import doc_key
+from services.resource_indexer import resource_point_id
 from tests.observability_helpers import World, app_client, bearer, issue_credential, world_rows
 from utils.datetime import utcnow
 from utils.exceptions import CapacityLockedError, QuotaExceededError
@@ -52,6 +53,8 @@ def _key(w: World, resource: str, doc_id: str) -> str:
 
 
 def _memory(w: World, key: str, doc_id: str, summary: str, **kw: Any) -> Memory:
+    """A document row as the resource indexer writes it (its point is the resource point)."""
+    slug = w.slugs[key]
     return Memory(
         id=uuid4(),
         workspace_id=w.ws,
@@ -65,7 +68,8 @@ def _memory(w: World, key: str, doc_id: str, summary: str, **kw: Any) -> Memory:
         importance=0.7,
         embedding_status="success",
         tags=[],
-        details={"resource_id": w.slugs[key], "doc_id": doc_id},
+        details={"resource_id": slug, "doc_id": doc_id, "version": 1},
+        summary_embedding_id=resource_point_id(slug, doc_id, 1),
         **kw,
     )
 

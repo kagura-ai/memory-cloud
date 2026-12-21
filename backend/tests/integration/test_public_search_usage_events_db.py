@@ -7,8 +7,8 @@ none would run otherwise) and the search stubbed to return seeded rows:
 * a bound search with recording on leaves one ``route='rest'``,
   ``caller='bound_key'`` event of the serving endpoint, whose document keys
   are the ones a public MCP ``recall`` of the same rows stores; a member's
-  note keeps the later ranks true; a tombstoned row, a row of another context
-  and a repeat are not answered;
+  note, a tombstoned row, a row of another context and a repeat are not
+  answered;
 * visitors are written in crowds, in a transaction of their own;
 * a context whose slug moved records nothing; a failing lookup records
   nothing and does not abort the request;
@@ -53,6 +53,7 @@ from models.public_mcp_usage import (
 from models.resource import Resource
 from services.public_mcp_usage_events import doc_key, read_usage_events_page
 from services.public_mcp_usage_writer import PublicMcpUsageWriter
+from services.resource_indexer import resource_point_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -61,7 +62,10 @@ VISITOR_MARKER = "vis-MARKER-3035"
 
 
 def _memory(pub, *, context_id: UUID | None = None, doc: str | None = None, **kw: Any) -> Memory:
-    details = {"resource_id": pub.slug, "doc_id": doc} if doc is not None else {}
+    details = {"resource_id": pub.slug, "doc_id": doc, "version": 1} if doc is not None else {}
+    if doc is not None:
+        # As the resource indexer writes it: the row names the document's point.
+        kw.setdefault("summary_embedding_id", resource_point_id(pub.slug, doc, 1))
     return Memory(
         id=uuid4(),
         workspace_id=pub.ws.id,
@@ -287,13 +291,10 @@ async def test_a_bound_search_is_one_rest_event_of_the_serving_endpoint(pub, wri
     response = await _search(client, pub.ctx, pub.key1)
     assert response.status_code == 200, response.text
     body = response.json()
-    # The tombstoned row, the other context's row and the repeat are not answered.
-    assert [r["memory_id"] for r in body["results"]] == [
-        str(pub.note.id),
-        str(pub.d1.id),
-        str(pub.d2.id),
-    ]
-    assert body["count"] == 3
+    # The tombstoned row, the member's note (not a document of the published
+    # resource), the other context's row and the repeat are not answered.
+    assert [r["memory_id"] for r in body["results"]] == [str(pub.d1.id), str(pub.d2.id)]
+    assert body["count"] == 2
     assert hits.calls[-1]["use_rerank"] is False
     assert hits.calls[-1]["k"] == 10
 
@@ -303,14 +304,13 @@ async def test_a_bound_search_is_one_rest_event_of_the_serving_endpoint(pub, wri
     assert event.endpoint_id == pub.endpoint
     assert (event.resource_pk, event.resource_id) == (pub.resource_pk, pub.slug)
     assert (event.workspace_id, event.context_id) == (pub.ws.id, pub.ctx)
-    assert event.result_count == 3
+    assert event.result_count == 2
     assert event.session_key is None and event.client_family is None
     assert event.protocol_version is None
     key = get_settings().audit_hmac_key
-    # The member's note is rank 1 with no key; the documents keep ranks 2 and 3.
     assert event.documents == [
-        {"doc_key": doc_key(pub.resource_pk, "doc-1", key), "chunks": 1, "rank": 2},
-        {"doc_key": doc_key(pub.resource_pk, "doc-2", key), "chunks": 1, "rank": 3},
+        {"doc_key": doc_key(pub.resource_pk, "doc-1", key), "chunks": 1, "rank": 1},
+        {"doc_key": doc_key(pub.resource_pk, "doc-2", key), "chunks": 1, "rank": 2},
     ]
 
     async def keys_written() -> bool:

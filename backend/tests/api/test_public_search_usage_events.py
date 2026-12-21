@@ -41,6 +41,7 @@ from services.public_mcp_usage_events import (
     visitor_key,
 )
 from services.public_search_usage import VisitorHeaderSource, visitor_header_source
+from services.resource_indexer import resource_point_id
 from utils.exceptions import (
     CapacityLockedError,
     EmbeddingSpendCapExceeded,
@@ -147,7 +148,19 @@ class _DB:
 
 
 def _row(memory_id: str, doc_id: str | None, served: bool = True) -> SimpleNamespace:
-    return SimpleNamespace(id=UUID(memory_id), resource_doc_id=doc_id, in_publication=served)
+    """A document of the context's published resource, as the route's read returns it."""
+    return SimpleNamespace(
+        id=UUID(memory_id),
+        resource_doc_id=doc_id,
+        resource_id="catalog",
+        resource_version=1,
+        summary_embedding_id=resource_point_id("catalog", doc_id, 1) if doc_id else None,
+        summary=f"[catalog] {doc_id} v1",
+        type="resource_data",
+        tags=[],
+        updated_at=None,
+        in_publication=served,
+    )
 
 
 def _hit(memory_id: str) -> dict[str, Any]:
@@ -171,7 +184,7 @@ class _Rig:
             id=uuid4(),
             workspace_id=workspace_id,
             is_public=True,
-            resource_id=None,
+            resource_id="catalog",
             name="pub",
             deleted_at=None,
         )
@@ -230,6 +243,7 @@ class _Rig:
             patch.object(route, "SearchService", self.search),
             patch.object(route, "log_usage", self.log_usage),
             patch.object(route, "utcnow", lambda: self.now),
+            patch.object(route, "get_latest_schema", AsyncMock(return_value=None)),
             patch.object(public_search_usage, "load_context_publication", self.lookup),
             patch.object(route, "get_active_store", lambda: None),
         ):
@@ -340,10 +354,11 @@ async def test_an_answered_bound_search_is_one_rest_event(switches: _Writer) -> 
     rig = _Rig().bound()
     note, doc, hidden = str(uuid4()), str(uuid4()), str(uuid4())
     rig.hits = [_hit(note), _hit(doc), _hit(hidden)]
-    rig.db.rows = [_row(note, None, served=False), _row(doc, "doc-7"), _row(hidden, "doc-9", False)]
+    # The read keeps only the published resource's documents: not the note.
+    rig.db.rows = [_row(doc, "doc-7"), _row(hidden, "doc-9", False)]
     with structlog.testing.capture_logs() as logs:
         response = await rig.run()
-    assert [r.memory_id for r in response.results] == [note, doc, hidden]
+    assert [r.memory_id for r in response.results] == [doc, hidden]
     (event,) = switches.offered
     p = rig.publication
     assert p is not None
@@ -360,9 +375,9 @@ async def test_an_answered_bound_search_is_one_rest_event(switches: _Writer) -> 
     )
     assert (event.workspace_id, event.context_id) == (rig.context.workspace_id, rig.context.id)
     assert event.outcome == "success" and event.error_code is None
-    assert event.result_count == 3
+    assert event.result_count == 2
     # One entry per result in response order; "" where the endpoint serves none.
-    assert event.doc_ids == ("", "doc-7", "")
+    assert event.doc_ids == ("doc-7", "")
     assert event.started_at == rig.now
     assert event.duration_ms >= 0
     assert event.protocol_version is None and event.session_id is None
@@ -531,12 +546,13 @@ async def test_a_failed_filter_read_records_no_documents(switches: _Writer) -> N
     rig.db.execute_error = RuntimeError("read failed")
     with structlog.testing.capture_logs() as logs:
         response = await rig.run()
-    assert [r.memory_id for r in response.results] == [a, b]
+    # Without the read no row is known to be a published document.
+    assert response.results == []
     _event(logs, "public_search_filter_unread")
     (event,) = switches.offered
     assert event.outcome == "success"
     assert event.doc_ids == ()
-    assert event.result_count == 2
+    assert event.result_count == 0
 
 
 @pytest.mark.asyncio
@@ -637,6 +653,7 @@ async def test_a_direct_call_without_the_dependency_reads_no_header(switches: _W
         patch.object(route, "ensure_slot_active", AsyncMock()),
         patch.object(route, "SearchService", rig.search),
         patch.object(route, "log_usage", AsyncMock()),
+        patch.object(route, "get_latest_schema", AsyncMock(return_value=None)),
         patch.object(public_search_usage, "load_context_publication", rig.lookup),
     ):
         await public_search(

@@ -133,8 +133,10 @@ async def aggregate_context_tags(
 
     The query behind ``ContextService.aggregate_tags``, without its access
     check: the caller has already resolved the context. ``resource_id``
-    narrows the rows to one resource's ingested memories (the public MCP
-    endpoint's scope); ``None`` keeps every row of the context.
+    narrows the rows to the ones the resource indexer wrote for that resource
+    (the SQL part of the public MCP endpoint's rule,
+    ``mcp_server.public.scope.public_rows``); ``None`` keeps every row of the
+    context.
 
     Args:
         db: Session.
@@ -148,7 +150,9 @@ async def aggregate_context_tags(
         q: Case-insensitive substring filter on ``summary``.
         with_tags: Multi-tag AND drill-down; those tags are excluded from the
             result. At most 50 tags of at most 200 characters.
-        resource_id: Only memories whose ``resource_id`` equals this slug.
+        resource_id: Only memories whose ``resource_id`` equals this slug
+            and that pass ``models.memory.resource_owned_predicate`` (the
+            full key, a point other than their own id).
 
     Returns:
         ``[{"tag", "count", "last_used_at"}]`` in ``sort`` order.
@@ -210,7 +214,14 @@ async def aggregate_context_tags(
               AND context_id = CAST(:context_id AS uuid)
               AND (
                   CAST(:resource_id AS varchar) IS NULL
-                  OR resource_id = CAST(:resource_id AS varchar)
+                  OR (
+                      resource_id = CAST(:resource_id AS varchar)
+                      -- resource_owned_predicate(): an indexer row
+                      AND resource_doc_id IS NOT NULL
+                      AND resource_version IS NOT NULL
+                      AND summary_embedding_id IS NOT NULL
+                      AND summary_embedding_id <> id
+                  )
               )
               AND deleted_at IS NULL
               AND tags IS NOT NULL

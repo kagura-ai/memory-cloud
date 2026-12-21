@@ -8,12 +8,14 @@ Provides search endpoints for public contexts with schema-aware responses.
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass, replace
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
     StringConstraints,
@@ -34,7 +36,12 @@ from db.base import get_db
 from db.redis import WindowSlot, incrby_counter, return_window_slot, take_window_slot
 from db.vector_store import get_active_store
 from mcp_server.public.publication import ServingEndpoint
-from mcp_server.public.scope import public_rows
+from mcp_server.public.scope import (
+    PUBLISHED_DOCUMENT_COLUMNS,
+    is_published_document,
+    public_rows,
+    published_rows,
+)
 from models.auth import Context, Workspace
 from models.memory import Memory
 from models.public_mcp import PublicMcpEndpoint
@@ -57,6 +64,11 @@ from services.public_usage_budget import (
     public_usage_budget_limit,
 )
 from services.recall_timings import RecallTimings
+from services.resource_indexer import (
+    project_resource_payload,
+    public_field_names,
+    resource_document_text,
+)
 from services.resource_lookup import get_latest_schema
 from services.search_service import SearchService
 from services.workspace_slot_gate import ensure_slot_active
@@ -79,6 +91,7 @@ from utils.resource_field_filter import (
     MAX_FILTER_VALUE_LENGTH,
     MAX_FILTER_VALUES,
     RESOURCE_FIELDS_FILTER_KEY,
+    RESOURCE_SCOPE_FILTER_KEY,
 )
 from utils.usage_logger import log_usage
 
@@ -166,13 +179,37 @@ class PublicSearchRequest(BaseModel):
         return self
 
 
+class PublicSearchResultMetadata(BaseModel):
+    """The public fields of one published document.
+
+    ``facets``, ``sortable`` and ``metadata`` hold only the fields the
+    resource's latest schema classifies as public (``metadata``: all of them;
+    ``facets`` / ``sortable``: those its index hints name). Nothing else of the
+    stored row or its search index entry is returned.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    doc_id: str | None = Field(None, description="The document's id in the resource.")
+    resource_id: str | None = Field(None, description="The published resource's slug.")
+    version: int | None = Field(None, description="The document version.")
+    updated_at: str | None = Field(None, description="When the document version was ingested.")
+    type: str | None = Field(None, description="The entry's type.")
+    tags: list[str] = Field(default_factory=list, description="The entry's tags.")
+    facets: dict[str, Any] = Field(default_factory=dict, description="Public categorical fields.")
+    sortable: dict[str, Any] = Field(
+        default_factory=dict, description="Public numeric / date fields."
+    )
+    metadata: dict[str, Any] = Field(default_factory=dict, description="All public fields.")
+
+
 class PublicSearchResult(BaseModel):
     """Single search result with schema-aware formatting."""
 
     memory_id: str
     content: str
     score: float
-    metadata: dict
+    metadata: PublicSearchResultMetadata
     highlighted: dict | None = None
 
 
@@ -568,8 +605,17 @@ async def _resolve_public_attribution(
 
 
 # ============================================================================
-# Results: each row once, only the context's live rows (#3035)
+# Results: each row once, only the published resource's documents (#3035)
 # ============================================================================
+
+
+@dataclass(frozen=True)
+class _Hit:
+    """One search hit: the row it names, its score and its stored index payload."""
+
+    memory_id: str
+    score: float
+    payload: dict[str, Any]
 
 
 def _row_uuid(memory_id: str) -> UUID | None:
@@ -579,24 +625,74 @@ def _row_uuid(memory_id: str) -> UUID | None:
         return None
 
 
+def _public_result(hit: _Hit, row: Any, schema: ResourceSchema | None) -> PublicSearchResult:
+    """The public view of one published document.
+
+    The document's fields are the ones its index entry stored (public when it
+    was indexed), projected again with the resource's latest schema, so a
+    field a newer schema made non-public is neither returned nor in
+    ``content``. ``content`` is the projected text the indexer builds
+    (``resource_document_text``) from those fields; an entry that stores no
+    document fields answers with the row's summary. Identity, type and tags
+    come from the row.
+    """
+    stored = hit.payload.get("metadata")
+    doc_id = row.resource_doc_id
+    if isinstance(stored, dict):
+        definitions = list(schema.field_definitions or []) if schema is not None else []
+        projected = project_resource_payload(stored, definitions)
+        content = resource_document_text(projected, doc_id or "")
+    else:
+        projected = {"facets": {}, "sortable": {}, "metadata": {}}
+        content = row.summary or ""
+    updated_at = hit.payload.get("updated_at")
+    return PublicSearchResult(
+        memory_id=hit.memory_id,
+        content=content,
+        score=hit.score,
+        metadata=PublicSearchResultMetadata(
+            doc_id=doc_id,
+            resource_id=row.resource_id,
+            version=row.resource_version,
+            updated_at=updated_at if isinstance(updated_at, str) else to_utc_iso(row.updated_at),
+            type=row.type,
+            tags=list(row.tags or []),
+            facets=projected["facets"],
+            sortable=projected["sortable"],
+            metadata=projected["metadata"],
+        ),
+        highlighted=None,
+    )
+
+
 async def _filter_results(
     db: AsyncSession,
     *,
     context: Context,
-    results: list[PublicSearchResult],
+    hits: list[_Hit],
     limit: int,
+    schema: ResourceSchema | None,
     publication: ServingEndpoint | None = None,
 ) -> tuple[list[PublicSearchResult], tuple[str, ...] | None, int]:
-    """Answer each row once, and only the context's live rows (#3035).
+    """Answer each row once, and only the published resource's live documents (#3035).
 
-    De-duplicates by ``memory_id`` (the first position wins; always, also when
-    the read below fails), then reads the remaining rows once by primary key,
-    in a savepoint on the request session, and keeps those that live in the
-    context's workspace and context and are not deleted, in search order, cut
-    to ``limit``. A ``memory_id`` that is not a UUID names no row and is
-    dropped. When the read fails the de-duplicated results are served
-    unfiltered (one warning with the error class only): a transient database
-    error does not fail the search.
+    De-duplicates by ``memory_id``: a row keeps the position and score of its
+    first (best-ranked) hit, and the payload of its first hit that holds a
+    document's ``metadata`` dict when any does (a row hit through its resource
+    point and through a point under its own id answers with the document's
+    fields, wherever either ranked). Then reads the
+    remaining rows once by primary key, in a savepoint on the request
+    session, and keeps the published resource's documents only, by the rule
+    public MCP serves by (``scope.published_rows`` in the read, then
+    ``scope.is_published_document``: rows of the context's workspace and
+    context that the resource indexer wrote for the resource the context
+    publishes, not deleted, whose point is the document's resource point), in
+    search order, cut to ``limit``, each projected to its public fields
+    (``_public_result``). A
+    ``memory_id`` that is not a UUID names no row and is dropped. A context
+    without a resource keeps nothing. When the read fails nothing is kept (one
+    warning with the error class only): without it no row is known to be a
+    published document.
 
     With ``publication`` (a recorded search) the same read also tells, per
     row, whether the public MCP endpoint serves it (``public_rows``, the MCP
@@ -609,44 +705,54 @@ async def _filter_results(
         or when the read failed; and how many results de-duplication and the
         read removed (the cut to ``limit`` is not counted).
     """
-    seen: set[str] = set()
-    unique: list[PublicSearchResult] = []
-    for result in results:
-        if result.memory_id not in seen:
-            seen.add(result.memory_id)
-            unique.append(result)
-    ids = {result.memory_id: _row_uuid(result.memory_id) for result in unique}
+    by_row: dict[str, _Hit] = {}
+    for hit in hits:
+        first = by_row.get(hit.memory_id)
+        if first is None:
+            by_row[hit.memory_id] = hit
+        elif not isinstance(first.payload.get("metadata"), dict) and isinstance(
+            hit.payload.get("metadata"), dict
+        ):
+            by_row[hit.memory_id] = replace(first, payload=hit.payload)
+    unique = list(by_row.values())
+    ids = {hit.memory_id: _row_uuid(hit.memory_id) for hit in unique}
     wanted = [row_id for row_id in ids.values() if row_id is not None]
-    if not wanted:
+    if not wanted or context.resource_id is None:
         kept: list[PublicSearchResult] = []
-        return kept, (() if publication is not None else None), len(results)
-    columns: list[Any] = [Memory.id, Memory.resource_doc_id]
+        return kept, (() if publication is not None else None), len(hits)
+    columns: list[Any] = [
+        Memory.id,
+        *PUBLISHED_DOCUMENT_COLUMNS,
+        Memory.summary,
+        Memory.type,
+        Memory.tags,
+        Memory.updated_at,
+    ]
     if publication is not None:
         columns.append(public_rows(publication).label("in_publication"))
     statement = select(*columns).where(
         Memory.id.in_(wanted),
-        Memory.workspace_id == context.workspace_id,
-        Memory.context_id == context.id,
-        Memory.deleted_at.is_(None),
+        published_rows(context.workspace_id, context.id, context.resource_id),
     )
     try:
         async with db.begin_nested():
             rows = (await db.execute(statement)).all()
     except Exception as exc:
         logger.warning("public_search_filter_unread", error_type=type(exc).__name__)
-        return unique[:limit], None, len(results) - len(unique)
-    live = {row.id: row for row in rows}
-    filtered = [result for result in unique if ids[result.memory_id] in live]
-    kept = filtered[:limit]
+        return [], None, len(hits)
+    live = {row.id: row for row in rows if is_published_document(row)}
+    filtered = [hit for hit in unique if ids[hit.memory_id] in live]
+    kept_hits = filtered[:limit]
+    kept = [_public_result(hit, live[ids[hit.memory_id]], schema) for hit in kept_hits]
     doc_ids: tuple[str, ...] | None = None
     if publication is not None:
         served_ids: list[str] = []
-        for result in kept:
-            row = live[ids[result.memory_id]]
+        for hit in kept_hits:
+            row = live[ids[hit.memory_id]]
             served = bool(row.in_publication) and row.resource_doc_id is not None
             served_ids.append(str(row.resource_doc_id) if served else "")
         doc_ids = tuple(served_ids)
-    return kept, doc_ids, len(results) - len(filtered)
+    return kept, doc_ids, len(hits) - len(filtered)
 
 
 async def _load_schema(db: AsyncSession, context: Context) -> ResourceSchema | None:
@@ -688,8 +794,11 @@ async def public_search(
 
     No caller is reranked (#3035): ``use_rerank`` is accepted and ignored.
 
-    Results list each row once and only the context's live rows (#3035), so a
-    search can return fewer than ``limit`` results.
+    Results list each row once and only the live documents of the resource the
+    context publishes (#3035), so a search can return fewer than ``limit``
+    results; a public context without a resource returns none. A result
+    carries the document's public fields under the resource's latest schema
+    (``PublicSearchResultMetadata``), never the stored row or index entry.
 
     A bound key's last-used time is committed once the key passes the context
     check (404 / 403 above), before the search runs, also when its own
@@ -929,7 +1038,7 @@ async def public_search(
         # response reports, so a filtered search reads it once too.
         schema: ResourceSchema | None = None
         schema_loaded = False
-        search_filters: dict[str, Any] | None = None
+        search_filters: dict[str, Any] = {}
         if request.filters:
             if get_active_store() is not None:
                 raise SearchFilterRefusedError(
@@ -939,9 +1048,16 @@ async def public_search(
                 )
             schema = await _load_schema(db, context)
             schema_loaded = True
-            search_filters = {
-                RESOURCE_FIELDS_FILTER_KEY: resolve_public_filters(request.filters, schema)
-            }
+            search_filters[RESOURCE_FIELDS_FILTER_KEY] = resolve_public_filters(
+                request.filters, schema
+            )
+        # Only the published resource's points compete in the search, so a
+        # context's notes cannot take the fetched slots from its documents.
+        # The row check after the search (``_filter_results``) still decides
+        # what is served. A context without a resource serves nothing and is
+        # searched unscoped.
+        if context.resource_id is not None:
+            search_filters[RESOURCE_SCOPE_FILTER_KEY] = str(context.resource_id)
 
         # #2805: an anonymous search of a context with a live public MCP
         # publication spends the workspace's public usage budget, like a public
@@ -990,35 +1106,36 @@ async def public_search(
                 degradation=degradation,
                 timings=timings,
                 hybrid_weights=hybrid_weights,
-                # #3261: only a filtered search passes filters, so an
-                # unfiltered one calls the search exactly as before.
+                # The resource scope, and #3261's field filters when asked for.
                 **({"filters": search_filters} if search_filters else {}),
             )
 
             if not schema_loaded:
                 schema = await _load_schema(db, context)
 
-            formatted_results = [
-                PublicSearchResult(
-                    # The hit id is the Qdrant point id; a resource point is not the
-                    # row's id, the payload carries it (#2953).
-                    memory_id=str(result.get("payload", {}).get("memory_id") or result["id"]),
-                    content=result.get("payload", {}).get(
-                        "summary", result.get("payload", {}).get("content", "")
-                    ),
-                    score=result["score"],
-                    metadata=result.get("payload", {}),
-                    highlighted=None,  # TODO: Implement highlighting in future
+            hits: list[_Hit] = []
+            for result in results:
+                payload = result.get("payload") or {}
+                hits.append(
+                    _Hit(
+                        # The hit id is the Qdrant point id; a resource point is not
+                        # the row's id, the payload carries it (#2953).
+                        memory_id=str(payload.get("memory_id") or result["id"]),
+                        score=result["score"],
+                        payload=payload,
+                    )
                 )
-                for result in results
-            ]
-            # #3035: each row once, only the context's live rows, at most
-            # ``limit``; ``count`` follows, so it can be below ``limit``.
+            # #3035: each row once, only the published resource's live
+            # documents, at most ``limit``, each with its public fields only;
+            # ``count`` follows, so it can be below ``limit``. A public context
+            # without a resource answers none, as public MCP, where only a
+            # resource can be published.
             formatted_results, doc_ids, results_dropped = await _filter_results(
                 db,
                 context=context,
-                results=formatted_results,
+                hits=hits,
                 limit=request.limit,
+                schema=schema,
                 publication=record.publication,
             )
             # #3035: the answer is known; a failure after this still wins.
@@ -1134,6 +1251,36 @@ async def public_search(
 # Public Context Info Endpoint
 # ============================================================================
 
+# The keys of a field definition ``/info`` returns (``FieldDefinition``'s).
+_INFO_FIELD_KEYS = (
+    "name",
+    "type",
+    "description",
+    "classification",
+    "index_hint",
+    "unit",
+    "enum_values",
+    "example",
+    "required",
+)
+
+
+def _public_field_definitions(definitions: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The definitions of the fields the schema classifies as public, in schema order.
+
+    ``public_field_names`` decides (a field without a classification is
+    public), as for the search results; a definition keeps only the
+    ``FieldDefinition`` keys it has. Every other field is left out, definition
+    and name alike.
+    """
+    definitions = [d for d in definitions or [] if isinstance(d, dict)]
+    public = public_field_names(definitions)
+    return [
+        {key: definition[key] for key in _INFO_FIELD_KEYS if key in definition}
+        for definition in definitions
+        if definition.get("name") in public
+    ]
+
 
 @router.get("/{context_id}/info")
 async def get_public_context_info(
@@ -1145,8 +1292,8 @@ async def get_public_context_info(
 
     Returns basic information about the public context including:
     - Context name and description
-    - Resource schema (if resource-backed)
-    - Statistics (memory count, last updated)
+    - Resource schema (if resource-backed): its version and the definitions
+      of the fields it classifies as public (``_public_field_definitions``)
 
     Issue #626: An optional ``Authorization: Bearer <api_key>`` is accepted
     for symmetry with ``/search``. The same IDOR guard applies — a key
@@ -1212,7 +1359,7 @@ async def get_public_context_info(
         "resource_id": context.resource_id,
         "schema": {
             "version": schema.schema_version,
-            "field_definitions": schema.field_definitions,
+            "field_definitions": _public_field_definitions(schema.field_definitions),
             "updated_at": to_utc_iso(schema.updated_at),
         }
         if schema

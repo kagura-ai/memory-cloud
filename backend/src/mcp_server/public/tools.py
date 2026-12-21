@@ -1,6 +1,8 @@
 """The five public tool handlers and their projections (#2675).
 
-Each handler reads only rows that pass ``scope.public_rows`` and returns only
+Each handler reads only rows that pass ``scope.public_rows`` and
+``scope.is_published_document`` (the rows the resource indexer wrote for the
+published resource, whose point is the document's resource point) and returns only
 the fields listed in its projection: no ``details``, ``scope``,
 ``importance``, ``client``, versions, links, statistics, workspace or search
 configuration. Nothing here writes — no access statistics, no graph learning,
@@ -10,13 +12,14 @@ embedding cost the search records for ``recall`` (``llm_call_log``).
 
 ``recall`` uses the search service the REST public search uses (the
 workspace owner's id is only the embedding-key principal, reranking off) and
-re-reads the returned ids through the predicate before projecting; ids the
-predicate drops are dropped.
+re-reads the returned ids through the rule before projecting; ids the rule
+drops are dropped.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
@@ -51,16 +54,23 @@ from mcp_server.public.limits import (
     PUBLIC_MIN_MAX_CHARS,
 )
 from mcp_server.public.publication import ServingEndpoint
-from mcp_server.public.scope import public_rows
+from mcp_server.public.scope import (
+    PUBLISHED_DOCUMENT_COLUMNS,
+    is_published_document,
+    public_rows,
+)
 from mcp_server.tools._helpers import _dumps, _error_response
 from mcp_server.tools.memory import _reference_page, _ReferenceOffsetError
 from models.llm_call_log import LLMCallLog
 from models.memory import Memory, NeuralMemoryEdge
+from models.resource import ResourceSchema
 from models.schemas import SUMMARY_MAX_LENGTH
 from services.guardrail_digest import cut_summary
+from services.resource_indexer import public_field_names
 from utils.datetime import to_utc_iso
 from utils.hybrid_weights import REQUEST_WEIGHTS_FUSION, validate_hybrid_weights
 from utils.logger import get_logger
+from utils.resource_field_filter import RESOURCE_SCOPE_FILTER_KEY
 from utils.response_budget import fit_items
 
 logger = get_logger(__name__)
@@ -244,6 +254,46 @@ def _project(memory: Memory, score: float | None = None) -> dict[str, Any]:
     return item
 
 
+def _public_document(content: str | None, field_definitions: list[dict[str, Any]] | None) -> str:
+    """The document a row holds, reduced to the fields published under ``field_definitions``.
+
+    A resource row's ``content`` is the document as it was ingested, every
+    field of it. Only the fields the resource's latest schema classifies as
+    public (``public_field_names``, the rule the indexer projects with) are
+    kept, in the document's order, as a JSON object. A row whose content is
+    not a JSON object, or a resource without a schema, has no public content
+    (``""``).
+    """
+    if not content or not field_definitions:
+        return ""
+    try:
+        document = json.loads(content)
+    except (ValueError, RecursionError):
+        return ""
+    if not isinstance(document, dict):
+        return ""
+    public = public_field_names(field_definitions)
+    return json.dumps(
+        {name: value for name, value in document.items() if name in public},
+        ensure_ascii=False,
+    )
+
+
+async def _latest_field_definitions(
+    db: AsyncSession, endpoint: ServingEndpoint
+) -> list[dict[str, Any]] | None:
+    """The field definitions of the published resource's latest schema, if it has one."""
+    definitions = (
+        await db.execute(
+            select(ResourceSchema.field_definitions)
+            .where(ResourceSchema.resource_pk == endpoint.resource_pk)
+            .order_by(ResourceSchema.schema_version.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return definitions if isinstance(definitions, list) else None
+
+
 def _not_found(memory_id: UUID) -> list[TextContent]:
     return _error_response(
         "memory_not_found",
@@ -284,6 +334,12 @@ async def public_recall(endpoint: ServingEndpoint, args: dict[str, Any]) -> Publ
 
     from services.search_service import SearchService
 
+    # Only the published resource's points compete for the fetched slots, so
+    # the context's notes cannot crowd its documents out; ``public_rows`` and
+    # ``is_published_document`` below still decide what is served.
+    filters: dict[str, Any] = {RESOURCE_SCOPE_FILTER_KEY: endpoint.resource_id}
+    if tags:
+        filters.update({"tags": tags, "tags_match": "all"})
     degradation: dict[str, Any] = {}
     async with _recall_session() as db:
         hits = await SearchService(db).hybrid_search(
@@ -296,7 +352,7 @@ async def public_recall(endpoint: ServingEndpoint, args: dict[str, Any]) -> Publ
             # margin so serving each row once still fills k (#2953).
             k=2 * k,
             use_rerank=False,
-            filters={"tags": tags, "tags_match": "all"} if tags else None,
+            filters=filters,
             search_mode=search_mode,
             degradation=degradation,
             hybrid_weights=hybrid_weights,
@@ -321,6 +377,8 @@ async def public_recall(endpoint: ServingEndpoint, args: dict[str, Any]) -> Publ
             if tags:
                 stmt = stmt.where(Memory.tags.contains(tags))
             for m in (await db.execute(stmt)).scalars():
+                if not is_published_document(m):
+                    continue
                 rows[m.id] = m
                 if m.summary_embedding_id is not None:
                     rows[m.summary_embedding_id] = m
@@ -361,7 +419,12 @@ async def public_recall(endpoint: ServingEndpoint, args: dict[str, Any]) -> Publ
 
 
 async def public_reference(endpoint: ServingEndpoint, args: dict[str, Any]) -> PublicToolResult:
-    """Read one public entry, paging its content."""
+    """Read one public entry, paging its public content.
+
+    ``content`` is the document's public fields under the resource's latest
+    schema (``_public_document``), never the stored row content as such;
+    ``content_offset`` counts in that text.
+    """
     memory_id = _memory_id_arg(args)
     offset = args.get("content_offset")
     if offset is None:
@@ -374,14 +437,13 @@ async def public_reference(endpoint: ServingEndpoint, args: dict[str, Any]) -> P
         memory = (
             await db.execute(select(Memory).where(Memory.id == memory_id, public_rows(endpoint)))
         ).scalar_one_or_none()
-    if memory is None:
-        return PublicToolResult(_not_found(memory_id), "invalid_request", result_count=0)
+        if memory is None or not is_published_document(memory):
+            return PublicToolResult(_not_found(memory_id), "invalid_request", result_count=0)
+        content = _public_document(memory.content, await _latest_field_definitions(db, endpoint))
     head = _project(memory)
     remaining = max_chars - len(_dumps({"status": "success", "memory": head}))
     try:
-        page = _reference_page(
-            "content", memory.content or "", offset, remaining, progress=offset > 0
-        )
+        page = _reference_page("content", content, offset, remaining, progress=offset > 0)
     except _ReferenceOffsetError as exc:
         return PublicToolResult(exc.to_response(), "invalid_request", result_count=0)
     return PublicToolResult(
@@ -413,10 +475,13 @@ async def _neighbours(
     """Public neighbours of ``frontier``, one row per neighbour, strongest first.
 
     Edges are those of the endpoint's workspace and context; the neighbour row
-    must pass ``public_rows``. A neighbour reached by several edges (one per
-    member who touched the pair, or several edge types) is one row: its
-    strongest edge orders it and names its ``edge_type``. Up to ``limit + 1``
-    rows, so the caller can tell whether more matched.
+    must pass ``public_rows`` and ``is_published_document``. A neighbour
+    reached by several edges (one per member who touched the pair, or several
+    edge types) is one row: its strongest edge orders it and names its
+    ``edge_type``. Up to ``limit + 1`` rows, so the caller can tell whether
+    more matched. When a full read (``limit + 1`` rows) held a row that
+    ``is_published_document`` drops, the read is repeated without it, so the
+    page and the "more matched" answer count served rows only.
     """
     e = NeuralMemoryEdge
     in_scope = (e.workspace_id == endpoint.workspace_id, e.context_id == endpoint.context_id)
@@ -427,33 +492,42 @@ async def _neighbours(
         e.src_id.label("nid"), e.weight.label("weight"), e.edge_type.label("edge_type")
     ).where(*in_scope, e.dst_id.in_(frontier))
     pairs = union_all(outgoing, incoming).subquery()
-    ranked = (
-        select(
-            pairs.c.nid,
-            pairs.c.weight,
-            pairs.c.edge_type,
-            func.row_number()
-            .over(partition_by=pairs.c.nid, order_by=(pairs.c.weight.desc(), pairs.c.edge_type))
-            .label("rn"),
+    skipped: list[UUID] = []
+    while True:
+        ranked = (
+            select(
+                pairs.c.nid,
+                pairs.c.weight,
+                pairs.c.edge_type,
+                func.row_number()
+                .over(partition_by=pairs.c.nid, order_by=(pairs.c.weight.desc(), pairs.c.edge_type))
+                .label("rn"),
+            )
+            .where(pairs.c.nid.not_in([*exclude, *skipped]))
+            .subquery()
         )
-        .where(pairs.c.nid.not_in(exclude))
-        .subquery()
-    )
-    stmt = (
-        select(
-            Memory.id,
-            Memory.resource_doc_id,
-            Memory.summary,
-            ranked.c.edge_type,
-            feed_content_column(),
+        stmt = (
+            select(
+                Memory.id,
+                Memory.summary,
+                ranked.c.edge_type,
+                feed_content_column(),
+                *PUBLISHED_DOCUMENT_COLUMNS,
+            )
+            .join(ranked, ranked.c.nid == Memory.id)
+            .where(ranked.c.rn == 1, public_rows(endpoint))
+            .order_by(ranked.c.weight.desc(), Memory.id)
+            .limit(limit + 1)
         )
-        .join(ranked, ranked.c.nid == Memory.id)
-        .where(ranked.c.rn == 1, public_rows(endpoint))
-        .order_by(ranked.c.weight.desc(), Memory.id)
-        .limit(limit + 1)
-    )
+        read = (await db.execute(stmt)).all()
+        dropped = [row.id for row in read if not is_published_document(row)]
+        if not dropped or len(read) <= limit:
+            break
+        skipped.extend(dropped)
     neighbours = []
-    for row in (await db.execute(stmt)).all():
+    for row in read:
+        if not is_published_document(row):
+            continue
         view = _explore_view(row.feed_content, row.summary)
         neighbours.append(
             _Neighbour(
@@ -477,11 +551,14 @@ async def public_explore(endpoint: ServingEndpoint, args: dict[str, Any]) -> Pub
         seed = (
             await db.execute(
                 select(
-                    Memory.id, Memory.resource_doc_id, Memory.summary, feed_content_column()
+                    Memory.id,
+                    Memory.summary,
+                    feed_content_column(),
+                    *PUBLISHED_DOCUMENT_COLUMNS,
                 ).where(Memory.id == memory_id, public_rows(endpoint))
             )
         ).first()
-        if seed is None:
+        if seed is None or not is_published_document(seed):
             return PublicToolResult(_not_found(memory_id), "invalid_request", result_count=0)
         related: list[tuple[_Neighbour, int]] = []
         hop1 = await _neighbours(db, endpoint, [seed.id], [seed.id], limit)
@@ -541,8 +618,8 @@ async def public_list_tags(endpoint: ServingEndpoint, args: dict[str, Any]) -> P
     from services.context_service import aggregate_context_tags
 
     async with _read_session() as db:
-        # The same three columns as ``public_rows``: workspace, context and the
-        # resource slug, non-deleted rows only.
+        # The SQL part of ``public_rows``: workspace, context, the resource
+        # slug and the indexer row's key and point, non-deleted rows only.
         rows = await aggregate_context_tags(
             db,
             workspace_id=endpoint.workspace_id,

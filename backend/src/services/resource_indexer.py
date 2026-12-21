@@ -892,6 +892,83 @@ def _keeps_user_edits(
     return details, context_summary
 
 
+def project_resource_payload(payload: dict, field_definitions: list[dict[str, Any]]) -> dict:
+    """Project a document's fields into its searchable representation.
+
+    Only fields ``field_definitions`` classify as public are kept (a field
+    without a classification is public). The public search serves a stored
+    point through this function with the resource's latest schema, so a field
+    a newer schema made non-public is not served from an older point.
+
+    Args:
+        payload: The document's fields (the raw event payload, or the
+            ``metadata`` a point stores: the fields public when it was
+            indexed).
+        field_definitions: The schema's field definitions.
+
+    Returns:
+        Dict with: {fulltext_content, facets, sortable, metadata}
+    """
+    fulltext_parts = []
+    facets = {}
+    sortable = {}
+    metadata = {}
+
+    for field_def in field_definitions:
+        field_name = field_def.get("name")
+        value = payload.get(field_name)
+
+        if value is None:
+            continue
+
+        # Filter out non-public fields
+        classification = field_def.get("classification", "public")
+        if classification != "public":
+            continue
+
+        index_hint = field_def.get("index_hint", "")
+        description = field_def.get("description", field_name)
+
+        # Fulltext indexing
+        if "fulltext" in index_hint or "vector" in index_hint:
+            if isinstance(value, str):
+                fulltext_parts.append(f"{description}: {value}")
+            elif isinstance(value, (int, float)):
+                fulltext_parts.append(f"{description}: {value}")
+
+        # Facets (categorical fields)
+        if "facet" in index_hint:
+            facets[field_name] = value
+
+        # Sortable (numeric/date fields)
+        if "sort" in index_hint:
+            sortable[field_name] = value
+
+        # Metadata (all public fields)
+        metadata[field_name] = value
+
+    return {
+        "fulltext_content": "\n".join(fulltext_parts),
+        "facets": facets,
+        "sortable": sortable,
+        "metadata": metadata,
+    }
+
+
+def public_field_names(field_definitions: list[dict[str, Any]]) -> frozenset[str]:
+    """The names of the fields ``field_definitions`` classify as public.
+
+    The rule ``project_resource_payload`` applies: a field without a
+    classification is public; a name no definition declares is not.
+    """
+    return frozenset(
+        name
+        for field_def in field_definitions
+        if isinstance(name := field_def.get("name"), str)
+        and field_def.get("classification", "public") == "public"
+    )
+
+
 def resource_document_text(projected: dict[str, Any], doc_id: str) -> str:
     """The text a resource document is embedded and BM25-indexed by.
 
@@ -1546,52 +1623,7 @@ class ResourceIndexer:
         Returns:
             Dict with: {fulltext_content, facets, sortable, metadata}
         """
-        fulltext_parts = []
-        facets = {}
-        sortable = {}
-        metadata = {}
-
-        field_defs = schema.field_definitions
-
-        for field_def in field_defs:
-            field_name = field_def.get("name")
-            value = payload.get(field_name)
-
-            if value is None:
-                continue
-
-            # Filter out non-public fields
-            classification = field_def.get("classification", "public")
-            if classification != "public":
-                continue
-
-            index_hint = field_def.get("index_hint", "")
-            description = field_def.get("description", field_name)
-
-            # Fulltext indexing
-            if "fulltext" in index_hint or "vector" in index_hint:
-                if isinstance(value, str):
-                    fulltext_parts.append(f"{description}: {value}")
-                elif isinstance(value, (int, float)):
-                    fulltext_parts.append(f"{description}: {value}")
-
-            # Facets (categorical fields)
-            if "facet" in index_hint:
-                facets[field_name] = value
-
-            # Sortable (numeric/date fields)
-            if "sort" in index_hint:
-                sortable[field_name] = value
-
-            # Metadata (all public fields)
-            metadata[field_name] = value
-
-        return {
-            "fulltext_content": "\n".join(fulltext_parts),
-            "facets": facets,
-            "sortable": sortable,
-            "metadata": metadata,
-        }
+        return project_resource_payload(payload, schema.field_definitions)
 
     # #896: details keys that drive persisted Computed columns the resource path
     # must NOT let a worker populate — a worker-supplied external_blob would make

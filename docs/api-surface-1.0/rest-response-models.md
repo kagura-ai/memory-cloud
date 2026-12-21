@@ -1302,8 +1302,20 @@ Notes:
 - `memory_id: str` — required
 - `content: str` — required
 - `score: float` — required
-- `metadata: dict` — required ⚠ untyped dict on an anonymous-capable public endpoint — leak surface depends entirely on upstream classification filtering; unfreezable shape as-is
+- `metadata: PublicSearchResultMetadata` — required
 - `highlighted: dict | None` — optional
+
+### PublicSearchResultMetadata (BaseModel)
+> The public fields of one published document (closed: no other keys).
+- `doc_id: str | None` — optional
+- `resource_id: str | None` — optional
+- `version: int | None` — optional
+- `updated_at: str | None` — optional
+- `type: str | None` — optional
+- `tags: list[str]` — optional (default `[]`)
+- `facets: dict` — optional (default `{}`): public fields only, under the resource's latest schema
+- `sortable: dict` — optional (default `{}`): public fields only, under the resource's latest schema
+- `metadata: dict` — optional (default `{}`): public fields only, under the resource's latest schema
 
 ### PublicSearchResponse (BaseModel, L62)
 > Public search response.
@@ -2012,5 +2024,5 @@ Issue #622 allows at most 2 follow-up sub-issues; candidates below are grouped i
 |---|---|---|
 | `APIKeyResponse.id`, `ShareKeyResponse.id`, `ExternalKeyResponse.id`, `ResourceTokenResponse.id`, `WorkspaceConnectorCreateResponse.token_id` (were `int`) | ✅ DONE (#1008) | #991 first froze them into the 1.0 contract; #1008 replaced them before the freeze with prefixed opaque public ids (`akey_`, `skey_`, `rtok_`; 22 base62 characters) stored in a unique `public_id` column (migration `e91_1008_public_ids`, backfilled). `ExternalKeyResponse.id` was dropped (addressed by `key_name`). Path ids on `/config/api-keys/{key_id}`, `/config/share-keys/{key_id}/revoke`, `/resource-tokens/{token_id}`, `/workspaces/{workspace_id}/invitations/{invitation_id}` and `/workspaces/{workspace_id}/members/{user_id}/credentials/api-keys/{key_id}` are the public ids; an integer is a 422 (hard cut). The integer PK stays internal for joins. |
 | `OAuth2ClientResponse.id` (oauth.py), `UserProfileResponse.id`, `UserWithAdminFlag.id`, `SystemAdminListResponse.initial_admin_id` (models/schemas.py), `UserStats.user["id"]` (admin.py) (were `int`) | ✅ DONE (#1813, #1882) | Dropped: OAuth clients are addressed by `client_id`, users by `user_id` (added to `UserProfileResponse`, which had no string id), and the initial admin is the entry with `is_initial_admin`. No route takes these integer ids. |
-| Untyped `dict` fields on freezable responses: `PublicSearchResult.metadata`, `GraphStats.top_connections`/`recent_edges`, `GraphDataResponse.stats`, `UserStats.memories`/`api_usage` (`user` typed in #1882), `WorkspacePlanInfo.usage`/`quotas` (workspace_plan.py), `AvailablePlanInfo.quotas`, `TelemetryResponse.memory_stats`/`neural_memory`, `SleepReportDetail.*_result` | P2 | Type them with explicit models, or mark them explicitly non-frozen in the 1.0 contract |
+| Untyped `dict` fields on freezable responses: `GraphStats.top_connections`/`recent_edges`, `GraphDataResponse.stats`, `UserStats.memories`/`api_usage` (`user` typed in #1882), `WorkspacePlanInfo.usage`/`quotas` (workspace_plan.py), `AvailablePlanInfo.quotas`, `TelemetryResponse.memory_stats`/`neural_memory`, `SleepReportDetail.*_result` | P2 | Type them with explicit models, or mark them explicitly non-frozen in the 1.0 contract |
 | Duplicate class names across route files | ✅ DONE (#991) | Renamed the `admin_plans.py` / `workspaces.py` copies → `AdminWorkspacePlanInfo`, `AdminUpdatePlanRequest`, `WorkspaceContextStatsResponse`; `workspace_plan.py` / `contexts.py` keep the canonical names. Also removed the dead `APIKeyCreate`/`APIKeyResponse`/`APIKeyCreateResponse` duplicates from `models/schemas.py` (zero callers; live versions are in `api_keys.py`). OpenAPI now emits distinct component names per endpoint; field JSON unchanged. |
