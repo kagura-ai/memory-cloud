@@ -309,8 +309,9 @@ export function SearchSettingsSection({
     }
   }, []);
 
-  // #3245: bumped when a write or a full read of the config starts; a
-  // reread that started before it drops its answer (see `rereadConfig`).
+  // #3245: bumped when a write or a full read of the config starts (and
+  // again where `saveToggle` applies its answer); a reread that started
+  // before it drops its answer (see `rereadConfig`).
   const configInvalidations = useRef(0);
 
   const loadConfig = useCallback(async () => {
@@ -608,7 +609,10 @@ export function SearchSettingsSection({
       };
       // The PUT answers with the whole config (effective state, backfill
       // queue), so the card shows the saved state without another read.
-      setConfig(await updateContextSearchConfig(contextId, body));
+      const saved = await updateContextSearchConfig(contextId, body);
+      // #3245: a reread started while the write was in flight is dropped.
+      configInvalidations.current++;
+      setConfig(saved);
       toast({ title: tCommon("success"), description: t("configSaved") });
     } catch (err: unknown) {
       toast({
@@ -620,7 +624,9 @@ export function SearchSettingsSection({
       // plan / 429 QUOTA-001 cap / 403 AUTH-101 role). The staged edits are
       // kept.
       try {
-        setConfig(await getContextSearchConfig(contextId));
+        const current = await getContextSearchConfig(contextId);
+        configInvalidations.current++;
+        setConfig(current);
       } catch {
         // Silent: the stored flag still shows; the failure was toasted above.
       }

@@ -902,6 +902,35 @@ describe("a config read that answers late", () => {
     });
   });
 
+  it("started while a switch save is in flight, is dropped once the save answers", async () => {
+    const view = await renderJobs(CHUNKS);
+
+    // The switch reads the stored values, then its write is in flight.
+    const put = deferred<Record<string, unknown>>();
+    mockGetConfig.mockResolvedValueOnce(CHUNKS);
+    mockUpdateConfig.mockImplementationOnce(() => put.promise);
+    const chunkSwitch = () =>
+      screen.getByRole("switch", { name: "contentChunks.toggleLabel" });
+    fireEvent.click(chunkSwitch());
+    fireEvent.click(screen.getByText("contentChunks.confirmEnable"));
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+
+    // The reread starts now and reads the row from before the write.
+    const late = changeSleepMode(view);
+    await answer(put, {
+      ...CHUNKS,
+      content_chunks_enabled: true,
+      content_chunks_effective: true,
+    });
+    await waitFor(() =>
+      expect(screen.getByText("contentChunks.activeBadge")).toBeTruthy(),
+    );
+
+    await answer(late, CHUNKS);
+    expect(chunkSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("contentChunks.activeBadge")).toBeTruthy();
+  });
+
   it("after a Discard, keeps the values it read and the next save sends them", async () => {
     const view = await renderJobs(JOBS);
     const late = changeSleepMode(view);
