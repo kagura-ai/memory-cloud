@@ -3915,7 +3915,7 @@
       "source": {
         "manual": "手動",
         "github_sponsors": "GitHub Sponsors",
-        "beta_invite": "ベータ招待"
+        "beta_invite": "招待"
       },
       "state": {
         "active": "有効",
@@ -4773,13 +4773,13 @@
     "menuEntryWithCount": "友達を招待 ({used}/{quota})",
     "card": {
       "title": "友達を招待",
-      "body": "クローズドベータに参加できる一度限りのリンクを共有できます。",
+      "body": "一度だけ使える登録用のリンクを共有できます。",
       "remaining": "残り {remaining} 件",
       "dismiss": "招待カードを閉じる"
     },
     "dialog": {
       "title": "友達を招待",
-      "description": "新しい 1 人がクローズドベータにサインアップできる、一度限りのリンクを作成します。",
+      "description": "新しい 1 人が登録できる、一度だけ使えるリンクを作成します。",
       "usage": "有効 {active} · 使用済み {redeemed} · 上限 {quota}",
       "usageUnlimited": "有効 {active} · 使用済み {redeemed} · 上限なし",
       "labelField": {
@@ -4837,7 +4837,7 @@
       "backToLogin": "ログインに戻る",
       "termsRequired": "規約が更新されました。最新の利用規約とプライバシーポリシーに同意するチェックを入れてから、もう一度続けてください。",
       "valid": {
-        "title": "Kagura Memory Cloud クローズドベータに招待されました",
+        "title": "Kagura Memory Cloud に招待されました",
         "message": "以下のいずれかの方法でサインアップすると、招待を受けられます。",
         "expires": "この招待の有効期限は {date} です。",
         "continueWithGoogle": "Google で続ける",
