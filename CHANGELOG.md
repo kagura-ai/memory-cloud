@@ -4,6 +4,35 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.213.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.213.0) — 2026-12-21
+
+Experimental Sleep jobs (picks, questions and topic bundles for the user facts lane), daily creation limit resets, deployment-defined OAuth clients, field filters on public search, and public reads limited to what a context publishes.
+
+### Added
+- **Experimental Sleep jobs** ([#3245](https://github.com/kagura-ai/memory-cloud/issues/3245)). Off by default: they need `SLEEP_EXPERIMENTAL_JOBS_ENABLED` and the per-context switch. With the deployment switch unset no reply gains a key and no model call is made.
+  - Lane picker (`sleep_lane_picker`): Sleep may retype a memory to `fact` within the lane caps; every pick is recorded and can be reverted (`GET /api/v1/contexts/{id}/lane-decisions`, `POST .../lane-decisions/revert`, `rollback_sleep_run`).
+  - Lane questions (`sleep_lane_questions`): when unsure, Sleep asks. `bootstrap` gains a `questions` block on connections that list the `lane_questions` tool and do not set `?notices=off`; answers through the `lane_questions` tool or `GET`/`POST /api/v1/contexts/{id}/lane-questions[/answers]`.
+  - Topic bundles (`sleep_topic_bundles`: `off` / `timeline`): recall can return a bundle of a topic's memories (`topic_bundles`, author only).
+  - Web UI: a "Sleep jobs" card in the context settings with the switches, the lane caps, Sleep's picks with Revert all, open questions with Yes / No, and the bundle list; the Sleep report labels the new phases.
+- **Daily creation limit resets** ([#3260](https://github.com/kagura-ai/memory-cloud/issues/3260)). A deployment can give a workspace owner a number of resets during the first days after registration (`DAILY_LIMIT_RESET_COUNT`, `_AMOUNT`, `_DAYS`, `_PLANS`; off by default). A reset raises the workspace's daily creation limit for the rest of the UTC day; it can be used at the daily limit and below the memory limit by an owner or admin. `GET /workspace/usage/current` gains `daily_limit_resets`; the web shows a card above the account menu and on the Usage tab.
+- **Deployment-defined OAuth clients** ([#3262](https://github.com/kagura-ai/memory-cloud/issues/3262)). `OAUTH_DEPLOYMENT_CLIENTS` (JSON list, empty by default) defines confidential clients that belong to no user; only the SHA-256 digest of each secret is configured. Account routes cannot edit them.
+- **Disconnect one app** ([#3262](https://github.com/kagura-ai/memory-cloud/issues/3262)). `DELETE /api/v1/me/oauth/grants/{client_id}` and a Disconnect button under Connected apps remove the caller's tokens and pending approvals for that app; connecting again is a new authorization.
+- **Field filters on public search** ([#3261](https://github.com/kagura-ai/memory-cloud/issues/3261)). `POST /api/v1/public/{context_id}/search` accepts `filters` on declared, public, `facet`-hinted text fields (and `record_type` on a registered feed schema). Other fields are refused with `422 VAL-001` before the search.
+- **One-time question about announcement emails** ([#3264](https://github.com/kagura-ai/memory-cloud/issues/3264)). While `ANNOUNCEMENT_EMAILS_ENABLED` is on, an account with no recorded answer is asked once in the web UI with the registration wording; closing without choosing records no answer and the question is not shown again.
+- **Client directories in the connection steps** ([#3256](https://github.com/kagura-ai/memory-cloud/issues/3256)). `CLAUDE_DIRECTORY_URL` and `CONNECT_HELP_URL` (beside `CHATGPT_APP_URL`) are published in `/system/info`; the connection card links to them.
+
+### Changed
+- **Public reads return only what a context publishes.** Public search returns rows of the context's published resource only, with a fixed set of result fields projected through the latest schema; a public context without a published resource returns no results. Public MCP `reference` returns only the document's public fields, and `GET /api/v1/public/{context_id}/info` lists only public field definitions.
+- **Invite wording** ([#3273](https://github.com/kagura-ai/memory-cloud/issues/3273)). The invite card, dialog and landing page no longer refer to a closed beta.
+
+### Fixed
+- **Logo notches** ([#3254](https://github.com/kagura-ai/memory-cloud/issues/3254)). The notches of the logo mark are cut out instead of painted white.
+
+### Notes
+- Migrations, in this order: `f90_3245_topic_bundles` → `f89_3245_lane_decisions` → `f91_3260_daily_limit_resets` → `f92_3264_announcement_prompt`. Run them before starting the new code. `alembic upgrade head` runs all four.
+- New settings, all optional and off or empty by default: `DAILY_LIMIT_RESET_COUNT`, `DAILY_LIMIT_RESET_AMOUNT`, `DAILY_LIMIT_RESET_DAYS`, `DAILY_LIMIT_RESET_PLANS`, `OAUTH_DEPLOYMENT_CLIENTS`, `CLAUDE_DIRECTORY_URL`, `CONNECT_HELP_URL`.
+- Turn `SLEEP_EXPERIMENTAL_JOBS_ENABLED` on only after every API and worker instance runs this release; revert Sleep's picks before turning it off or rolling back below it.
+
 ## [v0.212.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.212.0) — 2026-12-19
 
 Optional Turnstile on the sign-in forms, a connection guide after onboarding, duration windows for `changes_since`, and caps for the user facts lane.
