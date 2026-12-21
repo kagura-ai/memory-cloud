@@ -2,6 +2,9 @@
 
 The GET answers, for each role, whether the caller may change the user facts
 lane's caps and the experimental Sleep job switches, and the PUT agrees:
+an owner on a credential that is not the person's own (a connector or
+delegated key)
+reads false, as the PUT refuses a job switch change there;
 the workspace owner, a workspace admin and the context owner may (true, and a
 cap change is written); a context editor may not (false, and a cap change is
 refused with ``lane_settings_owner_only``); a viewer reads no search config at
@@ -177,6 +180,43 @@ async def test_an_editor_reads_false_and_the_put_refuses(world):
     assert exc.value.reason == "lane_settings_owner_only"
     await world.session.rollback()
     assert await _stored_rows(world) is None
+
+
+def _not_own(credential: str, on: bool) -> None:
+    """The request's credential: a connector's shared key (the owner rule
+    still passes: only the own-credential check refuses it) or a key a
+    workspace owner issued for the holder (also capped at editor)."""
+    from auth.credential_delegation import set_credential_connector, set_credential_delegated
+
+    {"connector": set_credential_connector, "delegated": set_credential_delegated}[credential](on)
+
+
+@pytest.mark.parametrize("credential", ["connector", "delegated"])
+@pytest.mark.parametrize("role", ["ws_owner", "ctx_owner"])
+async def test_an_owner_on_a_key_not_their_own_reads_false_and_a_switch_is_refused(
+    world, role, credential
+):
+    """The PUT asks for the person's own credential to change a job switch
+    (before the owner rule), so the flag reads false there too."""
+    from api.routes.context_search_config import update_context_search_config
+
+    _not_own(credential, True)
+    try:
+        response = await _get(world, role)
+        assert response.lane_settings_can_change is False
+        with pytest.raises(AuthorizationError) as exc:
+            await update_context_search_config(
+                world.ctx,
+                ContextSearchConfigUpdate(**_BASE, sleep_lane_picker=True),
+                {"user_id": world.users[role]},
+                db=world.session,
+            )
+        assert exc.value.reason == "own_credential_required"
+    finally:
+        _not_own(credential, False)
+    await world.session.rollback()
+    # Back on the person's own credential (a session), the same owner reads true.
+    assert (await _get(world, role)).lane_settings_can_change is True
 
 
 @pytest.mark.parametrize("role", ["viewer", "ws_viewer"])

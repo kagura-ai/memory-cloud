@@ -1974,14 +1974,35 @@ SLEEP_JOBS_OWN_CREDENTIAL_MESSAGE = (
 
 
 async def check_lane_settings_change(
-    perm_service: PermissionService, user_id: str, context_id: UUID
+    perm_service: PermissionService,
+    user_id: str,
+    context_id: UUID,
+    *,
+    job_switch: bool = False,
 ) -> None:
-    """Require the context owner to change a lane setting (#3245).
+    """Require what a change of a lane setting takes (#3245).
+
+    The context owner or a workspace owner/admin; for a Sleep job switch
+    (``job_switch``) also the person's own credential
+    (``sleep_jobs_policy.own_credential``), checked first: an agent-bound
+    key, a delegated key and a connector's shared key are refused, since the
+    switch lets Sleep send the context's memory text to a model. The two
+    caps keep the owner rule alone. The PUT's gate and the search config's
+    ``lane_settings_can_change`` both ask this.
 
     Raises:
-        AuthorizationError: 403 (``AUTH-101``, reason ``lane_settings_owner_only``)
-            for anyone below context owner.
+        AuthorizationError: 403 (``AUTH-101``): reason
+            ``own_credential_required`` for a job switch without the person's
+            own credential, ``lane_settings_owner_only`` for anyone below
+            context owner.
     """
+    if job_switch:
+        from services.sleep_jobs_policy import own_credential
+
+        if not own_credential():
+            raise AuthorizationError(
+                SLEEP_JOBS_OWN_CREDENTIAL_MESSAGE, reason="own_credential_required"
+            )
     try:
         # The write check before this one carries the capacity decision.
         await perm_service.check_context_owner(user_id, context_id, capacity=CapacityPolicy.ALLOWED)
@@ -2005,9 +2026,9 @@ async def gate_lane_settings_change(
     field is untouched; one that sends the stored value (read from
     ``current``, the stored row, or ``None`` for a context without one, whose
     values are the defaults) is dropped, so the write never touches it. When a
-    real change is left, the caller must be the context owner or a workspace
-    owner/admin (:func:`check_lane_settings_change`), and a change of a Sleep
-    job switch also needs the person's own credential
+    real change is left, :func:`check_lane_settings_change` decides: the
+    caller must be the context owner or a workspace owner/admin, and a change
+    of a Sleep job switch also needs the person's own credential
     (``sleep_jobs_policy.own_credential``, the rule of the reads of what the
     jobs write): an agent-bound key, a delegated key and a connector's shared
     key are refused, since the switch lets Sleep send the context's memory
@@ -2037,14 +2058,12 @@ async def gate_lane_settings_change(
     changed = [name for name in sent if name not in unchanged]
     if not changed:
         return update
-    if set(changed) & set(SLEEP_JOB_SWITCH_FIELDS):
-        from services.sleep_jobs_policy import own_credential
-
-        if not own_credential():
-            raise AuthorizationError(
-                SLEEP_JOBS_OWN_CREDENTIAL_MESSAGE, reason="own_credential_required"
-            )
-    await check_lane_settings_change(perm_service, user_id, context_id)
+    await check_lane_settings_change(
+        perm_service,
+        user_id,
+        context_id,
+        job_switch=bool(set(changed) & set(SLEEP_JOB_SWITCH_FIELDS)),
+    )
     return update
 
 

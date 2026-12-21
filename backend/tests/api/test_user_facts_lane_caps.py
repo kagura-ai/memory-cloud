@@ -29,6 +29,10 @@ from models.schemas import (
 )
 from tests.api.test_context_fusion_setting import _get, _row
 from tests.api.test_search_config_user_fact_mark_setting import _BASE, _perms, _put, _stored
+from tests.api.test_sleep_job_switch_settings import (
+    _NOT_OWN,
+    _no_agent,  # noqa: F401 — autouse fixture: every test starts on the person's own credential
+)
 from utils.exceptions import AuthorizationError
 
 REPO = Path(__file__).resolve().parents[3]
@@ -401,6 +405,8 @@ async def test_the_flag_is_the_puts_own_check(allowed):
     assert get.lane_settings_can_change is allowed
     assert check.await_count == 3
     assert check.await_args.args[1] == "u-1"
+    # The complete rule: the job switches' own-credential check included.
+    assert check.await_args.kwargs == {"job_switch": True}
 
 
 @pytest.mark.asyncio
@@ -625,3 +631,54 @@ def test_the_japanese_lane_description_names_the_cap():
 
     assert "最大 2 件" not in lane_description(catalogue)
     assert "up to two" not in lane_description(en)
+
+
+# The PUT refuses a job switch change without the person's own credential
+# (own_credential_required) before the owner rule, so an owner on such a
+# credential reads false: the one flag is the stricter rule of the five
+# fields (the caps alone would pass the owner rule).
+
+
+def _agent_bound(_monkeypatch) -> None:
+    from auth.agent_scope import AgentScope, set_agent_scope
+
+    set_agent_scope(AgentScope(agent_id=uuid4(), enforcement_mode="enforce"))
+
+
+_NOT_OWN_CREDENTIALS = {**_NOT_OWN, "agent": _agent_bound}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", sorted(_NOT_OWN_CREDENTIALS))
+async def test_an_owner_on_a_credential_not_their_own_reads_false(monkeypatch, credential):
+    _NOT_OWN_CREDENTIALS[credential](monkeypatch)
+    responses, _ = await _responses_as(owner=True)
+    assert [r.lane_settings_can_change for r in responses] == [False] * 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", sorted(_NOT_OWN_CREDENTIALS))
+async def test_the_flag_and_the_put_agree_for_an_owner_on_such_a_credential(
+    monkeypatch, credential
+):
+    _NOT_OWN_CREDENTIALS[credential](monkeypatch)
+    with pytest.raises(AuthorizationError) as exc:
+        await _put(
+            ContextSearchConfigUpdate(**_BASE, sleep_lane_picker=True),
+            stored=_stored_caps(),
+            owner=True,
+        )
+    assert exc.value.reason == "own_credential_required"
+    # A cap alone keeps the owner rule; the flag is the stricter of the two.
+    _, repo, _ = await _put(
+        ContextSearchConfigUpdate(**_BASE, user_facts_lane_rows=5),
+        stored=_stored_caps(),
+        owner=True,
+    )
+    assert repo.update.await_args.args[1].user_facts_lane_rows == 5
+
+
+@pytest.mark.asyncio
+async def test_an_owner_in_a_session_reads_true():
+    responses, _ = await _responses_as(owner=True)
+    assert [r.lane_settings_can_change for r in responses] == [True] * 3

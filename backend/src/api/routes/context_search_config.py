@@ -83,7 +83,9 @@ async def build_search_config_response(
     ``user_fact_mark_state`` (whether the deployment runs the user-fact mark
     for the context's workspace; null when the plan read failed).
     #3245 adds ``lane_settings_can_change``: the PUT's own check of the
-    lane caps and the Sleep job switches (``check_lane_settings_change``).
+    lane caps and the Sleep job switches (``check_lane_settings_change``),
+    asked as for a job switch, the stricter of the two rules: true only
+    where a PUT changing any of the five would be accepted.
     """
     try:
         await check_content_chunks_change(perm_service, user_id, context_id)
@@ -91,7 +93,7 @@ async def build_search_config_response(
     except AuthorizationError:
         owner = False
     try:
-        await check_lane_settings_change(perm_service, user_id, context_id)
+        await check_lane_settings_change(perm_service, user_id, context_id, job_switch=True)
         lane_settings_can_change = True
     except AuthorizationError:
         lane_settings_can_change = False

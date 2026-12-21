@@ -2333,16 +2333,19 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
         )
     )
     # Issue #3245: computed by the server for the UI with the PUT's own check
-    # (check_lane_settings_change); the PUT stays the authority.
+    # (check_lane_settings_change, as for a job switch); the PUT stays the
+    # authority.
     lane_settings_can_change: bool = Field(
         default=False,
         description=(
-            "Whether the caller may change user_facts_lane_rows, user_facts_lane_chars "
-            "and the experimental Sleep job switches (sleep_lane_picker, "
-            "sleep_lane_questions, sleep_topic_bundles): the context owner or a "
-            "workspace owner/admin. Otherwise a PUT that changes one of them answers "
-            "403 AUTH-101 (reason lane_settings_owner_only). A job switch also needs "
-            "the person's own credential (reason own_credential_required)"
+            "Whether a PUT that changes user_facts_lane_rows, user_facts_lane_chars "
+            "or an experimental Sleep job switch (sleep_lane_picker, "
+            "sleep_lane_questions, sleep_topic_bundles) would be accepted for this "
+            "caller: the context owner or a workspace owner/admin, with the person's "
+            "own credential. Otherwise such a PUT answers 403 AUTH-101: reason "
+            "lane_settings_owner_only, or own_credential_required for a job switch "
+            "sent with an agent-bound, delegated or connector key (the two caps need "
+            "the owner rule only, so this flag is the stricter of the two rules)"
         ),
     )
     # Issue #3076: computed by the server, independent of user_facts_lane.
