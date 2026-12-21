@@ -984,4 +984,73 @@ describe("a config read that answers late", () => {
     expect(stateOf("sleep_lane_picker")).toBe("state.on");
     expect(saveBar()).toBeNull();
   });
+
+  // Saved in another tab or over MCP since the page read the row: the answer
+  // is a newer row, so its switches come with its state (the state was
+  // computed for them), and the staged edits stay.
+  const ELSEWHERE = {
+    ...JOBS,
+    semantic_weight: 0.8,
+    bm25_weight: 0.2,
+    sleep_lane_picker: true,
+    updated_at: "2026-01-02T00:00:00Z",
+    sleep_jobs_state: {
+      sleep_lane_picker: "on",
+      sleep_lane_questions: "off",
+      sleep_topic_bundles: "off",
+    },
+  };
+
+  it("a reread of a row saved elsewhere since brings its switches with its state, keeping staged edits", async () => {
+    const view = await renderJobs(JOBS);
+    const late = changeSleepMode(view);
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+
+    await answer(late, ELSEWHERE);
+    expect(picker().getAttribute("aria-checked")).toBe("true");
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+    expect(inputValue("semanticWeightLabel")).toBe("0.8");
+    expect(inputValue("fetchFactorLabel")).toBe("5");
+    expect(saveBar()).not.toBeNull();
+
+    expect(await save()).toEqual({
+      ...STORED_FIELDS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      fetch_factor: 5,
+    });
+  });
+
+  it("a staged switch the newer row already stores leaves nothing to save", async () => {
+    const view = await renderJobs(JOBS);
+    const late = changeSleepMode(view);
+    fireEvent.click(picker());
+    expect(saveBar()).not.toBeNull();
+
+    await answer(late, ELSEWHERE);
+    expect(picker().getAttribute("aria-checked")).toBe("true");
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+    expect(saveBar()).toBeNull();
+  });
+
+  it("an answer without a readable updated_at brings only the state", async () => {
+    const view = await renderJobs(JOBS);
+    const late = changeSleepMode(view);
+
+    await answer(late, {
+      ...ELSEWHERE,
+      sleep_lane_picker: false,
+      updated_at: null,
+      sleep_jobs_state: {
+        sleep_lane_picker: "off",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "deployment_off",
+      },
+    });
+    expect(stateOf("sleep_topic_bundles")).toBe("state.deployment_off");
+    expect(inputValue("semanticWeightLabel")).toBe("0.6");
+    expect(saveBar()).toBeNull();
+  });
 });

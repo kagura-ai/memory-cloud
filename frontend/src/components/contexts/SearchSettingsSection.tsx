@@ -344,18 +344,23 @@ export function SearchSettingsSection({
 
   // #3245: read the Sleep jobs' state again, which the server computes from
   // outside this form (the context's Sleep mode and privacy, the person's
-  // access). Only `sleep_jobs_state` is taken from the answer: every other
-  // field stays as loaded, so an answer that arrives after a save, a switch
-  // or a Discard cannot put older values back into the form (the next save
-  // would send them). The switches themselves change only through this
-  // config's PUT, never through those context changes. Unlike
-  // `refreshConfig` (also the Discard), the staged edits are kept.
+  // access). Unlike `refreshConfig` (also the Discard), the staged edits are
+  // kept. What the answer replaces depends on the row it read, by its
+  // `updated_at` against the shown config's:
+  // - the same row: only `sleep_jobs_state` is taken, every other field
+  //   stays as shown (the context changes above do not touch this config);
+  // - a newer row (saved in another tab or over MCP since): the whole answer
+  //   is the stored config, so the switches come with the state computed for
+  //   them and the next save starts from them;
+  // - an older row (read before a save, a switch or a Discard the shown
+  //   config came from): ignored, so it cannot put older values back into
+  //   the form (the next save would send them).
+  // A timestamp that does not parse counts as the same row: the state is
+  // taken and nothing else.
   //
-  // An answer is ignored after the page moved to another context (the id
-  // as rendered, not the answer's `context_id`, which the server may spell
-  // in another case), when a later reread has answered already, and when it
-  // read the row from before a save the shown config came from (its state
-  // was computed for the switches stored then).
+  // An answer is also ignored after the page moved to another context (the
+  // id as rendered, not the answer's `context_id`, which the server may
+  // spell in another case) and when a later reread has answered already.
   const contextIdNow = useRef(contextId);
   useEffect(() => {
     contextIdNow.current = contextId;
@@ -374,13 +379,14 @@ export function SearchSettingsSection({
     if (contextIdNow.current !== contextId || reread < rereadShown.current)
       return;
     rereadShown.current = reread;
-    setConfig((shown) =>
-      shown &&
-      shown.context_id === data.context_id &&
-      !(Date.parse(data.updated_at) < Date.parse(shown.updated_at))
-        ? { ...shown, sleep_jobs_state: data.sleep_jobs_state }
-        : shown,
-    );
+    setConfig((shown) => {
+      if (!shown || shown.context_id !== data.context_id) return shown;
+      const read = Date.parse(data.updated_at);
+      const showing = Date.parse(shown.updated_at);
+      if (read > showing) return data;
+      if (read < showing) return shown;
+      return { ...shown, sleep_jobs_state: data.sleep_jobs_state };
+    });
   }, [contextId]);
 
   useEffect(() => {
