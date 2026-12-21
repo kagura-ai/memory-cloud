@@ -450,12 +450,13 @@ async def public_reference(endpoint: ServingEndpoint, args: dict[str, Any]) -> P
     )
 
 
-# Reads per ``_neighbours`` call. A read whose window held rows that
-# ``is_published_document`` drops is repeated without them in a window twice
-# as large, at most this many times in all; rows the SQL predicate lets
-# through but the Python rule drops therefore cost a fixed number of round
-# trips, however many of them rank ahead of the served rows.
-_NEIGHBOUR_READS = 3
+# Rows a second neighbour read may spend on rows that ``public_rows`` lets
+# through but ``is_published_document`` drops (an indexer row whose
+# ``details`` key was edited). ``_neighbours`` reads ``limit + 1`` rows and,
+# only when that full window dropped rows, once more ``limit + 1`` plus this
+# many: at most two round trips and a fixed number of rows per hop, however
+# many such rows rank ahead of the served ones.
+_NEIGHBOUR_DROP_BUDGET = 200
 
 
 @dataclass(frozen=True)
@@ -474,7 +475,7 @@ async def _neighbours(
     frontier: list[UUID],
     exclude: list[UUID],
     limit: int,
-) -> tuple[list[_Neighbour], bool]:
+) -> tuple[list[_Neighbour], bool, list[UUID]]:
     """Public neighbours of ``frontier``, one row per neighbour, strongest first.
 
     Edges are those of the endpoint's workspace and context; the neighbour row
@@ -483,14 +484,15 @@ async def _neighbours(
     edge types) is one row: its strongest edge orders it and names its
     ``edge_type``.
 
-    Returns up to ``limit`` served rows and whether more may match. The first
-    read asks for ``limit + 1`` rows. When a full read held rows that
-    ``is_published_document`` drops and too few served rows remain, the read
-    is repeated without the dropped rows in a window twice as large, at most
-    ``_NEIGHBOUR_READS`` reads in all. "More" is true when more than ``limit``
-    served rows were read, or when the last allowed read was still full: the
-    page may then be short, and the caller is told more may exist. A read
-    shorter than its window ends the ranking, and "more" is false.
+    Returns up to ``limit`` served rows, whether more may match, and the ids
+    of the rows read and dropped (so a later hop need not read them again).
+    The first read asks for ``limit + 1`` rows. When that window was full,
+    held rows that ``is_published_document`` drops and served ``limit`` rows
+    or fewer, one more read skips the dropped rows and asks for
+    ``limit + 1 + _NEIGHBOUR_DROP_BUDGET`` rows. "More" is true when more
+    than ``limit`` served rows were read, or when the last read was still
+    full (the page may then be short); a read shorter than its window ends
+    the ranking, and "more" is false.
     """
     e = NeuralMemoryEdge
     in_scope = (e.workspace_id == endpoint.workspace_id, e.context_id == endpoint.context_id)
@@ -502,10 +504,9 @@ async def _neighbours(
     ).where(*in_scope, e.dst_id.in_(frontier))
     pairs = union_all(outgoing, incoming).subquery()
     skipped: list[UUID] = []
-    window = limit + 1
     served: list[Any] = []
     more = False
-    for attempt in range(_NEIGHBOUR_READS):
+    for window in (limit + 1, limit + 1 + _NEIGHBOUR_DROP_BUDGET):
         ranked = (
             select(
                 pairs.c.nid,
@@ -533,16 +534,11 @@ async def _neighbours(
         )
         read = (await db.execute(stmt)).all()
         served = [row for row in read if is_published_document(row)]
-        if len(served) > limit:
-            more = True
-            break
-        if len(read) < window:
-            more = False  # the ranking ended inside this window
-            break
-        # A full window that served ``limit`` rows or fewer: it dropped rows.
-        more = attempt == _NEIGHBOUR_READS - 1
         skipped.extend(row.id for row in read if not is_published_document(row))
-        window *= 2
+        # More served rows than the page, or a full window that may hide more.
+        more = len(served) > limit or len(read) == window
+        if len(served) > limit or len(read) < window:
+            break
     neighbours = []
     for row in served[:limit]:
         view = _explore_view(row.feed_content, row.summary)
@@ -551,7 +547,7 @@ async def _neighbours(
                 row.id, row.resource_doc_id, view["summary"], str(row.edge_type), view.get("type")
             )
         )
-    return neighbours, more
+    return neighbours, more, skipped
 
 
 async def public_explore(endpoint: ServingEndpoint, args: dict[str, Any]) -> PublicToolResult:
@@ -579,7 +575,7 @@ async def public_explore(endpoint: ServingEndpoint, args: dict[str, Any]) -> Pub
         if seed is None or not is_published_document(seed):
             return PublicToolResult(_not_found(memory_id), "invalid_request", result_count=0)
         related: list[tuple[_Neighbour, int]] = []
-        hop1, truncated = await _neighbours(db, endpoint, [seed.id], [seed.id], limit)
+        hop1, truncated, dropped = await _neighbours(db, endpoint, [seed.id], [seed.id], limit)
         related.extend((n, 1) for n in hop1)
         remaining = limit - len(hop1)
         # A truncated hop 1 with room left stopped at the read bound: direct
@@ -587,7 +583,9 @@ async def public_explore(endpoint: ServingEndpoint, args: dict[str, Any]) -> Pub
         # stronger hop-1 rows, so the walk stops there and stays truncated.
         if depth >= 2 and hop1 and remaining > 0 and not truncated:
             frontier = [n.memory_id for n in hop1]
-            hop2, more = await _neighbours(db, endpoint, frontier, [seed.id, *frontier], remaining)
+            # Rows hop 1 read and dropped would be dropped again: not read twice.
+            exclude = [seed.id, *frontier, *dropped]
+            hop2, more, _ = await _neighbours(db, endpoint, frontier, exclude, remaining)
             truncated = truncated or more
             related.extend((n, 2) for n in hop2)
 

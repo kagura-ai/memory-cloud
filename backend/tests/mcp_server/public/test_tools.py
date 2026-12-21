@@ -624,7 +624,7 @@ async def test_explore_projection_and_hops(session, monkeypatch) -> None:
 
     async def neighbours(db, endpoint, frontier, exclude, limit):
         calls.append((list(frontier), list(exclude), limit))
-        return ([a, b], False) if len(calls) == 1 else ([c], False)
+        return ([a, b], False, []) if len(calls) == 1 else ([c], False, [])
 
     monkeypatch.setattr(tools, "_neighbours", neighbours)
     result = await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "depth": 2})
@@ -653,7 +653,7 @@ async def test_explore_depth_one_does_not_walk_further(session, monkeypatch) -> 
     session.queue.append(
         [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
     )
-    hop = AsyncMock(return_value=([_n(str(i)) for i in range(3)], True))
+    hop = AsyncMock(return_value=([_n(str(i)) for i in range(3)], True, []))
     monkeypatch.setattr(tools, "_neighbours", hop)
     body = _body(await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "limit": 3}))
     assert hop.await_count == 1
@@ -669,7 +669,7 @@ async def test_explore_marks_a_short_page_truncated_when_more_may_match(
     session.queue.append(
         [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
     )
-    hop = AsyncMock(return_value=([_n("only")], True))
+    hop = AsyncMock(return_value=([_n("only")], True, []))
     monkeypatch.setattr(tools, "_neighbours", hop)
     body = _body(await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "limit": 3}))
     assert body["exploration"]["returned"] == 1
@@ -694,7 +694,7 @@ async def test_explore_does_not_walk_hop_two_from_a_short_truncated_hop_one(
 
     async def neighbours(db, endpoint, frontier, exclude, limit):
         calls.append(limit)
-        return ([g1], True) if len(calls) == 1 else ([_n("hop2")], False)
+        return ([g1], True, []) if len(calls) == 1 else ([_n("hop2")], False, [])
 
     monkeypatch.setattr(tools, "_neighbours", neighbours)
     body = _body(
@@ -706,12 +706,37 @@ async def test_explore_does_not_walk_hop_two_from_a_short_truncated_hop_one(
     assert body["exploration"]["truncated"] is True
 
 
+async def test_explore_hop_two_skips_the_rows_hop_one_dropped(session, monkeypatch) -> None:
+    """Rows hop 1 read and dropped are not read again by hop 2."""
+    seed_id = uuid4()
+    session.queue.append(
+        [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
+    )
+    a = _n("a")
+    dropped = [uuid4(), uuid4()]
+    calls: list[tuple[list[UUID], list[UUID], int]] = []
+
+    async def neighbours(db, endpoint, frontier, exclude, limit):
+        calls.append((list(frontier), list(exclude), limit))
+        return ([a], False, dropped) if len(calls) == 1 else ([_n("b")], False, [])
+
+    monkeypatch.setattr(tools, "_neighbours", neighbours)
+    body = _body(
+        await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "depth": 2, "limit": 3})
+    )
+    assert calls[1] == ([a.memory_id], [seed_id, a.memory_id, *dropped], 2)
+    assert [(r["summary"], r["hop"]) for r in body["exploration"]["related"]] == [
+        ("a", 1),
+        ("b", 2),
+    ]
+
+
 async def test_explore_without_more_matches_is_not_truncated(session, monkeypatch) -> None:
     seed_id = uuid4()
     session.queue.append(
         [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
     )
-    hop = AsyncMock(return_value=([_n("only")], False))
+    hop = AsyncMock(return_value=([_n("only")], False, []))
     monkeypatch.setattr(tools, "_neighbours", hop)
     body = _body(await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "limit": 3}))
     assert body["exploration"]["returned"] == 1
@@ -1252,8 +1277,9 @@ async def test_neighbours_skip_rows_outside_the_rule_and_still_fill_the_page() -
             return _Result(reads.pop(0))
 
     seed = UUID(int=1)
-    found, more = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 1)
+    found, more, skipped = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 1)
     assert [n.memory_id for n in found] == [good[0].id]
+    assert skipped == [edited.id]
     assert more is True
     assert len(captured) == 2
     # The repeated read leaves the dropped row out.
@@ -1277,7 +1303,7 @@ async def test_neighbours_read_once_when_the_last_page_drops_a_row() -> None:
             return _Result([good, edited])
 
     seed = UUID(int=1)
-    found, more = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 5)
+    found, more, _ = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 5)
     assert [n.memory_id for n in found] == [good.id]
     assert more is False
     assert len(captured) == 1
@@ -1294,33 +1320,77 @@ def _dropped_rows(count: int) -> list[SimpleNamespace]:
     return rows
 
 
-async def test_neighbours_bound_their_reads_when_many_rows_drop() -> None:
-    """Rows the rule drops, ranked page after page, cost a bounded number of reads.
+class _RankedDb:
+    """A neighbour read over a fixed ranking: skips the excluded ids, honours the window."""
 
-    Every read is a full window of dropped rows, as many as the window asks
-    for; without a bound each one would be skipped and the read repeated.
-    The page comes back short and says more may match.
-    """
-    captured: list[Any] = []
-    windows: list[int] = []
+    def __init__(self, ranking: list[SimpleNamespace]) -> None:
+        self.ranking = ranking
+        self.statements: list[Any] = []
 
-    class _Db:
-        async def execute(self, stmt):
-            captured.append(stmt)
-            windows.append(stmt._limit)
-            # Plenty of dropped rows for every read, then nothing.
-            return _Result(_dropped_rows(stmt._limit) if len(captured) <= 50 else [])
+    async def execute(self, stmt):
+        self.statements.append(stmt)
+        excluded = {
+            item
+            for value in stmt.compile().params.values()
+            if isinstance(value, (list, tuple))
+            for item in value
+        }
+        rows = [row for row in self.ranking if row.id not in excluded]
+        return _Result(rows[: stmt._limit])
 
+
+def _served_rows(count: int) -> list[SimpleNamespace]:
+    rows = [
+        _row(id=uuid4(), resource_doc_id=f"sku-{i}", summary=f"n{i}", edge_type="related_to")
+        for i in range(count)
+    ]
+    for row in rows:
+        row.feed_content = None
+    return rows
+
+
+async def test_neighbours_reach_a_public_row_below_many_dropped_rows() -> None:
+    """``limit=1``, 20 dropped rows ranked above 5 public ones: the strongest public one, 2 reads."""
+    dropped, good = _dropped_rows(20), _served_rows(5)
+    db = _RankedDb([*dropped, *good])
     seed = UUID(int=1)
-    found, more = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 3)
+    found, more, skipped = await tools._neighbours(db, ENDPOINT, [seed], [seed], 1)
+    assert [n.memory_id for n in found] == [good[0].id]
+    assert more is True  # four more public neighbours
+    assert len(db.statements) == 2
+    assert [stmt._limit for stmt in db.statements] == [2, 2 + tools._NEIGHBOUR_DROP_BUDGET]
+    assert set(skipped) == {row.id for row in dropped}
+    for stmt in db.statements:
+        _assert_predicate(stmt)
+
+
+async def test_neighbours_below_many_dropped_rows_end_without_more() -> None:
+    """The second read reaches the end of the ranking: the page is all there is."""
+    dropped, good = _dropped_rows(20), _served_rows(1)
+    db = _RankedDb([*dropped, *good])
+    seed = UUID(int=1)
+    found, more, _ = await tools._neighbours(db, ENDPOINT, [seed], [seed], 1)
+    assert [n.memory_id for n in found] == [good[0].id]
+    assert more is False
+    assert len(db.statements) == 2
+
+
+async def test_neighbours_bound_their_reads_past_the_drop_budget() -> None:
+    """More dropped rows than the budget: two reads, a short page, and more may match.
+
+    Without a bound each full window of dropped rows would be skipped and the
+    read repeated, one round trip per window.
+    """
+    budget = tools._NEIGHBOUR_DROP_BUDGET
+    dropped, good = _dropped_rows(budget + 10), _served_rows(3)
+    db = _RankedDb([*dropped, *good])
+    seed = UUID(int=1)
+    found, more, _ = await tools._neighbours(db, ENDPOINT, [seed], [seed], 3)
     assert found == []
     assert more is True
-    assert len(captured) == tools._NEIGHBOUR_READS
-    assert tools._NEIGHBOUR_READS <= 3
-    # The first read is the plain page; each later one reads a larger window.
-    assert windows[0] == 3 + 1
-    assert all(later > earlier for earlier, later in zip(windows, windows[1:], strict=False))
-    for stmt in captured:
+    assert len(db.statements) == 2
+    assert [stmt._limit for stmt in db.statements] == [4, 4 + budget]
+    for stmt in db.statements:
         _assert_predicate(stmt)
 
 
@@ -1342,7 +1412,7 @@ async def test_neighbours_fill_the_page_past_a_few_dropped_rows() -> None:
             return _Result(reads.pop(0))
 
     seed = UUID(int=1)
-    found, more = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 3)
+    found, more, _ = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 3)
     assert [n.memory_id for n in found] == [g.id for g in good[:3]]
     assert more is True
     assert len(captured) == 2
