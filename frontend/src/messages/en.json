@@ -3915,7 +3915,7 @@
       "source": {
         "manual": "Manual",
         "github_sponsors": "GitHub Sponsors",
-        "beta_invite": "Beta invite"
+        "beta_invite": "Invite"
       },
       "state": {
         "active": "Active",
@@ -4773,13 +4773,13 @@
     "menuEntryWithCount": "Invite a friend ({used}/{quota})",
     "card": {
       "title": "Invite a friend",
-      "body": "Share a one-time link to the closed beta.",
+      "body": "Share a one-time link to sign up.",
       "remaining": "{remaining, plural, one {# invite left} other {# invites left}}",
       "dismiss": "Dismiss the invite card"
     },
     "dialog": {
       "title": "Invite a friend",
-      "description": "Create a one-time link that lets one new person sign up for the closed beta.",
+      "description": "Create a one-time link that lets one new person sign up.",
       "usage": "Active {active} · Used {redeemed} · Limit {quota}",
       "usageUnlimited": "Active {active} · Used {redeemed} · No limit",
       "labelField": {
@@ -4837,7 +4837,7 @@
       "backToLogin": "Back to Login",
       "termsRequired": "The terms have been updated. Please tick the box to agree to the current Terms of Service and Privacy Policy, then continue again.",
       "valid": {
-        "title": "You've been invited to the Kagura Memory Cloud closed beta",
+        "title": "You've been invited to Kagura Memory Cloud",
         "message": "Sign up with one of the options below to accept the invite.",
         "expires": "This invite expires on {date}.",
         "continueWithGoogle": "Continue with Google",
