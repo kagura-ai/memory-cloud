@@ -18,6 +18,7 @@ import {
   waitFor,
   cleanup,
   fireEvent,
+  act,
 } from "@testing-library/react";
 import type { PlanTierFeature } from "@/lib/api/workspaces";
 
@@ -680,5 +681,214 @@ describe("Sleep jobs deployment switch read from /system/info", () => {
     expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off");
     expect(stateOf("sleep_lane_questions")).toBe("state.sleep_off");
     expect(stateOf("sleep_topic_bundles")).toBe("state.sleep_off");
+  });
+});
+
+// #3245: the read a Sleep mode or privacy change starts can answer after a
+// later read or write of the config (a save, a switch, a Discard). Only the
+// last one started may set the config, so a late answer does not put the
+// values from before the save back into the form (and the next save would
+// send them back to the server); an answer for another context is dropped.
+describe("a config read that answers late", () => {
+  const access = {
+    sleepMode: "skip",
+    isPrivate: true,
+    isPublic: false,
+  } as const;
+
+  const CHUNKS = {
+    ...JOBS,
+    content_chunks_enabled: false,
+    content_chunks_can_change: true,
+    content_chunks_supported: true,
+    embedding_provider: "openai",
+    content_chunks_backfill_pending: 0,
+    content_chunks_effective: false,
+    content_chunks_limit: null,
+    content_chunks_in_use: 0,
+    content_chunks_disabled_reason: null,
+  };
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  function inputValue(label: string): string {
+    return (screen.getByLabelText(label) as HTMLInputElement).value;
+  }
+
+  async function renderJobs(config: Record<string, unknown>) {
+    mockGetConfig.mockResolvedValue(config);
+    const view = render(
+      <SearchSettingsSection contextId="ctx-1" {...access} />,
+    );
+    await waitFor(() => expect(card()).toBeTruthy());
+    return view;
+  }
+
+  /** Saves a new Sleep mode; the read it starts answers on `resolve`. */
+  function changeSleepMode(view: ReturnType<typeof render>) {
+    const late = deferred<Record<string, unknown>>();
+    mockGetConfig.mockImplementationOnce(() => late.promise);
+    view.rerender(
+      <SearchSettingsSection contextId="ctx-1" {...access} sleepMode="full" />,
+    );
+    expect(mockGetConfig).toHaveBeenCalledTimes(2);
+    return late;
+  }
+
+  async function answer(
+    late: ReturnType<typeof changeSleepMode>,
+    config: Record<string, unknown>,
+  ) {
+    await act(async () => {
+      late.resolve(config);
+      await late.promise;
+    });
+  }
+
+  async function saveAgain(): Promise<Record<string, unknown>> {
+    const calls = mockUpdateConfig.mock.calls.length;
+    fireEvent.click(await screen.findByRole("button", { name: "saveChanges" }));
+    await waitFor(() =>
+      expect(mockUpdateConfig).toHaveBeenCalledTimes(calls + 1),
+    );
+    return mockUpdateConfig.mock.calls[calls][1] as Record<string, unknown>;
+  }
+
+  it("after a save, keeps the saved values and the next save sends them", async () => {
+    const view = await renderJobs(JOBS);
+    const late = changeSleepMode(view);
+
+    fireEvent.change(screen.getByLabelText("semanticWeightLabel"), {
+      target: { value: "0.8" },
+    });
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    const SAVED = {
+      ...JOBS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      fetch_factor: 5,
+      updated_at: "2026-01-02T00:00:00Z",
+    };
+    mockUpdateConfig.mockResolvedValue(SAVED);
+    mockGetConfig.mockResolvedValue(SAVED);
+    expect(await save()).toEqual({
+      ...STORED_FIELDS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      fetch_factor: 5,
+    });
+    await waitFor(() => expect(mockGetConfig).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(saveBar()).toBeNull());
+
+    // The read the Sleep mode started answers now, with the old values.
+    await answer(late, JOBS);
+    expect(inputValue("fetchFactorLabel")).toBe("5");
+    expect(inputValue("semanticWeightLabel")).toBe("0.8");
+    expect(saveBar()).toBeNull();
+
+    fireEvent.click(picker());
+    expect(await saveAgain()).toEqual({
+      ...STORED_FIELDS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      fetch_factor: 5,
+      sleep_lane_picker: true,
+    });
+  });
+
+  it("after a switch save, keeps the saved state and the next save sends it", async () => {
+    const view = await renderJobs(CHUNKS);
+    const late = changeSleepMode(view);
+
+    // The switch reads the stored values first: changed elsewhere since.
+    const NOW = { ...CHUNKS, semantic_weight: 0.8, bm25_weight: 0.2 };
+    mockGetConfig.mockResolvedValueOnce(NOW);
+    mockUpdateConfig.mockResolvedValue({
+      ...NOW,
+      content_chunks_enabled: true,
+      content_chunks_effective: true,
+    });
+    const chunkSwitch = () =>
+      screen.getByRole("switch", { name: "contentChunks.toggleLabel" });
+    fireEvent.click(chunkSwitch());
+    fireEvent.click(screen.getByText("contentChunks.confirmEnable"));
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByText("contentChunks.activeBadge")).toBeTruthy(),
+    );
+
+    await answer(late, CHUNKS);
+    expect(chunkSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("contentChunks.activeBadge")).toBeTruthy();
+    expect(inputValue("semanticWeightLabel")).toBe("0.8");
+
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    expect(await saveAgain()).toEqual({
+      ...STORED_FIELDS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      fetch_factor: 5,
+    });
+  });
+
+  it("after a Discard, keeps the values it read and the next save sends them", async () => {
+    const view = await renderJobs(JOBS);
+    const late = changeSleepMode(view);
+
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    // Changed elsewhere since the page loaded.
+    const NOW = { ...JOBS, semantic_weight: 0.8, bm25_weight: 0.2 };
+    mockGetConfig.mockResolvedValue(NOW);
+    fireEvent.click(screen.getByRole("button", { name: "discardChanges" }));
+    await waitFor(() => expect(saveBar()).toBeNull());
+    await waitFor(() => expect(inputValue("semanticWeightLabel")).toBe("0.8"));
+
+    await answer(late, JOBS);
+    expect(inputValue("semanticWeightLabel")).toBe("0.8");
+    expect(inputValue("fetchFactorLabel")).toBe("3");
+    expect(saveBar()).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "4" },
+    });
+    expect(await save()).toEqual({
+      ...STORED_FIELDS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      fetch_factor: 4,
+    });
+  });
+
+  it("drops an answer for another context", async () => {
+    const view = await renderJobs(JOBS);
+    const shown = stateOf("sleep_lane_picker");
+    const late = changeSleepMode(view);
+    await answer(late, {
+      ...JOBS,
+      context_id: "ctx-2",
+      fetch_factor: 9,
+      sleep_lane_picker: true,
+      sleep_jobs_state: {
+        sleep_lane_picker: "on",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "off",
+      },
+    });
+    expect(inputValue("fetchFactorLabel")).toBe("3");
+    expect(picker().getAttribute("aria-checked")).toBe("false");
+    expect(stateOf("sleep_lane_picker")).toBe(shown);
+    expect(stateOf("sleep_lane_picker")).not.toBe("state.on");
   });
 });
