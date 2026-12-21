@@ -337,8 +337,11 @@ async def test_a_repeated_row_is_answered_once_at_its_first_position(bound: bool
     rig = _Rig()
     _caller(rig, bound)
     a, b = str(uuid4()), str(uuid4())
-    rig.hits = [_hit(a, point_id=str(uuid4())), _hit(b), _hit(a), _hit(b, point_id=str(uuid4()))]
-    rig.db.rows = [_row(a), _row(b)]
+    row_a, row_b = _row(a), _row(b)
+    # Each row hit through its current resource point and through its own id.
+    point_a, point_b = str(row_a.summary_embedding_id), str(row_b.summary_embedding_id)
+    rig.hits = [_hit(a, point_id=point_a), _hit(b), _hit(a), _hit(b, point_id=point_b)]
+    rig.db.rows = [row_a, row_b]
     response = await rig.run(limit=5)
     assert _ids(response) == [a, b]
     assert response.count == 2
@@ -370,13 +373,16 @@ def _indexed_record(
     memory_id: str,
     record: dict[str, Any],
     definitions: list[dict[str, Any]] | None = None,
+    *,
+    version: int = 1,
     **row_metadata: Any,
 ) -> dict[str, Any]:
     """A hit on the point the resource indexer writes for one record.
 
     ``definitions`` is the schema the point was indexed with (default: the
-    version-2 feed schema); ``row_metadata`` the row's tags / type /
-    context_summary / location the indexer copies onto the point.
+    version-2 feed schema); ``version`` the document version it was indexed
+    under; ``row_metadata`` the row's tags / type / context_summary / location
+    the indexer copies onto the point.
     """
     from datetime import UTC, datetime
     from uuid import UUID
@@ -396,7 +402,7 @@ def _indexed_record(
         context=SimpleNamespace(workspace_id=uuid4(), id=uuid4(), created_by=uuid4()),  # type: ignore[arg-type]
         resource_id="catalog",
         doc_id=record["external_id"],
-        version=1,
+        version=version,
         content=resource_document_text(projected, record["external_id"]),
         projected=projected,
         embedding=[0.1] * 8,
@@ -1079,6 +1085,119 @@ async def test_a_row_hit_through_both_points_answers_with_its_document_fields() 
     assert result["metadata"]["facets"] == {"brand": "Acme", "cost": 4321}
     assert result["metadata"]["updated_at"] == document["payload"]["updated_at"]
     assert result["content"] == document["payload"]["content"]
+
+
+CURRENT_PRODUCT = {**PRODUCT, "title": "Road shoe", "price": 12900}
+
+
+def _repointed_row(doc: str) -> SimpleNamespace:
+    """A row the indexer re-pointed to version 2 of ``sku-9``."""
+    return _row(
+        doc,
+        "sku-9",
+        resource_version=2,
+        summary_embedding_id=resource_point_id("catalog", "sku-9", 2),
+        summary="[catalog] sku-9 v2",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [False, True])
+async def test_a_previous_point_of_a_row_is_not_served(bound: bool) -> None:
+    """The row's version-1 point is still stored and ranks first.
+
+    Its payload names the row (``memory_id``) and holds the old field values.
+    Only the row's current point (``summary_embedding_id``, version 2) is a
+    hit on the row: the row keeps that hit's position and score and answers
+    with its values.
+    """
+    rig = _Rig()
+    _caller(rig, bound)
+    doc, other = str(uuid4()), str(uuid4())
+    previous = _indexed_record(doc, PRODUCT, _definitions())
+    previous["score"] = 0.9
+    current = _indexed_record(doc, CURRENT_PRODUCT, _definitions(), version=2)
+    current["score"] = 0.4
+    assert previous["payload"]["memory_id"] == current["payload"]["memory_id"] == doc
+    rig.hits = [previous, _hit(other, score=0.6), current]
+    rig.db.rows = [_repointed_row(doc), _row(other, "sku-1")]
+    rig.schema = _schema(_definitions())
+
+    response = await rig.run(limit=5)
+
+    assert _ids(response) == [other, doc]
+    result = response.model_dump()["results"][1]
+    assert result["score"] == 0.4
+    assert result["metadata"]["version"] == 2
+    assert result["metadata"]["metadata"] == CURRENT_PRODUCT
+    assert result["metadata"]["sortable"] == {"cost": 4321, "price": 12900}
+    assert result["content"] == current["payload"]["content"]
+    assert "Trail shoe" not in response.model_dump_json()
+    assert "9900" not in response.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_a_row_hit_only_through_a_previous_point_is_not_served() -> None:
+    rig = _Rig()
+    doc = str(uuid4())
+    previous = _indexed_record(doc, PRODUCT, _definitions())
+    rig.hits = [previous]
+    rig.db.rows = [_repointed_row(doc)]
+    rig.schema = _schema(_definitions())
+
+    response = await rig.run()
+
+    assert response.results == []
+    assert response.count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_point_under_the_rows_own_id_never_supplies_its_document_fields() -> None:
+    """A point under the row's id ranks the row; its stored fields are not served.
+
+    The row's own-id point (left from before the indexer took the row over)
+    holds a ``metadata`` dict of old values. The row keeps that hit's position
+    and score, as public MCP recall does; the fields come from the row's
+    current point only.
+    """
+    rig = _Rig()
+    doc = str(uuid4())
+    own = _indexed_record(doc, PRODUCT, _definitions())
+    own["id"] = doc
+    own["score"] = 0.9
+    current = _indexed_record(doc, CURRENT_PRODUCT, _definitions(), version=2)
+    current["score"] = 0.4
+    rig.hits = [own, current]
+    rig.db.rows = [_repointed_row(doc)]
+    rig.schema = _schema(_definitions())
+
+    response = await rig.run()
+
+    (result,) = response.model_dump()["results"]
+    assert result["memory_id"] == doc
+    assert result["score"] == 0.9
+    assert result["metadata"]["metadata"] == CURRENT_PRODUCT
+    assert result["content"] == current["payload"]["content"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_hit_only_through_its_own_id_answers_with_its_summary() -> None:
+    """Without its current point among the hits, a row serves no stored fields."""
+    rig = _Rig()
+    doc = str(uuid4())
+    own = _indexed_record(doc, PRODUCT, _definitions())
+    own["id"] = doc
+    rig.hits = [own]
+    rig.db.rows = [_repointed_row(doc)]
+    rig.schema = _schema(_definitions())
+
+    response = await rig.run()
+
+    (result,) = response.model_dump()["results"]
+    assert result["content"] == "[catalog] sku-9 v2"
+    assert result["metadata"]["metadata"] == {}
+    assert result["metadata"]["version"] == 2
+    assert "Trail shoe" not in response.model_dump_json()
 
 
 @pytest.mark.asyncio

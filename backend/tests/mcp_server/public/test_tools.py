@@ -246,6 +246,32 @@ async def test_recall_resolves_resource_point_ids_to_their_rows(session, search)
     _assert_predicate(session.statements[0])
 
 
+async def test_recall_serves_no_row_through_a_previous_point(session, search) -> None:
+    """A row re-pointed to version 2: its version-1 point names no row.
+
+    The previous point's payload still carries the row's id; the hit is
+    resolved by its point id only (``scope.documents_by_point``, the rule the
+    REST public search uses too), so the row ranks at its current point.
+    """
+    from services.resource_indexer import resource_point_id
+
+    row, other = _memory(), _memory(doc_id="sku-2")
+    row.resource_version = 2
+    row.summary_embedding_id = resource_point_id("catalog", "sku-1", 2)
+    previous = resource_point_id("catalog", "sku-1", 1)
+    search.return_value = [
+        {"id": str(previous), "score": 0.95, "payload": {"memory_id": str(row.id)}},
+        {"id": str(other.summary_embedding_id), "score": 0.9, "payload": {}},
+        {"id": str(row.summary_embedding_id), "score": 0.5, "payload": {}},
+    ]
+    session.queue.append([row, other])
+    body = _body(await tools.public_recall(ENDPOINT, {"query": "shoes"}))
+    assert [(r["memory_id"], r["score"]) for r in body["results"]] == [
+        (str(other.id), 0.9),
+        (str(row.id), 0.5),
+    ]
+
+
 async def test_recall_fills_k_when_a_row_is_hit_twice(session, search) -> None:
     """#2953: a row hit by its point and its id is served once; the margin fills k."""
     rows = [_memory(doc_id=f"sku-{i}") for i in range(3)]

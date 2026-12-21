@@ -715,3 +715,88 @@ async def test_only_rows_whose_point_is_their_documents_resource_point_are_serve
     text = json.dumps(body["results"])
     for value in (str(note.id), str(edited.id), "slug note", "sku-5"):
         assert value not in text
+
+
+async def _write_document_point(
+    published: SimpleNamespace,
+    row: Memory,
+    fields: dict[str, Any],
+    *,
+    version: int,
+    vector: list[float],
+) -> None:
+    """The point the resource indexer writes for one version of ``row``'s document."""
+    slug = published.context.resource_id
+    projected = project_resource_payload(fields, _definitions(cost="public"))
+    point = build_resource_point(
+        context=published.context,
+        resource_id=slug,
+        doc_id=fields["external_id"],
+        version=version,
+        content=resource_document_text(projected, fields["external_id"]),
+        projected=projected,
+        embedding=vector,
+        updated_at=datetime(2026, 11, version, tzinfo=UTC),
+        memory_id=row.id,
+        tags=["sale"],
+        memory_type="resource_data",
+    )
+    vectors: dict[str, Any] = point.vector  # type: ignore[assignment]
+    sparse = vectors[KAGURA_MEMORIES_BM25_VECTOR_NAME]
+    await add_memory_to_qdrant(
+        user_id=published.owner,
+        memory_id=point.id,  # type: ignore[arg-type]
+        vector=vectors[KAGURA_MEMORIES_VECTOR_NAME],
+        payload=dict(point.payload or {}),
+        workspace_id=str(published.workspace.id),
+        context_id=str(published.context.id),
+        sparse_indices=list(sparse.indices),
+        sparse_values=list(sparse.values),
+        collection_name=published.collection,
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("search_mode", SEARCH_MODES)
+async def test_a_previous_point_of_a_row_is_not_served(published, search_mode: str) -> None:
+    """A row the indexer re-pointed to a new version; the previous point is still stored.
+
+    The previous point (version 1, kept for the orphan sweep) carries the
+    row's id as its ``memory_id`` and the old field values, and ranks above
+    the row's current point (version 2) in every mode. The search answers the
+    row once, with the current point's values and version only.
+    """
+    db = published.db
+    doc = published.doc
+    slug = published.context.resource_id
+    current = {**PRODUCT, "title": "Road shoe", "price": 12900}
+    doc.details = {"resource_id": slug, "doc_id": "sku-9", "version": 2}
+    doc.summary_embedding_id = resource_point_id(slug, "sku-9", 2)
+    doc.summary = f"[{slug}] sku-9 v2"
+    doc.content = json.dumps(current)
+    await db.flush()
+    await db.refresh(doc)
+    assert doc.resource_version == 2
+    # The version-1 point written by the fixture stays in the collection.
+    assert published.stored["memory_id"] == str(doc.id)
+    assert published.stored["metadata"]["price"] == 9900
+    await _write_document_point(published, doc, current, version=2, vector=_LOW_VECTOR)
+
+    body = (await _search_limit(published, search_mode, 10)).model_dump()
+
+    assert [r["memory_id"] for r in body["results"]] == [str(doc.id)]
+    (result,) = body["results"]
+    metadata = result["metadata"]
+    assert metadata["version"] == 2
+    assert metadata["metadata"] == {
+        "external_id": "sku-9",
+        "title": "Road shoe",
+        "brand": "Acme",
+        "price": 12900,
+    }
+    assert metadata["sortable"] == {"price": 12900}
+    assert metadata["updated_at"].startswith("2026-11-02")
+    assert result["content"] == "Title: Road shoe"
+    text = json.dumps(body["results"])
+    for value in ("9900", "Trail shoe", "4321"):
+        assert value not in text
