@@ -234,6 +234,11 @@ export interface ContextSearchConfig {
   user_facts_lane_rows?: number | null;
   /** Characters of memory text per recall, 500-20000; null is no cap. */
   user_facts_lane_chars?: number | null;
+  /** #3245: whether the caller may change the two caps and the Sleep job
+   * switches (the context owner or a workspace owner/admin). False: leave
+   * them out of the PUT, which would refuse the whole save. A backend
+   * predating it omits it: they are offered as before. */
+  lane_settings_can_change?: boolean;
   // #3245: the experimental Sleep job switches, as STORED. Optional — a
   // backend predating them omits them, and the card is then hidden.
   sleep_lane_picker?: boolean;

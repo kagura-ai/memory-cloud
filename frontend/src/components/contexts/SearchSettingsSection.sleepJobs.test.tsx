@@ -1332,3 +1332,139 @@ describe("a config read that answers late", () => {
     expect(mockGetConfig).toHaveBeenCalledTimes(5);
   });
 });
+
+// #3245: the lane caps and the Sleep job switches take the context owner or
+// a workspace owner/admin. The server says whether the caller may change
+// them (`lane_settings_can_change`); an editor sees them disabled with one
+// hint line, and the rest of the form saves without them.
+describe("lane settings the caller may not change", () => {
+  const RUNNING = {
+    ...JOBS,
+    user_facts_lane_rows: 5,
+    user_facts_lane_chars: 4000,
+    sleep_lane_picker: true,
+    sleep_lane_questions: true,
+    sleep_topic_bundles: "timeline",
+    sleep_jobs_state: {
+      sleep_lane_picker: "on",
+      sleep_lane_questions: "on",
+      sleep_topic_bundles: "on",
+    },
+  };
+
+  function capInput(id: string): HTMLInputElement {
+    return document.getElementById(id) as HTMLInputElement;
+  }
+
+  function laneControls() {
+    return [
+      capInput("user_facts_lane_rows").disabled,
+      capInput("user_facts_lane_chars").disabled,
+      picker().hasAttribute("disabled"),
+      screen
+        .getByRole("switch", { name: "questions.label" })
+        .hasAttribute("disabled"),
+      bundlesSelect().disabled,
+    ];
+  }
+
+  it("shows the caps and the job controls disabled, with one hint each", async () => {
+    await renderWith({ ...RUNNING, lane_settings_can_change: false });
+    expect(laneControls()).toEqual([true, true, true, true, true]);
+    expect(screen.getAllByText("userFactsLane.capsOwnerOnly")).toHaveLength(1);
+    expect(screen.getAllByText("ownerOnly")).toHaveLength(1);
+    // The lane switch and the other search settings stay the editor's.
+    expect(laneSwitch().hasAttribute("disabled")).toBe(false);
+    expect(
+      (screen.getByLabelText("fetchFactorLabel") as HTMLInputElement).disabled,
+    ).toBe(false);
+  });
+
+  it.each([[true], [undefined]])(
+    "keeps them enabled, with no hint, when the server says %s",
+    async (flag) => {
+      const config: Record<string, unknown> = { ...RUNNING };
+      if (flag !== undefined) config.lane_settings_can_change = flag;
+      await renderWith(config);
+      expect(laneControls()).toEqual([false, false, false, false, false]);
+      expect(screen.queryByText("userFactsLane.capsOwnerOnly")).toBeNull();
+      expect(screen.queryByText("ownerOnly")).toBeNull();
+    },
+  );
+
+  it("saves the editor's other changes without the lane settings", async () => {
+    await renderWith({ ...RUNNING, lane_settings_can_change: false });
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    const body = await save();
+    expect(body).toEqual({ ...STORED_FIELDS, fetch_factor: 5 });
+  });
+
+  it("never sends a lane setting staged before the server said no", async () => {
+    // Staged while allowed; a reread (the caller was demoted meanwhile) says no.
+    mockGetConfig.mockResolvedValueOnce({
+      ...RUNNING,
+      lane_settings_can_change: true,
+    });
+    mockGetConfig.mockResolvedValue({
+      ...RUNNING,
+      lane_settings_can_change: false,
+    });
+    const page = render(
+      <SearchSettingsSection contextId="ctx-1" sleepMode="full" />,
+    );
+    await waitFor(() => expect(card()).toBeTruthy());
+    fireEvent.click(picker());
+    fireEvent.change(capInput("user_facts_lane_rows"), {
+      target: { value: "7" },
+    });
+    page.rerender(
+      <SearchSettingsSection contextId="ctx-1" sleepMode="edges_only" />,
+    );
+    await waitFor(() => expect(laneControls()[0]).toBe(true));
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    const body = await save();
+    expect(body).toEqual({ ...STORED_FIELDS, fetch_factor: 5 });
+  });
+
+  it("keeps Revert all and the answers: an editor may use them", async () => {
+    vi.mocked(listLaneQuestions).mockResolvedValue({
+      questions: [
+        {
+          memory_id: "m-1",
+          question: "Is this about you?",
+          about: "Likes tea",
+          asked_at: null,
+          expires_at: null,
+        },
+      ],
+      count: 1,
+    });
+    await renderWith({ ...RUNNING, lane_settings_can_change: false });
+    expect(
+      await screen.findByRole("button", { name: "revert.button" }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("button", {
+        name: "ask.yesFor(about=Likes tea)",
+      }),
+    ).toBeTruthy();
+  });
+});
+
+// #3245: a viewer reads no search config (the GET needs the editor role,
+// as Revert all and the answers do), so neither is offered to a viewer.
+describe("a caller the search config refuses", () => {
+  it("is offered no Sleep job card, no Revert all and no answers", async () => {
+    mockGetConfig.mockRejectedValue(new Error("403"));
+    render(<SearchSettingsSection contextId="ctx-1" />);
+    await waitFor(() => expect(screen.getByText("403")).toBeTruthy());
+    expect(card()).toBeNull();
+    expect(screen.queryByRole("button", { name: "revert.button" })).toBeNull();
+    expect(listLaneDecisions).not.toHaveBeenCalled();
+    expect(listLaneQuestions).not.toHaveBeenCalled();
+  });
+});

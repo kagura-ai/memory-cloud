@@ -145,6 +145,27 @@ type StagedField = (typeof STAGED_FIELDS)[number];
 type StagedEdits = Partial<Pick<ContextSearchConfigUpdate, StagedField>>;
 type ToggleField = "content_chunks_enabled";
 
+/**
+ * #3245: the lane settings only the context owner or a workspace owner/admin
+ * may change (403 `lane_settings_owner_only` for anyone else). Where the
+ * server says the caller may not (`lane_settings_can_change: false`), they
+ * are shown disabled, never staged and never sent.
+ */
+const LANE_SETTING_FIELDS = [
+  "user_facts_lane_rows",
+  "user_facts_lane_chars",
+  "sleep_lane_picker",
+  "sleep_lane_questions",
+  "sleep_topic_bundles",
+] as const satisfies readonly StagedField[];
+
+/** #3245: the staged edits without the lane settings. */
+function withoutLaneSettings(edits: StagedEdits): StagedEdits {
+  const rest = { ...edits };
+  for (const field of LANE_SETTING_FIELDS) delete rest[field];
+  return rest;
+}
+
 /** #3245: the ranges the server accepts for the lane's two caps. */
 const LANE_CAPS = {
   user_facts_lane_rows: { min: 1, max: 20 },
@@ -497,6 +518,17 @@ export function SearchSettingsSection({
   )
     setSleepJobsShownFor(contextId);
 
+  // #3245: the server says whether the caller may change the lane settings
+  // (an older backend omits the flag: as before, they are offered). Where it
+  // says no, an edit staged before (the caller lost the role since) is
+  // dropped while rendering, so nothing shows it, marks it unsaved or sends it.
+  const laneSettingsLocked = config?.lane_settings_can_change === false;
+  if (
+    laneSettingsLocked &&
+    LANE_SETTING_FIELDS.some((field) => editedConfig[field] !== undefined)
+  )
+    setEditedConfig(withoutLaneSettings(editedConfig));
+
   // #3245: the jobs' state reads the context's Sleep mode and privacy, which
   // the context settings above save. While the card is shown, read the
   // config again when one of them changes (the staged edits are kept); a
@@ -587,6 +619,10 @@ export function SearchSettingsSection({
           ? { sleep_topic_bundles: editedConfig.sleep_topic_bundles }
           : {}),
       };
+      // #3245: a caller who may not change the lane settings sends none of
+      // them (none is staged then, see above), so the rest of the form saves.
+      if (laneSettingsLocked)
+        for (const field of LANE_SETTING_FIELDS) delete updateData[field];
 
       const saved = await updateContextSearchConfig(contextId, updateData);
       // #3095: a server older than the field answers 200 and drops it.
@@ -621,6 +657,7 @@ export function SearchSettingsSection({
     isDirty,
     capsInvalid,
     editedConfig,
+    laneSettingsLocked,
     t,
     tCommon,
     toast,
@@ -989,7 +1026,7 @@ export function SearchSettingsSection({
           placeholder={placeholder}
           onChange={(e) => handleCapInput(key, e.currentTarget)}
           onInput={(e) => handleCapInput(key, e.currentTarget)}
-          disabled={saving}
+          disabled={saving || laneSettingsLocked}
           aria-invalid={invalid || undefined}
           aria-describedby={invalid ? `${helpId} ${errorId}` : helpId}
           className="max-w-[12rem] font-mono"
@@ -1267,6 +1304,13 @@ export function SearchSettingsSection({
                         t("userFactsLane.charsPlaceholder"),
                         laneCharsInvalid,
                         t("userFactsLane.charsInvalid"),
+                      )}
+                    {laneSettingsLocked &&
+                      (config.user_facts_lane_rows !== undefined ||
+                        config.user_facts_lane_chars !== undefined) && (
+                        <p className="pl-4 text-sm text-muted-foreground">
+                          {t("userFactsLane.capsOwnerOnly")}
+                        </p>
                       )}
                   </>
                 )}
@@ -1685,6 +1729,7 @@ export function SearchSettingsSection({
               setEditedConfig({ ...editedConfig, ...patch })
             }
             deploymentOff={deploymentSaysJobsOff}
+            locked={laneSettingsLocked}
             onStateStale={rereadConfig}
           />
         )}
