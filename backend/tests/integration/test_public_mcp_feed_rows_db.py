@@ -40,6 +40,7 @@ from services import observability_documents
 from services.observability_documents import resolve_doc_keys, resolve_public_documents
 from services.observability_scope import ScopedResource
 from services.public_mcp_usage_events import doc_key
+from services.resource_indexer import resource_point_id
 from tests.observability_helpers import World, world_rows
 from utils.datetime import utcnow
 
@@ -165,6 +166,9 @@ def switches(monkeypatch):
 
 
 def _row(w: World, name: str, content: str, source: str, version: int, **kw: Any) -> Memory:
+    """A document row as the resource indexer writes it (its point is the resource point)."""
+    doc_id = kw.pop("doc_id", f"doc-{name}")
+    doc_version = kw.pop("doc_version", 1)
     return Memory(
         id=uuid4(),
         workspace_id=w.ws,
@@ -178,7 +182,8 @@ def _row(w: World, name: str, content: str, source: str, version: int, **kw: Any
         importance=0.5,
         embedding_status="success",
         tags=[],
-        details={"resource_id": w.slugs["a1"], "doc_id": kw.pop("doc_id", f"doc-{name}")},
+        details={"resource_id": w.slugs["a1"], "doc_id": doc_id, "version": doc_version},
+        summary_embedding_id=resource_point_id(w.slugs["a1"], doc_id, doc_version),
         source=source,
         version=version,
         source_uri=kw.pop("source_uri", None),
@@ -219,6 +224,7 @@ async def published(world: World) -> dict[str, Any]:
             FEED_RECORD_SOURCE,
             1,
             doc_id="doc-twin",
+            doc_version=2,
             updated_at=now,
         )
         rows["gone"] = _row(w, "gone", _json(_product("g")), FEED_RECORD_SOURCE, 1, deleted_at=now)
@@ -457,8 +463,9 @@ async def test_resolver_follows_recall_and_reads_one_row_per_document(
     assert docs[keys["doc-review_untitled"]] == {"title": LABEL, "source_url": None}
     assert docs[keys["doc-gone"]] is None
     assert docs[unknown] is None
-    # The memory statement returned one row per document (doc-twin has two rows).
-    assert counts == [5]
+    # One memory statement, over the requested documents' rows (doc-twin has
+    # two; its newest row that passes the rule answers).
+    assert counts == [6]
 
 
 async def test_core_resolver_equals_the_wrapper(published) -> None:

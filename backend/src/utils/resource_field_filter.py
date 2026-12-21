@@ -23,7 +23,9 @@ point carries that slug as its ``resource_id`` payload key
 (``services.resource_indexer.build_resource_point``); a plain memory's point
 has no such key. So only the resource's documents compete for the fetched
 slots, and a context's notes cannot crowd them out before the row check the
-reads still run (``Memory.resource_id``). Qdrant matches the key in ``must``;
+reads still run (``mcp_server.public.scope``: the rows the resource indexer
+wrote whose point is the document's resource point, the same points this
+scope matches). Qdrant matches the key in ``must``;
 LanceDB prefilters ``payload_json`` and checks the parsed payload
 (``db.lance_store``). Internal as well, read through
 :func:`extract_resource_scope`.

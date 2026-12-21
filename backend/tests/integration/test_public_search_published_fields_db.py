@@ -666,3 +666,52 @@ async def test_a_row_with_a_point_of_its_own_answers_with_its_public_fields(
         "price": 9900,
     }
     assert result["content"] == "Title: Trail shoe"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("search_mode", SEARCH_MODES)
+async def test_only_rows_whose_point_is_their_documents_resource_point_are_served(
+    published, search_mode: str
+) -> None:
+    """The rule public MCP serves by, on the REST search.
+
+    A note written with ``remember(external_id=<slug>)`` carries the slug and
+    has a point under its own id; an indexer row whose details key was edited
+    still names the point of the key it was indexed under, and that point is
+    in the collection. Neither is returned; the documents are.
+    """
+    db = published.db
+    slug = published.context.resource_id
+    note = Memory(
+        id=uuid4(),
+        workspace_id=published.workspace.id,
+        context_id=published.context.id,
+        user_id=published.owner,
+        summary="Trail shoe slug note",
+        context_summary="Trail shoe",
+        content="Trail shoe slug note: written by hand.",
+        type="note",
+        scope="persistent",
+        client="cli",
+        importance=0.9,
+        embedding_status="success",
+        tags=["internal"],
+        details={"resource_id": slug},
+    )
+    note.summary_embedding_id = note.id
+    db.add(note)
+    await db.flush()
+    await _add_memory_point(published, note)
+    edited = await _add_document(published, "sku-5", vector=_VECTOR)
+    edited.details = {**edited.details, "doc_id": "sku-5-edited"}
+    await db.flush()
+    await db.refresh(edited)
+    assert edited.resource_doc_id == "sku-5-edited"
+
+    body = (await _search_limit(published, search_mode, 10)).model_dump()
+
+    ids = [r["memory_id"] for r in body["results"]]
+    assert ids == [str(published.doc.id)]
+    text = json.dumps(body["results"])
+    for value in (str(note.id), str(edited.id), "slug note", "sku-5"):
+        assert value not in text

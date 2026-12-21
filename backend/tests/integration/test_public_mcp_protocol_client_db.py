@@ -25,6 +25,7 @@ from models.auth import Context, User, Workspace, WorkspaceMember
 from models.memory import Memory
 from models.public_mcp import PublicMcpEndpoint
 from models.resource import Resource
+from services.resource_indexer import resource_point_id
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -82,7 +83,9 @@ async def published(async_engine) -> AsyncIterator[dict[str, Any]]:
             importance=0.5,
             embedding_status="success",
             tags=["returns"],
-            details={"resource_id": slug, "doc_id": "faq-1"},
+            details={"resource_id": slug, "doc_id": "faq-1", "version": 1},
+            # As the resource indexer writes it: the row names the document's point.
+            summary_embedding_id=resource_point_id(slug, "faq-1", 1),
             source_uri="https://help.example.test/returns",
         )
         endpoint = PublicMcpEndpoint(

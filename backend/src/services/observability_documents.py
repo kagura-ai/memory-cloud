@@ -5,7 +5,8 @@ cannot be inverted. ``public_mcp_doc_keys`` (written with the usage events)
 maps it back to the document id of that one resource. A key resolves only
 when the resource's publication is **currently serving**
 (``load_serving_endpoint``) and a memory of that document passes
-``scope.public_rows`` — the same rows anonymous ``recall`` returns. Then the
+``scope.public_rows`` and ``scope.is_published_document`` — the same rows
+anonymous ``recall`` returns. Then the
 answer is the document's title (what ``recall`` shows for it — the summary,
 or for an unedited feed record its label — flattened and cut to 200
 characters) and its source URL (the record's URL, or the row's source
@@ -28,7 +29,11 @@ from mcp_server.public.feed_record import (
     public_source_url,
 )
 from mcp_server.public.publication import ServingEndpoint, load_serving_endpoint
-from mcp_server.public.scope import public_rows
+from mcp_server.public.scope import (
+    PUBLISHED_DOCUMENT_COLUMNS,
+    is_published_document,
+    public_rows,
+)
 from models.memory import Memory
 from models.public_mcp_usage import PublicMcpDocKey
 from services.guardrail_digest import cut_summary, flatten_summary
@@ -50,7 +55,9 @@ async def resolve_public_documents(
 ) -> dict[str, dict[str, str | None] | None]:
     """Resolve ``doc_keys`` through ``endpoint``, which the caller found serving.
 
-    One row per document is read: its newest row that passes ``public_rows``.
+    One row per document is used: its newest row that passes ``public_rows``
+    and ``is_published_document`` (the rows of the requested documents are
+    read newest first, and the first that passes answers).
     The title is what anonymous ``recall`` shows for that row (for an unedited
     feed record its title or question, #3032), flattened and cut to
     ``DOCUMENT_TITLE_MAX_CHARS``; the URL is the record's URL or the row's
@@ -82,12 +89,11 @@ async def resolve_public_documents(
     rows = (
         await db.execute(
             select(
-                Memory.resource_doc_id,
                 Memory.summary,
                 Memory.source_uri,
                 feed_content_column(),
+                *PUBLISHED_DOCUMENT_COLUMNS,
             )
-            .distinct(Memory.resource_doc_id)
             .where(public_rows(endpoint), Memory.resource_doc_id.in_(set(mapping.values())))
             .order_by(
                 Memory.resource_doc_id,
@@ -97,16 +103,17 @@ async def resolve_public_documents(
         )
     ).all()
     by_doc: dict[str, dict[str, str | None]] = {}
-    for doc_id, summary, source_uri, feed_content in rows:
-        if doc_id is None or doc_id in by_doc:
+    for row in rows:
+        doc_id = row.resource_doc_id
+        if doc_id is None or doc_id in by_doc or not is_published_document(row):
             continue
-        record = parse_feed_record(feed_content)
+        record = parse_feed_record(row.feed_content)
         # A review without a label shows the stored summary, as on recall.
-        title = (record.label if record is not None else None) or summary or ""
+        title = (record.label if record is not None else None) or row.summary or ""
         by_doc[doc_id] = {
             "title": cut_summary(flatten_summary(title), DOCUMENT_TITLE_MAX_CHARS),
             "source_url": (record.url if record is not None else None)
-            or public_source_url(source_uri),
+            or public_source_url(row.source_uri),
         }
     for key, doc_id in mapping.items():
         documents[key] = by_doc.get(doc_id)

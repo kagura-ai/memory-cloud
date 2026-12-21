@@ -86,7 +86,9 @@ def _workspace(owner: str, name: str) -> Workspace:
 def _memory(ws: UUID, ctx: UUID, author: str, summary: str, **kw: Any) -> Memory:
     slug = kw.pop("slug", None)
     doc = kw.pop("doc", None)
-    details = {"resource_id": slug, "doc_id": doc} if slug else {"note": "hand-written"}
+    details = (
+        {"resource_id": slug, "doc_id": doc, "version": 1} if slug else {"note": "hand-written"}
+    )
     if slug:
         kw.setdefault("summary_embedding_id", resource_point_id(slug, doc, 1))
     return Memory(
@@ -234,6 +236,15 @@ async def world(async_engine) -> AsyncIterator[World]:
                 tags=["second-only"],
             ),
         }
+        # A note written with ``remember(external_id=<slug>)``: named by the slug,
+        # its point under its own id.
+        mems["x"] = _memory(main.id, pub, member, "Slug-named note", tags=["slugnote-only"])
+        mems["x"].details = {"resource_id": cat, "note": "hand-written"}
+        mems["x"].summary_embedding_id = mems["x"].id
+        # An indexer row whose details key was edited after indexing: it still
+        # names the point of the key it was indexed under.
+        mems["y"] = _memory(main.id, pub, owner, "Edited key row", slug=cat, doc="sku-5")
+        mems["y"].details = {"resource_id": cat, "doc_id": "sku-5-edited", "version": 1}
         s.add_all(list(mems.values()))
         await s.flush()
         w.mem = {k: v.id for k, v in mems.items()}
@@ -260,6 +271,9 @@ async def world(async_engine) -> AsyncIterator[World]:
                 edge(owner, "p1", "d", 2.5),
                 edge(owner, "c", "p3", 2.5),
                 edge(owner, "p2", "p4", 0.5),
+                edge(owner, "p1", "x", 2.5),
+                edge(owner, "p1", "y", 2.5),
+                edge(owner, "x", "p3", 2.5),
             ]
         )
         await s.commit()
@@ -418,7 +432,7 @@ async def harness(world: World, monkeypatch) -> AsyncIterator[Harness]:
 
 
 def _forbidden_strings(w: World) -> list[str]:
-    hidden = [str(w.mem[k]) for k in ("a", "b", "c", "d", "e1")]
+    hidden = [str(w.mem[k]) for k in ("a", "b", "c", "d", "e1", "x", "y")]
     return [
         *hidden,
         *w.names,
@@ -432,6 +446,9 @@ def _forbidden_strings(w: World) -> list[str]:
         "Member draft pricing",
         "Discontinued shoe",
         "Second dataset row",
+        "Slug-named note",
+        "Edited key row",
+        "slugnote-only",
         "foreign-only",
         "private-only",
         "draft-only",
@@ -509,7 +526,7 @@ async def test_public_data_only_through_every_tool(harness: Harness) -> None:
     _assert_clean(w, json.dumps(body))
 
     # reference: every non-public id answers the same text.
-    for key in ("a", "b", "c", "d", "e1"):
+    for key in ("a", "b", "c", "d", "e1", "x", "y"):
         body, is_error = await harness.call(pid, session, "reference", memory_id=str(w.mem[key]))
         assert is_error
         assert body == {
@@ -606,6 +623,53 @@ async def test_public_data_only_through_every_tool(harness: Harness) -> None:
 
     await harness.unpublish()
     await harness.unpublish("second")
+
+
+async def test_only_the_indexers_documents_are_served(harness: Harness) -> None:
+    """One rule on every tool: a row the resource indexer wrote whose point is its document's.
+
+    A note named by the slug (``remember(external_id=<slug>)``) and an indexer
+    row whose details key was edited are served by none of recall, reference
+    and explore, and do not relay an explore walk; the indexer's documents are
+    served by all three.
+    """
+    w = harness.world
+    pid = await harness.publish()
+    session = await harness.initialize(pid)
+    hidden = {str(w.mem["x"]), str(w.mem["y"])}
+
+    body, is_error = await harness.call(pid, session, "recall", query="note", k=20)
+    assert not is_error
+    ids = {r["memory_id"] for r in body["results"]}
+    assert ids == {str(w.mem[k]) for k in ("p1", "p2", "p3", "p4")}
+    for key in ("x", "y"):
+        body, is_error = await harness.call(pid, session, "reference", memory_id=str(w.mem[key]))
+        assert is_error and body["error"] == "memory_not_found"
+        body, is_error = await harness.call(pid, session, "explore", memory_id=str(w.mem[key]))
+        assert is_error and body["error"] == "memory_not_found"
+    body, is_error = await harness.call(pid, session, "reference", memory_id=str(w.mem["p2"]))
+    assert not is_error and body["memory"]["memory_id"] == str(w.mem["p2"])
+
+    body, is_error = await harness.call(
+        pid, session, "explore", memory_id=str(w.mem["p1"]), depth=2, limit=1
+    )
+    assert not is_error
+    # The edited row holds p1's strongest edge; p2 still fills the page of
+    # one, and nothing else served is left to report as truncated.
+    assert [r["memory_id"] for r in body["exploration"]["related"]] == [str(w.mem["p2"])]
+    assert "truncated" not in body["exploration"]
+    body, is_error = await harness.call(
+        pid, session, "explore", memory_id=str(w.mem["p1"]), depth=2
+    )
+    related = {r["memory_id"] for r in body["exploration"]["related"]}
+    assert related == {str(w.mem["p2"]), str(w.mem["p4"])}
+    assert not related & hidden
+    _assert_clean(w, json.dumps(body))
+
+    body, is_error = await harness.call(pid, session, "list_tags")
+    assert not is_error
+    assert "slugnote-only" not in {t["tag"] for t in body["tags"]}
+    await harness.unpublish()
 
 
 # ----------------------------------------------------------------------------

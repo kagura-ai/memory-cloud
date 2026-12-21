@@ -36,7 +36,12 @@ from db.base import get_db
 from db.redis import WindowSlot, incrby_counter, return_window_slot, take_window_slot
 from db.vector_store import get_active_store
 from mcp_server.public.publication import ServingEndpoint
-from mcp_server.public.scope import public_rows
+from mcp_server.public.scope import (
+    PUBLISHED_DOCUMENT_COLUMNS,
+    is_published_document,
+    public_rows,
+    published_rows,
+)
 from models.auth import Context, Workspace
 from models.memory import Memory
 from models.public_mcp import PublicMcpEndpoint
@@ -677,10 +682,13 @@ async def _filter_results(
     point and through a point under its own id answers with the document's
     fields, wherever either ranked). Then reads the
     remaining rows once by primary key, in a savepoint on the request
-    session, and keeps those that live in the context's workspace and context,
-    belong to the resource the context publishes (``Memory.resource_id``, as
-    public MCP's ``public_rows``) and are not deleted, in search order, cut to
-    ``limit``, each projected to its public fields (``_public_result``). A
+    session, and keeps the published resource's documents only, by the rule
+    public MCP serves by (``scope.published_rows`` in the read, then
+    ``scope.is_published_document``: rows of the context's workspace and
+    context that the resource indexer wrote for the resource the context
+    publishes, not deleted, whose point is the document's resource point), in
+    search order, cut to ``limit``, each projected to its public fields
+    (``_public_result``). A
     ``memory_id`` that is not a UUID names no row and is dropped. A context
     without a resource keeps nothing. When the read fails nothing is kept (one
     warning with the error class only): without it no row is known to be a
@@ -714,9 +722,7 @@ async def _filter_results(
         return kept, (() if publication is not None else None), len(hits)
     columns: list[Any] = [
         Memory.id,
-        Memory.resource_doc_id,
-        Memory.resource_id,
-        Memory.resource_version,
+        *PUBLISHED_DOCUMENT_COLUMNS,
         Memory.summary,
         Memory.type,
         Memory.tags,
@@ -726,10 +732,7 @@ async def _filter_results(
         columns.append(public_rows(publication).label("in_publication"))
     statement = select(*columns).where(
         Memory.id.in_(wanted),
-        Memory.workspace_id == context.workspace_id,
-        Memory.context_id == context.id,
-        Memory.resource_id == context.resource_id,
-        Memory.deleted_at.is_(None),
+        published_rows(context.workspace_id, context.id, context.resource_id),
     )
     try:
         async with db.begin_nested():
@@ -737,7 +740,7 @@ async def _filter_results(
     except Exception as exc:
         logger.warning("public_search_filter_unread", error_type=type(exc).__name__)
         return [], None, len(hits)
-    live = {row.id: row for row in rows}
+    live = {row.id: row for row in rows if is_published_document(row)}
     filtered = [hit for hit in unique if ids[hit.memory_id] in live]
     kept_hits = filtered[:limit]
     kept = [_public_result(hit, live[ids[hit.memory_id]], schema) for hit in kept_hits]

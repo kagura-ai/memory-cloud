@@ -41,6 +41,7 @@ from services.public_mcp_usage_events import (
     visitor_key,
 )
 from services.public_search_usage import VisitorHeaderSource, visitor_header_source
+from services.resource_indexer import resource_point_id
 from utils.exceptions import (
     CapacityLockedError,
     EmbeddingSpendCapExceeded,
@@ -153,6 +154,7 @@ def _row(memory_id: str, doc_id: str | None, served: bool = True) -> SimpleNames
         resource_doc_id=doc_id,
         resource_id="catalog",
         resource_version=1,
+        summary_embedding_id=resource_point_id("catalog", doc_id, 1) if doc_id else None,
         summary=f"[catalog] {doc_id} v1",
         type="resource_data",
         tags=[],

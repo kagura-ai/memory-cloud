@@ -34,6 +34,7 @@ from api.routes import public_search as route
 from api.routes.public_search import PublicSearchRequest, public_search
 from models.auth import Context, Workspace
 from models.sync_feed_schemas import SCHEMA_V2
+from services.resource_indexer import resource_point_id
 from utils.exceptions import APIKeyError, AuthorizationError, NotFoundException
 
 OWNER_ID = "owner-user"
@@ -283,15 +284,20 @@ def _hit(memory_id: str, *, point_id: str | None = None, score: float = 0.5) -> 
 
 
 def _row(memory_id: str, doc_id: str | None = None, **overrides: Any) -> SimpleNamespace:
-    """A row the read returns: one of the published resource's documents."""
+    """A row the read returns: one of the published resource's documents.
+
+    Written by the resource indexer: its point is the document's resource point.
+    """
     from datetime import datetime
     from uuid import UUID
 
+    doc_id = doc_id if doc_id is not None else f"doc-{memory_id[:8]}"
     fields: dict[str, Any] = {
         "id": UUID(memory_id),
         "resource_doc_id": doc_id,
         "resource_id": "catalog",
         "resource_version": 1,
+        "summary_embedding_id": resource_point_id("catalog", doc_id, 1),
         "summary": f"[catalog] {doc_id} v1",
         "type": "resource_data",
         "tags": [],
@@ -444,6 +450,11 @@ async def test_the_read_is_one_statement_in_a_savepoint_scoped_to_the_context() 
         "memories.context_id =",
         "memories.resource_id =",
         "memories.deleted_at IS NULL",
+        # A row the resource indexer wrote: the full key, a point not its own id.
+        "memories.resource_doc_id IS NOT NULL",
+        "memories.resource_version IS NOT NULL",
+        "memories.summary_embedding_id != memories.id",
+        "memories.summary_embedding_id",
     ):
         assert column in sql
     params = compiled.params
@@ -451,6 +462,35 @@ async def test_the_read_is_one_statement_in_a_savepoint_scoped_to_the_context() 
     assert rig.context.id in params.values()
     # Only the rows of the context's published resource.
     assert rig.context.resource_id in params.values()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [False, True])
+async def test_a_row_whose_point_is_not_its_documents_resource_point_is_dropped(
+    bound: bool,
+) -> None:
+    """The rule public MCP serves by (``scope.is_published_document``).
+
+    A note named by the slug (``remember(external_id=<slug>)``: its point is its
+    own id) and an indexer row whose details key was edited (it names the old
+    key's point) are not served, whatever the read returns.
+    """
+    from uuid import UUID
+
+    rig = _Rig()
+    _caller(rig, bound)
+    doc, note, edited = str(uuid4()), str(uuid4()), str(uuid4())
+    rig.hits = [_hit(note), _hit(edited), _hit(doc)]
+    rig.db.rows = [
+        _row(
+            note, None, resource_doc_id=None, resource_version=None, summary_embedding_id=UUID(note)
+        ),
+        _row(edited, "sku-5", resource_doc_id="sku-5-edited"),
+        _row(doc, "sku-1"),
+    ]
+    response = await rig.run(limit=5)
+    assert _ids(response) == [doc]
+    assert response.count == 1
 
 
 @pytest.mark.asyncio

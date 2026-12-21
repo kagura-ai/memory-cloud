@@ -9,7 +9,9 @@ know, counts as "other entries". Owner-writable fields (memory type, tags,
 feed configuration, record types) are never read here.
 
 The counts come from one statement over the rows the endpoint serves
-(``scope.public_rows``), bounded by a two-second statement timeout, and are
+(``scope.public_rows``, the SQL part of the rule: an indexer row whose details
+key was edited after indexing still counts until its point is rewritten),
+bounded by a two-second statement timeout, and are
 cached per process for the ``tools/list`` TTL. A failure is logged with its
 error type only and remembered for ``DATASET_FACTS_FAILURE_TTL_SECONDS``:
 until then the instructions go without counts and the statement is not run

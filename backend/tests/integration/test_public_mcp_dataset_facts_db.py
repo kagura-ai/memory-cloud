@@ -29,6 +29,7 @@ from models.memory import Memory
 from models.resource import Resource, ResourceEvent
 from models.sync_feed import SyncFeed, SyncRecord
 from models.sync_installation import SyncInstallation, SyncService
+from services.resource_indexer import resource_point_id
 from utils.datetime import utcnow
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -41,6 +42,9 @@ def _memory(ws: UUID, ctx: UUID, author: str, **kw: Any) -> Memory:
         if slug
         else {"note": "hand-written"}
     )
+    if slug:
+        # As the resource indexer writes it: the row names the document's point.
+        kw.setdefault("summary_embedding_id", resource_point_id(slug, doc, version))
     return Memory(
         id=uuid4(),
         workspace_id=ws,

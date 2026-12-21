@@ -47,6 +47,7 @@ from models.resource import Resource
 from services import public_mcp_usage_stats as stats
 from services.public_mcp_usage_events import UsageEventInput, build_usage_event_row, doc_key
 from services.public_mcp_usage_stats import LiveEndpoint, read_usage_stats
+from services.resource_indexer import resource_point_id
 from utils.datetime import utcnow
 from utils.exceptions import CapacityLockedError, PublicMcpUsageStatsUnavailableError
 
@@ -115,6 +116,7 @@ def _event(
 
 
 def _memory(w: World, name: str, summary: str, content: str, **kw: Any) -> Memory:
+    """A document row as the resource indexer writes it (its point is the resource point)."""
     return Memory(
         id=uuid4(),
         workspace_id=w.ws,
@@ -128,7 +130,8 @@ def _memory(w: World, name: str, summary: str, content: str, **kw: Any) -> Memor
         importance=0.5,
         embedding_status="success",
         tags=[],
-        details={"resource_id": w.slug["cat"], "doc_id": w.doc[name]},
+        details={"resource_id": w.slug["cat"], "doc_id": w.doc[name], "version": 1},
+        summary_embedding_id=resource_point_id(w.slug["cat"], w.doc[name], 1),
         **kw,
     )
 

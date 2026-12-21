@@ -53,6 +53,7 @@ from models.public_mcp_usage import (
 from models.resource import Resource
 from services.public_mcp_usage_events import doc_key, read_usage_events_page
 from services.public_mcp_usage_writer import PublicMcpUsageWriter
+from services.resource_indexer import resource_point_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -61,7 +62,10 @@ VISITOR_MARKER = "vis-MARKER-3035"
 
 
 def _memory(pub, *, context_id: UUID | None = None, doc: str | None = None, **kw: Any) -> Memory:
-    details = {"resource_id": pub.slug, "doc_id": doc} if doc is not None else {}
+    details = {"resource_id": pub.slug, "doc_id": doc, "version": 1} if doc is not None else {}
+    if doc is not None:
+        # As the resource indexer writes it: the row names the document's point.
+        kw.setdefault("summary_embedding_id", resource_point_id(pub.slug, doc, 1))
     return Memory(
         id=uuid4(),
         workspace_id=pub.ws.id,
