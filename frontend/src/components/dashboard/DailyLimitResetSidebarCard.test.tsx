@@ -1,7 +1,8 @@
 /**
  * DailyLimitResetSidebarCard (#3260): the compact card above the account menu.
  * Hidden while unknown or without resets; quiet, at-limit, none-left and
- * memory-limit states; the button only for an owner or admin.
+ * memory-limit states; the button only for an owner or admin. The title
+ * links the dashboard's Usage tab (#3284).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -29,12 +30,19 @@ vi.mock("@/contexts/WorkspaceContext", () => ({
     loading: false,
   }),
 }));
+let pathname = "/workspace/memories";
+vi.mock("next/navigation", () => ({
+  usePathname: () => pathname,
+}));
 let features: Record<string, boolean> | null = { plan_page: true };
 vi.mock("@/hooks/useSystemFeatures", () => ({
   useSystemFeatures: () => features,
 }));
 
-import { DailyLimitResetSidebarCard } from "./DailyLimitResetSidebarCard";
+import {
+  DailyLimitResetSidebarCard,
+  USAGE_TAB_HREF,
+} from "./DailyLimitResetSidebarCard";
 
 function resets(overrides: Partial<DailyLimitResets> = {}): DailyLimitResets {
   return {
@@ -49,6 +57,7 @@ function resets(overrides: Partial<DailyLimitResets> = {}): DailyLimitResets {
 }
 
 const onUse = vi.fn();
+const onNavigate = vi.fn();
 function renderCard(
   value: DailyLimitResets | null,
   opts: { atMemoryLimit?: boolean; canManage?: boolean; busy?: boolean } = {},
@@ -60,16 +69,21 @@ function renderCard(
       canManage={opts.canManage ?? true}
       busy={opts.busy ?? false}
       onUse={onUse}
+      onNavigate={onNavigate}
     />,
   );
 }
 const region = () => screen.queryByRole("region", { name: "title" });
 const useButton = () => screen.queryByRole("button", { name: "useButton" });
+const usageLink = () => screen.queryByRole("link", { name: "title" });
 
 beforeEach(() => {
   role = "owner";
   features = { plan_page: true };
+  pathname = "/workspace/memories";
   onUse.mockReset();
+  onNavigate.mockReset();
+  window.history.replaceState(null, "", "/");
 });
 afterEach(cleanup);
 
@@ -125,12 +139,12 @@ describe("DailyLimitResetSidebarCard", () => {
   it("none left: no link where there is no plan screen for this user", () => {
     features = { plan_page: false };
     renderCard(resets({ resets_left: 0 }));
-    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("link", { name: "sidebar.plan" })).toBeNull();
     cleanup();
     features = { plan_page: true };
     role = "admin";
     renderCard(resets({ resets_left: 0 }));
-    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("link", { name: "sidebar.plan" })).toBeNull();
   });
 
   it("at the total memory limit: the short explanation, no button", () => {
@@ -138,5 +152,45 @@ describe("DailyLimitResetSidebarCard", () => {
     expect(region()!.getAttribute("data-state")).toBe("memory-limit");
     expect(screen.getByText("memoryLimitReached")).toBeTruthy();
     expect(useButton()).toBeNull();
+  });
+
+  describe("links the dashboard's Usage tab (#3284)", () => {
+    it.each([
+      ["quiet", resets(), {}],
+      ["at-limit", resets({ can_use: true }), {}],
+      ["none-left", resets({ resets_left: 0 }), {}],
+      ["memory-limit", resets(), { atMemoryLimit: true }],
+    ] as const)("%s: the title is the link", (state, value, opts) => {
+      renderCard(value, opts);
+      expect(region()!.getAttribute("data-state")).toBe(state);
+      expect(usageLink()!.getAttribute("href")).toBe(USAGE_TAB_HREF);
+      expect(USAGE_TAB_HREF).toBe("/workspace/dashboard#dashboard-usage");
+    });
+
+    it("from another page: follows the link and closes the sidebar", () => {
+      renderCard(resets());
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+      usageLink()!.dispatchEvent(event);
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+      // The card leaves the click to the link; it switches no tab itself.
+      expect(event.defaultPrevented).toBe(false);
+    });
+
+    it("on the dashboard: switches the tab through the hash, no navigation", () => {
+      pathname = "/workspace/dashboard";
+      renderCard(resets());
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+      usageLink()!.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(window.location.hash).toBe("#dashboard-usage");
+      expect(onNavigate).toHaveBeenCalledTimes(1);
+    });
+
+    it("the Use button keeps its own action", () => {
+      renderCard(resets({ can_use: true }));
+      fireEvent.click(useButton()!);
+      expect(onUse).toHaveBeenCalledTimes(1);
+      expect(onNavigate).not.toHaveBeenCalled();
+    });
   });
 });
