@@ -3313,6 +3313,7 @@
           "fetch_factor": {},
           "fusion": {},
           "fusion_effective": {},
+          "lane_settings_can_change": {},
           "reinforce_enabled": {},
           "reinforce_max_boost": {},
           "reinforce_require_host_arbitration": {},
