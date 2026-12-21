@@ -8,7 +8,7 @@ Provides search endpoints for public contexts with schema-aware responses.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -86,6 +86,7 @@ from utils.resource_field_filter import (
     MAX_FILTER_VALUE_LENGTH,
     MAX_FILTER_VALUES,
     RESOURCE_FIELDS_FILTER_KEY,
+    RESOURCE_SCOPE_FILTER_KEY,
 )
 from utils.usage_logger import log_usage
 
@@ -670,7 +671,11 @@ async def _filter_results(
 ) -> tuple[list[PublicSearchResult], tuple[str, ...] | None, int]:
     """Answer each row once, and only the published resource's live documents (#3035).
 
-    De-duplicates by ``memory_id`` (the first position wins), then reads the
+    De-duplicates by ``memory_id``: a row keeps the position and score of its
+    first (best-ranked) hit, and the payload of its first hit that holds a
+    document's ``metadata`` dict when any does (a row hit through its resource
+    point and through a point under its own id answers with the document's
+    fields, wherever either ranked). Then reads the
     remaining rows once by primary key, in a savepoint on the request
     session, and keeps those that live in the context's workspace and context,
     belong to the resource the context publishes (``Memory.resource_id``, as
@@ -692,12 +697,16 @@ async def _filter_results(
         or when the read failed; and how many results de-duplication and the
         read removed (the cut to ``limit`` is not counted).
     """
-    seen: set[str] = set()
-    unique: list[_Hit] = []
+    by_row: dict[str, _Hit] = {}
     for hit in hits:
-        if hit.memory_id not in seen:
-            seen.add(hit.memory_id)
-            unique.append(hit)
+        first = by_row.get(hit.memory_id)
+        if first is None:
+            by_row[hit.memory_id] = hit
+        elif not isinstance(first.payload.get("metadata"), dict) and isinstance(
+            hit.payload.get("metadata"), dict
+        ):
+            by_row[hit.memory_id] = replace(first, payload=hit.payload)
+    unique = list(by_row.values())
     ids = {hit.memory_id: _row_uuid(hit.memory_id) for hit in unique}
     wanted = [row_id for row_id in ids.values() if row_id is not None]
     if not wanted or context.resource_id is None:
@@ -1026,7 +1035,7 @@ async def public_search(
         # response reports, so a filtered search reads it once too.
         schema: ResourceSchema | None = None
         schema_loaded = False
-        search_filters: dict[str, Any] | None = None
+        search_filters: dict[str, Any] = {}
         if request.filters:
             if get_active_store() is not None:
                 raise SearchFilterRefusedError(
@@ -1036,9 +1045,16 @@ async def public_search(
                 )
             schema = await _load_schema(db, context)
             schema_loaded = True
-            search_filters = {
-                RESOURCE_FIELDS_FILTER_KEY: resolve_public_filters(request.filters, schema)
-            }
+            search_filters[RESOURCE_FIELDS_FILTER_KEY] = resolve_public_filters(
+                request.filters, schema
+            )
+        # Only the published resource's points compete in the search, so a
+        # context's notes cannot take the fetched slots from its documents.
+        # The row check after the search (``_filter_results``) still decides
+        # what is served. A context without a resource serves nothing and is
+        # searched unscoped.
+        if context.resource_id is not None:
+            search_filters[RESOURCE_SCOPE_FILTER_KEY] = str(context.resource_id)
 
         # #2805: an anonymous search of a context with a live public MCP
         # publication spends the workspace's public usage budget, like a public
@@ -1087,8 +1103,7 @@ async def public_search(
                 degradation=degradation,
                 timings=timings,
                 hybrid_weights=hybrid_weights,
-                # #3261: only a filtered search passes filters, so an
-                # unfiltered one calls the search exactly as before.
+                # The resource scope, and #3261's field filters when asked for.
                 **({"filters": search_filters} if search_filters else {}),
             )
 

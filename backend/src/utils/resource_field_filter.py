@@ -15,6 +15,18 @@ The key is internal: recall strips it from a caller's filters
 through :func:`extract_resource_field_filter`, which raises ``ValueError`` on
 any shape the route would not produce, so a malformed value fails closed
 instead of widening a search.
+
+The public reads (REST public search, public MCP ``recall``) also scope every
+search to the published resource's points: they pass the context's
+``resource_id`` slug under :data:`RESOURCE_SCOPE_FILTER_KEY`. A resource
+point carries that slug as its ``resource_id`` payload key
+(``services.resource_indexer.build_resource_point``); a plain memory's point
+has no such key. So only the resource's documents compete for the fetched
+slots, and a context's notes cannot crowd them out before the row check the
+reads still run (``Memory.resource_id``). Qdrant matches the key in ``must``;
+LanceDB prefilters ``payload_json`` and checks the parsed payload
+(``db.lance_store``). Internal as well, read through
+:func:`extract_resource_scope`.
 """
 
 from __future__ import annotations
@@ -23,6 +35,10 @@ import re
 from typing import Any
 
 RESOURCE_FIELDS_FILTER_KEY = "_resource_fields"
+RESOURCE_SCOPE_FILTER_KEY = "_resource_scope"
+
+# ``contexts.resource_id`` is a String(255).
+_MAX_SCOPE_LENGTH = 255
 
 # Request bounds: fields per search, values per field, characters per value.
 MAX_FILTER_FIELDS = 4
@@ -84,3 +100,25 @@ def extract_resource_field_filter(filters: Any) -> dict[str, list[str]] | None:
             raise ValueError("Field filter: invalid field name")
         result[name] = _check_values(name, raw[name])
     return result
+
+
+def extract_resource_scope(filters: Any) -> str | None:
+    """The resource slug ``filters`` scopes the search to, or ``None`` when absent.
+
+    Args:
+        filters: A search filter dict, or anything else (read as absent).
+
+    Returns:
+        The value of :data:`RESOURCE_SCOPE_FILTER_KEY`, or ``None`` when
+        ``filters`` holds no such key.
+
+    Raises:
+        ValueError: The key is present with anything but a string of 1-255
+            characters.
+    """
+    if not isinstance(filters, dict) or RESOURCE_SCOPE_FILTER_KEY not in filters:
+        return None
+    value = filters[RESOURCE_SCOPE_FILTER_KEY]
+    if not isinstance(value, str) or not 1 <= len(value) <= _MAX_SCOPE_LENGTH:
+        raise ValueError(f"Resource scope: expected a string of 1-{_MAX_SCOPE_LENGTH} characters")
+    return value

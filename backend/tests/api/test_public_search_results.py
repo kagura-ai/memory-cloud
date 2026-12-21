@@ -1012,6 +1012,36 @@ async def test_a_row_whose_point_has_no_document_fields_answers_with_its_summary
 
 
 @pytest.mark.asyncio
+async def test_a_row_hit_through_both_points_answers_with_its_document_fields() -> None:
+    """The row's own point ranks first; the document point's fields are served.
+
+    The row keeps the position and score of its first (best-ranked) hit; its
+    fields come from the hit whose payload holds the document's ``metadata``.
+    """
+    rig = _Rig()
+    doc, other = str(uuid4()), str(uuid4())
+    document = _indexed_record(doc, PRODUCT, _definitions())
+    document["score"] = 0.4
+    rig.hits = [
+        {"id": doc, "score": 0.9, "payload": {"summary": "[catalog] sku-9 v1"}},
+        _hit(other, score=0.6),
+        document,
+    ]
+    rig.db.rows = [_row(doc, "sku-9"), _row(other, "sku-1")]
+    rig.schema = _schema(_definitions())
+
+    response = await rig.run(limit=5)
+
+    assert _ids(response) == [doc, other]
+    result = response.model_dump()["results"][0]
+    assert result["score"] == 0.9
+    assert result["metadata"]["metadata"] == PRODUCT
+    assert result["metadata"]["facets"] == {"brand": "Acme", "cost": 4321}
+    assert result["metadata"]["updated_at"] == document["payload"]["updated_at"]
+    assert result["content"] == document["payload"]["content"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bound", [False, True])
 async def test_a_public_context_without_a_resource_returns_no_results(bound: bool) -> None:
     """As on public MCP, where only a resource can be published: nothing is served."""

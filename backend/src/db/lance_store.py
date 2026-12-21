@@ -47,6 +47,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from config.constants import is_valid_resource_id
 from db.qdrant import _MAX_ANY_SPELLINGS, extract_score_threshold, widened_tag_groups
 from utils.datetime import parse_datetime_filter, to_utc_iso
 from utils.event_dates import event_payload_value, parse_event_bound
@@ -59,7 +60,7 @@ from utils.geo_location import (
 )
 from utils.logger import get_logger
 from utils.observed_at import parse_observed_bound
-from utils.resource_field_filter import RESOURCE_FIELDS_FILTER_KEY
+from utils.resource_field_filter import RESOURCE_FIELDS_FILTER_KEY, extract_resource_scope
 from utils.tokenizer import build_fulltext_query, tokenize_for_search
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -340,6 +341,49 @@ def filter_results_by_within(
     return kept
 
 
+def filter_results_by_resource_scope(
+    results: list[dict[str, Any]], resource_id: str
+) -> list[dict[str, Any]]:
+    """The public reads' resource scope, checked on the parsed payload.
+
+    Keeps the rows whose payload's own ``resource_id`` key is ``resource_id``
+    (the points ResourceIndexer writes for that resource), as Qdrant's
+    ``resource_id`` condition does. The rule for the LanceDB legs: the SQL
+    prefilter (:func:`_resource_scope_clause`) only narrows the search.
+    """
+    return [
+        row
+        for row in results
+        if isinstance(row.get("payload"), dict) and row["payload"].get("resource_id") == resource_id
+    ]
+
+
+def _resource_scope_clause(filters: dict[str, Any]) -> str | None:
+    """A ``payload_json`` prefilter for the public reads' resource scope, or ``None``.
+
+    LanceDB keeps the payload as one JSON string. Every writer serializes it
+    with ``json.dumps(payload, ensure_ascii=False)``, so a resource point's
+    key reads ``"resource_id": "<slug>"`` in it. The ``LIKE`` keeps the
+    search inside the store to rows holding that text: it never drops such a
+    row, and what it lets through besides (``_`` matches any character, a
+    nested key) the exact check on the parsed payload removes
+    (:func:`filter_results_by_resource_scope`). Only a value of the slug
+    pattern (``[a-z0-9_-]``) is prefiltered: it needs no escaping in JSON or
+    in ``LIKE``. Any other value is checked on the parsed payload only, over
+    a wider fetch.
+    """
+    resource_id = extract_resource_scope(filters)
+    if resource_id is None or not is_valid_resource_id(resource_id):
+        return None
+    needle = f"%{json.dumps('resource_id')}: {json.dumps(resource_id)}%"
+    return f"payload_json LIKE {_sql_str(needle)}"
+
+
+def _scope_needs_overfetch(resource_id: str | None) -> bool:
+    """Whether the resource scope is checked post-hoc only (no SQL prefilter)."""
+    return resource_id is not None and not is_valid_resource_id(resource_id)
+
+
 def build_lance_filter(
     workspace_id: str,
     context_id: str | list[str],
@@ -365,7 +409,8 @@ def build_lance_filter(
         context_id: Single context UUID or list of UUIDs (Issue #81).
         user_id: User OAuth2 sub (isolation; omitted for shared contexts).
         is_shared_context: If True, omit the user_id clause.
-        filters: Optional scope/type/importance/tags/date metadata filters.
+        filters: Optional scope/type/importance/tags/date metadata filters,
+            and the public reads' resource scope (a ``payload_json`` prefilter).
 
     Returns:
         SQL ``WHERE`` body string (without the ``WHERE`` keyword).
@@ -421,6 +466,9 @@ def build_lance_filter(
         if tag_clause:
             parts.append(tag_clause)
         parts.extend(_build_date_clauses(filters))
+        scope_clause = _resource_scope_clause(filters)
+        if scope_clause:
+            parts.append(scope_clause)
 
     return " AND ".join(parts)
 
@@ -668,6 +716,10 @@ class LanceVectorStore:
         within = extract_within_filter(filters)
         observed = extract_observed_bounds(filters)
         event = extract_event_bounds(filters)
+        resource_scope = extract_resource_scope(filters)
+        overfetch = bool(
+            near or within or observed or event or _scope_needs_overfetch(resource_scope)
+        )
 
         def _run() -> list[dict]:
             tbl = self._open(collection_name)
@@ -684,11 +736,7 @@ class LanceVectorStore:
             # matches sit just below the cutoff (Qdrant prefilters
             # server-side and has no such gap). Overfetch narrows, but does
             # not close, that parity gap.
-            fetch_limit = (
-                min(limit * _NEAR_OVERFETCH, _NEAR_FETCH_CAP)
-                if (near or within or observed or event)
-                else limit
-            )
+            fetch_limit = min(limit * _NEAR_OVERFETCH, _NEAR_FETCH_CAP) if overfetch else limit
             return q.limit(fetch_limit).to_list()
 
         try:
@@ -726,7 +774,10 @@ class LanceVectorStore:
             results = filter_results_by_observed(results, observed)
         if event is not None:
             results = filter_results_by_event(results, event)
-        if near is not None or within is not None or observed is not None or event is not None:
+        # The public reads' resource scope: exact, after the SQL prefilter.
+        if resource_scope is not None:
+            results = filter_results_by_resource_scope(results, resource_scope)
+        if overfetch:
             results = results[:limit]
         return results
 
@@ -754,6 +805,10 @@ class LanceVectorStore:
         within = extract_within_filter(filters)
         observed = extract_observed_bounds(filters)
         event = extract_event_bounds(filters)
+        resource_scope = extract_resource_scope(filters)
+        overfetch = bool(
+            near or within or observed or event or _scope_needs_overfetch(resource_scope)
+        )
 
         # Shared expanded-query pipeline (identical to
         # db.qdrant.search_memories_fulltext) so both backends tokenize the same.
@@ -769,11 +824,7 @@ class LanceVectorStore:
             q = tbl.search(expanded, query_type="fts").where(where, prefilter=True)
             # #1332/#1335: widen the BM25 window when a hard geo predicate
             # will post-filter it (see search_semantic).
-            fetch_limit = (
-                min(limit * _NEAR_OVERFETCH, _NEAR_FETCH_CAP)
-                if (near or within or observed or event)
-                else limit
-            )
+            fetch_limit = min(limit * _NEAR_OVERFETCH, _NEAR_FETCH_CAP) if overfetch else limit
             return q.limit(fetch_limit).to_list()
 
         try:
@@ -801,7 +852,10 @@ class LanceVectorStore:
             results = filter_results_by_observed(results, observed)
         if event is not None:
             results = filter_results_by_event(results, event)
-        if near is not None or within is not None or observed is not None or event is not None:
+        # The public reads' resource scope: exact, after the SQL prefilter.
+        if resource_scope is not None:
+            results = filter_results_by_resource_scope(results, resource_scope)
+        if overfetch:
             results = results[:limit]
         return results
 

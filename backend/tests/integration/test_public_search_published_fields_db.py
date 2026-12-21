@@ -476,3 +476,193 @@ async def test_a_filtered_search_returns_the_published_documents_public_fields_o
         "reason": "filter_field_not_filterable",
         "filterable_fields": ["brand"],
     }
+
+
+# A vector below the query's: the notes below (``_VECTOR``) rank above it.
+_LOW_VECTOR = [0.1] * 4 + [0.02] * 4
+
+
+async def _add_document(
+    published: SimpleNamespace, doc_id: str, *, vector: list[float] = _LOW_VECTOR
+) -> Memory:
+    """One more document of the published resource, indexed as the indexer writes it."""
+    db = published.db
+    slug = published.context.resource_id
+    fields = {**PRODUCT, "external_id": doc_id}
+    projected = project_resource_payload(fields, _definitions(cost="public"))
+    content = resource_document_text(projected, doc_id)
+    row = Memory(
+        id=uuid4(),
+        workspace_id=published.workspace.id,
+        context_id=published.context.id,
+        user_id=published.owner,
+        summary=f"[{slug}] {doc_id} v1",
+        context_summary=content,
+        content=json.dumps(fields),
+        type="resource_data",
+        scope="persistent",
+        client="resource-indexer",
+        source="resource_ingest",
+        importance=0.5,
+        embedding_status="success",
+        tags=["sale"],
+        details={"resource_id": slug, "doc_id": doc_id, "version": 1},
+        summary_embedding_id=resource_point_id(slug, doc_id, 1),
+    )
+    db.add(row)
+    await db.flush()
+    point = build_resource_point(
+        context=published.context,
+        resource_id=slug,
+        doc_id=doc_id,
+        version=1,
+        content=content,
+        projected=projected,
+        embedding=vector,
+        updated_at=datetime(2026, 11, 1, tzinfo=UTC),
+        memory_id=row.id,
+        tags=["sale"],
+        memory_type="resource_data",
+        context_summary=content,
+    )
+    vectors: dict[str, Any] = point.vector  # type: ignore[assignment]
+    sparse = vectors[KAGURA_MEMORIES_BM25_VECTOR_NAME]
+    await add_memory_to_qdrant(
+        user_id=published.owner,
+        memory_id=point.id,  # type: ignore[arg-type]
+        vector=vectors[KAGURA_MEMORIES_VECTOR_NAME],
+        payload=dict(point.payload or {}),
+        workspace_id=str(published.workspace.id),
+        context_id=str(published.context.id),
+        sparse_indices=list(sparse.indices),
+        sparse_values=list(sparse.values),
+        collection_name=published.collection,
+    )
+    return row
+
+
+async def _add_memory_point(
+    published: SimpleNamespace, row: Memory, *, vector: list[float] = _VECTOR
+) -> None:
+    """A point under the row's own id, with the payload of a plain memory."""
+    payload, indices, values = build_memory_point(row)
+    await add_memory_to_qdrant(
+        user_id=published.owner,
+        memory_id=row.id,
+        vector=vector,
+        payload=payload,
+        workspace_id=str(published.workspace.id),
+        context_id=str(published.context.id),
+        sparse_indices=indices,
+        sparse_values=values,
+        collection_name=published.collection,
+    )
+
+
+async def _add_notes(published: SimpleNamespace, count: int) -> None:
+    """Members' notes that match the query better than any document."""
+    db = published.db
+    notes = [
+        Memory(
+            id=uuid4(),
+            workspace_id=published.workspace.id,
+            context_id=published.context.id,
+            user_id=published.owner,
+            summary=f"Trail shoe trail shoe {i}",
+            context_summary="Trail shoe",
+            content=f"Trail shoe trail shoe trail shoe note {i}.",
+            type="note",
+            scope="persistent",
+            client="cli",
+            importance=0.9,
+            embedding_status="success",
+            tags=["internal"],
+            details={},
+        )
+        for i in range(count)
+    ]
+    db.add_all(notes)
+    await db.flush()
+    for note in notes:
+        await _add_memory_point(published, note)
+
+
+async def _search_limit(published: SimpleNamespace, search_mode: str, limit: int):
+    embed = MagicMock()
+    embed.embed_with_usage = AsyncMock(return_value=(list(_VECTOR), 0))
+    with (
+        patch(
+            "services.search_service.resolve_routing_from_config",
+            return_value=(published.collection, embed),
+        ),
+        patch.object(route, "check_public_search_rate_limit", AsyncMock(return_value=True)),
+        patch.object(route, "public_usage_budget_limit", lambda: None),
+        patch.object(route, "ensure_not_capacity_locked", AsyncMock()),
+        patch.object(route, "ensure_slot_active", AsyncMock()),
+        patch.object(route, "log_usage", AsyncMock()),
+    ):
+        return await public_search(
+            context_id=published.context.id,
+            request=PublicSearchRequest(query="Trail shoe", limit=limit, search_mode=search_mode),
+            api_key=None,
+            db=published.db,
+        )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("search_mode", SEARCH_MODES)
+async def test_documents_fill_the_limit_past_higher_ranked_notes(
+    published, search_mode: str
+) -> None:
+    """Only the published resource's points compete in the search.
+
+    Forty notes match the query better than the documents; the search still
+    answers ``limit`` documents, as many as the resource has that match.
+    """
+    await _add_notes(published, 40)
+    added = [await _add_document(published, f"sku-{n}") for n in range(10, 13)]
+    documents = {str(published.doc.id), *(str(row.id) for row in added)}
+
+    body = (await _search_limit(published, search_mode, 3)).model_dump()
+
+    ids = [r["memory_id"] for r in body["results"]]
+    assert body["count"] == 3
+    assert len(ids) == 3
+    assert set(ids) <= documents
+    for result in body["results"]:
+        assert result["metadata"]["facets"] == {"brand": "Acme"}
+    assert "supplier" not in json.dumps(body["results"])
+
+    # A limit above the documents answers each of them once.
+    everything = (await _search_limit(published, search_mode, 10)).model_dump()
+    assert sorted(r["memory_id"] for r in everything["results"]) == sorted(documents)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("search_mode", SEARCH_MODES)
+async def test_a_row_with_a_point_of_its_own_answers_with_its_public_fields(
+    published, search_mode: str
+) -> None:
+    """A document whose row also has a point under its own id.
+
+    That point carries a memory's payload and ranks above the document's
+    point; the result is still the document with its public fields.
+    """
+    row = await _add_document(published, "sku-20")
+    await _add_memory_point(published, row)
+
+    body = (await _search_limit(published, search_mode, 10)).model_dump()
+
+    by_id = {r["memory_id"]: r for r in body["results"]}
+    assert len(by_id) == len(body["results"])
+    result = by_id[str(row.id)]
+    assert result["metadata"]["doc_id"] == "sku-20"
+    assert result["metadata"]["facets"] == {"brand": "Acme"}
+    assert result["metadata"]["sortable"] == {"price": 9900}
+    assert result["metadata"]["metadata"] == {
+        "external_id": "sku-20",
+        "title": "Trail shoe",
+        "brand": "Acme",
+        "price": 9900,
+    }
+    assert result["content"] == "Title: Trail shoe"

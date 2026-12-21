@@ -61,7 +61,7 @@ from utils.geo_location import extract_near_filter, extract_within_filter
 from utils.hashing import sha256_hex
 from utils.logger import get_logger
 from utils.observed_at import parse_observed_bound
-from utils.resource_field_filter import extract_resource_field_filter
+from utils.resource_field_filter import extract_resource_field_filter, extract_resource_scope
 from utils.sparse_vector import build_query_sparse_vector
 from utils.synonyms import expand_query_tokens
 from utils.tag_normalize import TAG_GROUPS_FILTER_KEY
@@ -629,7 +629,8 @@ def _build_search_filter(
         user_id: User ID (isolation, skipped for shared contexts)
         is_shared_context: If True, skip user_id filter
         filters: Optional metadata filters (scope, type, importance, tags, date
-            ranges, geo, and the public search's resource field filter)
+            ranges, geo, the public search's resource field filter and the
+            public reads' resource scope)
         owner_ids: ``user_id`` plus the accounts linked to it (#1784). When
             given, the private filter matches any of them instead of
             ``user_id`` alone.
@@ -717,6 +718,15 @@ def _build_search_filter(
             conditions.extend(
                 FieldCondition(key=f"metadata.{name}", match=MatchAny(any=values))
                 for name, values in resource_fields.items()
+            )
+        # The public reads' resource scope (``utils.resource_field_filter``):
+        # only points whose ``resource_id`` payload key is the published slug,
+        # the points ResourceIndexer writes. A plain memory's point has no such
+        # key and is excluded by must semantics. A malformed value raises.
+        resource_scope = extract_resource_scope(filters)
+        if resource_scope is not None:
+            conditions.append(
+                FieldCondition(key="resource_id", match=MatchValue(value=resource_scope))
             )
 
     return Filter(must=conditions) if conditions else None

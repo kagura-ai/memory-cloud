@@ -64,6 +64,7 @@ from services.resource_indexer import public_field_names
 from utils.datetime import to_utc_iso
 from utils.hybrid_weights import REQUEST_WEIGHTS_FUSION, validate_hybrid_weights
 from utils.logger import get_logger
+from utils.resource_field_filter import RESOURCE_SCOPE_FILTER_KEY
 from utils.response_budget import fit_items
 
 logger = get_logger(__name__)
@@ -327,6 +328,12 @@ async def public_recall(endpoint: ServingEndpoint, args: dict[str, Any]) -> Publ
 
     from services.search_service import SearchService
 
+    # Only the published resource's points compete for the fetched slots, so
+    # the context's notes cannot crowd its documents out; ``public_rows``
+    # below still decides what is served.
+    filters: dict[str, Any] = {RESOURCE_SCOPE_FILTER_KEY: endpoint.resource_id}
+    if tags:
+        filters.update({"tags": tags, "tags_match": "all"})
     degradation: dict[str, Any] = {}
     async with _recall_session() as db:
         hits = await SearchService(db).hybrid_search(
@@ -339,7 +346,7 @@ async def public_recall(endpoint: ServingEndpoint, args: dict[str, Any]) -> Publ
             # margin so serving each row once still fills k (#2953).
             k=2 * k,
             use_rerank=False,
-            filters={"tags": tags, "tags_match": "all"} if tags else None,
+            filters=filters,
             search_mode=search_mode,
             degradation=degradation,
             hybrid_weights=hybrid_weights,

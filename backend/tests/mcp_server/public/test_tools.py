@@ -181,7 +181,8 @@ async def test_recall_projects_only_rows_the_predicate_returns(session, search) 
     assert kwargs["context_id"] == str(ENDPOINT.context_id)
     assert kwargs["use_rerank"] is False
     assert kwargs["k"] == 10  # twice k: a row hit twice is served once (#2953)
-    assert kwargs["filters"] is None
+    # Only the published resource's points compete for the fetched slots.
+    assert kwargs["filters"] == {"_resource_scope": ENDPOINT.resource_id}
 
 
 async def test_recall_resolves_resource_point_ids_to_their_rows(session, search) -> None:
@@ -274,7 +275,11 @@ async def test_recall_tags_filter_all_and_rechecked(session, search) -> None:
     search.return_value = [{"id": str(m.id), "score": 0.5}]
     session.queue.append([m])
     await tools.public_recall(ENDPOINT, {"query": "q", "tags": ["shoes", "red"], "k": 3})
-    assert search.await_args.kwargs["filters"] == {"tags": ["shoes", "red"], "tags_match": "all"}
+    assert search.await_args.kwargs["filters"] == {
+        "_resource_scope": ENDPOINT.resource_id,
+        "tags": ["shoes", "red"],
+        "tags_match": "all",
+    }
     assert search.await_args.kwargs["k"] == 6  # 2 * k (#2953)
     assert "memories.tags @> " in _sql(session.statements[0])
 
