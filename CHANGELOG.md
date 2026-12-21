@@ -4,6 +4,17 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.213.1](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.213.1) — 2026-12-21
+
+Two fixes to changes in v0.213.0.
+
+### Fixed
+- **Public search reads the row's current point** ([#3245](https://github.com/kagura-ai/memory-cloud/issues/3245)). A hit counts for a published document only when it comes from that row's current index point, the same rule public MCP `recall` uses, so an older point of the same document can no longer supply its fields.
+- **Search settings keep saved values** ([#3245](https://github.com/kagura-ai/memory-cloud/issues/3245)). The settings card's re-read after a Sleep mode or privacy change only refreshes the Sleep jobs' state; it no longer replaces search settings that were just saved.
+
+### Notes
+- No migration, no new environment variables. Deploy v0.213.1 instead of v0.213.0; the v0.213.0 notes (migrations f90 → f89 → f91 → f92, settings) apply unchanged.
+
 ## [v0.213.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.213.0) — 2026-12-21
 
 Experimental Sleep jobs (picks, questions and topic bundles for the user facts lane), daily creation limit resets, deployment-defined OAuth clients, field filters on public search, and public reads limited to what a context publishes.
