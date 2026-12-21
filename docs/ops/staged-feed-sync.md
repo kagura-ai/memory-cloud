@@ -183,6 +183,14 @@ that list. The exact `/schema` bytes of both versions are
 `backend/tests/fixtures/sync-schema-v1.json` and `sync-schema-v2.json`
 (compact JSON, no trailing newline).
 
+The public search of a context synchronized from a registered schema can
+filter on the record kind, `{"filters": {"record_type": ["faq", "page"]}}`
+([#3261](https://github.com/kagura-ai/memory-cloud/issues/3261), [API
+reference](../api-reference.md#field-filters-3261)), although the stored
+`record_type` definition carries no `facet` hint: the rule is outside the
+definitions, so neither version's hash changes. No other feed field is
+filterable.
+
 ### Kinds and fields of version 2
 
 | Kind | Fields (required in bold) |

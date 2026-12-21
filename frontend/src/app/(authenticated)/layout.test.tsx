@@ -86,6 +86,11 @@ vi.mock("@/contexts/MemoryContextContext", () => ({
   ),
 }));
 vi.mock("@/components/dashboard/Sidebar", () => ({ Sidebar: () => null }));
+// #3264: where the layout mounts the one-time question (its own conditions
+// are pinned in AnnouncementEmailsPrompt.test.tsx).
+vi.mock("@/components/account/AnnouncementEmailsPrompt", () => ({
+  AnnouncementEmailsPrompt: () => <div data-testid="announcement-prompt" />,
+}));
 
 import DashboardLayout from "./layout";
 import { resetSelectionPromptFallback } from "@/lib/navigation/workspaceManagement";
@@ -440,5 +445,56 @@ describe("(authenticated) layout — signed-out arrival from the application (#2
     render(<DashboardLayout><p>page</p></DashboardLayout>);
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/login"));
     expect(mockPush).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("(authenticated) layout — announcement email question (#3264)", () => {
+  const asked = {
+    id: "u1",
+    email: "u@example.test",
+    name: "U",
+    terms_acceptance_required: false,
+    current_workspace_id: "w1",
+    announcement_prompt_version: "2026-11",
+  };
+
+  it("is mounted in the full layout", async () => {
+    mockUser = asked;
+    render(<DashboardLayout><p>dashboard</p></DashboardLayout>);
+    expect(await screen.findByText("dashboard")).toBeInTheDocument();
+    expect(screen.getByTestId("announcement-prompt")).toBeInTheDocument();
+  });
+
+  it("is not mounted behind the terms step, and is once the terms are accepted", async () => {
+    mockUser = { ...asked, terms_acceptance_required: true, terms_version: "2026-09" };
+    const { rerender } = render(<DashboardLayout><p>dashboard</p></DashboardLayout>);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByTestId("announcement-prompt")).toBeNull();
+
+    mockUser = asked;
+    rerender(<DashboardLayout><p>dashboard</p></DashboardLayout>);
+    expect(await screen.findByTestId("announcement-prompt")).toBeInTheDocument();
+  });
+
+  it("is not mounted on the workspace creation form", async () => {
+    mockUser = asked;
+    mockWorkspaces = [];
+    mockPathname = "/workspace/settings/general";
+    mockSearchParams = new URLSearchParams("create=true");
+    render(<DashboardLayout><p>create form</p></DashboardLayout>);
+    expect(await screen.findByText("create form")).toBeInTheDocument();
+    expect(screen.queryByTestId("announcement-prompt")).toBeNull();
+  });
+
+  it("is not mounted behind the workspace selection screen", async () => {
+    mockUser = asked;
+    mockHasSelection = false;
+    mockWorkspaces = [
+      { id: "w1", name: "Personal", current_user_role: "owner" },
+      { id: "w2", name: "Research", current_user_role: "owner" },
+    ];
+    render(<DashboardLayout><p>dashboard</p></DashboardLayout>);
+    expect(await screen.findByText("selectWorkspace")).toBeInTheDocument();
+    expect(screen.queryByTestId("announcement-prompt")).toBeNull();
   });
 });

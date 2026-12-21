@@ -61,6 +61,7 @@ from utils.exceptions import (
     QuotaExceededError,
     RateLimitError,
     TemporarilyUnavailableError,
+    ValidationError,
     WorkspaceSlotSuspendedError,
 )
 from utils.logger import get_logger
@@ -204,6 +205,9 @@ def _failure(exc: BaseException) -> tuple[str, str | None]:
         return "rate_limited", "rate_limit_exceeded"
     if isinstance(exc, TemporarilyUnavailableError):
         return "error", "temporarily_unavailable"
+    if isinstance(exc, ValidationError):
+        # #3261: a refused field filter, as public MCP records an invalid argument.
+        return "invalid_request", "invalid_argument"
     return "error", "internal_error"
 
 

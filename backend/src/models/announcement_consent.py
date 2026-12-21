@@ -30,13 +30,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base
 
-# Where an answer came from. Byte-identical to the CHECK below and to the f38
-# migration (schema drift test).
-AnnouncementConsentSource = Literal["signup", "settings", "unsubscribe_link"]
+# Where an answer came from. Byte-identical to the CHECK below and to the f92
+# migration (schema drift test); ``prompt`` was added by f92 (#3264).
+AnnouncementConsentSource = Literal["signup", "settings", "unsubscribe_link", "prompt"]
 ANNOUNCEMENT_CONSENT_SOURCES: tuple[AnnouncementConsentSource, ...] = (
     "signup",
     "settings",
     "unsubscribe_link",
+    "prompt",
 )
 
 
@@ -51,10 +52,13 @@ class AnnouncementEmailConsent(Base):
             history goes with the account.
         value: True when the user wants announcement emails.
         wording_version: The version of the consent copy the person saw.
-            Required when ``value`` is true; NULL for a withdrawal.
+            Required when ``value`` is true. A "no" given at sign-up or in the
+            one-time prompt names the copy shown; a withdrawal in account
+            settings or through the link stores NULL.
         source: ``signup`` (the sign-up checkbox), ``settings`` (the toggle in
-            account settings) or ``unsubscribe_link`` (the link in an
-            announcement email).
+            account settings), ``unsubscribe_link`` (the link in an
+            announcement email) or ``prompt`` (the one-time question shown
+            after sign-in to an account that never answered, #3264).
         recorded_at: When the row was written (timezone-aware).
     """
 
@@ -75,7 +79,7 @@ class AnnouncementEmailConsent(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "source IN ('signup', 'settings', 'unsubscribe_link')",
+            "source IN ('signup', 'settings', 'unsubscribe_link', 'prompt')",
             name="valid_announcement_consent_source",
         ),
         # A "yes" must name the copy the person agreed to.

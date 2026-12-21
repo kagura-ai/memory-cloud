@@ -126,6 +126,7 @@ class TestEnsureCollectionGeoIndex:
                 "event_end": object(),
                 "chunk_of": object(),
                 "user_fact": object(),
+                "metadata.record_type": object(),
             },
         )
         await ensure_kagura_memories_collection()

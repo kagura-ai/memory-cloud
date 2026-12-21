@@ -22,6 +22,7 @@
 > Changed by #3162 (`REQUIRE_MFA_FOR_PASSWORD`): `LinkableIdentityItem` (`me_account.py`) gains `second_step_required: bool` (default false; true for a linkable account the setting holds at the set-up page). `/auth/me` gains `user.mfa_enrolment_required`, `user.mfa_enforced` and `user.mfa_password_removal_allowed`, and `/system/info` gains `features.require_mfa_for_password` (plain dicts, outside this enumeration's scope; all false while the setting is off). With the password-only pending step, `mfa_methods` can also be `["passkey"]` (an account in scope whose only second step is a passkey). The refusals (`AUTH-311`, `AUTH-313`) are in `error-responses.md`.
 > Changed by #3162 (`PASSWORD_LOGIN_ENABLED`): `AuthConfigResponse.password_login_enabled` (`GET /api/v1/auth/config`) reports the setting instead of a constant `true`; `/system/info` gains `features.password_login` (a plain dict, outside this enumeration's scope; `true` by default). No model gains or loses a field. The refusal (`AUTH-312`) is in `error-responses.md`.
 > Changed by #3243 (Turnstile): `AuthConfigResponse` (`GET /api/v1/auth/config`) gains `turnstile_site_key: str | None` (null while Turnstile is off: `TURNSTILE_ENABLED=false`, or `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` unset, the default). The request models `PasswordLoginRequest`, `PasswordResetRequestBody` (`password.py`) and `EmailSignupRequestBody` (`email_signup.py`) gain the optional `turnstile_token` (documented as `str | None`; any JSON value is accepted and never a 422), ignored while Turnstile is off. No response body changes. The refusal (`AUTH-314`) is in `error-responses.md`.
+> Changed by #3261: `PublicSearchRequest` gains the optional `filters` (`{field: str | [str, ...]}`, at most 4 fields, 1–16 values of 1–256 characters each), matching resource rows by fields the context's schema makes filterable; absent, `null` or `{}` is an unfiltered search. The response models are unchanged.
 
 Notes:
 
@@ -1294,6 +1295,7 @@ Notes:
 - `limit: int` — optional (default `10`)
 - `use_rerank: bool` — optional (default `False`)
 - `search_mode: str` — optional (default `'hybrid'`)
+- `filters: dict[str, str | list[str]] | None` — optional (default `None`, #3261)
 
 ### PublicSearchResult (BaseModel, L52)
 > Single search result with schema-aware formatting.

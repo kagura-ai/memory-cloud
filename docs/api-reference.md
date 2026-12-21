@@ -1697,6 +1697,23 @@ When the operator enables the public usage budget (`MCP_PUBLIC_USAGE_BUDGET_ENAB
 - **Result fields.** A result is `{memory_id, content, score, metadata, highlighted}`. `metadata` is `{doc_id, resource_id, version, updated_at, type, tags, facets, sortable, metadata}`: the document's identity, its type and tags, and its fields that the resource's latest schema classifies as `public` (`metadata.metadata`: all of them, e.g. `record_type` for a feed record; `metadata.facets` / `metadata.sortable`: those whose `index_hint` names `facet` / `sort`). `content` is the document's text built from those fields the way the indexer builds it (`<description>: <value>` per `fulltext` / `vector` field, else `Document ID: <doc_id>`; a row whose index entry stores no document fields answers with its stored summary). A field a newer schema version no longer classifies as `public` is not returned and not in `content`, also for documents indexed before that version. Nothing else of the stored row or its search index entry is returned. `highlighted` is always `null`.
 - **`/info` schema.** `schema` is `{version, field_definitions, updated_at}` of the resource's latest schema; `field_definitions` lists only the fields it classifies as `public` (a field without a classification is public), in schema order, each with the keys it has of `name`, `type`, `description`, `classification`, `index_hint`, `unit`, `enum_values`, `example` and `required`. Other fields are not listed.
 
+### Field filters ([#3261](https://github.com/kagura-ai/memory-cloud/issues/3261))
+
+`filters` (optional) keeps only resource rows whose field has one of the given values, for example rows of some kinds, or in one language:
+
+```bash
+curl -X POST https://memory.example.com/api/v1/public/CTX_UUID/search \
+  -H "Content-Type: application/json" \
+  -d '{"query": "return policy", "limit": 10, "filters": {"record_type": ["faq", "page"], "lang": "en"}}'
+```
+
+- **Shape.** An object of at most 4 fields; each value is a string or a list of 1–16 strings, each 1–256 characters. Values of one field are OR, fields are AND. Matching is exact and case-sensitive (`FAQ` does not match `faq`); a stored list matches when any of its elements does. Anything else (a number, a boolean, `null`, an empty list or string, a nested object) is a `422` `VAL-001` with `details.errors[].loc` under `["body", "filters", ...]`; the sent value is not echoed. `null` or `{}` is an unfiltered search.
+- **Which fields.** A field qualifies when every definition of it in the context's latest resource schema (`GET /api/v1/public/{context_id}/info` lists them) is `classification: "public"`, `type: "text"`, has a name of 1–64 characters of `[A-Za-z0-9_-]`, and carries `facet` in its `index_hint`. In a context synchronized from a registered feed schema, `record_type` (the record kind) qualifies as well. Any other field — unknown, not public, not text, without `facet`, or any field of a context without a resource schema — is refused before the search with `422` `VAL-001`, `details.reason: "filter_field_not_filterable"`, `details.field: "filters.<name>"` (the first refused field in name order) and `details.filterable_fields` (the fields this context can filter on). An unknown and a non-public field get the same answer.
+- **Rows covered.** The filter matches the values written when each row was indexed. A row indexed while the field was public matches, whatever the field's hint was then; a row indexed before the field was declared public carries no value and does not match until it is indexed again. A field made non-public in a newer schema version is refused, also for older rows. Rows that are not resource rows (notes written into the context) carry no fields and never match a filter. Values are not checked against `enum_values` or the feed's kinds: a value no row has returns no results. Only stored strings (or strings in a stored list) match: the declared `text` type is not enforced when a row is written, so a row whose value is a number or a boolean (`2024`, `true`) keeps it as such and is never matched, also not by `"2024"` or `"true"`.
+- **Cost and limits.** A filtered search is one request: it counts against the same per-minute bucket as an unfiltered one (also when its filter is refused), is charged to the public usage budget only when it passes the field check, fetches the same twice `limit`, and has the same response shape. It applies in `hybrid`, `semantic` and `keyword` mode. `record_type` has a payload index, created at API start in every vector collection; other fields are filtered within the context's rows without one.
+- **Vector store.** Filters need the Qdrant vector store. On a server running another store (`KAGURA_VECTOR_BACKEND=lance`) a request with `filters` is a `422` `VAL-001` with `details.reason: "filters_not_supported"`; without `filters` the search is unchanged.
+- **Owner statistics.** A recorded bound-key search refused for its filter is stored with outcome `invalid_request` and error code `invalid_argument`.
+
 ### Attributed access (with public-bound API key)
 
 ```bash
@@ -1746,6 +1763,9 @@ curl -X POST https://memory.example.com/api/v1/public/CTX_UUID/search \
 | Public usage budget exhausted (anonymous, published context, #2805) | `429` `usage_budget_exhausted` |
 | Public usage budget could not be charged (#2805) | `503` `temporarily_unavailable` (`Retry-After: 60`) |
 | The workspace cannot run searches for now (#3035) | `503` `temporarily_unavailable` (`Retry-After: 300`), no reason given |
+| Malformed body, including a malformed `filters` (#3261) | `422` `VAL-001`, `details.errors` |
+| A `filters` field the context cannot filter on (#3261) | `422` `VAL-001`, `details.reason: "filter_field_not_filterable"`, `details.field`, `details.filterable_fields` |
+| `filters` on a server whose vector store is not Qdrant (#3261) | `422` `VAL-001`, `details.reason: "filters_not_supported"` |
 
 ---
 
@@ -2555,6 +2575,7 @@ Session cookie only. Records that the signed-in user accepts the current terms v
 Issue #2761. Whether the person wants announcement emails (new features, product news). Service notices (invitations, password, security, capacity, erasure) never depend on it. See [Announcement email consent](deployment.md#announcement-email-consent-issue-2761) for the operator view.
 
 - `GET /api/v1/auth/{google,github}/login?announcement_emails=<true|false>&announcement_consent_version=<version>` — the answer to the unchecked-by-default sign-up checkbox, bound to the OAuth state. Recorded (source `signup`) only when the sign-in creates the account and only with the current version from `/system/info`; ignored while `ANNOUNCEMENT_EMAILS_ENABLED` is off, for any other value, and when the request's `Sec-Fetch-Site` is `cross-site` or `none`; a `true` answer is recorded only when the callback runs in the browser that called this URL (its sign-in nonce cookie). It never blocks a sign-in.
+- `GET /api/v1/auth/me` → `user.announcement_prompt_version` (Issue #3264): the current consent wording version when the web UI should ask this account once (`ANNOUNCEMENT_EMAILS_ENABLED` is on, the account has no recorded answer and has not closed the prompt), `null` otherwise. See [POST /api/v1/me/announcement-emails/prompt](#post-apiv1meannouncement-emailsprompt).
 
 ### GET /api/v1/me/announcement-emails
 
@@ -2573,7 +2594,7 @@ Session cookie only.
 }
 ```
 
-`offered` is `false` while `ANNOUNCEMENT_EMAILS_ENABLED` is off. `answered` is `false` (and `source` / `recorded_at` `null`) when the user never answered. `wording_version` is the current consent wording to send back when turning the emails on (`null` while not offered).
+`offered` is `false` while `ANNOUNCEMENT_EMAILS_ENABLED` is off. `answered` is `false` (and `source` / `recorded_at` `null`) when the user never answered. `source` is `signup`, `settings`, `unsubscribe_link` or `prompt` (the one-time prompt, below). `wording_version` is the current consent wording to send back when turning the emails on (`null` while not offered).
 
 ### PUT /api/v1/me/announcement-emails
 
@@ -2588,6 +2609,35 @@ Session cookie only. Records a new answer with source `settings`; an unchanged a
 | `409` | turning them on while `ANNOUNCEMENT_EMAILS_ENABLED` is off, or with a `wording_version` other than the current one (the page loaded before the wording changed); turning them off always works |
 | `429` | more than 20 `PUT` requests that turn them on in an hour (an unchanged answer counts too); a request that turns them off is not counted and never refused |
 | `401` / `403` | no session / an API key or bearer token instead of a session |
+
+### POST /api/v1/me/announcement-emails/prompt
+
+Issue #3264. Session cookie only. How the one-time prompt was closed. `yes` and `no` record an answer with source `prompt` while the account has none. When it already answered elsewhere (e.g. in account settings or another tab), a `no` still withdraws a "yes"; any other late answer writes nothing and the response reports the current answer with `recorded: false`. A `no` names `wording_version` when it is the current one, and stores none otherwise. `dismissed` (closed without choosing) records no answer. Every outcome marks the prompt as seen for the account (`users.announcement_prompt_seen_at`, set once), so `/auth/me` reports `announcement_prompt_version: null` from then on.
+
+**Request:** `{"answer": "yes" | "no" | "dismissed", "wording_version": "2026-11"}` (`wording_version` is the `announcement_prompt_version` from `/auth/me`; needed for `yes`)
+
+**Response (200):**
+
+```json
+{
+  "recorded": true,
+  "announcement_emails": true,
+  "answered": true,
+  "source": "prompt",
+  "recorded_at": "2026-12-01T10:00:00Z"
+}
+```
+
+`recorded` is `false` for `dismissed` and for a late answer that changes nothing. The other fields are the current answer, as in `GET`.
+
+| Status | When |
+|---|---|
+| `409 ANNOUNCE-001` | `yes` while `ANNOUNCEMENT_EMAILS_ENABLED` is off; `no` and `dismissed` always work |
+| `409 ANNOUNCE-002` | `yes` with a `wording_version` other than the current one (the page loaded before the wording changed) |
+| `422` | an `answer` other than `yes`, `no`, `dismissed` |
+| `429` | `yes` past the limit shared with `PUT` (20 requests that turn them on in an hour); `no` and `dismissed` are not counted and never refused |
+| `401` / `403` | no session / an API key or bearer token instead of a session |
+| `404` | the account no longer exists |
 
 ### POST /api/v1/announcement-emails/unsubscribe/{token}
 

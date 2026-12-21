@@ -49,6 +49,7 @@ from utils.exceptions import (
     QuotaExceededError,
     RateLimitError,
     TemporarilyUnavailableError,
+    ValidationError,
     WorkspaceSlotSuspendedError,
 )
 
@@ -228,7 +229,7 @@ class _Rig:
         self.key = SimpleNamespace(id=7, user_id=OWNER_ID, bound_context_id=self.context.id)
         return self
 
-    async def run(self, *, limit: int = 5):
+    async def run(self, *, limit: int = 5, **extra: Any):
         with (
             patch.object(route, "check_pre_auth_rate_limit", AsyncMock()),
             patch.object(route, "_resolve_public_attribution", AsyncMock(return_value=self.key)),
@@ -242,10 +243,11 @@ class _Rig:
             patch.object(route, "utcnow", lambda: self.now),
             patch.object(route, "get_latest_schema", AsyncMock(return_value=None)),
             patch.object(public_search_usage, "load_context_publication", self.lookup),
+            patch.object(route, "get_active_store", lambda: None),
         ):
             return await public_search(
                 context_id=self.context.id,
-                request=PublicSearchRequest(query="q", limit=limit),
+                request=PublicSearchRequest(query="q", limit=limit, **extra),
                 api_key=TOKEN_MARKER if self.key is not None else None,
                 db=self.db,  # type: ignore[arg-type]
                 visitor=self.source,
@@ -472,6 +474,19 @@ async def test_a_failed_search_is_an_internal_error_event(switches: _Writer) -> 
     assert exc.value.status_code == 500
     (event,) = switches.offered
     assert (event.outcome, event.error_code) == ("error", "internal_error")
+
+
+@pytest.mark.asyncio
+async def test_a_refused_filter_is_an_invalid_request_event(switches: _Writer) -> None:
+    """#3261: a field the context cannot filter on is the caller's error, as
+    public MCP records an invalid argument; the search never ran."""
+    rig = _Rig().bound()
+    with pytest.raises(ValidationError):
+        await rig.run(filters={"lang": "en"})
+    rig.search.return_value.hybrid_search.assert_not_awaited()
+    (event,) = switches.offered
+    assert (event.outcome, event.error_code) == ("invalid_request", "invalid_argument")
+    assert event.result_count is None and event.doc_ids == ()
 
 
 @pytest.mark.asyncio

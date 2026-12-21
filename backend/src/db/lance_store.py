@@ -59,6 +59,7 @@ from utils.geo_location import (
 )
 from utils.logger import get_logger
 from utils.observed_at import parse_observed_bound
+from utils.resource_field_filter import RESOURCE_FIELDS_FILTER_KEY
 from utils.tokenizer import build_fulltext_query, tokenize_for_search
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -370,9 +371,15 @@ def build_lance_filter(
         SQL ``WHERE`` body string (without the ``WHERE`` keyword).
 
     Raises:
-        ValueError: If workspace_id/context_id is not a valid UUID, or a
-            metadata filter value is malformed (mirrors the Qdrant 4xx path).
+        ValueError: If workspace_id/context_id is not a valid UUID, a
+            metadata filter value is malformed (mirrors the Qdrant 4xx path),
+            or ``filters`` carries the resource field filter (#3261).
     """
+    # #3261: rows carry no ``metadata`` column here, so the public search's
+    # field filter cannot be applied; refusing it keeps the search from
+    # silently widening (the route answers filters_not_supported first).
+    if isinstance(filters, dict) and RESOURCE_FIELDS_FILTER_KEY in filters:
+        raise ValueError("Field filters are not supported by the LanceDB backend")
     _validate_uuid(workspace_id, "workspace_id")
     parts = [f"workspace_id = {_sql_str(workspace_id)}"]
 
