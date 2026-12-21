@@ -686,11 +686,10 @@ describe("Sleep jobs deployment switch read from /system/info", () => {
 
 // #3245: the read a Sleep mode or privacy change starts can answer after a
 // later read or write of the config (a save, a switch, a Discard). It only
-// brings the jobs' state, so a late answer does not put the values from
-// before the save back into the form (and the next save would send them back
-// to the server). An answer after the page moved to another context, an
-// answer older than a later reread's, and a read of the row from before a
-// save do not replace the state shown.
+// brings the jobs' state, whatever row it read, so a late answer does not put
+// the values from before the save back into the form (and the next save would
+// send them back to the server). An answer after the page moved to another
+// context and an answer older than a later reread's are ignored.
 describe("a config read that answers late", () => {
   const access = {
     sleepMode: "skip",
@@ -954,7 +953,65 @@ describe("a config read that answers late", () => {
     expect(stateOf("sleep_lane_picker")).toBe("state.on");
   });
 
-  it("a reread of the row from before a save does not replace the state the save read", async () => {
+  // Read elsewhere (another tab, a client): weights and switches the form
+  // does not show, with the state computed for them.
+  const ELSEWHERE = {
+    ...JOBS,
+    semantic_weight: 0.8,
+    bm25_weight: 0.2,
+    fetch_factor: 7,
+    sleep_lane_picker: true,
+    sleep_jobs_state: {
+      sleep_lane_picker: "sleep_off",
+      sleep_lane_questions: "off",
+      sleep_topic_bundles: "off",
+    },
+  };
+
+  it.each([
+    ["newer", "2026-01-02T00:00:00Z"],
+    ["the same", BASE.updated_at],
+    ["older", "2025-12-31T00:00:00Z"],
+    ["unreadable", null],
+  ])(
+    "a reread with %s updated_at takes the state and no editable field, keeping staged edits",
+    async (_label, updatedAt) => {
+      const view = await renderJobs(JOBS);
+      const late = changeSleepMode(view);
+      fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+        target: { value: "5" },
+      });
+
+      await answer(late, { ...ELSEWHERE, updated_at: updatedAt });
+      expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off");
+      expect(stateOf("sleep_topic_bundles")).toBe("state.sleep_off");
+      expect(picker().getAttribute("aria-checked")).toBe("false");
+      expect(inputValue("semanticWeightLabel")).toBe("0.6");
+      expect(inputValue("fetchFactorLabel")).toBe("5");
+
+      expect(await save()).toEqual({ ...STORED_FIELDS, fetch_factor: 5 });
+    },
+  );
+
+  it("a staged switch stays staged whatever the reread's row stores", async () => {
+    const view = await renderJobs(JOBS);
+    const late = changeSleepMode(view);
+    fireEvent.click(picker());
+    expect(saveBar()).not.toBeNull();
+
+    await answer(late, { ...ELSEWHERE, updated_at: "2026-01-02T00:00:00Z" });
+    expect(picker().getAttribute("aria-checked")).toBe("true");
+    expect(saveBar()).not.toBeNull();
+    expect(await save()).toEqual({
+      ...STORED_FIELDS,
+      sleep_lane_picker: true,
+    });
+  });
+
+  // The accepted limitation: the late answer read the row from before the
+  // save, so its state was computed for the switch stored off. The switch
+  // stays as saved; its line follows the answer's state until the next load.
+  it("a reread of the row from before a switch save keeps the saved switch and takes its state", async () => {
     const view = await renderJobs(JOBS);
     const late = changeSleepMode(view);
 
@@ -977,80 +1034,9 @@ describe("a config read that answers late", () => {
     });
     await waitFor(() => expect(stateOf("sleep_lane_picker")).toBe("state.on"));
 
-    // The read the Sleep mode started, of the row before the save, answers
-    // now: its state was computed for the switch stored off.
     await answer(late, JOBS);
     expect(picker().getAttribute("aria-checked")).toBe("true");
-    expect(stateOf("sleep_lane_picker")).toBe("state.on");
-    expect(saveBar()).toBeNull();
-  });
-
-  // Saved in another tab or over MCP since the page read the row: the answer
-  // is a newer row, so its switches come with its state (the state was
-  // computed for them), and the staged edits stay.
-  const ELSEWHERE = {
-    ...JOBS,
-    semantic_weight: 0.8,
-    bm25_weight: 0.2,
-    sleep_lane_picker: true,
-    updated_at: "2026-01-02T00:00:00Z",
-    sleep_jobs_state: {
-      sleep_lane_picker: "on",
-      sleep_lane_questions: "off",
-      sleep_topic_bundles: "off",
-    },
-  };
-
-  it("a reread of a row saved elsewhere since brings its switches with its state, keeping staged edits", async () => {
-    const view = await renderJobs(JOBS);
-    const late = changeSleepMode(view);
-    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
-      target: { value: "5" },
-    });
-
-    await answer(late, ELSEWHERE);
-    expect(picker().getAttribute("aria-checked")).toBe("true");
-    expect(stateOf("sleep_lane_picker")).toBe("state.on");
-    expect(inputValue("semanticWeightLabel")).toBe("0.8");
-    expect(inputValue("fetchFactorLabel")).toBe("5");
-    expect(saveBar()).not.toBeNull();
-
-    expect(await save()).toEqual({
-      ...STORED_FIELDS,
-      semantic_weight: 0.8,
-      bm25_weight: 0.2,
-      fetch_factor: 5,
-    });
-  });
-
-  it("a staged switch the newer row already stores leaves nothing to save", async () => {
-    const view = await renderJobs(JOBS);
-    const late = changeSleepMode(view);
-    fireEvent.click(picker());
-    expect(saveBar()).not.toBeNull();
-
-    await answer(late, ELSEWHERE);
-    expect(picker().getAttribute("aria-checked")).toBe("true");
-    expect(stateOf("sleep_lane_picker")).toBe("state.on");
-    expect(saveBar()).toBeNull();
-  });
-
-  it("an answer without a readable updated_at brings only the state", async () => {
-    const view = await renderJobs(JOBS);
-    const late = changeSleepMode(view);
-
-    await answer(late, {
-      ...ELSEWHERE,
-      sleep_lane_picker: false,
-      updated_at: null,
-      sleep_jobs_state: {
-        sleep_lane_picker: "off",
-        sleep_lane_questions: "off",
-        sleep_topic_bundles: "deployment_off",
-      },
-    });
-    expect(stateOf("sleep_topic_bundles")).toBe("state.deployment_off");
-    expect(inputValue("semanticWeightLabel")).toBe("0.6");
+    expect(stateOf("sleep_lane_picker")).toBe("state.afterSave");
     expect(saveBar()).toBeNull();
   });
 });
