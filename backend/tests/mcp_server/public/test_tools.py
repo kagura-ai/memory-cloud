@@ -624,7 +624,7 @@ async def test_explore_projection_and_hops(session, monkeypatch) -> None:
 
     async def neighbours(db, endpoint, frontier, exclude, limit):
         calls.append((list(frontier), list(exclude), limit))
-        return [a, b] if len(calls) == 1 else [c]
+        return ([a, b], False, []) if len(calls) == 1 else ([c], False, [])
 
     monkeypatch.setattr(tools, "_neighbours", neighbours)
     result = await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "depth": 2})
@@ -653,12 +653,94 @@ async def test_explore_depth_one_does_not_walk_further(session, monkeypatch) -> 
     session.queue.append(
         [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
     )
-    hop = AsyncMock(return_value=[_n(str(i)) for i in range(4)])
+    hop = AsyncMock(return_value=([_n(str(i)) for i in range(3)], True, []))
     monkeypatch.setattr(tools, "_neighbours", hop)
     body = _body(await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "limit": 3}))
     assert hop.await_count == 1
     assert body["exploration"]["returned"] == 3
     assert body["exploration"]["truncated"] is True
+
+
+async def test_explore_marks_a_short_page_truncated_when_more_may_match(
+    session, monkeypatch
+) -> None:
+    """The neighbour read stopped at its bound: a short page still says more may exist."""
+    seed_id = uuid4()
+    session.queue.append(
+        [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
+    )
+    hop = AsyncMock(return_value=([_n("only")], True, []))
+    monkeypatch.setattr(tools, "_neighbours", hop)
+    body = _body(await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "limit": 3}))
+    assert body["exploration"]["returned"] == 1
+    assert body["exploration"]["truncated"] is True
+
+
+async def test_explore_does_not_walk_hop_two_from_a_short_truncated_hop_one(
+    session, monkeypatch
+) -> None:
+    """Hop 1 stopped at the read bound: hop 2 is not walked, the reply says more may exist.
+
+    The bounded reads may not have reached every direct neighbour, so a walk
+    from the served hop-1 rows could list one of them as hop 2, ahead of
+    stronger hop-1 rows the reads never got to.
+    """
+    seed_id = uuid4()
+    session.queue.append(
+        [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
+    )
+    g1 = _n("g1")
+    calls: list[int] = []
+
+    async def neighbours(db, endpoint, frontier, exclude, limit):
+        calls.append(limit)
+        return ([g1], True, []) if len(calls) == 1 else ([_n("hop2")], False, [])
+
+    monkeypatch.setattr(tools, "_neighbours", neighbours)
+    body = _body(
+        await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "depth": 2, "limit": 3})
+    )
+    assert calls == [3]
+    related = body["exploration"]["related"]
+    assert [(r["summary"], r["hop"]) for r in related] == [("g1", 1)]
+    assert body["exploration"]["truncated"] is True
+
+
+async def test_explore_hop_two_skips_the_rows_hop_one_dropped(session, monkeypatch) -> None:
+    """Rows hop 1 read and dropped are not read again by hop 2."""
+    seed_id = uuid4()
+    session.queue.append(
+        [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
+    )
+    a = _n("a")
+    dropped = [uuid4(), uuid4()]
+    calls: list[tuple[list[UUID], list[UUID], int]] = []
+
+    async def neighbours(db, endpoint, frontier, exclude, limit):
+        calls.append((list(frontier), list(exclude), limit))
+        return ([a], False, dropped) if len(calls) == 1 else ([_n("b")], False, [])
+
+    monkeypatch.setattr(tools, "_neighbours", neighbours)
+    body = _body(
+        await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "depth": 2, "limit": 3})
+    )
+    assert calls[1] == ([a.memory_id], [seed_id, a.memory_id, *dropped], 2)
+    assert [(r["summary"], r["hop"]) for r in body["exploration"]["related"]] == [
+        ("a", 1),
+        ("b", 2),
+    ]
+
+
+async def test_explore_without_more_matches_is_not_truncated(session, monkeypatch) -> None:
+    seed_id = uuid4()
+    session.queue.append(
+        [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
+    )
+    hop = AsyncMock(return_value=([_n("only")], False, []))
+    monkeypatch.setattr(tools, "_neighbours", hop)
+    body = _body(await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "limit": 3}))
+    assert body["exploration"]["returned"] == 1
+    assert "truncated" not in body["exploration"]
 
 
 async def test_explore_unknown_seed(session, monkeypatch) -> None:
@@ -1177,7 +1259,7 @@ async def test_explore_does_not_start_from_a_row_outside_the_rule(session, monke
 
 
 async def test_neighbours_skip_rows_outside_the_rule_and_still_fill_the_page() -> None:
-    """A dropped neighbour is excluded and the read repeated, so ``limit + 1`` still tells more."""
+    """A dropped neighbour is excluded and the read repeated, so the page still tells more."""
     good = [
         _row(id=uuid4(), resource_doc_id=f"sku-{i}", summary=f"n{i}", edge_type="related_to")
         for i in range(3)
@@ -1195,8 +1277,10 @@ async def test_neighbours_skip_rows_outside_the_rule_and_still_fill_the_page() -
             return _Result(reads.pop(0))
 
     seed = UUID(int=1)
-    found = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 1)
-    assert [n.memory_id for n in found] == [good[0].id, good[1].id]
+    found, more, skipped = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 1)
+    assert [n.memory_id for n in found] == [good[0].id]
+    assert skipped == [edited.id]
+    assert more is True
     assert len(captured) == 2
     # The repeated read leaves the dropped row out.
     params = captured[1].compile().params
@@ -1219,9 +1303,119 @@ async def test_neighbours_read_once_when_the_last_page_drops_a_row() -> None:
             return _Result([good, edited])
 
     seed = UUID(int=1)
-    found = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 5)
+    found, more, _ = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 5)
     assert [n.memory_id for n in found] == [good.id]
+    assert more is False
     assert len(captured) == 1
+
+
+def _dropped_rows(count: int) -> list[SimpleNamespace]:
+    """Rows ``public_rows`` lets through but ``is_published_document`` drops (an edited key)."""
+    rows = []
+    for _ in range(count):
+        row = _row(id=uuid4(), resource_doc_id="sku-x", summary="e", edge_type="related_to")
+        row.resource_doc_id = "sku-x-edited"
+        row.feed_content = None
+        rows.append(row)
+    return rows
+
+
+class _RankedDb:
+    """A neighbour read over a fixed ranking: skips the excluded ids, honours the window."""
+
+    def __init__(self, ranking: list[SimpleNamespace]) -> None:
+        self.ranking = ranking
+        self.statements: list[Any] = []
+
+    async def execute(self, stmt):
+        self.statements.append(stmt)
+        excluded = {
+            item
+            for value in stmt.compile().params.values()
+            if isinstance(value, (list, tuple))
+            for item in value
+        }
+        rows = [row for row in self.ranking if row.id not in excluded]
+        return _Result(rows[: stmt._limit])
+
+
+def _served_rows(count: int) -> list[SimpleNamespace]:
+    rows = [
+        _row(id=uuid4(), resource_doc_id=f"sku-{i}", summary=f"n{i}", edge_type="related_to")
+        for i in range(count)
+    ]
+    for row in rows:
+        row.feed_content = None
+    return rows
+
+
+async def test_neighbours_reach_a_public_row_below_many_dropped_rows() -> None:
+    """``limit=1``, 20 dropped rows ranked above 5 public ones: the strongest public one, 2 reads."""
+    dropped, good = _dropped_rows(20), _served_rows(5)
+    db = _RankedDb([*dropped, *good])
+    seed = UUID(int=1)
+    found, more, skipped = await tools._neighbours(db, ENDPOINT, [seed], [seed], 1)
+    assert [n.memory_id for n in found] == [good[0].id]
+    assert more is True  # four more public neighbours
+    assert len(db.statements) == 2
+    assert [stmt._limit for stmt in db.statements] == [2, 2 + tools._NEIGHBOUR_DROP_BUDGET]
+    assert set(skipped) == {row.id for row in dropped}
+    for stmt in db.statements:
+        _assert_predicate(stmt)
+
+
+async def test_neighbours_below_many_dropped_rows_end_without_more() -> None:
+    """The second read reaches the end of the ranking: the page is all there is."""
+    dropped, good = _dropped_rows(20), _served_rows(1)
+    db = _RankedDb([*dropped, *good])
+    seed = UUID(int=1)
+    found, more, _ = await tools._neighbours(db, ENDPOINT, [seed], [seed], 1)
+    assert [n.memory_id for n in found] == [good[0].id]
+    assert more is False
+    assert len(db.statements) == 2
+
+
+async def test_neighbours_bound_their_reads_past_the_drop_budget() -> None:
+    """More dropped rows than the budget: two reads, a short page, and more may match.
+
+    Without a bound each full window of dropped rows would be skipped and the
+    read repeated, one round trip per window.
+    """
+    budget = tools._NEIGHBOUR_DROP_BUDGET
+    dropped, good = _dropped_rows(budget + 10), _served_rows(3)
+    db = _RankedDb([*dropped, *good])
+    seed = UUID(int=1)
+    found, more, _ = await tools._neighbours(db, ENDPOINT, [seed], [seed], 3)
+    assert found == []
+    assert more is True
+    assert len(db.statements) == 2
+    assert [stmt._limit for stmt in db.statements] == [4, 4 + budget]
+    for stmt in db.statements:
+        _assert_predicate(stmt)
+
+
+async def test_neighbours_fill_the_page_past_a_few_dropped_rows() -> None:
+    """A dropped row or two in the first window: the next, larger read fills the page."""
+    good = [
+        _row(id=uuid4(), resource_doc_id=f"sku-{i}", summary=f"n{i}", edge_type="related_to")
+        for i in range(4)
+    ]
+    for row in good:
+        row.feed_content = None
+    dropped = _dropped_rows(3)
+    reads = [[good[0], *dropped], good]
+    captured: list[Any] = []
+
+    class _Db:
+        async def execute(self, stmt):
+            captured.append(stmt)
+            return _Result(reads.pop(0))
+
+    seed = UUID(int=1)
+    found, more, _ = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 3)
+    assert [n.memory_id for n in found] == [g.id for g in good[:3]]
+    assert more is True
+    assert len(captured) == 2
 
 
 # ----------------------------------------------------------------------------
