@@ -60,7 +60,12 @@ const onUse = vi.fn();
 const onNavigate = vi.fn();
 function renderCard(
   value: DailyLimitResets | null,
-  opts: { atMemoryLimit?: boolean; canManage?: boolean; busy?: boolean } = {},
+  opts: {
+    atMemoryLimit?: boolean;
+    canManage?: boolean;
+    busy?: boolean;
+    canOpenUsage?: boolean;
+  } = {},
 ) {
   return render(
     <DailyLimitResetSidebarCard
@@ -69,6 +74,7 @@ function renderCard(
       canManage={opts.canManage ?? true}
       busy={opts.busy ?? false}
       onUse={onUse}
+      canOpenUsage={opts.canOpenUsage ?? true}
       onNavigate={onNavigate}
     />,
   );
@@ -180,10 +186,55 @@ describe("DailyLimitResetSidebarCard", () => {
       pathname = "/workspace/dashboard";
       renderCard(resets());
       const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+      const onHash = vi.fn();
+      window.addEventListener("hashchange", onHash);
+      const before = window.history.length;
       usageLink()!.dispatchEvent(event);
+      window.removeEventListener("hashchange", onHash);
       expect(event.defaultPrevented).toBe(true);
-      expect(window.location.hash).toBe("#dashboard-usage");
+      expect(window.location.pathname + window.location.hash).toBe(
+        USAGE_TAB_HREF,
+      );
+      // The entry is replaced, as the page's own tab switch does.
+      expect(window.history.length).toBe(before);
+      expect(onHash).toHaveBeenCalledTimes(1);
       expect(onNavigate).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["metaKey", { metaKey: true }],
+      ["ctrlKey", { ctrlKey: true }],
+      ["shiftKey", { shiftKey: true }],
+      ["middle button", { button: 1 }],
+    ] as const)(
+      "a %s click is left to the browser (new tab), the sidebar stays",
+      (_name, init) => {
+        pathname = "/workspace/dashboard";
+        renderCard(resets());
+        const event = new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          ...init,
+        });
+        // Keep jsdom from following the link; only the card's handling counts.
+        usageLink()!.addEventListener("click", (e) => e.preventDefault());
+        usageLink()!.dispatchEvent(event);
+        expect(onNavigate).not.toHaveBeenCalled();
+        expect(window.location.hash).toBe("");
+      },
+    );
+
+    it("a viewer, who cannot open the dashboard, gets the title as text", () => {
+      renderCard(resets(), { canOpenUsage: false, canManage: false });
+      expect(usageLink()).toBeNull();
+      expect(screen.getByRole("heading", { name: "title" })).toBeTruthy();
+    });
+
+    it("the Use button sits above the card's link, also while disabled", () => {
+      renderCard(resets({ can_use: true }), { busy: true });
+      const wrapper = useButton()!.parentElement!;
+      expect(wrapper.className).toMatch(/\brelative\b/);
+      expect(wrapper.className).toMatch(/\bz-10\b/);
     });
 
     it("the Use button keeps its own action", () => {

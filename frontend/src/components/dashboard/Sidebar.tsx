@@ -654,6 +654,10 @@ export function Sidebar() {
         canManage={dailyResetAction.canManage}
         busy={dailyResetAction.busy}
         onUse={openDailyResetDialog}
+        canOpenUsage={hasWorkspaceRole(
+          currentWorkspaceRole,
+          WorkspaceRole.Member,
+        )}
         onNavigate={() => setIsOpen(false)}
       />
 
