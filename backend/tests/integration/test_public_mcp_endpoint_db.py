@@ -41,7 +41,7 @@ from config.settings import get_settings
 from models.auth import Context, User, Workspace, WorkspaceMember
 from models.llm_call_log import LLMCallLog
 from models.memory import Memory, NeuralMemoryEdge
-from models.resource import Resource
+from models.resource import Resource, ResourceSchema
 from services.llm_call_log_writer import LLMCallLogWriter
 from services.resource_indexer import resource_point_id
 from services.search_service import SearchService
@@ -134,10 +134,22 @@ async def world(async_engine) -> AsyncIterator[World]:
                 WorkspaceMember(
                     workspace_id=foreign.id, user_id=outsider, role=WorkspaceRole.OWNER
                 ),
-                Resource(workspace_id=main.id, resource_id=w.slug["cat"], created_by=owner),
+                cat_resource := Resource(
+                    id=uuid4(), workspace_id=main.id, resource_id=w.slug["cat"], created_by=owner
+                ),
                 Resource(workspace_id=main.id, resource_id=w.slug["second"], created_by=owner),
                 Resource(workspace_id=foreign.id, resource_id=w.slug["other"], created_by=outsider),
             ]
+        )
+        await s.flush()
+        # ``reference`` serves a document's public fields under the latest schema.
+        s.add(
+            ResourceSchema(
+                resource_pk=cat_resource.id,
+                resource_id=w.slug["cat"],
+                schema_version=1,
+                field_definitions=[{"name": "description", "classification": "public"}],
+            )
         )
 
         def ctx(ws: UUID, name: str, *, public: bool, slug: str | None, by: str) -> Context:
@@ -173,7 +185,7 @@ async def world(async_engine) -> AsyncIterator[World]:
                 doc="sku-1",
                 tags=["shoes", "red"],
                 source_uri="https://shop.example.test/p/1",
-                content="R" * 30_000,
+                content=json.dumps({"description": "R" * 30_000}),
             ),
             "p2": _memory(
                 main.id, pub, owner, "Blue running shoe", slug=cat, doc="sku-2", tags=["shoes"]
@@ -523,7 +535,7 @@ async def test_public_data_only_through_every_tool(harness: Harness) -> None:
     )
     assert not is_error and body["memory"]["content_offset"] == nxt
     body, is_error = await harness.call(
-        pid, session, "reference", memory_id=str(w.mem["p1"]), content_offset=30_001
+        pid, session, "reference", memory_id=str(w.mem["p1"]), content_offset=40_000
     )
     assert is_error and body["error"] == "invalid_argument"
     body, is_error = await harness.call(
