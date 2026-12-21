@@ -2879,7 +2879,8 @@
       "charsHelp": "500 to 20,000 characters of memory text. Leave empty for no limit.",
       "charsPlaceholder": "No limit",
       "charsInvalid": "Enter a whole number from 500 to 20,000, or leave it empty.",
-      "capsInvalid": "Cannot save: the lane rows must be 1 to 20 and the characters 500 to 20,000."
+      "capsInvalid": "Cannot save: the lane rows must be 1 to 20 and the characters 500 to 20,000.",
+      "capsOwnerOnly": "Only the context owner or a workspace owner/admin can change these limits."
     },
     "fusion": {
       "label": "Fusion",
@@ -6335,6 +6336,7 @@
     "title": "Sleep jobs",
     "description": "Optional jobs Sleep runs for this context. All are off by default, and they may change or be removed in a later release.",
     "experimentalBadge": "Experimental",
+    "ownerOnly": "Only the context owner or a workspace owner/admin can turn these jobs on or off.",
     "unsavedBadge": "Unsaved",
     "unsaved": {
       "picker": "Sleep selects lane memories",

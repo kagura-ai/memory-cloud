@@ -29,6 +29,7 @@ from services.operation_history_writer import record_operation
 from services.permission_service import (
     PermissionService,
     check_content_chunks_change,
+    check_lane_settings_change,
     check_user_facts_lane_change,
     gate_content_chunks_change,
     gate_lane_settings_change,
@@ -81,12 +82,21 @@ async def build_search_config_response(
     the PUT checks all of it again. #3076 adds
     ``user_fact_mark_state`` (whether the deployment runs the user-fact mark
     for the context's workspace; null when the plan read failed).
+    #3245 adds ``lane_settings_can_change``: the PUT's own check of the
+    lane caps and the Sleep job switches (``check_lane_settings_change``),
+    asked as for a job switch, the stricter of the two rules: true only
+    where a PUT changing any of the five would be accepted.
     """
     try:
         await check_content_chunks_change(perm_service, user_id, context_id)
         owner = True
     except AuthorizationError:
         owner = False
+    try:
+        await check_lane_settings_change(perm_service, user_id, context_id, job_switch=True)
+        lane_settings_can_change = True
+    except AuthorizationError:
+        lane_settings_can_change = False
     stored = config.content_chunks_enabled is True
     try:
         # A savepoint: the PUT has already committed, and a failed count must
@@ -130,6 +140,8 @@ async def build_search_config_response(
             "content_chunks_limit": chunks.limit,
             "content_chunks_in_use": chunks.in_use or 0,
             "content_chunks_disabled_reason": reason,
+            # #3245: whether the PUT takes a change of the lane settings.
+            "lane_settings_can_change": lane_settings_can_change,
             # #3076: in a savepoint; a failed plan read answers null.
             # #3095: the context's own setting comes after availability.
             "user_fact_mark_state": await reported_mark_state(
