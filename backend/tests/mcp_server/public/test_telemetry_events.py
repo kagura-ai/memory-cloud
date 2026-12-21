@@ -374,7 +374,7 @@ async def test_real_handlers_expose_the_returned_rows_doc_ids(fake_db, monkeypat
     fake_db.queue.append([seed])
 
     async def neighbours(db, ep, frontier, exclude, limit):
-        return [tools._Neighbour(uuid4(), "rel-doc", "r", "co_activation")]
+        return [tools._Neighbour(uuid4(), "rel-doc", "r", "co_activation")], False
 
     monkeypatch.setattr(tools, "_neighbours", neighbours)
     explore = await tools.public_explore(endpoint, {"memory_id": str(seed.id)})

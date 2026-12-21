@@ -450,6 +450,14 @@ async def public_reference(endpoint: ServingEndpoint, args: dict[str, Any]) -> P
     )
 
 
+# Reads per ``_neighbours`` call. A read whose window held rows that
+# ``is_published_document`` drops is repeated without them in a window twice
+# as large, at most this many times in all; rows the SQL predicate lets
+# through but the Python rule drops therefore cost a fixed number of round
+# trips, however many of them rank ahead of the served rows.
+_NEIGHBOUR_READS = 3
+
+
 @dataclass(frozen=True)
 class _Neighbour:
     memory_id: UUID
@@ -466,17 +474,23 @@ async def _neighbours(
     frontier: list[UUID],
     exclude: list[UUID],
     limit: int,
-) -> list[_Neighbour]:
+) -> tuple[list[_Neighbour], bool]:
     """Public neighbours of ``frontier``, one row per neighbour, strongest first.
 
     Edges are those of the endpoint's workspace and context; the neighbour row
     must pass ``public_rows`` and ``is_published_document``. A neighbour
     reached by several edges (one per member who touched the pair, or several
     edge types) is one row: its strongest edge orders it and names its
-    ``edge_type``. Up to ``limit + 1`` rows, so the caller can tell whether
-    more matched. When a full read (``limit + 1`` rows) held a row that
-    ``is_published_document`` drops, the read is repeated without it, so the
-    page and the "more matched" answer count served rows only.
+    ``edge_type``.
+
+    Returns up to ``limit`` served rows and whether more may match. The first
+    read asks for ``limit + 1`` rows. When a full read held rows that
+    ``is_published_document`` drops and too few served rows remain, the read
+    is repeated without the dropped rows in a window twice as large, at most
+    ``_NEIGHBOUR_READS`` reads in all. "More" is true when more than ``limit``
+    served rows were read, or when the last allowed read was still full: the
+    page may then be short, and the caller is told more may exist. A read
+    shorter than its window ends the ranking, and "more" is false.
     """
     e = NeuralMemoryEdge
     in_scope = (e.workspace_id == endpoint.workspace_id, e.context_id == endpoint.context_id)
@@ -488,7 +502,10 @@ async def _neighbours(
     ).where(*in_scope, e.dst_id.in_(frontier))
     pairs = union_all(outgoing, incoming).subquery()
     skipped: list[UUID] = []
-    while True:
+    window = limit + 1
+    served: list[Any] = []
+    more = False
+    for attempt in range(_NEIGHBOUR_READS):
         ranked = (
             select(
                 pairs.c.nid,
@@ -512,24 +529,29 @@ async def _neighbours(
             .join(ranked, ranked.c.nid == Memory.id)
             .where(ranked.c.rn == 1, public_rows(endpoint))
             .order_by(ranked.c.weight.desc(), Memory.id)
-            .limit(limit + 1)
+            .limit(window)
         )
         read = (await db.execute(stmt)).all()
-        dropped = [row.id for row in read if not is_published_document(row)]
-        if not dropped or len(read) <= limit:
+        served = [row for row in read if is_published_document(row)]
+        if len(served) > limit:
+            more = True
             break
-        skipped.extend(dropped)
+        if len(read) < window:
+            more = False  # the ranking ended inside this window
+            break
+        # A full window that served ``limit`` rows or fewer: it dropped rows.
+        more = attempt == _NEIGHBOUR_READS - 1
+        skipped.extend(row.id for row in read if not is_published_document(row))
+        window *= 2
     neighbours = []
-    for row in read:
-        if not is_published_document(row):
-            continue
+    for row in served[:limit]:
         view = _explore_view(row.feed_content, row.summary)
         neighbours.append(
             _Neighbour(
                 row.id, row.resource_doc_id, view["summary"], str(row.edge_type), view.get("type")
             )
         )
-    return neighbours
+    return neighbours, more
 
 
 async def public_explore(endpoint: ServingEndpoint, args: dict[str, Any]) -> PublicToolResult:
@@ -556,16 +578,14 @@ async def public_explore(endpoint: ServingEndpoint, args: dict[str, Any]) -> Pub
         if seed is None or not is_published_document(seed):
             return PublicToolResult(_not_found(memory_id), "invalid_request", result_count=0)
         related: list[tuple[_Neighbour, int]] = []
-        hop1 = await _neighbours(db, endpoint, [seed.id], [seed.id], limit)
-        truncated = len(hop1) > limit
-        hop1 = hop1[:limit]
+        hop1, truncated = await _neighbours(db, endpoint, [seed.id], [seed.id], limit)
         related.extend((n, 1) for n in hop1)
         remaining = limit - len(hop1)
         if depth >= 2 and hop1 and remaining > 0:
             frontier = [n.memory_id for n in hop1]
-            hop2 = await _neighbours(db, endpoint, frontier, [seed.id, *frontier], remaining)
-            truncated = truncated or len(hop2) > remaining
-            related.extend((n, 2) for n in hop2[:remaining])
+            hop2, more = await _neighbours(db, endpoint, frontier, [seed.id, *frontier], remaining)
+            truncated = truncated or more
+            related.extend((n, 2) for n in hop2)
 
     exploration: dict[str, Any] = {
         "seed": {
