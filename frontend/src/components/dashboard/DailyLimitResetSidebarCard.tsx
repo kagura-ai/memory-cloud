@@ -94,12 +94,13 @@ function ResetCard({
     }
     onNavigate?.();
     // Already on the dashboard: Next's same-page navigation does not fire
-    // `hashchange`, which is what the page selects its tab from. Replace the
-    // entry as the page's own tab switch does (no history entry outside the
-    // router), then tell the page.
+    // `hashchange`, which is what the page selects its tab from. Change only
+    // the hash, exactly as the page's own tab switch does: a null state lets
+    // the router record the new address, the path and query (`?context=`)
+    // stay, and no history entry is added. Then tell the page.
     if (pathname === DASHBOARD_PATH) {
       event.preventDefault();
-      window.history.replaceState(window.history.state, "", USAGE_TAB_HREF);
+      window.history.replaceState(null, "", "#" + USAGE_TAB_HASH);
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     }
   };

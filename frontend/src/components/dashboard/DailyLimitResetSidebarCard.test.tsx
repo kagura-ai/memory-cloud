@@ -184,6 +184,7 @@ describe("DailyLimitResetSidebarCard", () => {
 
     it("on the dashboard: switches the tab through the hash, no navigation", () => {
       pathname = "/workspace/dashboard";
+      window.history.replaceState(null, "", "/workspace/dashboard?context=c-1");
       renderCard(resets());
       const event = new MouseEvent("click", { bubbles: true, cancelable: true });
       const onHash = vi.fn();
@@ -192,9 +193,10 @@ describe("DailyLimitResetSidebarCard", () => {
       usageLink()!.dispatchEvent(event);
       window.removeEventListener("hashchange", onHash);
       expect(event.defaultPrevented).toBe(true);
-      expect(window.location.pathname + window.location.hash).toBe(
-        USAGE_TAB_HREF,
-      );
+      // Only the hash changes: the path and the selected context stay.
+      expect(
+        window.location.pathname + window.location.search + window.location.hash,
+      ).toBe("/workspace/dashboard?context=c-1#dashboard-usage");
       // The entry is replaced, as the page's own tab switch does.
       expect(window.history.length).toBe(before);
       expect(onHash).toHaveBeenCalledTimes(1);
