@@ -871,12 +871,14 @@ describe("a config read that answers late", () => {
 
     // The switch reads the stored values first: changed elsewhere since.
     const NOW = { ...CHUNKS, semantic_weight: 0.8, bm25_weight: 0.2 };
-    mockGetConfig.mockResolvedValueOnce(NOW);
-    mockUpdateConfig.mockResolvedValue({
+    const TOGGLED = {
       ...NOW,
       content_chunks_enabled: true,
       content_chunks_effective: true,
-    });
+    };
+    mockGetConfig.mockResolvedValueOnce(NOW);
+    mockGetConfig.mockResolvedValue(TOGGLED);
+    mockUpdateConfig.mockResolvedValue(TOGGLED);
     const chunkSwitch = () =>
       screen.getByRole("switch", { name: "contentChunks.toggleLabel" });
     fireEvent.click(chunkSwitch());
@@ -917,11 +919,13 @@ describe("a config read that answers late", () => {
 
     // The reread starts now and reads the row from before the write.
     const late = changeSleepMode(view);
-    await answer(put, {
+    const TOGGLED = {
       ...CHUNKS,
       content_chunks_enabled: true,
       content_chunks_effective: true,
-    });
+    };
+    mockGetConfig.mockResolvedValue(TOGGLED);
+    await answer(put, TOGGLED);
     await waitFor(() =>
       expect(screen.getByText("contentChunks.activeBadge")).toBeTruthy(),
     );
@@ -1199,5 +1203,132 @@ describe("a config read that answers late", () => {
     await answer(first, { ...PICKER_ASLEEP, fetch_factor: 9 });
     expect(stateOf("sleep_lane_picker")).toBe("state.on");
     expect(inputValue("fetchFactorLabel")).toBe("3");
+  });
+
+  // ── a dropped reread is owed: read again once nothing else is in flight ──
+
+  const ASLEEP_STATE = {
+    sleep_lane_picker: "sleep_off",
+    sleep_lane_questions: "sleep_off",
+    sleep_topic_bundles: "sleep_off",
+  };
+
+  function deferredFailure() {
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<never>((_, r) => {
+      reject = r;
+    });
+    return { promise, reject };
+  }
+
+  it("reads again after a refused save that dropped the reread", async () => {
+    const view = await renderJobs(PICKER_RUNS);
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    const late = changeSleepMode(view);
+    const put = deferredFailure();
+    mockUpdateConfig.mockImplementationOnce(() => put.promise);
+    fireEvent.click(await screen.findByRole("button", { name: "saveChanges" }));
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+
+    // The reread answers while the save is in flight: dropped, nothing read.
+    const NOW = { ...PICKER_RUNS, sleep_jobs_state: ASLEEP_STATE };
+    mockGetConfig.mockResolvedValue(NOW);
+    await answer(late, NOW);
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+    expect(mockGetConfig).toHaveBeenCalledTimes(2);
+
+    // The save is refused (403): it read nothing, so the reread is retried.
+    await act(async () => {
+      put.reject(new Error("forbidden"));
+      await put.promise.catch(() => undefined);
+    });
+    await waitFor(() =>
+      expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off"),
+    );
+    expect(mockGetConfig).toHaveBeenCalledTimes(3);
+    expect(inputValue("fetchFactorLabel")).toBe("5");
+  });
+
+  it("reads again after a switch save whose answer predates the Sleep mode", async () => {
+    const view = await renderJobs(CHUNKS);
+    const put = deferred<Record<string, unknown>>();
+    mockGetConfig.mockResolvedValueOnce(CHUNKS);
+    mockUpdateConfig.mockImplementationOnce(() => put.promise);
+    const chunkSwitch = () =>
+      screen.getByRole("switch", { name: "contentChunks.toggleLabel" });
+    fireEvent.click(chunkSwitch());
+    fireEvent.click(screen.getByText("contentChunks.confirmEnable"));
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+
+    const late = changeSleepMode(view);
+    const TOGGLED = {
+      ...CHUNKS,
+      content_chunks_enabled: true,
+      content_chunks_effective: true,
+    };
+    // The write answers with the state from before the Sleep mode change.
+    await answer(put, TOGGLED);
+    const NOW = { ...TOGGLED, sleep_jobs_state: ASLEEP_STATE };
+    mockGetConfig.mockResolvedValue(NOW);
+    await answer(late, NOW);
+
+    await waitFor(() =>
+      expect(stateOf("sleep_topic_bundles")).toBe("state.sleep_off"),
+    );
+    expect(mockGetConfig).toHaveBeenCalledTimes(4);
+    expect(chunkSwitch().getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("reads again after a Discard whose read failed", async () => {
+    const view = await renderJobs(PICKER_RUNS);
+    const late = changeSleepMode(view);
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    mockGetConfig.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(screen.getByRole("button", { name: "discardChanges" }));
+    await waitFor(() => expect(mockGetConfig).toHaveBeenCalledTimes(3));
+
+    const NOW = { ...PICKER_RUNS, sleep_jobs_state: ASLEEP_STATE };
+    mockGetConfig.mockResolvedValue(NOW);
+    await answer(late, NOW);
+    await waitFor(() =>
+      expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off"),
+    );
+    expect(mockGetConfig).toHaveBeenCalledTimes(4);
+  });
+
+  it("retries an owed reread once, and a failing reread does not retry itself", async () => {
+    const view = await renderJobs(PICKER_RUNS);
+    const late = changeSleepMode(view);
+    mockGetConfig.mockRejectedValue(new Error("offline"));
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "discardChanges" }));
+    await waitFor(() => expect(mockGetConfig).toHaveBeenCalledTimes(3));
+
+    await answer(late, { ...PICKER_RUNS, sleep_jobs_state: ASLEEP_STATE });
+    await waitFor(() => expect(mockGetConfig).toHaveBeenCalledTimes(4));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(mockGetConfig).toHaveBeenCalledTimes(4);
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+
+    // A reread that fails on its own is not retried either.
+    view.rerender(
+      <SearchSettingsSection
+        contextId="ctx-1"
+        {...access}
+        sleepMode="edges_only"
+      />,
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(mockGetConfig).toHaveBeenCalledTimes(5);
   });
 });

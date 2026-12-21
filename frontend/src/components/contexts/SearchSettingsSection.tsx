@@ -184,6 +184,26 @@ interface SearchSettingsSectionProps {
   isPublic?: boolean;
 }
 
+/** #3245: the page's visit to one context, and its config reads and writes. */
+interface ConfigVisit {
+  contextId: string;
+  value: number;
+  inFlight: number;
+  rereadOwed: boolean;
+}
+
+/**
+ * #3245: ends a config read or write of `visit`; true when an owed reread is
+ * to start now (the last one of the visit the page still shows ended).
+ */
+function endConfigOp(visit: ConfigVisit, current: ConfigVisit): boolean {
+  visit.inFlight--;
+  if (visit !== current || visit.inFlight > 0 || !visit.rereadOwed)
+    return false;
+  visit.rereadOwed = false;
+  return true;
+}
+
 export function SearchSettingsSection({
   contextId,
   storeTurnsEnabled = false,
@@ -309,14 +329,72 @@ export function SearchSettingsSection({
     }
   }, []);
 
-  // #3245: bumped when a write or a full read of the config starts (and
-  // again where `saveToggle` applies its answer); a reread that started
-  // before it drops its answer (see `rereadConfig`).
+  // #3245: read the config again for the Sleep jobs' state, which the server
+  // computes from outside this form (the context's Sleep mode and privacy).
+  // The answer is taken whole as the stored config (one row: switches, state
+  // and weights agree), keeping the staged edits, unless since this reread
+  // started the page moved to another context (a visit replaced on every
+  // move tells A, B, A apart), a newer reread started, or a save, a switch,
+  // a Discard or a load started (`configInvalidations`; a switch bumps it
+  // again when its write answers). Then it is dropped: a row read before a
+  // save would put the pre-save values back.
+  //
+  // A reread dropped for a newer reread that has not been applied, or for a
+  // read or write that started, is owed: when the last config read or write
+  // of the visit ends (whichever way), one fresh reread starts, since the
+  // operation that dropped it may have failed or read an older state. A
+  // reread that fails owes nothing.
+  const contextGeneration = useRef<ConfigVisit>({
+    contextId,
+    value: 0,
+    inFlight: 0,
+    rereadOwed: false,
+  });
+  useEffect(() => {
+    if (contextGeneration.current.contextId === contextId) return;
+    contextGeneration.current = {
+      contextId,
+      value: contextGeneration.current.value + 1,
+      inFlight: 0,
+      rereadOwed: false,
+    };
+  }, [contextId]);
   const configInvalidations = useRef(0);
+  const rereadsStarted = useRef(0);
+  const rereadApplied = useRef(0);
+  const rereadConfig = useCallback(async (): Promise<void> => {
+    if (!contextId) return;
+    // An owed reread runs as the next pass.
+    for (;;) {
+      const generation = contextGeneration.current;
+      // A callback from before the page moved (or the move not yet recorded).
+      if (generation.contextId !== contextId) return;
+      const started = ++rereadsStarted.current;
+      const invalidations = configInvalidations.current;
+      generation.inFlight++;
+      // Silent on failure: the card keeps the state it showed.
+      const data = await getContextSearchConfig(contextId).catch(() => null);
+      if (data && contextGeneration.current.value === generation.value) {
+        if (
+          rereadsStarted.current === started &&
+          configInvalidations.current === invalidations
+        ) {
+          rereadApplied.current = started;
+          generation.rereadOwed = false;
+          setConfig(data);
+        } else if (rereadApplied.current !== rereadsStarted.current) {
+          generation.rereadOwed = true;
+        }
+      }
+      if (!endConfigOp(generation, contextGeneration.current)) return;
+    }
+  }, [contextId]);
 
   const loadConfig = useCallback(async () => {
     if (!contextId) return;
     configInvalidations.current++;
+    const visit = contextGeneration.current;
+    visit.inFlight++;
 
     try {
       setLoading(true);
@@ -334,59 +412,25 @@ export function SearchSettingsSection({
       });
     } finally {
       setLoading(false);
+      if (endConfigOp(visit, contextGeneration.current)) void rereadConfig();
     }
-  }, [contextId, t, tCommon, toast]);
+  }, [contextId, t, tCommon, toast, rereadConfig]);
 
   const refreshConfig = useCallback(async () => {
     if (!contextId) return;
     configInvalidations.current++;
+    const visit = contextGeneration.current;
+    visit.inFlight++;
     try {
       const data = await getContextSearchConfig(contextId);
       setConfig(data);
       setEditedConfig({});
     } catch {
       // Silent refresh
+    } finally {
+      if (endConfigOp(visit, contextGeneration.current)) void rereadConfig();
     }
-  }, [contextId]);
-
-  // #3245: read the config again for the Sleep jobs' state, which the server
-  // computes from outside this form (the context's Sleep mode and privacy).
-  // The answer is taken whole as the stored config (one row: switches, state
-  // and weights agree), keeping the staged edits, unless since this reread
-  // started the page moved to another context (a generation bumped on every
-  // move tells A, B, A apart), a newer reread started, or a save, a switch,
-  // a Discard or a load started (`configInvalidations`). Then it is dropped:
-  // a row read before a save would put the pre-save values back.
-  const contextGeneration = useRef({ contextId, value: 0 });
-  useEffect(() => {
-    if (contextGeneration.current.contextId === contextId) return;
-    contextGeneration.current = {
-      contextId,
-      value: contextGeneration.current.value + 1,
-    };
-  }, [contextId]);
-  const rereadsStarted = useRef(0);
-  const rereadConfig = useCallback(async (): Promise<void> => {
-    if (!contextId) return;
-    const generation = contextGeneration.current;
-    // A callback from before the page moved (or the move not yet recorded).
-    if (generation.contextId !== contextId) return;
-    const reread = ++rereadsStarted.current;
-    const invalidations = configInvalidations.current;
-    let data: ContextSearchConfig;
-    try {
-      data = await getContextSearchConfig(contextId);
-    } catch {
-      return; // Silent: the card keeps the state it showed.
-    }
-    if (
-      contextGeneration.current.value !== generation.value ||
-      rereadsStarted.current !== reread ||
-      configInvalidations.current !== invalidations
-    )
-      return;
-    setConfig(data);
-  }, [contextId]);
+  }, [contextId, rereadConfig]);
 
   useEffect(() => {
     Promise.all([loadConfig(), loadTelemetry()]);
@@ -477,6 +521,8 @@ export function SearchSettingsSection({
   const handleSave = useCallback(async () => {
     if (!contextId || !config || !isDirty || capsInvalid) return;
     configInvalidations.current++;
+    const visit = contextGeneration.current;
+    visit.inFlight++;
 
     try {
       setSaving(true);
@@ -567,6 +613,7 @@ export function SearchSettingsSection({
       });
     } finally {
       setSaving(false);
+      if (endConfigOp(visit, contextGeneration.current)) void rereadConfig();
     }
   }, [
     contextId,
@@ -578,6 +625,7 @@ export function SearchSettingsSection({
     tCommon,
     toast,
     refreshConfig,
+    rereadConfig,
   ]);
 
   /**
@@ -592,6 +640,8 @@ export function SearchSettingsSection({
   const saveToggle = async (field: ToggleField, value: boolean) => {
     if (!contextId || !config) return;
     configInvalidations.current++;
+    const visit = contextGeneration.current;
+    visit.inFlight++;
     setPendingToggle({ field, value });
     try {
       // Read the stored values right before writing them back, so a change
@@ -632,6 +682,7 @@ export function SearchSettingsSection({
       }
     } finally {
       setPendingToggle(null);
+      if (endConfigOp(visit, contextGeneration.current)) void rereadConfig();
     }
   };
 
