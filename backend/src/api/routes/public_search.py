@@ -8,7 +8,7 @@ Provides search endpoints for public contexts with schema-aware responses.
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -16,6 +16,7 @@ from pydantic import (
     BaseModel,
     Field,
     SerializerFunctionWrapHandler,
+    StringConstraints,
     model_serializer,
     model_validator,
 )
@@ -31,14 +32,17 @@ from auth.dependencies import get_api_key
 from config.plan_tiers import get_plan_tier
 from db.base import get_db
 from db.redis import WindowSlot, incrby_counter, return_window_slot, take_window_slot
+from db.vector_store import get_active_store
 from mcp_server.public.publication import ServingEndpoint
 from mcp_server.public.scope import public_rows
 from models.auth import Context, Workspace
 from models.memory import Memory
 from models.public_mcp import PublicMcpEndpoint
+from models.resource import ResourceSchema
 from models.schemas import RecallHybridWeights
 from services.capacity_lock import ensure_not_capacity_locked
 from services.plan_suspension import ensure_public_serving_allowed
+from services.public_search_filters import SearchFilterRefusedError, resolve_public_filters
 from services.public_search_usage import (
     NULL_RECORD,
     SearchRecord,
@@ -70,6 +74,12 @@ from utils.exceptions import (
 from utils.hybrid_weights import validate_hybrid_weights
 from utils.logger import get_logger
 from utils.query_log import query_log_fields
+from utils.resource_field_filter import (
+    MAX_FILTER_FIELDS,
+    MAX_FILTER_VALUE_LENGTH,
+    MAX_FILTER_VALUES,
+    RESOURCE_FIELDS_FILTER_KEY,
+)
 from utils.usage_logger import log_usage
 
 logger = get_logger(__name__)
@@ -80,6 +90,18 @@ router = APIRouter(prefix="/public", tags=["public-search"])
 # ============================================================================
 # Pydantic Models
 # ============================================================================
+
+
+# #3261: one value of a field filter (exact, case-sensitive), and a field's
+# value: one string or a list of them (OR). Strict: a number or a boolean is
+# refused, not turned into a string.
+FilterValue = Annotated[
+    str, StringConstraints(strict=True, min_length=1, max_length=MAX_FILTER_VALUE_LENGTH)
+]
+FilterValues = (
+    FilterValue | Annotated[list[FilterValue], Field(min_length=1, max_length=MAX_FILTER_VALUES)]
+)
+FilterField = Annotated[str, StringConstraints(min_length=1, max_length=100)]
 
 
 class PublicSearchRequest(BaseModel):
@@ -117,6 +139,24 @@ class PublicSearchRequest(BaseModel):
         strict=True,
         allow_inf_nan=False,
         description="Keyword (BM25) weight for this search only; see semantic_weight.",
+    )
+    # #3261: resource rows by fields the context's schema makes filterable.
+    filters: (
+        Annotated[dict[FilterField, FilterValues], Field(max_length=MAX_FILTER_FIELDS)] | None
+    ) = Field(
+        default=None,
+        description=(
+            "Only rows whose field has one of the given values: "
+            '{"<field>": "<value>" | ["<value>", ...]}. Values of one field '
+            "are OR, fields are AND; matching is exact and case-sensitive. "
+            f"At most {MAX_FILTER_FIELDS} fields, {MAX_FILTER_VALUES} values per "
+            f"field, {MAX_FILTER_VALUE_LENGTH} characters per value. A field "
+            "qualifies when the context's resource schema declares it public, "
+            "of type text and hinted facet (or it is record_type of a "
+            "registered feed schema); any other field is refused with 422 "
+            "VAL-001 (details.reason filter_field_not_filterable). Null or "
+            "{} means no filter."
+        ),
     )
 
     @model_validator(mode="after")
@@ -609,6 +649,13 @@ async def _filter_results(
     return kept, doc_ids, len(results) - len(filtered)
 
 
+async def _load_schema(db: AsyncSession, context: Context) -> ResourceSchema | None:
+    """The latest schema of the context's resource, or ``None`` without one."""
+    if context.resource_id is None:
+        return None
+    return await get_latest_schema(db, context.workspace_id, context.resource_id)
+
+
 # ============================================================================
 # Public Search Endpoint
 # ============================================================================
@@ -675,8 +722,16 @@ async def public_search(
         Body:
         {
             "query": "商品名 価格",
-            "limit": 10
+            "limit": 10,
+            "filters": {"record_type": ["product", "faq"]}   (optional, #3261)
         }
+
+    Field filters (#3261): ``filters`` keeps resource rows whose field has one
+    of the given values (exact, case-sensitive; values OR, fields AND) in every
+    search mode. Only fields the context's latest resource schema declares
+    public, of type ``text`` and hinted ``facet`` qualify, plus ``record_type``
+    of a registered feed schema. A filtered search is one request against the
+    same rate limit; absent, ``null`` or ``{}`` is an unfiltered search.
 
     Response:
         {
@@ -702,6 +757,13 @@ async def public_search(
         - 403: Context is not public, OR API key is not public-bound, OR
                API key is bound to a different context (CWE-639 IDOR)
         - 404: Context not found
+        - 422: ``VAL-001`` — a malformed body (``details.errors``), or a
+               ``filters`` field the context cannot filter on
+               (``details.reason`` ``filter_field_not_filterable``, with
+               ``details.field`` and ``details.filterable_fields``), or
+               filters on a server whose vector store is not Qdrant
+               (``filters_not_supported``) (#3261). Checked after the rate
+               bucket and before the usage budget charge.
         - 429: ``RATE-001`` with ``details.reason`` (#3035):
                ``anonymous_limit`` (the context's shared bucket),
                ``pre_auth_limit`` (requests with ``Authorization`` per
@@ -747,6 +809,8 @@ async def public_search(
         limit=request.limit,
         has_bound_key=bound_key is not None,
         bound_key_id=bound_key.id if bound_key else None,
+        # #3261: how many fields a filter names; never the names or values.
+        **({"filter_fields": len(request.filters)} if request.filters else {}),
     )
 
     # 2. Get context and verify it's public. A soft-deleted context reads as
@@ -858,6 +922,27 @@ async def public_search(
             # #2918: a slot-suspended workspace serves no public read (redacted).
             await ensure_slot_active(db, workspace, user_id=None, outsider=True)
 
+        # #3261: a field filter is checked against the context's schema before
+        # the search (an error inside the search block answers 500) and before
+        # the budget charge, after the rate bucket: a refused filter counts as
+        # a request and is not charged. The schema read here is the one the
+        # response reports, so a filtered search reads it once too.
+        schema: ResourceSchema | None = None
+        schema_loaded = False
+        search_filters: dict[str, Any] | None = None
+        if request.filters:
+            if get_active_store() is not None:
+                raise SearchFilterRefusedError(
+                    "Search filters are not supported on this server",
+                    field="filters",
+                    reason="filters_not_supported",
+                )
+            schema = await _load_schema(db, context)
+            schema_loaded = True
+            search_filters = {
+                RESOURCE_FIELDS_FILTER_KEY: resolve_public_filters(request.filters, schema)
+            }
+
         # #2805: an anonymous search of a context with a live public MCP
         # publication spends the workspace's public usage budget, like a public
         # tools/call. After the bucket, the plan pause and the capacity check;
@@ -905,13 +990,13 @@ async def public_search(
                 degradation=degradation,
                 timings=timings,
                 hybrid_weights=hybrid_weights,
+                # #3261: only a filtered search passes filters, so an
+                # unfiltered one calls the search exactly as before.
+                **({"filters": search_filters} if search_filters else {}),
             )
 
-            schema = (
-                await get_latest_schema(db, context.workspace_id, context.resource_id)
-                if context.resource_id is not None
-                else None
-            )
+            if not schema_loaded:
+                schema = await _load_schema(db, context)
 
             formatted_results = [
                 PublicSearchResult(
