@@ -4,6 +4,17 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.213.2](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.213.2) — 2026-12-21
+
+Two more fixes to changes in v0.213.0.
+
+### Fixed
+- **Public `explore` reads within a fixed budget** ([#3245](https://github.com/kagura-ai/memory-cloud/issues/3245)). Each hop reads `limit + 1` ranked neighbours and, only when rows that are not published documents fill that window, one larger window; `truncated` says more related entries may exist. Hop 2 is not walked after a truncated hop 1.
+- **Lane settings offered only to callers allowed to change them** ([#3245](https://github.com/kagura-ai/memory-cloud/issues/3245)). The search config reports `lane_settings_can_change`; the web UI disables the user-facts-lane caps and the Sleep job controls with a hint when it is false and leaves them out of the save, so an editor's other changes still save.
+
+### Notes
+- No migration, no new environment variables. Deploy v0.213.2; the v0.213.0 notes apply unchanged.
+
 ## [v0.213.1](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.213.1) — 2026-12-21
 
 Two fixes to changes in v0.213.0.
