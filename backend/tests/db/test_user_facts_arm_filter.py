@@ -19,7 +19,7 @@ from sqlalchemy.dialects import postgresql
 from db.lance_store import build_lance_filter
 from db.qdrant import _build_search_filter
 from services.memory_listing import recall_row_predicates
-from utils.resource_field_filter import RESOURCE_FIELDS_FILTER_KEY
+from utils.resource_field_filter import RESOURCE_FIELDS_FILTER_KEY, RESOURCE_SCOPE_FILTER_KEY
 from utils.tag_normalize import INTERNAL_RECALL_FILTER_KEYS, TAG_GROUPS_FILTER_KEY
 from utils.user_facts_arm import USER_FACTS_ARM_FILTER_KEY, arm_author_ids
 
@@ -112,6 +112,7 @@ def test_recall_strips_both_internal_keys_from_a_caller():
         TAG_GROUPS_FILTER_KEY,
         USER_FACTS_ARM_FILTER_KEY,
         RESOURCE_FIELDS_FILTER_KEY,
+        RESOURCE_SCOPE_FILTER_KEY,
     } == INTERNAL_RECALL_FILTER_KEYS
 
 

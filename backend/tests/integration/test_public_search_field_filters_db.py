@@ -111,7 +111,10 @@ async def test_an_owner_facet_field_filters(db_session: AsyncSession) -> None:
     context = await _seed(db_session, [_field("lang"), _field("title", index_hint="fulltext")])
     response, searched = await _run(db_session, context, {"lang": ["ja", "en"]})
     assert response.schema_version == 1
-    assert searched.await_args.kwargs["filters"] == {"_resource_fields": {"lang": ["en", "ja"]}}
+    assert searched.await_args.kwargs["filters"] == {
+        "_resource_scope": context.resource_id,
+        "_resource_fields": {"lang": ["en", "ja"]},
+    }
 
 
 async def test_a_registered_feed_schema_filters_on_record_type(db_session: AsyncSession) -> None:
@@ -125,7 +128,10 @@ async def test_a_registered_feed_schema_filters_on_record_type(db_session: Async
     )
     response, searched = await _run(db_session, context, {"record_type": "faq"})
     assert response.schema_version == SCHEMA_V2.version
-    assert searched.await_args.kwargs["filters"] == {"_resource_fields": {"record_type": ["faq"]}}
+    assert searched.await_args.kwargs["filters"] == {
+        "_resource_scope": context.resource_id,
+        "_resource_fields": {"record_type": ["faq"]},
+    }
     with pytest.raises(ValidationError) as exc:
         await _run(db_session, context, {"title": "x"})
     assert exc.value.details["filterable_fields"] == ["record_type"]
@@ -148,4 +154,7 @@ async def test_a_newer_version_that_makes_the_field_private_refuses_it(
     }
     response, searched = await _run(db_session, context, {"kind": "faq"})
     assert response.schema_version == 2
-    assert searched.await_args.kwargs["filters"] == {"_resource_fields": {"kind": ["faq"]}}
+    assert searched.await_args.kwargs["filters"] == {
+        "_resource_scope": context.resource_id,
+        "_resource_fields": {"kind": ["faq"]},
+    }
