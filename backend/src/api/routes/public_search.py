@@ -8,7 +8,7 @@ Provides search endpoints for public contexts with schema-aware responses.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -38,9 +38,11 @@ from db.vector_store import get_active_store
 from mcp_server.public.publication import ServingEndpoint
 from mcp_server.public.scope import (
     PUBLISHED_DOCUMENT_COLUMNS,
-    is_published_document,
+    documents_by_point,
+    is_document_point,
     public_rows,
     published_rows,
+    rows_named_by_points,
 )
 from models.auth import Context, Workspace
 from models.memory import Memory
@@ -611,32 +613,42 @@ async def _resolve_public_attribution(
 
 @dataclass(frozen=True)
 class _Hit:
-    """One search hit: the row it names, its score and its stored index payload."""
+    """One search hit: the point it matched, its score and the point's stored payload.
 
-    memory_id: str
+    ``point_id`` is the vector store point id (``None`` when it is not a
+    UUID): it decides which row the hit names (``scope.documents_by_point``),
+    never the payload's ``memory_id``.
+    """
+
+    point_id: UUID | None
     score: float
     payload: dict[str, Any]
 
 
-def _row_uuid(memory_id: str) -> UUID | None:
+def _point_uuid(point_id: Any) -> UUID | None:
     try:
-        return UUID(memory_id)
+        return UUID(str(point_id))
     except ValueError:
         return None
 
 
-def _public_result(hit: _Hit, row: Any, schema: ResourceSchema | None) -> PublicSearchResult:
+def _public_result(
+    row: Any, score: float, document: dict[str, Any] | None, schema: ResourceSchema | None
+) -> PublicSearchResult:
     """The public view of one published document.
 
-    The document's fields are the ones its index entry stored (public when it
-    was indexed), projected again with the resource's latest schema, so a
-    field a newer schema made non-public is neither returned nor in
-    ``content``. ``content`` is the projected text the indexer builds
-    (``resource_document_text``) from those fields; an entry that stores no
-    document fields answers with the row's summary. Identity, type and tags
-    come from the row.
+    ``document`` is the payload of the row's current point (its
+    ``summary_embedding_id``) when that point was hit, else ``None``. The
+    document's fields are the ones that point stored (public when it was
+    indexed), projected again with the resource's latest schema, so a field a
+    newer schema made non-public is neither returned nor in ``content``.
+    ``content`` is the projected text the indexer builds
+    (``resource_document_text``) from those fields; without the current
+    point's fields the result answers with the row's summary. Identity,
+    version, type and tags come from the row.
     """
-    stored = hit.payload.get("metadata")
+    payload = document or {}
+    stored = payload.get("metadata")
     doc_id = row.resource_doc_id
     if isinstance(stored, dict):
         definitions = list(schema.field_definitions or []) if schema is not None else []
@@ -645,11 +657,11 @@ def _public_result(hit: _Hit, row: Any, schema: ResourceSchema | None) -> Public
     else:
         projected = {"facets": {}, "sortable": {}, "metadata": {}}
         content = row.summary or ""
-    updated_at = hit.payload.get("updated_at")
+    updated_at = payload.get("updated_at")
     return PublicSearchResult(
-        memory_id=hit.memory_id,
+        memory_id=str(row.id),
         content=content,
-        score=hit.score,
+        score=score,
         metadata=PublicSearchResultMetadata(
             doc_id=doc_id,
             resource_id=row.resource_id,
@@ -676,23 +688,28 @@ async def _filter_results(
 ) -> tuple[list[PublicSearchResult], tuple[str, ...] | None, int]:
     """Answer each row once, and only the published resource's live documents (#3035).
 
-    De-duplicates by ``memory_id``: a row keeps the position and score of its
-    first (best-ranked) hit, and the payload of its first hit that holds a
-    document's ``metadata`` dict when any does (a row hit through its resource
-    point and through a point under its own id answers with the document's
-    fields, wherever either ranked). Then reads the
-    remaining rows once by primary key, in a savepoint on the request
-    session, and keeps the published resource's documents only, by the rule
-    public MCP serves by (``scope.published_rows`` in the read, then
-    ``scope.is_published_document``: rows of the context's workspace and
-    context that the resource indexer wrote for the resource the context
-    publishes, not deleted, whose point is the document's resource point), in
+    Reads the rows the hits' point ids name once (``scope.rows_named_by_points``:
+    the row's id or its current point, ``summary_embedding_id``), in a
+    savepoint on the request session, keeping the published resource's
+    documents only, by the rule public MCP serves by (``scope.published_rows``
+    in the read: rows of the context's workspace and context that the
+    resource indexer wrote for the resource the context publishes, not
+    deleted; then ``scope.documents_by_point``, which applies
+    ``scope.is_published_document`` and resolves each hit to its row exactly
+    as public MCP ``recall`` does). A hit on any other point names no row,
+    whatever ``memory_id`` its payload carries: the previous version's point
+    the indexer keeps after re-pointing a row, or a superseded point not yet
+    removed, would otherwise answer the row with old values.
+
+    Each row is answered once, at the position and score of its first
+    (best-ranked) hit, with the fields its current point stored when that
+    point is among the hits, wherever it ranked (a row hit through a point
+    under its own id ranks there but serves no stored fields from it), in
     search order, cut to ``limit``, each projected to its public fields
-    (``_public_result``). A
-    ``memory_id`` that is not a UUID names no row and is dropped. A context
-    without a resource keeps nothing. When the read fails nothing is kept (one
-    warning with the error class only): without it no row is known to be a
-    published document.
+    (``_public_result``). A hit id that is not a UUID names no row and is
+    dropped. A context without a resource keeps nothing. When the read fails
+    nothing is kept (one warning with the error class only): without it no
+    row is known to be a published document.
 
     With ``publication`` (a recorded search) the same read also tells, per
     row, whether the public MCP endpoint serves it (``public_rows``, the MCP
@@ -702,22 +719,11 @@ async def _filter_results(
         The kept results; one document id per kept result, in response order
         (the row's ``resource_doc_id`` when the publication serves it, else
         ``""``, so later ranks stay true), or ``None`` without a publication
-        or when the read failed; and how many results de-duplication and the
+        or when the read failed; and how many hits de-duplication and the
         read removed (the cut to ``limit`` is not counted).
     """
-    by_row: dict[str, _Hit] = {}
-    for hit in hits:
-        first = by_row.get(hit.memory_id)
-        if first is None:
-            by_row[hit.memory_id] = hit
-        elif not isinstance(first.payload.get("metadata"), dict) and isinstance(
-            hit.payload.get("metadata"), dict
-        ):
-            by_row[hit.memory_id] = replace(first, payload=hit.payload)
-    unique = list(by_row.values())
-    ids = {hit.memory_id: _row_uuid(hit.memory_id) for hit in unique}
-    wanted = [row_id for row_id in ids.values() if row_id is not None]
-    if not wanted or context.resource_id is None:
+    point_ids = {hit.point_id for hit in hits if hit.point_id is not None}
+    if not point_ids or context.resource_id is None:
         kept: list[PublicSearchResult] = []
         return kept, (() if publication is not None else None), len(hits)
     columns: list[Any] = [
@@ -731,7 +737,7 @@ async def _filter_results(
     if publication is not None:
         columns.append(public_rows(publication).label("in_publication"))
     statement = select(*columns).where(
-        Memory.id.in_(wanted),
+        rows_named_by_points(point_ids),
         published_rows(context.workspace_id, context.id, context.resource_id),
     )
     try:
@@ -740,19 +746,27 @@ async def _filter_results(
     except Exception as exc:
         logger.warning("public_search_filter_unread", error_type=type(exc).__name__)
         return [], None, len(hits)
-    live = {row.id: row for row in rows if is_published_document(row)}
-    filtered = [hit for hit in unique if ids[hit.memory_id] in live]
-    kept_hits = filtered[:limit]
-    kept = [_public_result(hit, live[ids[hit.memory_id]], schema) for hit in kept_hits]
+    by_point = documents_by_point(rows)
+    first: dict[Any, tuple[Any, float]] = {}
+    documents: dict[Any, dict[str, Any]] = {}
+    for hit in hits:
+        row = by_point.get(hit.point_id) if hit.point_id is not None else None
+        if row is None:
+            continue
+        first.setdefault(row.id, (row, hit.score))
+        if row.id not in documents and is_document_point(row, hit.point_id):
+            documents[row.id] = hit.payload
+    ranked = list(first.values())
+    kept_rows = ranked[:limit]
+    kept = [_public_result(row, score, documents.get(row.id), schema) for row, score in kept_rows]
     doc_ids: tuple[str, ...] | None = None
     if publication is not None:
         served_ids: list[str] = []
-        for hit in kept_hits:
-            row = live[ids[hit.memory_id]]
+        for row, _score in kept_rows:
             served = bool(row.in_publication) and row.resource_doc_id is not None
             served_ids.append(str(row.resource_doc_id) if served else "")
         doc_ids = tuple(served_ids)
-    return kept, doc_ids, len(hits) - len(filtered)
+    return kept, doc_ids, len(hits) - len(ranked)
 
 
 async def _load_schema(db: AsyncSession, context: Context) -> ResourceSchema | None:
@@ -1113,18 +1127,17 @@ async def public_search(
             if not schema_loaded:
                 schema = await _load_schema(db, context)
 
-            hits: list[_Hit] = []
-            for result in results:
-                payload = result.get("payload") or {}
-                hits.append(
-                    _Hit(
-                        # The hit id is the Qdrant point id; a resource point is not
-                        # the row's id, the payload carries it (#2953).
-                        memory_id=str(payload.get("memory_id") or result["id"]),
-                        score=result["score"],
-                        payload=payload,
-                    )
+            # The hit id is the vector store point id (Qdrant and LanceDB
+            # alike); ``_filter_results`` resolves it to its row by the rule
+            # public MCP recall uses (#2953).
+            hits = [
+                _Hit(
+                    point_id=_point_uuid(result["id"]),
+                    score=result["score"],
+                    payload=result.get("payload") or {},
                 )
+                for result in results
+            ]
             # #3035: each row once, only the published resource's live
             # documents, at most ``limit``, each with its public fields only;
             # ``count`` follows, so it can be below ``limit``. A public context

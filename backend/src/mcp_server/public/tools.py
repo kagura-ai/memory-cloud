@@ -26,7 +26,7 @@ from typing import Any
 from uuid import UUID
 
 from mcp.types import TextContent
-from sqlalchemy import event, func, or_, select, union_all
+from sqlalchemy import event, func, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mcp_server.public.feed_record import (
@@ -56,8 +56,10 @@ from mcp_server.public.limits import (
 from mcp_server.public.publication import ServingEndpoint
 from mcp_server.public.scope import (
     PUBLISHED_DOCUMENT_COLUMNS,
+    documents_by_point,
     is_published_document,
     public_rows,
+    rows_named_by_points,
 )
 from mcp_server.tools._helpers import _dumps, _error_response
 from mcp_server.tools.memory import _reference_page, _ReferenceOffsetError
@@ -367,21 +369,14 @@ async def public_recall(endpoint: ServingEndpoint, args: dict[str, Any]) -> Publ
         # A hit's id is the Qdrant point id: memories.id for a written memory,
         # but the deterministic resource point (memories.summary_embedding_id)
         # for a resource document, which is all a public endpoint serves (#2953).
+        # The rule the REST public search resolves its hits by too
+        # (``scope.documents_by_point``): any other point names no row.
         rows: dict[UUID, Memory] = {}
         if scores:
-            hit_ids = list(scores)
-            stmt = select(Memory).where(
-                or_(Memory.id.in_(hit_ids), Memory.summary_embedding_id.in_(hit_ids)),
-                public_rows(endpoint),
-            )
+            stmt = select(Memory).where(rows_named_by_points(scores), public_rows(endpoint))
             if tags:
                 stmt = stmt.where(Memory.tags.contains(tags))
-            for m in (await db.execute(stmt)).scalars():
-                if not is_published_document(m):
-                    continue
-                rows[m.id] = m
-                if m.summary_embedding_id is not None:
-                    rows[m.summary_embedding_id] = m
+            rows = documents_by_point((await db.execute(stmt)).scalars())
 
     results = []
     served: set[UUID] = set()
