@@ -342,18 +342,46 @@ export function SearchSettingsSection({
     }
   }, [contextId]);
 
-  // #3245: read the stored config again for a state the server computes
-  // from outside this form (the Sleep jobs' state). Unlike `refreshConfig`
-  // (also the Discard), the staged edits are kept.
-  const rereadConfig = useCallback(
-    (): Promise<void> =>
-      contextId
-        ? getContextSearchConfig(contextId).then(setConfig, () => {
-            // Silent: the card keeps the state it showed.
-          })
-        : Promise.resolve(),
-    [contextId],
-  );
+  // #3245: read the Sleep jobs' state again, which the server computes from
+  // outside this form (the context's Sleep mode and privacy, the person's
+  // access). Only `sleep_jobs_state` is taken from the answer: every other
+  // field stays as loaded, so an answer that arrives after a save, a switch
+  // or a Discard cannot put older values back into the form (the next save
+  // would send them). The switches themselves change only through this
+  // config's PUT, never through those context changes. Unlike
+  // `refreshConfig` (also the Discard), the staged edits are kept.
+  //
+  // An answer is ignored after the page moved to another context (the id
+  // as rendered, not the answer's `context_id`, which the server may spell
+  // in another case), when a later reread has answered already, and when it
+  // read the row from before a save the shown config came from (its state
+  // was computed for the switches stored then).
+  const contextIdNow = useRef(contextId);
+  useEffect(() => {
+    contextIdNow.current = contextId;
+  }, [contextId]);
+  const rereadsStarted = useRef(0);
+  const rereadShown = useRef(0);
+  const rereadConfig = useCallback(async (): Promise<void> => {
+    if (!contextId) return;
+    const reread = ++rereadsStarted.current;
+    let data: ContextSearchConfig;
+    try {
+      data = await getContextSearchConfig(contextId);
+    } catch {
+      return; // Silent: the card keeps the state it showed.
+    }
+    if (contextIdNow.current !== contextId || reread < rereadShown.current)
+      return;
+    rereadShown.current = reread;
+    setConfig((shown) =>
+      shown &&
+      shown.context_id === data.context_id &&
+      !(Date.parse(data.updated_at) < Date.parse(shown.updated_at))
+        ? { ...shown, sleep_jobs_state: data.sleep_jobs_state }
+        : shown,
+    );
+  }, [contextId]);
 
   useEffect(() => {
     Promise.all([loadConfig(), loadTelemetry()]);
