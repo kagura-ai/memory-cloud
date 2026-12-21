@@ -676,6 +676,36 @@ async def test_explore_marks_a_short_page_truncated_when_more_may_match(
     assert body["exploration"]["truncated"] is True
 
 
+async def test_explore_does_not_walk_hop_two_from_a_short_truncated_hop_one(
+    session, monkeypatch
+) -> None:
+    """Hop 1 stopped at the read bound: hop 2 is not walked, the reply says more may exist.
+
+    The bounded reads may not have reached every direct neighbour, so a walk
+    from the served hop-1 rows could list one of them as hop 2, ahead of
+    stronger hop-1 rows the reads never got to.
+    """
+    seed_id = uuid4()
+    session.queue.append(
+        [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
+    )
+    g1 = _n("g1")
+    calls: list[int] = []
+
+    async def neighbours(db, endpoint, frontier, exclude, limit):
+        calls.append(limit)
+        return ([g1], True) if len(calls) == 1 else ([_n("hop2")], False)
+
+    monkeypatch.setattr(tools, "_neighbours", neighbours)
+    body = _body(
+        await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "depth": 2, "limit": 3})
+    )
+    assert calls == [3]
+    related = body["exploration"]["related"]
+    assert [(r["summary"], r["hop"]) for r in related] == [("g1", 1)]
+    assert body["exploration"]["truncated"] is True
+
+
 async def test_explore_without_more_matches_is_not_truncated(session, monkeypatch) -> None:
     seed_id = uuid4()
     session.queue.append(

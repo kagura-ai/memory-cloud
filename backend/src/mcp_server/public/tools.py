@@ -558,7 +558,8 @@ async def public_explore(endpoint: ServingEndpoint, args: dict[str, Any]) -> Pub
     """Entries related to one public entry, within the public rows only.
 
     Hop 2 starts only from hop-1 entries that passed the predicate, so a
-    non-public entry never relays the walk.
+    non-public entry never relays the walk, and only when hop 1 was read to
+    its end (not truncated).
     """
     memory_id = _memory_id_arg(args)
     depth = _int_arg(args, "depth", 1, 1, PUBLIC_MAX_EXPLORE_DEPTH)
@@ -581,7 +582,10 @@ async def public_explore(endpoint: ServingEndpoint, args: dict[str, Any]) -> Pub
         hop1, truncated = await _neighbours(db, endpoint, [seed.id], [seed.id], limit)
         related.extend((n, 1) for n in hop1)
         remaining = limit - len(hop1)
-        if depth >= 2 and hop1 and remaining > 0:
+        # A truncated hop 1 with room left stopped at the read bound: direct
+        # neighbours it never reached could come back as hop 2, ahead of
+        # stronger hop-1 rows, so the walk stops there and stays truncated.
+        if depth >= 2 and hop1 and remaining > 0 and not truncated:
             frontier = [n.memory_id for n in hop1]
             hop2, more = await _neighbours(db, endpoint, frontier, [seed.id, *frontier], remaining)
             truncated = truncated or more
