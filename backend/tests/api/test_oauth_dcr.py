@@ -31,6 +31,16 @@ from api.routes.oauth import OAuth2ClientResponse, detect_dcr_provider  # noqa: 
 from auth.mcp_scopes import DCR_DEFAULT_SCOPE  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def operator_lookup():
+    """No operator entry (#3298): these tests run without a database.
+
+    The entries on a real one: tests/integration/test_oauth_registration_clients_db.py.
+    """
+    with patch("api.routes.oauth.enabled_registration_redirect_uris", return_value=set()) as lookup:
+        yield lookup
+
+
 class TestDetectDcrProvider:
     """Unit tests for the ``detect_dcr_provider`` helper."""
 
@@ -213,6 +223,19 @@ class TestDcrEndpointRejection:
     def client(self):
         with TestClient(app) as c:
             yield c
+
+    def test_a_failed_operator_lookup_is_a_generic_500(self, client, operator_lookup):
+        """#3298: nothing is registered, and the answer says nothing about the entries."""
+        operator_lookup.side_effect = RuntimeError("secret detail")
+        rate_limit, _, _ = _patch_dcr_dependencies()
+        body = {"client_name": "X", "redirect_uris": ["https://client.example.com/cb"]}
+        with patch("api.routes.oauth.increment_counter", rate_limit):
+            response = client.post("/api/v1/oauth/register", json=body)
+        assert response.status_code == 500
+        assert "Failed to register client" in response.text
+        assert "secret detail" not in response.text
+        operator_lookup.assert_called_once()
+        assert operator_lookup.call_args.args[1] == body["redirect_uris"]
 
     @pytest.mark.parametrize(
         ("redirect_uri", "client_name", "case_label"),

@@ -2870,6 +2870,67 @@ that run is written; so does a database error during this step.
   configured secret, without the users consenting again. To start without
   the earlier grants, give the client a new `client_id`.
 
+### Clients allowed to register dynamically (Issue #3298)
+
+An MCP client that registers itself (`POST /api/v1/oauth/register`) is accepted
+when its redirect URI is that of a client built into the server. To accept
+another client, add an entry with its name and its exact redirect URIs through
+the system-admin API. Nothing is set in the environment and nothing is
+restarted:
+
+```bash
+curl -X POST https://example.com/api/v1/admin/oauth-registration-clients \
+  -H "Authorization: Bearer $SYSTEM_ADMIN_SERVICE_TOKEN" \
+  -H "X-Operator-Email: ops@example.com" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Example Directory",
+       "redirect_uris": ["https://client.example.com/oauth/callback"]}'
+```
+
+The routes follow `SYSTEM_ADMIN_MODE` like every system-admin route: a signed-in
+system admin in `session` mode, an operator console in `service` mode, and
+nobody (`404`) in `off` mode. There is no page in the web UI. Fields, limits and
+refusals: [API reference](api-reference.md#oauth-registration-clients).
+
+- **Migration.** `f94_3298_oauth_reg_clients` creates the two tables, empty. It
+  touches no existing table. Run it before starting the new code, which reads
+  them when a registration names a redirect URI no built-in client uses. With
+  no entry, registration accepts exactly what it accepted before. The downgrade
+  drops both tables with their entries; registered clients stay.
+- **Exact comparison.** The whole string is compared as the client sends it:
+  another path, port, query, letter case or trailing `/` is another URI. List
+  every form the client uses (up to 10). Nothing in an entry is a pattern. Take
+  the URIs from the client's own documentation: users who approve the client on
+  the consent page are sent to that address with an authorization code.
+- **Beside Google connected apps.** When a registration names a configured
+  Google connected apps URI and no other built-in callback, the entries are not
+  read: only the configured URIs are stored, as without any entry.
+- **When a change applies.** Registration reads the entries at each request and
+  no process keeps a copy, so a change applies to the next registration in every
+  process once the call has answered.
+- **Disabling or deleting an entry** (`PATCH` with `{"enabled": false}`,
+  `DELETE`) stops new registrations only. Clients already registered through it
+  keep working: users can still connect them, and their tokens stay valid.
+- **Removing a registered client.** A user ends their own connection under
+  Connected apps (`DELETE /api/v1/me/oauth/grants/{client_id}`). No API removes
+  the registration itself, since a client that registered dynamically has no
+  owner. To remove it for everyone, disable the entry first, then delete the
+  client's row in the database; its tokens go with it, and a client that is
+  still in use has to register again. The audit rows of the entry
+  (`oauth_registration_client.*`) list the URIs it had at each change. Find the
+  clients by the redirect URI they stored, once per URI of the entry and with
+  the double quotes, not by `provider`: that column holds the provider of the
+  client's first accepted URI, so a client that also sent a built-in client's
+  URI may be stored as `claude`, for example:
+
+  ```sql
+  SELECT client_id, client_name, redirect_uris, created_at
+  FROM oauth_clients
+  WHERE strpos(redirect_uris::text, '"https://client.example.com/oauth/callback"') > 0;
+
+  DELETE FROM oauth_clients WHERE client_id = '<client id>';
+  ```
+
 ## Supersede suggestions and k-NN seeding: log events (Issue #2023)
 
 After a memory is embedded, one step reads its nearest neighbours. Two features

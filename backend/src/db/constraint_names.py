@@ -66,6 +66,14 @@ AGENT_CTX_BINDING_DEFAULT_UNIQUE = "uq_agent_ctx_binding_default"
 # IntegrityErrors propagate unchanged.
 CONTEXT_MEMBERS_CONTEXT_USER_UNIQUE = "uq_context_members_context_user"
 
+# Issue #3298: the unique constraint on oauth_registration_clients (name_key)
+# and the primary key of oauth_registration_client_uris (redirect_uri; the
+# PostgreSQL default name). Created by migration f94 + mirrored in
+# models.oauth_registration_client. The admin write path maps a race on
+# either to the 409 its own check produces.
+OAUTH_REGISTRATION_CLIENT_NAME_UNIQUE = "uq_oauth_registration_clients_name_key"
+OAUTH_REGISTRATION_CLIENT_URI_UNIQUE = "oauth_registration_client_uris_pkey"
+
 
 def integrity_error_constraint_name(error: IntegrityError) -> str | None:
     """Return the PostgreSQL constraint name for ``error``, or ``None``.

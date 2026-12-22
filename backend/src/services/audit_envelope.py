@@ -61,6 +61,9 @@ from services.audit_log_catalog import (
     CREDENTIAL_REJECTED_ACTION,
     INVITATION_ACCEPTED_ACTION,
     OAUTH_TOKEN_ISSUED_ACTION,
+    REGISTRATION_CLIENT_CREATED_ACTION,
+    REGISTRATION_CLIENT_DELETED_ACTION,
+    REGISTRATION_CLIENT_UPDATED_ACTION,
     SIGN_IN_FAILED_ACTION,
     SIGN_IN_LOCKED_ACTION,
     SIGN_IN_SUCCEEDED_ACTION,
@@ -251,7 +254,7 @@ def filtered(stored: object, kinds: Mapping[str, str]) -> dict[str, Any]:
 # Never exported, whatever the catalog answers: addresses (``promoted_by``,
 # ``demoted_by``, ``initiated_by_email``), names and typed text (``name``,
 # ``renamed_from``, ``reason``, ``aborted_reason``), client-supplied tokens
-# (``run_id``, ``issuer``), a file path and feedback text.
+# (``run_id``, ``issuer``), a file path, redirect URIs and feedback text.
 ENVELOPE_DROPPED_KEYS: frozenset[str] = frozenset(
     {
         "initiated_by_email",
@@ -263,6 +266,7 @@ ENVELOPE_DROPPED_KEYS: frozenset[str] = frozenset(
         "demoted_by",
         "run_id",
         "path",
+        "redirect_uris",
         "issuer",
         "feedback",
     }
@@ -434,6 +438,10 @@ def _per_action() -> dict[str, dict[str, Kind]]:
             "plans": "id_list",
         },
         "mcp_notice.withdrawn": {"text_chars": "int"},
+        # ``name`` (the entry's name) and ``redirect_uris`` are not exported.
+        REGISTRATION_CLIENT_CREATED_ACTION: {"enabled": "bool"},
+        REGISTRATION_CLIENT_UPDATED_ACTION: {"enabled": "bool", "changed_fields": "id_list"},
+        REGISTRATION_CLIENT_DELETED_ACTION: {"enabled": "bool"},
         # ``phases`` (#3245): phase names, through the same list rule.
         "sleep_run_trigger": {**_SLEEP_RUN, "phases": "id_list"},
         "sleep_merge_undo": {
@@ -754,6 +762,7 @@ RESOURCE_TYPES: frozenset[str] = frozenset(
         "public_mcp_domain",
         "memory",
         "mcp_notice",
+        "oauth_registration_client",
         "user_pseudonym",
         "audit_export",
         # #3164: ``sign_in:<method>``, ``oauth_client:<client id>``,

@@ -493,6 +493,9 @@ of their own per workspace. Its refusals:
   and `notice_version`); and `store_turns_on` / `stored_turns_remain` on the changes a context that
   stores turns or still holds them may not make (sharing, publishing, a `resource_id`, a connector
   destination, a merge, a share key; turning the user facts lane or the user-fact mark off).
+- `RES-002` / 409 with `details.reason` and `details.field` on
+  `POST` / `PATCH /admin/oauth-registration-clients` (#3298): `duplicate_name` (`name`),
+  `duplicate_redirect_uri` (`redirect_uris`) and `builtin_collision` (either field).
 
 MCP carries the same values in its envelope (`quota_exceeded`, `feature_not_available`,
 `conflict` with `reason`).

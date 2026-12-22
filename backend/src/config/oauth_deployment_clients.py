@@ -133,7 +133,7 @@ def _client_name(value: Any, position: int) -> str:
     return name
 
 
-def _redirect_uri_problem(uri: Any) -> str | None:
+def exact_redirect_uri_problem(uri: Any) -> str | None:
     """Why ``uri`` is not an exact https redirect URI, or None when it is."""
     if not isinstance(uri, str):
         return "not a string"
@@ -168,7 +168,7 @@ def _redirect_uris(value: Any, position: int) -> tuple[str, ...]:
             f"has an invalid 'redirect_uris' (a list of 1 to {MAX_REDIRECT_URIS} URIs required)",
         )
     for item, uri in enumerate(value, start=1):
-        problem = _redirect_uri_problem(uri)
+        problem = exact_redirect_uri_problem(uri)
         if problem is not None:
             raise _error(
                 position,

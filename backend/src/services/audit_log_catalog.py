@@ -62,6 +62,11 @@ USER_DELETED_ACTION = "user_deleted"
 SIGNUP_GATE_CONFIG_UPDATED_ACTION = "signup_gate.config_updated"
 SIGNUP_ALLOWLIST_ADDED_ACTION = "signup_gate.allowlist_added"
 SIGNUP_ALLOWLIST_REMOVED_ACTION = "signup_gate.allowlist_removed"
+# A system admin created, changed or deleted an entry of the dynamic client
+# registration allowlist (#3298).
+REGISTRATION_CLIENT_CREATED_ACTION = "oauth_registration_client.created"
+REGISTRATION_CLIENT_UPDATED_ACTION = "oauth_registration_client.updated"
+REGISTRATION_CLIENT_DELETED_ACTION = "oauth_registration_client.deleted"
 # A completed ``GET /contexts/{id}/export``.
 CONTEXT_EXPORTED_ACTION = "context_exported"
 # An accepted workspace invitation (the invitee is the actor).
@@ -287,6 +292,16 @@ AUDIT_ACTIONS: dict[str, AuditActionSpec] = {
     ),
     "mcp_notice.created": _spec("admin", "text_chars", "starts_at", "expires_at", "plans"),
     "mcp_notice.withdrawn": _spec("admin", "text_chars"),
+    # ``name`` is the entry's name: a client product an admin or operator
+    # named for the whole deployment (as ``context_restore`` answers its
+    # context's name), never a person's. ``redirect_uris``: the whole
+    # list, as stored after a create or change and before a delete, so the
+    # history of what was allowed outlives the entry.
+    REGISTRATION_CLIENT_CREATED_ACTION: _spec("admin", "name", "enabled", "redirect_uris"),
+    REGISTRATION_CLIENT_UPDATED_ACTION: _spec(
+        "admin", "name", "enabled", "redirect_uris", "changed_fields"
+    ),
+    REGISTRATION_CLIENT_DELETED_ACTION: _spec("admin", "name", "enabled", "redirect_uris"),
     # ``phases`` (#3245): the requested phase names in run order, only on a
     # run that named them; not on the undo, which shares the id keys.
     "sleep_run_trigger": _spec("admin", *_SLEEP_RUN_KEYS, "phases"),
@@ -547,6 +562,7 @@ STRING_LIST_KEYS: frozenset[str] = frozenset(
     {
         "plans",
         "changed_fields",
+        "redirect_uris",
         "suspended_agent_ids",
         "reowned_agent_ids",
         "actions",

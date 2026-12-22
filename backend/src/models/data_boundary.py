@@ -184,6 +184,10 @@ OPERATIONAL_TABLES: frozenset[str] = frozenset(
         "oauth_tokens",
         "oauth_token_storage",  # #2399: global credential-storage rollout state
         "oauth_grant_settings",  # #2129: per-grant default context
+        # Operator-managed registration allowlist (#3298): client names and
+        # exact redirect URIs, no memory content, nothing learned.
+        "oauth_registration_clients",
+        "oauth_registration_client_uris",
         # Identity-only OIDC (#2781): client registration, login grants and
         # credential verifiers; no memory content or learned structure.
         "oidc_authorization_codes",

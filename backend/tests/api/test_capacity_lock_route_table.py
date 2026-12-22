@@ -41,6 +41,7 @@ ROUTER_DEFAULTS: dict[str, str] = {
     "admin_mcp_notices": NOT_APPLICABLE,  # #2762: deployment-wide notices, no workspace data
     "admin_memory_health": NOT_APPLICABLE,
     "admin_neural": NOT_APPLICABLE,
+    "admin_oauth_registration_clients": NOT_APPLICABLE,  # #3298: deployment-wide allowlist
     "admin_operations": NOT_APPLICABLE,  # #2768: aggregates only, no workspace data
     "admin_plans": NOT_APPLICABLE,
     "admin_referrals": NOT_APPLICABLE,
