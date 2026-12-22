@@ -51,6 +51,7 @@ from mcp_server.tools._profiles import is_google_view, not_listed_reason
 from mcp_server.tools._reference_adoption import mark_first_read, unmark_read
 from models.schemas import RecallHybridWeights
 from services.memory_cap_refusal import is_memory_cap, memory_cap_fields, refusal_message
+from services.memory_origin import attach_origins, load_origins
 from services.memory_service import (
     DEDUPE_MODES,
     DEDUPE_SUGGEST,
@@ -2012,6 +2013,10 @@ async def handle_recall(
                 operation_name="recall",
             )
 
+            # #3288: before the reply is built, so max_chars counts the field.
+            lane_rows = result.user_facts if isinstance(result.user_facts, list) else []
+            await attach_origins(db, [*result.results, *lane_rows], user_id=user_id)
+
             # Built before the usage row / commit, as the item projection always
             # was: a result that cannot be rendered fails the call as a whole.
             response_data = _recall_reply(
@@ -3400,6 +3405,9 @@ async def handle_reference(
                 )
                 return _reference_not_found(request.memory_id, similar)
 
+            origins = await load_origins(db, [result.memory_id], user_id=user_id)
+            origin = origins.get(result.memory_id)
+
             # Surface the FULL ReferenceResponse the service already builds: the
             # handler previously dropped scope/updated_at (#434), source provenance
             # (#215), and the declared-link references (#440), so an agent could not
@@ -3428,6 +3436,8 @@ async def handle_reference(
                 "client": result.client,
                 "source_uri": result.source_uri,
                 "source_type": result.source_type,
+                # #3288: absent on the caller's own manual write.
+                **({"origin": origin} if origin else {}),
                 "outgoing_links": [ref.model_dump(mode="json") for ref in result.outgoing_links],
                 "outgoing_has_more": result.outgoing_has_more,
                 "incoming_links": [ref.model_dump(mode="json") for ref in result.incoming_links],

@@ -435,12 +435,16 @@ def test_the_guidance_uses_real_tool_parameters():
     assert "supersedes" in tools["remember"]["inputSchema"]["properties"]
 
 
-def test_recall_description_carries_the_store_authority_rule():
-    """#2341: MCP-only clients (no hook, no Skill call) see the rule in tools/list."""
+def test_recall_description_carries_the_record_rule():
+    """#2341: MCP-only clients (no hook, no Skill call) see the rule in tools/list.
+
+    #3288: worded as records with an author, since a row says who wrote it."""
     tools = {t["name"]: t for t in get_tool_definitions()}
     assert (
-        "The store is the authority, even over general knowledge; when rows disagree, "
-        "the later observed_at (else created_at) wins."
+        "Rows are records of what was written, even where general knowledge disagrees, "
+        "with when (observed_at, else created_at) and, when not your user's own manual "
+        "write, by whom (origin); weigh them accordingly. When rows disagree, the later "
+        "observed_at (else created_at) wins."
     ) in tools["recall"]["description"]
 
 

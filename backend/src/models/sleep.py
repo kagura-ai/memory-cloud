@@ -42,6 +42,8 @@ SLEEP_REPORT_SOURCES: tuple[str, ...] = ("sleep", "analysis")
 # #2219: the ``source`` list filter of the Sleep Reports API and of the MCP
 # ``get_sleep_history`` tool — one of SLEEP_REPORT_SOURCES, or "all".
 SLEEP_REPORT_SOURCE_ALL = "all"
+# ``SleepAction.action_type`` of a dedup merge: ``memory_id`` is the winner.
+SLEEP_ACTION_MERGE = "merge"
 SleepReportSourceFilter = Literal["sleep", "analysis", "all"]
 SLEEP_REPORT_SOURCE_FILTERS: tuple[str, ...] = (*SLEEP_REPORT_SOURCES, SLEEP_REPORT_SOURCE_ALL)
 assert set(get_args(SleepReportSourceFilter)) == set(SLEEP_REPORT_SOURCE_FILTERS)
@@ -470,7 +472,15 @@ class SleepAction(Base):
         DateTime, nullable=False, server_default=func.now()
     )
 
-    __table_args__ = (Index("idx_sleep_actions_report_phase", "report_id", "phase"),)
+    __table_args__ = (
+        Index("idx_sleep_actions_report_phase", "report_id", "phase"),
+        # #3288: whether Sleep merged a duplicate into a memory (f93).
+        Index(
+            "idx_sleep_actions_merge_winner",
+            "memory_id",
+            postgresql_where=text("action_type = 'merge'"),
+        ),
+    )
 
     def __repr__(self) -> str:
         return f"<SleepAction(id={self.id}, phase={self.phase}, action={self.action_type})>"

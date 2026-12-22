@@ -6138,6 +6138,16 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    changing anything, while a revision with writer `sleep` exists; otherwise it drops the table and
    restores the previous writer CHECK.
 
+### The merge-winner index (#3288)
+
+Migration `f93_3288_sleep_merge_winner_idx` (after `f92_3264_announcement_prompt`) builds
+`idx_sleep_actions_merge_winner`, a partial index on `sleep_actions (memory_id)` for merge rows.
+`recall` and `reference` read it to tell whether Sleep merged a duplicate into a memory they
+return (`origin`). It is built `CONCURRENTLY`: writes go on, and the build waits for older
+transactions. An interrupted build is finished by running the upgrade again. Run it before
+starting the new code, which works without it but reads the whole Sleep action log on each
+recall; the previous release ignores it. The downgrade drops the index.
+
 ## Audit trail retention — Issue #3166
 
 Retention of `audit_logs` and `workspace_operation_history`, a hold on their

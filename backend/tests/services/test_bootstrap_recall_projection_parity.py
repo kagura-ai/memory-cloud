@@ -176,6 +176,9 @@ BOOTSTRAP_RECALL_ROW_ALLOWED_KEYS = frozenset(
         # observed_weekday.
         "event_start",
         "event_end",
+        # #3288, added on purpose: who wrote the row (one server-derived word),
+        # when it is not the principal's own manual write.
+        "origin",
     }
 )
 # Present on every row, whatever the memory holds.
@@ -200,6 +203,7 @@ class TestBootstrapRecallRowKeyContract:
                 memory_id=uuid.uuid4(), similarity=0.93, summary="older note", verified=True
             ),
             folded=FoldedVersions(count=2, memory_ids=[uuid.uuid4(), uuid.uuid4()]),
+            origin="member",
         )
 
         row = await _bootstrap_row(memory)
