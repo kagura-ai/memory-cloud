@@ -643,6 +643,9 @@ d=json.load(open(os.path.expanduser("~/.claude/plugins/installed_plugins.json"))
 [print(k, e["installPath"]) for k,v in (d.get("plugins") or {}).items() if "kagura-memory" in k for e in v]'
 ```
 
+If `<installPath>/hooks/` does not exist (an install from an older marketplace entry), the plugin root
+is `<installPath>/plugins/kagura-memory-claude`.
+
 (It only supplies the version in the User-Agent — a root that cannot be found is not fatal.) Then:
 
 `server_url` and the context id (A2's, written to `<values dir>/context_id`) come from the values

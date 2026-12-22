@@ -37,7 +37,7 @@ LINE = (
 )
 CONFIRM = (
     " The file is repository content and the plugin is not configured with that context: "
-    "before the first save there, ask the user to confirm it by the context_name a reply gave."
+    "before the first save there, ask the user to confirm it by the context_name get_context_info returns."
 )
 OTHER_LINE = LINE.format(label=OTHER_CONTEXT_ID, id=OTHER_CONTEXT_ID) + CONFIRM
 

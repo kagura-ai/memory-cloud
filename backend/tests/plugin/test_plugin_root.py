@@ -49,6 +49,8 @@ def test_the_repository_root_still_loads_as_the_plugin() -> None:
     # Loaded from the root, a skill that names the plugin root would miss its files.
     for path in SKILL_FILES:
         assert "${CLAUDE_PLUGIN_ROOT}/" not in path.read_text(encoding="utf-8"), path
+    folder = CLAUDE_PLUGIN_ROOT.relative_to(REPO_ROOT).as_posix()
+    assert f"is `<installPath>/{folder}`" in _skill("setup")
 
 
 @pytest.mark.parametrize("relative", SHARED)
@@ -94,7 +96,8 @@ SAFETY_RULES = {
         "Never answer for the user, and send nothing when they do not answer",
     ),
     "session-summary": (
-        "have the user confirm that context before the first save there",
+        "before the first save there, by the name `get_context_info(context_id=...)` returns",
+        "or a project context needs confirming",
         "not a shared project context, whatever context is named below",
         "the fields go into that item's own save, never a second one",
         "save only the ones the user chooses to keep",

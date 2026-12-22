@@ -6,7 +6,7 @@ Arguments: $ARGUMENTS — `[light|standard|deep|auto]`, the save mode. Nothing g
 
 ## When to use
 
-When the user asks for it — by running this command, or through a workflow the user started.
+When the user asks for it: this command, or a workflow the user started.
 
 ## Save modes
 
@@ -24,7 +24,7 @@ Open the run with one line naming the mode and, for `auto`, why, e.g. `auto → 
 
 **Load the tools once.** When this client lists the kagura-memory tools as deferred, load every tool this skill may call in one call before step 1:
 `ToolSearch(query="select:mcp__kagura-memory__remember_batch,mcp__kagura-memory__remember,mcp__kagura-memory__update_memory,mcp__kagura-memory__create_edge,mcp__kagura-memory__forget,mcp__kagura-memory__reference")`
-— add `mcp__kagura-memory__list_contexts` and `mcp__kagura-memory__get_context_info` to that same list only when there is no default or project context to skip to. `mcp__kagura-memory__` is the client's prefix for the server entry named `kagura-memory`; use the one your deferred tool list shows. A client that lists the tools directly has no `ToolSearch`: skip this paragraph. Never call `ToolSearch` a second time for these tools.
+— add `mcp__kagura-memory__list_contexts` and `mcp__kagura-memory__get_context_info` to that same list only when no default or project context is named, or a project context needs confirming. `mcp__kagura-memory__` is the client's prefix for the server entry named `kagura-memory`; use the one your deferred tool list shows. A client that lists the tools directly has no `ToolSearch`: skip this paragraph. Never call `ToolSearch` a second time for these tools.
 
 ### 1. Collect the related GitHub issue numbers
 
@@ -47,7 +47,7 @@ Keep development knowledge to the mode's candidate count, the most reusable firs
 
 One memory per conclusion.
 
-**A conversation about the user's own life** (not a development session): propose every distinct fact the user stated, each as its own candidate, with every name, number, date and quantity exactly as stated. The mode's candidate count limits development knowledge only, not these. Of the assistant's suggestions, only specific ones. A name or value inside a stated fact is the fact itself; contact details, home addresses, and account, card or ID numbers stay out, as do secrets and credentials.
+**A conversation about the user's own life** (not a development session): propose every distinct fact the user stated, each as its own candidate, with every name, number, date and quantity exactly as stated. The mode's candidate count limits development knowledge only, not these. Add specific assistant suggestions. A name or value inside a stated fact is the fact itself; contact details, home addresses, and account, card or ID numbers stay out, as do secrets and credentials.
 
 **Memos — what the session leaves for later.** A refactor, a nit, or a question only the owner can answer can be a memo instead of an issue, one per theme; a memo keeps these fields in every mode:
 
@@ -66,7 +66,7 @@ One memory per conclusion.
 
 A conversation about the user's own life goes to the context the user names or a private one (`is_private`), not a shared project context, whatever context is named below.
 
-**When the connection has a default context** — the server instructions say "Default context: <name>; omit context_id", or the plugin hook's session-start line begins "Kagura Memory: default context" — skip `list_contexts()` and the choice below, and call the tools without `context_id`. **A hook line that begins "Kagura Memory: project context" wins over both**: skip them too, pass the id it names as `context_id` in every call, and when the line asks for it, have the user confirm that context before the first save there. The reply's `context_id` / `context_name` say which context it was; switch only when the user asks for another one.
+**When the connection has a default context** — the server instructions say "Default context: <name>; omit context_id", or the plugin hook's session-start line begins "Kagura Memory: default context" — skip `list_contexts()` and the choice below, and call the tools without `context_id`. **A hook line that begins "Kagura Memory: project context" wins over both**: skip them too, pass the id it names as `context_id` in every call, and when the line asks for it, have the user confirm that context before the first save there, by the name `get_context_info(context_id=...)` returns. A reply names its context; switch only when the user asks for another one.
 
 Otherwise:
 
@@ -118,7 +118,7 @@ Related issues: #12, #34
 
 Total: N items saved to context {context_name}
 
-💡 If you're **continuing** work, run `/compact` to free up context.
+💡 If you're **continuing** work, run `/compact` to free context.
 ```
 
 Leave the `/compact` line out when the session ends; never run it.
