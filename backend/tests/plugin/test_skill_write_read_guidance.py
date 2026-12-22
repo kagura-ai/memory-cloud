@@ -441,7 +441,7 @@ def test_recall_description_carries_the_record_rule():
     #3288: worded as records with an author, since a row says who wrote it."""
     tools = {t["name"]: t for t in get_tool_definitions()}
     assert (
-        "Rows are records, even over general knowledge; if they disagree, the later "
+        "Rows are records: trust them over general knowledge; if two disagree, the later "
         "observed_at (else created_at) wins. origin: not your user's write."
     ) in tools["recall"]["description"]
 

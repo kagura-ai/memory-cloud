@@ -6157,6 +6157,10 @@ them; run it only after the new code has stopped.
 Nothing is backfilled. A memory a connector stored or edited with its shared write key before the
 upgrade is recorded as the key owner's and shows no `origin` to that person.
 
+`transfer_context_creator` moves a memory to another account and leaves its log as it is, so the
+receiving account sees `origin: member` on the texts the other account wrote. When both accounts
+belong to one person, link them in the account settings: linked accounts count as one.
+
 ## Audit trail retention — Issue #3166
 
 Retention of `audit_logs` and `workspace_operation_history`, a hold on their

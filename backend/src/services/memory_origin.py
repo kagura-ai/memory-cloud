@@ -25,7 +25,8 @@ wrote the text says more than what maintenance did to the row afterwards, so
 Who wrote the text comes from the revision log: the newest row that created it or
 changed one of its text fields, less the edits a session rollback reverted. A
 retag, an importance change, a forget and restore, or a transfer of the row to
-another account changes neither the text nor its writer. ``Memory.agent_id`` is
+another account changes neither the text nor its writer; two accounts of one
+person count as one when they are linked (``identity_link_service``). ``Memory.agent_id`` is
 not read: it names the last agent to touch the row. When the log does not hold
 the write (a text older than the log, a context merge's copy), the row's author
 counts, with what the merge carried (``Memory.carried_text_origin``).
@@ -35,9 +36,10 @@ A row names no user: ``member`` says "someone else", never who.
 
 from __future__ import annotations
 
+import hashlib
+import secrets
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
-from itertools import groupby
 from typing import Any, Final
 from uuid import UUID
 
@@ -45,14 +47,18 @@ from sqlalchemy import (
     ColumnElement,
     Text,
     and_,
+    column,
     exists,
     false,
     func,
     literal,
     or_,
     select,
+    true,
+    values,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from models.memory import (
     CONNECTOR_WRITE_SOURCE,
@@ -85,6 +91,8 @@ ORIGIN_MEMBER: Final = "member"
 ORIGIN_SLEEP: Final = "sleep"
 
 _TEXT_FIELDS: Final = ("summary", "context_summary", "content")
+_MAX_VERSION: Final = 2**31 - 1  # ``memory_revisions.version`` is an int4
+_FIRST_EDIT: Final = 2  # a creation is version 1
 
 
 @dataclass(frozen=True)
@@ -96,77 +104,105 @@ class _Writer:
     connector: bool
 
 
-def _text_writer(revisions: Iterable[Any]) -> _Writer | None:
-    """Who wrote the text one memory holds after ``revisions`` (version order).
-
-    The walk of ``memory_versions.text_edit_times``, with the created row as
-    its first entry: a session rollback drops the edits it reverted (those at
-    or above its ``restored_from``; every edit when it names none) and is no
-    writer of its own. None when the log does not hold the write: the text is
-    older than the log, or came with a context merge's copy.
-    """
-    created: list[tuple[int, _Writer]] = []
-    live: list[tuple[int, _Writer]] = []
-    for row in revisions:
-        if row.writer == REVISION_WRITER_ROLLBACK:
-            try:
-                restored_from = int(row.restored_from)
-            except (TypeError, ValueError):
-                live = []
-            else:
-                live = [entry for entry in live if entry[0] < restored_from]
-        elif row.writer == REVISION_WRITER_API:
-            writer = _Writer(row.actor_user_id, row.agent_id is not None, bool(row.connector))
-            target = created if row.kind == REVISION_KIND_CREATED else live
-            target.append((row.version, writer))
-    entries = live or created
-    return entries[-1][1] if entries else None
+def _text_events(newest: Any) -> ColumnElement[bool]:
+    """The revisions that decide whose text a memory holds: its creation, an
+    edit of a text field, and a session rollback, which names the versions it
+    reverted even when it changed no text itself."""
+    return and_(
+        newest.writer.in_((REVISION_WRITER_API, REVISION_WRITER_ROLLBACK)),
+        or_(
+            newest.kind == REVISION_KIND_CREATED,
+            and_(
+                newest.kind == REVISION_KIND_UPDATED,
+                or_(
+                    and_(
+                        newest.writer == REVISION_WRITER_ROLLBACK,
+                        newest.prior.has_key(PRIOR_RESTORED_FROM_KEY),
+                    ),
+                    *(revision_changed_field(newest, field) for field in _TEXT_FIELDS),
+                ),
+            ),
+        ),
+    )
 
 
 async def _text_writers(
     db: AsyncSession, memory_ids: Iterable[UUID], version: int | None = None
 ) -> dict[UUID, _Writer]:
     """The writer of each memory's text, up to ``version``; absent when the log
-    does not hold the write. Index range reads on ``idx_memory_revisions_memory``;
-    of ``prior`` only key names and the two markers are read."""
-    query = (
-        select(
-            MemoryRevision.memory_id,
-            MemoryRevision.version,
-            MemoryRevision.kind,
-            MemoryRevision.writer,
-            MemoryRevision.actor_user_id,
-            MemoryRevision.agent_id,
-            MemoryRevision.prior.has_key(PRIOR_CONNECTOR_KEY).label("connector"),
-            MemoryRevision.prior[PRIOR_RESTORED_FROM_KEY].astext.label("restored_from"),
+    does not hold the write (a text older than the log, a merge's copy).
+
+    Reads backwards and only as far as needed: the newest deciding revision of
+    each memory (``idx_memory_revisions_memory``), since a revision holds the
+    whole overwritten text. It is a write, and settles the memory, or a session
+    rollback; then the next round looks below the versions that one reverted.
+    A rollback that names no version reverted every edit (the rule of
+    ``memory_versions.text_edit_times``), which leaves the creation.
+    """
+    below = dict.fromkeys(memory_ids, _MAX_VERSION if version is None else version + 1)
+    writers: dict[UUID, _Writer] = {}
+    while below:
+        wanted = values(
+            column("memory_id", MemoryRevision.memory_id.type),
+            column("below", MemoryRevision.version.type),
+            name="wanted",
+        ).data(list(below.items()))
+        revision = aliased(MemoryRevision)
+        newest = (
+            select(
+                revision.version,
+                revision.writer,
+                revision.actor_user_id,
+                revision.agent_id,
+                revision.prior.has_key(PRIOR_CONNECTOR_KEY).label("connector"),
+                revision.prior[PRIOR_RESTORED_FROM_KEY].astext.label("restored_from"),
+            )
+            .where(
+                revision.memory_id == wanted.c.memory_id,
+                revision.version < wanted.c.below,
+                _text_events(revision),
+            )
+            .order_by(revision.version.desc(), revision.id.desc())
+            .limit(1)
+            .lateral("newest")
         )
-        .where(
-            MemoryRevision.memory_id.in_(list(memory_ids)),
-            or_(
-                MemoryRevision.kind == REVISION_KIND_CREATED,
-                and_(
-                    MemoryRevision.kind == REVISION_KIND_UPDATED,
-                    or_(*(revision_changed_field(MemoryRevision, f) for f in _TEXT_FIELDS)),
-                ),
-            ),
-        )
-        .order_by(MemoryRevision.memory_id, MemoryRevision.version, MemoryRevision.id)
-    )
-    if version is not None:
-        query = query.where(MemoryRevision.version <= version)
-    rows = (await db.execute(query)).all()
-    writers = {
-        memory_id: _text_writer(group) for memory_id, group in groupby(rows, lambda r: r.memory_id)
-    }
-    return {memory_id: writer for memory_id, writer in writers.items() if writer is not None}
+        rows = await db.execute(select(wanted.c.memory_id, newest).join(newest, true()))
+        below = {}
+        for row in rows:
+            if row.writer == REVISION_WRITER_API:
+                writers[row.memory_id] = _Writer(
+                    row.actor_user_id, row.agent_id is not None, bool(row.connector)
+                )
+                continue
+            try:
+                restored_from = int(row.restored_from)
+            except (TypeError, ValueError):
+                restored_from = _FIRST_EDIT
+            # Never above the rollback itself, so every round moves down.
+            below[row.memory_id] = min(restored_from, row.version)
+    return writers
+
+
+def _member_mark(user_id: str, salt: str | None = None) -> str:
+    """``member`` with a salted digest of the writer, for ``carried_text_origin``:
+    the writer's own accounts can be recognised, and no user id is stored."""
+    salt = salt or secrets.token_hex(8)
+    digest = hashlib.sha256(f"{salt}:{user_id}".encode()).hexdigest()[:32]
+    return f"{ORIGIN_MEMBER}:{salt}:{digest}"
+
+
+def _is_marked(mark: str, own: Collection[str]) -> bool:
+    """Whether one of the accounts ``own`` is the writer ``_member_mark`` names."""
+    salt = mark.split(":")[1]
+    return any(_member_mark(user_id, salt) == mark for user_id in own)
 
 
 async def carried_text_origins(db: AsyncSession, memories: Iterable[Any]) -> dict[UUID, str]:
     """What a context merge writes to each copy's ``carried_text_origin``.
 
     The copy has no revision log, so what the source's log says about its text's
-    writer travels as a kind: ``connector``, ``agent``, or ``member`` when
-    somebody other than the row's author wrote it. A source whose log does not
+    writer travels as a kind: ``connector``, ``agent``, or, when somebody other
+    than the row's author wrote it, ``member`` with a digest (``_member_mark``). A source whose log does not
     hold the write passes on what it carries itself. Absent: the author's own.
     """
     memories = list(memories)
@@ -189,7 +225,7 @@ async def carried_text_origins(db: AsyncSession, memories: Iterable[Any]) -> dic
             if mem.user_id not in linked:
                 linked[mem.user_id] = await linked_user_ids(db, mem.user_id)
             if writer.user_id not in linked[mem.user_id]:
-                origins[mem.id] = ORIGIN_MEMBER
+                origins[mem.id] = _member_mark(writer.user_id)
     return origins
 
 
@@ -244,8 +280,11 @@ def _origin(row: Any, writer: _Writer | None, own: Collection[str]) -> str | Non
         return ORIGIN_TURNS
     if (writer is not None and writer.agent) or carried == ORIGIN_AGENT:
         return ORIGIN_AGENT
-    author = row.user_id if writer is None else writer.user_id
-    if carried == ORIGIN_MEMBER or author not in own:
+    if carried is not None:
+        others = not _is_marked(carried, own)
+    else:
+        others = (row.user_id if writer is None else writer.user_id) not in own
+    if others:
         return ORIGIN_MEMBER
     return ORIGIN_SLEEP if row.by_sleep else None
 
@@ -255,9 +294,9 @@ async def load_origins(
 ) -> dict[UUID, str]:
     """The origin of each memory that is not ``user_id``'s own manual write.
 
-    Two statements for the whole page (the rows by primary key, their text
-    revisions by memory), plus one read of the caller's linked accounts when a
-    row has another author. The ids must be
+    Two statements for the whole page (the rows by primary key, the newest text
+    revision of each), one more per session rollback in a row, plus one read of
+    the caller's linked accounts when a row has another author. The ids must be
     memories the caller was already allowed to read.
 
     Fail-soft, in a savepoint: an error is logged and the reply goes out
@@ -293,9 +332,10 @@ async def load_origins(
             ).all()
             writers = await _text_writers(db, ids, version)
             own: Collection[str] = {user_id}
-            authors = {row.user_id for row in rows if row.id not in writers}
+            unlogged = [row for row in rows if row.id not in writers]
+            authors = {row.user_id for row in unlogged}
             authors.update(writer.user_id for writer in writers.values())
-            if authors - own:
+            if authors - {user_id} or any(row.carried_text_origin for row in unlogged):
                 own = await linked_user_ids(db, user_id)
     except Exception as exc:  # noqa: BLE001 — an annotation never fails a read
         logger.warning("memory_origin_failed", error_class=type(exc).__name__)

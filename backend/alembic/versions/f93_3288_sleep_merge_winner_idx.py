@@ -49,7 +49,7 @@ def upgrade() -> None:
     """Add the column, then build the index without a write lock on the log."""
     op.add_column(
         "memories",
-        sa.Column("carried_text_origin", sa.String(16), nullable=True),
+        sa.Column("carried_text_origin", sa.String(64), nullable=True),
         if_not_exists=True,
     )
     # CONCURRENTLY cannot run inside a transaction → the autocommit block.

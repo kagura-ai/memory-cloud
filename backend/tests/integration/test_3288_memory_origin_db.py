@@ -435,6 +435,30 @@ async def test_a_second_rollback_does_not_revive_an_undone_edit(db_session, quie
     assert await load_origins(db_session, [row], user_id=owner, version=2) == {row: "agent"}
 
 
+async def test_a_rollback_that_restored_only_tags(db_session, quiet_write):  # noqa: F811
+    """The session put the text back itself, so its rollback names no text."""
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    row = await _remember(db_session, owner, ws, ctx, "The first text", "A.", "note")
+    for version, changes in ((2, {"content": "B."}), (3, {"content": "A.", "tags": ["x"]})):
+        await _edit(db_session, owner, ws, ctx, row, **changes)
+        await _as_agent(db_session, row, version)
+    assert await load_origins(db_session, [row], user_id=owner) == {row: "agent"}
+    db_session.add(
+        MemoryRevision(
+            memory_id=row,
+            context_id=ctx.id,
+            version=4,
+            kind=REVISION_KIND_UPDATED,
+            prior={"tags": ["x"], "restored_from": 2},
+            writer=REVISION_WRITER_ROLLBACK,
+            actor_user_id=owner,
+            at=utcnow(),
+        )
+    )
+    await _set(db_session, row, version=4)
+    assert await load_origins(db_session, [row], user_id=owner) == {}
+
+
 async def test_an_agents_retag_of_a_text_older_than_the_log(db_session, quiet_write):  # noqa: F811
     owner, ws, ctx = await _scope(db_session, lane=False)
     row = await _remember(db_session, owner, ws, ctx, "Written long ago", "A.", "note")
@@ -504,6 +528,17 @@ async def test_a_context_merge_carries_the_writer(db_session, quiet_write):  # n
         assert await load_origins(db_session, copies.values(), user_id=owner) == {
             copies[kind]: kind for kind in ("agent", "connector", "member")
         }
+
+        # The member recognises the text as their own; the rest is not theirs.
+        assert await load_origins(db_session, copies.values(), user_id=member) == {
+            copies["agent"]: "agent",
+            copies["connector"]: "connector",
+            copies["by hand"]: "member",
+        }
+        marks = await db_session.scalars(
+            select(Memory.carried_text_origin).where(Memory.context_id == target.id)
+        )
+        assert not any(member in (mark or "") for mark in marks)
 
     # A retag of the copy changes nothing; a new text does.
     copy = copies["agent"]
