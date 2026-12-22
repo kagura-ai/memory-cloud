@@ -49,12 +49,14 @@ __all__ = [
     "registration_redirect_uri_problem",
 ]
 
-#: ``oauth_clients.provider`` of every client registered through an operator's
-#: entry. One constant, never the entry's name: a rename changes no stored
-#: client, and no entry can take the value of a built-in provider. Only DCR
-#: stores it (manual creation has a provider pattern that leaves it out, PUT
-#: cannot change a provider), and no code gives it a rule of its own: its
-#: refresh tokens rotate and its consent page is that of any client.
+#: ``oauth_clients.provider`` of a client whose first accepted redirect URI
+#: came from an operator's entry (a built-in URI before it gives the built-in
+#: value, so the column does not list every client of an entry). One constant,
+#: never the entry's name: a rename changes no stored client, and no entry can
+#: take the value of a built-in provider. Only DCR stores it (manual creation
+#: has a provider pattern that leaves it out, PUT cannot change a provider),
+#: and no code gives it a rule of its own: its refresh tokens rotate and its
+#: consent page is that of any client.
 OPERATOR_REGISTERED_PROVIDER = "operator_registered"
 
 _DNS_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"

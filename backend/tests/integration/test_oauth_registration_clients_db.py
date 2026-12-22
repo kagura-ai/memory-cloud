@@ -11,9 +11,11 @@ Run on a private database only (``REQUIRE_TEST_DATABASE=1 TEST_DATABASE_URL=...`
 from __future__ import annotations
 
 import asyncio
+import re
 import secrets
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
@@ -567,6 +569,45 @@ async def test_builtin_clients_come_first_and_keep_their_rules(api, monkeypatch)
     body = (await _register(api, configured, uri)).json()
     assert (body["redirect_uris"], body["provider"]) == ([uri], "operator_registered")
     assert (await _register(api, configured)).json()["provider"] == "google_connected_apps"
+
+
+async def test_the_documented_sql_finds_and_removes_every_client_of_an_entry(api, maker) -> None:
+    """The statements in docs/deployment.md, run as written.
+
+    The stored provider is that of the first accepted URI, so a client that also
+    sent a built-in client's URI is found by the redirect URI it stored.
+    """
+    guide = Path(__file__).resolve().parents[3] / "docs" / "deployment.md"
+    section = guide.read_text(encoding="utf-8").split("**Removing a registered client.**", 1)[1]
+    block = re.search(r"```sql\n(.*?)```", section, re.S)
+    assert block is not None
+    find, remove = (part.strip() for part in block.group(1).split(";") if part.strip())
+
+    uri, other = _uri(), _uri()
+    await _create(api, redirect_uris=[uri, other])
+    claude = "https://claude.ai/api/mcp/auth_callback"
+    first = (await _register(api, uri)).json()
+    mixed = (await _register(api, claude, uri)).json()
+    assert (first["provider"], mixed["provider"]) == (OPERATOR_REGISTERED_PROVIDER, "claude")
+    # Neither lists the URI: another of the entry's URIs, and a built-in client.
+    kept = [(await _register(api, sent)).json()["client_id"] for sent in (other, claude)]
+    ids = {first["client_id"], mixed["client_id"]}
+
+    find = find.replace("https://client.example.com/oauth/callback", uri)
+    async with maker() as s:
+        connection = await s.connection()
+        found = (await connection.exec_driver_sql(find)).mappings().all()
+        assert {row["client_id"] for row in found} == ids
+        for client_id in ids:
+            removed = await connection.exec_driver_sql(remove.replace("<client id>", client_id))
+            assert removed.rowcount == 1
+        assert not (await connection.exec_driver_sql(find)).all()
+        left = await s.scalars(
+            select(OAuth2Client.client_id).where(OAuth2Client.client_id.in_([*ids, *kept]))
+        )
+        assert set(left) == set(kept)
+        await s.execute(delete(OAuth2Client).where(OAuth2Client.client_id.in_(kept)))
+        await s.commit()
 
 
 async def test_one_query_for_every_candidate_and_none_for_a_builtin(api, sync_factory) -> None:  # noqa: F811

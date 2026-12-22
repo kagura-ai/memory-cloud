@@ -1932,10 +1932,12 @@ A malformed range stops the server at startup.
 accepts is then looked up among the enabled entries of
 [OAuth registration clients](#oauth-registration-clients): it qualifies when an
 entry lists exactly that string. The entries are read at each registration, so a
-change applies to the next one. Such a client is stored with the provider
-`operator_registered`, whatever the entry's name, and follows the rules of any
-other client: its refresh rotates the token pair and the consent page shows the
-host it sends the user to. The refusal of a registration never names the entries
+change applies to the next one. A client's stored provider is that of its first
+accepted URI: `operator_registered`, whatever the entry's name, when an
+operator's entry accepted it, or the built-in value when a built-in client's URI
+comes first. Such a client follows the rules of any other client: its refresh
+rotates the token pair and the consent page shows the host it sends the user to.
+The refusal of a registration never names the entries
 ([#3298](https://github.com/kagura-ai/memory-cloud/issues/3298)).
 
 **Loopback redirects.** A `redirect_uri` that is `http` on `localhost`,

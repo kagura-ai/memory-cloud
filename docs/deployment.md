@@ -2913,14 +2913,17 @@ refusals: [API reference](api-reference.md#oauth-registration-clients).
   the registration itself, since a client that registered dynamically has no
   owner. To remove it for everyone, disable the entry first, then delete the
   client's row in the database; its tokens go with it, and a client that is
-  still in use has to register again:
+  still in use has to register again. Find the clients by the redirect URI they
+  stored, once per URI of the entry, not by `provider`: that column holds the
+  provider of the client's first accepted URI, so a client that also sent a
+  built-in client's URI may be stored as `claude`, for example:
 
   ```sql
   SELECT client_id, client_name, redirect_uris, created_at
-  FROM oauth_clients WHERE provider = 'operator_registered';
+  FROM oauth_clients
+  WHERE redirect_uris::jsonb ? 'https://client.example.com/oauth/callback';
 
-  DELETE FROM oauth_clients
-  WHERE provider = 'operator_registered' AND client_id = '<client id>';
+  DELETE FROM oauth_clients WHERE client_id = '<client id>';
   ```
 
 ## Supersede suggestions and k-NN seeding: log events (Issue #2023)
