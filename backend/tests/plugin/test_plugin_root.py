@@ -132,6 +132,17 @@ SHARED_PARAGRAPHS = {
 }
 
 
+def test_session_summary_loads_every_tool_its_steps_call() -> None:
+    """The skill forbids a second ``ToolSearch``, so a tool left out cannot be called."""
+    text = _skill("session-summary")
+    loaded = set(re.findall(r"mcp__kagura-memory__(\w+)", text))
+    steps = text + (
+        CLAUDE_PLUGIN_ROOT / "skills" / "session-summary" / "pins-and-links.md"
+    ).read_text(encoding="utf-8")
+    called = set(re.findall(r"\b([a-z]+(?:_[a-z]+)*)\((?:context|memory|source)_id=", steps))
+    assert {"load_pinned", "create_edge", "remember_batch"} <= called <= loaded
+
+
 @pytest.mark.parametrize("start", SHARED_PARAGRAPHS)
 def test_shared_paragraphs_are_byte_identical(start: str) -> None:
     """#3295: edit a paragraph in every skill that carries it."""

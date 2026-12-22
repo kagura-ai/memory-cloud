@@ -139,6 +139,7 @@ TOOL_LOADS = {
         "update_memory",
         "create_edge",
         "forget",
+        "load_pinned",
         "reference",
     ),
 }

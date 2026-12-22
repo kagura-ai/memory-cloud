@@ -18,12 +18,12 @@ When the user asks for it: this command, or a workflow the user started.
 
 `auto` picks one of the three: a short session with few or no decisions or traps → `light`; one ordinary implementation → `standard`; several design decisions, a change of direction, or an existing memory overturned → `deep`.
 
-Open the run with one line naming the mode and, for `auto`, why, e.g. `auto → standard (2 decisions, 1 trap)`.
+Open the run with one line naming the mode and, for `auto`, why: `auto → standard (2 decisions, 1 trap)`.
 
 ## Steps
 
 **Load the tools once.** When this client lists the kagura-memory tools as deferred, load every tool this skill may call in one call before step 1:
-`ToolSearch(query="select:mcp__kagura-memory__remember_batch,mcp__kagura-memory__remember,mcp__kagura-memory__update_memory,mcp__kagura-memory__create_edge,mcp__kagura-memory__forget,mcp__kagura-memory__reference")`
+`ToolSearch(query="select:mcp__kagura-memory__remember_batch,mcp__kagura-memory__remember,mcp__kagura-memory__update_memory,mcp__kagura-memory__create_edge,mcp__kagura-memory__forget,mcp__kagura-memory__load_pinned,mcp__kagura-memory__reference")`
 — add `mcp__kagura-memory__list_contexts` and `mcp__kagura-memory__get_context_info` to that same list only when no default or project context is named, or a project context needs confirming. `mcp__kagura-memory__` is the client's prefix for the server entry named `kagura-memory`; use the one your deferred tool list shows. A client that lists the tools directly has no `ToolSearch`: skip this paragraph. Never call `ToolSearch` a second time for these tools.
 
 ### 1. Collect the related GitHub issue numbers
@@ -60,7 +60,7 @@ One memory per conclusion.
 - **context_summary**: when to pick it up ("when a change touches the export path").
 - **tags**: the type, `status:open`, `source:review` when a review raised it, `issue:#N`, `pr:#N`, `area:<area>`, and `file:<repo path>` for every file concerned (the about-6 cap of step 4 does not apply).
 
-`/kagura-memory:maintain` lists the open memos and closes them.
+`/kagura-memory:maintain` lists and closes open memos.
 
 ### 3. Get the target context
 
@@ -105,7 +105,7 @@ Fields:
 - `forget` by `memory_id` only, never the `query` mode. Before a delete, show the summary and full id again, and warn when its importance is above 0.8 (`reference(memory_id=..., context_id=..., fields=[])`).
 - Copy ids verbatim from tool results.
 
-For the whole context, use `/kagura-memory:maintain`.
+Whole context: `/kagura-memory:maintain`.
 
 ### 5. Report
 
@@ -121,4 +121,4 @@ Total: N items saved to context {context_name}
 💡 If you're **continuing** work, run `/compact` to free context.
 ```
 
-Leave the `/compact` line out when the session ends; never run it.
+Omit the `/compact` line when the session ends; never run it.
