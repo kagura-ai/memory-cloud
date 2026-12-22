@@ -601,8 +601,15 @@ async def test_the_documented_sql_finds_and_removes_every_client_of_an_entry(api
     first = (await _register(api, uri)).json()
     mixed = (await _register(api, claude, uri)).json()
     assert (first["provider"], mixed["provider"]) == (OPERATOR_REGISTERED_PROVIDER, "claude")
-    # Neither lists the URI: another of the entry's URIs, and a built-in client.
-    kept = [(await _register(api, sent)).json()["client_id"] for sent in (other, claude)]
+    # None lists the URI: another of the entry's URIs, the URI with a suffix, a
+    # built-in client, and a stored value PostgreSQL cannot read as jsonb.
+    longer = f"{uri}x"
+    await _create(api, name="Longer", redirect_uris=[longer])
+    unreadable = "https://claude.ai/a\x00b"
+    kept = [
+        (await _register(api, sent)).json()["client_id"]
+        for sent in (other, longer, claude, unreadable)
+    ]
     ids = {first["client_id"], mixed["client_id"]}
 
     find = find.replace("https://client.example.com/oauth/callback", uri)

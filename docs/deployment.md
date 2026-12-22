@@ -2917,15 +2917,16 @@ refusals: [API reference](api-reference.md#oauth-registration-clients).
   owner. To remove it for everyone, disable the entry first, then delete the
   client's row in the database; its tokens go with it, and a client that is
   still in use has to register again. The audit rows of the entry
-  (`oauth_registration_client.*`) list the URIs it had at each change. Find the clients by the redirect URI they
-  stored, once per URI of the entry, not by `provider`: that column holds the
-  provider of the client's first accepted URI, so a client that also sent a
-  built-in client's URI may be stored as `claude`, for example:
+  (`oauth_registration_client.*`) list the URIs it had at each change. Find the
+  clients by the redirect URI they stored, once per URI of the entry and with
+  the double quotes, not by `provider`: that column holds the provider of the
+  client's first accepted URI, so a client that also sent a built-in client's
+  URI may be stored as `claude`, for example:
 
   ```sql
   SELECT client_id, client_name, redirect_uris, created_at
   FROM oauth_clients
-  WHERE redirect_uris::jsonb ? 'https://client.example.com/oauth/callback';
+  WHERE strpos(redirect_uris::text, '"https://client.example.com/oauth/callback"') > 0;
 
   DELETE FROM oauth_clients WHERE client_id = '<client id>';
   ```
