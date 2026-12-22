@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -167,6 +168,65 @@ class TestF93SleepMergeWinnerIndex:
                 conn.execute(text("DELETE FROM memory_revisions WHERE actor_user_id = 'f93-test'"))
             assert [tuple(row) for row in found] == [
                 (n, fields, copies) for n, (_, _, fields) in priors.items()
+            ]
+        finally:
+            _upgrade("head")
+
+    def test_unlogged_memories_newer_than_the_log_are_marked(self) -> None:
+        """An earlier merge's copies; not the older, logged or indexed rows."""
+        rows = {
+            "copy": ("api", "manual", "2025-06-01", False),
+            "older": ("api", "manual", "2020-01-01", False),
+            "logged": ("api", "manual", "2025-06-01", True),
+            "indexed": ("resource_ingest", "manual", "2025-06-01", False),
+            "connector": ("api", "connector", "2025-06-01", False),
+        }
+        _reset_alembic_state()
+        try:
+            _upgrade(PRIOR_REV)
+            engine = _sync_engine()
+            with engine.begin() as conn:
+                conn.execute(text("SET LOCAL session_replication_role = replica"))
+                revision = text(
+                    "INSERT INTO memory_revisions"
+                    " (memory_id, context_id, version, kind, prior, writer, actor_user_id, at)"
+                    " VALUES (:id, gen_random_uuid(), 1, 'created', '{}', 'api', 'f93-test', :at)"
+                )
+                conn.execute(revision, {"id": uuid4(), "at": "2025-01-01"})
+                for name, (source, source_type, created_at, logged) in rows.items():
+                    memory_id = uuid4()
+                    conn.execute(
+                        text(
+                            "INSERT INTO memories (id, user_id, summary, content, type,"
+                            " importance, scope, source, source_type, created_at,"
+                            " workspace_id, context_id, embedding_status, confidence,"
+                            " long_term, access_count, reference_count, client)"
+                            " VALUES (:id, 'f93-test', :name, 'x', 'note', 0.5, 'persistent',"
+                            " :source, :source_type, :created_at, gen_random_uuid(),"
+                            " gen_random_uuid(), 'pending', 1.0, false, 0, 0, 'test')"
+                        ),
+                        {
+                            "id": memory_id,
+                            "name": name,
+                            "source": source,
+                            "source_type": source_type,
+                            "created_at": created_at,
+                        },
+                    )
+                    if logged:
+                        conn.execute(revision, {"id": memory_id, "at": created_at})
+            _upgrade(F93_REV)
+            with engine.begin() as conn:
+                marked = conn.execute(
+                    text(
+                        "SELECT summary, carried_text_origin FROM memories"
+                        " WHERE user_id = 'f93-test' AND carried_text_origin IS NOT NULL"
+                    )
+                ).all()
+                conn.execute(text("DELETE FROM memory_revisions WHERE actor_user_id = 'f93-test'"))
+                conn.execute(text("DELETE FROM memories WHERE user_id = 'f93-test'"))
+            assert [tuple(row) for row in marked] == [
+                ("copy", dict.fromkeys(("summary", "context_summary", "content"), "unknown"))
             ]
         finally:
             _upgrade("head")

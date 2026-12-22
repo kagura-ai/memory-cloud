@@ -251,7 +251,9 @@ def _author_unsure() -> ColumnElement[bool]:
     An admin's context recovery rebuilds a row from its search point, which does
     not say who wrote it. A merge before ``carried_text_origin`` existed left no
     trace of the writer either: such a copy carries an edit time, or keeps a
-    creation time at which every new memory was already logged. A row older than
+    creation time at which every new memory was already logged (f93 marked those
+    it found; this holds for the ones the previous release still made during the
+    upgrade). A row older than
     the log is its author's, as far as anything tells.
     """
     return and_(
