@@ -4,6 +4,27 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.214.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.214.0) — 2026-12-22
+
+Recall says who wrote a memory when it was not you, and three fixes in the web UI.
+
+### Added
+- **`origin` on recall and reference** ([#3288](https://github.com/kagura-ai/memory-cloud/issues/3288)). MCP `recall` rows (`user_facts` included), the recall rows of `get_agent_bootstrap` and MCP `reference` carry `origin` when a memory is not your own manual write: `connector`, `turns`, `agent`, `member`, `unknown` or `sleep`. It is read from what the server recorded, never from the request, and names no user. The writer is looked up for the summary, the context summary and the content separately, and stays the same after a retag, a transfer or a context merge. Your own memories have no such field.
+- **The daily limit reset card opens the Usage tab** ([#3284](https://github.com/kagura-ai/memory-cloud/issues/3284)).
+
+### Changed
+- The `recall` tool description calls the rows records and explains `origin` ([#3288](https://github.com/kagura-ai/memory-cloud/issues/3288)).
+- The ChatGPT directory entry on the connection steps has the same button and wording as Claude's ([#3286](https://github.com/kagura-ai/memory-cloud/issues/3286)).
+
+### Fixed
+- **Browser translation broke the Japanese UI** ([#3280](https://github.com/kagura-ai/memory-cloud/issues/3280)). `<html lang>` was always `en`; it now follows the UI language from the first paint.
+
+### Notes
+- Migration `f93_3288_sleep_merge_winner_idx` (after `f92_3264_announcement_prompt`) must run before the new code starts. It adds `memories.carried_text_origin` and `memory_revisions.text_fields` (nullable, no rewrite), fills in `text_fields` for existing revisions and marks the copies of earlier context merges in batches of 500, and builds a partial index on `sleep_actions` concurrently. Its time grows with the size of the revision log; an interrupted run is finished by running the upgrade again.
+- A rollback to v0.213.2 without a downgrade is safe: it ignores the new columns and the index.
+- No new environment variables.
+- `origin` is not added to memories a connector stored or edited with its shared write key before this release, for the owner of that key. Copies of earlier context merges and rows rebuilt by an admin's context recovery show `unknown` until their text is rewritten.
+
 ## [v0.213.2](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.213.2) — 2026-12-21
 
 Two more fixes to changes in v0.213.0.
