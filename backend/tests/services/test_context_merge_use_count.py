@@ -74,6 +74,8 @@ def _no_stored_turns():
     with (
         patch("services.turn_store.refuse_merge_if_turns", new_callable=AsyncMock) as guard,
         patch("services.lane_picks.managed_prior_types", new=AsyncMock(return_value={})),
+        # #3288: nor the revision log's writers (test_3288_memory_origin_db.py).
+        patch("services.memory_origin.carried_text_origins", new=AsyncMock(return_value={})),
     ):
         yield guard
 
